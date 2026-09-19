@@ -10,9 +10,11 @@
 
 import type * as blob from "../blob.js";
 import type * as crdt from "../crdt.js";
+import type * as crons from "../crons.js";
 import type * as file from "../file.js";
 import type * as identity from "../identity.js";
 import type * as local from "../local.js";
+import type * as merge_context from "../merge/context.js";
 import type * as merge_engine from "../merge/engine.js";
 import type * as merge_field from "../merge/field.js";
 import type * as merge_lineage from "../merge/lineage.js";
@@ -30,9 +32,11 @@ import { anyApi, componentsGeneric } from "convex/server";
 const fullApi: ApiFromModules<{
   blob: typeof blob;
   crdt: typeof crdt;
+  crons: typeof crons;
   file: typeof file;
   identity: typeof identity;
   local: typeof local;
+  "merge/context": typeof merge_context;
   "merge/engine": typeof merge_engine;
   "merge/field": typeof merge_field;
   "merge/lineage": typeof merge_lineage;

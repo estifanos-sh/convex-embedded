@@ -529,8 +529,7 @@ function buildMutationBuilder(
           requiredCrdtFields,
           storageIdPaths,
           placements,
-          async (rows) =>
-            await (ctx.runQuery as any)((component.protocol as any).materialize, { rows }),
+          async (rows) => await ctx.runQuery(component.protocol.materialize, { rows }),
           disclosure,
         );
         const metadata = await ctx.meta.getFunctionMetadata();
@@ -556,7 +555,7 @@ function buildMutationBuilder(
           throw new Error("Embedded replay envelope does not belong to this request.");
         }
 
-        normalizeRuntime(replay.runtime);
+        const runtime = normalizeRuntime(replay.runtime);
         const authoredArgs = { ...received };
         delete authoredArgs[REPLAY_FIELD];
         const fingerprint = replay.fingerprint;
@@ -646,42 +645,44 @@ function buildMutationBuilder(
           uploads: uploads.settled(),
           revisions: [],
         };
-        const committed = (await (ctx.runMutation as any)(component.protocol.commit, {
-          request: {
-            kind: "apply",
-            replicaId: replay.replicaId,
-            commitSeq: replay.commitSeq,
-            consumedSeq: replay.consumedSeq,
-            replayId: replay.replayId,
-            fingerprint,
-            logicalFingerprint: replay.logicalFingerprint,
-            tokenHash: replay.tokenHash,
-            runtime: replay.runtime,
-            ...(identity === null ? {} : { identity }),
-            verification: witnessState.unsupported
-              ? { kind: "unsupported" }
-              : witnessState.conflict
-                ? {
-                    kind: "conflict",
-                    targets: changedTargets,
-                    ...(witnessState.reason === undefined ? {} : { reason: witnessState.reason }),
-                  }
-                : {
-                    kind: "ready",
-                    witnesses: witnessState.crdt.filter(
-                      ({ table, rowId }) => !revisions.hasRestore(table, rowId),
-                    ),
-                  },
-            settlement,
-            changes: authoritative,
-            crdt: effects.all(),
-            files: await capture.files(),
-          },
-        }).catch(async (error: unknown) => {
-          const failure = componentFailure(error);
-          if (!failure) throw error;
-          throw replayFailure(failure.code, failure.targets, failure.reason);
-        })) as Settlement;
+        const committed = (await ctx
+          .runMutation(component.protocol.commit, {
+            request: {
+              kind: "apply",
+              replicaId: replay.replicaId,
+              commitSeq: replay.commitSeq,
+              consumedSeq: replay.consumedSeq,
+              replayId: replay.replayId,
+              fingerprint,
+              logicalFingerprint: replay.logicalFingerprint,
+              tokenHash: replay.tokenHash,
+              runtime,
+              ...(identity === null ? {} : { identity }),
+              verification: witnessState.unsupported
+                ? { kind: "unsupported" }
+                : witnessState.conflict
+                  ? {
+                      kind: "conflict",
+                      targets: changedTargets,
+                      ...(witnessState.reason === undefined ? {} : { reason: witnessState.reason }),
+                    }
+                  : {
+                      kind: "ready",
+                      witnesses: witnessState.crdt.filter(
+                        ({ table, rowId }) => !revisions.hasRestore(table, rowId),
+                      ),
+                    },
+              settlement,
+              changes: authoritative,
+              crdt: effects.all(),
+              files: await capture.files(),
+            },
+          })
+          .catch(async (error: unknown) => {
+            const failure = componentFailure(error);
+            if (!failure) throw error;
+            throw replayFailure(failure.code, failure.targets, failure.reason);
+          })) as Settlement;
         return { kind: "embeddedReplay", result: result ?? null, settlement: committed };
       },
     } as never) as RegisteredMutation<any, any, any> & EmbeddedRegisteredFunction;
@@ -1295,7 +1296,7 @@ function buildPull(component: EmbeddedComponent, manifest?: FunctionManifest) {
       );
       if (args.kind === "checkpoint") {
         if (!replicatedCrdtRow(rows, args)) return { kind: "stale" as const };
-        return await ctx.runQuery((component.protocol as any).checkpointRead, {
+        return await ctx.runQuery(component.protocol.checkpointRead, {
           table: args.table,
           rowId: args.rowId,
           field: args.field,
@@ -1306,7 +1307,7 @@ function buildPull(component: EmbeddedComponent, manifest?: FunctionManifest) {
       }
       if (args.kind === "causal") {
         if (!replicatedCrdtRow(rows, args)) return { kind: "stale" as const };
-        return await ctx.runQuery((component.protocol as any).causalRead, {
+        return await ctx.runQuery(component.protocol.causalRead, {
           table: args.table,
           rowId: args.rowId,
           field: args.field,
@@ -1410,7 +1411,7 @@ function buildPush(
         assertReplicaId(args.replicaId);
         normalizeRuntime(args.runtime);
         const identity = await identityAttributeOf(ctx);
-        await (ctx.runMutation as any)((component.protocol as any).progress, {
+        await ctx.runMutation(component.protocol.progress, {
           replicaId: args.replicaId,
           consumedSeq: args.consumedSeq,
           ...(identity === null ? {} : { identity }),
@@ -1543,7 +1544,7 @@ function buildPush(
           const settlement = failureSettlement(args.mutationId, failure.code, failure.reason);
           return encodeSettlement(
             normalizeSettlement(
-              (await (ctx.runMutation as any)(component.protocol.commit, {
+              (await ctx.runMutation(component.protocol.commit, {
                 request: {
                   kind: "failure",
                   replicaId: args.replicaId,

@@ -280,7 +280,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               replayId: string;
               replicaId: string;
               runtime: {
-                contractId: "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546";
+                contractId: "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229";
                 moduleGraphHash: string;
                 schemaHash: string;
               };
@@ -301,6 +301,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 schedules: Array<{ id: string; ordinal: number }>;
                 uploads: Array<{ ordinal: number; url: string }>;
               };
+              tokenHash: string;
               verification:
                 | {
                     kind: "ready";
@@ -315,6 +316,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                   }
                 | {
                     kind: "conflict";
+                    reason?: string;
                     targets: Array<{ rowId: string; table: string }>;
                   }
                 | { kind: "unsupported" };
@@ -353,7 +355,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 | { content: "deleted"; rowId: string; table: string }
               >;
               runtime: {
-                contractId: "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546";
+                contractId: "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229";
                 moduleGraphHash: string;
                 schemaHash: string;
               };
@@ -409,6 +411,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     schedules: Array<{ id: string; ordinal: number }>;
                     uploads: Array<{ ordinal: number; url: string }>;
                   };
+              tokenHash: string;
             };
       },
       | {
@@ -423,7 +426,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
           crdt: Array<{
-            cursor: string;
             effectId: string;
             field: string;
             hash: string;
@@ -451,7 +453,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
           crdt: Array<{
-            cursor: string;
             effectId: string;
             field: string;
             hash: string;
@@ -479,7 +480,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
           crdt: Array<{
-            cursor: string;
             effectId: string;
             field: string;
             hash: string;
@@ -507,7 +507,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
           crdt: Array<{
-            cursor: string;
             effectId: string;
             field: string;
             hash: string;
@@ -547,12 +546,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       {
         rows: Array<{
           crdtFields: Array<string>;
+          disclosedFields?: Array<string>;
           fields: any;
           rowId: string;
           table: string;
         }>;
         runtime: {
-          contractId: "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546";
+          contractId: "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229";
           moduleGraphHash: string;
           schemaHash: string;
         };
@@ -580,316 +580,21 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           field: string;
           kind: "text" | "count" | "doc" | "set";
           latestCursor?: string;
+          lazy?: true;
+          recent?: {
+            after: string | null;
+            effects: Array<{
+              bytes: ArrayBuffer;
+              cursor: string;
+              effectId: string;
+              hash: string;
+            }>;
+          };
           rowId: string;
           table: string;
         }>;
         members: Array<{ rowId: string; table: string }>;
       },
-      Name
-    >;
-    replayConsume: FunctionReference<
-      "mutation",
-      "internal",
-      { functionName: string; requestId: string },
-      {
-        commitSeq: bigint;
-        consumedSeq: bigint;
-        crdt: Array<{
-          actorId: string;
-          effectId: string;
-          field: string;
-          hash: string;
-          intent:
-            | {
-                delete: number;
-                index: number;
-                insert: string;
-                op: "splice";
-                seed?: string;
-              }
-            | { delta: number; op: "add"; seed?: string }
-            | { op: "add" | "delete"; seed?: string; value: any }
-            | { op: "apply"; updateHash: string }
-            | { op: "initialize"; value: any };
-          kind: "text" | "count" | "doc" | "set";
-          payload: ArrayBuffer;
-          rowId: string;
-          table: string;
-        }>;
-        fingerprint: string;
-        inserts: Array<{
-          mutationId: string;
-          ordinal: number;
-          table: string;
-        }>;
-        kind: "push";
-        logicalFingerprint: string;
-        mutationId: string;
-        mutationTime: number;
-        randomSeed: string;
-        reads: Array<
-          | {
-              crdt: Array<{ cursor?: string; epoch: number; field: string }>;
-              kind: "point";
-              plainHash: string;
-              rowId: string;
-              table: string;
-            }
-          | {
-              equality: Array<{ commitTs?: true; field: string; value: any }>;
-              index?: string;
-              kind: "range";
-              limit?: number;
-              lower?: {
-                commitTs?: true;
-                field: string;
-                inclusive: boolean;
-                value: any;
-              };
-              membersHash: string;
-              order: "asc" | "desc";
-              table: string;
-              upper?: {
-                commitTs?: true;
-                field: string;
-                inclusive: boolean;
-                value: any;
-              };
-            }
-        >;
-        replayId: string;
-        replicaId: string;
-        resultHash: string;
-        revisionCheckpoints: Array<{
-          operation: "create" | "retain";
-          ordinal: number;
-          rowId: string;
-          snapshots: Array<{
-            bytes: ArrayBuffer;
-            field: string;
-            hash: string;
-            kind: "text" | "count" | "doc" | "set";
-          }>;
-          table: string;
-        }>;
-        runtime: {
-          contractId: string;
-          moduleGraphHash: string;
-          schemaHash: string;
-        };
-        schedules: Array<{ mutationId: string; ordinal: number }>;
-        uploads: Array<{ mutationId: string; ordinal: number }>;
-      } | null,
-      Name
-    >;
-    replayWrite: FunctionReference<
-      "mutation",
-      "internal",
-      {
-        commitSeq: bigint;
-        consumedSeq: bigint;
-        crdt: Array<{
-          actorId: string;
-          effectId: string;
-          field: string;
-          hash: string;
-          intent:
-            | {
-                delete: number;
-                index: number;
-                insert: string;
-                op: "splice";
-                seed?: string;
-              }
-            | { delta: number; op: "add"; seed?: string }
-            | { op: "add" | "delete"; seed?: string; value: any }
-            | { op: "apply"; updateHash: string }
-            | { op: "initialize"; value: any };
-          kind: "text" | "count" | "doc" | "set";
-          payload: ArrayBuffer;
-          rowId: string;
-          table: string;
-        }>;
-        expiresAt: number;
-        fingerprint: string;
-        identity?: string;
-        inserts: Array<{
-          mutationId: string;
-          ordinal: number;
-          table: string;
-        }>;
-        kind: "push";
-        logicalFingerprint: string;
-        mutationId: string;
-        mutationTime: number;
-        randomSeed: string;
-        reads: Array<
-          | {
-              crdt: Array<{ cursor?: string; epoch: number; field: string }>;
-              kind: "point";
-              plainHash: string;
-              rowId: string;
-              table: string;
-            }
-          | {
-              equality: Array<{ commitTs?: true; field: string; value: any }>;
-              index?: string;
-              kind: "range";
-              limit?: number;
-              lower?: {
-                commitTs?: true;
-                field: string;
-                inclusive: boolean;
-                value: any;
-              };
-              membersHash: string;
-              order: "asc" | "desc";
-              table: string;
-              upper?: {
-                commitTs?: true;
-                field: string;
-                inclusive: boolean;
-                value: any;
-              };
-            }
-        >;
-        replayId: string;
-        replicaId: string;
-        resultHash: string;
-        revisionCheckpoints: Array<{
-          operation: "create" | "retain";
-          ordinal: number;
-          rowId: string;
-          snapshots: Array<{
-            bytes: ArrayBuffer;
-            field: string;
-            hash: string;
-            kind: "text" | "count" | "doc" | "set";
-          }>;
-          table: string;
-        }>;
-        runtime: {
-          contractId: "sha256:e8bc237204173e7a82f0ecc97b2d2f48aec6473d135c7e70694e4dfbd1647546";
-          moduleGraphHash: string;
-          schemaHash: string;
-        };
-        schedules: Array<{ mutationId: string; ordinal: number }>;
-        tokenHash: string;
-        uploads: Array<{ mutationId: string; ordinal: number }>;
-      },
-      | {
-          authoritative: Array<
-            | {
-                fields: any;
-                op: "put";
-                plainHash: string;
-                rowId: string;
-                table: string;
-              }
-            | { op: "del"; plainHash: string; rowId: string; table: string }
-          >;
-          crdt: Array<{
-            cursor: string;
-            effectId: string;
-            field: string;
-            hash: string;
-            kind: "text" | "count" | "doc" | "set";
-            rowId: string;
-            table: string;
-          }>;
-          inserts: Array<{ id: string; ordinal: number; table: string }>;
-          mutationId: string;
-          outcome: "applied";
-          result: any;
-          revisions: Array<{ revId: string; rowId: string; table: string }>;
-          schedules: Array<{ id: string; ordinal: number }>;
-          uploads: Array<{ ordinal: number; url: string }>;
-        }
-      | {
-          authoritative: Array<
-            | {
-                fields: any;
-                op: "put";
-                plainHash: string;
-                rowId: string;
-                table: string;
-              }
-            | { op: "del"; plainHash: string; rowId: string; table: string }
-          >;
-          crdt: Array<{
-            cursor: string;
-            effectId: string;
-            field: string;
-            hash: string;
-            kind: "text" | "count" | "doc" | "set";
-            rowId: string;
-            table: string;
-          }>;
-          error: any;
-          inserts: Array<{ id: string; ordinal: number; table: string }>;
-          mutationId: string;
-          outcome: "conflict";
-          revisions: Array<{ revId: string; rowId: string; table: string }>;
-          schedules: Array<{ id: string; ordinal: number }>;
-          uploads: Array<{ ordinal: number; url: string }>;
-        }
-      | {
-          authoritative: Array<
-            | {
-                fields: any;
-                op: "put";
-                plainHash: string;
-                rowId: string;
-                table: string;
-              }
-            | { op: "del"; plainHash: string; rowId: string; table: string }
-          >;
-          crdt: Array<{
-            cursor: string;
-            effectId: string;
-            field: string;
-            hash: string;
-            kind: "text" | "count" | "doc" | "set";
-            rowId: string;
-            table: string;
-          }>;
-          error: any;
-          inserts: Array<{ id: string; ordinal: number; table: string }>;
-          mutationId: string;
-          outcome: "rejected";
-          revisions: Array<{ revId: string; rowId: string; table: string }>;
-          schedules: Array<{ id: string; ordinal: number }>;
-          uploads: Array<{ ordinal: number; url: string }>;
-        }
-      | {
-          authoritative: Array<
-            | {
-                fields: any;
-                op: "put";
-                plainHash: string;
-                rowId: string;
-                table: string;
-              }
-            | { op: "del"; plainHash: string; rowId: string; table: string }
-          >;
-          crdt: Array<{
-            cursor: string;
-            effectId: string;
-            field: string;
-            hash: string;
-            kind: "text" | "count" | "doc" | "set";
-            rowId: string;
-            table: string;
-          }>;
-          error: any;
-          inserts: Array<{ id: string; ordinal: number; table: string }>;
-          mutationId: string;
-          outcome: "rebase";
-          revisions: Array<{ revId: string; rowId: string; table: string }>;
-          schedules: Array<{ id: string; ordinal: number }>;
-          uploads: Array<{ ordinal: number; url: string }>;
-        }
-      | null,
       Name
     >;
     witnessRead: FunctionReference<
@@ -932,7 +637,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "mutation",
       "internal",
       {
-        captureId?: string;
         deleted: boolean;
         replay: { createdAt: number; mutationId: string; ordinal: number };
         rowId: string;
@@ -1064,10 +768,15 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "mutation",
       "internal",
       {
-        captureId?: string;
         deleted: boolean;
         origin: "conflict" | "rejected" | "displaced" | "delete";
         rowId: string;
+        snapshots?: Array<{
+          bytes: ArrayBuffer;
+          field: string;
+          hash: string;
+          kind: "text" | "count" | "doc" | "set";
+        }>;
         table: string;
         value?: any;
       },

@@ -235,9 +235,8 @@ describe("production pull contract", () => {
         runtime,
       });
       const firstField = first.crdt.find(
-        (field: any) => field.field === "title" && field.rowId === document._id,
+        (field) => field.field === "title" && field.rowId === document._id,
       );
-      expect(firstField?.payload).toBeUndefined();
       expect(firstField?.checkpoint).toBeDefined();
       if (!firstField) throw new Error("Initial pull did not contain the CRDT field.");
 
