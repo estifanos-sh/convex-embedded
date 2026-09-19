@@ -323,7 +323,7 @@ function bindingCommitMutation(options?: CommitOptions): {
   };
 }
 
-function toBindingCommitOptions(
+function commitOptions(
   options?: CommitOptions,
   batchHasCommitTs = false,
 ): BindingCommitOptions | undefined {
@@ -1007,14 +1007,12 @@ export class StoreAdapter implements StorageBackend {
     },
     materialize: {
       read: async (table, rowId, ops) =>
-        (await this.inner.mergeMaterializeRead(table, rowId, ops?.map(toBindingMergeOp))).map(
-          (value) => ({
-            field: value.field,
-            kind: value.kind,
-            bytes: new Uint8Array(value.bytes).buffer,
-            hash: value.hash,
-          }),
-        ),
+        (await this.inner.mergeMaterializeRead(table, rowId, ops?.map(mergeOp))).map((value) => ({
+          field: value.field,
+          kind: value.kind,
+          bytes: new Uint8Array(value.bytes).buffer,
+          hash: value.hash,
+        })),
     },
     observation: {
       read: async (table, rowId, field) => {
@@ -1024,12 +1022,7 @@ export class StoreAdapter implements StorageBackend {
     },
     value: {
       read: async (table, rowId, field, ops) => {
-        const json = await this.inner.mergeValueRead(
-          table,
-          rowId,
-          field,
-          ops?.map(toBindingMergeOp),
-        );
+        const json = await this.inner.mergeValueRead(table, rowId, field, ops?.map(mergeOp));
         return json === null || json === undefined ? undefined : decode(json);
       },
     },
@@ -1054,7 +1047,7 @@ export class StoreAdapter implements StorageBackend {
       const entry = await this.inner.resultRead(key);
       return entry ? fromBindingResultEntry(entry) : undefined;
     },
-    write: (entry) => this.inner.resultWrite(toBindingResultEntry(entry)),
+    write: (entry) => this.inner.resultWrite(resultEntry(entry)),
     delete: (key) => this.inner.resultDelete(key),
   };
 
@@ -1118,7 +1111,7 @@ export class StoreAdapter implements StorageBackend {
   };
 
   readonly id: IdSurface = {
-    write: (mapping) => this.inner.idWrite(toBindingIdMapping(mapping)),
+    write: (mapping) => this.inner.idWrite(idMapping(mapping)),
     read: async (table, localId) => {
       const row = await this.inner.idRead(table, localId);
       return row ? fromBindingIdMapping(row) : undefined;
@@ -1130,9 +1123,9 @@ export class StoreAdapter implements StorageBackend {
   };
 
   readonly file: FileSurface = {
-    write: (input) => this.inner.fileWrite(toBindingFileStore(input)),
+    write: (input) => this.inner.fileWrite(fileStore(input)),
     meta: {
-      write: (metadata) => this.inner.fileMetaWrite(toBindingFileMetadata(metadata)),
+      write: (metadata) => this.inner.fileMetaWrite(fileMetadata(metadata)),
     },
     read: async (storageId) => {
       const row = await this.inner.fileRead(storageId);
@@ -1142,7 +1135,7 @@ export class StoreAdapter implements StorageBackend {
   };
 
   readonly upload: UploadSurface = {
-    write: (upload) => this.inner.uploadWrite(toBindingPendingUpload(upload)),
+    write: (upload) => this.inner.uploadWrite(pendingUpload(upload)),
     read: async () => (await this.inner.uploadRead()).map(fromBindingPendingUpload),
     lease: {
       write: async (args) => {
@@ -1156,7 +1149,7 @@ export class StoreAdapter implements StorageBackend {
   };
 
   readonly schedule: ScheduleSurface = {
-    write: (job) => this.inner.scheduleWrite(toBindingScheduledJob(job)),
+    write: (job) => this.inner.scheduleWrite(scheduledJob(job)),
     read: async () => (await this.inner.scheduleRead()).map(fromBindingScheduledJob),
     wake: { read: async () => (await this.inner.scheduleWakeRead()) ?? undefined },
     lease: {
@@ -1194,7 +1187,7 @@ export class StoreAdapter implements StorageBackend {
       docWrites: batch.docWrites.map((docWrite) => {
         let pendingCommitTs =
           docWrite.pendingCommitTs === true || hasPendingCommitTs(docWrite.data);
-        const cols = toBindingColValues(docWrite.cols, () => {
+        const cols = columns(docWrite.cols, () => {
           pendingCommitTs = true;
         });
         if (pendingCommitTs) batchHasCommitTs = true;
@@ -1207,7 +1200,7 @@ export class StoreAdapter implements StorageBackend {
           ...(pendingCommitTs ? { pendingCommitTs: true as const } : {}),
         };
       }),
-      mergeOps: (batch.mergeOps ?? []).map(toBindingMergeOp),
+      mergeOps: (batch.mergeOps ?? []).map(mergeOp),
       mergeRestores: (batch.mergeRestores ?? []).map((restore) =>
         "clear" in restore
           ? restore
@@ -1231,10 +1224,10 @@ export class StoreAdapter implements StorageBackend {
       localFieldDeletes: batch.localFieldDeletes ?? [],
       freshIds: batch.freshIds ?? [],
       dataOnlyIds: batch.dataOnlyIds ?? [],
-      idMappings: (batch.idMappings ?? []).map(toBindingIdMapping),
-      schedules: (batch.schedules ?? []).map(toBindingScheduledJob),
+      idMappings: (batch.idMappings ?? []).map(idMapping),
+      schedules: (batch.schedules ?? []).map(scheduledJob),
     };
-    const bindingOptions = toBindingCommitOptions(options, batchHasCommitTs);
+    const bindingOptions = commitOptions(options, batchHasCommitTs);
     const result = await this.inner.commit(bindingBatch, bindingOptions);
     const commit = fromBindingCommitResult(result);
     if (commit.commitTs !== undefined) resolveBatchCommitTs(batch, commit.commitTs);
@@ -1350,8 +1343,7 @@ export class StoreAdapter implements StorageBackend {
       order: spec.order,
       pageSize: spec.pageSize,
       cursor: spec.cursor,
-      resumeAfterKey:
-        spec.resumeAfterKey && spec.resumeAfterKey.map((value) => toBindingValue(value)),
+      resumeAfterKey: spec.resumeAfterKey && spec.resumeAfterKey.map((value) => tagged(value)),
       merge: spec.merge ? [...spec.merge] : undefined,
     };
   }
@@ -1388,12 +1380,12 @@ export class StoreAdapter implements StorageBackend {
     }
     return bounds.map((bound) =>
       bound.kind === "eq"
-        ? { kind: "eq", value: toBindingValue(bound.value) }
+        ? { kind: "eq", value: tagged(bound.value) }
         : {
             kind: "range",
-            lower: bound.lower === undefined ? undefined : toBindingValue(bound.lower),
+            lower: bound.lower === undefined ? undefined : tagged(bound.lower),
             lowerInclusive: bound.lowerInclusive,
-            upper: bound.upper === undefined ? undefined : toBindingValue(bound.upper),
+            upper: bound.upper === undefined ? undefined : tagged(bound.upper),
             upperInclusive: bound.upperInclusive,
           },
     );
@@ -1466,7 +1458,7 @@ function fromBindingRowChange(change: BindingRowChange): StorageRowChange {
   return { id: change.id, op: "write", row, table: change.table };
 }
 
-function toBindingIdMapping(mapping: IdMapping): BindingIdMapping {
+function idMapping(mapping: IdMapping): BindingIdMapping {
   return {
     table: mapping.table,
     localId: mapping.localId,
@@ -1477,7 +1469,7 @@ function toBindingIdMapping(mapping: IdMapping): BindingIdMapping {
   };
 }
 
-function toBindingMergeOp(op: NonNullable<WriteBatch["mergeOps"]>[number]): BindingMergeOp {
+function mergeOp(op: NonNullable<WriteBatch["mergeOps"]>[number]): BindingMergeOp {
   switch (op.kind) {
     case "count.add":
       return { ...op, seedJson: encode(op.seed) };
@@ -1538,7 +1530,7 @@ function fromBindingResultEntry(entry: BindingResultEntry): ResultEntry {
   };
 }
 
-function toBindingResultEntry(entry: ResultEntry): BindingResultEntry {
+function resultEntry(entry: ResultEntry): BindingResultEntry {
   return {
     key: entry.key,
     function: entry.function,
@@ -1611,7 +1603,7 @@ function fromBindingMergeEffect(effect: BindingMergeEffect): MergeEffect {
   };
 }
 
-function toBindingFileMetadata(metadata: FileMetadata): BindingFileMetadata {
+function fileMetadata(metadata: FileMetadata): BindingFileMetadata {
   return {
     storageId: metadata.storageId,
     sha256: metadata.sha256,
@@ -1623,10 +1615,10 @@ function toBindingFileMetadata(metadata: FileMetadata): BindingFileMetadata {
   };
 }
 
-function toBindingFileStore(input: FileStore): BindingFileStore {
+function fileStore(input: FileStore): BindingFileStore {
   return {
     bytes: input.bytes,
-    metadata: toBindingFileMetadata(input.metadata),
+    metadata: fileMetadata(input.metadata),
   };
 }
 
@@ -1642,7 +1634,7 @@ function fromBindingFileMetadata(metadata: BindingFileMetadata): FileMetadata {
   };
 }
 
-function toBindingPendingUpload(upload: PendingUpload): BindingPendingUpload {
+function pendingUpload(upload: PendingUpload): BindingPendingUpload {
   const claimed = upload.lease === "claimed" ? upload : undefined;
   return {
     localStorageId: upload.localStorageId,
@@ -1677,7 +1669,7 @@ function fromBindingPendingUpload(upload: BindingPendingUpload): PendingUpload {
   throw new Error(`Invalid upload lease for state ${upload.state}.`);
 }
 
-function toBindingScheduledJob(job: ScheduledJob): BindingScheduledJob {
+function scheduledJob(job: ScheduledJob): BindingScheduledJob {
   const leaseUntil = job.state === "running" ? job.leaseUntil : undefined;
   return {
     jobId: job.jobId,
@@ -1842,17 +1834,15 @@ function parseDoc(text: string): StoredDoc {
   assertNoPendingCommitTs(doc, "persisted storage document");
   return doc;
 }
-function toBindingColValue(name: string, value: ColValue): BindingColValue {
-  const tagged = toBindingValue(value, true) as BindingColValue;
-  tagged.name = name;
-  return tagged;
+function column(name: string, value: ColValue): BindingColValue {
+  return { name, ...tagged(value, true) };
 }
 
-function toBindingColValues(cols: ColValues, pending?: () => void): BindingColValue[] {
+function columns(cols: ColValues, pending?: () => void): BindingColValue[] {
   const entries = Array.isArray(cols) ? cols : Object.entries(cols);
   return entries.map(([name, value]) => {
     if (pendingColumn(value)) pending?.();
-    return toBindingColValue(name, value);
+    return column(name, value);
   });
 }
 
@@ -1879,7 +1869,7 @@ function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
   delete batch.pendingCommitTs;
 }
 
-function toBindingValue(value: ColValue, allowPending = false): BindingTaggedValue {
+function tagged(value: ColValue, allowPending = false): BindingTaggedValue {
   if (pendingColumn(value)) {
     if (!allowPending) return { int: ((1n << 63n) - 1n).toString() };
     return { commitTs: true };

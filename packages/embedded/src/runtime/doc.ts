@@ -67,7 +67,7 @@ export function extractColEntries(def: TableDef, data: Record<string, unknown>):
   const cols: ColEntries = [];
   for (let index = 0; index < def.columns.length; index += 1) {
     const col = def.columns[index]!;
-    cols.push([col.name, toColValue(readFieldPath(data, compileFieldPath(col.field ?? col.name)))]);
+    cols.push([col.name, column(readFieldPath(data, compileFieldPath(col.field ?? col.name)))]);
   }
   return cols;
 }
@@ -95,7 +95,7 @@ export function assertNoSystemFieldConflict(
   }
 }
 
-export function dataOf(value: Record<string, unknown>): Record<string, unknown> {
+export function data(value: Record<string, unknown>): Record<string, unknown> {
   const data: Record<string, unknown> = {};
   for (const [key, v] of Object.entries(value)) {
     if (key !== "_id" && key !== "_creationTime") data[key] = v;
@@ -103,19 +103,19 @@ export function dataOf(value: Record<string, unknown>): Record<string, unknown> 
   return checkObject(data);
 }
 
-function toColValue(value: unknown): ColValue {
-  if (value === undefined) return undefined;
-  if (value === null) return null;
-  if (value === commitTsPlaceholder) return PENDING_COMMIT_TS;
-  if (
-    typeof value === "string" ||
-    typeof value === "bigint" ||
-    typeof value === "boolean" ||
-    typeof value === "number"
-  ) {
-    return value;
+/** A value as a column holds it; `what` names the value in the refusal. */
+export function column(value: unknown, what = "indexed column value"): ColValue {
+  if (value === undefined || value === null) return value;
+  if (value === commitTsPlaceholder || value === PENDING_COMMIT_TS) return PENDING_COMMIT_TS;
+  switch (typeof value) {
+    case "string":
+    case "number":
+    case "bigint":
+    case "boolean":
+      return value;
+    default:
+      throw new Error(`${what} is not supported: ${describeValue(value)}`);
   }
-  throw new Error(`indexed column value is not supported: ${describeValue(value)}`);
 }
 
 const fieldPaths = new Map<string, readonly string[]>();

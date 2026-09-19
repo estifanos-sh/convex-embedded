@@ -46,7 +46,7 @@ import { validateJson } from "./validate";
 import {
   assertNoSystemFieldConflict,
   createId,
-  dataOf,
+  data,
   extractColEntries,
   known,
   materialize,
@@ -695,7 +695,7 @@ export function createWriter<DM extends GenericDataModel>(
       update: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
     };
     const projection = await store.merge.value.read(table, id, field, [...mergeOps, op]);
-    stage(def, id, dataOf(withValueAtPath(current, field, projection)), current._creationTime, {
+    stage(def, id, data(withValueAtPath(current, field, projection)), current._creationTime, {
       mergeOnly: true,
     });
     mergeOps.push(op);
@@ -719,7 +719,7 @@ export function createWriter<DM extends GenericDataModel>(
       next = [...members];
       if (!next.some((member) => equals(member, value))) next.push(cloneTree(value));
     }
-    stage(def, id, dataOf(withValueAtPath(current!, field, next)), current!._creationTime, {
+    stage(def, id, data(withValueAtPath(current!, field, next)), current!._creationTime, {
       mergeOnly: true,
     });
     mergeOps.push({
@@ -778,7 +778,7 @@ export function createWriter<DM extends GenericDataModel>(
     }
     assertNoExplicitMergeWrite(def, "patch", partial);
     const merged = { ...current, ...partial };
-    const mergedData = dataOf(merged);
+    const mergedData = data(merged);
     const previous = docWritesByTable.get(table)?.get(id);
     if (!patchTouchesIndexedColumn(def, partial)) {
       const fresh = freshIds.some((row) => row.table === table && row.id === id);
@@ -852,7 +852,7 @@ export function createWriter<DM extends GenericDataModel>(
         stage(
           def,
           id,
-          dataOf(withValueAtPath(current!, field, decision.next)),
+          data(withValueAtPath(current!, field, decision.next)),
           current!._creationTime,
           {
             mergeOnly: true,
@@ -948,7 +948,7 @@ export function createWriter<DM extends GenericDataModel>(
           updatedTime: creationTime,
         });
       }
-      stage(def, id, dataOf(fields), creationTime);
+      stage(def, id, data(fields), creationTime);
       return Promise.resolve(id);
     },
     async patch<T extends TableNamesInDataModel<DM>>(
@@ -977,9 +977,9 @@ export function createWriter<DM extends GenericDataModel>(
       }
       const restore = revisionRestores.get(`${table}\u0000${id}`);
       const allowedRestore =
-        restore !== undefined && !restore.deleted && equals(dataOf(value), restore.value ?? {});
+        restore !== undefined && !restore.deleted && equals(data(value), restore.value ?? {});
       if (!allowedRestore) assertNoExplicitMergeWrite(def, "replace", value);
-      stage(def, id, dataOf(value), current._creationTime);
+      stage(def, id, data(value), current._creationTime);
       if (allowedRestore) revisionRestores.delete(`${table}\u0000${id}`);
     },
     set: {
@@ -999,7 +999,7 @@ export function createWriter<DM extends GenericDataModel>(
         await assertTextBase(table, field, source, change.base);
         const end = change.index + change.delete;
         const next = source.slice(0, change.index) + change.insert + source.slice(end);
-        stage(def, id, dataOf(withValueAtPath(current!, field, next)), current!._creationTime, {
+        stage(def, id, data(withValueAtPath(current!, field, next)), current!._creationTime, {
           mergeOnly: true,
         });
         mergeOps.push({
@@ -1031,7 +1031,7 @@ export function createWriter<DM extends GenericDataModel>(
     const def = tableDef(schema, table);
     if (tableFromId(id) !== table) throw new Error(`restore: id does not belong to table ${table}`);
     assertNoSystemFieldConflict("restore", value, { creationTime, id });
-    stage(def, id, dataOf(value), creationTime);
+    stage(def, id, data(value), creationTime);
     const updatedTime = store.clock.read();
     const convexId = existingMapping?.mapping === "mapped" ? existingMapping.convexId : undefined;
     idMappings.push({

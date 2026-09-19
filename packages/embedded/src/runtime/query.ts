@@ -30,8 +30,7 @@ import {
 } from "../schema/disclosure";
 import type { ReadAuthority } from "./cache";
 import { compare as compareConvex, equals as equalsConvex, freezeChecked } from "./codec";
-import { compileFieldPath, readFieldPath, type RawDoc } from "./doc";
-import { commitTsPlaceholder } from "./pending";
+import { column, compileFieldPath, readFieldPath, type RawDoc } from "./doc";
 
 export interface ReadBound {
   field: string;
@@ -162,23 +161,23 @@ class Bounds {
   constructor(private readonly expressions: readonly RangeExpression[] = []) {}
 
   eq(field: string, value: ColValue): Bounds {
-    return this.next({ type: "eq", field, value: toColValue(value) });
+    return this.next({ type: "eq", field, value: column(value, "query bound value") });
   }
 
   gt(field: string, value: ColValue): Bounds {
-    return this.next({ type: "gt", field, value: toColValue(value) });
+    return this.next({ type: "gt", field, value: column(value, "query bound value") });
   }
 
   gte(field: string, value: ColValue): Bounds {
-    return this.next({ type: "gte", field, value: toColValue(value) });
+    return this.next({ type: "gte", field, value: column(value, "query bound value") });
   }
 
   lt(field: string, value: ColValue): Bounds {
-    return this.next({ type: "lt", field, value: toColValue(value) });
+    return this.next({ type: "lt", field, value: column(value, "query bound value") });
   }
 
   lte(field: string, value: ColValue): Bounds {
-    return this.next({ type: "lte", field, value: toColValue(value) });
+    return this.next({ type: "lte", field, value: column(value, "query bound value") });
   }
 
   export(): readonly RangeExpression[] {
@@ -235,20 +234,6 @@ type KeyTuple = readonly unknown[];
 const FIRST_PAGE = 64;
 const MAX_COMMIT_TS = (1n << 63n) - 1n;
 
-/** A key tuple entry as a column value; anything that cannot be one is a corrupt key. */
-function column(value: unknown): ColValue {
-  if (value === undefined || value === null) return value;
-  if (value === PENDING_COMMIT_TS) return PENDING_COMMIT_TS;
-  switch (typeof value) {
-    case "string":
-    case "number":
-    case "bigint":
-    case "boolean":
-      return value;
-    default:
-      throw new Error("index key holds a value no column can hold");
-  }
-}
 const MIN_PAGE = 16;
 
 export class QueryBuilder<
@@ -552,7 +537,7 @@ export class QueryBuilder<
     after: KeyTuple | undefined,
     bounds: Bound[] | undefined = this.buildBounds(),
   ): AsyncGenerator<readonly RawDoc[], void, undefined> {
-    const resumeAfterKey = after?.map(column);
+    const resumeAfterKey = after?.map((value) => column(value, "index key"));
     const hasPendingBound = boundsHavePendingCommitTs(bounds);
     let cursor: string | undefined;
     let pageSize = firstPage;
@@ -742,7 +727,7 @@ export class QueryBuilder<
     for (const [index, bound] of (bounds ?? []).entries()) {
       if (bound.kind !== "eq") break;
       const field = fields[index] ?? "";
-      const value = column(bound.value);
+      const value = column(bound.value, "index key");
       range.equality.push(
         typeof value === "object" && value !== null
           ? { field, value: convexToJson(MAX_COMMIT_TS), commitTs: true }
@@ -752,8 +737,16 @@ export class QueryBuilder<
     const last = bounds?.[bounds.length - 1];
     if (last?.kind === "range") {
       const field = fields[(bounds?.length ?? 1) - 1] ?? "";
-      const lower = this.wireBound(field, column(last.lower), last.lowerInclusive ?? true);
-      const upper = this.wireBound(field, column(last.upper), last.upperInclusive ?? true);
+      const lower = this.wireBound(
+        field,
+        column(last.lower, "index key"),
+        last.lowerInclusive ?? true,
+      );
+      const upper = this.wireBound(
+        field,
+        column(last.upper, "index key"),
+        last.upperInclusive ?? true,
+      );
       if (lower !== undefined) range.lower = lower;
       if (upper !== undefined) range.upper = upper;
     }
@@ -1217,25 +1210,4 @@ function negate(value: unknown): unknown {
 function asBoolean(value: unknown): boolean {
   if (typeof value !== "boolean") throw new Error("filter expression must evaluate to a boolean");
   return value;
-}
-
-function toColValue(value: unknown): ColValue {
-  if (value === commitTsPlaceholder) return PENDING_COMMIT_TS;
-  if (value === undefined) return undefined;
-  if (value === null) return null;
-  if (
-    typeof value === "string" ||
-    typeof value === "bigint" ||
-    typeof value === "boolean" ||
-    typeof value === "number"
-  ) {
-    return value;
-  }
-  throw new Error(`query bound value is not supported: ${describeValue(value)}`);
-}
-
-function describeValue(value: unknown): string {
-  if (typeof value === "number") return Number.isNaN(value) ? "NaN" : String(value);
-  if (typeof value === "undefined") return "undefined";
-  return JSON.stringify(value) ?? typeof value;
 }
