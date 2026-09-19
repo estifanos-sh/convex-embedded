@@ -111,7 +111,14 @@ pub enum MergeChangeOrigin {
 pub struct MergeChangeAddress {
     pub kind: ContainerKind,
     #[serde(rename = "ref")]
-    pub reference: Option<MergeToken>,
+    pub reference: Option<MergeChangeReference>,
+}
+
+/// A dynamic container as a reader addresses it: the same `{ id, kind }` a read hands out.
+#[derive(Clone, Debug, Serialize)]
+pub struct MergeChangeReference {
+    pub id: MergeToken,
+    pub kind: ContainerKind,
 }
 
 #[derive(Clone, Debug, Serialize)]

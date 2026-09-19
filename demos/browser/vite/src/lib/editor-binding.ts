@@ -8,12 +8,14 @@ import {
   editorTransactionTextTargets,
   initializeEditor,
   readEditor,
+  readEditorTexts,
   equalEditorStatus,
   refreshEditorTextBindings,
   type EditorField,
   type EditorState,
   type EditorStatus,
   type EditorTransaction,
+  type Inline,
 } from "./editor";
 
 type TransactionBatch = {
@@ -39,7 +41,7 @@ const DEFAULT_COMMIT_HOLD_MS = 250;
 export type EditorBindingTrace =
   | { kind: "apply-rejected"; reason: string }
   | { kind: "replace"; blocks: number }
-  | { kind: "refresh"; replaced: boolean; localWrites: number }
+  | { kind: "refresh"; replaced: boolean; localWrites: number; blocks?: number }
   | { kind: "commit-failed"; message: string }
   | {
       kind: "commit";
@@ -58,6 +60,8 @@ export async function openEditorBinding(
   field: EditorField,
   port: {
     current?(): Node;
+    /** Replace the inline content of the blocks named, by id; `null` when one is not a text block. */
+    edit?(contents: ReadonlyMap<string, Inline>): Node | null;
     matches?(document: Block[]): boolean;
     replace(document: Block[]): Node;
   },
@@ -90,6 +94,13 @@ export async function openEditorBinding(
   let closing: Promise<void> | undefined;
   let fieldStatus = field.status.get();
   let statusSnapshot: EditorStatus = { ...fieldStatus, queued: false };
+  // The field's change journal, read from where the last read left off: which text containers
+  // changed since, or that something structural did. A journal the field cannot serve — or one
+  // that fell too far behind to resume — leaves every refresh a full read.
+  let changeCursor: string | null = null;
+  let changes = port.edit !== undefined;
+  const dirtyTexts = new Set<string>();
+  let structuralDirty = true;
   const listeners = new Set<(status: EditorStatus) => void>();
   const status = (): EditorStatus => statusSnapshot;
   const updateStatus = (): boolean => {
@@ -138,8 +149,61 @@ export async function openEditorBinding(
     notify();
     return result;
   };
+  const noteChanges = async () => {
+    if (!changes) return;
+    // Without a cursor the journal starts from its baseline, which the full read that follows
+    // covers; the pages are read only for the cursor they end at.
+    const baseline = changeCursor === null;
+    try {
+      let cursor = changeCursor;
+      for (;;) {
+        const page = await field.change.list({ paginationOpts: { numItems: 64, cursor } });
+        if (!baseline) {
+          for (const item of page.page) {
+            if ((item.type === "text" || item.type === "textMark") && item.container.ref)
+              dirtyTexts.add(item.container.ref.id.key);
+            else structuralDirty = true;
+          }
+        }
+        cursor = page.continueCursor;
+        if (page.isDone) break;
+      }
+      changeCursor = cursor;
+    } catch {
+      if (baseline) changes = false;
+      changeCursor = null;
+      structuralDirty = true;
+    }
+    if (baseline) structuralDirty = true;
+  };
   const refresh = async (forceReplace = false) => {
     const current = revision;
+    await noteChanges();
+    if (closed) return;
+    if (!forceReplace && !structuralDirty && changes && port.edit) {
+      if (dirtyTexts.size === 0) return;
+      const dirty = new Set(dirtyTexts);
+      dirtyTexts.clear();
+      const texts = await readEditorTexts(field, state, dirty);
+      if (closed) return;
+      if (texts.structural) structuralDirty = true;
+      else if (current !== revision || localWrites > 1 || transactionBatch !== undefined) {
+        for (const container of dirty) dirtyTexts.add(container);
+        refreshRequested = true;
+        trace({ kind: "refresh", replaced: false, localWrites, blocks: texts.contents.size });
+        return;
+      } else {
+        const edited = port.edit(texts.contents);
+        if (edited !== null) {
+          document = edited;
+          trace({ kind: "refresh", replaced: true, localWrites, blocks: texts.contents.size });
+          return;
+        }
+        structuralDirty = true;
+      }
+    }
+    structuralDirty = false;
+    dirtyTexts.clear();
     const snapshot = await readEditor(field);
     if (closed) return;
     state = snapshot.state;

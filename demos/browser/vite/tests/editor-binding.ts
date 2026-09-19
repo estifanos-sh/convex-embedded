@@ -15,12 +15,26 @@ vi.mock("@blocknote/core", async (importOriginal) => {
 import { createEditorField } from "./editor.fixture";
 import { openEditorBinding, readEditor } from "./testkit/editor";
 import { initializeEditor } from "../src/lib/editor";
-import { nativeEditorDocument } from "../src/lib/editor-extension";
+import {
+  nativeEditorDocument,
+  replaceNativeEditorBlockContents,
+} from "../src/lib/editor-extension";
 function port() {
   let editor: any;
   let mounted: any;
   let replacements = 0;
+  let edits = 0;
   return {
+    edit(contents: any) {
+      edits++;
+      return editor.exec((state: any, dispatch: any) => {
+        mounted = replaceNativeEditorBlockContents({ state, dispatch }, contents);
+        return true;
+      })
+        ? mounted
+        : null;
+    },
+    edits: () => edits,
     current() {
       return mounted ?? editor.prosemirrorState.doc;
     },
@@ -366,6 +380,54 @@ test("committed remote invalidation rereads native state without writing it back
   model.invalidate();
   await binding.flush();
   expect(target.replacements()).toBe(2);
+  await binding.close();
+});
+
+test("a remote text change read from the journal patches its block alone", async () => {
+  const model = createEditorField();
+  const field = model.bind();
+  let journal: any[] = [];
+  const lists: (string | null)[] = [];
+  const journaled = {
+    ...field,
+    change: {
+      ...field.change,
+      list: async ({ paginationOpts }: any) => {
+        lists.push(paginationOpts.cursor);
+        const page = paginationOpts.cursor === null ? [{ type: "reset" }] : journal;
+        journal = [];
+        return { page, isDone: true, continueCursor: "steady" };
+      },
+    },
+  } as typeof field;
+  const target = port();
+  const binding = await openEditorBinding(journaled, target, initial);
+  const snapshot = await readEditor(model.field);
+  const text = snapshot.state.texts.get("p")!;
+  await field.group.create((group: any) => {
+    group.text.insert({
+      target: text.ref,
+      at: { type: "after", anchor: text.scalars[0] },
+      text: "remote",
+    });
+    return null;
+  });
+  journal = [
+    {
+      type: "text",
+      origin: { type: "import" },
+      container: { kind: "text", ref: { id: text.ref, kind: "text" } },
+    },
+  ];
+  const readsBefore = model.reads.length;
+  model.invalidate();
+  await binding.flush();
+
+  expect(lists).toEqual([null, "steady"]);
+  expect(target.editor().document[0].content[0].text).toBe("Aremote🧪");
+  expect(target.replacements()).toBe(1);
+  expect(target.edits()).toBe(1);
+  expect(model.reads.slice(readsBefore)).toEqual(["container.get", "list"]);
   await binding.close();
 });
 

@@ -395,14 +395,19 @@ const textScalar = <S>(input: unknown): TextScalar<S> => {
   return Object.freeze({ id: scalarId<S>(object.id), value: string(object.value, "text") });
 };
 const textMark = <S>(input: unknown): TextMark<S> => mapEntry<S>(input);
-const textRun = <S>(input: unknown): TextRun<S> => {
+// The journal records a run's text and scalars; a materialized read also carries its marks.
+const changedText = <S>(input: unknown): Omit<TextRun<S>, "marks"> => {
   const object = fields(input, "text run");
   return Object.freeze({
     text: string(object.text, "text"),
     scalarIds: list(scalarId<S>, "scalar identities")(object.scalarIds),
-    marks: list(textMark<S>, "text marks")(object.marks),
   });
 };
+const textRun = <S>(input: unknown): TextRun<S> =>
+  Object.freeze({
+    ...changedText<S>(input),
+    marks: list(textMark<S>, "text marks")(fields(input, "text run").marks),
+  });
 const activity = (input: unknown): Activity =>
   input === null || input === "active" || input === "dormant" ? input : invalid("activity");
 /** A failure cause as a listener may keep it: a bounded message and an optional code. */
@@ -417,10 +422,11 @@ export function cause(input: unknown): { code?: string; message: string } {
 const changedContainer = <S>(input: unknown): ChangedContainer<S> => {
   const object = fields(input, "changed container");
   const containerKind = kind(object.kind);
-  const ref = nullable(identity<S, never>)(object.ref);
+  const ref = object.ref === null || object.ref === undefined ? null : fields(object.ref, "ref");
   return Object.freeze({
     kind: containerKind,
-    ref: ref === null ? null : Object.freeze({ id: ref, kind: containerKind }),
+    ref:
+      ref === null ? null : Object.freeze({ id: identity<S, never>(ref.id), kind: kind(ref.kind) }),
   });
 };
 const origin = <S>(input: unknown): MaterializedChange<S>["origin"] => {
@@ -511,7 +517,7 @@ function change<S>(input: unknown): MaterializedChange<S> {
         left: nullable(scalarId<S>)(object.left),
         right: nullable(scalarId<S>)(object.right),
         removed: list(scalarId<S>, "removed scalars")(object.removed),
-        values: list(textRun<S>, "text values")(object.values),
+        values: list(changedText<S>, "text values")(object.values),
       });
     case "textMark": {
       const markKey = string(object.key, "mark key");

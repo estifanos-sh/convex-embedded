@@ -1,12 +1,12 @@
 use sha2::{Digest, Sha256};
 use turso_core::Value;
 
-use super::{blob_at, int_at, text_at, text_value, EmbeddedStore};
-use crate::error::StorageError;
+use super::{blob_at, int_at, lock, text_at, text_value, EmbeddedStore};
 use crate::field::{
     MergeChangePage, MergeChangeVersion, CHANGE_PAGE_ITEM_LIMIT, CHANGE_RETAINED_BYTE_LIMIT,
     CHANGE_RETAINED_VERSION_LIMIT, CHANGE_VERSION_BYTE_LIMIT,
 };
+use crate::error::StorageError;
 use crate::sql;
 
 const CHANGE_TRIM_STRIDE: i64 = 64;
@@ -270,14 +270,59 @@ impl EmbeddedStore {
                 "merge change cursor version is no longer retained".to_owned(),
             ));
         }
+        // Drained, and the cursor says where the next version will land: a reader that keeps it
+        // resumes here when the field moves, instead of starting over from a baseline.
+        let next_version = manifest
+            .version
+            .checked_add(1)
+            .ok_or_else(|| StorageError::Unsatisfiable("CRDT change version overflow".to_owned()))?
+            .max(version);
         Ok(MergeChangePage {
             page,
             is_done: true,
-            continue_cursor: String::new(),
+            continue_cursor: merge::change::encode_change_cursor(
+                cursor_scope,
+                &merge::change::ChangeCursor {
+                    version: u64::try_from(next_version).map_err(|_| {
+                        StorageError::Unsatisfiable("CRDT change version is invalid".to_owned())
+                    })?,
+                    phase: merge::change::ChangeCursorPhase::Steady { ordinal: 0 },
+                },
+            )
+            .map_err(StorageError::Unsatisfiable)?,
         })
     }
 
     fn merge_change_baseline_items_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        manifest: &crate::types::MergeFieldManifest,
+        version: i64,
+    ) -> Result<std::sync::Arc<Vec<merge::change::ChangeItem>>, StorageError> {
+        let key = super::ChangeBaselineKey {
+            table: table.to_owned(),
+            row_id: row_id.to_owned(),
+            field: field.to_owned(),
+            kind: manifest.kind,
+            epoch: manifest.epoch,
+            version,
+        };
+        if let Some((_, items)) = lock(&self.change_baseline_cache)
+            .as_ref()
+            .filter(|(cached, _)| *cached == key)
+        {
+            return Ok(std::sync::Arc::clone(items));
+        }
+        let items = std::sync::Arc::new(
+            self.merge_change_baseline_derive_unlocked(table, row_id, field, manifest, version)?,
+        );
+        *lock(&self.change_baseline_cache) = Some((key, std::sync::Arc::clone(&items)));
+        Ok(items)
+    }
+
+    fn merge_change_baseline_derive_unlocked(
         &self,
         table: &str,
         row_id: &str,
@@ -1005,7 +1050,12 @@ fn native_change_address_token(
         reference: address
             .reference
             .as_deref()
-            .map(|id| native_identity_token(scope, id, merge::token::IdentityKind::Container))
+            .map(|id| {
+                Ok::<_, StorageError>(crate::field::MergeChangeReference {
+                    id: native_identity_token(scope, id, merge::token::IdentityKind::Container)?,
+                    kind: address.kind,
+                })
+            })
             .transpose()?,
     })
 }
@@ -1744,12 +1794,13 @@ mod tests {
             68
         );
         assert_eq!(
-            item["page"][0]["owners"][0]["ref"]["bytes"]
+            item["page"][0]["owners"][0]["ref"]["id"]["bytes"]
                 .as_array()
                 .unwrap()
                 .len(),
             66
         );
+        assert_eq!(item["page"][0]["owners"][0]["ref"]["kind"], "map");
         assert_eq!(
             item["page"][0]["values"][0]["scalarIds"][0]["bytes"]
                 .as_array()

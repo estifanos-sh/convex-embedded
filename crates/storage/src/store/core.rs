@@ -128,6 +128,7 @@ impl EmbeddedStore {
             merge_writer_reserved: Mutex::new(FxHashMap::default()),
             merge_writer_staged: Mutex::new(Vec::new()),
             hydrated_field_staged: Mutex::new(Vec::new()),
+            change_baseline_cache: Mutex::new(None),
             hydrations: std::sync::atomic::AtomicUsize::new(0),
             candidate_seed_source: Mutex::new(None),
             wal_checkpoint_due: super::AtomicBool::new(false),

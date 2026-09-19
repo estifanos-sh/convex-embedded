@@ -1,0 +1,99 @@
+import { temporaryPath as tmp } from "../testkit/runtime";
+import { describe, expect, test } from "vitest";
+
+import { createWriter, tables } from "../../src/runtime/database";
+import { openNativeFieldBackend } from "../../src/runtime/field";
+import { bindField } from "../../src/merge/binding";
+import type { StoreSchema } from "../../src/storage/types";
+import { getTimerTime } from "../../src/lib/time";
+import { native, nativeModule, openNativeStore } from "../testkit/native";
+import { branded } from "../testkit/id";
+import { first as head } from "../testkit/value";
+
+const rootSchema: StoreSchema = {
+  hash: "4".repeat(64),
+  tables: [
+    {
+      name: "roots",
+      placement: "replicated",
+      columns: [],
+      indexes: [],
+      mergeFields: [{ field: "doc", kind: "doc", projection: { type: "object", value: {} } }],
+    },
+  ],
+};
+
+describe("native change journal", () => {
+  test("an editor-shaped document pages its journal from the baseline to a resumable cursor", async () => {
+    const store = await openNativeStore(nativeModule().Store, tmp("native_journal.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000009";
+    await store.commit({
+      deletes: [],
+      docWrites: [
+        { table: "roots", id: rowId, data: { doc: {} }, cols: {}, creationTime: getTimerTime() },
+      ],
+      freshIds: [{ table: "roots", id: rowId }],
+      idMappings: [
+        {
+          table: "roots",
+          localId: rowId,
+          convexId: "roots:journal",
+          mapping: "mapped",
+          createdTime: 1,
+          updatedTime: 1,
+        },
+      ],
+    });
+    const apply = async (update: ArrayBuffer) => {
+      const writer = createWriter(store, tables(rootSchema));
+      await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
+      await store.commit(writer.batch());
+    };
+    const doc = bindField(
+      await openNativeFieldBackend(
+        native(store),
+        { table: "roots", rowId, field: "doc", kind: "doc" },
+        apply,
+      ),
+      "map",
+    );
+    const { result: text } = await doc.group.create((author) => {
+      const tree = author.container.create("tree");
+      author.map.assign({ target: author.root, key: "blocks", value: tree });
+      const block = author.container.create("map");
+      author.tree.insert({ target: tree, parent: null, at: { type: "end" }, value: block });
+      const text = author.container.create("text");
+      author.map.assign({ target: block, key: "content", value: text });
+      author.map.assign({ target: block, key: "type", value: "paragraph" });
+      author.text.insert({ target: text, at: { type: "end" }, text: "hello" });
+      return text;
+    });
+    await doc.flush();
+
+    const first = await doc.change.list({ paginationOpts: { numItems: 64, cursor: null } });
+    expect(first.isDone).toBe(true);
+    expect(first.continueCursor).not.toBe("");
+    const types = first.page.map((item) => item.type);
+    expect(types).toContain("text");
+
+    const idle = await doc.change.list({
+      paginationOpts: { numItems: 64, cursor: first.continueCursor },
+    });
+    expect(idle.page).toEqual([]);
+    expect(idle.isDone).toBe(true);
+
+    await doc.group.create((author) => {
+      author.text.insert({ target: text, at: { type: "end" }, text: "!" });
+      return null;
+    });
+    await doc.flush();
+    const next = await doc.change.list({
+      paginationOpts: { numItems: 64, cursor: idle.continueCursor },
+    });
+    expect(next.page.map((item) => item.type)).toEqual(["text"]);
+    expect(head(next.page).container.ref?.id.key).toBe(text.key);
+    expect(head(next.page).origin.type).toBe("authoring");
+    await doc.close();
+  });
+});

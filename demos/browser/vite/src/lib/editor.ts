@@ -32,7 +32,7 @@ export function equalEditorStatus(a: EditorStatus, b: EditorStatus): boolean {
 type Token = PlanToken;
 type Ref<K extends "map" | "text" | "tree"> = { id: Token; kind: K };
 type Scalar = { operationId: Token; scalarOffset: number };
-type Inline = Exclude<Block["content"], undefined | { type: "tableContent" }>;
+export type Inline = Exclude<Block["content"], undefined | { type: "tableContent" }>;
 type TableContent = Extract<NonNullable<Block["content"]>, { type: "tableContent" }>;
 type Cell = TableContent["rows"][number]["cells"][number];
 type Target<K extends "map" | "text" | "tree"> = PlanTarget<K>;
@@ -506,6 +506,37 @@ export function editorTransactionTextTargets(
     } else if (JSON.stringify(oldContent) !== JSON.stringify(newContent)) return null;
   }
   return targets;
+}
+
+/**
+ * Re-read the inline content of the top-level blocks whose text container is in `containers`,
+ * and rebind their scalars. A text container that belongs to a table cell is not a block of its
+ * own, and one this state has never read belongs to a block it has not seen; a change to either
+ * is reported as structural instead, and the caller re-reads the document.
+ */
+export async function readEditorTexts(
+  field: EditorField,
+  state: EditorState,
+  containers: ReadonlySet<string>,
+): Promise<{ contents: Map<string, Inline>; structural: boolean }> {
+  const keys: string[] = [];
+  let matched = 0;
+  let structural = false;
+  for (const [key, binding] of state.texts) {
+    if (!containers.has(binding.ref.key)) continue;
+    matched++;
+    if (state.blocks.has(key)) keys.push(key);
+    else structural = true;
+  }
+  if (matched < containers.size) structural = true;
+  const contents = new Map<string, Inline>();
+  await Promise.all(
+    keys.map(async (key) => {
+      const ref = required(state.texts, key).ref;
+      contents.set(key, await readInline(field, { id: ref, kind: "text" }, key, state));
+    }),
+  );
+  return { contents, structural };
 }
 
 export async function refreshEditorTextBindings(

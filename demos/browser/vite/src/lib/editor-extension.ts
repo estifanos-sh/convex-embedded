@@ -1,6 +1,12 @@
-import { blockToNode, createExtension, type Block } from "@blocknote/core";
+import {
+  blockToNode,
+  createExtension,
+  inlineContentToNodes,
+  type Block,
+  type PartialInlineContent,
+} from "@blocknote/core";
 import { EditorState, Plugin, Selection, type Transaction } from "prosemirror-state";
-import type { Node } from "prosemirror-model";
+import { Fragment, type Node } from "prosemirror-model";
 
 const remoteReplacement = "convexEmbedded.nativeEditorReplacement";
 type Batch = readonly Transaction[];
@@ -87,6 +93,48 @@ export function replaceNativeEditorDocument(
     .replaceWith(0, view.state.doc.content.size, group)
     .setMeta(remoteReplacement, true)
     .setMeta("addToHistory", false);
+  const restored = caret === null ? null : caretIn(transaction.doc, caret);
+  if (restored !== null)
+    transaction.setSelection(Selection.near(transaction.doc.resolve(restored)));
+  view.dispatch(transaction);
+  return view.state.doc;
+}
+
+/**
+ * Replace the inline content of the blocks in `contents`, by block id, and keep the caret where
+ * the writer left it. A remote edit to one paragraph touches that paragraph's node alone; the
+ * rest of the document is not rebuilt, and the caret is restored the way a whole replacement
+ * restores it — by block and offset — so a change in the writer's own block lands nearby.
+ */
+export function replaceNativeEditorBlockContents(
+  view: { state: EditorState; dispatch(transaction: Transaction): void },
+  contents: ReadonlyMap<string, PartialInlineContent<any, any>>,
+): Node | null {
+  const targets: { id: string; from: number; to: number; type: string }[] = [];
+  view.state.doc.descendants((node, pos) => {
+    if (node.type.name !== "blockContainer") return true;
+    const id = node.attrs["id"];
+    const content = node.firstChild;
+    if (typeof id === "string" && contents.has(id) && content?.isTextblock)
+      targets.push({
+        id,
+        from: pos + 2,
+        to: pos + 1 + content.nodeSize - 1,
+        type: content.type.name,
+      });
+    return true;
+  });
+  if (targets.length !== contents.size) return null;
+  const caret = caretOf(view.state);
+  const transaction = view.state.tr.setMeta(remoteReplacement, true).setMeta("addToHistory", false);
+  for (const target of targets.sort((a, b) => b.from - a.from)) {
+    const nodes = Fragment.from(
+      inlineContentToNodes(contents.get(target.id)!, view.state.schema, target.type),
+    );
+    if (view.state.doc.slice(target.from, target.to).content.eq(nodes)) continue;
+    transaction.replaceWith(target.from, target.to, nodes);
+  }
+  if (!transaction.docChanged) return view.state.doc;
   const restored = caret === null ? null : caretIn(transaction.doc, caret);
   if (restored !== null)
     transaction.setSelection(Selection.near(transaction.doc.resolve(restored)));

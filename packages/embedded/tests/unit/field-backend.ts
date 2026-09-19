@@ -684,7 +684,10 @@ test("native change pages keep change tags distinct from tagged field values", a
           version: "12",
           isLast: true,
           origin: { type: "baseline" },
-          container: { kind: "tree", ref: { bytes: [3], key: "ci_container" } },
+          container: {
+            kind: "tree",
+            ref: { id: { bytes: [3], key: "ci_container" }, kind: "tree" },
+          },
           owners: [{ kind: "map", ref: null }],
           state: "dormant",
         },

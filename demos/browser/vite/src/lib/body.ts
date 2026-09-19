@@ -11,6 +11,7 @@ import type { EditorField } from "./editor";
 import {
   nativeEditorDocument,
   nativeEditorOptions,
+  replaceNativeEditorBlockContents,
   replaceNativeEditorDocument,
 } from "./editor-extension";
 
@@ -64,6 +65,11 @@ function createBodySession(
       const mounted = view.read();
       if (mounted === null) throw new Error("Body editor view is not mounted.");
       return replaceNativeEditorDocument(mounted, document);
+    },
+    edit: (contents) => {
+      const mounted = view.read();
+      if (mounted === null) throw new Error("Body editor view is not mounted.");
+      return replaceNativeEditorBlockContents(mounted, contents);
     },
     trace: (event) => {
       const sink = (globalThis as { __demoBodyTrace?: unknown[] }).__demoBodyTrace;

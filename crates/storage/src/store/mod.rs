@@ -682,10 +682,24 @@ pub struct EmbeddedStore {
     /// visible to the rest of the transaction and stay if it commits; a rollback removes exactly
     /// them, so the cache only ever describes durable versions.
     hydrated_field_staged: Mutex<Vec<crate::field::HydratedFieldKey>>,
+    /// The last change baseline derived, by field and version: a reader pages through one
+    /// baseline in several reads, and deriving it once per page would cost the whole field each
+    /// time.
+    change_baseline_cache: Mutex<Option<(ChangeBaselineKey, Arc<Vec<merge::change::ChangeItem>>)>>,
     /// Full hydrations performed, so a test can prove a path served from the cache.
     hydrations: std::sync::atomic::AtomicUsize,
     candidate_seed_source: Mutex<Option<Arc<StoreSchema>>>,
     wal_checkpoint_due: AtomicBool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ChangeBaselineKey {
+    table: String,
+    row_id: String,
+    field: String,
+    kind: crate::types::MergeFieldKind,
+    epoch: i64,
+    version: i64,
 }
 
 fn durable_doc_data(table: &TableDef, data: &str, keep: &[String]) -> Result<String, StorageError> {
