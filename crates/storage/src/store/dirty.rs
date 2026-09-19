@@ -1,5 +1,5 @@
 use super::{
-    durable_doc_data, is_fresh_id, lock, map_json_path, parse_json_row, row_to_dirty_head,
+    durable_doc_data, is_fresh_id, lock, map_json_path, millis, parse_json_row, row_to_dirty_head,
     set_json_path, sql, text_value, wall_ms, ControlFlow, DirtyHead, DirtyHeadDebug, EmbeddedStore,
     MergeField, RevKey, RowChangeOp, RowKey, StorageError, TableDef, Value, WriteBatch,
 };
@@ -54,7 +54,7 @@ impl EmbeddedStore {
         batch: &WriteBatch,
     ) -> Result<(), StorageError> {
         let logical_clock = lock(&self.clock).now(wall_ms()?);
-        let now_ms = logical_clock as i64;
+        let now_ms = millis(logical_clock);
         for doc_write in &batch.doc_writes {
             self.write_dirty_head_unlocked(
                 &RowKey {

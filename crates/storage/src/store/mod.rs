@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use turso_core::Value;
 
-use crate::clock::{wall_ms, wall_ns, Clock};
+use crate::clock::{millis, wall_ms, wall_ns, Clock};
 use crate::driver::TursoDriver;
 use crate::error::StorageError;
 use crate::sql;
@@ -820,7 +820,7 @@ use validate::{
 use helpers::row_to_rev_frontier;
 use helpers::{
     append_doc, append_f64, append_json_string, blob_at, changed_tables, cols_are_in_table_order,
-    combine_rollback, commit_seq_key, create_replica_id, hex, int_at, is_built_in_index,
+    combine_rollback, commit_seq_key, count, create_replica_id, hex, int_at, is_built_in_index,
     is_data_only_id, is_fresh_id, is_local_document_id_for_table, is_valid_ident, key_positions,
     lock, lock_key, materialized_row, max_commit_seq_params, optional_int_at, optional_text_at,
     order_col_value_at, path_lock, physical_index_columns, projection_logical_clock, real_at,

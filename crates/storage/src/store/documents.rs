@@ -2,7 +2,7 @@ use super::{
     append_doc, append_f64, append_json_string, changed_tables, cols_are_in_table_order,
     combine_rollback, compile_count, compile_page_read, decode_cursor, durable_doc_data,
     encode_cursor, hex, int_at, is_data_only_id, is_valid_ident, key_positions, lock,
-    materialized_row, order_col_value_at, origin_key, read_count_key, read_count_params,
+    materialized_row, millis, order_col_value_at, origin_key, read_count_key, read_count_params,
     read_page_key, read_page_params, read_page_shape, real_at, resolve_pending_commit_ts,
     row_changes, sql, text_at, text_ref_at, text_value, validate_ident,
     validate_table_commit_source, wall_ms, wall_ns, Arc, ColValue, CommitOptions, CommitResult,
@@ -135,7 +135,7 @@ impl EmbeddedStore {
             state
                 .logical_clock
                 .is_finite()
-                .then_some(state.logical_clock as i64)
+                .then_some(millis(state.logical_clock))
         }))
     }
 
@@ -338,7 +338,7 @@ impl EmbeddedStore {
                     let local_id = text_at(row, 0)?;
                     let logical_clock = real_at(row, 1)?;
                     if logical_clock.is_finite() {
-                        versions.insert(local_id, logical_clock as i64);
+                        versions.insert(local_id, millis(logical_clock));
                     }
                     Ok(())
                 },
@@ -538,7 +538,7 @@ impl EmbeddedStore {
                 },
                 RowChangeOp::Write,
                 result.commit_seq,
-                logical_clock as i64,
+                millis(logical_clock),
                 logical_clock,
                 fresh,
             )?;

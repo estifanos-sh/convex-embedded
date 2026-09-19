@@ -1,5 +1,5 @@
 use super::{
-    lock, row_to_file_metadata, row_to_id_mapping, sql, text_value, wall_ms, EmbeddedStore,
+    lock, millis, row_to_file_metadata, row_to_id_mapping, sql, text_value, wall_ms, EmbeddedStore,
     FileMetadata, FileStore, IdMapping, IdMappingContent, OriginKind, PendingUpload, StorageError,
     UploadLease, Value,
 };
@@ -42,7 +42,7 @@ impl EmbeddedStore {
     }
 
     pub fn file_delete(&self, storage_id: &str) -> Result<(), StorageError> {
-        let now = wall_ms()? as i64;
+        let now = millis(wall_ms()?);
         let _guard = lock(&self.operation_lock);
         let existing = self.driver.run_row(
             sql::replication::read_id_mapping(),

@@ -1,5 +1,5 @@
 use super::{
-    blob_at, cols_are_in_table_order, durable_doc_data, hex, int_at,
+    blob_at, cols_are_in_table_order, count, durable_doc_data, hex, int_at,
     is_local_document_id_for_table, is_sha256_hex, json_array_values_mut, json_bytes, json_decode,
     json_map_str, json_str, lock, merge_effect_reference_encode, merge_hydrated_field_key,
     optional_text_at, origin_key, projection_logical_clock, real_at, record_order,
@@ -499,7 +499,7 @@ impl EmbeddedStore {
                     ],
                     |row| int_at(row, 0),
                 )
-                .map(|value| value.unwrap_or(0).max(0) as usize)
+                .map(count)
         };
         let mutations = range(REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END)?;
         let uploads = self
@@ -508,9 +508,8 @@ impl EmbeddedStore {
                 sql::assets::read_upload_pending(),
                 vec![text_value(&self.identity_key)],
                 |row| int_at(row, 0),
-            )?
-            .unwrap_or(0)
-            .max(0) as usize;
+            )
+            .map(count)?;
         Ok(RemotePending {
             mutations,
             settlements: 0,
@@ -1652,8 +1651,8 @@ impl EmbeddedStore {
                 sql::projections::count_table_projections(),
                 vec![text_value(&self.identity_key), text_value(table)],
                 |row| int_at(row, 0),
-            )?
-            .unwrap_or(0) as usize;
+            )
+            .map(count)?;
         if !members.is_empty() && members.len().saturating_mul(4) >= total {
             return self
                 .remote_table_projection_full_digest_write_unlocked(table, members, owner, digest);

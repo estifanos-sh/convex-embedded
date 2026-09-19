@@ -157,7 +157,7 @@ impl EmbeddedStore {
                 text_value(&after.identity_key),
                 Value::from_i64(after.kind),
                 Value::Blob(after.record_key.clone()),
-                Value::from_i64(page_size as i64),
+                Value::from_i64(sql::page_limit(page_size)?),
             ],
             |row| {
                 records.push(OriginRecord {
@@ -354,7 +354,7 @@ impl EmbeddedStore {
                         },
                         op,
                         commit_seq,
-                        mutation_time as i64,
+                        millis(mutation_time),
                         mutation_time,
                         local_inserts.contains(document_id),
                     )?;

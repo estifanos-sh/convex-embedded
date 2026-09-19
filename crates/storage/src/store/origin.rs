@@ -101,7 +101,7 @@ impl EmbeddedStore {
             text_value(after.identity_key),
             Value::from_i64(after.kind),
             Value::Blob(after.record_key),
-            Value::from_i64(page_size as i64),
+            Value::from_i64(sql::page_limit(page_size)?),
         ];
         self.driver
             .run_rows(sql::bootstrap::READ_ORIGIN, params, |row| {

@@ -93,6 +93,11 @@ pub(crate) fn path_lock(path: &str) -> Arc<Mutex<()>> {
 pub(crate) fn commit_seq_key(path_key: &str, identity_key: &str) -> String {
     format!("{path_key}\0{identity_key}")
 }
+/// A `COUNT(*)` row as a count; a missing or negative value counts as nothing.
+pub(crate) fn count(value: Option<i64>) -> usize {
+    usize::try_from(value.unwrap_or(0)).unwrap_or(0)
+}
+
 pub(crate) fn hex(bytes: &[u8]) -> String {
     const LUT: &[u8; 16] = b"0123456789abcdef";
     let mut out = String::with_capacity(bytes.len() * 2);
@@ -270,7 +275,7 @@ pub(crate) fn remote_doc_encode(
     let creation_time = object
         .remove("_creationTime")
         .and_then(|value| value.as_f64())
-        .unwrap_or(now_ms as f64);
+        .unwrap_or(crate::clock::float(now_ms));
     object.remove("_id");
     let cols = crate::field::extract_cols(table, &object)?;
     let data = serde_json::to_string(&serde_json::Value::Object(object)).map_err(|e| {
@@ -718,7 +723,7 @@ pub(crate) fn optional_text_at(row: &Row, i: usize) -> Result<Option<String>, St
 pub(crate) fn real_at(row: &Row, i: usize) -> Result<f64, StorageError> {
     match row.get_value(i) {
         Value::Numeric(Numeric::Float(n)) => Ok(f64::from(*n)),
-        Value::Numeric(Numeric::Integer(n)) => Ok(*n as f64),
+        Value::Numeric(Numeric::Integer(n)) => Ok(crate::clock::float(*n)),
         v => Err(StorageError::Decode {
             expected: "real",
             index: i,

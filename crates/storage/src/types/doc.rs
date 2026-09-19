@@ -37,7 +37,8 @@ impl ColValue {
             ColValue::Integer(n) => {
                 let mut out = Vec::with_capacity(9);
                 out.push(0x02);
-                out.extend_from_slice(&((*n as u64) ^ 0x8000_0000_0000_0000).to_be_bytes());
+                let bits = u64::from_be_bytes(n.to_be_bytes());
+                out.extend_from_slice(&(bits ^ 0x8000_0000_0000_0000).to_be_bytes());
                 out
             }
             ColValue::PendingCommitTs => ColValue::Integer(i64::MAX).encode_key(),
@@ -72,7 +73,9 @@ impl ColValue {
             0x01 => Some(ColValue::Null),
             0x02 => {
                 let raw = u64::from_be_bytes(bytes.get(1..9)?.try_into().ok()?);
-                Some(ColValue::Integer((raw ^ 0x8000_0000_0000_0000) as i64))
+                Some(ColValue::Integer(i64::from_be_bytes(
+                    (raw ^ 0x8000_0000_0000_0000).to_be_bytes(),
+                )))
             }
             0x03 => {
                 let key = u64::from_be_bytes(bytes.get(1..9)?.try_into().ok()?);

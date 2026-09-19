@@ -159,7 +159,7 @@ fn seed_operations(
             None => Vec::new(),
             Some(value) => vec![AuthoredOperation::CountAdd {
                 container: None,
-                delta: format!("{}", value as i64),
+                delta: format!("{}", whole(value, "count seed")?),
             }],
         },
         MergeFieldKind::Set => seed
@@ -213,31 +213,17 @@ fn field_operations(
             // The native count is an exact integer sum. `as i64` would take a fractional delta by
             // truncation and an out-of-range one by saturation, either of which makes the field
             // read as a number nobody added, so both are refused here instead.
-            if delta.fract() != 0.0 {
-                return Err(StorageError::Unsatisfiable(
-                    "count delta must be a whole number".to_owned(),
-                ));
-            }
-            if *delta < i64::MIN as f64 || *delta > i64::MAX as f64 {
-                return Err(StorageError::Unsatisfiable(
-                    "count delta is outside the representable range".to_owned(),
-                ));
-            }
+            let delta = whole(*delta, "count delta")?;
             // The sum, not just the delta: two deltas that are each representable can still leave
             // the range together, and a count that cannot be read back as a number is a field the
             // application can no longer see.
             let current = merge_doc_value(field, MergeFieldKind::Count)?
                 .as_f64()
                 .unwrap_or(0.0);
-            let total = current + *delta;
-            if !total.is_finite() || total < i64::MIN as f64 || total > i64::MAX as f64 {
-                return Err(StorageError::Unsatisfiable(
-                    "count result must be a finite number".to_owned(),
-                ));
-            }
+            whole(current + crate::clock::float(delta), "count result")?;
             Ok(vec![AuthoredOperation::CountAdd {
                 container: None,
-                delta: format!("{}", *delta as i64),
+                delta: format!("{delta}"),
             }])
         }
         (MergeFieldKind::Set, MergeOperation::SetAdd { value_json }) => {
@@ -561,6 +547,28 @@ pub(crate) fn merge_doc_value(
         return Ok(empty_value(kind));
     }
     field.value_json(kind)
+}
+
+// 2^63: the first magnitude i64 cannot hold, and the bound f64 can state exactly.
+const I64_EDGE: f64 = 9_223_372_036_854_775_808.0;
+
+/// A finite whole number within i64 as that integer; `what` names the refused value.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "checked finite, whole, and inside i64 above"
+)]
+fn whole(value: f64, what: &str) -> Result<i64, StorageError> {
+    if !value.is_finite() || value.fract() != 0.0 {
+        return Err(StorageError::Unsatisfiable(format!(
+            "{what} must be a whole number"
+        )));
+    }
+    if value < -I64_EDGE || value >= I64_EDGE {
+        return Err(StorageError::Unsatisfiable(format!(
+            "{what} is outside the representable range"
+        )));
+    }
+    Ok(value as i64)
 }
 
 #[cfg(test)]

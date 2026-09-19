@@ -61,11 +61,35 @@ impl Default for Clock {
 }
 
 /// Wall clock in integer milliseconds since the Unix epoch.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "milliseconds since 1970 stay under f64's 53-bit mantissa for another 280,000 years"
+)]
 pub fn wall_ms() -> Result<f64, StorageError> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| StorageError::Clock)?
         .as_millis() as f64)
+}
+
+/// The whole milliseconds of a clock reading; the sub-millisecond ordering epsilon is dropped.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "a clock reading is whole milliseconds plus an epsilon below one; the epsilon is meant to go"
+)]
+#[must_use]
+pub fn millis(clock: f64) -> i64 {
+    clock as i64
+}
+
+/// A millisecond count as the float the clock and Convex creation times use.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "millisecond counts stay under f64's 53-bit mantissa"
+)]
+#[must_use]
+pub fn float(ms: i64) -> f64 {
+    ms as f64
 }
 
 /// Wall clock in signed nanoseconds since the Unix epoch. Commit timestamps use this only as a

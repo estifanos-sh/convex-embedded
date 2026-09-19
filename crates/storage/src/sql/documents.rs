@@ -257,7 +257,7 @@ pub(crate) fn read_page_params(
     if let Some(values) = cursor_values {
         params.extend(cursor_params(values, &order_columns(&cols)));
     }
-    params.push(Value::from_i64(page_size as i64 + 1));
+    params.push(Value::from_i64(super::page_limit(page_size)? + 1));
     Ok(params)
 }
 

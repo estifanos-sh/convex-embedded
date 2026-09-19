@@ -1,4 +1,13 @@
 pub(crate) mod assets;
+
+/// A page size as the SQL `LIMIT` it binds to.
+pub(crate) fn page_limit(page_size: usize) -> Result<i64, crate::error::StorageError> {
+    i64::try_from(page_size).map_err(|_| {
+        crate::error::StorageError::Unsatisfiable(
+            "page size exceeds the SQL limit range".to_owned(),
+        )
+    })
+}
 pub(crate) mod bootstrap;
 pub(crate) mod core;
 pub(crate) mod documents;

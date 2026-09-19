@@ -1731,10 +1731,11 @@ fn push_integer(output: &mut Vec<u8>, value: &str) -> Result<(), StorageError> {
         return Ok(());
     }
     let magnitude = integer_magnitude(digits)?;
-    if magnitude.len() > 0x7f {
-        return Err(read_error("integer exceeds the binding value bound"));
-    }
-    output.push((if negative { 0x80 } else { 0 }) | magnitude.len() as u8);
+    let width = u8::try_from(magnitude.len())
+        .ok()
+        .filter(|width| *width <= 0x7f)
+        .ok_or_else(|| read_error("integer exceeds the binding value bound"))?;
+    output.push((if negative { 0x80 } else { 0 }) | width);
     output.extend_from_slice(&magnitude);
     Ok(())
 }
@@ -1746,14 +1747,14 @@ fn integer_magnitude(digits: &str) -> Result<Vec<u8>, StorageError> {
             .checked_sub(b'0')
             .filter(|digit| *digit <= 9)
             .ok_or_else(|| read_error("integer is not canonical decimal"))?;
-        let mut carry = u16::from(digit);
+        let mut carry = digit;
         for byte in magnitude.iter_mut().rev() {
-            let next = u16::from(*byte) * 10 + carry;
-            *byte = next as u8;
-            carry = next >> 8;
+            let [low, high] = (u16::from(*byte) * 10 + u16::from(carry)).to_le_bytes();
+            *byte = low;
+            carry = high;
         }
         if carry != 0 {
-            magnitude.insert(0, carry as u8);
+            magnitude.insert(0, carry);
         }
     }
     Ok(magnitude)
@@ -1903,6 +1904,10 @@ mod tests {
         }
     }
 
+    fn size(value: &serde_json::Value) -> usize {
+        usize::try_from(value.as_u64().unwrap()).unwrap()
+    }
+
     fn scoped_position(value: &PositionTokenValue) -> MergeToken {
         let bytes = encode_position_token(value).expect("position token encodes");
         MergeToken {
@@ -1924,11 +1929,11 @@ mod tests {
         let reader =
             MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 9, [0x55; 32]);
         for case in cases {
-            let item_count = case["itemCount"].as_u64().unwrap() as usize;
-            let item_bytes = case["itemBytes"].as_u64().unwrap() as usize;
+            let item_count = size(&case["itemCount"]);
+            let item_bytes = size(&case["itemBytes"]);
             let last_item_bytes = case["lastItemBytes"]
                 .as_u64()
-                .map_or(item_bytes, |value| value as usize);
+                .map_or(item_bytes, |value| usize::try_from(value).unwrap());
             let values = (0..item_count)
                 .map(|index| {
                     bytes_value(if index + 1 == item_count {
@@ -1948,16 +1953,13 @@ mod tests {
                     },
                 )
                 .expect("registered page is admitted");
-            assert_eq!(
-                page.page.len(),
-                case["expectedItems"].as_u64().unwrap() as usize
-            );
+            assert_eq!(page.page.len(), size(&case["expectedItems"]));
             assert_eq!(
                 page.page
                     .iter()
                     .map(|item| item.binding_bytes().unwrap().len())
                     .sum::<usize>(),
-                case["expectedBytes"].as_u64().unwrap() as usize
+                size(&case["expectedBytes"])
             );
             assert_eq!(
                 !page.continue_cursor.is_empty(),

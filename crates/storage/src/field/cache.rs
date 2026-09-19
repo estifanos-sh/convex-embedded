@@ -106,6 +106,7 @@ impl<T> HydratedFieldCache<T> {
         self.used_bytes = 0;
     }
 
+    #[cfg(any(test, feature = "testkit"))]
     #[must_use]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()

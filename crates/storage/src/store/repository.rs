@@ -2,7 +2,7 @@
 use super::FAIL_NEXT_MERGE_PUBLISH;
 use super::{
     blob_at, hex, int_at, json_decode, lock, merge_checkpoint_content_matches,
-    merge_checkpoint_fold_advances, merge_hydrated_field_key, merge_hydration_effects,
+    merge_checkpoint_fold_advances, merge_hydrated_field_key, merge_hydration_effects, millis,
     optional_text_at, parse_json_row, read_json_path, sql, text_at, text_value,
     validate_merge_checkpoint, validate_merge_effect, validate_merge_manifest,
     validate_merge_repository_key, wall_ms, Digest, EmbeddedStore, MergeField, MergeOp, Sha256,
@@ -107,7 +107,7 @@ impl EmbeddedStore {
                             .as_ref()
                             .map_or(Value::Null, text_value)
                     }),
-                Value::from_i64(wall_ms()? as i64),
+                Value::from_i64(millis(wall_ms()?)),
             ],
         )?;
         Ok(true)
@@ -604,7 +604,9 @@ impl EmbeddedStore {
                 &mut doc,
                 field.kind,
                 replica_id,
-                manifest.as_ref().map_or(0, |value| value.epoch) as u64,
+                u64::try_from(manifest.as_ref().map_or(0, |value| value.epoch)).map_err(|_| {
+                    StorageError::Unsatisfiable("merge manifest epoch is negative".to_owned())
+                })?,
                 None,
                 &intent,
             )?;
