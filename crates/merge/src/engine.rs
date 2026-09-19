@@ -496,9 +496,8 @@ impl Engine {
 
     #[must_use]
     pub fn ordinary_group_visibility(&self, target: &crate::GroupId) -> Option<bool> {
-        let bytes = target.as_bytes();
-        let actor = crate::bytes::hex(&bytes[..16]);
-        let counter = u64::from_be_bytes(bytes[16..].try_into().expect("group counter width"));
+        let actor = crate::bytes::hex(target.actor().as_bytes());
+        let counter = target.counter();
         self.contains_ordinary_group(target).then(|| {
             self.controls
                 .get(&format!("{actor}:{counter}"))

@@ -14,6 +14,7 @@ use std::{
 
 use serde_json::{json, Value};
 
+use crate::protocol::TextMarkAffinity;
 use crate::{token::PositionAffinity, ScalarId};
 
 use super::{
@@ -47,20 +48,16 @@ impl MarkWindow {
     /// Build the window from the author's own visible run and the affinities it carries.
     pub(super) fn frozen(
         targets: &[String],
-        affinity: (MarkBoundaryAffinity, MarkBoundaryAffinity),
+        (first, last): (&str, &str),
+        affinity: TextMarkAffinity,
         neighbours: (Option<String>, Option<String>),
     ) -> Self {
-        let first = targets.first().cloned().expect("validated mark start");
-        let last = targets
-            .last()
-            .cloned()
-            .expect("validated nonempty mark range");
-        let start = match affinity.0 {
-            MarkBoundaryAffinity::Fixed => StartBound::At(first),
+        let start = match affinity.start {
+            MarkBoundaryAffinity::Fixed => StartBound::At(first.to_owned()),
             MarkBoundaryAffinity::Expand => StartBound::After(neighbours.0),
         };
-        let end = match affinity.1 {
-            MarkBoundaryAffinity::Fixed => EndBound::Through(last),
+        let end = match affinity.end {
+            MarkBoundaryAffinity::Fixed => EndBound::Through(last.to_owned()),
             MarkBoundaryAffinity::Expand => EndBound::Before(neighbours.1),
         };
         Self {

@@ -65,20 +65,20 @@ impl TreeState {
                 continue;
             }
             let Operation::TreeInsert { value, .. } = topology.inserts[node].operation() else {
-                unreachable!("a node is introduced by its insert")
+                continue;
             };
             let children = topology
                 .children
                 .get(node)
                 .into_iter()
                 .flatten()
-                .map(|child| built.remove(child).expect("child was built first"))
+                .filter_map(|child| built.remove(child))
                 .collect::<Vec<_>>();
             let mut observed = Map::new();
             observed.insert("id".to_owned(), Value::String(node.to_owned()));
             observed.insert(
                 "value".to_owned(),
-                serde_json::to_value(value).expect("a canonical value serializes"),
+                serde_json::to_value(value).unwrap_or(Value::Null),
             );
             observed.insert("children".to_owned(), Value::Array(children));
             built.insert(node, Value::Object(observed));
@@ -86,7 +86,7 @@ impl TreeState {
         let roots = topology
             .roots
             .iter()
-            .map(|node| built.remove(node).expect("root was built"))
+            .filter_map(|node| built.remove(node))
             .collect::<Vec<_>>();
         let mut observed = Map::new();
         observed.insert("kind".to_owned(), Value::String("tree".to_owned()));

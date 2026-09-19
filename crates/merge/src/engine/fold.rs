@@ -356,11 +356,13 @@ impl Engine {
                 if self.windows.contains_key(id) {
                     return;
                 }
-                let affinity = affinity.expect("validated mark affinity");
+                let Some((affinity, bounds)) = affinity.zip(mark_bounds(scalar_ids)) else {
+                    return;
+                };
                 let window = if fast && self.active.contains(container_id) {
-                    self.frozen_window(container_id, scalar_ids, affinity)
+                    self.frozen_window(container_id, scalar_ids, bounds, affinity)
                 } else {
-                    view::mark_window(self, op)
+                    view::mark_window(self, op, scalar_ids, bounds, affinity)
                 };
                 self.windows.insert(id.clone(), Arc::new(window));
             }
@@ -386,16 +388,20 @@ impl Engine {
         &self,
         container_id: &str,
         scalar_ids: &[String],
+        (first, last): (&str, &str),
         affinity: TextMarkAffinity,
     ) -> super::MarkWindow {
-        let first = scalar_ids.first().expect("validated mark start");
-        let last = scalar_ids.last().expect("validated nonempty mark range");
         let neighbours = match self.slots.get(container_id).map(|slot| &slot.out) {
             Some(KindState::Text(state)) => state.neighbours(first, last).unwrap_or((None, None)),
             _ => (None, None),
         };
-        super::MarkWindow::frozen(scalar_ids, (affinity.start, affinity.end), neighbours)
+        super::MarkWindow::frozen(scalar_ids, (first, last), affinity, neighbours)
     }
+}
+
+/// The first and last scalar a mark names, or `None` for a mark naming nothing.
+pub(super) fn mark_bounds(scalar_ids: &[String]) -> Option<(&str, &str)> {
+    Some((scalar_ids.first()?.as_str(), scalar_ids.last()?.as_str()))
 }
 
 /// The delivered group a context leaf names, spelled as the engine keys groups.
