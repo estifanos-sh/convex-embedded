@@ -1384,8 +1384,28 @@ async fn a_resident_actor_serves_commands_through_its_handle_until_it_is_closed(
     ));
 }
 
+/// A clock the test advances by hand, so idle windows are exact rather than slept through.
+#[derive(Clone, Default)]
+struct StepClock(Arc<std::sync::atomic::AtomicU64>);
+
+impl StepClock {
+    fn advance(&self, ms: u64) {
+        self.0.fetch_add(ms, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl crate::RemoteClock for StepClock {
+    fn monotonic_ms(&self) -> u64 {
+        self.0.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn now_ms(&self) -> RemoteResult<i64> {
+        Ok(i64::try_from(self.monotonic_ms()).unwrap_or(i64::MAX))
+    }
+}
+
 #[tokio::test]
-async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress() {
+async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress_once_idle() {
     let store = test_store("remote-browser-settlement-pending.db");
     store
         .remote_push_envelope_write("settled", 1, &replay_envelope_json("settled", 1), 1)
@@ -1399,11 +1419,12 @@ async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress() {
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
+    let clock = StepClock::default();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
         store,
         transport,
-        SystemRemoteClock::default(),
+        clock.clone(),
     );
     driver.connected = true;
     let pushed = driver.doc_push().await.unwrap();
@@ -1424,33 +1445,42 @@ async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress() {
 
     assert_eq!(tick.push_accepted, 1);
     assert_eq!(tick.pending, Some(RemotePending::default()));
-    let request_ids = trace
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .sent
-        .iter()
-        .filter_map(|message| match message {
-            ClientMessage::Mutation { request_id, .. } => Some(*request_id),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(request_ids, vec![0, 1]);
+    let request_ids = |trace: &Arc<Mutex<TransportTrace>>| {
+        trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sent
+            .iter()
+            .filter_map(|message| match message {
+                ClientMessage::Mutation { request_id, .. } => Some(*request_id),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // The push carried consumed sequence 0 and its own settlement is now consumed; the lane
+    // just settled, so the report waits for it to go idle.
+    assert_eq!(request_ids(&trace), vec![0]);
+    assert_eq!(driver.last_reported_consumed_seq, Some(0));
 
+    clock.advance(super::PROGRESS_IDLE_MS - 1);
     driver
         .pull_ready_interruptible(false, || false)
         .await
         .unwrap();
-    let request_ids = trace
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .sent
-        .iter()
-        .filter_map(|message| match message {
-            ClientMessage::Mutation { request_id, .. } => Some(*request_id),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(request_ids, vec![0, 1]);
+    assert_eq!(request_ids(&trace), vec![0]);
+
+    clock.advance(1);
+    driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
+    assert_eq!(request_ids(&trace), vec![0, 1]);
+    driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
+    assert_eq!(request_ids(&trace), vec![0, 1]);
+    assert_eq!(driver.last_reported_consumed_seq, Some(1));
 }
 
 #[tokio::test]
@@ -1479,7 +1509,7 @@ async fn a_progress_report_on_the_wire_never_holds_up_a_push_settlement() {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .auto_respond_to_mutations = false;
-    driver.dispatch_consumed_progress().unwrap();
+    driver.dispatch_consumed_progress(false).unwrap();
     assert!(driver.inflight_progress.is_some());
 
     let tick = driver
@@ -1489,7 +1519,7 @@ async fn a_progress_report_on_the_wire_never_holds_up_a_push_settlement() {
     assert_eq!(tick.push_accepted, 1);
     assert_eq!(tick.settlements.len(), 1);
     assert!(driver.inflight_progress.is_some());
-    assert_eq!(driver.last_reported_consumed_seq, None);
+    assert_eq!(driver.last_reported_consumed_seq, Some(0));
 }
 
 #[tokio::test]
@@ -1900,6 +1930,7 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
             },
             result: first_result,
             sent_at: 0,
+            consumed_seq: 0,
         },
         InflightRemotePush {
             request_id: 0,
@@ -1908,6 +1939,7 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
             },
             result: second_result,
             sent_at: 0,
+            consumed_seq: 0,
         },
     ]);
 
@@ -2055,6 +2087,7 @@ async fn changed_durable_prefix_drains_then_replays_without_deleting_local_work(
         },
         result: second_result,
         sent_at: 0,
+        consumed_seq: 0,
     });
 
     let changed = driver.dispatch_ready_remote_pushes().await.unwrap();
@@ -2112,6 +2145,7 @@ async fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
         },
         result: second_result,
         sent_at: 0,
+        consumed_seq: 0,
     });
 
     driver.dispatch_ready_remote_pushes().await.unwrap();
@@ -2385,6 +2419,7 @@ async fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lan
         },
         result: edit_result,
         sent_at: 0,
+        consumed_seq: 0,
     });
     edit_send.send(rebase_push_result("edit")).unwrap();
     assert_eq!(driver.remote_settlement_write().unwrap().push_rebases, 1);
@@ -2435,6 +2470,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
         },
         result: edit_result,
         sent_at: 0,
+        consumed_seq: 0,
     });
     edit_send.send(rebase_push_result("edit")).unwrap();
     assert_eq!(driver.remote_settlement_write().unwrap().push_rebases, 1);
@@ -2472,6 +2508,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
         },
         result,
         sent_at: 0,
+        consumed_seq: 0,
     });
     send.send(rebase_push_result("edit")).unwrap();
     let tick = driver.remote_settlement_write().unwrap();
@@ -2511,6 +2548,7 @@ async fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_agai
             },
             result,
             sent_at: 0,
+            consumed_seq: 0,
         });
         send.send(rebase_push_result("edit")).unwrap();
         let tick = driver.remote_settlement_write().unwrap();
@@ -2567,6 +2605,7 @@ fn retained_replay_pauses_the_remote_write_lane() {
         },
         result,
         sent_at: 0,
+        consumed_seq: 0,
     });
     driver.stage_remote_write(PendingRemoteWrite {
         pull_changes: 0,
@@ -3177,6 +3216,7 @@ fn crdt_rebase_retains_the_durable_envelope_without_early_acceptance() {
             },
             result: edit_result,
             sent_at: 0,
+            consumed_seq: 0,
         },
         InflightRemotePush {
             request_id: 0,
@@ -3185,6 +3225,7 @@ fn crdt_rebase_retains_the_durable_envelope_without_early_acceptance() {
             },
             result: suffix_result,
             sent_at: 0,
+            consumed_seq: 0,
         },
     ]);
 
@@ -3249,6 +3290,7 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
             },
             result: first_result,
             sent_at: 0,
+            consumed_seq: 0,
         },
         InflightRemotePush {
             request_id: 0,
@@ -3257,6 +3299,7 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
             },
             result: suffix_result,
             sent_at: 0,
+            consumed_seq: 0,
         },
     ]);
 
@@ -3323,6 +3366,7 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
             },
             result: front_result,
             sent_at: 0,
+            consumed_seq: 0,
         },
         InflightRemotePush {
             request_id: 0,
@@ -3331,6 +3375,7 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
             },
             result: suffix_result,
             sent_at: 0,
+            consumed_seq: 0,
         },
     ]);
 
@@ -3390,6 +3435,7 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
         },
         result,
         sent_at: 0,
+        consumed_seq: 0,
     });
 
     send.send(mutation_reuse_result("applied")).unwrap();
@@ -4056,6 +4102,7 @@ async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_
         },
         result: edit_result,
         sent_at: 0,
+        consumed_seq: 0,
     });
     edit_send.send(rebase_push_result("edit")).unwrap();
     let rebase = driver.remote_settlement_write().unwrap();
@@ -5940,6 +5987,7 @@ async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
             },
             result,
             sent_at: 0,
+            consumed_seq: 0,
         });
     }
 

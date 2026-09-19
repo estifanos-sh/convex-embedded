@@ -125,6 +125,8 @@ function documentLimit(value: number | undefined): number {
  * through {@link body} and {@link bodyApply}.
  */
 export const write = replicated.mutation({
+  // A title splice is checked against the title it was written over; the body never shapes it.
+  crdt: { documents: ["title"] },
   args: {
     id: v.optional(v.id("documents")),
     slug: v.optional(v.string()),

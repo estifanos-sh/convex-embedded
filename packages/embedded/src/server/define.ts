@@ -304,8 +304,9 @@ type EmbeddedMutationBuilder<
   returns?: ReturnsValidator;
   /**
    * The CRDT fields this mutation reads, per table. A field left out is neither materialized on
-   * the deployment nor readable by the handler; every declared field still replicates and is
-   * still witnessed. Omit it to read every declared field.
+   * the deployment nor readable by the handler, and its read witness is not verified on push:
+   * the handler could not have depended on it. Every declared field still replicates. Omit it to
+   * read every declared field.
    */
   crdt?: QueryCrdtDisclosure;
   handler: (ctx: EmbeddedMutationCtx<DataModel>, ...args: OneOrZeroArgs) => ReturnValue;
@@ -565,6 +566,7 @@ function buildMutationBuilder(
           crdtFields,
           replay.reads,
           placements,
+          disclosure,
         );
         const mutationId = replay.mutationId;
         const effects = new EffectCursor(capture, replay.crdt, crdtFields);
@@ -2615,6 +2617,7 @@ async function inspectWitnesses(
   crdtFields: Map<string, Map<string, CrdtKind>>,
   witnesses: ReadWitness[],
   placements: EmbeddedSchemaPlacements,
+  disclosure?: QueryCrdtDisclosure,
 ): Promise<{
   conflict: boolean;
   conflicts: Array<{ table: string; rowId: string }>;
@@ -2675,6 +2678,14 @@ async function inspectWitnesses(
     } else {
       verifiedPoints.push({ table: witness.table, rowId: witness.rowId });
     }
+    // A field the handler cannot read cannot have shaped the mutation, so its witness is not
+    // verified: verifying one means reading the field's newest effects, which contends with
+    // every concurrent write to that field.
+    const disclosed = new Set(
+      disclosedFields(disclosure, witness.table, [
+        ...(crdtFields.get(witness.table)?.keys() ?? []),
+      ]),
+    );
     for (const field of witness.crdt) {
       if (crdtFields.get(witness.table)?.has(field.field) !== true) {
         throw new ConvexError({
@@ -2682,6 +2693,7 @@ async function inspectWitnesses(
           message: "Point witness addresses an undeclared CRDT field.",
         });
       }
+      if (!disclosed.has(field.field)) continue;
       crdt.push({
         table: witness.table,
         rowId: witness.rowId,

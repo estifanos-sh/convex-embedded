@@ -1451,6 +1451,7 @@ describe("server surface", () => {
     reads: unknown[] = [],
     inserts: Array<{ mutationId: string; ordinal: number; table: string }> = [],
     schemaDefinition: EmbeddedSchemaDefinition = schema,
+    crdt?: Record<string, string[]>,
   ) => {
     const commit = { [Symbol.for("toReferencePath")]: "components/embedded/protocol:commit" };
     const replayComponent = {
@@ -1560,7 +1561,11 @@ describe("server surface", () => {
       },
     };
     const embedded = defineEmbedded({ component: replayComponent, schema: schemaDefinition });
-    const bump = embedded.replicated.mutation({ args: {}, handler: handler as never });
+    const bump = embedded.replicated.mutation({
+      args: {},
+      ...(crdt === undefined ? {} : { crdt }),
+      handler: handler as never,
+    });
     const result = await (
       bump as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
     )._handler(ctx, { embeddedReplay: envelope });
@@ -2047,6 +2052,39 @@ describe("server surface", () => {
       )._handler(hostedCtx, {}),
     ).rejects.toThrow(/hosted insert cannot create the collaborative field documents\.body/);
     expect(rows).toEqual([]);
+  });
+
+  test("verifies CRDT read witnesses only for fields the mutation disclosed", async () => {
+    const reads = [
+      {
+        kind: "point" as const,
+        table: "counters",
+        rowId: "counters:1",
+        plainHash: await hashDocument({ owner: "o", value: 0 }, ["value", "members"]),
+        crdt: [
+          { field: "value", epoch: 0 },
+          { field: "members", epoch: 0 },
+        ],
+      },
+    ];
+    const witnessed = async (crdt?: Record<string, string[]>) => {
+      const { commits } = await replayHarness(
+        [],
+        async () => null,
+        null,
+        undefined,
+        reads,
+        [],
+        schema,
+        crdt,
+      );
+      const verification = (commits[0]!.request as { verification: { witnesses: unknown[] } })
+        .verification;
+      return (verification.witnesses as Array<{ field: string }>).map(({ field }) => field);
+    };
+    expect(await witnessed()).toEqual(["value", "members"]);
+    expect(await witnessed({ counters: ["value"] })).toEqual(["value"]);
+    expect(await witnessed({ counters: [] })).toEqual([]);
   });
 
   test("rejects a mutation whose CRDT read witnesses exceed the component argument cap", async () => {

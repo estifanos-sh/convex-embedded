@@ -37,6 +37,9 @@ use crate::{
 const RECEIVE_DRAIN_LIMIT: usize = 4;
 const REPLAY_INFLIGHT_LIMIT: usize = RECEIVE_DRAIN_LIMIT;
 const UPLOAD_DRAIN_LIMIT: usize = 4;
+/// How long the push lane stays idle before a standalone consumed-progress report is sent. Every
+/// push carries the sequence itself, so a report only prunes what the last push left behind.
+const PROGRESS_IDLE_MS: u64 = 1_000;
 /// A replica must accept every checkpoint the deployment is entitled to write, so this tracks the
 /// wire ceiling the server's fold clamps its export to and is never set below it. The fold rewrites
 /// one field's whole history into each checkpoint, so a checkpoint only grows; refusing one is
@@ -268,6 +271,10 @@ pub struct RemoteDriver<
     /// The latest consumed sequence acknowledged by this driver session. A new driver reports
     /// its persisted sequence again, while failed reports remain retryable.
     last_reported_consumed_seq: Option<i64>,
+    /// Monotonic milliseconds when the push lane last settled a push. A standalone progress
+    /// report shares the session's sequential mutation lane with the next push, so it waits for
+    /// the lane to have been idle for [`PROGRESS_IDLE_MS`] instead of following every push.
+    last_push_settled_at: Option<u64>,
     pull_subscriptions: Vec<PullSubscription>,
     /// Work an earlier turn completed but had no tick to report it on, held until the next tick
     /// leaves the driver. See [`RemoteDriver::carry_tick`].
@@ -437,6 +444,8 @@ struct InflightRemotePush {
     result: oneshot::Receiver<FunctionResult>,
     /// Monotonic milliseconds at dispatch, so a settlement can report its hosted round trip.
     sent_at: u64,
+    /// The consumed sequence the request carried; a settled push has reported it.
+    consumed_seq: i64,
 }
 
 enum InflightRemotePushKind {
@@ -620,6 +629,7 @@ where
             last_close_reason: "InitialConnect".to_owned(),
             last_observed_pending: None,
             last_reported_consumed_seq: None,
+            last_push_settled_at: None,
             pull_subscriptions: Vec::new(),
             carried_tick: RemoteTick::default(),
             prefetch_inflight: BTreeMap::new(),
@@ -750,7 +760,7 @@ where
         }
 
         if !self.has_pending_push()? {
-            self.dispatch_consumed_progress()?;
+            self.dispatch_consumed_progress(true)?;
         }
 
         tick.sent += self.flush_outbound().await?;
@@ -1553,9 +1563,17 @@ where
             if self.replay_lane.is_discarding() {
                 continue;
             }
-            let hosted_ms = self.clock.monotonic_ms().saturating_sub(inflight.sent_at);
+            let settled_at = self.clock.monotonic_ms();
+            let hosted_ms = settled_at.saturating_sub(inflight.sent_at);
             tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
             let committed_at = self.mutation_ts.remove(&inflight.request_id);
+            self.last_push_settled_at = Some(settled_at);
+            if matches!(result, FunctionResult::Value(_)) {
+                self.last_reported_consumed_seq = Some(
+                    self.last_reported_consumed_seq
+                        .map_or(inflight.consumed_seq, |seq| seq.max(inflight.consumed_seq)),
+                );
+            }
             self.remote_result_write(inflight.kind, hosted_ms, committed_at, &result, &mut tick)?;
         }
         if self.inflight_remote_push.is_empty() {
@@ -1978,12 +1996,22 @@ where
     /// Pushes carry the sequence themselves, so this is only needed once the push lane is idle,
     /// and it goes out the way a push does: written to the socket here and settled by whichever
     /// later receive brings its response. An actor turn never waits on the deployment for it.
-    fn dispatch_consumed_progress(&mut self) -> RemoteResult<()> {
+    fn dispatch_consumed_progress(&mut self, idle_only: bool) -> RemoteResult<()> {
         if self.inflight_progress.is_some() {
             return Ok(());
         }
         let consumed_seq = self.store.remote_consumed_seq()?;
-        if self.last_reported_consumed_seq == Some(consumed_seq) {
+        if self
+            .last_reported_consumed_seq
+            .is_some_and(|reported| reported >= consumed_seq)
+        {
+            return Ok(());
+        }
+        if idle_only
+            && self.last_push_settled_at.is_some_and(|settled_at| {
+                self.clock.monotonic_ms().saturating_sub(settled_at) < PROGRESS_IDLE_MS
+            })
+        {
             return Ok(());
         }
         let replica_id = push::replica_id_hex(self.store.replica_id()?);
@@ -2032,7 +2060,7 @@ where
     /// this wait; a resident actor turn dispatches and moves on.
     async fn settle_consumed_progress(&mut self) -> RemoteResult<()> {
         self.ensure_connected().await?;
-        self.dispatch_consumed_progress()?;
+        self.dispatch_consumed_progress(false)?;
         self.flush_outbound().await?;
         let deadline = self.deadline_after(self.config.timing.operation_timeout);
         while self.inflight_progress.is_some() {
@@ -2362,6 +2390,7 @@ where
                 request_id,
                 result,
                 sent_at: self.clock.monotonic_ms(),
+                consumed_seq,
             });
             tick.push_attempted += 1;
         }
