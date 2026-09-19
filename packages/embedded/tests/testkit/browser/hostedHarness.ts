@@ -3,7 +3,6 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { getTimerTime } from "../../../src/lib/time.js";
 import { installHostedDevicePage } from "./hostedPage.js";
 import type {
-  HostedDeviceState,
   HostedDeviceStatus,
   HostedDocument,
   HostedRemoteTickTotals,
@@ -73,11 +72,7 @@ export async function hostedOpen(
   remoteEnabled: boolean,
 ): Promise<void> {
   await page.evaluate(async (remoteEnabled) => {
-    const state = (
-      globalThis as typeof globalThis & {
-        __embeddedHostedState: HostedDeviceState;
-      }
-    ).__embeddedHostedState;
+    const state = globalThis.__embeddedHostedState;
     await state.open(remoteEnabled);
   }, remoteEnabled);
 }
@@ -87,11 +82,7 @@ export async function hostedWatchDocument(
   id: string | null,
 ): Promise<void> {
   await page.evaluate(async (id) => {
-    const state = (
-      globalThis as typeof globalThis & {
-        __embeddedHostedState: HostedDeviceState;
-      }
-    ).__embeddedHostedState;
+    const state = globalThis.__embeddedHostedState;
     await state.setWatchDocument(id);
   }, id);
 }
@@ -99,11 +90,7 @@ export async function hostedWatchDocument(
 export async function hostedClose(page: import("playwright").Page): Promise<void> {
   await page
     .evaluate(async () => {
-      const state = (
-        globalThis as typeof globalThis & {
-          __embeddedHostedState?: HostedDeviceState;
-        }
-      ).__embeddedHostedState;
+      const state = globalThis.__embeddedHostedState;
       await state?.close();
     })
     .catch(() => undefined);
@@ -114,11 +101,7 @@ export async function hostedCreate(
   title: string,
 ): Promise<string> {
   return await page.evaluate(async (title) => {
-    const state = (
-      globalThis as typeof globalThis & {
-        __embeddedHostedState: HostedDeviceState;
-      }
-    ).__embeddedHostedState;
+    const state = globalThis.__embeddedHostedState;
     return await state.create(title);
   }, title);
 }
@@ -130,11 +113,7 @@ export async function hostedDraftWrite(
 ): Promise<void> {
   await page.evaluate(
     async ({ id, title }) => {
-      const state = (
-        globalThis as typeof globalThis & {
-          __embeddedHostedState: HostedDeviceState;
-        }
-      ).__embeddedHostedState;
+      const state = globalThis.__embeddedHostedState;
       await state.writeDraft(id, title);
     },
     { id, title },
@@ -148,11 +127,7 @@ export async function hostedBodyWrite(
 ): Promise<void> {
   await page.evaluate(
     async ({ id, body }) => {
-      const state = (
-        globalThis as typeof globalThis & {
-          __embeddedHostedState: HostedDeviceState;
-        }
-      ).__embeddedHostedState;
+      const state = globalThis.__embeddedHostedState;
       await state.writeBody(id, body);
     },
     { id, body },
@@ -161,8 +136,7 @@ export async function hostedBodyWrite(
 
 export async function hostedReopenBody(page: import("playwright").Page): Promise<void> {
   await page.evaluate(async () => {
-    const state = (globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState })
-      .__embeddedHostedState;
+    const state = globalThis.__embeddedHostedState;
     await state.reopenBody((await state.one())._id);
   });
 }
@@ -177,11 +151,7 @@ async function hostedRevision(
 ): Promise<HostedRevEntry | null> {
   return await page.evaluate(
     async ({ id, operation, revId }) => {
-      const state = (
-        globalThis as typeof globalThis & {
-          __embeddedHostedState: HostedDeviceState;
-        }
-      ).__embeddedHostedState;
+      const state = globalThis.__embeddedHostedState;
       if (operation === "snapshot") return await state.snapshot(id);
       if (revId === undefined) throw new Error("Hosted revision operation requires a revision id.");
       return operation === "get"
@@ -217,11 +187,7 @@ export async function hostedRestoreSnapshot(
 
 export async function hostedOne(page: import("playwright").Page): Promise<HostedDocument> {
   return await page.evaluate(async () => {
-    const state = (
-      globalThis as typeof globalThis & {
-        __embeddedHostedState: HostedDeviceState;
-      }
-    ).__embeddedHostedState;
+    const state = globalThis.__embeddedHostedState;
     return await state.one();
   });
 }
@@ -231,11 +197,7 @@ export async function hostedStatus(
   skipRevList = false,
 ): Promise<HostedDeviceStatus> {
   return await page.evaluate(async (skipRevList) => {
-    const state = (
-      globalThis as typeof globalThis & {
-        __embeddedHostedState: HostedDeviceState;
-      }
-    ).__embeddedHostedState;
+    const state = globalThis.__embeddedHostedState;
     const rows = await state.rows();
     const allDevtoolsRows = await state.allDevtoolsRows();
     const mergeFields = await state.mergeFields();
@@ -312,11 +274,7 @@ export async function hostedRevs(
   id: string,
 ): Promise<HostedRevEntry["rev"][]> {
   return await page.evaluate(async (id) => {
-    const state = (
-      globalThis as typeof globalThis & {
-        __embeddedHostedState: HostedDeviceState;
-      }
-    ).__embeddedHostedState;
+    const state = globalThis.__embeddedHostedState;
     return await state.revs(id);
   }, id);
 }
@@ -417,9 +375,7 @@ export async function waitForAllHostedBody(
         pages.map((page) =>
           page
             .evaluate(async () => {
-              const state = (
-                globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-              ).__embeddedHostedState;
+              const state = globalThis.__embeddedHostedState;
               return await state.readBody((await state.one())._id);
             })
             .then((value) => ({ value }))

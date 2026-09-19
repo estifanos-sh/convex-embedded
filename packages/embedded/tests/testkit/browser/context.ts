@@ -1,5 +1,5 @@
 import { getTimerTime } from "../../../src/lib/time.js";
-import type { HostedDeviceState } from "./hostedPage.js";
+import { at } from "../value.js";
 
 /**
  * The playwright provider's `BrowserCommandContext` augmentation, stated locally. pnpm resolves
@@ -9,6 +9,14 @@ import type { HostedDeviceState } from "./hostedPage.js";
 export interface PlaywrightCommandContext {
   context: import("playwright").BrowserContext;
   page: import("playwright").Page;
+}
+
+/** The Playwright context vitest hands a browser command, which its command API types as unknown. */
+export function playwright(value: unknown): PlaywrightCommandContext {
+  if (typeof at(value, "page") !== "object" || typeof at(value, "context") !== "object") {
+    throw new Error("not a Playwright command context");
+  }
+  return value as PlaywrightCommandContext;
 }
 
 /**
@@ -71,9 +79,7 @@ export async function waitForRemoteInvalidation(
 ): Promise<void> {
   await page.waitForFunction(
     (start) => {
-      const events = (
-        globalThis as typeof globalThis & { __embeddedHostedState?: HostedDeviceState }
-      ).__embeddedHostedState?.events;
+      const events = globalThis.__embeddedHostedState?.events;
       return events
         ?.slice(start)
         .some(
@@ -94,9 +100,7 @@ export async function waitForRemoteStatus(
 ): Promise<void> {
   await page.waitForFunction(
     ({ start, target }) => {
-      const events = (
-        globalThis as typeof globalThis & { __embeddedHostedState?: HostedDeviceState }
-      ).__embeddedHostedState?.events;
+      const events = globalThis.__embeddedHostedState?.events;
       return events
         ?.slice(start)
         .some((event) => event.type === "remote" && event.status === target);

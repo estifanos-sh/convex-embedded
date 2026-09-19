@@ -168,17 +168,11 @@
   "packages/embedded/tests/bench/crossing.ts": {
     "nonNull": 3
   },
-  "packages/embedded/tests/bench/harness/browserCommands.ts": {
-    "as": 3
-  },
   "packages/embedded/tests/bench/harness/cases.ts": {
     "nonNull": 4
   },
   "packages/embedded/tests/bench/harness/causal.ts": {
     "nonNull": 9,
-    "as": 1
-  },
-  "packages/embedded/tests/bench/harness/commands.ts": {
     "as": 1
   },
   "packages/embedded/tests/bench/harness/crossing.ts": {
@@ -190,7 +184,7 @@
   },
   "packages/embedded/tests/bench/harness/hosted.ts": {
     "nonNull": 9,
-    "as": 3
+    "as": 2
   },
   "packages/embedded/tests/bench/harness/latency.ts": {
     "as": 2
@@ -244,11 +238,6 @@
   },
   "packages/embedded/tests/browser/field-author.ts": {
     "as": 3
-  },
-  "packages/embedded/tests/browser/harness/commands.ts": {
-    "nonNull": 2,
-    "asUnknown": 4,
-    "as": 51
   },
   "packages/embedded/tests/browser/harness/demo.ts": {
     "asUnknown": 6,
@@ -332,9 +321,6 @@
   "packages/embedded/tests/replication/browser.ts": {
     "asUnknown": 1,
     "as": 2
-  },
-  "packages/embedded/tests/replication/harness/commands.ts": {
-    "as": 1
   },
   "packages/embedded/tests/replication/harness/sync.ts": {
     "nonNull": 1
@@ -450,18 +436,17 @@
     "as": 9
   },
   "packages/embedded/tests/testkit/browser/context.ts": {
-    "as": 3
+    "as": 2
   },
   "packages/embedded/tests/testkit/browser/hostedHarness.ts": {
-    "nonNull": 3,
-    "as": 12
+    "nonNull": 3
   },
   "packages/embedded/tests/testkit/browser/hostedPage.ts": {
     "nonNull": 1,
-    "as": 23
+    "as": 21
   },
   "packages/embedded/tests/testkit/browser/page.ts": {
-    "as": 8
+    "as": 3
   },
   "packages/embedded/tests/testkit/component.ts": {
     "asUnknown": 1,

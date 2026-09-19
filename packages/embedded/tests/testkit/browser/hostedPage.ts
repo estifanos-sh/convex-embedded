@@ -111,6 +111,7 @@ export interface HostedRemoteTickTotals {
 
 export interface HostedDeviceState {
   close(): Promise<void>;
+  connectionState(): { local: string; localError?: string; remote: string; remoteError?: string };
   create(title: string): Promise<string>;
   allDevtoolsRows(): Promise<HostedDocument[]>;
   mergeFields(): Promise<Array<Record<string, unknown>>>;
@@ -287,15 +288,7 @@ export async function installHostedDevicePage(
         events.push(event);
         if (events.length > 2_000) events.splice(0, events.length - 2_000);
       };
-      (
-        globalThis as typeof globalThis & {
-          __CONVEX_EMBEDDED_DEBUG_LOG__?: (event: {
-            detail?: unknown;
-            phase: string;
-            source: "worker";
-          }) => void;
-        }
-      ).__CONVEX_EMBEDDED_DEBUG_LOG__ = (event) => {
+      globalThis.__CONVEX_EMBEDDED_DEBUG_LOG__ = (event) => {
         if (
           !event.phase.startsWith("worker:remote") &&
           !event.phase.startsWith("worker:coordination")
@@ -589,14 +582,7 @@ export async function installHostedDevicePage(
         await created.open();
         startWatch();
       };
-      const state: HostedDeviceState & {
-        connectionState(): {
-          local: string;
-          localError?: string;
-          remote: string;
-          remoteError?: string;
-        };
-      } = {
+      const state: HostedDeviceState = {
         connectionState: () => {
           const connection = currentClient().connectionState();
           const remote =
@@ -737,11 +723,7 @@ export async function installHostedDevicePage(
           ),
         storageId,
       };
-      (
-        globalThis as typeof globalThis & {
-          __embeddedHostedState?: HostedDeviceState;
-        }
-      ).__embeddedHostedState = state;
+      globalThis.__embeddedHostedState = state;
       await state.open(true);
     },
     {

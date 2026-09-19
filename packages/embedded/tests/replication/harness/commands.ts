@@ -1,6 +1,6 @@
 import { getTimerTime } from "../../../src/lib/time.js";
 import { browserDistPath } from "../../config/paths.js";
-import type { PlaywrightCommandContext } from "../../testkit/browser/context.js";
+import { playwright } from "../../testkit/browser/context.js";
 import { HostedWaitError } from "../../testkit/browser/hostedHarness.js";
 import type {
   HostedDocumentsSyncCommandResult,
@@ -13,7 +13,7 @@ export const replicationCommands = {
     commandContext: unknown,
     options: HostedDocumentsSyncOptions,
   ): Promise<HostedDocumentsSyncCommandResult> => {
-    const context = commandContext as PlaywrightCommandContext;
+    const context = playwright(commandContext);
     const browserUrl = `/@fs${browserDistPath}?hosted=${getTimerTime()}`;
     const pageUrl = new URL("/__convex_embedded_page", context.page.url()).toString();
     try {

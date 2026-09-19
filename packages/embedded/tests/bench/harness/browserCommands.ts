@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { getTimerTime } from "../../../src/lib/time.js";
 import { browserDistPath } from "../../config/paths.js";
-import type { PlaywrightCommandContext } from "../../testkit/browser/context.js";
+import { playwright, type PlaywrightCommandContext } from "../../testkit/browser/context.js";
 import { runBrowserLatencyBenchmark } from "./latency.js";
 import {
   readBrowserLatencyBenchOptions,
@@ -25,7 +25,7 @@ export const browserBenchCommands = {
     commandContext: unknown,
     options: BrowserLatencyBenchOptions,
   ) => {
-    const context = commandContext as PlaywrightCommandContext;
+    const context = playwright(commandContext);
     const benchOptions = readBrowserLatencyBenchOptions(options);
     const { browserUrl, pageUrl } = browserBenchmarkUrls(context, "bench");
     const report = await runBrowserLatencyBenchmark(context, pageUrl, browserUrl, benchOptions);
@@ -35,7 +35,7 @@ export const browserBenchCommands = {
     commandContext: unknown,
     options: BrowserStartupBenchOptions,
   ) => {
-    const context = commandContext as PlaywrightCommandContext;
+    const context = playwright(commandContext);
     const benchOptions = readBrowserStartupBenchOptions(options);
     const { browserUrl, pageUrl } = browserBenchmarkUrls(context, "bench");
     const report = await runBrowserStartupBenchmark(context, pageUrl, browserUrl, benchOptions);
@@ -45,7 +45,7 @@ export const browserBenchCommands = {
     commandContext: unknown,
     options: BrowserScaleBenchOptions,
   ) => {
-    const context = commandContext as PlaywrightCommandContext;
+    const context = playwright(commandContext);
     const benchOptions = readBrowserScaleBenchOptions(options);
     const { browserUrl, pageUrl } = browserBenchmarkUrls(context, "scale");
     const report = await runBrowserScaleBenchmark(context, pageUrl, browserUrl, benchOptions);

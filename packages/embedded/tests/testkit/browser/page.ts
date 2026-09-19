@@ -35,11 +35,7 @@ export async function installEmbeddedPage(
   await page.evaluate(
     async ({ browserUrl, channel, initialQuery, storageId }) => {
       if (storageId) localStorage.setItem("convex-embedded.storageId", storageId);
-      (
-        globalThis as typeof globalThis & {
-          __CONVEX_EMBEDDED_DEBUG_LOG__?: (event: unknown) => void;
-        }
-      ).__CONVEX_EMBEDDED_DEBUG_LOG__ = (event) => {
+      globalThis.__CONVEX_EMBEDDED_DEBUG_LOG__ = (event) => {
         void fetch(
           `/__convex_embedded_browser_log?entry=${encodeURIComponent(
             JSON.stringify({
@@ -96,7 +92,7 @@ export async function installEmbeddedPage(
         },
         (error: unknown) => errors.push(formatError(error)),
       );
-      (globalThis as typeof globalThis & { __embeddedPageState?: unknown }).__embeddedPageState = {
+      globalThis.__embeddedPageState = {
         channel,
         client,
         errors,
@@ -133,11 +129,7 @@ export async function sendPageMessage(
   expected: Set<string>,
 ): Promise<void> {
   await page.evaluate(async (body) => {
-    const state = (
-      globalThis as typeof globalThis & {
-        __embeddedPageState: EmbeddedPageState;
-      }
-    ).__embeddedPageState;
+    const state = globalThis.__embeddedPageState;
     await state.writeDocument(body);
   }, body);
   expected.add(body);
@@ -152,11 +144,7 @@ export async function waitForPageBodies(
     pages.map((page) =>
       page.waitForFunction(
         (expectedBodies) => {
-          const state = (
-            globalThis as typeof globalThis & {
-              __embeddedPageState?: EmbeddedPageState;
-            }
-          ).__embeddedPageState;
+          const state = globalThis.__embeddedPageState;
           const latest = state?.updates.at(-1) ?? [];
           const actual = new Set(latest.map((row) => row.text));
           return expectedBodies.every((body) => actual.has(body));
@@ -176,11 +164,7 @@ export async function assertNoPageFailures(
     await Promise.all(
       pages.map((page) =>
         page.evaluate(() => {
-          const state = (
-            globalThis as typeof globalThis & {
-              __embeddedPageState?: EmbeddedPageState;
-            }
-          ).__embeddedPageState;
+          const state = globalThis.__embeddedPageState;
           return state?.errors ?? [];
         }),
       ),

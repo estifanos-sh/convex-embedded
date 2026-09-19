@@ -3,7 +3,7 @@ import path from "node:path";
 
 import { getTimerTime } from "../../../src/lib/time.js";
 import { browserDistPath } from "../../config/paths.js";
-import type { PlaywrightCommandContext } from "../../testkit/browser/context.js";
+import { playwright, type PlaywrightCommandContext } from "../../testkit/browser/context.js";
 import { HostedWaitError } from "../../testkit/browser/hostedHarness.js";
 import { runHostedReconnectVolumeBenchmark, runHostedScaleBenchmark } from "./hosted.js";
 import {
@@ -54,7 +54,7 @@ async function runHostedBenchmark<Options extends { out?: string }, Report>(
     options: Options,
   ) => Promise<Report>,
 ): Promise<{ outPath: string; report: Report }> {
-  const context = commandContext as PlaywrightCommandContext;
+  const context = playwright(commandContext);
   const benchOptions = readOptions(options);
   const browserUrl = `/@fs${browserDistPath}?${query}=${getTimerTime()}`;
   const pageUrl = new URL("/__convex_embedded_page", context.page.url()).toString();

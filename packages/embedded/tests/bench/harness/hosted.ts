@@ -3,11 +3,7 @@ import { makeFunctionReference } from "convex/server";
 
 import { getTimerTime } from "../../../src/lib/time.js";
 import { observePageFailures } from "../../testkit/browser/page.js";
-import type {
-  HostedDeviceState,
-  HostedDeviceStatus,
-  HostedEventSummary,
-} from "../../testkit/browser/hostedPage.js";
+import type { HostedDeviceStatus, HostedEventSummary } from "../../testkit/browser/hostedPage.js";
 import {
   assertHostedRemoteReachable,
   assertHostedStatus,
@@ -474,11 +470,7 @@ async function hostedOpenTimed(
   remoteEnabled: boolean,
 ): Promise<HostedOpenTiming> {
   return await page.evaluate(async (remoteEnabled) => {
-    const state = (
-      globalThis as typeof globalThis & {
-        __embeddedHostedState: HostedDeviceState;
-      }
-    ).__embeddedHostedState;
+    const state = globalThis.__embeddedHostedState;
     await state.close();
     const startedAt = performance.now();
     const measurement: HostedOpenMeasurement = { firstRemoteEventAfterOpenMs: null };

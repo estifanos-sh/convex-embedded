@@ -10,10 +10,9 @@ import {
   waitForRemoteInvalidation,
   waitForRemoteStatus,
 } from "../../testkit/browser/context.js";
-import type { PlaywrightCommandContext } from "../../testkit/browser/context.js";
+import { playwright, type PlaywrightCommandContext } from "../../testkit/browser/context.js";
 import { listRootDocuments } from "../../testkit/browser/functions.js";
 import { installHostedDevicePage } from "../../testkit/browser/hostedPage.js";
-import type { HostedDeviceState } from "../../testkit/browser/hostedPage.js";
 import {
   assertNoPageFailures,
   disposeBrowserPages,
@@ -22,7 +21,6 @@ import {
   sendPageMessage,
   waitForPageBodies,
 } from "../../testkit/browser/page.js";
-import type { EmbeddedPageState } from "../../testkit/browser/page.js";
 
 export const browserCommands = {
   embeddedOfflineConflictReconnect: async (
@@ -30,7 +28,7 @@ export const browserCommands = {
     remoteUrl: string,
     runId: string,
   ) => {
-    const command = commandContext as PlaywrightCommandContext;
+    const command = playwright(commandContext);
     const pageUrl = new URL("/__convex_embedded_page", command.page.url()).toString();
     const { context, ownsContext } = await openDurableContext(command, pageUrl);
     const page = await context.newPage();
@@ -54,20 +52,13 @@ export const browserCommands = {
         storageId: `offline-protocol-${runId}`,
       });
 
-      const eventStart = await page.evaluate(
-        () =>
-          (globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState })
-            .__embeddedHostedState.events.length,
-      );
+      const eventStart = await page.evaluate(() => globalThis.__embeddedHostedState.events.length);
       const offlineHintStartedAt = getTimerTime();
       await writePageNetwork(page, false);
       await waitForRemoteInvalidation(page, eventStart);
       const offlineHintMs = getTimerTime() - offlineHintStartedAt;
       const localId = await page.evaluate(
-        async (title) =>
-          await (
-            globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-          ).__embeddedHostedState.create(title),
+        async (title) => await globalThis.__embeddedHostedState.create(title),
         initialTitle,
       );
       const offlineStatuses = await readRemoteStatuses(page, eventStart);
@@ -77,20 +68,11 @@ export const browserCommands = {
         );
       }
       const offlineRemoteState = await page.evaluate(
-        () =>
-          (
-            globalThis as typeof globalThis & {
-              __embeddedHostedState: HostedDeviceState & {
-                connectionState(): { local: string; remote: string };
-              };
-            }
-          ).__embeddedHostedState.connectionState().remote,
+        () => globalThis.__embeddedHostedState.connectionState().remote,
       );
 
       const onlineEventStart = await page.evaluate(
-        () =>
-          (globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState })
-            .__embeddedHostedState.events.length,
+        () => globalThis.__embeddedHostedState.events.length,
       );
       const onlineHintStartedAt = getTimerTime();
       await writePageNetwork(page, true);
@@ -98,16 +80,12 @@ export const browserCommands = {
       const onlineHintMs = getTimerTime() - onlineHintStartedAt;
       try {
         remoteId = await poll(async () => {
-          const rows = (await hosted.query(listRootDocuments, {
-            prefix: initialTitle,
-          })) as unknown as Array<{ _id: string; title: string }>;
+          const rows = await hosted.query(listRootDocuments, { prefix: initialTitle });
           return rows.find((row) => row.title === initialTitle)?._id;
         }, "offline mutation to reach Convex");
       } catch (error) {
         const diagnostic = await page.evaluate(async () => {
-          const state = (
-            globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-          ).__embeddedHostedState;
+          const state = globalThis.__embeddedHostedState;
           return {
             dirtyHeads: await state.dirtyHeads(),
             errors: state.errors,
@@ -124,15 +102,14 @@ export const browserCommands = {
       await poll(
         async () =>
           await page.evaluate(async () => {
-            const state = (
-              globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-            ).__embeddedHostedState;
+            const state = globalThis.__embeddedHostedState;
             return (await state.dirtyHeads()).length === 0;
           }),
         "first settlement to become durable",
       );
 
-      observerPage = await context.newPage();
+      const observer = await context.newPage();
+      observerPage = observer;
       observePageFailures(observerPage, failures);
       await installHostedDevicePage(observerPage, pageUrl, browserUrl, {
         device: "offline-protocol-observer",
@@ -144,10 +121,8 @@ export const browserCommands = {
       try {
         await poll(
           async () =>
-            await observerPage!.evaluate(async (title) => {
-              const state = (
-                globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-              ).__embeddedHostedState;
+            await observer.evaluate(async (title) => {
+              const state = globalThis.__embeddedHostedState;
               const rows = await state.rows();
               return rows.length === 1 && rows[0]?.title === title ? true : undefined;
             }, initialTitle),
@@ -155,13 +130,7 @@ export const browserCommands = {
         );
       } catch (error) {
         const observerDiagnostic = await observerPage.evaluate(async () => {
-          const state = (
-            globalThis as typeof globalThis & {
-              __embeddedHostedState: HostedDeviceState & {
-                connectionState(): { local: string; remote: string };
-              };
-            }
-          ).__embeddedHostedState;
+          const state = globalThis.__embeddedHostedState;
           return {
             connection: state.connectionState(),
             dirtyHeads: await state.dirtyHeads(),
@@ -181,17 +150,13 @@ export const browserCommands = {
       }
 
       const conflictEventStart = await page.evaluate(
-        () =>
-          (globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState })
-            .__embeddedHostedState.events.length,
+        () => globalThis.__embeddedHostedState.events.length,
       );
       await writePageNetwork(page, false);
       await waitForRemoteInvalidation(page, conflictEventStart);
       await waitForRemoteStatus(page, conflictEventStart, "offline");
       await writeHostedDraft(page, localId, offlineTitle);
-      const beforeConflict = (await hosted.query(listRootDocuments, {
-        prefix: runId,
-      })) as unknown as Array<{ _id: string; title: string }>;
+      const beforeConflict = await hosted.query(listRootDocuments, { prefix: runId });
       const hostedBeforeConflict = beforeConflict.find((row) => row._id === remoteId);
       if (hostedBeforeConflict?.title !== initialTitle) {
         throw new Error(
@@ -203,12 +168,7 @@ export const browserCommands = {
       // the authoritative edit comes from the second Embedded client, which stays online through
       // the window this device spends offline because the block above is per-page.
       const observerLocalId = await observerPage.evaluate(
-        async () =>
-          (
-            await (
-              globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-            ).__embeddedHostedState.one()
-          )._id,
+        async () => (await globalThis.__embeddedHostedState.one())._id,
       );
       await writeHostedDraft(observerPage, observerLocalId, authoritativeTitle);
       await waitForHostedTitle(
@@ -222,9 +182,7 @@ export const browserCommands = {
       // the reconnect is measured from a fresh index; reading from `conflictEventStart` would find
       // one of those and report a reconnect that has not happened yet.
       const reconnectEventStart = await page.evaluate(
-        () =>
-          (globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState })
-            .__embeddedHostedState.events.length,
+        () => globalThis.__embeddedHostedState.events.length,
       );
       const conflictReconnectStartedAt = getTimerTime();
       await writePageNetwork(page, true);
@@ -237,9 +195,7 @@ export const browserCommands = {
         converged = await poll(
           async () =>
             await page.evaluate(async (title) => {
-              const state = (
-                globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-              ).__embeddedHostedState;
+              const state = globalThis.__embeddedHostedState;
               const row = await state.one();
               const revisions = await state.revs(row._id);
               return row.title === title && revisions.length > 0
@@ -260,9 +216,7 @@ export const browserCommands = {
               }))
           : null;
         const diagnostic = await page.evaluate(async () => {
-          const state = (
-            globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-          ).__embeddedHostedState;
+          const state = globalThis.__embeddedHostedState;
           const rows = await state.rows();
           return {
             dirtyHeads: await state.dirtyHeads(),
@@ -285,18 +239,14 @@ export const browserCommands = {
       const conflictAuthorityMs = getTimerTime() - conflictReconnectStartedAt;
       await waitForRemoteStatus(page, reconnectEventStart, "idle", REMOTE_STATE_DEADLINE_MS);
       const conflictIdleMs = getTimerTime() - conflictReconnectStartedAt;
-      const remoteRows = (await hosted.query(listRootDocuments, {
-        id: remoteId,
-      })) as Array<{ title: string }>;
+      const remoteRows = await hosted.query(listRootDocuments, { id: remoteId });
       if (!remoteRows.some((row) => row.title === authoritativeTitle)) {
         throw new Error("Offline replay overwrote the authoritative hosted revision.");
       }
       const observed = await poll(
         async () =>
-          await observerPage!.evaluate(async (title) => {
-            const state = (
-              globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-            ).__embeddedHostedState;
+          await observer.evaluate(async (title) => {
+            const state = globalThis.__embeddedHostedState;
             const rows = await state.rows();
             const row = rows.length === 1 ? rows[0] : undefined;
             if (!row) return undefined;
@@ -327,17 +277,13 @@ export const browserCommands = {
       if (remoteId) await hosted.mutation(remove, { id: remoteId }).catch(() => undefined);
       await observerPage
         ?.evaluate(async () => {
-          await (
-            globalThis as typeof globalThis & { __embeddedHostedState?: HostedDeviceState }
-          ).__embeddedHostedState?.close();
+          await globalThis.__embeddedHostedState?.close();
         })
         .catch(() => undefined);
       await observerPage?.close().catch(() => undefined);
       await page
         .evaluate(async () => {
-          await (
-            globalThis as typeof globalThis & { __embeddedHostedState?: HostedDeviceState }
-          ).__embeddedHostedState?.close();
+          await globalThis.__embeddedHostedState?.close();
         })
         .catch(() => undefined);
       await page.close().catch(() => undefined);
@@ -345,7 +291,7 @@ export const browserCommands = {
     }
   },
   embeddedOwnerHandoff: async (commandContext: unknown, remoteUrl: string, runId: string) => {
-    const command = commandContext as PlaywrightCommandContext;
+    const command = playwright(commandContext);
     const pageUrl = new URL("/__convex_embedded_page", command.page.url()).toString();
     const { context, ownsContext } = await openDurableContext(command, pageUrl);
     const owner = await context.newPage();
@@ -379,37 +325,24 @@ export const browserCommands = {
       });
 
       await owner.evaluate(
-        async (title) =>
-          await (
-            globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-          ).__embeddedHostedState.create(title),
+        async (title) => await globalThis.__embeddedHostedState.create(title),
         initialTitle,
       );
       remoteId = await poll(async () => {
-        const rows = (await hosted.query(listRootDocuments, {
-          prefix: initialTitle,
-        })) as unknown as Array<{ _id: string; title: string }>;
+        const rows = await hosted.query(listRootDocuments, { prefix: initialTitle });
         return rows.find((row) => row.title === initialTitle)?._id;
       }, "initial owner mutation to reach Convex");
       await poll(
         async () =>
           await follower.evaluate(async (title) => {
-            const state = (
-              globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-            ).__embeddedHostedState;
+            const state = globalThis.__embeddedHostedState;
             const rows = await state.rows();
             return rows.length === 1 && rows[0]?.title === title ? true : undefined;
           }, initialTitle),
         "follower to observe the owner mutation",
         async () =>
           await follower.evaluate(async () => {
-            const state = (
-              globalThis as typeof globalThis & {
-                __embeddedHostedState: HostedDeviceState & {
-                  connectionState(): { local: string; remote: string };
-                };
-              }
-            ).__embeddedHostedState;
+            const state = globalThis.__embeddedHostedState;
             return {
               connection: state.connectionState(),
               devtoolsRows: (await state.allDevtoolsRows()).map((row) => row.title),
@@ -423,9 +356,7 @@ export const browserCommands = {
       const incumbent = await poll(
         async () =>
           await follower.evaluate(() => {
-            const events = (
-              globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-            ).__embeddedHostedState.events;
+            const events = globalThis.__embeddedHostedState.events;
             for (let index = events.length - 1; index >= 0; index -= 1) {
               const event = events[index];
               const detail = event?.detail as
@@ -453,9 +384,7 @@ export const browserCommands = {
       await poll(
         async () =>
           await owner.evaluate(async () => {
-            const state = (
-              globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-            ).__embeddedHostedState;
+            const state = globalThis.__embeddedHostedState;
             try {
               await state.rows();
               return undefined;
@@ -466,9 +395,7 @@ export const browserCommands = {
         "page-hidden owner to stop accepting storage requests",
       );
       const followerLocalId = await follower.evaluate(async () => {
-        const state = (
-          globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-        ).__embeddedHostedState;
+        const state = globalThis.__embeddedHostedState;
         return (await state.one())._id;
       });
       await writeHostedDraft(follower, followerLocalId, handoffTitle);
@@ -480,9 +407,7 @@ export const browserCommands = {
         "promoted follower mutation to reach Convex",
       );
       const temporaryStorage = await follower.evaluate(() =>
-        (
-          globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-        ).__embeddedHostedState.events.some(
+        globalThis.__embeddedHostedState.events.some(
           (event) => event.type === "runtime" && event.degradation === "temporary-storage",
         ),
       );
@@ -490,13 +415,7 @@ export const browserCommands = {
         async () =>
           await follower.evaluate(
             ({ allowSame, incumbentIncarnation }) => {
-              const state = (
-                globalThis as typeof globalThis & {
-                  __embeddedHostedState: HostedDeviceState & {
-                    connectionState(): { local: string; remote: string };
-                  };
-                }
-              ).__embeddedHostedState;
+              const state = globalThis.__embeddedHostedState;
               if (state.connectionState().remote !== "ready") return undefined;
               let firstSequence: number | undefined;
               let ready:
@@ -535,13 +454,7 @@ export const browserCommands = {
         "promoted follower incarnation to reach ready",
         async () =>
           await follower.evaluate(() => {
-            const state = (
-              globalThis as typeof globalThis & {
-                __embeddedHostedState: HostedDeviceState & {
-                  connectionState(): { local: string; remote: string };
-                };
-              }
-            ).__embeddedHostedState;
+            const state = globalThis.__embeddedHostedState;
             return {
               connection: state.connectionState(),
               errors: state.errors,
@@ -561,9 +474,7 @@ export const browserCommands = {
       const lateTitle = await poll(
         async () =>
           await lateFollower.evaluate(async (title) => {
-            const state = (
-              globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-            ).__embeddedHostedState;
+            const state = globalThis.__embeddedHostedState;
             const rows = await state.rows();
             return rows.length === 1 && rows[0]?.title === title ? rows[0].title : undefined;
           }, handoffTitle),
@@ -571,9 +482,7 @@ export const browserCommands = {
       );
       await follower.close();
       const lateFollowerLocalId = await lateFollower.evaluate(async () => {
-        const state = (
-          globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-        ).__embeddedHostedState;
+        const state = globalThis.__embeddedHostedState;
         return (await state.one())._id;
       });
       await writeHostedDraft(lateFollower, lateFollowerLocalId, terminatedTitle);
@@ -586,13 +495,7 @@ export const browserCommands = {
       const secondReplacement = await poll(
         async () =>
           await lateFollower.evaluate((previousIncarnation) => {
-            const state = (
-              globalThis as typeof globalThis & {
-                __embeddedHostedState: HostedDeviceState & {
-                  connectionState(): { local: string; remote: string };
-                };
-              }
-            ).__embeddedHostedState;
+            const state = globalThis.__embeddedHostedState;
             if (state.connectionState().remote !== "ready") return undefined;
             let firstSequence: number | undefined;
             let ready:
@@ -629,9 +532,7 @@ export const browserCommands = {
         "replacement after owner termination to reach ready",
       );
       const finalTitle = await lateFollower.evaluate(async () => {
-        const state = (
-          globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-        ).__embeddedHostedState;
+        const state = globalThis.__embeddedHostedState;
         return (await state.one()).title;
       });
       await assertNoPageFailures([lateFollower], failures);
@@ -647,16 +548,14 @@ export const browserCommands = {
       if (remoteId) await hosted.mutation(remove, { id: remoteId }).catch(() => undefined);
       await disposeBrowserPages(pages, async (page) =>
         page.evaluate(async () => {
-          await (
-            globalThis as typeof globalThis & { __embeddedHostedState?: HostedDeviceState }
-          ).__embeddedHostedState?.close();
+          await globalThis.__embeddedHostedState?.close();
         }),
       );
       if (ownsContext) await context.close().catch(() => undefined);
     }
   },
   embeddedMultiPage: async (commandContext: unknown, channel: string) => {
-    const context = commandContext as PlaywrightCommandContext;
+    const context = playwright(commandContext);
     const { browserUrl, pageUrl } = embeddedPageUrls(context);
     const pageA = await context.context.newPage();
     const pageB = await context.context.newPage();
@@ -664,36 +563,20 @@ export const browserCommands = {
       await installEmbeddedPage(pageA, pageUrl, browserUrl, channel);
       await installEmbeddedPage(pageB, pageUrl, browserUrl, channel);
       await pageA.evaluate(async () => {
-        const state = (
-          globalThis as typeof globalThis & {
-            __embeddedPageState: EmbeddedPageState;
-          }
-        ).__embeddedPageState;
+        const state = globalThis.__embeddedPageState;
         await state.writeDocument("from-a");
       });
       await pageB.waitForFunction(() => {
-        const state = (
-          globalThis as typeof globalThis & {
-            __embeddedPageState?: EmbeddedPageState;
-          }
-        ).__embeddedPageState;
+        const state = globalThis.__embeddedPageState;
         return state?.updates.some((rows) => rows.some((row) => row.text === "from-a"));
       });
       await pageA.close();
       await pageB.evaluate(async () => {
-        const state = (
-          globalThis as typeof globalThis & {
-            __embeddedPageState: EmbeddedPageState;
-          }
-        ).__embeddedPageState;
+        const state = globalThis.__embeddedPageState;
         await state.writeDocument("from-b-after-close");
       });
       await pageB.waitForFunction(() => {
-        const state = (
-          globalThis as typeof globalThis & {
-            __embeddedPageState?: EmbeddedPageState;
-          }
-        ).__embeddedPageState;
+        const state = globalThis.__embeddedPageState;
         return state?.updates.some((rows) => rows.some((row) => row.text === "from-b-after-close"));
       });
     } finally {
@@ -743,7 +626,7 @@ export const browserCommands = {
     return removed;
   },
   embeddedMultiPageStress: async (commandContext: unknown, channel: string) => {
-    const context = commandContext as PlaywrightCommandContext;
+    const context = playwright(commandContext);
     const { browserUrl, pageUrl } = embeddedPageUrls(context);
     const pages = await Promise.all([
       context.context.newPage(),
@@ -769,11 +652,7 @@ export const browserCommands = {
 
       void pages[0]
         .evaluate(async () => {
-          const state = (
-            globalThis as typeof globalThis & {
-              __embeddedPageState: EmbeddedPageState;
-            }
-          ).__embeddedPageState;
+          const state = globalThis.__embeddedPageState;
           await state.writeDocument("closing-page");
         })
         .catch(() => undefined);
@@ -808,7 +687,7 @@ export const browserCommands = {
     }
   },
   embeddedWatchOnlyLateSubscriber: async (commandContext: unknown, channel: string) => {
-    const context = commandContext as PlaywrightCommandContext;
+    const context = playwright(commandContext);
     const { browserUrl, pageUrl } = embeddedPageUrls(context);
     const pageA = await context.context.newPage();
     const pageB = await context.context.newPage();
@@ -882,10 +761,7 @@ async function writeHostedDraft(
   title: string,
 ): Promise<void> {
   await page.evaluate(
-    async ({ id, title }) =>
-      await (
-        globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-      ).__embeddedHostedState.writeDraft(id, title),
+    async ({ id, title }) => await globalThis.__embeddedHostedState.writeDraft(id, title),
     { id, title },
   );
 }
@@ -897,9 +773,7 @@ async function waitForHostedTitle(
   label: string,
 ): Promise<void> {
   await poll(async () => {
-    const rows = (await hosted.query(listRootDocuments, {
-      id,
-    })) as unknown as Array<{ title: string }>;
+    const rows = await hosted.query(listRootDocuments, { id });
     return rows.some((row) => row.title === title) ? true : undefined;
   }, label);
 }
@@ -907,9 +781,7 @@ async function waitForHostedTitle(
 async function readRemoteStatuses(page: import("playwright").Page, start: number) {
   return await page.evaluate(
     (start) =>
-      (
-        globalThis as typeof globalThis & { __embeddedHostedState: HostedDeviceState }
-      ).__embeddedHostedState.events
+      globalThis.__embeddedHostedState.events
         .slice(start)
         .filter((event) => event.type === "remote")
         .map((event) => event.status),
