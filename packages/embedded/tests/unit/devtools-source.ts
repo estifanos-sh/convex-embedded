@@ -17,7 +17,7 @@ const emptyClient = (): DevtoolsClientSnapshot => ({
 });
 
 const emptyRuntime = () => ({
-  crdt: [],
+  merge: [],
   data: [],
   functions: [],
   runtime: { role: "leader", tableCount: 0 },

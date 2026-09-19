@@ -18,8 +18,8 @@ const MISMATCHED_BINDING_CONTRACT_DIGEST = "0".repeat(64);
 const COMPONENT_RUNTIME_MODULES = [
   "_generated/component.mjs",
   "convex.config.js",
-  "crdt.js",
   "file.js",
+  "merge.js",
   "merge/engine.js",
   "merge/field.js",
   "merge/lineage.js",

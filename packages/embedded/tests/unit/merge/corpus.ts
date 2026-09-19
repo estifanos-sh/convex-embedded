@@ -62,7 +62,7 @@ function readPaths(directory: string, relative = directory): string[] {
       .filter((name) => name !== "manifest.json")
       .sort(compareUtf8);
   const url = new URL(`${relative}/`, protocol);
-  if (!existsSync(url)) throw new Error(`missing CRDT corpus directory ${relative}`);
+  if (!existsSync(url)) throw new Error(`missing merge corpus directory ${relative}`);
   const paths: string[] = [];
   for (const entry of readdirSync(url, { withFileTypes: true })) {
     const path = `${relative}/${entry.name}`;
@@ -89,9 +89,9 @@ const sections: readonly [string, string, readonly ManifestFile[]][] = [
   ["invalid", "invalid", manifest.invalid],
 ];
 
-describe("the CRDT corpus manifest", () => {
+describe("the merge corpus manifest", () => {
   it("rejects a missing corpus directory", () => {
-    expect(() => readPaths("missing")).toThrow("missing CRDT corpus directory missing");
+    expect(() => readPaths("missing")).toThrow("missing merge corpus directory missing");
   });
 
   for (const [section, directory, files] of sections) {

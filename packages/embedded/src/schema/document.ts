@@ -1,8 +1,8 @@
 declare const projectionWitness: unique symbol;
 
-export type CrdtFieldCapabilityKind = "countField" | "docField" | "setField" | "textField";
+export type MergeFieldCapabilityKind = "countField" | "docField" | "setField" | "textField";
 
-export interface CrdtFieldCapability<Kind extends CrdtFieldCapabilityKind, Value = unknown> {
+export interface MergeFieldCapability<Kind extends MergeFieldCapabilityKind, Value = unknown> {
   readonly field: string;
   readonly kind: Kind;
   readonly rowId: string;
@@ -11,15 +11,15 @@ export interface CrdtFieldCapability<Kind extends CrdtFieldCapabilityKind, Value
 }
 
 /** A declared collaborative document field and its application projection. @typeParam Projection Document value shape. */
-export type DocFieldCapability<Projection = unknown> = CrdtFieldCapability<"docField", Projection>;
+export type DocFieldCapability<Projection = unknown> = MergeFieldCapability<"docField", Projection>;
 /** A declared collaborative text field. */
-export type TextFieldCapability = CrdtFieldCapability<"textField", string>;
+export type TextFieldCapability = MergeFieldCapability<"textField", string>;
 /** A declared collaborative counter field, read and authored as `bigint`. */
-export type CountFieldCapability = CrdtFieldCapability<"countField", bigint>;
+export type CountFieldCapability = MergeFieldCapability<"countField", bigint>;
 /** A declared collaborative set field. @typeParam Member Set member type. */
-export type SetFieldCapability<Member = unknown> = CrdtFieldCapability<"setField", Member>;
+export type SetFieldCapability<Member = unknown> = MergeFieldCapability<"setField", Member>;
 
-const CAPABILITY_KINDS: ReadonlySet<string> = new Set<CrdtFieldCapabilityKind>([
+const CAPABILITY_KINDS: ReadonlySet<string> = new Set<MergeFieldCapabilityKind>([
   "countField",
   "docField",
   "setField",
@@ -27,12 +27,12 @@ const CAPABILITY_KINDS: ReadonlySet<string> = new Set<CrdtFieldCapabilityKind>([
 ]);
 
 /** The value as a capability of `kind` (any kind when omitted), or `undefined`. */
-export function capability<Kind extends CrdtFieldCapabilityKind = CrdtFieldCapabilityKind>(
+export function capability<Kind extends MergeFieldCapabilityKind = MergeFieldCapabilityKind>(
   value: unknown,
   kind?: Kind,
-): CrdtFieldCapability<Kind> | undefined {
+): MergeFieldCapability<Kind> | undefined {
   if (typeof value !== "object" || value === null) return undefined;
-  const candidate = value as CrdtFieldCapability<Kind>;
+  const candidate = value as MergeFieldCapability<Kind>;
   return (kind === undefined ? CAPABILITY_KINDS.has(candidate.kind) : candidate.kind === kind) &&
     typeof candidate.table === "string" &&
     candidate.table.length > 0 &&
@@ -44,16 +44,16 @@ export function capability<Kind extends CrdtFieldCapabilityKind = CrdtFieldCapab
     : undefined;
 }
 
-function fieldCapability<Kind extends CrdtFieldCapabilityKind, Value>(
+function fieldCapability<Kind extends MergeFieldCapabilityKind, Value>(
   kind: Kind,
   table: string,
   rowId: string,
   field: string,
-): CrdtFieldCapability<Kind, Value> {
+): MergeFieldCapability<Kind, Value> {
   if (table.length === 0 || rowId.length === 0 || field.length === 0) {
     throw new Error("Collaborative field capability address segments must not be empty.");
   }
-  return Object.freeze({ field, kind, rowId, table }) as CrdtFieldCapability<Kind, Value>;
+  return Object.freeze({ field, kind, rowId, table }) as MergeFieldCapability<Kind, Value>;
 }
 
 /**

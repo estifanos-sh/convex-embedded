@@ -19,7 +19,7 @@ fn schema() -> StoreSchema {
                 name: "v".into(),
                 field: None,
             }],
-            crdt_fields: vec![],
+            merge_fields: vec![],
             document: None,
             indexes: vec![IndexDef {
                 name: "by_v".into(),
@@ -52,8 +52,8 @@ fn seeded(rows: usize) -> EmbeddedStore {
     store
         .commit(
             WriteBatch {
-                crdt_ops: Vec::new(),
-                crdt_restores: vec![],
+                merge_ops: Vec::new(),
+                merge_restores: vec![],
                 doc_writes,
                 local_field_writes: vec![],
                 local_field_deletes: vec![],
@@ -82,7 +82,7 @@ fn read_benches(c: &mut Criterion) {
         page_size: Some(256),
         cursor: None,
         resume_after_key: None,
-        crdt: None,
+        merge: None,
     };
 
     c.bench_function("read/point", |b| {

@@ -11,7 +11,7 @@
 import type * as auth from "../auth.js";
 import type * as client from "../client.js";
 import type * as contract from "../contract.js";
-import type * as crdt from "../crdt.js";
+import type * as merge from "../merge.js";
 import type * as documents from "../documents.js";
 import type * as embedded from "../embedded.js";
 import type * as file from "../file.js";
@@ -37,7 +37,7 @@ declare const fullApi: ApiFromModules<{
   auth: typeof auth;
   client: typeof client;
   contract: typeof contract;
-  crdt: typeof crdt;
+  merge: typeof merge;
   documents: typeof documents;
   embedded: typeof embedded;
   file: typeof file;

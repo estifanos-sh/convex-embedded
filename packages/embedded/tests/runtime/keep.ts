@@ -21,7 +21,7 @@ const textSchema = defineEmbeddedSchema({
 const droppedSchema = defineEmbeddedSchema({
   documents: replicatedTable({ title: v.string() }).index("by_title", ["title"]),
 });
-/** A new required CRDT field declared on a table whose rows predate it. */
+/** A new required merge field declared on a table whose rows predate it. */
 const addedSchema = defineEmbeddedSchema({
   documents: replicatedTable({
     body: e.text(),
@@ -37,7 +37,7 @@ const optionalAddedSchema = defineEmbeddedSchema({
     title: v.string(),
   }).index("by_title", ["title"]),
 });
-/** `body` demoted from a CRDT field to a plain one, the law's other dropped disposition. */
+/** `body` demoted from a merge field to a plain one, the law's other dropped disposition. */
 const demotedSchema = defineEmbeddedSchema({
   documents: replicatedTable({ body: v.optional(v.string()), title: v.string() }).index(
     "by_title",
@@ -195,9 +195,9 @@ async function durable<T>(path: string, read: (store: StoreBinding) => Promise<T
 
 /** The bytes of every stored causal effect of one field, oldest first. */
 async function effects(store: StoreBinding, rowId: string, field: string): Promise<number[][]> {
-  const manifest = await store.crdtManifestRead({ table: "documents", rowId, field });
+  const manifest = await store.mergeManifestRead({ table: "documents", rowId, field });
   if (manifest === null || manifest === undefined) return [];
-  const page = await store.crdtEffectPageRead({
+  const page = await store.mergeEffectPageRead({
     table: "documents",
     rowId,
     field,
@@ -207,7 +207,7 @@ async function effects(store: StoreBinding, rowId: string, field: string): Promi
   return page.entries.map((entry) => [...entry.bytes]);
 }
 
-describe("a CRDT field the target schema no longer declares", () => {
+describe("a merge field the target schema no longer declares", () => {
   test("a schema that stops declaring the field opens the store rather than refusing", async () => {
     const path = temporaryPath("keep_dropped_opens");
     try {
@@ -271,8 +271,8 @@ describe("a CRDT field the target schema no longer declares", () => {
   });
 });
 
-describe("a CRDT field a live table did not declare before", () => {
-  test("a new required CRDT field opens and every existing row reads the empty document", async () => {
+describe("a merge field a live table did not declare before", () => {
+  test("a new required merge field opens and every existing row reads the empty document", async () => {
     const path = temporaryPath("keep_added_required");
     try {
       const id = await authored(path);
@@ -295,14 +295,14 @@ describe("a CRDT field a live table did not declare before", () => {
       const documents = toStoreSchema(optionalAddedSchema).tables.find(
         (table) => table.name === "documents",
       );
-      expect(documents?.crdtFields?.map((field) => field.field)).toContain("note");
+      expect(documents?.mergeFields?.map((field) => field.field)).toContain("note");
     } finally {
       rmSync(path, { force: true });
     }
   });
 });
 
-describe("a plain field that becomes a CRDT field", () => {
+describe("a plain field that becomes a merge field", () => {
   test("migration carries the row's stored plain value through the conversion", async () => {
     const path = temporaryPath("keep_seed_carried");
     try {
@@ -317,7 +317,7 @@ describe("a plain field that becomes a CRDT field", () => {
   });
 
   // The byte-identical half of the law, checked on the seeding path that is still reachable: a
-  // plain value written into a declared CRDT field. Two devices author the same value and their
+  // plain value written into a declared merge field. Two devices author the same value and their
   // seed effects must agree byte for byte, because a seed authored under a device-specific peer
   // would merge as a second copy of the text rather than as the same one.
   test("two devices seed the same value byte-identically", async () => {
@@ -346,7 +346,7 @@ describe("a runtime nobody asked to maintain anything", () => {
   const chunk = "x".repeat(1_024);
 
   /**
-   * Authors one document and `edits` further operations on its CRDT field, then reopens the store.
+   * Authors one document and `edits` further operations on its merge field, then reopens the store.
    * The reopen matters: a startup sweep is the other place a background heuristic would run.
    */
   async function load(path: string): Promise<string> {
@@ -409,7 +409,7 @@ describe("a runtime nobody asked to maintain anything", () => {
       // The fold is bounded to a push that has already read the field's checkpoint and tail. A
       // local-only runtime never pushes, so nothing may fold and no checkpoint may exist.
       const checkpoint = await durable(path, (store) =>
-        store.crdtCheckpointRead({ table: "documents", rowId: id, field: "body", epoch: 0 }),
+        store.mergeCheckpointRead({ table: "documents", rowId: id, field: "body", epoch: 0 }),
       );
       expect(checkpoint ?? null).toBeNull();
     } finally {

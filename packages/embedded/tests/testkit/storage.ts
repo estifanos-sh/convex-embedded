@@ -69,7 +69,7 @@ export function mutationStorage(
   };
 }
 
-export function emptyCrdtStorage() {
+export function emptyMergeStorage() {
   return {
     manifest: { read: () => Promise.resolve(undefined) },
     checkpoint: { read: () => Promise.resolve(undefined) },

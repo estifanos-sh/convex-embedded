@@ -192,14 +192,14 @@ describe("production pull contract", () => {
     }
   }, 20_000);
 
-  test("returns only the CRDT payload after the accepted durable head", async () => {
+  test("returns only the merge payload after the accepted durable head", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
-    const prefix = `production-crdt-${crypto.randomUUID()}`;
+    const prefix = `production-merge-${crypto.randomUUID()}`;
     const document = await hosted.mutation(api.documents.write, {
       slug: prefix,
       title: "abc",
     });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-production-crdt-"));
+    const directory = await mkdtemp(join(tmpdir(), "embedded-production-merge-"));
     const embedded = new ConvexEmbeddedClient({
       modules: { documents },
       path: join(directory, "embedded.sqlite3"),
@@ -234,11 +234,11 @@ describe("production pull contract", () => {
         args: { prefix },
         runtime,
       });
-      const firstField = first.crdt.find(
+      const firstField = first.merge.find(
         (field) => field.field === "title" && field.rowId === document._id,
       );
       expect(firstField?.checkpoint).toBeDefined();
-      if (!firstField) throw new Error("Initial pull did not contain the CRDT field.");
+      if (!firstField) throw new Error("Initial pull did not contain the merge field.");
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
@@ -257,13 +257,13 @@ describe("production pull contract", () => {
         args: { prefix },
         runtime,
       });
-      const beforeRequestField = beforeRequest.crdt.find(
+      const beforeRequestField = beforeRequest.merge.find(
         (field: any) => field.field === "title" && field.rowId === document._id,
       );
       expect(beforeRequestField?.checkpoint?.hash).toBe(firstField.checkpoint?.hash);
       expect(beforeRequestField?.latestCursor).not.toBe(firstField.latestCursor);
 
-      const compactedField = await hosted.query(api.crdt.get, {
+      const compactedField = await hosted.query(api.merge.get, {
         rowId: document._id,
         field: "title",
       });
@@ -286,7 +286,7 @@ describe("production pull contract", () => {
         args: { prefix },
         runtime,
       });
-      const afterCheckpointField = afterCheckpoint.crdt.find(
+      const afterCheckpointField = afterCheckpoint.merge.find(
         (field: any) => field.field === "title" && field.rowId === document._id,
       );
       expect(afterCheckpointField?.checkpoint?.throughCursor).toBe(
@@ -341,7 +341,7 @@ describe("production pull contract", () => {
         "large checkpoint hosted replay",
       );
       const field = await waitUntil(
-        () => hosted.query(api.crdt.get, { rowId: document._id, field: "title" }),
+        () => hosted.query(api.merge.get, { rowId: document._id, field: "title" }),
         (value) =>
           value?.compaction?.state === "complete" && value.compaction.bytes > BLOB_CHUNK_BYTES,
         "multi-chunk checkpoint",
@@ -505,7 +505,7 @@ async function stableCount(read: () => number, quietMs = 250, timeoutMs = 2_000)
   throw new Error("Timed out waiting for the retained-query callback baseline.");
 }
 
-/** Seed text for the CRDT text field, large enough that its checkpoint spans several blob chunks. */
+/** Seed text for the merge text field, large enough that its checkpoint spans several blob chunks. */
 function largeText(bytes: number): string {
   const text = new Uint8Array(bytes);
   let state = 0x9e3779b9;

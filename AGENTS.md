@@ -62,13 +62,13 @@ the typed value or `undefined` (`tableFromId`, `pageCursor`, `capability`). Shar
 built once (`Core`) and handed to executors whole; executors expose one-word receivers with
 one-word verbs (`watch.open`, `query.run`), never bags of callbacks.
 
-`crdt` is the live replicated state of one collaborative field. Its container kinds are
-`register`, `count`, `set`, `map`, `sequence`, `text`, and `tree`. A `group` is one actor-authored
-atomic unit. An `operation` belongs to one group. A `position` is a stable causal gap, never a
-mutable index. `epoch` is a restorable field generation.
+`merge` is the subsystem that replicates one collaborative field; there is no other name for it.
+A field's container kinds are `register`, `count`, `set`, `map`, `sequence`, `text`, and `tree`.
+A `group` is one actor-authored atomic unit. An `operation` belongs to one group. A `position` is
+a stable causal gap, never a mutable index. `epoch` is a restorable field generation.
 
 `field.group.create` is the ordinary atomic authoring boundary. It builds one synchronous typed
-plan and resolves `{ id, result }` only after `crdtFieldAuthorExecute` authors it. Plan symbols,
+plan and resolves `{ id, result }` only after `mergeFieldAuthorExecute` authors it. Plan symbols,
 identities, values, and field updates never escape as raw authoring inputs. `ctx.db.merge.apply`
 forwards one already-authored opaque field update after application authorization; callers supply
 neither a root kind nor a raw import or recovery path.

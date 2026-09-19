@@ -71,7 +71,7 @@ export const commit = remote.mutation({
           verification: { kind: "ready", witnesses: [] },
           settlement: { ...common, outcome: args.outcome, result: null },
           changes: [],
-          crdt: [],
+          merge: [],
           files: args.files,
         }),
       });
@@ -94,7 +94,7 @@ export const commit = remote.mutation({
             result: null,
           },
           changes: [],
-          crdt: [],
+          merge: [],
           files: args.files,
         }),
       });

@@ -195,7 +195,7 @@ describe("Convex schema storage conversion", () => {
     ]);
   });
 
-  test("extracts embedded CRDT field metadata without changing Convex validators", () => {
+  test("extracts embedded merge field metadata without changing Convex validators", () => {
     const schema = defineSchema({
       docs: defineTable({
         title: v.string(),
@@ -207,7 +207,7 @@ describe("Convex schema storage conversion", () => {
 
     const analysis = analyzeEmbeddedSchema(schema);
     expect(analysis.storeSchema.tables[0]).toMatchObject({
-      crdtFields: [
+      mergeFields: [
         { field: "body", kind: "text" },
         { field: "stats.votes", kind: "count" },
         { field: "tags", kind: "set", member: { type: "string" } },
@@ -327,7 +327,7 @@ describe("Convex schema storage conversion", () => {
       storeSchema: {
         tables: [
           {
-            crdtFields: [{ field: "body", kind: "text" }],
+            mergeFields: [{ field: "body", kind: "text" }],
             indexes: [
               { columns: ["idx_slug", "creation_time_ms"], fields: ["slug", "_creationTime"] },
               { columns: ["id"], fields: ["_id"] },

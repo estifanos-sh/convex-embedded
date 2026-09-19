@@ -25,7 +25,7 @@ export function namespaceStore(
     ...spec,
     table: physicalTable(instancePath, spec.table),
   });
-  const scoped: Pick<RuntimeStorageWriter, "crdt" | "doc" | "key" | "local"> = {
+  const scoped: Pick<RuntimeStorageWriter, "merge" | "doc" | "key" | "local"> = {
     doc: {
       count: {
         read: (spec) =>
@@ -42,21 +42,21 @@ export function namespaceStore(
         read: (spec) => store.doc.page.read(mapScan(spec)),
       },
     },
-    crdt: {
+    merge: {
       manifest: {
         read: (table, rowId, field) =>
-          store.crdt.manifest.read(physicalTable(instancePath, table), rowId, field),
+          store.merge.manifest.read(physicalTable(instancePath, table), rowId, field),
       },
       checkpoint: {
         read: (table, rowId, field, epoch) =>
-          store.crdt.checkpoint.read(physicalTable(instancePath, table), rowId, field, epoch),
+          store.merge.checkpoint.read(physicalTable(instancePath, table), rowId, field, epoch),
       },
       effect: {
         read: (table, rowId, field, effectId) =>
-          store.crdt.effect.read(physicalTable(instancePath, table), rowId, field, effectId),
+          store.merge.effect.read(physicalTable(instancePath, table), rowId, field, effectId),
         page: {
           read: (request) =>
-            store.crdt.effect.page.read({
+            store.merge.effect.page.read({
               ...request,
               table: physicalTable(instancePath, request.table),
             }),
@@ -64,15 +64,15 @@ export function namespaceStore(
       },
       materialize: {
         read: (table, rowId, ops) =>
-          store.crdt.materialize.read(physicalTable(instancePath, table), rowId, ops),
+          store.merge.materialize.read(physicalTable(instancePath, table), rowId, ops),
       },
       observation: {
         read: (table, rowId, field) =>
-          store.crdt.observation.read(physicalTable(instancePath, table), rowId, field),
+          store.merge.observation.read(physicalTable(instancePath, table), rowId, field),
       },
       value: {
         read: (table, rowId, field, ops) =>
-          store.crdt.value.read(physicalTable(instancePath, table), rowId, field, ops),
+          store.merge.value.read(physicalTable(instancePath, table), rowId, field, ops),
       },
     },
     local: undefined,
@@ -88,15 +88,15 @@ export function namespaceStore(
 export function namespaceBatch(instancePath: ComponentInstancePath, batch: WriteBatch): WriteBatch {
   if (instancePath === ROOT_INSTANCE) return batch;
   return {
-    crdtOps: batch.crdtOps?.map((op) => ({
+    mergeOps: batch.mergeOps?.map((op) => ({
       ...op,
       table: physicalTable(instancePath, op.table),
     })),
-    crdtOnlyIds: batch.crdtOnlyIds?.map((row) => ({
+    mergeOnlyIds: batch.mergeOnlyIds?.map((row) => ({
       ...row,
       table: physicalTable(instancePath, row.table),
     })),
-    crdtRestores: batch.crdtRestores?.map((restore) => ({
+    mergeRestores: batch.mergeRestores?.map((restore) => ({
       ...restore,
       table: physicalTable(instancePath, restore.table),
     })),

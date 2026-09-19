@@ -9,7 +9,6 @@ import { ConvexError, v } from "convex/values";
 import { createHash } from "node:crypto";
 import { describe, expect, expectTypeOf, test } from "vitest";
 
-import { readWitnessValidator } from "../../src/component/model";
 import { defineEmbedded } from "../../src/server/define";
 import { restore as revisionRestore } from "../../src/component/rev";
 import { bytesHash, hashDocument, hashValue } from "../../src/lib/hash";
@@ -73,9 +72,9 @@ const componentCheckpointReadReference = {
 const componentMaterializeReference = {
   [Symbol.for("toReferencePath")]: "components/embedded/protocol:materialize",
 };
-/** Stands in for any component mutation a handler may run mid-transaction, such as `crdt.remove`. */
-const componentCrdtRemoveReference = {
-  [Symbol.for("toReferencePath")]: "_reference/childComponent/embedded/crdt/remove",
+/** Stands in for any component mutation a handler may run mid-transaction, such as `merge.remove`. */
+const componentMergeRemoveReference = {
+  [Symbol.for("toReferencePath")]: "_reference/childComponent/embedded/merge/remove",
 };
 const component = {
   protocol: {
@@ -123,7 +122,7 @@ function causalQueryProbe(
     table: string;
     rowId: string;
     fields: Record<string, unknown>;
-    crdtFields: string[];
+    mergeFields: string[];
   }>,
 ) {
   let causalReads = 0;
@@ -257,7 +256,7 @@ describe("server surface", () => {
                     table: "documents",
                     rowId: "documents:1",
                     fields: { _id: "documents:1" },
-                    crdtFields: ["body"],
+                    mergeFields: ["body"],
                   },
                 ],
               };
@@ -315,7 +314,7 @@ describe("server surface", () => {
       returns: v.any(),
       handler: async (ctx) => await ctx.db.get("documents", document._id as never),
     });
-    const crdt = {
+    const merge = {
       table: "documents",
       rowId: document._id,
       field: "body",
@@ -333,7 +332,7 @@ describe("server surface", () => {
         }
         if (reference === component.protocol.pull) {
           componentQueries.push("pull");
-          return { members: [], changes: [], crdt: [crdt] };
+          return { members: [], changes: [], merge: [merge] };
         }
         if (getFunctionName(reference as never) === "documents:read") {
           return await (
@@ -359,7 +358,7 @@ describe("server surface", () => {
       },
     });
 
-    expect(result).toMatchObject({ crdt: [crdt] });
+    expect(result).toMatchObject({ merge: [merge] });
     expect(componentQueries).toEqual(["materialize", "pull"]);
   });
 
@@ -381,7 +380,7 @@ describe("server surface", () => {
         }
         if (reference === component.protocol.pull) {
           rowsSeen.push((args as { rows: unknown[] }).rows);
-          return { members: [], changes: [], crdt: [] };
+          return { members: [], changes: [], merge: [] };
         }
         if (getFunctionName(reference as never) === "documents:read") {
           return await (
@@ -407,13 +406,13 @@ describe("server surface", () => {
 
     let read = embedded.replicated.query({
       args: {},
-      crdt: { documents: [] },
+      merge: { documents: [] },
       returns: v.any(),
       handler: async (ctx) => await ctx.db.get("documents", document._id as never),
     });
     await pull._handler(ctx, { request });
     expect(rowsSeen).toEqual([
-      [expect.objectContaining({ crdtFields: ["body"], disclosedFields: [] })],
+      [expect.objectContaining({ mergeFields: ["body"], disclosedFields: [] })],
     ]);
 
     rowsSeen.length = 0;
@@ -423,7 +422,7 @@ describe("server surface", () => {
       handler: async (ctx) => await ctx.db.get("documents", document._id as never),
     });
     await pull._handler(ctx, { request });
-    expect(rowsSeen).toEqual([[expect.objectContaining({ crdtFields: ["body"] })]]);
+    expect(rowsSeen).toEqual([[expect.objectContaining({ mergeFields: ["body"] })]]);
     expect(rowsSeen[0]).toEqual([
       expect.not.objectContaining({ disclosedFields: expect.anything() }),
     ]);
@@ -431,7 +430,7 @@ describe("server surface", () => {
     rowsSeen.length = 0;
     read = embedded.replicated.query({
       args: {},
-      crdt: { documents: [] },
+      merge: { documents: [] },
       returns: v.any(),
       handler: async (ctx) => {
         await ctx.db.get("documents", document._id as never);
@@ -476,13 +475,13 @@ describe("server surface", () => {
     expect(probe.causalReads).toBe(0);
   });
 
-  test("reports a causal read of an undeclared CRDT field as stale without reading effects", async () => {
+  test("reports a causal read of an undeclared merge field as stale without reading effects", async () => {
     const embedded = defineEmbedded({ component, schema });
     const handler = (
       embedded.pull as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
     )._handler;
     const probe = causalQueryProbe([
-      { table: "documents", rowId: "documents:1", fields: {}, crdtFields: ["body"] },
+      { table: "documents", rowId: "documents:1", fields: {}, mergeFields: ["body"] },
     ]);
 
     await expect(
@@ -507,7 +506,7 @@ describe("server surface", () => {
     expect(probe.causalReads).toBe(0);
   });
 
-  test("reports a checkpoint read of an undeclared CRDT field as stale without reading effects", async () => {
+  test("reports a checkpoint read of an undeclared merge field as stale without reading effects", async () => {
     const embedded = defineEmbedded({ component, schema });
     const handler = (
       embedded.pull as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
@@ -532,7 +531,7 @@ describe("server surface", () => {
                     table: "documents",
                     rowId: "documents:1",
                     fields: {},
-                    crdtFields: ["body"],
+                    mergeFields: ["body"],
                   },
                 ],
               };
@@ -816,7 +815,7 @@ describe("server surface", () => {
           table: string;
           rowId: string;
           fields: Record<string, unknown>;
-          crdtFields: string[];
+          mergeFields: string[];
         }>;
       }
     ).rows;
@@ -831,7 +830,7 @@ describe("server surface", () => {
           title: document.title,
           body: document.body,
         },
-        crdtFields: ["body"],
+        mergeFields: ["body"],
       },
       {
         table: "documents",
@@ -843,20 +842,20 @@ describe("server surface", () => {
           title: authorization.title,
           body: authorization.body,
         },
-        crdtFields: ["body"],
+        mergeFields: ["body"],
       },
     ]);
     for (const row of disclosed) expect(row.fields).not.toHaveProperty("secret");
   });
 
-  test("captures selected CRDT fields with closed-world and legacy disclosure", async () => {
+  test("captures selected merge fields with closed-world and legacy disclosure", async () => {
     const hosted = { _id: "documents:1", _creationTime: 1, owner: "owner-1" };
     const hydrated = { title: "title", body: "body" };
     const materializeCalls: Array<{ rows: Array<{ fields: string[] }> }> = [];
-    const run = async (crdt: Record<string, readonly string[]> | undefined, readBody: boolean) => {
+    const run = async (merge: Record<string, readonly string[]> | undefined, readBody: boolean) => {
       const embedded = defineEmbedded({ component, schema });
       const query = embedded.replicated.query({
-        ...(crdt === undefined ? {} : { crdt }),
+        ...(merge === undefined ? {} : { merge }),
         args: {},
         returns: v.any(),
         handler: async (ctx) => {
@@ -907,7 +906,7 @@ describe("server surface", () => {
 
     const listEmbedded = defineEmbedded({ component, schema });
     const listQuery = listEmbedded.replicated.query({
-      crdt: { documents: [] },
+      merge: { documents: [] },
       args: {},
       returns: v.any(),
       handler: async (ctx) =>
@@ -938,7 +937,7 @@ describe("server surface", () => {
           }),
         },
         runQuery: async (reference: unknown) => {
-          if (reference === component.protocol.pull) return { changes: [], crdt: [], members: [] };
+          if (reference === component.protocol.pull) return { changes: [], merge: [], members: [] };
           throw new Error("title-only list must not hydrate body histories");
         },
       } as never,
@@ -951,12 +950,12 @@ describe("server surface", () => {
         rowId: _id,
         fields: { _id, _creationTime, owner, title },
         // Replication covers every declared field; the disclosed `fields` above never hydrate body.
-        crdtFields: ["body"],
+        mergeFields: ["body"],
       })),
     });
   });
 
-  test("a mutation discloses the CRDT fields it reads, and the rest never materialize", async () => {
+  test("a mutation discloses the merge fields it reads, and the rest never materialize", async () => {
     const embedded = defineEmbedded({ component, schema });
     const row = { _id: "documents:one", _creationTime: 1, owner: "owner-1", title: "t" };
     const invoke = (value: unknown, materializeCalls: unknown[]) =>
@@ -985,7 +984,7 @@ describe("server surface", () => {
     const owner = await invoke(
       embedded.replicated.mutation({
         args: {},
-        crdt: { documents: [] },
+        merge: { documents: [] },
         handler: async (ctx) => {
           const document = await ctx.db.get("documents", "documents:one" as never);
           expect(() => (document as { body?: unknown })?.body).toThrow(/body/);
@@ -1011,10 +1010,10 @@ describe("server surface", () => {
     expect(() =>
       embedded.replicated.mutation({
         args: {},
-        crdt: { documents: ["missing"] },
+        merge: { documents: ["missing"] },
         handler: async () => null,
       }),
-    ).toThrow(/Unknown CRDT field/);
+    ).toThrow(/Unknown merge field/);
   });
 
   test("completes results without returned documents outside the component", async () => {
@@ -1065,7 +1064,7 @@ describe("server surface", () => {
     expect(result).toMatchObject({
       members: [],
       changes: [],
-      crdt: [],
+      merge: [],
     });
   });
 
@@ -1119,7 +1118,7 @@ describe("server surface", () => {
             title: "Private",
             body: document.body,
           },
-          crdtFields: ["body"],
+          mergeFields: ["body"],
         },
       ],
     });
@@ -1260,13 +1259,13 @@ describe("server surface", () => {
           table: "documents",
           rowId: hosted._id,
           fields: { ...hosted, body: { blocks: [] }, title: "what" },
-          crdtFields: ["body", "title"],
+          mergeFields: ["body", "title"],
         },
       ],
     });
   });
 
-  test("reads CRDT metadata through one exact field index lookup", async () => {
+  test("reads merge metadata through one exact field index lookup", async () => {
     const equality: Array<[string, unknown]> = [];
     const queries: string[] = [];
     const result = await (
@@ -1303,7 +1302,7 @@ describe("server surface", () => {
             table: "documents",
             rowId: "documents:1",
             fields: { _id: "documents:1", body: "Body" },
-            crdtFields: ["body"],
+            mergeFields: ["body"],
           },
         ],
       },
@@ -1315,11 +1314,11 @@ describe("server surface", () => {
       ["rowId", "documents:1"],
       ["field", "body"],
     ]);
-    expect(result).toMatchObject({ crdt: [] });
+    expect(result).toMatchObject({ merge: [] });
   });
 
   const runComponentPull = async (
-    rows: Array<{ table: string; rowId: string; fields: unknown; crdtFields: string[] }>,
+    rows: Array<{ table: string; rowId: string; fields: unknown; mergeFields: string[] }>,
   ) =>
     (
       componentPull as unknown as {
@@ -1346,33 +1345,33 @@ describe("server surface", () => {
       },
     );
 
-  test("excludes declared CRDT materializations from the plain pull hash", async () => {
+  test("excludes declared merge materializations from the plain pull hash", async () => {
     const base = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T", body: "v1" };
     const [{ plainHash }] = (
       await runComponentPull([
-        { table: "documents", rowId: "documents:1", fields: base, crdtFields: ["body"] },
+        { table: "documents", rowId: "documents:1", fields: base, mergeFields: ["body"] },
       ])
     ).changes;
     expect(plainHash).toBe(await hashDocument(base, ["body"]));
   });
 
-  test("keeps the plain pull hash stable across a CRDT-only edit", async () => {
+  test("keeps the plain pull hash stable across a merge-only edit", async () => {
     const before = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T", body: "v1" };
     const after = { ...before, body: "collaborative-edit" };
     const [{ plainHash: hashBefore }] = (
       await runComponentPull([
-        { table: "documents", rowId: "documents:1", fields: before, crdtFields: ["body"] },
+        { table: "documents", rowId: "documents:1", fields: before, mergeFields: ["body"] },
       ])
     ).changes;
     const [{ plainHash: hashAfter }] = (
       await runComponentPull([
-        { table: "documents", rowId: "documents:1", fields: after, crdtFields: ["body"] },
+        { table: "documents", rowId: "documents:1", fields: after, mergeFields: ["body"] },
       ])
     ).changes;
     expect(hashAfter).toBe(hashBefore);
   });
 
-  test("hashes the plain fast path with the CRDT-excluding document hash", async () => {
+  test("hashes the plain fast path with the merge-excluding document hash", async () => {
     const runtime = {
       moduleGraphHash: "modules",
       contractId: CURRENT_WIRE_CONTRACT_ID,
@@ -1390,7 +1389,7 @@ describe("server surface", () => {
       ctx,
       component as never,
       runtime,
-      [{ table: "documents", rowId: "documents:1", fields, crdtFields: [] }],
+      [{ table: "documents", rowId: "documents:1", fields, mergeFields: [] }],
       fields,
     )) as { changes: Array<{ plainHash: string }> };
     expect(componentCalls).toBe(0);
@@ -1404,7 +1403,7 @@ describe("server surface", () => {
     const hashOf = async (fields: unknown) =>
       (
         await runComponentPull([
-          { table: "documents", rowId: "documents:1", fields, crdtFields: ["body"] },
+          { table: "documents", rowId: "documents:1", fields, mergeFields: ["body"] },
         ])
       ).changes[0]!.plainHash;
     const hashBefore = await hashOf(before);
@@ -1431,7 +1430,7 @@ describe("server surface", () => {
       cacheCtx,
       component as never,
       cacheRuntime,
-      rows.map((row) => ({ ...row, crdtFields: [] })),
+      rows.map((row) => ({ ...row, mergeFields: [] })),
       authored,
     )) as { result: unknown; resultRows: Array<{ path: string; table: string; rowId: string }> };
 
@@ -1534,7 +1533,7 @@ describe("server surface", () => {
     reads: unknown[] = [],
     inserts: Array<{ mutationId: string; ordinal: number; table: string }> = [],
     schemaDefinition: EmbeddedSchemaDefinition = schema,
-    crdt?: Record<string, string[]>,
+    merge?: Record<string, string[]>,
   ) => {
     const commit = { [Symbol.for("toReferencePath")]: "components/embedded/protocol:commit" };
     const replayComponent = {
@@ -1550,7 +1549,7 @@ describe("server surface", () => {
         },
         get: {},
       },
-      crdt: { remove: componentCrdtRemoveReference },
+      merge: { remove: componentMergeRemoveReference },
     } as unknown as ComponentApi<"embedded">;
     const rowId = "counters:1";
     const rows = new Map<string, Record<string, unknown>>(
@@ -1583,7 +1582,7 @@ describe("server surface", () => {
       inserts,
       schedules: [],
       uploads: [],
-      crdt: effects,
+      merge: effects,
       revisionCheckpoints: [],
     };
     const settlementStub = {
@@ -1594,7 +1593,7 @@ describe("server surface", () => {
       schedules: [],
       uploads: [],
       revisions: [],
-      crdt: [],
+      merge: [],
       authoritative: [],
     };
     const ctx = {
@@ -1632,7 +1631,7 @@ describe("server surface", () => {
         return materializeOverlays((id) => rows.get(id), args);
       },
       runMutation: async (reference: unknown, args: Record<string, unknown>) => {
-        if (reference === componentCrdtRemoveReference) {
+        if (reference === componentMergeRemoveReference) {
           Object.assign(rows.get(String(args.rowId)) ?? {}, { value: 41 });
           return null;
         }
@@ -1646,7 +1645,7 @@ describe("server surface", () => {
     const embedded = defineEmbedded({ component: replayComponent, schema: schemaDefinition });
     const bump = embedded.replicated.mutation({
       args: {},
-      ...(crdt === undefined ? {} : { crdt }),
+      ...(merge === undefined ? {} : { merge }),
       handler: handler as never,
     });
     const result = await (
@@ -1703,7 +1702,7 @@ describe("server surface", () => {
     membersHash: "members-hash",
   });
 
-  test("requires a replay range index while component witnesses permit omission", () => {
+  test("requires a replay range index", () => {
     const embedded = defineEmbedded({ component, schema });
     const args = JSON.parse((embedded.push as unknown as { exportArgs(): string }).exportArgs());
     const replayReads = args.value.request.fieldType.value[0].value.reads.fieldType.value;
@@ -1712,7 +1711,6 @@ describe("server surface", () => {
         member.value.kind.fieldType.value === "range",
     );
     expect(replayRange.value.index.optional).toBe(false);
-    expect(readWitnessValidator.members[1].fields.index.isOptional).toBe("optional");
   });
 
   test("accepts range witnesses up to the per-mutation cap", async () => {
@@ -1743,7 +1741,7 @@ describe("server surface", () => {
     expect(patches).toEqual([]);
     expect(commits).toHaveLength(1);
     const request = (commits[0] as { request: Record<string, unknown> }).request;
-    expect(request.crdt).toHaveLength(2);
+    expect(request.merge).toHaveLength(2);
     expect(request.changes).toEqual([]);
     expect((request.settlement as { outcome: string }).outcome).toBe("applied");
   });
@@ -1783,7 +1781,7 @@ describe("server surface", () => {
       opaqueRootSchema,
     );
     const request = (commits[0] as { request: Record<string, unknown> }).request;
-    const committed = request.crdt as Array<{
+    const committed = request.merge as Array<{
       effectId: string;
       field: string;
       intent: { op: string; updateHash: string };
@@ -1820,7 +1818,7 @@ describe("server surface", () => {
     const observed: unknown[] = [];
     const { materializes } = await replayHarness([], async (ctx) => {
       observed.push(((await ctx.db.get("counters", rowId)) as { value: unknown }).value);
-      await ctx.runMutation(componentCrdtRemoveReference, { table: "counters", rowId });
+      await ctx.runMutation(componentMergeRemoveReference, { table: "counters", rowId });
       observed.push(((await ctx.db.get("counters", rowId)) as { value: unknown }).value);
       return null;
     });
@@ -1829,23 +1827,23 @@ describe("server surface", () => {
   });
 
   test("keeps only plain-write rows in applied authoritative for a mixed mutation", async () => {
-    const crdtRow = "counters:1";
+    const mergeRow = "counters:1";
     const plainRow = "counters:2";
     const { commits } = await replayHarness(
-      [await countEffect(crdtRow, 1)],
+      [await countEffect(mergeRow, 1)],
       async (ctx) => {
-        await ctx.db.count.add("counters", crdtRow, "value", 1);
+        await ctx.db.count.add("counters", mergeRow, "value", 1);
         await ctx.db.patch("counters", plainRow, { owner: "z" });
         return null;
       },
       null,
       [
-        { _id: crdtRow, _creationTime: 1, owner: "o", value: 0 },
+        { _id: mergeRow, _creationTime: 1, owner: "o", value: 0 },
         { _id: plainRow, _creationTime: 2, owner: "o", value: 0 },
       ],
     );
     const request = (commits[0] as { request: Record<string, unknown> }).request;
-    expect(request.crdt).toHaveLength(1);
+    expect(request.merge).toHaveLength(1);
     expect(request.changes).toEqual([
       expect.objectContaining({ op: "put", table: "counters", rowId: plainRow }),
     ]);
@@ -1876,7 +1874,7 @@ describe("server surface", () => {
     };
   };
 
-  test("settles a client insert whose CRDT field is seeded under its local row id", async () => {
+  test("settles a client insert whose merge field is seeded under its local row id", async () => {
     const local = "documents|e8bfe87b057ef60e0000000000000000";
     const { result, commits } = await replayHarness(
       [await seedEffect("documents", local, "body", "text", "seed")],
@@ -1891,16 +1889,16 @@ describe("server surface", () => {
     );
     expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
     const request = (commits[0] as { request: Record<string, unknown> }).request;
-    const committed = request.crdt as Array<{ rowId: string; field: string }>;
+    const committed = request.merge as Array<{ rowId: string; field: string }>;
     const inserted = (request.settlement as { inserts: Array<{ id: string }> }).inserts;
     expect(committed).toHaveLength(1);
     expect(inserted).toHaveLength(1);
-    // The component keys crdtFields by rowId, so the effect must arrive under the hosted id.
+    // The component keys mergeFields by rowId, so the effect must arrive under the hosted id.
     expect(committed[0]!.rowId).toBe(inserted[0]!.id);
     expect(committed[0]!.rowId).not.toBe(local);
   });
 
-  test("settles an insert when an empty CRDT field has no wire initializer", async () => {
+  test("settles an insert when an empty merge field has no wire initializer", async () => {
     const local = "counters|e8bfe87b057ef60e0000000000000000";
     const { commits, result } = await replayHarness(
       [await seedEffect("counters", local, "members", "set", ["member"])],
@@ -1915,7 +1913,7 @@ describe("server surface", () => {
     );
     expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
     const request = (commits[0] as { request: Record<string, unknown> }).request;
-    expect(request.crdt).toMatchObject([{ field: "members", rowId: expect.any(String) }]);
+    expect(request.merge).toMatchObject([{ field: "members", rowId: expect.any(String) }]);
     expect((request.settlement as { inserts: Array<{ id: string }> }).inserts).toHaveLength(1);
   });
 
@@ -1941,7 +1939,7 @@ describe("server surface", () => {
       ],
     );
     const request = (commits[0] as { request: Record<string, unknown> }).request;
-    const committed = request.crdt as Array<{ rowId: string; intent: { value: unknown } }>;
+    const committed = request.merge as Array<{ rowId: string; intent: { value: unknown } }>;
     const inserted = (request.settlement as { inserts: Array<{ id: string }> }).inserts;
     expect(inserted).toHaveLength(2);
     expect(committed.map((effect) => effect.rowId)).toEqual([inserted[0]!.id, inserted[1]!.id]);
@@ -1999,7 +1997,7 @@ describe("server surface", () => {
       [{ _id: rowId, _creationTime: 1, owner: "o", title: "T", body: "seed" }],
     );
     const request = (commits[0] as { request: Record<string, unknown> }).request;
-    expect(request.crdt).toHaveLength(1);
+    expect(request.merge).toHaveLength(1);
   });
 
   test("authorizes an astral splice in the causal engine's Unicode-scalar units", async () => {
@@ -2028,7 +2026,7 @@ describe("server surface", () => {
       [{ _id: rowId, _creationTime: 1, owner: "o", title: "T", body: "a\u{1f642}b" }],
     );
     const request = (commits[0] as { request: Record<string, unknown> }).request;
-    expect(request.crdt).toHaveLength(1);
+    expect(request.merge).toHaveLength(1);
   });
 
   test("rejects a first splice whose seed is not the value the handler validated", async () => {
@@ -2094,7 +2092,7 @@ describe("server surface", () => {
       [{ mutationId: "mutation-1", ordinal: 0, table: "documents" }],
     );
     const request = (commits[0] as { request: Record<string, unknown> }).request;
-    expect((request.crdt as Array<{ rowId: string }>)[0]!.rowId).toBe(hosted);
+    expect((request.merge as Array<{ rowId: string }>)[0]!.rowId).toBe(hosted);
   });
 
   test("refuses a hosted insert that carries a collaborative field", async () => {
@@ -2137,20 +2135,20 @@ describe("server surface", () => {
     expect(rows).toEqual([]);
   });
 
-  test("verifies CRDT read witnesses only for fields the mutation disclosed", async () => {
+  test("verifies merge read witnesses only for fields the mutation disclosed", async () => {
     const reads = [
       {
         kind: "point" as const,
         table: "counters",
         rowId: "counters:1",
         plainHash: await hashDocument({ owner: "o", value: 0 }, ["value", "members"]),
-        crdt: [
+        merge: [
           { field: "value", epoch: 0 },
           { field: "members", epoch: 0 },
         ],
       },
     ];
-    const witnessed = async (crdt?: Record<string, string[]>) => {
+    const witnessed = async (merge?: Record<string, string[]>) => {
       const { commits } = await replayHarness(
         [],
         async () => null,
@@ -2159,7 +2157,7 @@ describe("server surface", () => {
         reads,
         [],
         schema,
-        crdt,
+        merge,
       );
       const verification = (commits[0]!.request as { verification: { witnesses: unknown[] } })
         .verification;
@@ -2170,19 +2168,19 @@ describe("server surface", () => {
     expect(await witnessed({ counters: [] })).toEqual([]);
   });
 
-  test("rejects a mutation whose CRDT read witnesses exceed the component argument cap", async () => {
+  test("rejects a mutation whose merge read witnesses exceed the component argument cap", async () => {
     const reads = Array.from({ length: 129 }, (_unused, row) => ({
       kind: "point" as const,
       table: "documents",
       rowId: `documents:${row + 1}`,
       plainHash: "unmatched",
-      crdt: Array.from({ length: 64 }, (_ignored, field) => ({
+      merge: Array.from({ length: 64 }, (_ignored, field) => ({
         field: "body",
         epoch: field,
       })),
     }));
     await expect(replayHarness([], async () => null, null, [], reads)).rejects.toThrow(
-      /at most 8192 CRDT read witnesses; this one carries 8256/,
+      /at most 8192 merge read witnesses; this one carries 8256/,
     );
   });
 
@@ -2206,7 +2204,7 @@ describe("server surface", () => {
     expect(patches).toEqual([]);
     expect(commits).toHaveLength(1);
     const request = (commits[0] as { request: Record<string, unknown> }).request;
-    expect(request.crdt).toHaveLength(0);
+    expect(request.merge).toHaveLength(0);
     expect((request.settlement as { outcome: string }).outcome).toBe("applied");
   });
 
@@ -2281,7 +2279,7 @@ describe("server surface", () => {
     expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
     expect(patches).toEqual([]);
     const request = (commits[0] as { request: Record<string, unknown> }).request;
-    expect(request.crdt).toHaveLength(0);
+    expect(request.merge).toHaveLength(0);
     expect((request.settlement as { outcome: string }).outcome).toBe("applied");
   });
 
@@ -2306,7 +2304,7 @@ describe("server surface", () => {
     );
     expect(patches).toEqual([]);
     const request = (commits[0] as { request: Record<string, unknown> }).request;
-    expect(request.crdt).toHaveLength(0);
+    expect(request.merge).toHaveLength(0);
   });
 
   test("throws the client's exact message for every pre-effect intent validation", async () => {
@@ -2450,7 +2448,7 @@ describe("server surface", () => {
     );
     expect(patches).toEqual([]);
     const request = (commits[0] as { request: Record<string, unknown> }).request;
-    expect(request.crdt).toHaveLength(2);
+    expect(request.merge).toHaveLength(2);
     expect((request.settlement as { outcome: string }).outcome).toBe("applied");
   });
 
@@ -2555,7 +2553,7 @@ describe("server surface", () => {
       [parentDocument._id, parentDocument],
     ]);
     const child = embedded.replicated.internalQuery({
-      crdt: { documents: ["title"] },
+      merge: { documents: ["title"] },
       args: {},
       returns: v.any(),
       handler: async (ctx) => {
@@ -2565,7 +2563,7 @@ describe("server surface", () => {
     });
     const childReference = makeFunctionReference<"query">("documents:child");
     const parent = embedded.replicated.query({
-      crdt: { documents: [] },
+      merge: { documents: [] },
       args: {},
       returns: v.any(),
       handler: async (ctx) => {
@@ -2592,7 +2590,7 @@ describe("server surface", () => {
         }),
       },
       runQuery: async (reference: unknown, args: unknown) => {
-        if (reference === component.protocol.pull) return { changes: [], crdt: [], members: [] };
+        if (reference === component.protocol.pull) return { changes: [], merge: [], members: [] };
         if (reference === component.protocol.materialize) {
           return materializeOverlays((id) => documents.get(id), args);
         }
@@ -2623,7 +2621,7 @@ describe("server surface", () => {
         },
         // A query that discloses no field still replicates the table's declared fields, as lazy
         // manifests.
-        crdtFields: ["body", "title"],
+        mergeFields: ["body", "title"],
         disclosedFields: [],
       },
       {
@@ -2635,7 +2633,7 @@ describe("server surface", () => {
           owner: childDocument.owner,
           title: childDocument.title,
         },
-        crdtFields: ["body", "title"],
+        mergeFields: ["body", "title"],
         disclosedFields: ["title"],
       },
     ]);
@@ -2803,7 +2801,7 @@ describe("server surface", () => {
             origin: "savepoint",
             status: "active",
             createdAt: 1,
-            crdt: [],
+            merge: [],
           };
         },
       },
@@ -2837,7 +2835,7 @@ describe("server surface", () => {
     reads: [],
     schedules: [],
     uploads: [],
-    crdt: [],
+    merge: [],
     revisionCheckpoints: [],
   });
   const invokePush = (embedded: { push: unknown }, ctx: unknown, request: unknown) =>
@@ -3073,7 +3071,7 @@ describe("server surface", () => {
       schedules: [],
       uploads: [],
       revisions: [],
-      crdt: [],
+      merge: [],
       authoritative: [],
     };
     const cases = [
@@ -3126,7 +3124,7 @@ describe("server surface", () => {
       schedules: [],
       uploads: [],
       revisions: [],
-      crdt: [],
+      merge: [],
       authoritative: [],
       outcome: "rejected",
     };
@@ -3232,7 +3230,7 @@ describe("server surface", () => {
     expect(pullRequest.value[2]!.value.runtime?.optional).toBe(false);
     expect(pullRequest.value[2]!.value.functionName?.optional).toBe(false);
     expect(pullRequest.value[2]!.value).not.toHaveProperty("clientId");
-    expect(pullRequest.value[2]!.value).not.toHaveProperty("crdt");
+    expect(pullRequest.value[2]!.value).not.toHaveProperty("merge");
     expect(upload.type).toBe("object");
     expect(Object.keys(upload.value).sort()).toEqual([...WIRE_SURFACE.upload.fields].sort());
     for (const field of WIRE_SURFACE.upload.optional ?? []) {
@@ -3277,7 +3275,7 @@ describe("server surface", () => {
     ) as { value: Array<{ value: Record<string, ExportedField> }> };
     const variant = (field: string) =>
       returns.value.find((member) => member.value[field] !== undefined)!;
-    const array = variant("crdt").value.crdt!.fieldType.value as ExportedType;
+    const array = variant("merge").value.merge!.fieldType.value as ExportedType;
     const element = array.value as Record<string, ExportedField>;
     const live = element.checkpoint!;
     const page = variant("chunks").value.checkpoint!;
@@ -3335,7 +3333,7 @@ describe("server surface", () => {
     return caught;
   };
 
-  test("does not expose replicated CRDT intent methods to remote mutations", async () => {
+  test("does not expose replicated merge intent methods to remote mutations", async () => {
     const spliced = await hostedIntentError(async (ctx) => {
       await ctx.db.text.splice("documents", "documents:1", "body", {
         index: 0,
@@ -3386,7 +3384,7 @@ describe("server surface", () => {
     const tables: Record<string, Array<Record<string, any>>> = {
       revisions,
       snapshots: [],
-      crdtFields: [],
+      mergeFields: [],
     };
     const db = {
       query: (table: string) => ({

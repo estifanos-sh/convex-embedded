@@ -162,6 +162,6 @@ impl From<turso_core::LimboError> for StorageError {
 
 impl From<merge::EncodeError> for StorageError {
     fn from(source: merge::EncodeError) -> Self {
-        Self::Unsatisfiable(format!("CRDT group cannot be authored: {source:?}"))
+        Self::Unsatisfiable(format!("merge group cannot be authored: {source:?}"))
     }
 }

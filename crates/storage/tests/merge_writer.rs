@@ -6,10 +6,10 @@ use std::path::Path;
 use merge::AuthoredOperation;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use storage::crdt::CrdtField;
+use storage::field::MergeField;
 use storage::{
-    CommitOptions, CrdtFieldDef, CrdtFieldKind, CrdtFieldManifest, CrdtOperation,
-    CrdtRepositoryIntent, CrdtRepositoryIntentKind, CrdtRestore, EmbeddedStore, RowKey,
+    CommitOptions, MergeFieldDef, MergeFieldKind, MergeFieldManifest, MergeOperation,
+    MergeRepositoryIntent, MergeRepositoryIntentKind, MergeRestore, EmbeddedStore, RowKey,
     StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
@@ -280,9 +280,9 @@ fn store_at(path: &Path, field: &str) -> EmbeddedStore {
                 name: "issues".to_owned(),
                 placement: TablePlacement::Replicated,
                 columns: Vec::new(),
-                crdt_fields: vec![CrdtFieldDef {
+                merge_fields: vec![MergeFieldDef {
                     field: field.to_owned(),
-                    kind: CrdtFieldKind::Count,
+                    kind: MergeFieldKind::Count,
                     optional: false,
                 }],
                 local_fields: Vec::new(),
@@ -294,12 +294,12 @@ fn store_at(path: &Path, field: &str) -> EmbeddedStore {
     store
 }
 
-fn manifest(field: &str, epoch: i64, version: i64) -> CrdtFieldManifest {
-    CrdtFieldManifest {
+fn manifest(field: &str, epoch: i64, version: i64) -> MergeFieldManifest {
+    MergeFieldManifest {
         table: "issues".to_owned(),
         row_id: "row-1".to_owned(),
         field: field.to_owned(),
-        kind: CrdtFieldKind::Count,
+        kind: MergeFieldKind::Count,
         epoch,
         version,
         frontier: Vec::new(),
@@ -314,15 +314,15 @@ fn request(
     effect_id: &str,
     actor_id: &str,
     created_time: i64,
-) -> CrdtRepositoryIntent {
-    CrdtRepositoryIntent {
+) -> MergeRepositoryIntent {
+    MergeRepositoryIntent {
         effect_id: effect_id.to_owned(),
         actor_id: actor_id.to_owned(),
         table: "issues".to_owned(),
         row_id: "row-1".to_owned(),
         field: field.to_owned(),
-        kind: CrdtFieldKind::Count,
-        intent: CrdtRepositoryIntentKind::Operation(CrdtOperation::CountAdd { delta: 1.0 }),
+        kind: MergeFieldKind::Count,
+        intent: MergeRepositoryIntentKind::Operation(MergeOperation::CountAdd { delta: 1.0 }),
         created_time,
     }
 }
@@ -339,7 +339,7 @@ fn actor_bytes(value: &str) -> [u8; 16] {
 }
 
 fn install_primary_entropy(fixture: &WriterFixture) {
-    storage::testkit::set_crdt_actor_draws(vec![
+    storage::testkit::set_merge_actor_draws(vec![
         actor_bytes(&fixture.entropy.zero_actor),
         actor_bytes(&fixture.entropy.primary_actor),
     ]);
@@ -368,14 +368,14 @@ fn authored_group_uses_the_field_manifest_epoch() {
     let fixture = fixture();
     install_primary_entropy(&fixture);
     let epoch = fixture.epoch.parse().expect("fixture epoch");
-    let path = storage::testkit::tmp_path("crdt-writer-epoch.db");
+    let path = storage::testkit::tmp_path("merge-writer-epoch.db");
     let store = store_at(&path, &fixture.field);
     store
-        .crdt_manifest_write(&manifest(&fixture.field, epoch, 1))
+        .merge_manifest_write(&manifest(&fixture.field, epoch, 1))
         .expect("install manifest");
 
     let effect = store
-        .crdt_repository_intent_apply(&request(
+        .merge_repository_intent_apply(&request(
             &fixture.field,
             "epoch",
             &fixture.entropy.concurrent_actor,
@@ -401,17 +401,17 @@ fn aborted_publish_leaves_a_permanent_counter_gap() {
     assert!(fixture.crash_outcomes.iter().any(|outcome| {
         outcome.boundary == "groupPublish.afterGroupWrite" && outcome.state == "gapOnly"
     }));
-    let path = storage::testkit::tmp_path("crdt-writer-gap.db");
+    let path = storage::testkit::tmp_path("merge-writer-gap.db");
     let store = store_at(&path, &fixture.field);
     let actor = &fixture.entropy.concurrent_actor;
 
-    storage::testkit::fail_next_crdt_publish();
+    storage::testkit::fail_next_merge_publish();
     assert!(store
-        .crdt_repository_intent_apply(&request(&fixture.field, "aborted", actor, 1))
+        .merge_repository_intent_apply(&request(&fixture.field, "aborted", actor, 1))
         .is_err());
 
     let effect = store
-        .crdt_repository_intent_apply(&request(&fixture.field, "after-abort", actor, 2))
+        .merge_repository_intent_apply(&request(&fixture.field, "after-abort", actor, 2))
         .expect("apply after abort")
         .expect("authored effect");
     let group = merge::decode_group(&effect.payload).expect("decode authored group");
@@ -426,17 +426,17 @@ fn counter_reservation_is_durable_before_operation_encoding() {
     assert!(fixture.crash_outcomes.iter().any(|outcome| {
         outcome.boundary == "counterReserve.afterCommit" && outcome.state == "gap"
     }));
-    let path = storage::testkit::tmp_path("crdt-writer-reserve.db");
+    let path = storage::testkit::tmp_path("merge-writer-reserve.db");
     let store = store_at(&path, &fixture.field);
     let actor = &fixture.entropy.concurrent_actor;
     let mut invalid = request(&fixture.field, "invalid", actor, 1);
     invalid.intent =
-        CrdtRepositoryIntentKind::Operation(CrdtOperation::CountAdd { delta: f64::NAN });
+        MergeRepositoryIntentKind::Operation(MergeOperation::CountAdd { delta: f64::NAN });
 
-    assert!(store.crdt_repository_intent_apply(&invalid).is_err());
+    assert!(store.merge_repository_intent_apply(&invalid).is_err());
 
     let effect = store
-        .crdt_repository_intent_apply(&request(&fixture.field, "after-invalid", actor, 2))
+        .merge_repository_intent_apply(&request(&fixture.field, "after-invalid", actor, 2))
         .expect("apply after invalid operation")
         .expect("authored effect");
     let group = merge::decode_group(&effect.payload).expect("decode authored group");
@@ -448,11 +448,11 @@ fn counter_reservation_is_durable_before_operation_encoding() {
 fn reopen_continues_the_same_actor_and_counter() {
     let fixture = fixture();
     install_primary_entropy(&fixture);
-    let path = storage::testkit::tmp_path("crdt-writer-reopen.db");
+    let path = storage::testkit::tmp_path("merge-writer-reopen.db");
     let store = store_at(&path, &fixture.field);
     let actor = &fixture.entropy.concurrent_actor;
     let first = store
-        .crdt_repository_intent_apply(&request(&fixture.field, "before-reopen", actor, 1))
+        .merge_repository_intent_apply(&request(&fixture.field, "before-reopen", actor, 1))
         .expect("apply before reopen")
         .expect("authored effect");
     assert_eq!(
@@ -465,7 +465,7 @@ fn reopen_continues_the_same_actor_and_counter() {
 
     let reopened = store_at(&path, &fixture.field);
     let second = reopened
-        .crdt_repository_intent_apply(&request(&fixture.field, "after-reopen", actor, 2))
+        .merge_repository_intent_apply(&request(&fixture.field, "after-reopen", actor, 2))
         .expect("apply after reopen")
         .expect("authored effect");
     assert_eq!(
@@ -486,10 +486,10 @@ fn restore_rotates_the_actor_and_resets_the_counter() {
         .restored_epoch
         .parse()
         .expect("fixture restored epoch");
-    let path = storage::testkit::tmp_path("crdt-writer-restore.db");
+    let path = storage::testkit::tmp_path("merge-writer-restore.db");
     let store = store_at(&path, &fixture.field);
     let replica = storage::testkit::replica_id_read(&store).expect("read replica");
-    storage::testkit::install_crdt_insert_provenance(
+    storage::testkit::install_merge_insert_provenance(
         &store,
         "issues",
         "row-1",
@@ -500,11 +500,11 @@ fn restore_rotates_the_actor_and_resets_the_counter() {
     )
     .expect("install insert provenance");
     store
-        .crdt_manifest_write(&manifest(&fixture.field, epoch, 1))
+        .merge_manifest_write(&manifest(&fixture.field, epoch, 1))
         .expect("install manifest");
     let pre_restore_actor = &fixture.entropy.concurrent_actor;
     let first = store
-        .crdt_repository_intent_apply(&request(
+        .merge_repository_intent_apply(&request(
             &fixture.field,
             "before-restore",
             pre_restore_actor,
@@ -514,18 +514,18 @@ fn restore_rotates_the_actor_and_resets_the_counter() {
         .expect("authored effect");
     let first_group = merge::decode_group(&first.payload).expect("decode first group");
 
-    let checkpoint = CrdtField::default().checkpoint_bytes();
-    storage::testkit::set_crdt_actor_draws(vec![actor_bytes(&fixture.entropy.restored_actor)]);
+    let checkpoint = MergeField::default().checkpoint_bytes();
+    storage::testkit::set_merge_actor_draws(vec![actor_bytes(&fixture.entropy.restored_actor)]);
     store
         .commit(
             WriteBatch {
-                crdt_restores: vec![CrdtRestore {
+                merge_restores: vec![MergeRestore {
                     row: RowKey {
                         table: "issues".to_owned(),
                         document_id: "row-1".to_owned(),
                     },
                     field: fixture.field.clone(),
-                    kind: CrdtFieldKind::Count,
+                    kind: MergeFieldKind::Count,
                     clear: false,
                     hash: Some(hash(&checkpoint)),
                     bytes: Some(checkpoint),
@@ -536,7 +536,7 @@ fn restore_rotates_the_actor_and_resets_the_counter() {
         )
         .expect("restore field");
     let second = store
-        .crdt_repository_intent_apply(&request(
+        .merge_repository_intent_apply(&request(
             &fixture.field,
             "after-restore",
             pre_restore_actor,
@@ -562,7 +562,7 @@ fn restore_rotates_the_actor_and_resets_the_counter() {
         Some(fixture.entropy.concurrent_actor.as_str())
     );
 
-    let record = storage::testkit::crdt_writer_record_read(
+    let record = storage::testkit::merge_writer_record_read(
         &store,
         "issues",
         "row-1",
@@ -571,7 +571,7 @@ fn restore_rotates_the_actor_and_resets_the_counter() {
     )
     .expect("read writer record")
     .expect("writer record");
-    let encoded = storage::testkit::crdt_writer_record_encode(
+    let encoded = storage::testkit::merge_writer_record_encode(
         actor_bytes(&fixture.entropy.restored_actor),
         Some(1),
     );
@@ -582,9 +582,9 @@ fn restore_rotates_the_actor_and_resets_the_counter() {
 fn nonempty_restore_preserves_its_wire_epoch_while_advancing_manifest_epoch() {
     let fixture = fixture();
     install_primary_entropy(&fixture);
-    let path = storage::testkit::tmp_path("crdt-writer-restore-wire-epoch.db");
+    let path = storage::testkit::tmp_path("merge-writer-restore-wire-epoch.db");
     let store = store_at(&path, &fixture.field);
-    storage::testkit::install_crdt_insert_provenance(
+    storage::testkit::install_merge_insert_provenance(
         &store,
         "issues",
         "row-1",
@@ -595,13 +595,13 @@ fn nonempty_restore_preserves_its_wire_epoch_while_advancing_manifest_epoch() {
     )
     .expect("install insert provenance");
     store
-        .crdt_manifest_write(&manifest(&fixture.field, 3, 1))
+        .merge_manifest_write(&manifest(&fixture.field, 3, 1))
         .expect("install manifest");
 
-    let mut restored = CrdtField::default();
+    let mut restored = MergeField::default();
     restored
         .author(
-            CrdtFieldKind::Count,
+            MergeFieldKind::Count,
             [0x39; 16],
             41,
             &[AuthoredOperation::CountAdd {
@@ -614,13 +614,13 @@ fn nonempty_restore_preserves_its_wire_epoch_while_advancing_manifest_epoch() {
     store
         .commit(
             WriteBatch {
-                crdt_restores: vec![CrdtRestore {
+                merge_restores: vec![MergeRestore {
                     row: RowKey {
                         table: "issues".to_owned(),
                         document_id: "row-1".to_owned(),
                     },
                     field: fixture.field.clone(),
-                    kind: CrdtFieldKind::Count,
+                    kind: MergeFieldKind::Count,
                     clear: false,
                     hash: Some(hash(&checkpoint)),
                     bytes: Some(checkpoint),
@@ -632,7 +632,7 @@ fn nonempty_restore_preserves_its_wire_epoch_while_advancing_manifest_epoch() {
         .expect("restore field");
 
     let effect = store
-        .crdt_repository_intent_apply(&request(
+        .merge_repository_intent_apply(&request(
             &fixture.field,
             "after-nonempty-restore",
             &fixture.entropy.concurrent_actor,
@@ -653,21 +653,21 @@ fn writer_record_uses_the_fixture_codec_and_checksum() {
     assert_eq!(fixture.entropy.draw_limit, 16);
 
     assert_record(
-        &storage::testkit::crdt_writer_record_encode(
+        &storage::testkit::merge_writer_record_encode(
             actor_bytes(&fixture.entropy.primary_actor),
             Some(0),
         ),
         &fixture.expected.writer_record.initial,
     );
     assert_record(
-        &storage::testkit::crdt_writer_record_encode(
+        &storage::testkit::merge_writer_record_encode(
             actor_bytes(&fixture.entropy.primary_actor),
             None,
         ),
         &fixture.expected.writer_record.exhausted,
     );
     assert_record(
-        &storage::testkit::crdt_writer_record_encode(
+        &storage::testkit::merge_writer_record_encode(
             actor_bytes(&fixture.entropy.restored_actor),
             Some(0),
         ),
@@ -679,11 +679,11 @@ fn writer_record_uses_the_fixture_codec_and_checksum() {
 fn writer_actor_survives_changes_to_the_transport_peer() {
     let fixture = fixture();
     install_primary_entropy(&fixture);
-    let path = storage::testkit::tmp_path("crdt-writer-owner.db");
+    let path = storage::testkit::tmp_path("merge-writer-owner.db");
     let store = store_at(&path, &fixture.field);
 
     let first = store
-        .crdt_repository_intent_apply(&request(
+        .merge_repository_intent_apply(&request(
             &fixture.field,
             "first-transport",
             &fixture.entropy.concurrent_actor,
@@ -692,7 +692,7 @@ fn writer_actor_survives_changes_to_the_transport_peer() {
         .expect("first intent")
         .expect("first effect");
     let second = store
-        .crdt_repository_intent_apply(&request(
+        .merge_repository_intent_apply(&request(
             &fixture.field,
             "second-transport",
             &fixture.entropy.restored_actor,
@@ -725,12 +725,12 @@ fn writer_actor_survives_changes_to_the_transport_peer() {
 fn maximum_counter_is_authored_once_then_the_writer_is_exhausted() {
     let fixture = fixture();
     let epoch = fixture.epoch.parse().expect("fixture epoch");
-    let path = storage::testkit::tmp_path("crdt-writer-exhausted.db");
+    let path = storage::testkit::tmp_path("merge-writer-exhausted.db");
     let store = store_at(&path, &fixture.field);
     store
-        .crdt_manifest_write(&manifest(&fixture.field, epoch, 1))
+        .merge_manifest_write(&manifest(&fixture.field, epoch, 1))
         .expect("install manifest");
-    storage::testkit::crdt_writer_record_write(
+    storage::testkit::merge_writer_record_write(
         &store,
         "issues",
         "row-1",
@@ -742,7 +742,7 @@ fn maximum_counter_is_authored_once_then_the_writer_is_exhausted() {
     .expect("install maximum counter");
 
     let effect = store
-        .crdt_repository_intent_apply(&request(
+        .merge_repository_intent_apply(&request(
             &fixture.field,
             "maximum",
             &fixture.entropy.concurrent_actor,
@@ -757,7 +757,7 @@ fn maximum_counter_is_authored_once_then_the_writer_is_exhausted() {
         fixture.expected.maximum_group.id
     );
     assert_record(
-        &storage::testkit::crdt_writer_record_read(
+        &storage::testkit::merge_writer_record_read(
             &store,
             "issues",
             "row-1",
@@ -770,7 +770,7 @@ fn maximum_counter_is_authored_once_then_the_writer_is_exhausted() {
     );
 
     let error = store
-        .crdt_repository_intent_apply(&request(
+        .merge_repository_intent_apply(&request(
             &fixture.field,
             "past-maximum",
             &fixture.entropy.concurrent_actor,
@@ -783,15 +783,15 @@ fn maximum_counter_is_authored_once_then_the_writer_is_exhausted() {
 #[test]
 fn actor_entropy_exhaustion_does_not_create_a_writer() {
     let fixture = fixture();
-    storage::testkit::set_crdt_actor_draws(vec![
+    storage::testkit::set_merge_actor_draws(vec![
         actor_bytes(&fixture.entropy.zero_actor);
         fixture.entropy.draw_limit
     ]);
-    let path = storage::testkit::tmp_path("crdt-writer-entropy.db");
+    let path = storage::testkit::tmp_path("merge-writer-entropy.db");
     let store = store_at(&path, &fixture.field);
 
     let error = store
-        .crdt_repository_intent_apply(&request(
+        .merge_repository_intent_apply(&request(
             &fixture.field,
             "entropy",
             &fixture.entropy.concurrent_actor,
@@ -799,7 +799,7 @@ fn actor_entropy_exhaustion_does_not_create_a_writer() {
         ))
         .expect_err("zero entropy draws must fail closed");
     assert!(error.to_string().contains(&fixture.expected.errors.entropy));
-    assert!(storage::testkit::crdt_writer_record_raw_read(
+    assert!(storage::testkit::merge_writer_record_raw_read(
         &store,
         "issues",
         "row-1",
@@ -814,10 +814,10 @@ fn actor_entropy_exhaustion_does_not_create_a_writer() {
 fn corrupt_writer_checksum_fails_closed_and_preserves_the_bytes() {
     let fixture = fixture();
     install_primary_entropy(&fixture);
-    let path = storage::testkit::tmp_path("crdt-writer-corrupt.db");
+    let path = storage::testkit::tmp_path("merge-writer-corrupt.db");
     let store = store_at(&path, &fixture.field);
     store
-        .crdt_repository_intent_apply(&request(
+        .merge_repository_intent_apply(&request(
             &fixture.field,
             "before-corruption",
             &fixture.entropy.concurrent_actor,
@@ -826,11 +826,11 @@ fn corrupt_writer_checksum_fails_closed_and_preserves_the_bytes() {
         .expect("create writer")
         .expect("first effect");
     let mut corrupted =
-        storage::testkit::crdt_writer_record_raw_read(&store, "issues", "row-1", &fixture.field, 0)
+        storage::testkit::merge_writer_record_raw_read(&store, "issues", "row-1", &fixture.field, 0)
             .expect("read writer bytes")
             .expect("writer bytes");
     *corrupted.last_mut().expect("checksum byte") ^= 1;
-    storage::testkit::crdt_writer_record_raw_write(
+    storage::testkit::merge_writer_record_raw_write(
         &store,
         "issues",
         "row-1",
@@ -841,7 +841,7 @@ fn corrupt_writer_checksum_fails_closed_and_preserves_the_bytes() {
     .expect("corrupt writer checksum");
 
     let error = store
-        .crdt_repository_intent_apply(&request(
+        .merge_repository_intent_apply(&request(
             &fixture.field,
             "after-corruption",
             &fixture.entropy.concurrent_actor,
@@ -852,7 +852,7 @@ fn corrupt_writer_checksum_fails_closed_and_preserves_the_bytes() {
     assert_eq!(fixture.expected.corruption.state, "failClosed");
     assert!(fixture.expected.corruption.preserves_bytes);
     assert_eq!(
-        storage::testkit::crdt_writer_record_raw_read(
+        storage::testkit::merge_writer_record_raw_read(
             &store,
             "issues",
             "row-1",

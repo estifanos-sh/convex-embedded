@@ -9,15 +9,15 @@ import {
 } from "../../runtime/bridge";
 import type { RunnerDevtoolsRows, RunnerDevtoolsSnapshot } from "../../runtime/runner";
 import type {
-  EmbeddedDevtoolsCrdt,
+  EmbeddedDevtoolsMerge,
   EmbeddedDevtoolsRuntime,
   EmbeddedDevtoolsRunFunctionInput,
   EmbeddedDevtoolsSnapshot,
   EmbeddedDevtoolsSource,
   EmbeddedDevtoolsView,
 } from "./types";
-import { emptyCrdt, emptySnapshot, mergeSnapshots } from "./types";
-import { crdtView } from "./crdt";
+import { emptyMerge, emptySnapshot, mergeSnapshots } from "./types";
+import { mergeView } from "./merge";
 import { ReplicationLog } from "./replication";
 import { runtimeFailureRecovery } from "./runtime-failure";
 import { PerformanceWindow } from "./performance";
@@ -56,7 +56,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   private readonly unsubscribe: () => void;
   private readonly replicationLog = new ReplicationLog();
   private readonly performance = new PerformanceWindow();
-  private crdt: EmbeddedDevtoolsCrdt = emptyCrdt();
+  private merge: EmbeddedDevtoolsMerge = emptyMerge();
 
   constructor(private readonly bridge: DevtoolsBridge) {
     this.unsubscribe = bridge.subscribe((event) => this.queueDiagnostic(event));
@@ -132,12 +132,12 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     if (this.runtime) {
       this.runtime = {
         ...this.runtime,
-        crdt: [],
+        merge: [],
         data: this.runtime.data.map((table) => ({ ...table, rowCount: 0 })),
         scheduler: { jobs: [] },
         storage: { dirtyHeads: [], files: [], idMappings: [], projections: [], uploads: [] },
       };
-      this.crdt = emptyCrdt();
+      this.merge = emptyMerge();
       this.runtimeError = null;
       this.runtimeStatus = "ready";
       this.rebuild();
@@ -181,11 +181,11 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     this.bridge.clearActivity();
     this.replicationLog.clear();
     this.performance.clear();
-    this.crdt = emptyCrdt();
+    this.merge = emptyMerge();
     this.rebuild(true);
     this.emit("activity");
     this.emit("replication");
-    this.emit("crdt");
+    this.emit("merge");
   }
 
   dispose(): void {
@@ -233,7 +233,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
       .then((snapshot) => {
         if (generation !== this.runtimeGeneration) return;
         this.runtime = snapshot as RunnerDevtoolsSnapshot;
-        this.crdt = crdtView(this.runtime.crdt);
+        this.merge = mergeView(this.runtime.merge);
         this.runtimeError = null;
         this.runtimeStatus = "ready";
         this.rebuild();
@@ -369,7 +369,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     this.snapshot = mergeSnapshots(
       this.clientSnapshot,
       this.runtime,
-      this.crdt,
+      this.merge,
       replication,
       this.runtimeStatus,
       this.runtimeError,
@@ -413,7 +413,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     if (event.type === "remote") {
       this.replicationLog.record(event);
       this.queueView("replication");
-      if (this.hasViewListeners("crdt") && (event.tick?.rowsApplied ?? 0) > 0) {
+      if (this.hasViewListeners("merge") && (event.tick?.rowsApplied ?? 0) > 0) {
         this.scheduleRuntimeRefresh();
       }
     }

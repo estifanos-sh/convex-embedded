@@ -1,6 +1,6 @@
 {
-  "bindingContractId": "sha256:cbd8d535b96c4c677427a76f69bb2b3b1a1b896b8965506d682019ec1df68ca3",
-  "wireContractId": "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229",
+  "bindingContractId": "sha256:15fceab600c17506e0d93ee5c1ed8a05164c845c7fca004cec49296659a5d8fe",
+  "wireContractId": "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd",
   "schema": {
     "hash": "storage-parity",
     "tables": [
@@ -8,7 +8,7 @@
         "name": "documents",
         "placement": "replicated",
         "columns": [{ "name": "rank" }],
-        "crdtFields": [{ "field": "body", "kind": "text" }],
+        "mergeFields": [{ "field": "body", "kind": "text" }],
         "localFields": [],
         "indexes": [{ "name": "by_rank", "fields": ["rank"] }]
       }
@@ -44,7 +44,7 @@
         }
       ],
       "deletes": [],
-      "crdtOps": [
+      "mergeOps": [
         {
           "table": "documents",
           "id": "documents:1",
@@ -54,7 +54,7 @@
           "update": { "$bytes": "AQID" }
         }
       ],
-      "crdtRestores": [
+      "mergeRestores": [
         {
           "table": "documents",
           "id": "documents:1",
@@ -69,7 +69,7 @@
       "changedTables": ["documents"],
       "commitSeq": { "$bigint": "2" },
       "commitTs": "2",
-      "crdtOps": [
+      "mergeOps": [
         {
           "effectId": "effect:1",
           "actorId": "00000000000000000000000000000001",
@@ -84,7 +84,7 @@
       ]
     }
   },
-  "crdt": {
+  "merge": {
     "manifest": {
       "table": "documents",
       "rowId": "documents:1",
@@ -137,12 +137,12 @@
     ["commit", 2],
     ["docRead", 2],
     ["docPageRead", 1],
-    ["crdtManifestRead", 1],
-    ["crdtEffectRead", 1],
-    ["crdtEffectPageRead", 1],
-    ["crdtRefusalGet", 1],
-    ["crdtRefusalList", 1],
-    ["crdtChangeList", 1],
+    ["mergeManifestRead", 1],
+    ["mergeEffectRead", 1],
+    ["mergeEffectPageRead", 1],
+    ["mergeRefusalGet", 1],
+    ["mergeRefusalList", 1],
+    ["mergeChangeList", 1],
     ["blobRead", 1],
     ["blobWrite", 2]
   ],

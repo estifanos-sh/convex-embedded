@@ -9,12 +9,12 @@ export function normalizeDisclosure(
   for (const table of Object.keys(disclosure).sort()) {
     const declared = fields.get(table);
     if (declared === undefined) {
-      throw new Error(`Unknown replicated table in crdt disclosure: ${table}.`);
+      throw new Error(`Unknown replicated table in merge disclosure: ${table}.`);
     }
     const selected = new Set<string>();
     for (const field of disclosure[table] ?? []) {
       if (!declared.has(field)) {
-        throw new Error(`Unknown CRDT field in crdt disclosure: ${table}.${field}.`);
+        throw new Error(`Unknown merge field in merge disclosure: ${table}.${field}.`);
       }
       selected.add(field);
     }
@@ -31,15 +31,15 @@ export function disclosedFields(
   return disclosure === undefined ? [...allFields] : [...(disclosure[table] ?? [])];
 }
 
-/** Drops an undisclosed CRDT field from a device overlay; every other key survives. */
+/** Drops an undisclosed merge field from a device overlay; every other key survives. */
 export function omitHiddenFields(
   fields: Record<string, unknown> | undefined,
-  crdtFields: readonly string[],
+  mergeFields: readonly string[],
   selectedFields: readonly string[],
 ): Record<string, unknown> | undefined {
-  if (fields === undefined || crdtFields.length === 0) return fields;
+  if (fields === undefined || mergeFields.length === 0) return fields;
   const selected = new Set(selectedFields);
-  const hidden = crdtFields.filter((field) => !hasSelectedDescendant(field, selected));
+  const hidden = mergeFields.filter((field) => !hasSelectedDescendant(field, selected));
   if (hidden.length === 0) return fields;
   const dropped = new Set(hidden);
   const kept: Record<string, unknown> = {};
@@ -55,41 +55,41 @@ export function guardDisclosure<T extends Record<string, unknown>>(
   allFields: readonly string[],
   selectedFields: readonly string[],
 ): T {
-  if (!hidesCrdtFields(allFields, selectedFields)) return value;
-  const crdtFields = new Set(allFields);
+  if (!hidesMergeFields(allFields, selectedFields)) return value;
+  const mergeFields = new Set(allFields);
   // Guarding only removes keys; the values that stay keep their types.
-  return guardObject(table, value, "", crdtFields, new Set(selectedFields)) as T;
+  return guardObject(table, value, "", mergeFields, new Set(selectedFields)) as T;
 }
 
 /** Whether {@link guardDisclosure} filters keys, which makes its result unfreezable. */
-export function hidesCrdtFields(
-  crdtFields: readonly string[],
+export function hidesMergeFields(
+  mergeFields: readonly string[],
   selectedFields: readonly string[],
 ): boolean {
-  if (crdtFields.length !== selectedFields.length) return true;
+  if (mergeFields.length !== selectedFields.length) return true;
   const selected = new Set(selectedFields);
-  return crdtFields.some((field) => !selected.has(field));
+  return mergeFields.some((field) => !selected.has(field));
 }
 
 function guardObject(
   table: string,
   value: Record<string, unknown>,
   path: string,
-  crdtFields: ReadonlySet<string>,
+  mergeFields: ReadonlySet<string>,
   selectedFields: ReadonlySet<string>,
 ): Record<string, unknown> {
   return new Proxy(value, {
     get(target, property, receiver) {
       if (typeof property !== "string") return Reflect.get(target, property, receiver);
       const childPath = path === "" ? property : `${path}.${property}`;
-      assertAllowed(table, childPath, crdtFields, selectedFields);
+      assertAllowed(table, childPath, mergeFields, selectedFields);
       const child = Reflect.get(target, property, receiver);
-      return nestedValue(table, child, childPath, crdtFields, selectedFields);
+      return nestedValue(table, child, childPath, mergeFields, selectedFields);
     },
     has(target, property) {
       if (typeof property === "string") {
         const childPath = path === "" ? property : `${path}.${property}`;
-        assertAllowed(table, childPath, crdtFields, selectedFields);
+        assertAllowed(table, childPath, mergeFields, selectedFields);
       }
       return Reflect.has(target, property);
     },
@@ -97,13 +97,13 @@ function guardObject(
       return Reflect.ownKeys(target).filter((property) => {
         if (typeof property !== "string") return true;
         const childPath = path === "" ? property : `${path}.${property}`;
-        return !isHidden(childPath, crdtFields, selectedFields);
+        return !isHidden(childPath, mergeFields, selectedFields);
       });
     },
     getOwnPropertyDescriptor(target, property) {
       if (typeof property === "string") {
         const childPath = path === "" ? property : `${path}.${property}`;
-        assertAllowed(table, childPath, crdtFields, selectedFields);
+        assertAllowed(table, childPath, mergeFields, selectedFields);
       }
       return Reflect.getOwnPropertyDescriptor(target, property);
     },
@@ -114,31 +114,31 @@ function nestedValue(
   table: string,
   value: unknown,
   path: string,
-  crdtFields: ReadonlySet<string>,
+  mergeFields: ReadonlySet<string>,
   selectedFields: ReadonlySet<string>,
 ): unknown {
-  if (!hasCrdtDescendant(path, crdtFields)) return value;
+  if (!hasMergeDescendant(path, mergeFields)) return value;
   if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
-  return guardObject(table, value as Record<string, unknown>, path, crdtFields, selectedFields);
+  return guardObject(table, value as Record<string, unknown>, path, mergeFields, selectedFields);
 }
 
 function assertAllowed(
   table: string,
   path: string,
-  crdtFields: ReadonlySet<string>,
+  mergeFields: ReadonlySet<string>,
   selectedFields: ReadonlySet<string>,
 ): void {
-  if (isHidden(path, crdtFields, selectedFields)) {
-    throw new Error(`CRDT field ${table}.${path} was not disclosed to this query.`);
+  if (isHidden(path, mergeFields, selectedFields)) {
+    throw new Error(`merge field ${table}.${path} was not disclosed to this query.`);
   }
 }
 
 function isHidden(
   path: string,
-  crdtFields: ReadonlySet<string>,
+  mergeFields: ReadonlySet<string>,
   selectedFields: ReadonlySet<string>,
 ): boolean {
-  return crdtFields.has(path) && !hasSelectedDescendant(path, selectedFields);
+  return mergeFields.has(path) && !hasSelectedDescendant(path, selectedFields);
 }
 
 function hasSelectedDescendant(path: string, selectedFields: ReadonlySet<string>): boolean {
@@ -148,8 +148,8 @@ function hasSelectedDescendant(path: string, selectedFields: ReadonlySet<string>
   return false;
 }
 
-function hasCrdtDescendant(path: string, crdtFields: ReadonlySet<string>): boolean {
-  for (const field of crdtFields) {
+function hasMergeDescendant(path: string, mergeFields: ReadonlySet<string>): boolean {
+  for (const field of mergeFields) {
     if (field === path || field.startsWith(`${path}.`)) return true;
   }
   return false;

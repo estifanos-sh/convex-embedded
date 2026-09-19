@@ -238,7 +238,7 @@ export async function hostedStatus(
     ).__embeddedHostedState;
     const rows = await state.rows();
     const allDevtoolsRows = await state.allDevtoolsRows();
-    const crdtFields = await state.crdtFields();
+    const mergeFields = await state.mergeFields();
     const devtoolsRows = await state.devtoolsRows();
     const dirtyHeads = await state.dirtyHeads();
     const idMappings = await state.idMappings();
@@ -257,7 +257,7 @@ export async function hostedStatus(
     }
     return {
       allDevtoolsRows,
-      crdtFields,
+      mergeFields,
       devtoolsRows,
       dirtyHeads,
       errors: [...state.errors],
@@ -489,7 +489,7 @@ export function hostedWaitDetail(title: string, status: HostedDeviceStatus): unk
     allDevtoolsRows: status.allDevtoolsRows
       .slice(0, 12)
       .map((item) => ({ id: item._id, title: item.title })),
-    crdtFields: status.crdtFields,
+    mergeFields: status.mergeFields,
     dirtyHeads: status.dirtyHeads,
     events: status.events.slice(-24),
     errors: status.errors,

@@ -1,6 +1,6 @@
 use super::{
     combine_rollback, durable_doc_data, is_fresh_id, lock, map_json_path, parse_json_row,
-    row_to_dirty_head, set_json_path, sql, text_value, wall_ms, ControlFlow, CrdtField, DirtyHead,
+    row_to_dirty_head, set_json_path, sql, text_value, wall_ms, ControlFlow, MergeField, DirtyHead,
     DirtyHeadDebug, EmbeddedStore, RevKey, RowChangeOp, RowKey, StorageError, TableDef, Value,
     WriteBatch,
 };
@@ -245,12 +245,12 @@ impl EmbeddedStore {
         };
         let existing = self.read_rev_unlocked(&key)?;
         if let Some(existing) = existing.as_ref() {
-            let current = crate::crdt::rev_doc_read(existing, &head.row.document_id)?;
+            let current = crate::field::rev_doc_read(existing, &head.row.document_id)?;
             if current == projection {
                 return Ok(());
             }
         }
-        let state = crate::crdt::projection_to_state(
+        let state = crate::field::projection_to_state(
             &head.row,
             Some(table_def.as_ref()),
             projection.as_deref(),
@@ -267,10 +267,10 @@ impl EmbeddedStore {
         self.doc_read_unlocked(&row.table, &row.document_id)
     }
 
-    pub(super) fn materialize_crdt_row_fields_unlocked(
+    pub(super) fn materialize_merge_row_fields_unlocked(
         &self,
         table: &TableDef,
-        fields: &[crate::types::CrdtFieldDef],
+        fields: &[crate::types::MergeFieldDef],
         id: &str,
         stored: &str,
     ) -> Result<String, StorageError> {
@@ -278,34 +278,34 @@ impl EmbeddedStore {
             return Ok(stored.to_owned());
         }
         let ids = [id.to_owned()];
-        let manifests = self.crdt_manifests_page_read_unlocked(&table.name, &ids, fields)?;
-        self.materialize_crdt_row_with_manifests_unlocked(fields, id, stored, &manifests)
+        let manifests = self.merge_manifests_page_read_unlocked(&table.name, &ids, fields)?;
+        self.materialize_merge_row_with_manifests_unlocked(fields, id, stored, &manifests)
     }
 
-    pub(super) fn materialize_crdt_rows_fields_unlocked(
+    pub(super) fn materialize_merge_rows_fields_unlocked(
         &self,
         table: &TableDef,
-        fields: &[crate::types::CrdtFieldDef],
+        fields: &[crate::types::MergeFieldDef],
         docs: &[(String, String)],
     ) -> Result<Vec<String>, StorageError> {
         if fields.is_empty() {
             return Ok(docs.iter().map(|(_, stored)| stored.clone()).collect());
         }
         let ids: Vec<String> = docs.iter().map(|(id, _)| id.clone()).collect();
-        let manifests = self.crdt_manifests_page_read_unlocked(&table.name, &ids, fields)?;
+        let manifests = self.merge_manifests_page_read_unlocked(&table.name, &ids, fields)?;
         docs.iter()
             .map(|(id, stored)| {
-                self.materialize_crdt_row_with_manifests_unlocked(fields, id, stored, &manifests)
+                self.materialize_merge_row_with_manifests_unlocked(fields, id, stored, &manifests)
             })
             .collect()
     }
 
-    fn materialize_crdt_row_with_manifests_unlocked(
+    fn materialize_merge_row_with_manifests_unlocked(
         &self,
-        fields: &[crate::types::CrdtFieldDef],
+        fields: &[crate::types::MergeFieldDef],
         id: &str,
         stored: &str,
-        manifests: &super::CrdtManifestIndex,
+        manifests: &super::MergeManifestIndex,
     ) -> Result<String, StorageError> {
         if fields.is_empty() {
             return Ok(stored.to_owned());
@@ -318,20 +318,20 @@ impl EmbeddedStore {
                 got: stored.chars().take(16).collect(),
             });
         }
-        let mut row = crate::types::CrdtProjectedValue::from_json(row);
+        let mut row = crate::types::MergeProjectedValue::from_json(row);
         let by_field = manifests.get(id);
         for field in fields {
             let value = by_field
                 .and_then(|fields| fields.get(&field.field))
                 .map(|manifest| {
-                    self.crdt_repository_value_for_manifest_unlocked(manifest, field.kind)
+                    self.merge_repository_value_for_manifest_unlocked(manifest, field.kind)
                 })
                 .transpose()?
                 .flatten();
             let Some(value) = value else {
                 let object = row.as_json().as_object().expect("row was checked");
                 if !field.optional && map_json_path(object, &field.field).is_none() {
-                    let empty = crate::crdt::crdt_doc_value(&CrdtField::default(), field.kind)?;
+                    let empty = crate::field::merge_doc_value(&MergeField::default(), field.kind)?;
                     let object = row.as_json_mut().as_object_mut().expect("row was checked");
                     set_json_path(object, &field.field, empty);
                 }

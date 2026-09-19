@@ -61,7 +61,7 @@ fn record(scenario: &str, net_kb: usize, peak_kb: usize) {
     eprintln!("MEMBENCH scenario={scenario} netKB={net_kb} peakKB={peak_kb}");
 }
 
-fn crdt_schema() -> StoreSchema {
+fn merge_schema() -> StoreSchema {
     StoreSchema {
         hash: "0".repeat(64),
         setup_hash: String::new(),
@@ -73,9 +73,9 @@ fn crdt_schema() -> StoreSchema {
                 name: "status".into(),
                 field: None,
             }],
-            crdt_fields: vec![CrdtFieldDef {
+            merge_fields: vec![MergeFieldDef {
                 field: "body".into(),
-                kind: CrdtFieldKind::Text,
+                kind: MergeFieldKind::Text,
                 optional: false,
             }],
             document: None,
@@ -88,7 +88,7 @@ fn crdt_schema() -> StoreSchema {
     }
 }
 
-fn seed_crdt_docs(store: &EmbeddedStore, count: usize) {
+fn seed_merge_docs(store: &EmbeddedStore, count: usize) {
     let doc_writes = (0..count)
         .map(|i| DocWrite {
             table: "issues".into(),
@@ -98,15 +98,15 @@ fn seed_crdt_docs(store: &EmbeddedStore, count: usize) {
             creation_time: store.clock_read().unwrap(),
         })
         .collect();
-    let crdt_ops = (0..count)
-        .map(|i| CrdtOp {
+    let merge_ops = (0..count)
+        .map(|i| MergeOp {
             row: RowKey {
                 table: "issues".into(),
                 document_id: format!("doc{i:05}"),
             },
             field: "body".into(),
             seed: None,
-            operation: CrdtOperation::TextSplice {
+            operation: MergeOperation::TextSplice {
                 index: 0,
                 delete: 0,
                 insert: "the quick brown fox jumps over the lazy dog".into(),
@@ -117,7 +117,7 @@ fn seed_crdt_docs(store: &EmbeddedStore, count: usize) {
         .commit(
             WriteBatch {
                 doc_writes,
-                crdt_ops,
+                merge_ops,
                 ..WriteBatch::default()
             },
             &CommitOptions::default(),
@@ -177,13 +177,13 @@ fn scenario_boot_reopen_existing_store() {
     let path_str = path.to_str().unwrap();
     {
         let store = EmbeddedStore::open(path_str).unwrap();
-        store.setup(&crdt_schema()).unwrap();
-        seed_crdt_docs(&store, 100);
+        store.setup(&merge_schema()).unwrap();
+        seed_merge_docs(&store, 100);
         store.wal_write().unwrap();
     }
     let (net, peak, store) = measure(|| {
         let store = EmbeddedStore::open(path_str).unwrap();
-        store.setup(&crdt_schema()).unwrap();
+        store.setup(&merge_schema()).unwrap();
         store
     });
     record("boot_reopen_100docs", net, peak);
@@ -197,9 +197,9 @@ fn scenario_boot_reopen_existing_store() {
 #[test]
 fn scenario_steady_state_100_docs() {
     let store = EmbeddedStore::open(tmp_path("mem_steady.db").to_str().unwrap()).unwrap();
-    store.setup(&crdt_schema()).unwrap();
+    store.setup(&merge_schema()).unwrap();
     let (net, peak, ()) = measure(|| {
-        seed_crdt_docs(&store, 100);
+        seed_merge_docs(&store, 100);
         for i in 0..100 {
             let id = format!("doc{i:05}");
             read_doc(&store, "issues", &id);
@@ -213,13 +213,13 @@ fn scenario_steady_state_100_docs() {
 }
 
 #[test]
-fn crdt_values_materialize_at_read_without_a_durable_document_projection() {
-    let path = tmp_path("crdt_bytes_only.db");
+fn merge_values_materialize_at_read_without_a_durable_document_projection() {
+    let path = tmp_path("merge_bytes_only.db");
     let path_str = path.to_str().expect("temporary path is UTF-8");
     {
         let store = EmbeddedStore::open(path_str).expect("open store");
-        store.setup(&crdt_schema()).expect("setup CRDT schema");
-        seed_crdt_docs(&store, 1);
+        store.setup(&merge_schema()).expect("setup merge schema");
+        seed_merge_docs(&store, 1);
 
         let durable: serde_json::Value = serde_json::from_str(
             &store
@@ -230,7 +230,7 @@ fn crdt_values_materialize_at_read_without_a_durable_document_projection() {
         .expect("ordinary row JSON");
         assert!(
             durable.get("body").is_none(),
-            "ordinary row retained a duplicate CRDT projection: {durable}"
+            "ordinary row retained a duplicate merge projection: {durable}"
         );
 
         let visible = read_doc(&store, "issues", "doc00000").expect("materialized row");
@@ -242,7 +242,7 @@ fn crdt_values_materialize_at_read_without_a_durable_document_projection() {
 
     let reopened = EmbeddedStore::open(path_str).expect("reopen store");
     reopened
-        .setup(&crdt_schema())
+        .setup(&merge_schema())
         .expect("setup persisted schema");
     assert_eq!(
         read_doc(&reopened, "issues", "doc00000").expect("replayed causal bytes")["body"],
@@ -251,9 +251,9 @@ fn crdt_values_materialize_at_read_without_a_durable_document_projection() {
 }
 
 #[test]
-fn fresh_insert_turns_a_declared_crdt_value_into_one_causal_effect() {
-    let store = EmbeddedStore::open(tmp_path("crdt_initial_value.db").to_str().unwrap()).unwrap();
-    store.setup(&crdt_schema()).unwrap();
+fn fresh_insert_turns_a_declared_merge_value_into_one_causal_effect() {
+    let store = EmbeddedStore::open(tmp_path("merge_initial_value.db").to_str().unwrap()).unwrap();
+    store.setup(&merge_schema()).unwrap();
     let result = store
         .commit(
             WriteBatch {
@@ -274,8 +274,8 @@ fn fresh_insert_turns_a_declared_crdt_value_into_one_causal_effect() {
         )
         .unwrap();
 
-    assert_eq!(result.crdt_ops.len(), 1);
-    assert_eq!(result.crdt_ops[0].field, "body");
+    assert_eq!(result.merge_ops.len(), 1);
+    assert_eq!(result.merge_ops[0].field, "body");
     assert_eq!(
         read_doc(&store, "issues", "initial").unwrap()["body"],
         "authored"
@@ -290,11 +290,11 @@ fn fresh_insert_turns_a_declared_crdt_value_into_one_causal_effect() {
 }
 
 #[test]
-fn revision_row_state_omits_the_materialized_crdt_projection() {
+fn revision_row_state_omits_the_materialized_merge_projection() {
     let store =
-        EmbeddedStore::open(tmp_path("crdt_revision_bytes_only.db").to_str().unwrap()).unwrap();
-    store.setup(&crdt_schema()).unwrap();
-    seed_crdt_docs(&store, 1);
+        EmbeddedStore::open(tmp_path("merge_revision_bytes_only.db").to_str().unwrap()).unwrap();
+    store.setup(&merge_schema()).unwrap();
+    seed_merge_docs(&store, 1);
 
     let revisions = store
         .rev_read(&RowKey {
@@ -322,18 +322,18 @@ fn scenario_heavy_pull_10k_rows() {
     );
 }
 
-/// The document-residency verdict. `EmbeddedStore` holds no resident document: every CRDT field is
-/// materialized transiently per read and dropped (`crdt::field` builds a fresh engine then
+/// The document-residency verdict. `EmbeddedStore` holds no resident document: every merge field is
+/// materialized transiently per read and dropped (`merge::field` builds a fresh engine then
 /// imports on each call). So the live heap of a store must not scale with the number of docs kept
 /// "open" — there is no open. A 500-doc store's retained heap stays within a small constant of a
-/// 100-doc store (both dominated by the bounded page cache, not per-doc CRDT state), and reading one
+/// 100-doc store (both dominated by the bounded page cache, not per-doc merge state), and reading one
 /// doc 500 times is flat.
 #[test]
 fn scenario_document_residency_flat_across_doc_count() {
     let small = EmbeddedStore::open(tmp_path("mem_resident_100.db").to_str().unwrap()).unwrap();
-    small.setup(&crdt_schema()).unwrap();
+    small.setup(&merge_schema()).unwrap();
     let (small_net, _, ()) = measure(|| {
-        seed_crdt_docs(&small, 100);
+        seed_merge_docs(&small, 100);
         for i in 0..100 {
             read_doc(&small, "issues", &format!("doc{i:05}"));
         }
@@ -341,9 +341,9 @@ fn scenario_document_residency_flat_across_doc_count() {
     record("residency_100docs", small_net, 0);
 
     let large = EmbeddedStore::open(tmp_path("mem_resident_500.db").to_str().unwrap()).unwrap();
-    large.setup(&crdt_schema()).unwrap();
+    large.setup(&merge_schema()).unwrap();
     let (large_net, _, ()) = measure(|| {
-        seed_crdt_docs(&large, 500);
+        seed_merge_docs(&large, 500);
         for i in 0..500 {
             read_doc(&large, "issues", &format!("doc{i:05}"));
         }
@@ -364,7 +364,7 @@ fn scenario_document_residency_flat_across_doc_count() {
 
     assert!(
         reread_net <= 512,
-        "re-reading one doc 500 times grew live heap {reread_net} KiB: a per-doc CRDT cache is \
+        "re-reading one doc 500 times grew live heap {reread_net} KiB: a per-doc merge cache is \
          accumulating"
     );
     assert!(
@@ -413,18 +413,18 @@ fn cache_size_pragma_is_applied_and_is_off_rust_heap_on_native() {
 #[test]
 fn immutable_effect_repository_pages_causal_bytes_through_a_field_manifest() {
     let store = EmbeddedStore::open(tmp_path("effect_repository.db").to_str().unwrap()).unwrap();
-    store.setup(&crdt_schema()).unwrap();
+    store.setup(&merge_schema()).unwrap();
     let payload = b"opaque causal bytes".to_vec();
     let mut hash = String::with_capacity(64);
     for byte in Sha256::digest(&payload) {
         write!(hash, "{byte:02x}").unwrap();
     }
     store
-        .crdt_manifest_write(&CrdtFieldManifest {
+        .merge_manifest_write(&MergeFieldManifest {
             table: "issues".into(),
             row_id: "row-1".into(),
             field: "body".into(),
-            kind: CrdtFieldKind::Text,
+            kind: MergeFieldKind::Text,
             epoch: 0,
             version: 1,
             frontier: Vec::new(),
@@ -433,24 +433,24 @@ fn immutable_effect_repository_pages_causal_bytes_through_a_field_manifest() {
             checkpoint: None,
         })
         .unwrap();
-    let effect = CrdtEffectRecord {
+    let effect = MergeEffectRecord {
         effect_id: "effect-1".into(),
         actor_id: Some("00000000000000000000000000000007".into()),
         table: "issues".into(),
         row_id: "row-1".into(),
         field: "body".into(),
-        kind: CrdtFieldKind::Text,
+        kind: MergeFieldKind::Text,
         epoch: 0,
         payload: payload.clone(),
         hash,
         intent: Some(serde_json::json!({ "op": "splice", "index": 0, "delete": 0, "insert": "x" })),
-        status: CrdtEffectStatus::Pending,
+        status: MergeEffectStatus::Pending,
         append_cursor: None,
         created_time: 1,
     };
-    store.crdt_effect_append(&effect).unwrap();
+    store.merge_effect_append(&effect).unwrap();
     let page = store
-        .crdt_effect_page_read("issues", "row-1", "body", 1)
+        .merge_effect_page_read("issues", "row-1", "body", 1)
         .unwrap();
     assert_eq!(page, vec![effect]);
 }

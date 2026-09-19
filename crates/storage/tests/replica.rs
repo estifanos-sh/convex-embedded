@@ -1,7 +1,7 @@
 #![cfg(feature = "testkit")]
 
 use storage::testkit::{
-    crdt_read_metadata, fail_next_commit, replica_id_read, replica_raw_delete, replica_raw_read,
+    merge_read_metadata, fail_next_commit, replica_id_read, replica_raw_delete, replica_raw_read,
     replica_raw_write, tmp_path,
 };
 use storage::{EmbeddedStore, StoreSchema, TableDef, TablePlacement};
@@ -14,7 +14,7 @@ fn schema(hash: char) -> StoreSchema {
             name: "issues".to_owned(),
             placement: TablePlacement::Replicated,
             columns: Vec::new(),
-            crdt_fields: Vec::new(),
+            merge_fields: Vec::new(),
             local_fields: Vec::new(),
             document: None,
             indexes: Vec::new(),
@@ -96,7 +96,7 @@ fn missing_replica_fails_closed_without_speculative_allocation() {
     store.setup(&schema('0')).unwrap();
     replica_raw_delete(&store).unwrap();
 
-    assert!(crdt_read_metadata(&store).is_err());
+    assert!(merge_read_metadata(&store).is_err());
     assert_eq!(replica_raw_read(&store).unwrap(), None);
 }
 

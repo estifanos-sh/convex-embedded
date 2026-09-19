@@ -67,13 +67,13 @@ describe("embedded bundler core", () => {
     });
   });
 
-  test("includes normalized CRDT disclosure in canonical manifest metadata", async () => {
+  test("includes normalized merge disclosure in canonical manifest metadata", async () => {
     await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
         "messages.ts",
         `import { replicated } from "./embedded";
-export const list = replicated.query({ crdt: { documents: ["body", "title", "title"] } });
+export const list = replicated.query({ merge: { documents: ["body", "title", "title"] } });
 `,
       );
       const first = await createFixtureBundle(root);
@@ -81,19 +81,19 @@ export const list = replicated.query({ crdt: { documents: ["body", "title", "tit
         kind: "query",
         placement: "replicated",
         visibility: "public",
-        crdt: { documents: ["body", "title"] },
+        merge: { documents: ["body", "title"] },
       });
 
       await file(
         convexDir,
         "messages.ts",
         `import { replicated } from "./embedded";
-export const list = replicated.query({ crdt: { documents: ["body"] } });
+export const list = replicated.query({ merge: { documents: ["body"] } });
 `,
       );
       const second = await createFixtureBundle(root);
       expect(second.manifestHash).not.toBe(first.manifestHash);
-      expect(second.manifest.messages?.list.crdt).toEqual({ documents: ["body"] });
+      expect(second.manifest.messages?.list.merge).toEqual({ documents: ["body"] });
     });
   });
 
@@ -101,11 +101,11 @@ export const list = replicated.query({ crdt: { documents: ["body"] } });
     expect(toModuleId("/repo/convex", "/repo/convex/admin/users.ts")).toBe("admin/users");
   });
 
-  test("keeps hosted CRDT maintenance together in the public manifest", async () => {
+  test("keeps hosted merge maintenance together in the public manifest", async () => {
     await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
         convexDir,
-        "crdt.ts",
+        "merge.ts",
         [
           canonical("remote", "query", "get"),
           canonical("remote", "query", "list"),
@@ -116,7 +116,7 @@ export const list = replicated.query({ crdt: { documents: ["body"] } });
 
       const bundle = await createFixtureBundle(root);
 
-      expect(bundle.manifest.crdt).toEqual({
+      expect(bundle.manifest.merge).toEqual({
         get: { kind: "query", placement: "remote", visibility: "public" },
         list: { kind: "query", placement: "remote", visibility: "public" },
         compact: { kind: "action", placement: "remote", visibility: "public" },

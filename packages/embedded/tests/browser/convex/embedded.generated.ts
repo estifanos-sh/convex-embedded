@@ -11,7 +11,7 @@ export const embeddedManifest = {
       kind: "query",
       placement: "replicated",
       visibility: "public",
-      crdt: {
+      merge: {
         documents: ["title"],
       },
     },

@@ -15,7 +15,7 @@ export const get = remote.query({
   returns: v.any(),
   handler: async (ctx, args) => {
     if (!(await ctx.db.get(args.rowId))) throw new Error("Document not found.");
-    return await ctx.runQuery(components.embedded.crdt.get, {
+    return await ctx.runQuery(components.embedded.merge.get, {
       table: "documents",
       rowId: args.rowId,
       field: args.field,
@@ -33,7 +33,7 @@ export const list = remote.query({
         : "detached" in args.where
           ? { detached: args.where.detached }
           : { table: "documents", rowId: args.where.rowId };
-    return await ctx.runQuery(components.embedded.crdt.list, {
+    return await ctx.runQuery(components.embedded.merge.list, {
       where,
       paginationOpts: args.paginationOpts,
     });
@@ -49,7 +49,7 @@ export const remove = remote.mutation({
   },
   returns: removeResultValidator,
   handler: async (ctx, args) => {
-    return await ctx.runMutation(components.embedded.crdt.remove, {
+    return await ctx.runMutation(components.embedded.merge.remove, {
       table: "documents",
       ...args,
     });

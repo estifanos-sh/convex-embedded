@@ -185,7 +185,7 @@ jobs:
           CONVEX_EMBEDDED_PUBLISH_VERSION: ${{ needs.gate.outputs.version }}
         run: |
           cargo test -p storage --features testkit --test migration
-          cargo test -p storage --features testkit --test crdt_repository
+          cargo test -p storage --features testkit --test merge_repository
           cargo test -p remote
           cargo test -p mobile
           cargo test -p storage --release --features testkit --test stress candidate_cold_and_warm_stress_preserves_every_row -- --ignored --exact --nocapture

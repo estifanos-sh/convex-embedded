@@ -30,7 +30,7 @@ function cloneTable(table: TableDef): TableDef {
   return {
     ...table,
     columns: [...table.columns],
-    crdtFields: table.crdtFields === undefined ? undefined : [...table.crdtFields],
+    mergeFields: table.mergeFields === undefined ? undefined : [...table.mergeFields],
     localFields: table.localFields === undefined ? undefined : [...table.localFields],
     indexes: [...table.indexes],
   };
@@ -83,11 +83,11 @@ function mergeTable(left: TableDef, right: TableDef): TableDef {
     ...right,
     document: right.document ?? left.document,
     columns,
-    crdtFields: targetAuthority(
+    mergeFields: targetAuthority(
       left.name,
-      "CRDT field",
-      left.crdtFields ?? [],
-      right.crdtFields ?? [],
+      "merge field",
+      left.mergeFields ?? [],
+      right.mergeFields ?? [],
     ),
     localFields: targetAuthority(
       left.name,

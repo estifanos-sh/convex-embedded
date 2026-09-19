@@ -70,7 +70,7 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
 
 type StoredDoc = Record<string, unknown>;
 
-type CrdtFieldWire = {
+type MergeFieldWire = {
   field: string;
   kind: "text" | "count" | "doc" | "set";
   hash: string;
@@ -83,7 +83,7 @@ type RevisionWire = {
   status: "active" | "retained" | "acknowledged";
   createdAt: number;
   deleted: boolean;
-  crdt?: CrdtFieldWire[];
+  merge?: MergeFieldWire[];
   value?: StoredDoc;
 };
 
@@ -104,7 +104,7 @@ type DocumentSummary = {
 
 type HistoryPreview = {
   createdAt: number;
-  crdt: CrdtFieldWire[];
+  merge: MergeFieldWire[];
   rev: EmbeddedRev;
   updatedAt: number;
 };
@@ -1306,13 +1306,13 @@ function SnapshotFields(props: {
           <h3 className="mb-3 font-display text-lg font-bold text-content-primary">
             Collaborative fields
           </h3>
-          {preview.crdt.length === 0 ? (
+          {preview.merge.length === 0 ? (
             <p className="text-[0.95rem] leading-7 text-content-secondary">
               This revision captured no collaborative field state.
             </p>
           ) : (
             <dl className="grid grid-cols-[8rem_1fr] gap-y-2 text-[0.95rem] leading-7">
-              {preview.crdt.map((field) => (
+              {preview.merge.map((field) => (
                 <Fragment key={field.field}>
                   <dt className="text-content-tertiary">
                     {field.field} · {field.kind}
@@ -1427,7 +1427,7 @@ function previewFromRevision(revision: RevisionWire, fallback?: EmbeddedRev): Hi
   const value = revision.value ?? {};
   return {
     createdAt: fallback?.updatedTime ?? rev.updatedTime,
-    crdt: revision.crdt ?? [],
+    merge: revision.merge ?? [],
     rev,
     updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : rev.updatedTime,
   };

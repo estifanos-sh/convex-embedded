@@ -17,7 +17,7 @@ export const revValidator = v.object({
   createdAt: v.number(),
   deleted: v.boolean(),
   value: v.optional(v.any()),
-  crdt: v.array(
+  merge: v.array(
     v.object({
       field: v.string(),
       kind: v.union(v.literal("text"), v.literal("count"), v.literal("doc"), v.literal("set")),

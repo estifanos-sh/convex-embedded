@@ -39,7 +39,7 @@ fn schema() -> StoreSchema {
                 name: "v".into(),
                 field: None,
             }],
-            crdt_fields: vec![],
+            merge_fields: vec![],
             document: None,
             indexes: vec![IndexDef {
                 name: "by_v".into(),
@@ -74,8 +74,8 @@ fn seeded(path: &std::path::Path, rows: usize) -> EmbeddedStore {
     store
         .commit(
             WriteBatch {
-                crdt_ops: Vec::new(),
-                crdt_restores: vec![],
+                merge_ops: Vec::new(),
+                merge_restores: vec![],
                 local_field_writes: vec![],
                 local_field_deletes: vec![],
                 doc_writes,

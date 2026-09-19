@@ -7,7 +7,7 @@
  */
 
 import { compareBytes } from "./identity.js";
-import { comparePriority, type CrdtScalar, type Located } from "./engine.js";
+import { comparePriority, type MergeScalar, type Located } from "./engine.js";
 import { field, maxByPriority, retractedIds, scalarKey, type Coverage } from "./state.js";
 import { buildTree } from "./tree.js";
 
@@ -34,10 +34,10 @@ export const observeCount = (operations: readonly Located[]): unknown => {
 
 export const observeSet = (operations: readonly Located[], coverage: Coverage): unknown => {
   const retracted = retractedIds(operations, coverage);
-  const byValue = new Map<string, CrdtScalar>();
+  const byValue = new Map<string, MergeScalar>();
   for (const { operation } of operations) {
     if (operation.type !== "setAdd" || retracted.has(operation.id)) continue;
-    byValue.set(scalarKey(field<CrdtScalar>(operation, "value")), field(operation, "value"));
+    byValue.set(scalarKey(field<MergeScalar>(operation, "value")), field(operation, "value"));
   }
   return {
     kind: "set",
@@ -125,12 +125,12 @@ const placementOrder = (
 export const sequenceState = (
   operations: readonly Located[],
 ): {
-  readonly values: ReadonlyMap<string, CrdtScalar>;
+  readonly values: ReadonlyMap<string, MergeScalar>;
   readonly placements: readonly Placement[];
   readonly winners: ReadonlyMap<string, Placement>;
   readonly retracted: ReadonlySet<string>;
 } => {
-  const values = new Map<string, CrdtScalar>();
+  const values = new Map<string, MergeScalar>();
   const placements: Placement[] = [];
   const retracted = new Set<string>();
   for (const item of operations) {
@@ -189,13 +189,13 @@ type TreePlacement = Located & { readonly node: string; readonly parent: string 
 export const treeState = (
   operations: readonly Located[],
 ): {
-  readonly values: ReadonlyMap<string, CrdtScalar>;
+  readonly values: ReadonlyMap<string, MergeScalar>;
   readonly parents: ReadonlyMap<string, string | null>;
   readonly placementOf: (node: string) => string | undefined;
   readonly orderChildren: (parent: string | null) => string[];
   readonly hidden: (node: string) => boolean;
 } => {
-  const values = new Map<string, CrdtScalar>();
+  const values = new Map<string, MergeScalar>();
   const candidates = new Map<string, TreePlacement[]>();
   const retracted = new Set<string>();
   for (const item of operations) {

@@ -198,7 +198,7 @@ export const browserCommands = {
           `Supposedly offline edit reached Convex before conflict setup: ${hostedBeforeConflict?.title}`,
         );
       }
-      // The deployment refuses every hosted authorship of a CRDT field: `title` is create-only, and
+      // The deployment refuses every hosted authorship of a merge field: `title` is create-only, and
       // a direct hosted call carrying no Embedded-generated effect raises EMBEDDED_UNSUPPORTED. So
       // the authoritative edit comes from the second Embedded client, which stays online through
       // the window this device spends offline because the block above is per-page.

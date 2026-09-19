@@ -10,7 +10,7 @@ import { mutationGeneric, queryGeneric } from "convex/server";
 import { v } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
-import { checkpointRemove, crdtValue, crdtValueValidator } from "./merge/field";
+import { checkpointRemove, mergeValue, mergeValueValidator } from "./merge/field";
 import { lineageEnsure } from "./merge/lineage";
 import { deleteResult, deleteResultValidator } from "./model";
 import schema from "./schema";
@@ -24,7 +24,7 @@ const query = queryGeneric as QueryBuilder<DataModel, "public">;
 const mutation = mutationGeneric as MutationBuilder<DataModel, "public">;
 const MAX_REMOVE = 1_024;
 
-const crdtWhereValidator = v.union(
+const mergeWhereValidator = v.union(
   v.object({ table: v.string(), rowId: v.string() }),
   v.object({ table: v.string() }),
   v.object({ detached: v.boolean() }),
@@ -32,7 +32,7 @@ const crdtWhereValidator = v.union(
 
 export const get = query({
   args: { table: v.string(), rowId: v.string(), field: v.string() },
-  returns: v.union(crdtValueValidator, v.null()),
+  returns: v.union(mergeValueValidator, v.null()),
   handler: async (ctx, args) => {
     const field = await ctx.db
       .query("fields")
@@ -40,14 +40,14 @@ export const get = query({
         q.eq("table", args.table).eq("rowId", args.rowId).eq("field", args.field),
       )
       .unique();
-    return field ? await crdtValue(ctx, field) : null;
+    return field ? await mergeValue(ctx, field) : null;
   },
 });
 
 export const list = query({
-  args: { where: v.optional(crdtWhereValidator), paginationOpts: paginationOptsValidator },
+  args: { where: v.optional(mergeWhereValidator), paginationOpts: paginationOptsValidator },
   returns: v.object({
-    page: v.array(crdtValueValidator),
+    page: v.array(mergeValueValidator),
     isDone: v.boolean(),
     continueCursor: v.string(),
   }),
@@ -110,7 +110,7 @@ export const remove = mutation({
     if (!field) return deleteResult(0, true);
     const historical = args.expectedEpoch < field.epoch;
     if (!historical && (!field.detached || field.epoch !== args.expectedEpoch)) {
-      throw new Error("Only the expected detached CRDT epoch can be removed.");
+      throw new Error("Only the expected detached merge epoch can be removed.");
     }
     const epoch = args.expectedEpoch;
 
@@ -154,7 +154,7 @@ async function removeCheckpoint(
 ): Promise<{ deleted: number; isDone: boolean }> {
   const result = await checkpointRemove(ctx, checkpoint, limit);
   if (!result) {
-    throw new Error("Cannot remove a CRDT checkpoint referenced by a retained revision.");
+    throw new Error("Cannot remove a merge checkpoint referenced by a retained revision.");
   }
   return result;
 }
@@ -164,7 +164,7 @@ async function pageResult(
   rows: { page: Field[]; isDone: boolean; continueCursor: string },
 ) {
   return {
-    page: await Promise.all(rows.page.map((field) => crdtValue(ctx, field))),
+    page: await Promise.all(rows.page.map((field) => mergeValue(ctx, field))),
     isDone: rows.isDone,
     continueCursor: rows.continueCursor,
   };

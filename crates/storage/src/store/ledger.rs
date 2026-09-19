@@ -135,7 +135,7 @@ impl EmbeddedStore {
             commit_ts: None,
             changed_tables,
             changes,
-            crdt_ops: Vec::new(),
+            merge_ops: Vec::new(),
             wal_checkpoint_due: false,
         })
     }

@@ -5,7 +5,7 @@ import type {
 } from "convex/server";
 import { v } from "convex/values";
 
-import { deleteResult, publicCrdtKind, publicCrdtKindValidator } from "../model";
+import { deleteResult, publicMergeKind, publicMergeKindValidator } from "../model";
 import schema from "../schema";
 import { WIRE_CHECKPOINT_MAX_BYTES } from "../../contract/generated";
 import { clockDecode, FieldEngine } from "./engine";
@@ -22,17 +22,17 @@ const compactionValidator = v.union(
   v.object({ state: v.literal("failed"), failure: v.string() }),
 );
 
-export const crdtValueValidator = v.object({
+export const mergeValueValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
-  kind: publicCrdtKindValidator,
+  kind: publicMergeKindValidator,
   epoch: v.number(),
   detached: v.boolean(),
   compaction: v.optional(compactionValidator),
 });
 
-export async function crdtValue(ctx: QueryCtx, field: Field) {
+export async function mergeValue(ctx: QueryCtx, field: Field) {
   const [checkpoint] = await ctx.db
     .query("checkpoints")
     .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
@@ -45,7 +45,7 @@ export async function crdtValue(ctx: QueryCtx, field: Field) {
     table: field.table,
     rowId: field.rowId,
     field: field.field,
-    kind: publicCrdtKind(field.kind),
+    kind: publicMergeKind(field.kind),
     epoch: field.epoch,
     detached: field.detached,
     compaction:
@@ -56,7 +56,7 @@ export async function crdtValue(ctx: QueryCtx, field: Field) {
           : checkpoint?.state === "failed"
             ? {
                 state: "failed" as const,
-                failure: checkpoint.failure ?? "CRDT compaction failed.",
+                failure: checkpoint.failure ?? "merge compaction failed.",
               }
             : undefined,
   };
@@ -86,9 +86,9 @@ export async function fieldStateFold(
       .withIndex("by_blobid_and_ordinal", (q) => q.eq("blobId", checkpoint.blobId!))
       .take(bounds.chunks + 1);
     if (chunks.length > bounds.chunks)
-      throw new Error("CRDT field checkpoint exceeds its bounded source.");
+      throw new Error("merge field checkpoint exceeds its bounded source.");
     if (chunks.some((chunk, index) => chunk.ordinal !== index))
-      throw new Error("CRDT checkpoint blob is incomplete.");
+      throw new Error("merge checkpoint blob is incomplete.");
     const total = chunks.reduce((bytes, chunk) => bytes + chunk.bytes.byteLength, 0);
     const joined = new Uint8Array(total);
     let at = 0;
@@ -112,12 +112,12 @@ export async function fieldStateFold(
             .gt("appendCursor", checkpoint.throughCursor),
     )
     .take(bounds.effects + 1);
-  if (tail.length > bounds.effects) throw new Error("CRDT field tail exceeds its bounded source.");
+  if (tail.length > bounds.effects) throw new Error("merge field tail exceeds its bounded source.");
   let through = checkpoint?.throughCursor;
   let tailBytes = 0;
   for (const effect of tail) {
     if (effect.state !== "applied" || typeof effect.appendCursor !== "bigint")
-      throw new Error("CRDT causal log contains an uncommitted effect.");
+      throw new Error("merge causal log contains an uncommitted effect.");
     engine.import(effect.bytes);
     through = effect.appendCursor;
     tailBytes += effect.bytes.byteLength;

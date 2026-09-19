@@ -2,9 +2,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
 use storage::{
-    CommitOptions, CommitPush, CrdtAuthorPlan, CrdtAuthorValue, CrdtFieldAuthorRequest,
-    CrdtFieldDef, CrdtFieldKind, CrdtMaterializedReadRequest, CrdtOp, CrdtOperation,
-    CrdtPositionAffinity, CrdtTextMarkAffinity, EmbeddedStore, IdMapping, IdMappingContent,
+    CommitOptions, CommitPush, MergeAuthorPlan, MergeAuthorValue, MergeFieldAuthorRequest,
+    MergeFieldDef, MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation,
+    MergePositionAffinity, MergeTextMarkAffinity, EmbeddedStore, IdMapping, IdMappingContent,
     MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
@@ -34,10 +34,10 @@ struct SeededText {
 }
 
 fn schema() -> StoreSchema {
-    schema_for(CrdtFieldKind::Text)
+    schema_for(MergeFieldKind::Text)
 }
 
-fn schema_for(kind: CrdtFieldKind) -> StoreSchema {
+fn schema_for(kind: MergeFieldKind) -> StoreSchema {
     StoreSchema {
         hash: "c".repeat(64),
         setup_hash: String::new(),
@@ -45,7 +45,7 @@ fn schema_for(kind: CrdtFieldKind) -> StoreSchema {
             name: "notes".into(),
             placement: TablePlacement::Replicated,
             columns: Vec::new(),
-            crdt_fields: vec![CrdtFieldDef {
+            merge_fields: vec![MergeFieldDef {
                 field: "body".into(),
                 kind,
                 optional: false,
@@ -57,7 +57,7 @@ fn schema_for(kind: CrdtFieldKind) -> StoreSchema {
     }
 }
 
-fn plan_store(label: &str, kind: CrdtFieldKind) -> EmbeddedStore {
+fn plan_store(label: &str, kind: MergeFieldKind) -> EmbeddedStore {
     let serial = NEXT_STORE.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
         "bench_storage_merge_{}_{}_{}.db",
@@ -96,8 +96,8 @@ fn plan_store(label: &str, kind: CrdtFieldKind) -> EmbeddedStore {
     store
 }
 
-fn author_request(kind: CrdtFieldKind) -> CrdtFieldAuthorRequest {
-    CrdtFieldAuthorRequest {
+fn author_request(kind: MergeFieldKind) -> MergeFieldAuthorRequest {
+    MergeFieldAuthorRequest {
         table: "notes".into(),
         row_id: "note-1".into(),
         field: "body".into(),
@@ -105,22 +105,22 @@ fn author_request(kind: CrdtFieldKind) -> CrdtFieldAuthorRequest {
     }
 }
 
-fn author_plan(value: &serde_json::Value) -> CrdtAuthorPlan {
-    CrdtAuthorPlan::from_json(&value.to_string()).expect("benchmark author plan is valid")
+fn author_plan(value: &serde_json::Value) -> MergeAuthorPlan {
+    MergeAuthorPlan::from_json(&value.to_string()).expect("benchmark author plan is valid")
 }
 
 fn commit_authored(store: &EmbeddedStore, update: Vec<u8>, mutation_id: String) {
     store
         .commit(
             WriteBatch {
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "notes".into(),
                         document_id: "note-1".into(),
                     },
                     field: "body".into(),
                     seed: None,
-                    operation: CrdtOperation::MergeApply { update },
+                    operation: MergeOperation::MergeApply { update },
                 }],
                 ..WriteBatch::default()
             },
@@ -141,7 +141,7 @@ fn commit_authored(store: &EmbeddedStore, update: Vec<u8>, mutation_id: String) 
 fn fresh_path(scalars: usize, shape: MarkShape) -> String {
     let serial = NEXT_STORE.fetch_add(1, Ordering::Relaxed);
     let name = format!(
-        "bench_crdt_text_{}_{scalars}_{}_{serial}.db",
+        "bench_merge_text_{}_{scalars}_{}_{serial}.db",
         std::process::id(),
         shape.label()
     );
@@ -180,15 +180,15 @@ fn seeded(scalars: usize, shape: MarkShape) -> SeededText {
         })
         .expect("install benchmark row provenance");
     let mut draft = store
-        .crdt_field_author_open(CrdtFieldAuthorRequest {
+        .merge_field_author_open(MergeFieldAuthorRequest {
             table: "notes".into(),
             row_id: "note-1".into(),
             field: "body".into(),
-            kind: CrdtFieldKind::Text,
+            kind: MergeFieldKind::Text,
         })
         .expect("open benchmark author");
     let start = draft
-        .position_capture(None, None, 0, CrdtPositionAffinity::Left)
+        .position_capture(None, None, 0, MergePositionAffinity::Left)
         .expect("capture text start");
     let insertion = draft
         .text_insert_at(None, &start, "a".repeat(scalars))
@@ -204,7 +204,7 @@ fn seeded(scalars: usize, shape: MarkShape) -> SeededText {
                     None,
                     &insertion.scalars,
                     "bold",
-                    CrdtAuthorValue::Boolean(true),
+                    MergeAuthorValue::Boolean(true),
                     fixed_affinity(),
                 )
                 .expect("mark benchmark text");
@@ -212,19 +212,19 @@ fn seeded(scalars: usize, shape: MarkShape) -> SeededText {
         MarkShape::Overlapping => add_overlapping_marks(&mut draft, &insertion.scalars),
     }
     let encoded = store
-        .crdt_field_author_encode(draft)
+        .merge_field_author_encode(draft)
         .expect("encode benchmark text");
     store
         .commit(
             WriteBatch {
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "notes".into(),
                         document_id: "note-1".into(),
                     },
                     field: "body".into(),
                     seed: None,
-                    operation: CrdtOperation::MergeApply {
+                    operation: MergeOperation::MergeApply {
                         update: encoded.into_update(),
                     },
                 }],
@@ -240,7 +240,7 @@ fn seeded(scalars: usize, shape: MarkShape) -> SeededText {
                 true,
                 Some(CommitPush {
                     mutation_id: "benchmark-text".into(),
-                    json: r#"{"mutationId":"benchmark-text","commitSeq":0,"crdt":[],"revisionCheckpoints":[]}"#.into(),
+                    json: r#"{"mutationId":"benchmark-text","commitSeq":0,"merge":[],"revisionCheckpoints":[]}"#.into(),
                     now_ms: 1,
                     after_images_commit_ts: false,
                 }),
@@ -273,23 +273,23 @@ fn seeded(scalars: usize, shape: MarkShape) -> SeededText {
     }
 }
 
-fn fixed_affinity() -> CrdtTextMarkAffinity {
-    CrdtTextMarkAffinity {
-        start: storage::CrdtMarkBoundaryAffinity::Fixed,
-        end: storage::CrdtMarkBoundaryAffinity::Fixed,
+fn fixed_affinity() -> MergeTextMarkAffinity {
+    MergeTextMarkAffinity {
+        start: storage::MergeMarkBoundaryAffinity::Fixed,
+        end: storage::MergeMarkBoundaryAffinity::Fixed,
     }
 }
 
-fn expand_affinity() -> CrdtTextMarkAffinity {
-    CrdtTextMarkAffinity {
-        start: storage::CrdtMarkBoundaryAffinity::Expand,
-        end: storage::CrdtMarkBoundaryAffinity::Expand,
+fn expand_affinity() -> MergeTextMarkAffinity {
+    MergeTextMarkAffinity {
+        start: storage::MergeMarkBoundaryAffinity::Expand,
+        end: storage::MergeMarkBoundaryAffinity::Expand,
     }
 }
 
 fn add_overlapping_marks(
-    draft: &mut storage::CrdtFieldDraft,
-    scalars: &[storage::CrdtScalarSelector],
+    draft: &mut storage::MergeFieldDraft,
+    scalars: &[storage::MergeScalarSelector],
 ) {
     let quarter = scalars.len() / 4;
     let middle = scalars.len() / 2;
@@ -298,43 +298,43 @@ fn add_overlapping_marks(
         (
             scalars,
             "style",
-            CrdtAuthorValue::String("base".to_owned()),
+            MergeAuthorValue::String("base".to_owned()),
             fixed_affinity(),
         ),
         (
             &scalars[quarter..],
             "style",
-            CrdtAuthorValue::String("trailing".to_owned()),
+            MergeAuthorValue::String("trailing".to_owned()),
             expand_affinity(),
         ),
         (
             &scalars[quarter..three_quarters],
             "style",
-            CrdtAuthorValue::String("middle".to_owned()),
+            MergeAuthorValue::String("middle".to_owned()),
             fixed_affinity(),
         ),
         (
             &scalars[..middle],
             "color",
-            CrdtAuthorValue::String("red".to_owned()),
+            MergeAuthorValue::String("red".to_owned()),
             expand_affinity(),
         ),
         (
             &scalars[quarter..],
             "color",
-            CrdtAuthorValue::String("blue".to_owned()),
+            MergeAuthorValue::String("blue".to_owned()),
             fixed_affinity(),
         ),
         (
             &scalars[middle..],
             "link",
-            CrdtAuthorValue::String("https://example.invalid".to_owned()),
+            MergeAuthorValue::String("https://example.invalid".to_owned()),
             fixed_affinity(),
         ),
         (
             &scalars[quarter..three_quarters],
             "comment",
-            CrdtAuthorValue::Boolean(true),
+            MergeAuthorValue::Boolean(true),
             expand_affinity(),
         ),
     ] {
@@ -361,10 +361,10 @@ fn request(method: &str, args: &serde_json::Value) -> serde_json::Value {
 }
 
 fn materialized_json(store: &EmbeddedStore, request: &serde_json::Value) -> String {
-    let request = CrdtMaterializedReadRequest::from_json(&request.to_string())
+    let request = MergeMaterializedReadRequest::from_json(&request.to_string())
         .expect("benchmark request is valid");
     store
-        .crdt_materialized_read("notes", "note-1", "body", request)
+        .merge_materialized_read("notes", "note-1", "body", request)
         .expect("benchmark read succeeds")
         .expect("benchmark text exists")
         .into_json()
@@ -390,7 +390,7 @@ fn transport_overhead(c: &mut Criterion) {
     c.bench_function("storage/materialized_text/request_decode", |b| {
         b.iter(|| {
             black_box(
-                CrdtMaterializedReadRequest::from_json(black_box(&request_json))
+                MergeMaterializedReadRequest::from_json(black_box(&request_json))
                     .expect("request remains valid"),
             )
         });
@@ -405,7 +405,7 @@ fn transport_overhead(c: &mut Criterion) {
 #[cfg(feature = "testkit")]
 fn hydration_breakdown(c: &mut Criterion) {
     let fixture = seeded(4_096, MarkShape::Overlapping);
-    let request = CrdtMaterializedReadRequest::from_json(
+    let request = MergeMaterializedReadRequest::from_json(
         &request(
             "list",
             &serde_json::json!({
@@ -416,7 +416,7 @@ fn hydration_breakdown(c: &mut Criterion) {
         .to_string(),
     )
     .expect("benchmark request is valid");
-    let reader = storage::testkit::crdt_materialized_reader_fixture(
+    let reader = storage::testkit::merge_materialized_reader_fixture(
         &fixture.store,
         "notes",
         "note-1",
@@ -427,7 +427,7 @@ fn hydration_breakdown(c: &mut Criterion) {
     let hydrate = || {
         fixture
             .store
-            .crdt_field_hydrate("notes", "note-1", "body", 128, 1024 * 1024)
+            .merge_field_hydrate("notes", "note-1", "body", 128, 1024 * 1024)
             .expect("hydration succeeds")
             .expect("hydrated text exists")
     };
@@ -440,7 +440,7 @@ fn hydration_breakdown(c: &mut Criterion) {
     );
     c.bench_function("storage/materialized_text/hydration_cold_repository", |b| {
         b.iter(|| {
-            storage::testkit::crdt_hydrated_cache_clear(&fixture.store);
+            storage::testkit::merge_hydrated_cache_clear(&fixture.store);
             black_box(hydrate())
         });
     });
@@ -450,7 +450,7 @@ fn hydration_breakdown(c: &mut Criterion) {
     c.bench_function("storage/materialized_text/metadata_and_cached_field", |b| {
         b.iter(|| {
             black_box(
-                storage::testkit::crdt_materialized_reader_fixture(
+                storage::testkit::merge_materialized_reader_fixture(
                     &fixture.store,
                     "notes",
                     "note-1",
@@ -463,17 +463,17 @@ fn hydration_breakdown(c: &mut Criterion) {
     });
     c.bench_function("storage/materialized_text/read_transaction", |b| {
         b.iter(|| {
-            storage::testkit::crdt_read_transaction(&fixture.store)
+            storage::testkit::merge_read_transaction(&fixture.store)
                 .expect("read transaction succeeds");
         });
     });
     c.bench_function("storage/materialized_text/read_metadata", |b| {
-        b.iter(|| storage::testkit::crdt_read_metadata(&fixture.store).expect("metadata reads"));
+        b.iter(|| storage::testkit::merge_read_metadata(&fixture.store).expect("metadata reads"));
     });
     c.bench_function("storage/materialized_text/fork_cached_field", |b| {
         b.iter(|| {
             black_box(
-                storage::testkit::crdt_forked_field(&fixture.store, "notes", "note-1", "body")
+                storage::testkit::merge_forked_field(&fixture.store, "notes", "note-1", "body")
                     .expect("field fork succeeds")
                     .expect("text exists"),
             )
@@ -631,12 +631,12 @@ fn ordered_text_author_and_materialize(c: &mut Criterion) {
         "storage/merge/ordered_text_author_commit_materialize",
         |b| {
             b.iter_batched(
-                || plan_store("ordered_text", CrdtFieldKind::Text),
+                || plan_store("ordered_text", MergeFieldKind::Text),
                 |store| {
                     for index in 0..32 {
                         let execution = store
-                            .crdt_field_author_execute(
-                                author_request(CrdtFieldKind::Text),
+                            .merge_field_author_execute(
+                                author_request(MergeFieldKind::Text),
                                 author_plan(black_box(&plan)),
                             )
                             .expect("author ordered text edit");
@@ -701,8 +701,8 @@ fn text_authoring(c: &mut Criterion) {
                         black_box(
                             fixture
                                 .store
-                                .crdt_field_author_execute(
-                                    author_request(CrdtFieldKind::Text),
+                                .merge_field_author_execute(
+                                    author_request(MergeFieldKind::Text),
                                     plan,
                                 )
                                 .expect("author text edit"),
@@ -719,14 +719,14 @@ fn text_authoring(c: &mut Criterion) {
                 b.iter(|| {
                     let mut draft = fixture
                         .store
-                        .crdt_field_author_open(author_request(CrdtFieldKind::Text))
+                        .merge_field_author_open(author_request(MergeFieldKind::Text))
                         .expect("open transferable text author");
                     let end = draft
                         .position_capture(
                             None,
                             None,
                             u64::try_from(scalars).expect("benchmark scalar count"),
-                            CrdtPositionAffinity::Left,
+                            MergePositionAffinity::Left,
                         )
                         .expect("capture text end");
                     draft
@@ -735,7 +735,7 @@ fn text_authoring(c: &mut Criterion) {
                     black_box(
                         fixture
                             .store
-                            .crdt_field_author_encode(draft)
+                            .merge_field_author_encode(draft)
                             .expect("encode transferable text author"),
                     );
                 });
@@ -829,11 +829,11 @@ fn nested_doc_author_and_materialize(c: &mut Criterion) {
     let plan = nested_doc_plan(blocks);
     c.bench_function("storage/merge/nested_doc_author_commit_materialize", |b| {
         b.iter_batched(
-            || plan_store("nested_doc", CrdtFieldKind::Doc),
+            || plan_store("nested_doc", MergeFieldKind::Doc),
             |store| {
                 let execution = store
-                    .crdt_field_author_execute(
-                        author_request(CrdtFieldKind::Doc),
+                    .merge_field_author_execute(
+                        author_request(MergeFieldKind::Doc),
                         author_plan(black_box(&plan)),
                     )
                     .expect("author nested document");

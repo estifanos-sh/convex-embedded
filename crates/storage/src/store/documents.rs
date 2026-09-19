@@ -6,7 +6,7 @@ use super::{
     read_page_key, read_page_params, read_page_shape, real_at, resolve_pending_commit_ts,
     row_changes, sql, text_at, text_ref_at, text_value, validate_ident,
     validate_table_commit_source, wall_ms, wall_ns, Arc, ColValue, CommitOptions, CommitResult,
-    CountSpec, CrdtField, DeleteIn, Digest, DocWrite, EmbeddedStore, FxHashMap, OriginKind, Page,
+    CountSpec, MergeField, DeleteIn, Digest, DocWrite, EmbeddedStore, FxHashMap, OriginKind, Page,
     Projection, ReadSpec, RowChange, RowChangeOp, RowKey, Sha256, StorageError, TableDef,
     TablePlacement, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
@@ -45,18 +45,18 @@ impl TableRuntime {
     }
 }
 
-/// The CRDT fields a document page materialises. `disclosed` is the caller's declared field set;
+/// The merge fields a document page materialises. `disclosed` is the caller's declared field set;
 /// `None` keeps the legacy behavior of materialising every declared field.
-fn page_crdt_fields(
+fn page_merge_fields(
     table: &TableDef,
     disclosed: Option<&[String]>,
-) -> Vec<crate::types::CrdtFieldDef> {
+) -> Vec<crate::types::MergeFieldDef> {
     let Some(paths) = disclosed else {
-        return table.crdt_fields.clone();
+        return table.merge_fields.clone();
     };
     let selected: super::FxHashSet<&str> = paths.iter().map(String::as_str).collect();
     table
-        .crdt_fields
+        .merge_fields
         .iter()
         .filter(|field| selected.contains(field.field.as_str()))
         .cloned()
@@ -68,7 +68,7 @@ impl EmbeddedStore {
         self.doc_read_fields(table, id, None)
     }
 
-    /// Reads one document, materialising only the CRDT `fields` the caller discloses (`None` keeps
+    /// Reads one document, materialising only the merge `fields` the caller discloses (`None` keeps
     /// every declared field). Undisclosed fields are still hidden from results by the read guard.
     pub fn doc_read_fields(
         &self,
@@ -127,10 +127,10 @@ impl EmbeddedStore {
             append_doc(&mut text, row)?;
             Ok(text)
         })?;
-        let selected = page_crdt_fields(&table.def, fields);
+        let selected = page_merge_fields(&table.def, fields);
         stored
             .as_deref()
-            .map(|row| self.materialize_crdt_row_fields_unlocked(&table.def, &selected, id, row))
+            .map(|row| self.materialize_merge_row_fields_unlocked(&table.def, &selected, id, row))
             .transpose()
     }
 
@@ -253,8 +253,8 @@ impl EmbeddedStore {
 
         let text = match projection {
             Projection::Docs => {
-                let fields = page_crdt_fields(&table, spec.crdt.as_deref());
-                let rows = self.materialize_crdt_rows_fields_unlocked(&table, &fields, &docs)?;
+                let fields = page_merge_fields(&table, spec.merge.as_deref());
+                let rows = self.materialize_merge_rows_fields_unlocked(&table, &fields, &docs)?;
                 let mut text = String::from("[");
                 for (index, row) in rows.iter().enumerate() {
                     if index > 0 {
@@ -315,7 +315,7 @@ impl EmbeddedStore {
             ];
             params.extend(chunk.iter().map(|id| text_value(id.clone())));
             self.driver.run_rows(
-                &sql::crdt_state::read_page_local_fields(chunk.len()),
+                &sql::merge_state::read_page_local_fields(chunk.len()),
                 params,
                 |row| {
                     let local_id = text_at(row, 0)?;
@@ -356,7 +356,7 @@ impl EmbeddedStore {
         }
         let mut fields = serde_json::Map::new();
         self.driver.run_rows(
-            sql::crdt_state::read_local_fields(),
+            sql::merge_state::read_local_fields(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -559,7 +559,7 @@ impl EmbeddedStore {
         let table = self.runtime(table_name)?;
         validate_table_commit_source(&table.def, options)?;
         if fresh {
-            self.crdt_capture_insert_provenance_unlocked(
+            self.merge_capture_insert_provenance_unlocked(
                 &WriteBatch {
                     fresh_ids: vec![RowKey {
                         document_id: id.to_owned(),
@@ -632,7 +632,7 @@ impl EmbeddedStore {
         options: &CommitOptions,
     ) -> Result<CommitResult, StorageError> {
         self.validate_batch_placement(batch, options)?;
-        self.crdt_capture_insert_provenance_unlocked(batch, options)?;
+        self.merge_capture_insert_provenance_unlocked(batch, options)?;
         let changed_tables = changed_tables(batch);
         let changes = if options.includes_changes() {
             row_changes(batch)?
@@ -643,13 +643,13 @@ impl EmbeddedStore {
             validate_ident(&mapping.table)?;
         }
 
-        let crdt_seeds = if options.is_local() && !batch.crdt_ops.is_empty() {
-            self.pre_capture_crdt_seeds_unlocked(batch)?
+        let merge_seeds = if options.is_local() && !batch.merge_ops.is_empty() {
+            self.pre_capture_merge_seeds_unlocked(batch)?
         } else {
             FxHashMap::default()
         };
-        let initial_crdt = if options.is_local() {
-            self.initial_crdt_values_unlocked(batch)?
+        let initial_merge = if options.is_local() {
+            self.initial_merge_values_unlocked(batch)?
         } else {
             Vec::new()
         };
@@ -707,7 +707,7 @@ impl EmbeddedStore {
                     got: error.to_string(),
                 })?;
             self.driver.execute(
-                sql::crdt_state::write_local_field(),
+                sql::merge_state::write_local_field(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(write.table.clone()),
@@ -726,7 +726,7 @@ impl EmbeddedStore {
         }
         for delete in &batch.local_field_deletes {
             self.driver.execute(
-                sql::crdt_state::delete_local_field(),
+                sql::merge_state::delete_local_field(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(delete.table.clone()),
@@ -748,26 +748,26 @@ impl EmbeddedStore {
             self.origin_schedule_write_unlocked(job)?;
         }
         let mut result = self.write_commit_unlocked(changed_tables, changes, options)?;
-        for restore in &batch.crdt_restores {
+        for restore in &batch.merge_restores {
             let definition = self.def(&restore.row.table)?;
             let field = definition
-                .crdt_fields
+                .merge_fields
                 .iter()
                 .find(|field| field.field == restore.field)
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable(format!(
-                        "CRDT restore targets undeclared field {}.{}",
+                        "merge restore targets undeclared field {}.{}",
                         restore.row.table, restore.field
                     ))
                 })?;
             if field.kind != restore.kind {
                 return Err(StorageError::Unsatisfiable(format!(
-                    "CRDT restore kind changed for {}.{}",
+                    "merge restore kind changed for {}.{}",
                     restore.row.table, restore.field
                 )));
             }
             if restore.clear {
-                let existing = self.crdt_manifest_read_unlocked(
+                let existing = self.merge_manifest_read_unlocked(
                     &restore.row.table,
                     &restore.row.document_id,
                     &restore.field,
@@ -775,11 +775,11 @@ impl EmbeddedStore {
                 let before = existing
                     .as_ref()
                     .map(|manifest| {
-                        self.crdt_repository_hydrate_unlocked(manifest)
+                        self.merge_repository_hydrate_unlocked(manifest)
                             .map(|(field, _)| field)
                     })
                     .transpose()?;
-                let lineage = self.crdt_lineage_advance_unlocked(
+                let lineage = self.merge_lineage_advance_unlocked(
                     &restore.row.table,
                     &restore.row.document_id,
                     &restore.field,
@@ -790,24 +790,24 @@ impl EmbeddedStore {
                         || {
                             existing.epoch.checked_add(1).ok_or_else(|| {
                                 StorageError::Unsatisfiable(
-                                    "CRDT restore epoch overflow".to_owned(),
+                                    "merge restore epoch overflow".to_owned(),
                                 )
                             })
                         },
                         |scope| {
                             i64::try_from(scope.epoch).map_err(|_| {
                                 StorageError::Unsatisfiable(
-                                    "CRDT lineage epoch exceeds storage range".to_owned(),
+                                    "merge lineage epoch exceeds storage range".to_owned(),
                                 )
                             })
                         },
                     )?;
                     let version = existing.version.checked_add(1).ok_or_else(|| {
                         StorageError::Unsatisfiable(
-                            "CRDT restore manifest version overflow".to_owned(),
+                            "merge restore manifest version overflow".to_owned(),
                         )
                     })?;
-                    let change = crate::crdt::CrdtChangeVersion::tombstone(
+                    let change = crate::field::MergeChangeVersion::tombstone(
                         &before,
                         restore.kind,
                         epoch,
@@ -818,7 +818,7 @@ impl EmbeddedStore {
                             epoch: epoch.to_string(),
                         }),
                     )?;
-                    self.crdt_change_version_write_unlocked(
+                    self.merge_change_version_write_unlocked(
                         &restore.row.table,
                         &restore.row.document_id,
                         &restore.field,
@@ -826,7 +826,7 @@ impl EmbeddedStore {
                         &change,
                     )?;
                 }
-                self.crdt_manifest_delete_unlocked(
+                self.merge_manifest_delete_unlocked(
                     &restore.row.table,
                     &restore.row.document_id,
                     &restore.field,
@@ -835,21 +835,21 @@ impl EmbeddedStore {
                 continue;
             }
             let bytes = restore.bytes.as_deref().ok_or_else(|| {
-                StorageError::Unsatisfiable("CRDT restore is missing checkpoint bytes".to_owned())
+                StorageError::Unsatisfiable("merge restore is missing checkpoint bytes".to_owned())
             })?;
             let hash = restore.hash.as_deref().ok_or_else(|| {
-                StorageError::Unsatisfiable("CRDT restore is missing checkpoint hash".to_owned())
+                StorageError::Unsatisfiable("merge restore is missing checkpoint hash".to_owned())
             })?;
             let mut hasher = Sha256::new();
             hasher.update(bytes);
             if hex(&hasher.finalize()) != hash {
                 return Err(StorageError::Unsatisfiable(
-                    "CRDT restore checkpoint hash mismatch".to_owned(),
+                    "merge restore checkpoint hash mismatch".to_owned(),
                 ));
             }
-            let mut doc = CrdtField::default();
+            let mut doc = MergeField::default();
             doc.admit_checkpoint(bytes)?;
-            let existing = self.crdt_manifest_read_unlocked(
+            let existing = self.merge_manifest_read_unlocked(
                 &restore.row.table,
                 &restore.row.document_id,
                 &restore.field,
@@ -857,12 +857,12 @@ impl EmbeddedStore {
             let before = existing
                 .as_ref()
                 .map(|manifest| {
-                    self.crdt_repository_hydrate_unlocked(manifest)
+                    self.merge_repository_hydrate_unlocked(manifest)
                         .map(|(field, _)| field)
                 })
                 .transpose()?
                 .unwrap_or_default();
-            let lineage = self.crdt_lineage_advance_unlocked(
+            let lineage = self.merge_lineage_advance_unlocked(
                 &restore.row.table,
                 &restore.row.document_id,
                 &restore.field,
@@ -870,14 +870,14 @@ impl EmbeddedStore {
             )?;
             let epoch = if let Some(scope) = lineage {
                 i64::try_from(scope.epoch).map_err(|_| {
-                    StorageError::Unsatisfiable("CRDT lineage epoch exceeds storage range".into())
+                    StorageError::Unsatisfiable("merge lineage epoch exceeds storage range".into())
                 })?
             } else {
                 existing.as_ref().map_or_else(
                     || Ok(0),
                     |manifest| {
                         manifest.epoch.checked_add(1).ok_or_else(|| {
-                            StorageError::Unsatisfiable("CRDT restore epoch overflow".to_owned())
+                            StorageError::Unsatisfiable("merge restore epoch overflow".to_owned())
                         })
                     },
                 )?
@@ -887,12 +887,12 @@ impl EmbeddedStore {
                 |manifest| {
                     manifest.version.checked_add(1).ok_or_else(|| {
                         StorageError::Unsatisfiable(
-                            "CRDT restore manifest version overflow".to_owned(),
+                            "merge restore manifest version overflow".to_owned(),
                         )
                     })
                 },
             )?;
-            let checkpoint = crate::types::CrdtCheckpoint {
+            let checkpoint = crate::types::MergeCheckpoint {
                 table: restore.row.table.clone(),
                 row_id: restore.row.document_id.clone(),
                 field: restore.field.clone(),
@@ -903,9 +903,9 @@ impl EmbeddedStore {
                 bytes: bytes.to_vec(),
                 created_time: result.commit_seq,
             };
-            self.crdt_checkpoint_write_unlocked(&checkpoint)?;
+            self.merge_checkpoint_write_unlocked(&checkpoint)?;
             let frontier = doc.frontier();
-            let manifest = crate::types::CrdtFieldManifest {
+            let manifest = crate::types::MergeFieldManifest {
                 table: restore.row.table.clone(),
                 row_id: restore.row.document_id.clone(),
                 field: restore.field.clone(),
@@ -915,13 +915,13 @@ impl EmbeddedStore {
                 frontier: frontier.clone(),
                 accepted_frontier: frontier,
                 accepted_cursor: None,
-                checkpoint: Some(crate::types::CrdtCheckpointRef {
+                checkpoint: Some(crate::types::MergeCheckpointRef {
                     hash: hash.to_owned(),
                     through_cursor: None,
                 }),
             };
-            self.crdt_manifest_write_unlocked(&manifest)?;
-            let change = crate::crdt::CrdtChangeVersion::derive(
+            self.merge_manifest_write_unlocked(&manifest)?;
+            let change = crate::field::MergeChangeVersion::derive(
                 &before,
                 &doc,
                 restore.kind,
@@ -933,14 +933,14 @@ impl EmbeddedStore {
                     epoch: epoch.to_string(),
                 }),
             )?;
-            self.crdt_change_version_write_unlocked(
+            self.merge_change_version_write_unlocked(
                 &restore.row.table,
                 &restore.row.document_id,
                 &restore.field,
                 restore.kind,
                 &change,
             )?;
-            self.crdt_writer_rotate_unlocked(
+            self.merge_writer_rotate_unlocked(
                 &restore.row.table,
                 &restore.row.document_id,
                 &restore.field,
@@ -950,21 +950,21 @@ impl EmbeddedStore {
         }
         if options.is_local() {
             self.write_dirty_heads_for_batch_unlocked(result.commit_seq, batch)?;
-            if !batch.crdt_ops.is_empty() {
+            if !batch.merge_ops.is_empty() {
                 let replica_id = self.ensure_replica_id_unlocked()?;
-                result.crdt_ops =
-                    self.capture_initial_crdt_wire_ops_unlocked(&initial_crdt, result.commit_seq)?;
-                let offset = initial_crdt.len();
-                result.crdt_ops.extend(self.capture_crdt_wire_ops_unlocked(
+                result.merge_ops =
+                    self.capture_initial_merge_wire_ops_unlocked(&initial_merge, result.commit_seq)?;
+                let offset = initial_merge.len();
+                result.merge_ops.extend(self.capture_merge_wire_ops_unlocked(
                     batch,
                     replica_id,
                     result.commit_seq,
-                    &crdt_seeds,
+                    &merge_seeds,
                     offset,
                 )?);
-            } else if !initial_crdt.is_empty() {
-                result.crdt_ops =
-                    self.capture_initial_crdt_wire_ops_unlocked(&initial_crdt, result.commit_seq)?;
+            } else if !initial_merge.is_empty() {
+                result.merge_ops =
+                    self.capture_initial_merge_wire_ops_unlocked(&initial_merge, result.commit_seq)?;
             }
         }
         for write in &batch.doc_writes {
@@ -981,9 +981,9 @@ impl EmbeddedStore {
             }
         }
         if options.is_local() {
-            for op in &result.crdt_ops {
+            for op in &result.merge_ops {
                 self.origin_json_write_unlocked(
-                    OriginKind::CrdtEffect,
+                    OriginKind::MergeEffect,
                     &origin_key(&[
                         result.commit_seq.to_be_bytes().as_slice(),
                         op.table.as_bytes(),
@@ -1018,8 +1018,8 @@ impl EmbeddedStore {
         options: &CommitOptions,
     ) -> Result<(), StorageError> {
         if options.is_device()
-            && (!batch.crdt_ops.is_empty()
-                || !batch.crdt_restores.is_empty()
+            && (!batch.merge_ops.is_empty()
+                || !batch.merge_restores.is_empty()
                 || !batch.fresh_ids.is_empty()
                 || !batch.data_only_ids.is_empty()
                 || !batch.id_mappings.is_empty()

@@ -3,16 +3,16 @@ import type { Infer, Validator, ValidatorJSON } from "convex/values";
 
 import {
   type EmbeddedAnnotatedValidator,
-  type EmbeddedCrdtValidator,
+  type EmbeddedMergeValidator,
   withEmbeddedFieldMeta,
 } from "./meta";
 
 /**
- * A Convex validator annotated with its embedded replication and CRDT behavior.
+ * A Convex validator annotated with its embedded replication and merge behavior.
  *
  * @typeParam Value The underlying Convex validator.
  * @typeParam Placement Where this field is materialized.
- * @typeParam Collaborative Whether the field is a collaborative CRDT root.
+ * @typeParam Collaborative Whether the field is a collaborative merge root.
  * @remarks Use the {@link e} helpers to create these annotations instead of constructing them.
  */
 export type EmbeddedValue<
@@ -22,13 +22,13 @@ export type EmbeddedValue<
 > = EmbeddedAnnotatedValidator<
   Value,
   Placement,
-  Collaborative extends true ? EmbeddedCrdtValidator : unknown
+  Collaborative extends true ? EmbeddedMergeValidator : unknown
 >;
 
 /** Creates a replicated collaborative text-field validator. */
 function text(): EmbeddedValue<Validator<string>, "replicated", true> {
   return withEmbeddedFieldMeta(v.string(), {
-    crdt: { kind: "text" },
+    merge: { kind: "text" },
     placement: "replicated",
   }) as unknown as EmbeddedValue<Validator<string>, "replicated", true>;
 }
@@ -36,7 +36,7 @@ function text(): EmbeddedValue<Validator<string>, "replicated", true> {
 /** Creates a replicated collaborative counter-field validator. */
 function count(): EmbeddedValue<Validator<number>, "replicated", true> {
   return withEmbeddedFieldMeta(v.number(), {
-    crdt: { kind: "count" },
+    merge: { kind: "count" },
     placement: "replicated",
   }) as unknown as EmbeddedValue<Validator<number>, "replicated", true>;
 }
@@ -52,7 +52,7 @@ function doc<T extends Validator<any, "required", any>>(
 ): EmbeddedValue<T, "replicated", true> {
   const json = (projection as unknown as { json: ValidatorJSON }).json;
   return withEmbeddedFieldMeta(projection, {
-    crdt: { kind: "doc", projection: json },
+    merge: { kind: "doc", projection: json },
     placement: "replicated",
   }) as EmbeddedValue<T, "replicated", true>;
 }
@@ -68,7 +68,7 @@ function set<T extends Validator<any, "required", any>>(
 ): EmbeddedValue<Validator<Infer<T>[]>, "replicated", true> {
   const json = (member as unknown as { json: ValidatorJSON }).json;
   return withEmbeddedFieldMeta(v.array(member), {
-    crdt: { kind: "set", member: json },
+    merge: { kind: "set", member: json },
     placement: "replicated",
   }) as unknown as EmbeddedValue<Validator<Infer<T>[]>, "replicated", true>;
 }
@@ -102,7 +102,7 @@ function local<T extends Validator<any, any, any>>(member: T): EmbeddedValue<T, 
 /**
  * Embedded field validators for schema definitions.
  *
- * @remarks Each helper records placement and, for collaborative fields, the declared CRDT kind
+ * @remarks Each helper records placement and, for collaborative fields, the declared merge kind
  * alongside the underlying Convex validator.
  * @example
  * ```ts

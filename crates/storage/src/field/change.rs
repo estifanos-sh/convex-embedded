@@ -5,9 +5,9 @@ use merge::change::{
 use merge::protocol::ContainerKind;
 use serde::Serialize;
 
-use crate::crdt::{CrdtField, CrdtReadValue, CrdtToken};
+use crate::field::{MergeField, MergeReadValue, MergeToken};
 use crate::error::StorageError;
-use crate::types::CrdtFieldKind;
+use crate::types::MergeFieldKind;
 
 pub(crate) const CHANGE_VERSION_ITEM_LIMIT: usize = 256;
 pub(crate) const CHANGE_VERSION_BYTE_LIMIT: usize = 262_144;
@@ -16,7 +16,7 @@ pub(crate) const CHANGE_RETAINED_VERSION_LIMIT: usize = 1_024;
 pub(crate) const CHANGE_RETAINED_BYTE_LIMIT: usize = 8_388_608;
 
 #[derive(Clone, Debug)]
-pub struct CrdtChangePage {
+pub struct MergeChangePage {
     pub page: Vec<ChangeItem>,
     pub is_done: bool,
     pub continue_cursor: String,
@@ -24,20 +24,20 @@ pub struct CrdtChangePage {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CrdtChangeItem {
+pub struct MergeChangeItem {
     #[serde(rename = "type")]
-    pub kind: CrdtChangeKind,
+    pub kind: MergeChangeKind,
     pub version: String,
     pub is_last: bool,
-    pub origin: CrdtChangeOrigin,
-    pub container: CrdtChangeAddress,
-    pub owners: Vec<CrdtChangeAddress>,
+    pub origin: MergeChangeOrigin,
+    pub container: MergeChangeAddress,
+    pub owners: Vec<MergeChangeAddress>,
     #[serde(flatten)]
-    pub data: CrdtChangeData,
+    pub data: MergeChangeData,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
-pub enum CrdtChangeKind {
+pub enum MergeChangeKind {
     #[serde(rename = "reset")]
     Reset,
     #[serde(rename = "register")]
@@ -66,35 +66,35 @@ pub enum CrdtChangeKind {
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub enum CrdtChangeOrigin {
+pub enum MergeChangeOrigin {
     #[serde(rename = "authoring")]
     Authoring {
         group_kind: OrdinaryKindTag,
-        group_id: CrdtToken,
+        group_id: MergeToken,
     },
     #[serde(rename = "import")]
     Import {
         group_kind: OrdinaryKindTag,
-        group_id: CrdtToken,
+        group_id: MergeToken,
     },
     #[serde(rename = "authoring")]
     AuthoringVisibility {
         group_kind: VisibilityKindTag,
-        group_id: CrdtToken,
-        target_group_id: CrdtToken,
+        group_id: MergeToken,
+        target_group_id: MergeToken,
         visible: bool,
     },
     #[serde(rename = "import")]
     ImportVisibility {
         group_kind: VisibilityKindTag,
-        group_id: CrdtToken,
-        target_group_id: CrdtToken,
+        group_id: MergeToken,
+        target_group_id: MergeToken,
         visible: bool,
     },
     #[serde(rename = "recovery")]
     Recovery {
         tag: RecoveryTag,
-        group_id: CrdtToken,
+        group_id: MergeToken,
         action: RefusalRemoveTag,
     },
     #[serde(rename = "restore")]
@@ -108,51 +108,51 @@ pub enum CrdtChangeOrigin {
 }
 
 #[derive(Clone, Debug, Serialize)]
-pub struct CrdtChangeAddress {
+pub struct MergeChangeAddress {
     pub kind: ContainerKind,
     #[serde(rename = "ref")]
-    pub reference: Option<CrdtToken>,
+    pub reference: Option<MergeToken>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(untagged, rename_all_fields = "camelCase")]
-pub enum CrdtChangeData {
+pub enum MergeChangeData {
     Empty {},
     Register {
-        value: Option<CrdtChangeValueEntry>,
+        value: Option<MergeChangeValueEntry>,
     },
     Count {
         value: String,
     },
     Set {
-        value: CrdtReadValue,
+        value: MergeReadValue,
         present: bool,
     },
     Map {
         key: String,
-        value: Option<CrdtChangeMapEntry>,
+        value: Option<MergeChangeMapEntry>,
     },
     Sequence {
-        left: Option<CrdtToken>,
-        right: Option<CrdtToken>,
-        removed: Vec<CrdtToken>,
-        values: Vec<CrdtChangeSequenceEntry>,
+        left: Option<MergeToken>,
+        right: Option<MergeToken>,
+        removed: Vec<MergeToken>,
+        values: Vec<MergeChangeSequenceEntry>,
     },
     Text {
-        left: Option<CrdtChangeScalar>,
-        right: Option<CrdtChangeScalar>,
-        removed: Vec<CrdtChangeScalar>,
-        values: Vec<CrdtChangeTextRun>,
+        left: Option<MergeChangeScalar>,
+        right: Option<MergeChangeScalar>,
+        removed: Vec<MergeChangeScalar>,
+        values: Vec<MergeChangeTextRun>,
     },
     TextMark {
         key: String,
-        scalar_ids: Vec<CrdtChangeScalar>,
-        value: Option<CrdtChangeValueEntry>,
+        scalar_ids: Vec<MergeChangeScalar>,
+        value: Option<MergeChangeValueEntry>,
     },
     Tree {
-        node_id: CrdtToken,
-        previous: Option<CrdtChangeTreeEntry>,
-        value: Option<CrdtChangeTreeEntry>,
+        node_id: MergeToken,
+        previous: Option<MergeChangeTreeEntry>,
+        value: Option<MergeChangeTreeEntry>,
     },
     Container {
         state: merge::change::ContainerStateTag,
@@ -161,62 +161,62 @@ pub enum CrdtChangeData {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CrdtChangeValueEntry {
-    pub operation_id: CrdtToken,
-    pub value: CrdtReadValue,
+pub struct MergeChangeValueEntry {
+    pub operation_id: MergeToken,
+    pub value: MergeReadValue,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CrdtChangeMapEntry {
+pub struct MergeChangeMapEntry {
     pub key: String,
-    pub operation_id: CrdtToken,
-    pub value: CrdtReadValue,
+    pub operation_id: MergeToken,
+    pub value: MergeReadValue,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CrdtChangeSequenceEntry {
-    pub id: CrdtToken,
-    pub position_id: CrdtToken,
-    pub value: CrdtReadValue,
+pub struct MergeChangeSequenceEntry {
+    pub id: MergeToken,
+    pub position_id: MergeToken,
+    pub value: MergeReadValue,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CrdtChangeScalar {
+pub struct MergeChangeScalar {
     pub bytes: Vec<u8>,
     pub key: String,
-    pub operation_id: CrdtToken,
+    pub operation_id: MergeToken,
     pub scalar_offset: u16,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CrdtChangeTextRun {
+pub struct MergeChangeTextRun {
     pub text: String,
-    pub scalar_ids: Vec<CrdtChangeScalar>,
+    pub scalar_ids: Vec<MergeChangeScalar>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CrdtChangeTreeEntry {
-    pub id: CrdtToken,
-    pub parent_node_id: Option<CrdtToken>,
-    pub position_id: CrdtToken,
-    pub value: CrdtReadValue,
+pub struct MergeChangeTreeEntry {
+    pub id: MergeToken,
+    pub parent_node_id: Option<MergeToken>,
+    pub position_id: MergeToken,
+    pub value: MergeReadValue,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CrdtTokenizedChangePage {
-    pub page: Vec<CrdtChangeItem>,
+pub struct MergeTokenizedChangePage {
+    pub page: Vec<MergeChangeItem>,
     pub is_done: bool,
     pub continue_cursor: String,
 }
 
 #[derive(Clone, Debug)]
-pub(crate) struct CrdtChangeVersion {
+pub(crate) struct MergeChangeVersion {
     pub(crate) epoch: i64,
     pub(crate) version: i64,
     pub(crate) items: Vec<ChangeItem>,
@@ -224,11 +224,11 @@ pub(crate) struct CrdtChangeVersion {
     pub(crate) encoded_item_bytes: usize,
 }
 
-impl CrdtChangeVersion {
+impl MergeChangeVersion {
     pub(crate) fn deferred(epoch: i64, version: i64) -> Result<Self, StorageError> {
         if epoch < 0 || version <= 0 {
             return Err(StorageError::Unsatisfiable(
-                "CRDT change version has an invalid epoch or version".to_owned(),
+                "merge change version has an invalid epoch or version".to_owned(),
             ));
         }
         Ok(Self {
@@ -241,20 +241,20 @@ impl CrdtChangeVersion {
     }
 
     pub(crate) fn derive(
-        before: &CrdtField,
-        after: &CrdtField,
-        kind: CrdtFieldKind,
+        before: &MergeField,
+        after: &MergeField,
+        kind: MergeFieldKind,
         epoch: i64,
         version: i64,
         origin: ChangeOrigin,
     ) -> Result<Self, StorageError> {
         if epoch < 0 || version <= 0 {
             return Err(StorageError::Unsatisfiable(
-                "CRDT change version has an invalid epoch or version".to_owned(),
+                "merge change version has an invalid epoch or version".to_owned(),
             ));
         }
         let version_u64 = u64::try_from(version).map_err(|_| {
-            StorageError::Unsatisfiable("CRDT change version exceeds u64".to_owned())
+            StorageError::Unsatisfiable("merge change version exceeds u64".to_owned())
         })?;
         let items = before.with_materialized_engine(kind, |before_engine| {
             after.with_materialized_engine(kind, |after_engine| {
@@ -269,11 +269,11 @@ impl CrdtChangeVersion {
         if items.len() > CHANGE_VERSION_ITEM_LIMIT || encoded_item_bytes > CHANGE_VERSION_BYTE_LIMIT
         {
             return Err(StorageError::Unsatisfiable(
-                "derived CRDT change version exceeds its canonical bounds".to_owned(),
+                "derived merge change version exceeds its canonical bounds".to_owned(),
             ));
         }
         let items_json = serde_json::to_vec(&items).map_err(|error| {
-            StorageError::Unsatisfiable(format!("CRDT change items do not serialize: {error}"))
+            StorageError::Unsatisfiable(format!("merge change items do not serialize: {error}"))
         })?;
         Ok(Self {
             epoch,
@@ -285,13 +285,13 @@ impl CrdtChangeVersion {
     }
 
     pub(crate) fn tombstone(
-        before: &CrdtField,
-        kind: CrdtFieldKind,
+        before: &MergeField,
+        kind: MergeFieldKind,
         epoch: i64,
         version: i64,
         origin: ChangeOrigin,
     ) -> Result<Self, StorageError> {
-        Self::derive(before, &CrdtField::default(), kind, epoch, version, origin)
+        Self::derive(before, &MergeField::default(), kind, epoch, version, origin)
     }
 
     pub(crate) fn is_reset(&self) -> bool {
@@ -321,11 +321,11 @@ mod tests {
 
     #[test]
     fn version_records_items_and_canonical_byte_count() {
-        let before = CrdtField::default();
+        let before = MergeField::default();
         let mut after = before.fork();
         after
             .author(
-                CrdtFieldKind::Doc,
+                MergeFieldKind::Doc,
                 ACTOR,
                 0,
                 &[AuthoredOperation::MapAssign {
@@ -338,7 +338,7 @@ mod tests {
             )
             .expect("author");
         let version =
-            CrdtChangeVersion::derive(&before, &after, CrdtFieldKind::Doc, 0, 2, ordinary(0))
+            MergeChangeVersion::derive(&before, &after, MergeFieldKind::Doc, 0, 2, ordinary(0))
                 .expect("change version");
         assert_eq!(version.epoch, 0);
         assert_eq!(version.version, 2);
@@ -358,12 +358,12 @@ mod tests {
 
     #[test]
     fn restore_derivation_is_one_reset() {
-        let before = CrdtField::default();
-        let after = CrdtField::default();
-        let version = CrdtChangeVersion::derive(
+        let before = MergeField::default();
+        let after = MergeField::default();
+        let version = MergeChangeVersion::derive(
             &before,
             &after,
-            CrdtFieldKind::Doc,
+            MergeFieldKind::Doc,
             2,
             8,
             ChangeOrigin::Restore(RestoreOrigin {

@@ -6,8 +6,8 @@
 //! plain canonical JSON and the frontier is its content hash — there is no causal history here to
 //! encode, and `RevState::log` has no producer.
 //!
-//! Collaborative values live only in their field causal log (`crdt/field.rs`). The row snapshot
-//! retains ordinary fields; read/restore overlays CRDT values at its boundary.
+//! Collaborative values live only in their field causal log (`merge/field.rs`). The row snapshot
+//! retains ordinary fields; read/restore overlays merge values at its boundary.
 
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use sha2::{Digest, Sha256};
@@ -56,8 +56,8 @@ pub(crate) fn projection_to_state(
     })
 }
 
-/// The row's ordinary fields: system fields and every declared CRDT field dropped, descending into
-/// an object that holds a CRDT field deeper down so the surviving siblings are kept.
+/// The row's ordinary fields: system fields and every declared merge field dropped, descending into
+/// an object that holds a merge field deeper down so the surviving siblings are kept.
 fn ordinary_fields(
     data: &JsonMap<String, JsonValue>,
     table: Option<&TableDef>,
@@ -73,11 +73,11 @@ fn ordinary_fields(
         } else {
             format!("{prefix}.{key}")
         };
-        if is_crdt_field(table, &path) {
+        if is_merge_field(table, &path) {
             continue;
         }
         match value {
-            JsonValue::Object(object) if has_crdt_descendant(table, &path) => {
+            JsonValue::Object(object) if has_merge_descendant(table, &path) => {
                 out.insert(
                     key.clone(),
                     JsonValue::Object(ordinary_fields(object, table, &path)),
@@ -91,22 +91,22 @@ fn ordinary_fields(
     out
 }
 
-fn is_crdt_field(table: Option<&TableDef>, field: &str) -> bool {
+fn is_merge_field(table: Option<&TableDef>, field: &str) -> bool {
     table.is_some_and(|table| {
         table
-            .crdt_fields
+            .merge_fields
             .iter()
             .any(|candidate| candidate.field == field)
     })
 }
 
-fn has_crdt_descendant(table: Option<&TableDef>, prefix: &str) -> bool {
+fn has_merge_descendant(table: Option<&TableDef>, prefix: &str) -> bool {
     let Some(table) = table else {
         return false;
     };
     let prefix = format!("{prefix}.");
     table
-        .crdt_fields
+        .merge_fields
         .iter()
         .any(|field| field.field.starts_with(&prefix))
 }

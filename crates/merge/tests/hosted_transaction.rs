@@ -298,7 +298,7 @@ fn application_refusal_omission_and_reorder_publish_no_speculative_rows() {
 }
 
 #[test]
-fn provisional_refusal_or_crdt_only_attempt_cannot_first_map_alias() {
+fn provisional_refusal_or_merge_only_attempt_cannot_first_map_alias() {
     let fixture = decode_fixture(&fixture_bytes()).expect("strict hosted fixture");
     let base = fixture
         .cases

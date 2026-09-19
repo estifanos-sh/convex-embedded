@@ -184,7 +184,7 @@ fn membership_edge_range_descriptor_defaults_null_until_populated() {
                 server_document_id: SERVER_ID.into(),
             }],
             projections: vec![projection(SERVER_ID)],
-            crdt: Vec::new(),
+            merge: Vec::new(),
             blobs: Vec::new(),
             cursor: Some("cursor-1".into()),
             received_time: 1,

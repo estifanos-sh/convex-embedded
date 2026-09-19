@@ -29,7 +29,7 @@ const textSpliceValidator = v.object({
 /**
  * The largest page of documents the deployment can actually serve.
  *
- * A replicated query materializes every CRDT field of every row its handler read, and the component
+ * A replicated query materializes every merge field of every row its handler read, and the component
  * counts those fields per row against a 128-field bound, so a table declaring two of them — `title`
  * and `body` — is bounded at 64 rows. Asking for more is not a longer list: the materialization
  * refuses and takes the whole query with it.
@@ -48,12 +48,12 @@ function requireCanEdit<Document extends { _id: GenericId<"documents"> }>(
 }
 
 /**
- * Document metadata without the document body. `title` is a CRDT string, so it cannot back an index.
- * `slug` is an opaque indexed selector for remote replication tests; the demos use the CRDT title
+ * Document metadata without the document body. `title` is a merge string, so it cannot back an index.
+ * `slug` is an opaque indexed selector for remote replication tests; the demos use the merge title
  * as the document's visible name.
  */
 export const read = replicated.query({
-  crdt: { documents: ["title"] },
+  merge: { documents: ["title"] },
 
   args: {
     id: v.optional(v.id("documents")),
@@ -116,7 +116,7 @@ function documentLimit(value: number | undefined): number {
 }
 
 /**
- * Persist a document's metadata. Without `id`, inserts a new document whose `title` seeds the CRDT
+ * Persist a document's metadata. Without `id`, inserts a new document whose `title` seeds the merge
  * string and whose `body` starts as an empty document. With `id`, the arguments must carry
  * exactly one write intent: `splices` against the collaborative `title`, a `slug` change, or an
  * `updatedAt` patch. Combining intents throws rather than silently dropping the extra fields, and
@@ -126,7 +126,7 @@ function documentLimit(value: number | undefined): number {
  */
 export const write = replicated.mutation({
   // A title splice is checked against the title it was written over; the body never shapes it.
-  crdt: { documents: ["title"] },
+  merge: { documents: ["title"] },
   args: {
     id: v.optional(v.id("documents")),
     slug: v.optional(v.string()),
@@ -189,7 +189,7 @@ export const write = replicated.mutation({
 export const body = replicated.query({
   // The handler reads ownership columns only. The capability it returns discloses the body for
   // replication: the open editor holds this query live, and it carries the body's history.
-  crdt: { documents: [] },
+  merge: { documents: [] },
   args: { id: v.id("documents") },
   returns: capabilityValidator,
   handler: async (ctx, args) => {
@@ -201,7 +201,7 @@ export const body = replicated.query({
 
 /**
  * Second authorization boundary: re-checks the same field before forwarding one opaque collaborative document
- * update to the CRDT writer. The update is the whole write — the projection it produces is
+ * update to the merge writer. The update is the whole write — the projection it produces is
  * recomputed from the field's own causal state. `updatedAt` deliberately does not move here: a
  * body keystroke must not rewrite the indexed column the document list is ordered by.
  */
@@ -212,7 +212,7 @@ export const bodyApply = replicated.mutation({
   },
   // The handler reads ownership columns only; materializing `body` here would replay the field's
   // whole history on the deployment for every keystroke group.
-  crdt: { documents: [] },
+  merge: { documents: [] },
   returns: v.null(),
   handler: async (ctx, args) => {
     const document = await ctx.db.get(args.id);

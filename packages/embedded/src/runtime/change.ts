@@ -7,7 +7,7 @@ import type { RawDoc } from "./doc";
 /**
  * What one commit changed, at the granularity the watchers can use. A table in `tables` changed
  * wholesale; a row in `rows` maps to its after image, or `undefined` when no image is known: it
- * was deleted, or only its unindexed local fields or CRDT history moved.
+ * was deleted, or only its unindexed local fields or merge history moved.
  */
 export class Change {
   readonly tables = new Set<InvalidationKey>();
@@ -32,7 +32,7 @@ export class Change {
       ...batch.deletes,
       ...(batch.localFieldWrites ?? []),
       ...(batch.localFieldDeletes ?? []),
-      ...(batch.crdtRestores ?? []),
+      ...(batch.mergeRestores ?? []),
     ]) {
       change.row(invalidationKey(instancePath, row.table), row.id, undefined);
     }

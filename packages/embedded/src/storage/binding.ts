@@ -25,16 +25,16 @@ import type {
   ColValues,
   ColValue,
   CountSpec,
-  CommitCrdtWireOp,
+  CommitMergeWireOp,
   CommitOptions,
   CommitResult,
-  CrdtCheckpoint,
-  CrdtEffect,
-  CrdtEffectPage,
-  CrdtEffectPageRead,
-  CrdtManifest,
-  CrdtObservation,
-  CrdtSurface,
+  MergeCheckpoint,
+  MergeEffect,
+  MergeEffectPage,
+  MergeEffectPageRead,
+  MergeManifest,
+  MergeObservation,
+  MergeSurface,
   DirtyHeadDebugBase,
   DirtyHeadDebug,
   DocPage,
@@ -100,7 +100,7 @@ export interface BindingReadSpec {
   pageSize?: number;
   cursor?: string;
   resumeAfterKey?: BindingTaggedValue[];
-  crdt?: readonly string[];
+  merge?: readonly string[];
 }
 
 export interface BindingCountSpec {
@@ -129,16 +129,16 @@ export interface BindingWriteBatch {
     pendingCommitTs?: true;
   }[];
   localFieldDeletes?: { table: string; id: string; field: string }[];
-  crdtOps?: BindingCrdtOp[];
-  crdtRestores?: BindingCrdtRestore[];
+  mergeOps?: BindingMergeOp[];
+  mergeRestores?: BindingMergeRestore[];
   freshIds: { table: string; id: string }[];
   dataOnlyIds?: { table: string; id: string }[];
   idMappings: BindingIdMapping[];
   schedules?: BindingScheduledJob[];
 }
 
-export type BindingCrdtRestore =
-  | ({ table: string; id: string } & BindingCrdtRevisionSnapshot)
+export type BindingMergeRestore =
+  | ({ table: string; id: string } & BindingMergeRevisionSnapshot)
   | {
       table: string;
       id: string;
@@ -147,25 +147,25 @@ export type BindingCrdtRestore =
       clear: true;
     };
 
-export interface BindingCrdtRevisionSnapshot {
+export interface BindingMergeRevisionSnapshot {
   field: string;
   kind: "text" | "count" | "doc" | "set";
   bytes: Uint8Array;
   hash: string;
 }
 
-export interface BindingCrdtFieldRef {
+export interface BindingMergeFieldRef {
   table: string;
   rowId: string;
   field: string;
 }
 
-export type BindingCrdtFieldPageRequest = BindingCrdtFieldRef & {
+export type BindingMergeFieldPageRequest = BindingMergeFieldRef & {
   limit: number;
   cursor?: string;
 };
 
-export interface BindingCrdtManifest extends BindingCrdtFieldRef {
+export interface BindingMergeManifest extends BindingMergeFieldRef {
   kind: "text" | "count" | "doc" | "set";
   epoch: number | bigint;
   version: number | bigint;
@@ -177,7 +177,7 @@ export interface BindingCrdtManifest extends BindingCrdtFieldRef {
   checkpointThroughCursor?: string | null;
 }
 
-export interface BindingCrdtCheckpoint extends BindingCrdtFieldRef {
+export interface BindingMergeCheckpoint extends BindingMergeFieldRef {
   kind: "text" | "count" | "doc" | "set";
   epoch: number | bigint;
   hash: string;
@@ -186,7 +186,7 @@ export interface BindingCrdtCheckpoint extends BindingCrdtFieldRef {
   bytes: Uint8Array;
 }
 
-export interface BindingCrdtEffect extends BindingCrdtFieldRef {
+export interface BindingMergeEffect extends BindingMergeFieldRef {
   effectId: string;
   actorId: string | null;
   kind: "text" | "count" | "doc" | "set";
@@ -200,31 +200,31 @@ export interface BindingCrdtEffect extends BindingCrdtFieldRef {
   bytes: Uint8Array;
 }
 
-export interface BindingCrdtEffectCursor {
+export interface BindingMergeEffectCursor {
   createdTime: number | bigint;
   effectId: string;
   cursor: string;
 }
 
-export interface BindingCrdtEffectPageRead extends BindingCrdtFieldRef {
+export interface BindingMergeEffectPageRead extends BindingMergeFieldRef {
   epoch: number | bigint;
-  cursor?: BindingCrdtEffectCursor;
+  cursor?: BindingMergeEffectCursor;
   limit: number;
 }
 
-export interface BindingCrdtEffectPage {
-  entries: BindingCrdtEffect[];
-  cursor: BindingCrdtEffectCursor | null;
+export interface BindingMergeEffectPage {
+  entries: BindingMergeEffect[];
+  cursor: BindingMergeEffectCursor | null;
   isDone: boolean;
 }
 
-export interface BindingCrdtToken {
+export interface BindingMergeToken {
   bytes: Uint8Array;
   key: string;
 }
 
-export interface BindingCrdtRefusal {
-  id: BindingCrdtToken;
+export interface BindingMergeRefusal {
+  id: BindingMergeToken;
   code:
     | "identityConflict"
     | "staleEpoch"
@@ -236,13 +236,13 @@ export interface BindingCrdtRefusal {
   cause: { code?: string; message: string };
 }
 
-export interface BindingCrdtRefusalPage {
-  page: BindingCrdtRefusal[];
+export interface BindingMergeRefusalPage {
+  page: BindingMergeRefusal[];
   isDone: boolean;
   continueCursor: string;
 }
 
-export type BindingCrdtOp =
+export type BindingMergeOp =
   | {
       table: string;
       id: string;
@@ -350,10 +350,10 @@ export interface BindingCommitResult {
   changes?: BindingRowChange[];
   commitSeq: bigint | number;
   commitTs?: string | null;
-  crdtOps?: BindingCrdtWireOp[];
+  mergeOps?: BindingMergeWireOp[];
 }
 
-export interface BindingCrdtWireOp {
+export interface BindingMergeWireOp {
   effectId: string;
   actorId: string;
   table: string;
@@ -538,48 +538,48 @@ export interface StoreBinding {
     dataOnly?: boolean,
     mutationIsFresh?: boolean,
   ): Promise<bigint | number>;
-  docRead(table: string, id: string, crdt?: readonly string[]): Promise<string | undefined | null>;
+  docRead(table: string, id: string, merge?: readonly string[]): Promise<string | undefined | null>;
   localFieldsRead(table: string, id: string): Promise<string>;
   docVersionRead(table: string, id: string): Promise<number | bigint | undefined | null>;
-  crdtManifestRead(field: BindingCrdtFieldRef): Promise<BindingCrdtManifest | null | undefined>;
-  crdtFieldHasPending?(field: BindingCrdtFieldRef): Promise<boolean>;
-  crdtMaterializedRead?(
+  mergeManifestRead(field: BindingMergeFieldRef): Promise<BindingMergeManifest | null | undefined>;
+  mergeFieldHasPending?(field: BindingMergeFieldRef): Promise<boolean>;
+  mergeMaterializedRead?(
     table: string,
     rowId: string,
     field: string,
     requestJson: string,
   ): Promise<string | null | undefined>;
-  crdtCheckpointRead(
-    field: BindingCrdtFieldRef & { epoch: number | bigint },
-  ): Promise<BindingCrdtCheckpoint | null | undefined>;
-  crdtEffectRead(
-    field: BindingCrdtFieldRef & { effectId: string },
-  ): Promise<BindingCrdtEffect | null | undefined>;
-  crdtEffectPageRead(request: BindingCrdtEffectPageRead): Promise<BindingCrdtEffectPage>;
-  crdtRefusalCount?(field: BindingCrdtFieldRef): Promise<number | bigint>;
-  crdtRefusalGet?(
-    field: BindingCrdtFieldRef & { id: BindingCrdtToken },
-  ): Promise<BindingCrdtRefusal | null | undefined>;
-  crdtRefusalList?(field: BindingCrdtFieldPageRequest): Promise<BindingCrdtRefusalPage>;
-  crdtRefusalRemove?(field: BindingCrdtFieldRef & { id: BindingCrdtToken }): Promise<boolean>;
-  crdtChangeList?(
-    field: BindingCrdtFieldPageRequest,
+  mergeCheckpointRead(
+    field: BindingMergeFieldRef & { epoch: number | bigint },
+  ): Promise<BindingMergeCheckpoint | null | undefined>;
+  mergeEffectRead(
+    field: BindingMergeFieldRef & { effectId: string },
+  ): Promise<BindingMergeEffect | null | undefined>;
+  mergeEffectPageRead(request: BindingMergeEffectPageRead): Promise<BindingMergeEffectPage>;
+  mergeRefusalCount?(field: BindingMergeFieldRef): Promise<number | bigint>;
+  mergeRefusalGet?(
+    field: BindingMergeFieldRef & { id: BindingMergeToken },
+  ): Promise<BindingMergeRefusal | null | undefined>;
+  mergeRefusalList?(field: BindingMergeFieldPageRequest): Promise<BindingMergeRefusalPage>;
+  mergeRefusalRemove?(field: BindingMergeFieldRef & { id: BindingMergeToken }): Promise<boolean>;
+  mergeChangeList?(
+    field: BindingMergeFieldPageRequest,
   ): Promise<import("./types").NativeFieldChangePage>;
-  crdtMaterializeRead(
+  mergeMaterializeRead(
     table: string,
     rowId: string,
-    ops?: BindingCrdtOp[],
-  ): Promise<BindingCrdtRevisionSnapshot[]>;
-  crdtObservationRead(
+    ops?: BindingMergeOp[],
+  ): Promise<BindingMergeRevisionSnapshot[]>;
+  mergeObservationRead(
     table: string,
     rowId: string,
     field: string,
   ): Promise<string | null | undefined>;
-  crdtValueRead(
+  mergeValueRead(
     table: string,
     rowId: string,
     field: string,
-    ops?: BindingCrdtOp[],
+    ops?: BindingMergeOp[],
   ): Promise<string | null | undefined>;
   docPageRead(spec: BindingReadSpec): Promise<BindingPage>;
   keyPageRead(spec: BindingReadSpec): Promise<BindingPage>;
@@ -769,31 +769,31 @@ export class StoreAdapter implements StorageBackend {
   get nativeField(): NativeFieldSurface | undefined {
     const inner = this.inner as StoreBinding & Partial<NativeFieldSurface>;
     if (
-      !inner.crdtMaterializedRead ||
-      !inner.crdtFieldHasPending ||
-      !inner.crdtFieldAuthorExecute ||
-      !inner.crdtFieldVisibilityEncode ||
-      !inner.crdtRefusalCount ||
-      !inner.crdtRefusalGet ||
-      !inner.crdtRefusalList ||
-      !inner.crdtRefusalRemove ||
-      !inner.crdtChangeList
+      !inner.mergeMaterializedRead ||
+      !inner.mergeFieldHasPending ||
+      !inner.mergeFieldAuthorExecute ||
+      !inner.mergeFieldVisibilityEncode ||
+      !inner.mergeRefusalCount ||
+      !inner.mergeRefusalGet ||
+      !inner.mergeRefusalList ||
+      !inner.mergeRefusalRemove ||
+      !inner.mergeChangeList
     )
       return undefined;
     return {
-      crdtFieldHasPending: (field) => inner.crdtFieldHasPending!(field),
-      crdtManifestRead: (field) => inner.crdtManifestRead(field),
-      crdtMaterializedRead: (table, rowId, field, requestJson) =>
-        inner.crdtMaterializedRead!(table, rowId, field, requestJson),
-      crdtRefusalCount: (field) => inner.crdtRefusalCount!(field),
-      crdtRefusalGet: (field) => inner.crdtRefusalGet!(field),
-      crdtRefusalList: (field) => inner.crdtRefusalList!(field),
-      crdtRefusalRemove: (field) => inner.crdtRefusalRemove!(field),
-      crdtChangeList: (field) => inner.crdtChangeList!(field),
-      crdtFieldAuthorExecute: (request, plan) =>
-        inner.crdtFieldAuthorExecute!(request, structuredClone(plan)),
-      crdtFieldVisibilityEncode: (request, targetGroupId, visible) =>
-        inner.crdtFieldVisibilityEncode!(request, targetGroupId, visible),
+      mergeFieldHasPending: (field) => inner.mergeFieldHasPending!(field),
+      mergeManifestRead: (field) => inner.mergeManifestRead(field),
+      mergeMaterializedRead: (table, rowId, field, requestJson) =>
+        inner.mergeMaterializedRead!(table, rowId, field, requestJson),
+      mergeRefusalCount: (field) => inner.mergeRefusalCount!(field),
+      mergeRefusalGet: (field) => inner.mergeRefusalGet!(field),
+      mergeRefusalList: (field) => inner.mergeRefusalList!(field),
+      mergeRefusalRemove: (field) => inner.mergeRefusalRemove!(field),
+      mergeChangeList: (field) => inner.mergeChangeList!(field),
+      mergeFieldAuthorExecute: (request, plan) =>
+        inner.mergeFieldAuthorExecute!(request, structuredClone(plan)),
+      mergeFieldVisibilityEncode: (request, targetGroupId, visible) =>
+        inner.mergeFieldVisibilityEncode!(request, targetGroupId, visible),
     };
   }
   readonly remote: RemoteSurface;
@@ -864,11 +864,11 @@ export class StoreAdapter implements StorageBackend {
   }
 
   readonly doc: StorageBackend["doc"] = {
-    read: async (table, id, crdt) => {
-      // A disclosed point read can return fewer CRDT fields than the cached row holds, so it reads
+    read: async (table, id, merge) => {
+      // A disclosed point read can return fewer merge fields than the cached row holds, so it reads
       // through instead of sharing the disclosure-agnostic document cache slot.
-      if (crdt !== undefined) {
-        const disclosed = await this.inner.docRead(table, id, crdt);
+      if (merge !== undefined) {
+        const disclosed = await this.inner.docRead(table, id, merge);
         return disclosed ? parseDoc(disclosed) : undefined;
       }
       const slot = this.readCache.docSlot(table, id);
@@ -924,10 +924,10 @@ export class StoreAdapter implements StorageBackend {
     },
   };
 
-  readonly crdt: CrdtSurface = {
+  readonly merge: MergeSurface = {
     manifest: {
-      read: async (table, rowId, field): Promise<CrdtManifest | undefined> => {
-        const manifest = await this.inner.crdtManifestRead({ table, rowId, field });
+      read: async (table, rowId, field): Promise<MergeManifest | undefined> => {
+        const manifest = await this.inner.mergeManifestRead({ table, rowId, field });
         if (manifest === null || manifest === undefined) return undefined;
         const checkpoint =
           manifest.checkpoint ??
@@ -942,8 +942,8 @@ export class StoreAdapter implements StorageBackend {
           rowId: manifest.rowId,
           field: manifest.field,
           kind: manifest.kind,
-          epoch: safeInteger(manifest.epoch, "CRDT manifest epoch"),
-          version: safeInteger(manifest.version, "CRDT manifest version"),
+          epoch: safeInteger(manifest.epoch, "merge manifest epoch"),
+          version: safeInteger(manifest.version, "merge manifest version"),
           frontier: manifest.frontier,
           acceptedFrontier: manifest.acceptedFrontier,
           ...(manifest.acceptedCursor === null ? {} : { acceptedCursor: manifest.acceptedCursor }),
@@ -961,40 +961,40 @@ export class StoreAdapter implements StorageBackend {
       },
     },
     checkpoint: {
-      read: async (table, rowId, field, epoch): Promise<CrdtCheckpoint | undefined> => {
-        const checkpoint = await this.inner.crdtCheckpointRead({ table, rowId, field, epoch });
+      read: async (table, rowId, field, epoch): Promise<MergeCheckpoint | undefined> => {
+        const checkpoint = await this.inner.mergeCheckpointRead({ table, rowId, field, epoch });
         if (checkpoint === null || checkpoint === undefined) return undefined;
         return {
           table: checkpoint.table,
           rowId: checkpoint.rowId,
           field: checkpoint.field,
           kind: checkpoint.kind,
-          epoch: safeInteger(checkpoint.epoch, "CRDT checkpoint epoch"),
+          epoch: safeInteger(checkpoint.epoch, "merge checkpoint epoch"),
           hash: checkpoint.hash,
           ...(checkpoint.throughCursor === null ? {} : { throughCursor: checkpoint.throughCursor }),
-          createdTime: safeInteger(checkpoint.createdTime, "CRDT checkpoint created time"),
+          createdTime: safeInteger(checkpoint.createdTime, "merge checkpoint created time"),
           bytes: checkpoint.bytes,
         };
       },
     },
     effect: {
-      read: async (table, rowId, field, effectId): Promise<CrdtEffect | undefined> => {
-        const effect = await this.inner.crdtEffectRead({ table, rowId, field, effectId });
-        return effect === null || effect === undefined ? undefined : fromBindingCrdtEffect(effect);
+      read: async (table, rowId, field, effectId): Promise<MergeEffect | undefined> => {
+        const effect = await this.inner.mergeEffectRead({ table, rowId, field, effectId });
+        return effect === null || effect === undefined ? undefined : fromBindingMergeEffect(effect);
       },
       page: {
-        read: async (request: CrdtEffectPageRead): Promise<CrdtEffectPage> => {
-          const page = await this.inner.crdtEffectPageRead({
+        read: async (request: MergeEffectPageRead): Promise<MergeEffectPage> => {
+          const page = await this.inner.mergeEffectPageRead({
             ...request,
             cursor: request.cursor,
           });
           return {
-            entries: page.entries.map(fromBindingCrdtEffect),
+            entries: page.entries.map(fromBindingMergeEffect),
             ...(page.cursor === null || page.cursor === undefined
               ? {}
               : {
                   cursor: {
-                    createdTime: safeInteger(page.cursor.createdTime, "CRDT effect cursor time"),
+                    createdTime: safeInteger(page.cursor.createdTime, "merge effect cursor time"),
                     effectId: page.cursor.effectId,
                     cursor: page.cursor.cursor,
                   },
@@ -1006,7 +1006,7 @@ export class StoreAdapter implements StorageBackend {
     },
     materialize: {
       read: async (table, rowId, ops) =>
-        (await this.inner.crdtMaterializeRead(table, rowId, ops?.map(toBindingCrdtOp))).map(
+        (await this.inner.mergeMaterializeRead(table, rowId, ops?.map(toBindingMergeOp))).map(
           (value) => ({
             field: value.field,
             kind: value.kind,
@@ -1017,13 +1017,18 @@ export class StoreAdapter implements StorageBackend {
     },
     observation: {
       read: async (table, rowId, field) => {
-        const json = await this.inner.crdtObservationRead(table, rowId, field);
-        return json === null || json === undefined ? undefined : crdtObservation(json);
+        const json = await this.inner.mergeObservationRead(table, rowId, field);
+        return json === null || json === undefined ? undefined : mergeObservation(json);
       },
     },
     value: {
       read: async (table, rowId, field, ops) => {
-        const json = await this.inner.crdtValueRead(table, rowId, field, ops?.map(toBindingCrdtOp));
+        const json = await this.inner.mergeValueRead(
+          table,
+          rowId,
+          field,
+          ops?.map(toBindingMergeOp),
+        );
         return json === null || json === undefined ? undefined : decode(json);
       },
     },
@@ -1201,8 +1206,8 @@ export class StoreAdapter implements StorageBackend {
           ...(pendingCommitTs ? { pendingCommitTs: true as const } : {}),
         };
       }),
-      crdtOps: (batch.crdtOps ?? []).map(toBindingCrdtOp),
-      crdtRestores: (batch.crdtRestores ?? []).map((restore) =>
+      mergeOps: (batch.mergeOps ?? []).map(toBindingMergeOp),
+      mergeRestores: (batch.mergeRestores ?? []).map((restore) =>
         "clear" in restore
           ? restore
           : {
@@ -1346,7 +1351,7 @@ export class StoreAdapter implements StorageBackend {
       cursor: spec.cursor,
       resumeAfterKey:
         spec.resumeAfterKey && spec.resumeAfterKey.map((value) => toBindingValue(value)),
-      crdt: spec.crdt ? [...spec.crdt] : undefined,
+      merge: spec.merge ? [...spec.merge] : undefined,
     };
   }
 
@@ -1407,7 +1412,7 @@ function fromBindingMutationRecord(record: BindingMutationRecord): MutationRecor
 }
 
 function fromBindingCommitResult(result: BindingCommitResult): CommitResult {
-  const crdtOps = (result.crdtOps ?? []).map(fromBindingCrdtWireOp);
+  const mergeOps = (result.mergeOps ?? []).map(fromBindingMergeWireOp);
   return {
     changedTables: result.changedTables,
     changes: (result.changes ?? []).map(fromBindingRowChange),
@@ -1415,26 +1420,26 @@ function fromBindingCommitResult(result: BindingCommitResult): CommitResult {
     ...(result.commitTs === undefined || result.commitTs === null
       ? {}
       : { commitTs: parseCommitTs(result.commitTs) }),
-    ...(crdtOps.length > 0 ? { crdtOps } : {}),
+    ...(mergeOps.length > 0 ? { mergeOps } : {}),
   };
 }
 
-function fromBindingCrdtWireOp(op: BindingCrdtWireOp): CommitCrdtWireOp {
+function fromBindingMergeWireOp(op: BindingMergeWireOp): CommitMergeWireOp {
   if (op.kind !== "text" && op.kind !== "count" && op.kind !== "doc" && op.kind !== "set") {
-    throw new Error(`unknown crdt wire op kind: ${op.kind}`);
+    throw new Error(`unknown merge wire op kind: ${op.kind}`);
   }
-  let intent: CommitCrdtWireOp["intent"];
+  let intent: CommitMergeWireOp["intent"];
   try {
-    intent = JSON.parse(op.intentJson) as CommitCrdtWireOp["intent"];
+    intent = JSON.parse(op.intentJson) as CommitMergeWireOp["intent"];
   } catch {
-    throw new Error("CRDT wire intent is not JSON");
+    throw new Error("merge wire intent is not JSON");
   }
   if (!intent || typeof intent !== "object" || !("op" in intent)) {
-    throw new Error("CRDT wire intent is not a canonical operation object");
+    throw new Error("merge wire intent is not a canonical operation object");
   }
   return {
     effectId: op.effectId,
-    actorId: requiredActorId(op.actorId, "CRDT wire operation actorId"),
+    actorId: requiredActorId(op.actorId, "merge wire operation actorId"),
     table: op.table,
     rowId: op.rowId,
     field: op.field,
@@ -1471,7 +1476,7 @@ function toBindingIdMapping(mapping: IdMapping): BindingIdMapping {
   };
 }
 
-function toBindingCrdtOp(op: NonNullable<WriteBatch["crdtOps"]>[number]): BindingCrdtOp {
+function toBindingMergeOp(op: NonNullable<WriteBatch["mergeOps"]>[number]): BindingMergeOp {
   switch (op.kind) {
     case "count.add":
       return { ...op, seedJson: encode(op.seed) };
@@ -1578,29 +1583,29 @@ function fromBindingProjectionDebug(state: BindingRemoteDocDebug): RemoteDocDebu
   };
 }
 
-function fromBindingCrdtEffect(effect: BindingCrdtEffect): CrdtEffect {
+function fromBindingMergeEffect(effect: BindingMergeEffect): MergeEffect {
   return {
     effectId: effect.effectId,
     ...(effect.actorId === null || effect.actorId === undefined
       ? {}
-      : { actorId: requiredActorId(effect.actorId, "CRDT effect actorId") }),
+      : { actorId: requiredActorId(effect.actorId, "merge effect actorId") }),
     table: effect.table,
     rowId: effect.rowId,
     field: effect.field,
     kind: effect.kind,
-    epoch: safeInteger(effect.epoch, "CRDT effect epoch"),
+    epoch: safeInteger(effect.epoch, "merge effect epoch"),
     hash: effect.hash,
     ...(effect.intent === null || effect.intent === undefined
       ? {}
       : {
           intent:
             effect.intentJson === undefined || effect.intentJson === null
-              ? (effect.intent as CrdtEffect["intent"])
-              : (JSON.parse(effect.intentJson) as CrdtEffect["intent"]),
+              ? (effect.intent as MergeEffect["intent"])
+              : (JSON.parse(effect.intentJson) as MergeEffect["intent"]),
         }),
     status: effect.status,
     ...(effect.cursor === null || effect.cursor === undefined ? {} : { cursor: effect.cursor }),
-    createdTime: safeInteger(effect.createdTime, "CRDT effect created time"),
+    createdTime: safeInteger(effect.createdTime, "merge effect created time"),
     bytes: effect.bytes,
   };
 }
@@ -1739,10 +1744,10 @@ function safeInteger(value: bigint | number | undefined, name: string): number {
   return value;
 }
 
-function crdtObservation(json: string): CrdtObservation {
+function mergeObservation(json: string): MergeObservation {
   const value: unknown = JSON.parse(json);
   if (value === null || typeof value !== "object" || Array.isArray(value)) {
-    throw new Error("storage CRDT observation is not an object");
+    throw new Error("storage merge observation is not an object");
   }
   const envelope = value as Record<string, unknown>;
   if (
@@ -1751,18 +1756,18 @@ function crdtObservation(json: string): CrdtObservation {
     envelope.kind !== "doc" &&
     envelope.kind !== "set"
   ) {
-    throw new Error(`storage CRDT observation kind is invalid: ${String(envelope.kind)}`);
+    throw new Error(`storage merge observation kind is invalid: ${String(envelope.kind)}`);
   }
   if (
     envelope.observation === null ||
     typeof envelope.observation !== "object" ||
     Array.isArray(envelope.observation)
   ) {
-    throw new Error("storage CRDT observation table is not an object");
+    throw new Error("storage merge observation table is not an object");
   }
   for (const [id, container] of Object.entries(envelope.observation)) {
     if (container === null || typeof container !== "object" || Array.isArray(container)) {
-      throw new Error(`storage CRDT observation container ${id} is not an object`);
+      throw new Error(`storage merge observation container ${id} is not an object`);
     }
     const kind = (container as Record<string, unknown>).kind;
     if (
@@ -1774,15 +1779,15 @@ function crdtObservation(json: string): CrdtObservation {
       kind !== "text" &&
       kind !== "tree"
     ) {
-      throw new Error(`storage CRDT observation container ${id} has invalid kind`);
+      throw new Error(`storage merge observation container ${id} has invalid kind`);
     }
   }
   return {
     kind: envelope.kind,
-    epoch: safeInteger(envelope.epoch as number | bigint | undefined, "CRDT observation epoch"),
+    epoch: safeInteger(envelope.epoch as number | bigint | undefined, "merge observation epoch"),
     version: safeInteger(
       envelope.version as number | bigint | undefined,
-      "CRDT observation version",
+      "merge observation version",
     ),
     observation: structuredClone(envelope.observation as Record<string, unknown>),
   };

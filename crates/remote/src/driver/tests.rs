@@ -13,10 +13,10 @@ use futures_util::{future::BoxFuture, FutureExt};
 use tokio::sync::{mpsc, oneshot, Notify};
 
 use super::{
-    apply_crdt_history_page, function_result_error, parse_identity_response,
+    apply_merge_history_page, function_result_error, parse_identity_response,
     rejected_target_should_retain, rejected_write_targets, ActiveRemoteWrite,
-    AuthoritativeLocalAddress, CrdtFetch, CrdtPlan, InflightRemotePush, InflightRemotePushKind,
-    PendingRemoteWrite, PreparedCrdt, PullSubscription, RemoteCommand, RemoteDriver, RemoteScope,
+    AuthoritativeLocalAddress, MergeFetch, MergePlan, InflightRemotePush, InflightRemotePushKind,
+    PendingRemoteWrite, PreparedMerge, PullSubscription, RemoteCommand, RemoteDriver, RemoteScope,
     RemoteSubscription, RemoteWrite, ReplayLane, WriteAdmission,
 };
 use crate::{
@@ -132,7 +132,7 @@ fn authoritative_settlement_recovers_the_durable_local_address_from_the_prepared
         schedules: vec![],
         uploads: vec![],
         revisions: vec![],
-        crdt: vec![],
+        merge: vec![],
         authoritative: vec![],
     };
 
@@ -206,7 +206,7 @@ fn authoritative_settlement_rejects_one_durable_address_for_two_hosted_rows() {
         schedules: vec![],
         uploads: vec![],
         revisions: vec![],
-        crdt: vec![],
+        merge: vec![],
         authoritative: [
             ("j575pnjjhzf95ze91djp5v26b188xreb", "one"),
             ("k175pnjjhzf95ze91djp5v26b188xreb", "two"),
@@ -445,7 +445,7 @@ fn empty_pull_result() -> storage::RemotePageWriteResult {
             reroots: Vec::new(),
         },
         projection_deleted: 0,
-        crdt: Vec::new(),
+        merge: Vec::new(),
         result_changed: None,
     }
 }
@@ -472,7 +472,7 @@ fn replay_envelope_json(mutation_id: &str, commit_seq: i64) -> String {
         "schedules": [],
         "uploads": [],
         "afterImages": [],
-        "crdt": [],
+        "merge": [],
         "revisionCheckpoints": [],
     })
     .to_string()
@@ -483,7 +483,7 @@ fn empty_remote_write(subscription: &str) -> RemoteWrite {
         subscription: subscription.to_owned(),
         members: Vec::new(),
         projections: Vec::new(),
-        crdt: Vec::new(),
+        merge: Vec::new(),
         blobs: Vec::new(),
         cursor: None,
         received_time: 0,
@@ -539,12 +539,12 @@ fn applied_push_result(mutation_id: &str) -> FunctionResult {
         ("schedules".to_owned(), Value::Array(Vec::new())),
         ("uploads".to_owned(), Value::Array(Vec::new())),
         ("revisions".to_owned(), Value::Array(Vec::new())),
-        ("crdt".to_owned(), Value::Array(Vec::new())),
+        ("merge".to_owned(), Value::Array(Vec::new())),
         ("authoritative".to_owned(), Value::Array(Vec::new())),
     ])))
 }
 
-fn crdt_envelope_json(mutation_id: &str, commit_seq: i64, _base_seq: i64) -> String {
+fn merge_envelope_json(mutation_id: &str, commit_seq: i64, _base_seq: i64) -> String {
     let payload = Vec::new();
     serde_json::json!({
         "mutationId": mutation_id,
@@ -567,7 +567,7 @@ fn crdt_envelope_json(mutation_id: &str, commit_seq: i64, _base_seq: i64) -> Str
         "schedules": [],
         "uploads": [],
         "afterImages": [],
-        "crdt": [{
+        "merge": [{
             "effectId": format!("{mutation_id}:effect"),
             "table": "documents",
             "rowId": "documents|row",
@@ -595,7 +595,7 @@ fn rebase_push_result(mutation_id: &str) -> FunctionResult {
         ("schedules".to_owned(), Value::Array(Vec::new())),
         ("uploads".to_owned(), Value::Array(Vec::new())),
         ("revisions".to_owned(), Value::Array(Vec::new())),
-        ("crdt".to_owned(), Value::Array(Vec::new())),
+        ("merge".to_owned(), Value::Array(Vec::new())),
         ("authoritative".to_owned(), Value::Array(Vec::new())),
     ])))
 }
@@ -612,7 +612,7 @@ fn conflict_push_result(mutation_id: &str) -> FunctionResult {
         ("schedules".to_owned(), Value::Array(Vec::new())),
         ("uploads".to_owned(), Value::Array(Vec::new())),
         ("revisions".to_owned(), Value::Array(Vec::new())),
-        ("crdt".to_owned(), Value::Array(Vec::new())),
+        ("merge".to_owned(), Value::Array(Vec::new())),
         ("authoritative".to_owned(), Value::Array(Vec::new())),
     ])))
 }
@@ -629,7 +629,7 @@ fn rejected_push_result(mutation_id: &str, code: &str) -> FunctionResult {
         ("schedules".to_owned(), Value::Array(Vec::new())),
         ("uploads".to_owned(), Value::Array(Vec::new())),
         ("revisions".to_owned(), Value::Array(Vec::new())),
-        ("crdt".to_owned(), Value::Array(Vec::new())),
+        ("merge".to_owned(), Value::Array(Vec::new())),
         ("authoritative".to_owned(), Value::Array(Vec::new())),
     ])))
 }
@@ -746,7 +746,7 @@ fn a_plain_application_error_is_never_retirement() {
 }
 
 #[test]
-fn rejected_targets_include_crdt_only_rows_and_deduplicate_mixed_rows() {
+fn rejected_targets_include_merge_only_rows_and_deduplicate_mixed_rows() {
     let mut envelope = storage::PushEnvelope {
         mutation_id: "mutation".to_owned(),
         replay_id: "mutation".to_owned(),
@@ -770,7 +770,7 @@ fn rejected_targets_include_crdt_only_rows_and_deduplicate_mixed_rows() {
         schedules: Vec::new(),
         uploads: Vec::new(),
         after_images: Vec::new(),
-        crdt: Vec::new(),
+        merge: Vec::new(),
         revision_checkpoints: Vec::new(),
     };
     envelope.after_images.push(storage::RevisionCandidate {
@@ -783,14 +783,14 @@ fn rejected_targets_include_crdt_only_rows_and_deduplicate_mixed_rows() {
         row_id: "documents|plain".to_owned(),
         content: storage::RevisionContent::Value(serde_json::json!({ "title": "plain" })),
     });
-    envelope.crdt.extend([
-        storage::CrdtEffect {
+    envelope.merge.extend([
+        storage::MergeEffect {
             effect_id: "effect-mixed".to_owned(),
             actor_id: "00000000000000000000000000000001".to_owned(),
             table: "documents".to_owned(),
             row_id: "documents|mixed".to_owned(),
             field: "body".to_owned(),
-            kind: storage::CrdtFieldKind::Text,
+            kind: storage::MergeFieldKind::Text,
             base_seq: 0,
             projection: serde_json::json!("mixed"),
             projection_hash: "mixed-hash".to_owned(),
@@ -798,16 +798,16 @@ fn rejected_targets_include_crdt_only_rows_and_deduplicate_mixed_rows() {
             hash: String::new(),
             intent: serde_json::json!({}),
         },
-        storage::CrdtEffect {
-            effect_id: "effect-crdt".to_owned(),
+        storage::MergeEffect {
+            effect_id: "effect-merge".to_owned(),
             actor_id: "00000000000000000000000000000001".to_owned(),
             table: "documents".to_owned(),
-            row_id: "documents|crdt".to_owned(),
+            row_id: "documents|merge".to_owned(),
             field: "body".to_owned(),
-            kind: storage::CrdtFieldKind::Text,
+            kind: storage::MergeFieldKind::Text,
             base_seq: 0,
-            projection: serde_json::json!("crdt"),
-            projection_hash: "crdt-hash".to_owned(),
+            projection: serde_json::json!("merge"),
+            projection_hash: "merge-hash".to_owned(),
             payload: vec![2],
             hash: String::new(),
             intent: serde_json::json!({}),
@@ -817,13 +817,13 @@ fn rejected_targets_include_crdt_only_rows_and_deduplicate_mixed_rows() {
     assert_eq!(
         rejected_write_targets(&envelope),
         BTreeSet::from([
-            ("documents".to_owned(), "documents|crdt".to_owned()),
+            ("documents".to_owned(), "documents|merge".to_owned()),
             ("documents".to_owned(), "documents|mixed".to_owned()),
             ("documents".to_owned(), "documents|plain".to_owned()),
         ]),
     );
     let plain = ("documents".to_owned(), "documents|plain".to_owned());
-    let crdt = ("documents".to_owned(), "documents|crdt".to_owned());
+    let merge = ("documents".to_owned(), "documents|merge".to_owned());
     assert!(!rejected_target_should_retain(
         &envelope,
         &BTreeMap::new(),
@@ -833,7 +833,7 @@ fn rejected_targets_include_crdt_only_rows_and_deduplicate_mixed_rows() {
     assert!(rejected_target_should_retain(
         &envelope,
         &BTreeMap::new(),
-        &crdt,
+        &merge,
         false,
     ));
     assert!(rejected_target_should_retain(
@@ -1139,7 +1139,7 @@ async fn a_ready_pull_reports_no_scope_after_the_initial_page_write() {
         query_results: VecDeque::from([Value::try_from(serde_json::json!({
             "members": [],
             "changes": [],
-            "crdt": [],
+            "merge": [],
         }))
         .unwrap()]),
         state_version: Some(StateVersion::initial()),
@@ -1186,7 +1186,7 @@ async fn a_vanished_cursor_boundary_settles_only_its_own_subscription() {
             Value::try_from(serde_json::json!({
                 "members": [],
                 "changes": [],
-                "crdt": [],
+                "merge": [],
             }))
             .unwrap(),
             Value::try_from(serde_json::json!({
@@ -1343,7 +1343,7 @@ async fn a_resident_actor_serves_commands_through_its_handle_until_it_is_closed(
         query_results: VecDeque::from([Value::try_from(serde_json::json!({
             "members": [],
             "changes": [],
-            "crdt": [],
+            "merge": [],
         }))
         .unwrap()]),
         state_version: Some(StateVersion::initial()),
@@ -1604,7 +1604,7 @@ async fn an_advanced_consumed_sequence_is_reported_again() {
                 ids: Vec::new(),
                 schedules: Vec::new(),
                 projections: Vec::new(),
-                crdt: Vec::new(),
+                merge: Vec::new(),
             },
         })
         .unwrap();
@@ -1726,7 +1726,7 @@ async fn foreground_replay_applies_a_changed_subscription_before_retrying_a_reba
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let store = documents_crdt_store("remote-rebase-yield.db");
+    let store = documents_merge_store("remote-rebase-yield.db");
     let first = Value::try_from(serde_json::json!({
         "members": [{ "table": "documents", "rowId": "srv1" }],
         "changes": [{
@@ -1736,7 +1736,7 @@ async fn foreground_replay_applies_a_changed_subscription_before_retrying_a_reba
             "plainHash": "plain:first",
             "fields": { "title": "first" },
         }],
-        "crdt": [],
+        "merge": [],
     }))
     .unwrap();
     {
@@ -1785,7 +1785,7 @@ async fn foreground_replay_applies_a_changed_subscription_before_retrying_a_reba
             "plainHash": "plain:second",
             "fields": { "title": "authoritative" },
         }],
-        "crdt": [],
+        "merge": [],
     }))
     .unwrap();
     let (request_id, query_id, start_version) = {
@@ -3187,10 +3187,10 @@ async fn every_host_frame_survives_the_turns_that_abandon_their_wait() {
 }
 
 #[test]
-fn crdt_rebase_retains_the_durable_envelope_without_early_acceptance() {
+fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
-    let store = test_store("remote-crdt-rebase.db");
+    let store = test_store("remote-merge-rebase.db");
     store
         .remote_push_envelope_write("edit", 1, &replay_envelope_json("edit", 1), 1)
         .unwrap();
@@ -3276,10 +3276,10 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
     driver.connected = true;
 
     let first = crate::push::decode_envelope(&replay_envelope_json("first", 1)).unwrap();
-    // This suffix models the already-sent CRDT request whose speculative base depended on
+    // This suffix models the already-sent merge request whose speculative base depended on
     // the front mutation. Its durable form remains authoritative and is intentionally not
     // rewritten while the original response is still in flight.
-    let suffix = crate::push::decode_envelope(&crdt_envelope_json("suffix", 2, 1)).unwrap();
+    let suffix = crate::push::decode_envelope(&merge_envelope_json("suffix", 2, 1)).unwrap();
     let (first_send, first_result) = oneshot::channel();
     let (suffix_send, suffix_result) = oneshot::channel();
     driver.inflight_remote_push.extend([
@@ -3450,7 +3450,7 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
     );
 }
 
-fn documents_crdt_schema() -> storage::StoreSchema {
+fn documents_merge_schema() -> storage::StoreSchema {
     storage::StoreSchema {
         hash: "0".repeat(64),
         setup_hash: String::new(),
@@ -3459,9 +3459,9 @@ fn documents_crdt_schema() -> storage::StoreSchema {
             placement: storage::TablePlacement::Replicated,
             local_fields: Vec::new(),
             columns: Vec::new(),
-            crdt_fields: vec![storage::CrdtFieldDef {
+            merge_fields: vec![storage::MergeFieldDef {
                 field: "body".to_owned(),
-                kind: storage::CrdtFieldKind::Text,
+                kind: storage::MergeFieldKind::Text,
                 optional: false,
             }],
             document: None,
@@ -3470,10 +3470,10 @@ fn documents_crdt_schema() -> storage::StoreSchema {
     }
 }
 
-fn documents_crdt_store(name: &str) -> Arc<storage::EmbeddedStore> {
+fn documents_merge_store(name: &str) -> Arc<storage::EmbeddedStore> {
     let path = storage::testkit::tmp_path(name);
     let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap()).unwrap());
-    store.setup(&documents_crdt_schema()).unwrap();
+    store.setup(&documents_merge_schema()).unwrap();
     store
 }
 
@@ -3496,7 +3496,7 @@ fn documents_page_write(server_id: &str) -> storage::RemotePageWrite {
             server_document_id: server_id.to_owned(),
             table: "documents".to_owned(),
         }],
-        crdt: Vec::new(),
+        merge: Vec::new(),
         blobs: Vec::new(),
         cursor: Some("documents:1".to_owned()),
         received_time: 5,
@@ -3504,9 +3504,9 @@ fn documents_page_write(server_id: &str) -> storage::RemotePageWrite {
     }
 }
 
-fn documents_crdt_effect_pull(
+fn documents_merge_effect_pull(
     server_id: &str,
-    effects: Vec<storage::RemoteCrdtEffect>,
+    effects: Vec<storage::RemoteMergeEffect>,
 ) -> storage::RemotePageWrite {
     storage::RemotePageWrite {
         subscription: "documents:read:{}".to_owned(),
@@ -3515,11 +3515,11 @@ fn documents_crdt_effect_pull(
             server_document_id: server_id.to_owned(),
         }],
         projections: Vec::new(),
-        crdt: vec![storage::RemoteCrdtChange {
+        merge: vec![storage::RemoteMergeChange {
             table: "documents".to_owned(),
             document_id: server_id.to_owned(),
             field: "body".to_owned(),
-            kind: storage::CrdtFieldKind::Text,
+            kind: storage::MergeFieldKind::Text,
             epoch: 0,
             checkpoint: None,
             accepted_cursor: effects.last().map(|effect| effect.cursor.clone()),
@@ -3532,8 +3532,8 @@ fn documents_crdt_effect_pull(
     }
 }
 
-fn remote_effect(effect_id: &str, cursor: &str, payload: Vec<u8>) -> storage::RemoteCrdtEffect {
-    storage::RemoteCrdtEffect {
+fn remote_effect(effect_id: &str, cursor: &str, payload: Vec<u8>) -> storage::RemoteMergeEffect {
+    storage::RemoteMergeEffect {
         effect_id: effect_id.to_owned(),
         hash: crate::push::sha256_hex(&payload),
         cursor: cursor.to_owned(),
@@ -3651,7 +3651,7 @@ fn checkpoint_chunks_accept_the_full_hosted_compaction_limit() {
     assert_eq!(assembled.len(), super::MAX_CHECKPOINT_BYTES);
 }
 
-fn crdt_witness_envelope_json(row_id: &str, witnesses: &serde_json::Value) -> String {
+fn merge_witness_envelope_json(row_id: &str, witnesses: &serde_json::Value) -> String {
     serde_json::json!({
         "mutationId": "witness",
         "commitSeq": 1,
@@ -3674,24 +3674,24 @@ fn crdt_witness_envelope_json(row_id: &str, witnesses: &serde_json::Value) -> St
             "table": "documents",
             "rowId": row_id,
             "plainHash": "plain:srv1",
-            "crdt": witnesses,
+            "merge": witnesses,
         }],
         "schedules": [],
         "uploads": [],
         "afterImages": [],
-        "crdt": [],
+        "merge": [],
         "revisionCheckpoints": [],
     })
     .to_string()
 }
 
 #[tokio::test]
-async fn a_dispatched_push_carries_the_queued_crdt_read_witness_to_the_hosted_wire() {
+async fn a_dispatched_push_carries_the_queued_merge_read_witness_to_the_hosted_wire() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let store = documents_crdt_store("remote-crdt-read-witness.db");
+    let store = documents_merge_store("remote-merge-read-witness.db");
     store
         .remote_page_write(&documents_page_write("srv1"))
         .unwrap();
@@ -3710,7 +3710,7 @@ async fn a_dispatched_push_carries_the_queued_crdt_read_witness_to_the_hosted_wi
         .remote_push_envelope_write(
             "witness",
             1,
-            &crdt_witness_envelope_json(
+            &merge_witness_envelope_json(
                 &local_id,
                 &serde_json::json!([
                     { "field": "body", "epoch": 4, "cursor": "cursor-7" },
@@ -3732,19 +3732,19 @@ async fn a_dispatched_push_carries_the_queued_crdt_read_witness_to_the_hosted_wi
     let InflightRemotePushKind::Mutation {
         envelope: prepared, ..
     } = &driver.inflight_remote_push[0].kind;
-    let storage::BaseVersion::Point { id, crdt, .. } = &prepared.read_set[0] else {
+    let storage::BaseVersion::Point { id, merge, .. } = &prepared.read_set[0] else {
         panic!("the queued witness is a point read");
     };
     assert_eq!(id, "srv1", "the point witness is remapped to its hosted id");
     assert_eq!(
-        crdt,
+        merge,
         &[
-            storage::CrdtReadWitness {
+            storage::MergeReadWitness {
                 field: "body".to_owned(),
                 epoch: 4,
                 cursor: Some("cursor-7".to_owned()),
             },
-            storage::CrdtReadWitness {
+            storage::MergeReadWitness {
                 field: "title".to_owned(),
                 epoch: 0,
                 cursor: None,
@@ -3763,7 +3763,7 @@ async fn a_dispatched_push_carries_the_queued_crdt_read_witness_to_the_hosted_wi
         panic!("the point witness is an object");
     };
     assert_eq!(
-        point["crdt"],
+        point["merge"],
         Value::Array(vec![
             Value::Object(BTreeMap::from([
                 ("field".to_owned(), Value::String("body".to_owned())),
@@ -3779,12 +3779,12 @@ async fn a_dispatched_push_carries_the_queued_crdt_read_witness_to_the_hosted_wi
 }
 
 #[tokio::test]
-async fn a_dispatched_push_re_witnesses_crdt_fields_from_the_local_manifest() {
+async fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let store = documents_crdt_store("remote-crdt-witness-refresh.db");
+    let store = documents_merge_store("remote-merge-witness-refresh.db");
     store
         .remote_page_write(&documents_page_write("srv1"))
         .unwrap();
@@ -3803,7 +3803,7 @@ async fn a_dispatched_push_re_witnesses_crdt_fields_from_the_local_manifest() {
         .remote_push_envelope_write(
             "witness",
             1,
-            &crdt_witness_envelope_json(
+            &merge_witness_envelope_json(
                 &local_id,
                 &serde_json::json!([
                     { "field": "body", "epoch": 4, "cursor": "cursor-7" },
@@ -3815,11 +3815,11 @@ async fn a_dispatched_push_re_witnesses_crdt_fields_from_the_local_manifest() {
         .unwrap();
     // A pull integrated more of `body` after the group was authored; `title` has no manifest.
     store
-        .crdt_manifest_write(&storage::CrdtFieldManifest {
+        .merge_manifest_write(&storage::MergeFieldManifest {
             table: "documents".to_owned(),
             row_id: local_id.clone(),
             field: "body".to_owned(),
-            kind: storage::CrdtFieldKind::Text,
+            kind: storage::MergeFieldKind::Text,
             epoch: 4,
             version: 1,
             frontier: Vec::new(),
@@ -3840,18 +3840,18 @@ async fn a_dispatched_push_re_witnesses_crdt_fields_from_the_local_manifest() {
     let InflightRemotePushKind::Mutation {
         envelope: prepared, ..
     } = &driver.inflight_remote_push[0].kind;
-    let storage::BaseVersion::Point { crdt, .. } = &prepared.read_set[0] else {
+    let storage::BaseVersion::Point { merge, .. } = &prepared.read_set[0] else {
         panic!("the queued witness is a point read");
     };
     assert_eq!(
-        crdt,
+        merge,
         &[
-            storage::CrdtReadWitness {
+            storage::MergeReadWitness {
                 field: "body".to_owned(),
                 epoch: 4,
                 cursor: Some("cursor-9".to_owned()),
             },
-            storage::CrdtReadWitness {
+            storage::MergeReadWitness {
                 field: "title".to_owned(),
                 epoch: 0,
                 cursor: None,
@@ -3862,12 +3862,12 @@ async fn a_dispatched_push_re_witnesses_crdt_fields_from_the_local_manifest() {
     let queued = store.remote_push_envelope_read(1).unwrap();
     let queued: serde_json::Value = serde_json::from_str(&queued[0]).unwrap();
     assert_eq!(
-        queued["reads"][0]["crdt"][0]["cursor"], "cursor-7",
+        queued["reads"][0]["merge"][0]["cursor"], "cursor-7",
         "the durable envelope keeps the authored witness"
     );
 }
 
-fn crdt_row_envelope_json(mutation_id: &str, commit_seq: i64, row_id: &str, hash: &str) -> String {
+fn merge_row_envelope_json(mutation_id: &str, commit_seq: i64, row_id: &str, hash: &str) -> String {
     serde_json::json!({
         "mutationId": mutation_id,
         "commitSeq": commit_seq,
@@ -3889,7 +3889,7 @@ fn crdt_row_envelope_json(mutation_id: &str, commit_seq: i64, row_id: &str, hash
         "schedules": [],
         "uploads": [],
         "afterImages": [],
-        "crdt": [{
+        "merge": [{
             "effectId": format!("{mutation_id}:effect"),
             "table": "documents",
             "rowId": row_id,
@@ -3904,7 +3904,7 @@ fn crdt_row_envelope_json(mutation_id: &str, commit_seq: i64, row_id: &str, hash
     .to_string()
 }
 
-fn applied_push_result_with_crdt(
+fn applied_push_result_with_merge(
     mutation_id: &str,
     row_id: &str,
     effect_id: &str,
@@ -3923,7 +3923,7 @@ fn applied_push_result_with_crdt(
         ("uploads".to_owned(), Value::Array(Vec::new())),
         ("revisions".to_owned(), Value::Array(Vec::new())),
         (
-            "crdt".to_owned(),
+            "merge".to_owned(),
             Value::Array(vec![Value::Object(BTreeMap::from([
                 ("table".to_owned(), Value::String("documents".to_owned())),
                 ("rowId".to_owned(), Value::String(row_id.to_owned())),
@@ -4018,12 +4018,12 @@ async fn an_envelope_with_an_unknown_contract_is_preserved_and_not_sent() {
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_duplicate_frame() {
+async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_duplicate_frame() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let store = documents_crdt_store("remote-crdt-rebase-retry.db");
+    let store = documents_merge_store("remote-merge-rebase-retry.db");
 
     store
         .remote_page_write(&documents_page_write("srv1"))
@@ -4039,14 +4039,14 @@ async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_
         .unwrap()
         .to_owned();
 
-    let mint = documents_crdt_store("remote-crdt-rebase-mint.db");
+    let mint = documents_merge_store("remote-merge-rebase-mint.db");
     let initial_payload = mint
-        .crdt_field_intent_write(
+        .merge_field_intent_write(
             "documents",
             "seed",
             "body",
-            storage::CrdtFieldKind::Text,
-            &storage::CrdtOperation::TextSplice {
+            storage::MergeFieldKind::Text,
+            &storage::MergeOperation::TextSplice {
                 index: 0,
                 delete: 0,
                 insert: "hi".to_owned(),
@@ -4055,18 +4055,18 @@ async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_
         )
         .unwrap();
     let pending = store
-        .crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
+        .merge_repository_intent_apply(&storage::MergeRepositoryIntent {
             effect_id: "edit:effect".to_owned(),
             actor_id: "00000000000000000000000000000001".to_owned(),
             table: "documents".to_owned(),
             row_id: local_id.clone(),
             field: "body".to_owned(),
-            kind: storage::CrdtFieldKind::Text,
+            kind: storage::MergeFieldKind::Text,
             // A splice that inserts nothing and retracts nothing contributes no operation, so
             // there is no group to author and no effect to retry. The rebase this test drives
             // needs a real pending edit.
-            intent: storage::CrdtRepositoryIntentKind::Operation(
-                storage::CrdtOperation::TextSplice {
+            intent: storage::MergeRepositoryIntentKind::Operation(
+                storage::MergeOperation::TextSplice {
                     index: 0,
                     delete: 0,
                     insert: "z".to_owned(),
@@ -4078,9 +4078,9 @@ async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_
         .expect("the splice authors a pending effect");
 
     let mut envelope: serde_json::Value =
-        serde_json::from_str(&crdt_row_envelope_json("edit", 1, &local_id, &pending.hash)).unwrap();
-    envelope["crdt"][0]["intent"] = pending.intent.clone().unwrap();
-    envelope["crdt"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
+        serde_json::from_str(&merge_row_envelope_json("edit", 1, &local_id, &pending.hash)).unwrap();
+    envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
+    envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
     store
         .remote_push_envelope_write("edit", 1, &envelope.to_string(), 1)
         .unwrap();
@@ -4115,7 +4115,7 @@ async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_
         pull_changes: 0,
         result: Some(FunctionResult::Value(Value::Null)),
         subscription: "documents:read:{}".to_owned(),
-        write: RemoteWrite::Page(documents_crdt_effect_pull(
+        write: RemoteWrite::Page(documents_merge_effect_pull(
             "srv1",
             vec![remote_effect("remote:initial", "cursor-1", initial_payload)],
         )),
@@ -4128,7 +4128,7 @@ async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_
         .unwrap();
     assert_eq!(
         store
-            .crdt_manifest_read("documents", &local_id, "body")
+            .merge_manifest_read("documents", &local_id, "body")
             .unwrap()
             .and_then(|manifest| manifest.accepted_cursor),
         Some("cursor-1".to_owned()),
@@ -4145,10 +4145,10 @@ async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_
     } = &driver.inflight_remote_push[0].kind;
     assert_eq!(prepared.mutation_id, "edit");
     assert_eq!(prepared.commit_seq, 1);
-    assert_eq!(prepared.crdt.len(), 1);
-    let prepared_hash = prepared.crdt[0].hash.clone();
-    let prepared_row_id = prepared.crdt[0].row_id.clone();
-    let prepared_effect_id = prepared.crdt[0].effect_id.clone();
+    assert_eq!(prepared.merge.len(), 1);
+    let prepared_hash = prepared.merge[0].hash.clone();
+    let prepared_row_id = prepared.merge[0].row_id.clone();
+    let prepared_effect_id = prepared.merge[0].effect_id.clone();
     assert_eq!(
         sent_mutation_frames(&trace),
         1,
@@ -4171,7 +4171,7 @@ async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_
         .events
         .extend(covering_mutation_events(
             request_id,
-            applied_push_result_with_crdt(
+            applied_push_result_with_merge(
                 "edit",
                 &prepared_row_id,
                 &prepared_effect_id,
@@ -4199,7 +4199,7 @@ async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_
     );
     assert_eq!(
         store
-            .crdt_manifest_read("documents", &local_id, "body")
+            .merge_manifest_read("documents", &local_id, "body")
             .unwrap()
             .and_then(|manifest| manifest.accepted_cursor),
         Some("cursor-1".to_owned()),
@@ -4214,12 +4214,12 @@ async fn crdt_rebase_retry_redispatches_the_same_mutation_and_settles_without_a_
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn applied_crdt_replay_drains_after_pull_already_observed_the_accepted_head() {
+async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_head() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let store = documents_crdt_store("remote-crdt-applied-replay-observed.db");
+    let store = documents_merge_store("remote-merge-applied-replay-observed.db");
     store
         .remote_page_write(&documents_page_write("srv1"))
         .unwrap();
@@ -4235,14 +4235,14 @@ async fn applied_crdt_replay_drains_after_pull_already_observed_the_accepted_hea
         .unwrap()
         .to_owned();
 
-    let mint = documents_crdt_store("remote-crdt-applied-replay-mint.db");
+    let mint = documents_merge_store("remote-merge-applied-replay-mint.db");
     let initial_payload = mint
-        .crdt_field_intent_write(
+        .merge_field_intent_write(
             "documents",
             "seed",
             "body",
-            storage::CrdtFieldKind::Text,
-            &storage::CrdtOperation::TextSplice {
+            storage::MergeFieldKind::Text,
+            &storage::MergeOperation::TextSplice {
                 index: 0,
                 delete: 0,
                 insert: "hi".to_owned(),
@@ -4251,21 +4251,21 @@ async fn applied_crdt_replay_drains_after_pull_already_observed_the_accepted_hea
         )
         .unwrap();
     store
-        .remote_page_write(&documents_crdt_effect_pull(
+        .remote_page_write(&documents_merge_effect_pull(
             "srv1",
             vec![remote_effect("remote:initial", "cursor-1", initial_payload)],
         ))
         .unwrap();
     let pending = store
-        .crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
+        .merge_repository_intent_apply(&storage::MergeRepositoryIntent {
             effect_id: "edit:effect".to_owned(),
             actor_id: "00000000000000000000000000000001".to_owned(),
             table: "documents".to_owned(),
             row_id: local_id.clone(),
             field: "body".to_owned(),
-            kind: storage::CrdtFieldKind::Text,
-            intent: storage::CrdtRepositoryIntentKind::Operation(
-                storage::CrdtOperation::TextSplice {
+            kind: storage::MergeFieldKind::Text,
+            intent: storage::MergeRepositoryIntentKind::Operation(
+                storage::MergeOperation::TextSplice {
                     index: 2,
                     delete: 0,
                     insert: "!".to_owned(),
@@ -4276,14 +4276,14 @@ async fn applied_crdt_replay_drains_after_pull_already_observed_the_accepted_hea
         .unwrap()
         .expect("the splice authors a pending effect");
     let mut envelope: serde_json::Value =
-        serde_json::from_str(&crdt_row_envelope_json("edit", 1, &local_id, &pending.hash)).unwrap();
-    envelope["crdt"][0]["intent"] = pending.intent.clone().unwrap();
-    envelope["crdt"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
+        serde_json::from_str(&merge_row_envelope_json("edit", 1, &local_id, &pending.hash)).unwrap();
+    envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
+    envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
     store
         .remote_push_envelope_write("edit", 1, &envelope.to_string(), 1)
         .unwrap();
     store
-        .remote_page_write(&documents_crdt_effect_pull(
+        .remote_page_write(&documents_merge_effect_pull(
             "srv1",
             vec![remote_effect("edit:effect", "cursor-2", pending.payload)],
         ))
@@ -4300,8 +4300,8 @@ async fn applied_crdt_replay_drains_after_pull_already_observed_the_accepted_hea
     let InflightRemotePushKind::Mutation {
         envelope: prepared, ..
     } = &driver.inflight_remote_push[0].kind;
-    let row_id = prepared.crdt[0].row_id.clone();
-    let effect_id = prepared.crdt[0].effect_id.clone();
+    let row_id = prepared.merge[0].row_id.clone();
+    let effect_id = prepared.merge[0].effect_id.clone();
     let request_id = trace
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -4318,12 +4318,12 @@ async fn applied_crdt_replay_drains_after_pull_already_observed_the_accepted_hea
         .events
         .extend(covering_mutation_events(
             request_id,
-            applied_push_result_with_crdt(
+            applied_push_result_with_merge(
                 "edit",
                 &row_id,
                 &effect_id,
                 "cursor-2",
-                &prepared.crdt[0].hash,
+                &prepared.merge[0].hash,
             ),
         ));
 
@@ -4339,7 +4339,7 @@ async fn applied_crdt_replay_drains_after_pull_already_observed_the_accepted_hea
     assert!(store.remote_push_envelope_read(10).unwrap().is_empty());
     assert_eq!(
         store
-            .crdt_manifest_read("documents", &local_id, "body")
+            .merge_manifest_read("documents", &local_id, "body")
             .unwrap()
             .and_then(|manifest| manifest.accepted_cursor),
         Some("cursor-2".to_owned()),
@@ -4357,7 +4357,7 @@ fn documents_checkpoint_result(
     Value::try_from(serde_json::json!({
             "members": [{ "table": "documents", "rowId": server_id }],
             "changes": [],
-            "crdt": [{
+            "merge": [{
                 "table": "documents",
                 "rowId": server_id,
                 "field": "body",
@@ -4473,7 +4473,7 @@ async fn a_stale_checkpoint_restarts_from_the_live_checkpoint() {
         ..TransportTrace::default()
     }));
     let transport = TraceTransport { trace };
-    let store = documents_crdt_store("remote-stale-checkpoint-restart.db");
+    let store = documents_merge_store("remote-stale-checkpoint-restart.db");
     store
         .remote_page_write(&documents_page_write("srv1"))
         .unwrap();
@@ -4526,7 +4526,7 @@ async fn a_stale_checkpoint_restarts_from_the_live_checkpoint() {
     let RemoteWrite::Page(write) = &staged.write else {
         panic!("expected a staged page write");
     };
-    assert_eq!(write.crdt[0].epoch, 0);
+    assert_eq!(write.merge[0].epoch, 0);
 }
 
 /// Every one-shot pull query the driver put on the wire.
@@ -4544,7 +4544,7 @@ fn pull_queries_issued(trace: &Arc<Mutex<TransportTrace>>) -> usize {
         .count()
 }
 
-/// A retained live manifest whose CRDT prefix the client can never reconcile — the production
+/// A retained live manifest whose merge prefix the client can never reconcile — the production
 /// shape after the component tables were wiped, where the live manifest still names a checkpoint
 /// whose history no longer exists, so the checkpoint pull comes back stale and refreshing the
 /// live query returns the very same manifest — must be reported once and then held, not
@@ -4567,7 +4567,7 @@ async fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() 
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let store = documents_crdt_store("remote-unsatisfiable-manifest.db");
+    let store = documents_merge_store("remote-unsatisfiable-manifest.db");
     store
         .remote_page_write(&documents_page_write("srv1"))
         .unwrap();
@@ -4655,7 +4655,7 @@ fn documents_converged_result(server_id: &str, cursor: &str) -> Value {
     Value::try_from(serde_json::json!({
             "members": [{ "table": "documents", "rowId": server_id }],
             "changes": [],
-            "crdt": [{
+            "merge": [{
                 "table": "documents",
                 "rowId": server_id,
                 "field": "body",
@@ -4670,18 +4670,18 @@ fn documents_converged_result(server_id: &str, cursor: &str) -> Value {
 /// A store holding `srv1` with its `body` field accepted through `cursor-1` at epoch 0 — the
 /// warm, fully converged shape a reload opens onto.
 fn converged_documents_store(name: &str) -> Arc<storage::EmbeddedStore> {
-    let store = documents_crdt_store(name);
+    let store = documents_merge_store(name);
     store
         .remote_page_write(&documents_page_write("srv1"))
         .unwrap();
-    let mint = documents_crdt_store(&format!("{name}-mint"));
+    let mint = documents_merge_store(&format!("{name}-mint"));
     let payload = mint
-        .crdt_field_intent_write(
+        .merge_field_intent_write(
             "documents",
             "seed",
             "body",
-            storage::CrdtFieldKind::Text,
-            &storage::CrdtOperation::TextSplice {
+            storage::MergeFieldKind::Text,
+            &storage::MergeOperation::TextSplice {
                 index: 0,
                 delete: 0,
                 insert: "hi".to_owned(),
@@ -4690,7 +4690,7 @@ fn converged_documents_store(name: &str) -> Arc<storage::EmbeddedStore> {
         )
         .unwrap();
     store
-        .remote_page_write(&documents_crdt_effect_pull(
+        .remote_page_write(&documents_merge_effect_pull(
             "srv1",
             vec![remote_effect("remote:initial", "cursor-1", payload)],
         ))
@@ -4698,17 +4698,17 @@ fn converged_documents_store(name: &str) -> Arc<storage::EmbeddedStore> {
     store
 }
 
-/// the rule for the CRDT lane. A fresh driver has no `last_result` — the reload
+/// the rule for the merge lane. A fresh driver has no `last_result` — the reload
 /// shape — so acceptance derived from the last wire message is empty there and every already
 /// converged field re-pulled its causal history to rediscover what the local manifest already
 /// said. On a warm store that is the whole reconnect cost: one serial hosted round trip per
 /// field, none of which can change anything. The local manifest read must settle it instead.
 #[tokio::test]
 async fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
-    let store = converged_documents_store("remote-converged-crdt-fresh-driver.db");
+    let store = converged_documents_store("remote-converged-merge-fresh-driver.db");
     let local_id = store.id_local_read("documents", "srv1").unwrap().unwrap();
     let manifest = store
-        .crdt_manifest_read("documents", &local_id, "body")
+        .merge_manifest_read("documents", &local_id, "body")
         .unwrap()
         .expect("the seeded field has a durable manifest");
     assert_eq!(manifest.epoch, 0);
@@ -4785,14 +4785,14 @@ async fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
         panic!("the converged result stages a page write");
     };
     assert!(
-        page.crdt.is_empty(),
-        "a converged field stages no CRDT change",
+        page.merge.is_empty(),
+        "a converged field stages no merge change",
     );
 }
 
 /// A live manifest naming `fields` distinct rows, each with one unconverged `body` field, so
 /// every one of them needs its own hosted causal history request.
-fn documents_many_crdt_result(fields: usize) -> Value {
+fn documents_many_merge_result(fields: usize) -> Value {
     Value::try_from(serde_json::json!({
         "members": (0..fields)
             .map(|index| serde_json::json!({
@@ -4801,7 +4801,7 @@ fn documents_many_crdt_result(fields: usize) -> Value {
             }))
             .collect::<Vec<_>>(),
         "changes": [],
-        "crdt": (0..fields)
+        "merge": (0..fields)
             .map(|index| serde_json::json!({
                 "table": "documents",
                 "rowId": format!("srv{index}"),
@@ -4841,7 +4841,7 @@ fn prefetch_driver(
     };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        documents_crdt_store(name),
+        documents_merge_store(name),
         transport,
         SystemRemoteClock::default(),
     );
@@ -4880,7 +4880,7 @@ fn query_set_modifications(trace: &Arc<Mutex<TransportTrace>>) -> (usize, usize)
     (added, removed)
 }
 
-/// A page's CRDT history was fetched one field at a time, so a fresh replica's first pull cost
+/// A page's merge history was fetched one field at a time, so a fresh replica's first pull cost
 /// one hosted round trip per field in series — 40 fields at the observed ~0.78s each is longer
 /// than every budget in play, and no tick ever arrived. The window keeps at most
 /// `MAX_CONCURRENT_HISTORY_REQUESTS` requests outstanding and refills as each one lands, so the
@@ -4907,7 +4907,7 @@ async fn eight_concurrent_history_requests_stay_capped() {
 
     let Err(error) = driver
         .prepare_pull_result(
-            FunctionResult::Value(documents_many_crdt_result(40)),
+            FunctionResult::Value(documents_many_merge_result(40)),
             "documents:read:{}",
             &prefetch_descriptor(),
         )
@@ -4980,7 +4980,7 @@ async fn a_prefetch_error_unsubscribes_every_outstanding_request() {
 
     let Err(error) = driver
         .prepare_pull_result(
-            FunctionResult::Value(documents_many_crdt_result(8)),
+            FunctionResult::Value(documents_many_merge_result(8)),
             "documents:read:{}",
             &prefetch_descriptor(),
         )
@@ -5017,14 +5017,14 @@ async fn a_stale_causal_field_restarts_from_the_live_membership() {
         .map(|_| causal_page(None, true))
         .collect::<VecDeque<_>>();
     query_results[3] = Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
-    let refreshed = documents_many_crdt_result(3);
+    let refreshed = documents_many_merge_result(3);
     query_results.push_back(refreshed.clone());
     query_results.extend((0..3).map(|_| causal_page(None, true)));
     let (mut driver, _trace) = prefetch_driver("remote-stale-causal-restart.db", query_results);
 
     let (page, prepared, result) = driver
         .prepare_pull_result(
-            FunctionResult::Value(documents_many_crdt_result(4)),
+            FunctionResult::Value(documents_many_merge_result(4)),
             "documents:read:{}",
             &prefetch_descriptor(),
         )
@@ -5044,7 +5044,7 @@ async fn a_stale_causal_field_restarts_from_the_live_membership() {
     );
 }
 
-/// The turn that waits for a page's CRDT history is pumping the same socket every mutation
+/// The turn that waits for a page's merge history is pumping the same socket every mutation
 /// response arrives on, so a durable replay can settle inside that wait. The settlement is
 /// committed before the wait returns and its tick is the only carrier for the verdict the
 /// application is waiting on, the tables it changed, and the counters it produced — and the
@@ -5052,7 +5052,7 @@ async fn a_stale_causal_field_restarts_from_the_live_membership() {
 /// permanently, because nothing re-derives a settlement that already committed.
 #[tokio::test]
 async fn a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_next_tick() {
-    let store = documents_crdt_store("remote-carried-settlement.db");
+    let store = documents_merge_store("remote-carried-settlement.db");
     store
         .remote_push_envelope_write("settled", 1, &replay_envelope_json("settled", 1), 1)
         .unwrap();
@@ -5082,7 +5082,7 @@ async fn a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_ne
 
     driver
         .prepare_pull_result(
-            FunctionResult::Value(documents_many_crdt_result(2)),
+            FunctionResult::Value(documents_many_merge_result(2)),
             "documents:read:{}",
             &prefetch_descriptor(),
         )
@@ -5133,7 +5133,7 @@ fn live_result_value(skeleton: &serde_json::Value, rows: &serde_json::Value) -> 
     Value::try_from(serde_json::json!({
         "members": [],
         "changes": [],
-        "crdt": [],
+        "merge": [],
         "result": skeleton,
         "resultRows": rows,
     }))
@@ -5281,7 +5281,7 @@ async fn a_plain_only_pull_writes_no_results_row() {
     let value = Value::try_from(serde_json::json!({
         "members": [],
         "changes": [],
-        "crdt": [],
+        "merge": [],
     }))
     .unwrap();
     let pull = assemble_result_pull(&mut driver, value);
@@ -5334,14 +5334,14 @@ fn point_get_page(server_id: &str, with_member: bool) -> Value {
             "plainHash": format!("plain:{server_id}"),
             "fields": { "body": "hello" },
         }],
-        "crdt": [],
+        "merge": [],
     }))
     .unwrap()
 }
 
 #[tokio::test]
 async fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
-    let store = documents_crdt_store("remote-point-get-observe.db");
+    let store = documents_merge_store("remote-point-get-observe.db");
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
@@ -5376,7 +5376,7 @@ async fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
     let initial_result = Value::try_from(serde_json::json!({
         "members": [{ "table": "documents", "rowId": "srv1" }],
         "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
-        "crdt": [],
+        "merge": [],
         "result": null,
         "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
     })).unwrap();
@@ -5398,7 +5398,7 @@ async fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
     let v2 = Value::try_from(serde_json::json!({
         "members": [],
         "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
-        "crdt": [],
+        "merge": [],
         "result": null,
         "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
     })).unwrap();
@@ -5426,7 +5426,7 @@ async fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
 
 #[tokio::test]
 async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_accepted() {
-    let store = documents_crdt_store("remote-emptied-store-reaccept.db");
+    let store = documents_merge_store("remote-emptied-store-reaccept.db");
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
@@ -5454,7 +5454,7 @@ async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_ac
     let disclosed = Value::try_from(serde_json::json!({
         "members": [{ "table": "documents", "rowId": "srv1" }],
         "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
-        "crdt": [],
+        "merge": [],
         "result": null,
         "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
     })).unwrap();
@@ -5472,7 +5472,7 @@ async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_ac
     let repull = Value::try_from(serde_json::json!({
         "members": [],
         "changes": [{ "op": "put", "table": "documents", "rowId": "srv1", "plainHash": "plain:srv1", "fields": { "title": "t", "body": "seed" } }],
-        "crdt": [],
+        "merge": [],
         "result": null,
         "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
     })).unwrap();
@@ -5512,7 +5512,7 @@ fn undisclosed_member_driver(
     RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, SystemRemoteClock>,
     String,
 ) {
-    let store = documents_crdt_store(name);
+    let store = documents_merge_store(name);
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
@@ -5551,7 +5551,7 @@ fn undisclosed_member_page() -> Value {
     Value::try_from(serde_json::json!({
         "members": [{ "table": "documents", "rowId": "srv1" }],
         "changes": [],
-        "crdt": [],
+        "merge": [],
         "result": null,
         "resultRows": [],
     }))
@@ -5669,16 +5669,16 @@ async fn a_membership_exit_is_not_reported_as_a_push() {
 }
 
 #[tokio::test]
-async fn crdt_rows_a_page_applied_are_not_reported_as_received_messages() {
-    let (mut driver, key) = undisclosed_member_driver("remote-crdt-is-not-ingress.db");
+async fn merge_rows_a_page_applied_are_not_reported_as_received_messages() {
+    let (mut driver, key) = undisclosed_member_driver("remote-merge-is-not-ingress.db");
     let value = undisclosed_member_page();
     let page = crate::pull::decode(value.clone()).unwrap();
-    let crdt = vec![PreparedCrdt {
-        change: Some(storage::RemoteCrdtChange {
+    let merge = vec![PreparedMerge {
+        change: Some(storage::RemoteMergeChange {
             table: "documents".to_owned(),
             document_id: "srv1".to_owned(),
             field: "body".to_owned(),
-            kind: storage::CrdtFieldKind::Text,
+            kind: storage::MergeFieldKind::Text,
             epoch: 0,
             checkpoint: None,
             effects: Vec::new(),
@@ -5686,7 +5686,7 @@ async fn crdt_rows_a_page_applied_are_not_reported_as_received_messages() {
         }),
     }];
     let pending = driver
-        .prepare_remote_write(&page, crdt, FunctionResult::Value(value), &key)
+        .prepare_remote_write(&page, merge, FunctionResult::Value(value), &key)
         .unwrap();
     driver.remote_write_active = Some(ActiveRemoteWrite {
         future: Box::pin(async { Ok(empty_pull_result()) }),
@@ -5701,13 +5701,13 @@ async fn crdt_rows_a_page_applied_are_not_reported_as_received_messages() {
     assert_eq!(tick.pull_snapshots, 1);
     assert_eq!(
         tick.received, 0,
-        "CRDT rows a page write applied are not transport frames the driver received",
+        "merge rows a page write applied are not transport frames the driver received",
     );
 }
 
 #[tokio::test]
 async fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skeleton() {
-    let store = documents_crdt_store("remote-point-get-first-pull.db");
+    let store = documents_merge_store("remote-point-get-first-pull.db");
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
@@ -5737,7 +5737,7 @@ async fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skel
             "plainHash": "plain:srv1",
             "fields": { "title": "t", "body": "seed" },
         }],
-        "crdt": [],
+        "merge": [],
         "result": null,
         "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
     }))
@@ -5764,7 +5764,7 @@ async fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skel
 #[tokio::test]
 async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_the_accepted_hash()
 {
-    let store = documents_crdt_store("remote-member-filtered-projection.db");
+    let store = documents_merge_store("remote-member-filtered-projection.db");
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
@@ -5851,7 +5851,7 @@ async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_
     assert_eq!(
         after_local_delete.projections.len(),
         1,
-        "a still-authoritative member must restore its missing projection so a co-delivered CRDT state can apply",
+        "a still-authoritative member must restore its missing projection so a co-delivered merge state can apply",
     );
 }
 
@@ -5879,7 +5879,7 @@ fn pull_lane_driver<C: crate::RemoteClock>(
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        documents_crdt_store(name),
+        documents_merge_store(name),
         TraceTransport { trace },
         clock,
     );
@@ -5912,7 +5912,7 @@ fn empty_pull_page() -> Value {
     Value::try_from(serde_json::json!({
         "members": [],
         "changes": [],
-        "crdt": [],
+        "merge": [],
         "result": null,
         "resultRows": [],
     }))
@@ -6066,7 +6066,7 @@ async fn a_page_write_queued_behind_an_inflight_push_starts_even_when_the_turn_y
 /// field it has never held starts from the fold.
 #[test]
 fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held() {
-    let store = documents_crdt_store("remote-crdt-checkpoint-covered.db");
+    let store = documents_merge_store("remote-merge-checkpoint-covered.db");
     store
         .remote_page_write(&documents_page_write("srv1"))
         .unwrap();
@@ -6081,11 +6081,11 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
         .as_str()
         .unwrap()
         .to_owned();
-    let manifest = |version: i64, accepted: Option<&str>| storage::CrdtFieldManifest {
+    let manifest = |version: i64, accepted: Option<&str>| storage::MergeFieldManifest {
         table: "documents".to_owned(),
         row_id: local_id.clone(),
         field: "body".to_owned(),
-        kind: storage::CrdtFieldKind::Text,
+        kind: storage::MergeFieldKind::Text,
         epoch: 4,
         version,
         frontier: Vec::new(),
@@ -6093,11 +6093,11 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
         accepted_cursor: accepted.map(str::to_owned),
         checkpoint: None,
     };
-    let hosted = pull::PullCrdt {
+    let hosted = pull::PullMerge {
         table: "documents".to_owned(),
         id: "srv1".to_owned(),
         field: "body".to_owned(),
-        kind: storage::CrdtFieldKind::Text,
+        kind: storage::MergeFieldKind::Text,
         epoch: 4,
         lazy: false,
         checkpoint: Some(pull::PullCheckpoint {
@@ -6120,9 +6120,9 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
     );
 
     store
-        .crdt_manifest_write(&manifest(1, Some("cursor-5")))
+        .merge_manifest_write(&manifest(1, Some("cursor-5")))
         .unwrap();
-    let CrdtPlan::Fetch(held) = driver.plan_crdt(&hosted).unwrap() else {
+    let MergePlan::Fetch(held) = driver.plan_merge(&hosted).unwrap() else {
         panic!("a field behind the latest cursor fetches its tail");
     };
     assert!(
@@ -6131,8 +6131,8 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
     );
     assert_eq!(held.cursor.as_deref(), Some("cursor-5"));
 
-    store.crdt_manifest_write(&manifest(2, None)).unwrap();
-    let CrdtPlan::Fetch(fresh) = driver.plan_crdt(&hosted).unwrap() else {
+    store.merge_manifest_write(&manifest(2, None)).unwrap();
+    let MergePlan::Fetch(fresh) = driver.plan_merge(&hosted).unwrap() else {
         panic!("a field never held fetches");
     };
     assert_eq!(
@@ -6150,7 +6150,7 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
 /// field already held, at whatever epoch, is left to the subscription that discloses it.
 #[test]
 fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
-    let store = documents_crdt_store("remote-crdt-lazy-manifest.db");
+    let store = documents_merge_store("remote-merge-lazy-manifest.db");
     store
         .remote_page_write(&documents_page_write("srv1"))
         .unwrap();
@@ -6165,11 +6165,11 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
         .as_str()
         .unwrap()
         .to_owned();
-    let hosted = pull::PullCrdt {
+    let hosted = pull::PullMerge {
         table: "documents".to_owned(),
         id: "srv1".to_owned(),
         field: "body".to_owned(),
-        kind: storage::CrdtFieldKind::Text,
+        kind: storage::MergeFieldKind::Text,
         epoch: 4,
         lazy: true,
         checkpoint: None,
@@ -6185,7 +6185,7 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
         SystemRemoteClock::default(),
     );
 
-    let CrdtPlan::Inline(unheld) = driver.plan_crdt(&hosted).unwrap() else {
+    let MergePlan::Inline(unheld) = driver.plan_merge(&hosted).unwrap() else {
         panic!("a field never held takes the lazy manifest inline");
     };
     let change = unheld.change.expect("the lazy manifest is written");
@@ -6195,11 +6195,11 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
     assert!(change.accepted_cursor.is_none());
 
     store
-        .crdt_manifest_write(&storage::CrdtFieldManifest {
+        .merge_manifest_write(&storage::MergeFieldManifest {
             table: "documents".to_owned(),
             row_id: local_id,
             field: "body".to_owned(),
-            kind: storage::CrdtFieldKind::Text,
+            kind: storage::MergeFieldKind::Text,
             epoch: 3,
             version: 1,
             frontier: Vec::new(),
@@ -6209,7 +6209,7 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
         })
         .unwrap();
     assert!(
-        matches!(driver.plan_crdt(&hosted).unwrap(), CrdtPlan::Converged),
+        matches!(driver.plan_merge(&hosted).unwrap(), MergePlan::Converged),
         "a held field, even behind the hosted epoch, is left to the disclosing subscription"
     );
 }
@@ -6219,7 +6219,7 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
 /// fetch from the start.
 #[test]
 fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
-    let store = documents_crdt_store("remote-crdt-lazy-then-disclosed.db");
+    let store = documents_merge_store("remote-merge-lazy-then-disclosed.db");
     store
         .remote_page_write(&documents_page_write("srv1"))
         .unwrap();
@@ -6235,11 +6235,11 @@ fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
         .unwrap()
         .to_owned();
     store
-        .crdt_manifest_write(&storage::CrdtFieldManifest {
+        .merge_manifest_write(&storage::MergeFieldManifest {
             table: "documents".to_owned(),
             row_id: local_id,
             field: "body".to_owned(),
-            kind: storage::CrdtFieldKind::Text,
+            kind: storage::MergeFieldKind::Text,
             epoch: 4,
             version: 1,
             frontier: Vec::new(),
@@ -6254,11 +6254,11 @@ fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
         bytes: vec![byte],
         hash: crate::push::sha256_hex(&[byte]),
     };
-    let hosted = |after: Option<&str>| pull::PullCrdt {
+    let hosted = |after: Option<&str>| pull::PullMerge {
         table: "documents".to_owned(),
         id: "srv1".to_owned(),
         field: "body".to_owned(),
-        kind: storage::CrdtFieldKind::Text,
+        kind: storage::MergeFieldKind::Text,
         epoch: 4,
         lazy: false,
         checkpoint: None,
@@ -6277,14 +6277,14 @@ fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
         SystemRemoteClock::default(),
     );
 
-    let CrdtPlan::Inline(inline) = driver.plan_crdt(&hosted(None)).unwrap() else {
+    let MergePlan::Inline(inline) = driver.plan_merge(&hosted(None)).unwrap() else {
         panic!("a window starting at the first effect is the whole history");
     };
     let change = inline.change.expect("the inline page carries a change");
     assert_eq!(change.effects.len(), 2);
     assert_eq!(change.accepted_cursor.as_deref(), Some("cursor-9"));
 
-    let CrdtPlan::Fetch(fetch) = driver.plan_crdt(&hosted(Some("cursor-7"))).unwrap() else {
+    let MergePlan::Fetch(fetch) = driver.plan_merge(&hosted(Some("cursor-7"))).unwrap() else {
         panic!("a trimmed window leaves history to fetch");
     };
     assert!(fetch.cursor.is_none() && fetch.checkpoint.is_none());
@@ -6301,7 +6301,7 @@ fn a_causal_fetch_that_overruns_a_page_switches_to_the_offered_fold() {
         bytes: 4096,
         hash: "b".repeat(64),
     });
-    let mut fetch = CrdtFetch {
+    let mut fetch = MergeFetch {
         accepted_matches_latest: false,
         checkpoint: None,
         cursor: Some("cursor-5".to_owned()),
@@ -6318,7 +6318,7 @@ fn a_causal_fetch_that_overruns_a_page_switches_to_the_offered_fold() {
     }))
     .unwrap();
     assert!(
-        !apply_crdt_history_page(&mut fetch, offered.as_ref(), FunctionResult::Value(page))
+        !apply_merge_history_page(&mut fetch, offered.as_ref(), FunctionResult::Value(page))
             .unwrap()
     );
     assert_eq!(
@@ -6335,7 +6335,7 @@ fn a_causal_fetch_that_overruns_a_page_switches_to_the_offered_fold() {
 /// window follows prepares its page from the result alone; one further behind still fetches.
 #[test]
 fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
-    let store = documents_crdt_store("remote-crdt-recent-window.db");
+    let store = documents_merge_store("remote-merge-recent-window.db");
     store
         .remote_page_write(&documents_page_write("srv1"))
         .unwrap();
@@ -6350,11 +6350,11 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
         .as_str()
         .unwrap()
         .to_owned();
-    let manifest = |version: i64, accepted: &str| storage::CrdtFieldManifest {
+    let manifest = |version: i64, accepted: &str| storage::MergeFieldManifest {
         table: "documents".to_owned(),
         row_id: local_id.clone(),
         field: "body".to_owned(),
-        kind: storage::CrdtFieldKind::Text,
+        kind: storage::MergeFieldKind::Text,
         epoch: 4,
         version,
         frontier: Vec::new(),
@@ -6368,11 +6368,11 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
         bytes: vec![byte],
         hash: crate::push::sha256_hex(&[byte]),
     };
-    let hosted = pull::PullCrdt {
+    let hosted = pull::PullMerge {
         table: "documents".to_owned(),
         id: "srv1".to_owned(),
         field: "body".to_owned(),
-        kind: storage::CrdtFieldKind::Text,
+        kind: storage::MergeFieldKind::Text,
         epoch: 4,
         lazy: false,
         checkpoint: None,
@@ -6391,8 +6391,8 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
         SystemRemoteClock::default(),
     );
 
-    store.crdt_manifest_write(&manifest(1, "cursor-8")).unwrap();
-    let CrdtPlan::Inline(inline) = driver.plan_crdt(&hosted).unwrap() else {
+    store.merge_manifest_write(&manifest(1, "cursor-8")).unwrap();
+    let MergePlan::Inline(inline) = driver.plan_merge(&hosted).unwrap() else {
         panic!("a replica one effect behind reads that effect off the result");
     };
     let change = inline.change.expect("the inline page carries a change");
@@ -6406,9 +6406,9 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
     );
     assert_eq!(change.accepted_cursor.as_deref(), Some("cursor-9"));
 
-    store.crdt_manifest_write(&manifest(2, "cursor-5")).unwrap();
+    store.merge_manifest_write(&manifest(2, "cursor-5")).unwrap();
     assert!(
-        matches!(driver.plan_crdt(&hosted).unwrap(), CrdtPlan::Fetch(_)),
+        matches!(driver.plan_merge(&hosted).unwrap(), MergePlan::Fetch(_)),
         "a replica behind the window still fetches its history"
     );
 }
@@ -6436,7 +6436,7 @@ async fn projections_carry_the_server_timestamp_that_produced_them() {
         schedules: vec![],
         uploads: vec![],
         revisions: vec![],
-        crdt: vec![],
+        merge: vec![],
         authoritative: vec![storage::AuthoritativeChange::Put {
             table: "issues".to_owned(),
             row_id: "j575pnjjhzf95ze91djp5v26b188xreb".to_owned(),
@@ -6455,7 +6455,7 @@ async fn projections_carry_the_server_timestamp_that_produced_them() {
             "members": [{ "table": "issues", "rowId": "j575pnjjhzf95ze91djp5v26b188xreb" }],
             "changes": [{ "plainHash": "plain:earlier", "op": "put", "table": "issues",
                           "rowId": "j575pnjjhzf95ze91djp5v26b188xreb", "fields": { "title": "earlier" } }],
-            "crdt": [],
+            "merge": [],
         }))
         .unwrap(),
     )

@@ -65,7 +65,7 @@ type PushArgs = {
   schedules: Array<{ mutationId: string; ordinal: number }>;
   uploads: Array<{ mutationId: string; ordinal: number }>;
   afterImages: Array<Record<string, unknown>>;
-  crdt: Array<Record<string, unknown>>;
+  merge: Array<Record<string, unknown>>;
   revisionCheckpoints: Array<Record<string, unknown>>;
 };
 type PushResult = {
@@ -75,14 +75,14 @@ type PushResult = {
   schedules: Array<{ ordinal: number; id: string }>;
   uploads: Array<{ ordinal: number; url: string }>;
   revisions: Array<{ table: string; rowId: string; revId: string }>;
-  crdt: unknown[];
+  merge: unknown[];
   authoritative: unknown[];
 };
 type PullArgs = Extract<FunctionArgs<typeof api.embedded.pull>["request"], { kind: "live" }>;
 type PullResult = Extract<FunctionReturnType<typeof api.embedded.pull>, { members: unknown }>;
 type RemoteDocument = FunctionReturnType<typeof api.documents.read>[number];
-/** Every CRDT field on `documents`. The server omits all of them from a row's plain hash. */
-const documentCrdtFields = ["body", "title"];
+/** Every merge field on `documents`. The server omits all of them from a row's plain hash. */
+const documentMergeFields = ["body", "title"];
 
 async function runPush(client: ConvexHttpClient, args: PushArgs): Promise<PushResult> {
   return (await client.mutation(api.embedded.push, { request: args as never })) as PushResult;
@@ -147,7 +147,7 @@ async function pushArgs(input: {
   schedules?: PushArgs["schedules"];
   uploads?: PushArgs["uploads"];
   afterImages?: PushArgs["afterImages"];
-  crdt?: PushArgs["crdt"];
+  merge?: PushArgs["merge"];
   revisionCheckpoints?: PushArgs["revisionCheckpoints"];
   mutationTime?: number;
 }): Promise<PushArgs> {
@@ -170,7 +170,7 @@ async function pushArgs(input: {
     schedules: input.schedules ?? [],
     uploads: input.uploads ?? [],
     afterImages: input.afterImages ?? [],
-    crdt: input.crdt ?? [],
+    merge: input.merge ?? [],
     revisionCheckpoints: input.revisionCheckpoints ?? [],
   };
 }
@@ -475,7 +475,7 @@ describe("current real Convex vertical slice", () => {
       while (remote.title !== "aXbc" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 100));
         remote = (await hosted.query(api.documents.read, { slug }))[0];
-        if (!remote) throw new Error("Native CRDT target disappeared from hosted Convex.");
+        if (!remote) throw new Error("Native merge target disappeared from hosted Convex.");
       }
       expect(remote.title, JSON.stringify(events)).toBe("aXbc");
     } finally {
@@ -532,11 +532,11 @@ describe("current real Convex vertical slice", () => {
     }
   }, 25_000);
 
-  test("rebases concurrent CRDT edits by pulling opaque payloads and retrying", async () => {
-    const { hosted, slug, created } = await createHostedText("crdt-rebase");
+  test("rebases concurrent merge edits by pulling opaque payloads and retrying", async () => {
+    const { hosted, slug, created } = await createHostedText("merge-rebase");
     const directories = await Promise.all([
-      mkdtemp(join(tmpdir(), "embedded-crdt-a-")),
-      mkdtemp(join(tmpdir(), "embedded-crdt-b-")),
+      mkdtemp(join(tmpdir(), "embedded-merge-a-")),
+      mkdtemp(join(tmpdir(), "embedded-merge-b-")),
     ]);
     const clients = await Promise.all(directories.map(openRemoteClient));
     const events: unknown[][] = clients.map(() => []);
@@ -562,7 +562,7 @@ describe("current real Convex vertical slice", () => {
           }
           if (!row) {
             throw new Error(
-              `CRDT test client did not pull the hosted document: ${JSON.stringify(events)}`,
+              `merge test client did not pull the hosted document: ${JSON.stringify(events)}`,
             );
           }
           return row;
@@ -622,15 +622,15 @@ describe("current real Convex vertical slice", () => {
     }
   }, 25_000);
 
-  test("carries opaque CRDT checkpoints through app-authorized savepoint replay", async () => {
+  test("carries opaque merge checkpoints through app-authorized savepoint replay", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
-    const slug = `crdt-revision-${crypto.randomUUID()}`;
+    const slug = `merge-revision-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
       slug,
       title: "seed",
       updatedAt: readTime(),
     });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-crdt-revision-"));
+    const directory = await mkdtemp(join(tmpdir(), "embedded-merge-revision-"));
     const client = await openRemoteClient(directory);
     const watch = client.watchQuery(api.documents.read, { prefix: slug });
     const stop = watch.onUpdate(() => undefined);
@@ -655,7 +655,7 @@ describe("current real Convex vertical slice", () => {
       if (event.error) remoteErrors.push(event.error);
     });
     try {
-      const local = await waitForLocalDocument(client, slug, "CRDT revision document");
+      const local = await waitForLocalDocument(client, slug, "merge revision document");
       const receivedAfterInitialPull = received;
 
       await client.mutation(api.documents.write, {
@@ -685,7 +685,7 @@ describe("current real Convex vertical slice", () => {
       expect(
         await hosted.query(api.rev.get, { id: created._id, revId: revision.revId }),
       ).toMatchObject({
-        crdt: [{ field: "title", kind: "text" }],
+        merge: [{ field: "title", kind: "text" }],
         rowId: created._id,
         value: { slug },
       });
@@ -720,8 +720,8 @@ describe("current real Convex vertical slice", () => {
     }
   }, 40_000);
 
-  test("folds accepted CRDT history and removes only detached state", async () => {
-    const { hosted, slug, created } = await createHostedText("crdt-checkpoint");
+  test("folds accepted merge history and removes only detached state", async () => {
+    const { hosted, slug, created } = await createHostedText("merge-checkpoint");
     const directories = await Promise.all([
       mkdtemp(join(tmpdir(), "embedded-checkpoint-a-")),
       mkdtemp(join(tmpdir(), "embedded-checkpoint-b-")),
@@ -756,7 +756,7 @@ describe("current real Convex vertical slice", () => {
       remote = await waitForHostedTitle(hosted, created._id, "aXYZbc");
       expect(remote?.title).toBe("aXYZbc");
 
-      let field = await hosted.query(api.crdt.get, {
+      let field = await hosted.query(api.merge.get, {
         rowId: created._id,
         field: "title",
       });
@@ -769,19 +769,19 @@ describe("current real Convex vertical slice", () => {
       });
       remote = await waitForHostedTitle(hosted, created._id, "aXYZWbc");
       expect(remote?.title).toBe("aXYZWbc");
-      field = await hosted.query(api.crdt.get, {
+      field = await hosted.query(api.merge.get, {
         rowId: created._id,
         field: "title",
       });
-      if (!field) throw new Error("Hosted CRDT field disappeared after checkpointing.");
+      if (!field) throw new Error("Hosted merge field disappeared after checkpointing.");
       await expect(
-        hosted.mutation(api.crdt.remove, {
+        hosted.mutation(api.merge.remove, {
           rowId: created._id,
           field: "title",
           expectedEpoch: field.epoch,
           numItems: 100,
         }),
-      ).rejects.toThrow(/detached CRDT epoch/i);
+      ).rejects.toThrow(/detached merge epoch/i);
       second = await openRemoteClient(directories[1]!);
       const secondWatch = second.watchQuery(api.documents.read, { prefix: slug });
       stopSecond = secondWatch.onUpdate(() => undefined);
@@ -808,7 +808,7 @@ describe("current real Convex vertical slice", () => {
           revId: revision.revId,
         });
       }
-      expect(hostedRevision?.crdt).toEqual([
+      expect(hostedRevision?.merge).toEqual([
         expect.objectContaining({ field: "title", kind: "text" }),
       ]);
       await first.mutation(api.documents.del, { id: local._id });
@@ -831,14 +831,14 @@ describe("current real Convex vertical slice", () => {
       ).toContain(revision.revId);
       expect(
         (
-          await hosted.query(api.crdt.list, {
+          await hosted.query(api.merge.list, {
             where: { detached: true },
             paginationOpts: { cursor: null, numItems: 10 },
           })
         ).page,
       ).toContainEqual(expect.objectContaining({ field: "title", rowId: created._id }));
       await expect(
-        hosted.mutation(api.crdt.remove, {
+        hosted.mutation(api.merge.remove, {
           rowId: created._id,
           field: "title",
           expectedEpoch: field.epoch,
@@ -853,7 +853,7 @@ describe("current real Convex vertical slice", () => {
         }),
       ).toMatchObject({ isDone: true });
       expect(
-        await hosted.mutation(api.crdt.remove, {
+        await hosted.mutation(api.merge.remove, {
           rowId: created._id,
           field: "title",
           expectedEpoch: field.epoch,
@@ -871,9 +871,9 @@ describe("current real Convex vertical slice", () => {
     }
   }, 30_000);
 
-  test("folds a sustained CRDT edit stream into a completed checkpoint", async () => {
+  test("folds a sustained merge edit stream into a completed checkpoint", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);
-    const slug = `crdt-checkpoint-stream-${crypto.randomUUID()}`;
+    const slug = `merge-checkpoint-stream-${crypto.randomUUID()}`;
     const created = await hosted.mutation(api.documents.write, {
       slug,
       title: "a",
@@ -903,7 +903,7 @@ describe("current real Convex vertical slice", () => {
         expect(remote?.title).toBe(text);
       }
 
-      const field = await hosted.query(api.crdt.get, {
+      const field = await hosted.query(api.merge.get, {
         rowId: created._id,
         field: "title",
       });
@@ -1065,9 +1065,9 @@ describe("current real Convex vertical slice", () => {
     await client.mutation(api.documents.del, { id: created._id });
   });
 
-  test("returns only CRDT payloads after the durable client frontier", async () => {
-    const { hosted, slug, created } = await createHostedText("crdt-delta");
-    const directory = await mkdtemp(join(tmpdir(), "embedded-crdt-delta-"));
+  test("returns only merge payloads after the durable client frontier", async () => {
+    const { hosted, slug, created } = await createHostedText("merge-delta");
+    const directory = await mkdtemp(join(tmpdir(), "embedded-merge-delta-"));
     const embedded = await openRemoteClient(directory);
     const events: unknown[] = [];
     const stopEvents = readDevtoolsBridge(embedded).subscribe((event) => {
@@ -1082,7 +1082,7 @@ describe("current real Convex vertical slice", () => {
       runtime: testRuntime,
     };
     try {
-      const local = await waitForLocalDocument(embedded, slug, "CRDT delta document");
+      const local = await waitForLocalDocument(embedded, slug, "merge delta document");
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
@@ -1093,11 +1093,11 @@ describe("current real Convex vertical slice", () => {
 
       const first = await runPull(hosted, request);
       expect(first.members).toContainEqual({ rowId: created._id, table: "documents" });
-      const firstField = first.crdt.find(
+      const firstField = first.merge.find(
         (field: any) => field.rowId === created._id && field.field === "title",
       );
       expect(firstField?.checkpoint).toBeDefined();
-      if (!firstField) throw new Error("Initial pull did not carry the CRDT title field.");
+      if (!firstField) throw new Error("Initial pull did not carry the merge title field.");
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
@@ -1108,7 +1108,7 @@ describe("current real Convex vertical slice", () => {
 
       const second = await runPull(hosted, request);
       expect(second.members).toEqual(first.members);
-      const secondField = second.crdt.find(
+      const secondField = second.merge.find(
         (field: any) => field.rowId === created._id && field.field === "title",
       );
       expect(secondField?.latestCursor).not.toBe(firstField.latestCursor);
@@ -1258,8 +1258,8 @@ describe("current real Convex vertical slice", () => {
             kind: "point",
             table: "documents",
             rowId: document._id,
-            plainHash: await hashDocument(document, documentCrdtFields),
-            crdt: [],
+            plainHash: await hashDocument(document, documentMergeFields),
+            merge: [],
           },
         ],
         afterImages: [
@@ -1414,8 +1414,8 @@ describe("current real Convex vertical slice", () => {
           kind: "point",
           table: "documents",
           rowId: document._id,
-          plainHash: await hashDocument(document, documentCrdtFields),
-          crdt: [],
+          plainHash: await hashDocument(document, documentMergeFields),
+          merge: [],
         },
       ],
       afterImages: [
@@ -1472,8 +1472,8 @@ describe("current real Convex vertical slice", () => {
               kind: "point",
               table: "documents",
               rowId: document._id,
-              plainHash: await hashDocument(document, documentCrdtFields),
-              crdt: [],
+              plainHash: await hashDocument(document, documentMergeFields),
+              merge: [],
             },
           ],
           afterImages: [
@@ -1539,15 +1539,15 @@ describe("current real Convex vertical slice", () => {
               kind: "point",
               table: "documents",
               rowId: first._id,
-              plainHash: await hashDocument(first, documentCrdtFields),
-              crdt: [],
+              plainHash: await hashDocument(first, documentMergeFields),
+              merge: [],
             },
             {
               kind: "point",
               table: "documents",
               rowId: second._id,
-              plainHash: await hashDocument(second, documentCrdtFields),
-              crdt: [],
+              plainHash: await hashDocument(second, documentMergeFields),
+              merge: [],
             },
           ],
           afterImages: [
@@ -1620,8 +1620,8 @@ describe("current real Convex vertical slice", () => {
               kind: "point",
               table: "documents",
               rowId: unrelated._id,
-              plainHash: await hashDocument(unrelated, documentCrdtFields),
-              crdt: [],
+              plainHash: await hashDocument(unrelated, documentMergeFields),
+              merge: [],
             },
           ],
           afterImages: [
@@ -1765,7 +1765,7 @@ describe("current real Convex vertical slice", () => {
       await Promise.all(
         rows.map(async (row: Record<string, unknown> & { _id: string }) => ({
           id: row._id,
-          hash: await hashDocument(row, documentCrdtFields),
+          hash: await hashDocument(row, documentMergeFields),
         })),
       ),
     );

@@ -36,7 +36,7 @@ describe("embedded schema placement", () => {
     const structural = defineEmbeddedSchema({
       docs: replicatedTable({ body: e.doc(v.record(v.string(), v.any())) }),
     });
-    expect(analyzeEmbeddedSchema(structural).storeSchema.tables[0]?.crdtFields).toEqual([
+    expect(analyzeEmbeddedSchema(structural).storeSchema.tables[0]?.mergeFields).toEqual([
       {
         field: "body",
         kind: "doc",
@@ -140,7 +140,7 @@ describe("embedded schema placement", () => {
       replicatedTables: ["documents"],
       fields: {
         documents: {
-          crdt: ["body"],
+          merge: ["body"],
           local: ["expanded"],
           remote: ["secret"],
           replicated: ["title"],
@@ -224,7 +224,7 @@ describe("embedded schema placement", () => {
     expectTypeOf<keyof ServerDocument>().not.toEqualTypeOf<"title">();
     expectTypeOf<keyof WireDocument>().not.toEqualTypeOf<"title">();
     expect(analyzeEmbeddedSchema(optionalSchema).placements.fields.docs).toEqual({
-      crdt: ["title"],
+      merge: ["title"],
       local: [],
       remote: ["secret"],
       replicated: [],

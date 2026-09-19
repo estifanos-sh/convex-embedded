@@ -4,9 +4,9 @@ import { encodeGroup } from "../../../src/merge/author.js";
 import { contextRoot } from "../../../src/merge/clock.js";
 import { concat, fromHex, hex } from "../../../src/merge/identity.js";
 import { CONTAINER_KINDS, type AuthoredOperation } from "../../../src/merge/operation.js";
-import type { CrdtValue } from "../../../src/merge/value.js";
+import type { MergeValue } from "../../../src/merge/value.js";
 import { StoreAdapter, type StoreBinding } from "../../../src/storage/binding.js";
-import type { CrdtSurface } from "../../../src/storage/types.js";
+import type { MergeSurface } from "../../../src/storage/types.js";
 import { readMergeFixture } from "../../testkit/merge/fixture.js";
 const encoder = new TextEncoder();
 
@@ -43,7 +43,7 @@ const productionIdentity = (value: string, actor: Uint8Array): Uint8Array => {
   return concat(operation, scalar);
 };
 
-const productionValue = (value: any, actor: Uint8Array): CrdtValue => {
+const productionValue = (value: any, actor: Uint8Array): MergeValue => {
   switch (value.type) {
     case "null":
       return { kind: "null" };
@@ -206,7 +206,7 @@ describe("production observation corpus", () => {
     it(`${vector.name} crosses the storage binding without projected identity`, async () => {
       const produced = producer(vector);
       const binding = {
-        crdtObservationRead: async (table: string, rowId: string, field: string) => {
+        mergeObservationRead: async (table: string, rowId: string, field: string) => {
           expect({ table, rowId, field }).toEqual({
             table: "notes",
             rowId: "note-1",
@@ -214,18 +214,18 @@ describe("production observation corpus", () => {
           });
           return JSON.stringify(produced.expected);
         },
-        crdtValueRead: async () => {
+        mergeValueRead: async () => {
           throw new Error("plain projection is not an identity source");
         },
       } as unknown as StoreBinding;
       const store = new StoreAdapter(binding);
-      const crdt = store.crdt as CrdtSurface & {
+      const merge = store.merge as MergeSurface & {
         observation: {
           read(table: string, rowId: string, field: string): Promise<unknown>;
         };
       };
 
-      await expect(crdt.observation.read("notes", "note-1", "body")).resolves.toEqual(
+      await expect(merge.observation.read("notes", "note-1", "body")).resolves.toEqual(
         produced.expected,
       );
     });

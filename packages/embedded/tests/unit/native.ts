@@ -12,7 +12,7 @@ import { compareBytes, hex } from "../../src/merge/identity";
  * The reserved seed actor, spelled here rather than imported.
  *
  * A test that took the constant from the module under test would agree with it however it changed;
- * these bytes are the ones `crates/storage/src/crdt/state.rs` writes.
+ * these bytes are the ones `crates/storage/src/merge/state.rs` writes.
  */
 const SEED_ACTOR = Uint8Array.of(0x73, 0x65, 0x65, 0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1);
 const ACTOR = "aabbccddeeff00112233445566778899";
@@ -36,7 +36,7 @@ const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
  * Derived through the production `contextRoot`, never read back from the component: the client
  * authors this value and the component checks it, so a fixture that took it from the verifier
  * would agree with the verifier however wrong both were. `CLIENT_FIRST` / `CLIENT_SECOND` at the
- * foot of this file pin the derivation against bytes `crates/storage/src/crdt/state.rs` wrote.
+ * foot of this file pin the derivation against bytes `crates/storage/src/merge/state.rs` wrote.
  */
 const authorContextRoot = (epoch: bigint, context: readonly ClockEntry[]): Uint8Array =>
   fromHex(contextRoot(new Uint8Array(32), epoch, context).slice(3));
@@ -112,7 +112,7 @@ const textInsert = (after: Uint8Array | null, text: string): AuthoredOperation =
   text: encoder.encode(text),
 });
 
-describe("native CRDT actor identity", () => {
+describe("native merge actor identity", () => {
   test("accepts one canonical nonzero actor id", () => {
     expect(actorFromId(ACTOR)).toEqual(fromHex(ACTOR));
   });
@@ -127,7 +127,7 @@ describe("native CRDT actor identity", () => {
   });
 });
 
-describe("native CRDT verification", () => {
+describe("native merge verification", () => {
   const splice = (index: number, remove: number, insert: string) => ({
     op: "splice",
     index,
@@ -426,7 +426,7 @@ describe("native CRDT verification", () => {
   });
 });
 
-describe("native CRDT materialization", () => {
+describe("native merge materialization", () => {
   const actor = fromHex(ACTOR);
 
   test("reads an empty field as its kind's empty value", async () => {
@@ -572,7 +572,7 @@ describe("native CRDT materialization", () => {
   });
 });
 
-describe("native CRDT checkpoints", () => {
+describe("native merge checkpoints", () => {
   const actor = fromHex(ACTOR);
 
   test("carries the field's groups verbatim and reads back as the same field", async () => {
@@ -645,7 +645,7 @@ describe("native CRDT checkpoints", () => {
   });
 });
 
-// Recorded from CrdtField::author in crates/storage/src/crdt/state.rs; regenerating these
+// Recorded from MergeField::author in crates/storage/src/merge/state.rs; regenerating these
 // through the TypeScript encoder would lose the independent compatibility check.
 const CLIENT_FIRST =
   "0000004e0000000000000000000000000000000900000000000000000000000000000000fce744fc9b41217aaad9e290aaec98e08e8e8364a9a19316a6c9bcc2b9d8d81d00010a00000462617365";
@@ -661,7 +661,7 @@ const withUnknownContextRoot = (bytes: Uint8Array): Uint8Array => {
   return out;
 };
 
-describe("native CRDT author-context admission", () => {
+describe("native merge author-context admission", () => {
   const CLIENT_ACTOR = "00000000000000000000000000000009";
   const splice = (index: number, remove: number, insert: string) => ({
     op: "splice",
@@ -742,7 +742,7 @@ describe("native CRDT author-context admission", () => {
   });
 });
 
-describe("native CRDT nested containers", () => {
+describe("native merge nested containers", () => {
   const actor = fromHex(ACTOR);
 
   const operationId = (counter: bigint, ordinal: number): Uint8Array => {
@@ -753,7 +753,7 @@ describe("native CRDT nested containers", () => {
   };
 
   /**
-   * The same bytes `crates/storage/src/crdt/project.rs` reads through the Rust field.
+   * The same bytes `crates/storage/src/merge/project.rs` reads through the Rust field.
    *
    * Spelled here rather than only encoded, because the two readers agreeing is the point: the
    * component reaches this value through `src/merge`, the runtime lane reaches it through the

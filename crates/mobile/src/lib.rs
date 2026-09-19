@@ -20,7 +20,7 @@ pub use ffi::{
 use std::collections::BTreeMap;
 
 use storage::{
-    CommitResult, CrdtMaterialization, DirtyHeadDebug, FileMetadata, IdMapping, MutationRecord,
+    CommitResult, MergeMaterialization, DirtyHeadDebug, FileMetadata, IdMapping, MutationRecord,
     MutationStatus, PendingUpload, ResultEntry, RowChange, RowHead, ScheduledJob,
 };
 use thiserror::Error;
@@ -102,11 +102,11 @@ fn encoded_result(result: BridgeResult<Response>) -> Vec<u8> {
 #[allow(clippy::too_many_lines)]
 fn dispatch(_handle: u64, host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
     match request.operation.as_str() {
-        "crdtFieldAuthorExecute" => {
-            let (request, plan): (storage::CrdtFieldAuthorRequest, String) =
+        "mergeFieldAuthorExecute" => {
+            let (request, plan): (storage::MergeFieldAuthorRequest, String) =
                 wire::payload(request)?;
-            let plan = storage::CrdtAuthorPlan::from_json(&plan)?;
-            let executed = host.run(move |store| store.crdt_field_author_execute(request, plan))?;
+            let plan = storage::MergeAuthorPlan::from_json(&plan)?;
+            let executed = host.run(move |store| store.merge_field_author_execute(request, plan))?;
             Response::with_buffers(
                 &serde_json::json!({
                     "groupId": {
@@ -119,14 +119,14 @@ fn dispatch(_handle: u64, host: &host::StoreHost, request: &Request) -> BridgeRe
                 vec![executed.group_id.bytes, executed.update],
             )
         }
-        "crdtFieldVisibilityEncode" => {
+        "mergeFieldVisibilityEncode" => {
             let (request, target_group_id, visible): (
-                storage::CrdtFieldAuthorRequest,
-                storage::CrdtToken,
+                storage::MergeFieldAuthorRequest,
+                storage::MergeToken,
                 bool,
             ) = wire::payload(request)?;
             let encoded = host.run(move |store| {
-                store.crdt_field_visibility_encode(request, &target_group_id, visible)
+                store.merge_field_visibility_encode(request, &target_group_id, visible)
             })?;
             let group_id = encoded.group_id.clone();
             let operation_id = encoded.operation_id.clone();
@@ -329,51 +329,51 @@ fn dispatch(_handle: u64, host: &host::StoreHost, request: &Request) -> BridgeRe
             let value = host.run(move |store| store.doc_version_read(&table, &id))?;
             Response::value(&value)
         }
-        "crdtManifestRead" => {
-            let (value,): (model::CrdtFieldRequest,) = wire::payload(request)?;
+        "mergeManifestRead" => {
+            let (value,): (model::MergeFieldRequest,) = wire::payload(request)?;
             let manifest = host.run(move |store| {
-                store.crdt_manifest_read(&value.table, &value.row_id, &value.field)
+                store.merge_manifest_read(&value.table, &value.row_id, &value.field)
             })?;
             manifest_response(manifest)
         }
-        "crdtFieldHasPending" => {
-            let (value,): (model::CrdtFieldRequest,) = wire::payload(request)?;
+        "mergeFieldHasPending" => {
+            let (value,): (model::MergeFieldRequest,) = wire::payload(request)?;
             let pending = host.run(move |store| {
-                store.crdt_field_has_pending(&value.table, &value.row_id, &value.field)
+                store.merge_field_has_pending(&value.table, &value.row_id, &value.field)
             })?;
             Response::value(&pending)
         }
-        "crdtMaterializedRead" => {
+        "mergeMaterializedRead" => {
             let (table, row_id, field, request_json): (String, String, String, String) =
                 wire::payload(request)?;
-            let request = storage::CrdtMaterializedReadRequest::from_json(&request_json)?;
+            let request = storage::MergeMaterializedReadRequest::from_json(&request_json)?;
             let result = host
-                .run(move |store| store.crdt_materialized_read(&table, &row_id, &field, request))?;
-            Response::value(&result.map(storage::CrdtMaterializedReadResult::into_json))
+                .run(move |store| store.merge_materialized_read(&table, &row_id, &field, request))?;
+            Response::value(&result.map(storage::MergeMaterializedReadResult::into_json))
         }
-        "crdtCheckpointRead" => {
-            let (value,): (model::CrdtCheckpointRequest,) = wire::payload(request)?;
+        "mergeCheckpointRead" => {
+            let (value,): (model::MergeCheckpointRequest,) = wire::payload(request)?;
             let checkpoint = host.run(move |store| {
-                store.crdt_checkpoint_read(&value.table, &value.row_id, &value.field, value.epoch)
+                store.merge_checkpoint_read(&value.table, &value.row_id, &value.field, value.epoch)
             })?;
             checkpoint_response(checkpoint)
         }
-        "crdtEffectRead" => {
-            let (value,): (model::CrdtEffectRequest,) = wire::payload(request)?;
+        "mergeEffectRead" => {
+            let (value,): (model::MergeEffectRequest,) = wire::payload(request)?;
             let effect = host.run(move |store| {
-                store.crdt_effect_read(&value.table, &value.row_id, &value.field, &value.effect_id)
+                store.merge_effect_read(&value.table, &value.row_id, &value.field, &value.effect_id)
             })?;
             effect_response(effect)
         }
-        "crdtEffectPageRead" => {
-            let (value,): (model::CrdtEffectPageRequest,) = wire::payload(request)?;
-            let cursor = value.cursor.map(|cursor| storage::CrdtEffectCursor {
+        "mergeEffectPageRead" => {
+            let (value,): (model::MergeEffectPageRequest,) = wire::payload(request)?;
+            let cursor = value.cursor.map(|cursor| storage::MergeEffectCursor {
                 created_time: cursor.created_time,
                 effect_id: cursor.effect_id,
                 cursor: cursor.cursor,
             });
             let page = host.run(move |store| {
-                store.crdt_effect_page_read_after(
+                store.merge_effect_page_read_after(
                     &value.table,
                     &value.row_id,
                     &value.field,
@@ -384,24 +384,24 @@ fn dispatch(_handle: u64, host: &host::StoreHost, request: &Request) -> BridgeRe
             })?;
             effect_page_response(page)
         }
-        "crdtRefusalCount" => {
-            let (value,): (model::CrdtFieldRequest,) = wire::payload(request)?;
+        "mergeRefusalCount" => {
+            let (value,): (model::MergeFieldRequest,) = wire::payload(request)?;
             let count = host.run(move |store| {
-                store.crdt_refusal_count(&value.table, &value.row_id, &value.field)
+                store.merge_refusal_count(&value.table, &value.row_id, &value.field)
             })?;
             Response::value(&count)
         }
-        "crdtRefusalGet" => {
-            let (value,): (model::CrdtRefusalRequest,) = wire::payload(request)?;
+        "mergeRefusalGet" => {
+            let (value,): (model::MergeRefusalRequest,) = wire::payload(request)?;
             let refusal = host.run(move |store| {
-                store.crdt_refusal_get(&value.table, &value.row_id, &value.field, &value.id)
+                store.merge_refusal_get(&value.table, &value.row_id, &value.field, &value.id)
             })?;
             refusal_response(refusal)
         }
-        "crdtRefusalList" => {
-            let (value,): (model::CrdtFieldPageRequest,) = wire::payload(request)?;
+        "mergeRefusalList" => {
+            let (value,): (model::MergeFieldPageRequest,) = wire::payload(request)?;
             let page = host.run(move |store| {
-                store.crdt_refusal_page_read(
+                store.merge_refusal_page_read(
                     &value.table,
                     &value.row_id,
                     &value.field,
@@ -411,17 +411,17 @@ fn dispatch(_handle: u64, host: &host::StoreHost, request: &Request) -> BridgeRe
             })?;
             refusal_page_response(page)
         }
-        "crdtRefusalRemove" => {
-            let (value,): (model::CrdtRefusalRequest,) = wire::payload(request)?;
+        "mergeRefusalRemove" => {
+            let (value,): (model::MergeRefusalRequest,) = wire::payload(request)?;
             let removed = host.run(move |store| {
-                store.crdt_refusal_remove(&value.table, &value.row_id, &value.field, &value.id)
+                store.merge_refusal_remove(&value.table, &value.row_id, &value.field, &value.id)
             })?;
             Response::value(&removed)
         }
-        "crdtChangeList" => {
-            let (value,): (model::CrdtFieldPageRequest,) = wire::payload(request)?;
+        "mergeChangeList" => {
+            let (value,): (model::MergeFieldPageRequest,) = wire::payload(request)?;
             let page = host.run(move |store| {
-                store.crdt_tokenized_change_page_read(
+                store.merge_tokenized_change_page_read(
                     &value.table,
                     &value.row_id,
                     &value.field,
@@ -431,31 +431,31 @@ fn dispatch(_handle: u64, host: &host::StoreHost, request: &Request) -> BridgeRe
             })?;
             Response::value(&page)
         }
-        "crdtMaterializeRead" => {
-            let (table, row_id, ops): (String, String, Option<Vec<storage::CrdtOp>>) =
+        "mergeMaterializeRead" => {
+            let (table, row_id, ops): (String, String, Option<Vec<storage::MergeOp>>) =
                 wire::payload(request)?;
             let ops = ops.unwrap_or_default();
             let values =
-                host.run(move |store| store.crdt_materialize_read(&table, &row_id, &ops))?;
+                host.run(move |store| store.merge_materialize_read(&table, &row_id, &ops))?;
             materialization_response(values)
         }
-        "crdtValueRead" => {
+        "mergeValueRead" => {
             let (table, row_id, field, ops): (
                 String,
                 String,
                 String,
-                Option<Vec<storage::CrdtOp>>,
+                Option<Vec<storage::MergeOp>>,
             ) = wire::payload(request)?;
             let ops = ops.unwrap_or_default();
             let value =
-                host.run(move |store| store.crdt_value_read(&table, &row_id, &field, &ops))?;
-            Response::value(&crdt_value_json(value))
+                host.run(move |store| store.merge_value_read(&table, &row_id, &field, &ops))?;
+            Response::value(&merge_value_json(value))
         }
-        "crdtObservationRead" => {
+        "mergeObservationRead" => {
             let (table, row_id, field): (String, String, String) = wire::payload(request)?;
             let value =
-                host.run(move |store| store.crdt_observation_read(&table, &row_id, &field))?;
-            Response::value(&crdt_observation_json(value))
+                host.run(move |store| store.merge_observation_read(&table, &row_id, &field))?;
+            Response::value(&merge_observation_json(value))
         }
         "docPageRead" | "keyPageRead" => {
             let (spec,): (storage::ReadSpec,) = wire::payload(request)?;
@@ -692,12 +692,12 @@ fn dispatch(_handle: u64, host: &host::StoreHost, request: &Request) -> BridgeRe
     }
 }
 
-fn crdt_value_json(value: Option<storage::CrdtProjectedValue>) -> Option<String> {
-    value.map(storage::CrdtProjectedValue::into_json)
+fn merge_value_json(value: Option<storage::MergeProjectedValue>) -> Option<String> {
+    value.map(storage::MergeProjectedValue::into_json)
 }
 
-fn crdt_observation_json(value: Option<storage::CrdtObservation>) -> Option<String> {
-    value.map(storage::CrdtObservation::into_json)
+fn merge_observation_json(value: Option<storage::MergeObservation>) -> Option<String> {
+    value.map(storage::MergeObservation::into_json)
 }
 
 fn mutation_record(value: &MutationRecord) -> serde_json::Value {
@@ -721,7 +721,7 @@ fn commit_result(value: CommitResult, include_changes: bool) -> serde_json::Valu
         "commitSeq": value.commit_seq,
         "walCheckpointDue": value.wal_checkpoint_due,
         "commitTs": value.commit_ts.map(|timestamp| timestamp.to_string()),
-        "crdtOps": value.crdt_ops.into_iter().map(|op| serde_json::json!({
+        "mergeOps": value.merge_ops.into_iter().map(|op| serde_json::json!({
             "effectId": op.effect_id,
             "actorId": op.actor_id,
             "table": op.table,
@@ -739,7 +739,7 @@ fn row_change(value: &RowChange) -> serde_json::Value {
     serde_json::json!({"op": value.op.as_str(), "table": value.table, "id": value.id, "row": value.row})
 }
 
-fn materialization_response(values: Vec<CrdtMaterialization>) -> BridgeResult<Response> {
+fn materialization_response(values: Vec<MergeMaterialization>) -> BridgeResult<Response> {
     let mut buffers = Vec::with_capacity(values.len());
     let json = values
         .into_iter()
@@ -757,7 +757,7 @@ fn materialization_response(values: Vec<CrdtMaterialization>) -> BridgeResult<Re
     Response::with_buffers(&json, buffers)
 }
 
-fn manifest_response(value: Option<storage::CrdtFieldManifest>) -> BridgeResult<Response> {
+fn manifest_response(value: Option<storage::MergeFieldManifest>) -> BridgeResult<Response> {
     let Some(value) = value else {
         return Response::value(&Option::<serde_json::Value>::None);
     };
@@ -779,7 +779,7 @@ fn manifest_response(value: Option<storage::CrdtFieldManifest>) -> BridgeResult<
     Response::with_buffers(&json, vec![value.frontier, value.accepted_frontier])
 }
 
-fn checkpoint_response(value: Option<storage::CrdtCheckpoint>) -> BridgeResult<Response> {
+fn checkpoint_response(value: Option<storage::MergeCheckpoint>) -> BridgeResult<Response> {
     let Some(value) = value else {
         return Response::value(&Option::<serde_json::Value>::None);
     };
@@ -799,7 +799,7 @@ fn checkpoint_response(value: Option<storage::CrdtCheckpoint>) -> BridgeResult<R
     )
 }
 
-fn effect_json(value: &storage::CrdtEffectRecord, buffer: usize) -> serde_json::Value {
+fn effect_json(value: &storage::MergeEffectRecord, buffer: usize) -> serde_json::Value {
     serde_json::json!({
         "effectId": value.effect_id,
         "actorId": value.actor_id,
@@ -817,7 +817,7 @@ fn effect_json(value: &storage::CrdtEffectRecord, buffer: usize) -> serde_json::
     })
 }
 
-fn effect_response(value: Option<storage::CrdtEffectRecord>) -> BridgeResult<Response> {
+fn effect_response(value: Option<storage::MergeEffectRecord>) -> BridgeResult<Response> {
     let Some(value) = value else {
         return Response::value(&Option::<serde_json::Value>::None);
     };
@@ -825,7 +825,7 @@ fn effect_response(value: Option<storage::CrdtEffectRecord>) -> BridgeResult<Res
     Response::with_buffers(&json, vec![value.payload])
 }
 
-fn effect_page_response(page: storage::CrdtEffectPage) -> BridgeResult<Response> {
+fn effect_page_response(page: storage::MergeEffectPage) -> BridgeResult<Response> {
     let mut buffers = Vec::with_capacity(page.entries.len());
     let entries = page
         .entries
@@ -851,7 +851,7 @@ fn effect_page_response(page: storage::CrdtEffectPage) -> BridgeResult<Response>
     )
 }
 
-fn refusal_json(value: &storage::CrdtRefusal, id_buffer: usize) -> serde_json::Value {
+fn refusal_json(value: &storage::MergeRefusal, id_buffer: usize) -> serde_json::Value {
     serde_json::json!({
         "id": {"bytes": {"$buffer": id_buffer}, "key": value.id.key},
         "code": value.code.as_wire(),
@@ -862,7 +862,7 @@ fn refusal_json(value: &storage::CrdtRefusal, id_buffer: usize) -> serde_json::V
     })
 }
 
-fn refusal_response(value: Option<storage::CrdtRefusal>) -> BridgeResult<Response> {
+fn refusal_response(value: Option<storage::MergeRefusal>) -> BridgeResult<Response> {
     let Some(value) = value else {
         return Response::value(&Option::<serde_json::Value>::None);
     };
@@ -870,7 +870,7 @@ fn refusal_response(value: Option<storage::CrdtRefusal>) -> BridgeResult<Respons
     Response::with_buffers(&refusal_json(&value, 0), vec![bytes])
 }
 
-fn refusal_page_response(page: storage::CrdtRefusalPage) -> BridgeResult<Response> {
+fn refusal_page_response(page: storage::MergeRefusalPage) -> BridgeResult<Response> {
     let mut buffers = Vec::with_capacity(page.page.len());
     let refusals = page
         .page
@@ -1078,7 +1078,7 @@ mod tests {
 
     #[test]
     fn mobile_serializes_a_deep_projected_tree_without_recursive_serde() {
-        let encoded = super::crdt_value_json(Some(storage::CrdtProjectedValue::from_json(
+        let encoded = super::merge_value_json(Some(storage::MergeProjectedValue::from_json(
             deep_tree(2048),
         )))
         .expect("value exists");
@@ -1088,8 +1088,8 @@ mod tests {
 
         let mut table = serde_json::Map::new();
         table.insert("generated".to_owned(), deep_tree(2048));
-        let observation = super::crdt_observation_json(Some(storage::CrdtObservation {
-            kind: storage::CrdtFieldKind::Doc,
+        let observation = super::merge_observation_json(Some(storage::MergeObservation {
+            kind: storage::MergeFieldKind::Doc,
             epoch: 7,
             version: 11,
             observation: serde_json::Value::Object(table),
@@ -1139,7 +1139,7 @@ mod tests {
                 "name": "issues",
                 "placement": "replicated",
                 "columns": [{"name": "status", "field": "status"}],
-                "crdtFields": [],
+                "mergeFields": [],
                 "localFields": [{"field": "draft"}],
                 "indexes": [{"name": "by_status", "fields": ["status"], "columns": ["status"]}],
             }],
@@ -1275,7 +1275,7 @@ mod tests {
 
     #[test]
     fn manifest_bridge_returns_frontiers_as_buffers_and_rejects_unknown_fields() {
-        let path = storage::testkit::tmp_path("mobile-crdt-manifest.db");
+        let path = storage::testkit::tmp_path("mobile-merge-manifest.db");
         let handle = open_path(path.to_string_lossy().into_owned(), None, None).unwrap();
         let host = host::read(handle).unwrap();
         host.run(|store| {
@@ -1286,9 +1286,9 @@ mod tests {
                     name: "documents".to_owned(),
                     placement: storage::TablePlacement::Replicated,
                     columns: vec![],
-                    crdt_fields: vec![storage::CrdtFieldDef {
+                    merge_fields: vec![storage::MergeFieldDef {
                         field: "body".to_owned(),
-                        kind: storage::CrdtFieldKind::Doc,
+                        kind: storage::MergeFieldKind::Doc,
                         optional: false,
                     }],
                     local_fields: vec![],
@@ -1308,11 +1308,11 @@ mod tests {
                 created_time: 1,
                 updated_time: 1,
             })?;
-            store.crdt_manifest_write(&storage::CrdtFieldManifest {
+            store.merge_manifest_write(&storage::MergeFieldManifest {
                 table: "documents".to_owned(),
                 row_id: "document-1".to_owned(),
                 field: "body".to_owned(),
-                kind: storage::CrdtFieldKind::Doc,
+                kind: storage::MergeFieldKind::Doc,
                 epoch: 1,
                 version: 1,
                 frontier: vec![1, 2],
@@ -1324,7 +1324,7 @@ mod tests {
         })
         .unwrap();
         let request = wire::Request {
-            operation: "crdtManifestRead".to_owned(),
+            operation: "mergeManifestRead".to_owned(),
             json: r#"[{"table":"documents","rowId":"document-1","field":"body"}]"#.to_owned(),
             buffers: vec![],
         };
@@ -1334,7 +1334,7 @@ mod tests {
         assert_eq!(response.buffers, vec![vec![1, 2], vec![3, 4]]);
         assert!(response.json.contains(r#""frontier":{"$buffer":0}"#));
         let unknown = wire::Request {
-            operation: "crdtManifestRead".to_owned(),
+            operation: "mergeManifestRead".to_owned(),
             json: r#"[{"table":"documents","rowId":"document-1","field":"body","extra":true}]"#
                 .to_owned(),
             buffers: vec![],
@@ -1345,7 +1345,7 @@ mod tests {
 
     #[test]
     fn materialized_read_bridge_returns_absent_documents_and_rejects_malformed_requests() {
-        let path = storage::testkit::tmp_path("mobile-crdt-materialized-read.db");
+        let path = storage::testkit::tmp_path("mobile-merge-materialized-read.db");
         let handle = open_path(path.to_string_lossy().into_owned(), None, None).unwrap();
         let host = host::read(handle).unwrap();
         host.run(|store| {
@@ -1356,9 +1356,9 @@ mod tests {
                     name: "documents".to_owned(),
                     placement: storage::TablePlacement::Replicated,
                     columns: vec![],
-                    crdt_fields: vec![storage::CrdtFieldDef {
+                    merge_fields: vec![storage::MergeFieldDef {
                         field: "body".to_owned(),
-                        kind: storage::CrdtFieldKind::Doc,
+                        kind: storage::MergeFieldKind::Doc,
                         optional: false,
                     }],
                     local_fields: vec![],
@@ -1369,7 +1369,7 @@ mod tests {
         })
         .unwrap();
         let materialized = wire::Request {
-            operation: "crdtMaterializedRead".to_owned(),
+            operation: "mergeMaterializedRead".to_owned(),
             json: serde_json::json!([
                 "documents",
                 "document-1",
@@ -1387,7 +1387,7 @@ mod tests {
         let materialized = dispatch(handle, &host, &materialized).unwrap();
         assert_eq!(materialized.json, "null");
         let malformed = wire::Request {
-            operation: "crdtMaterializedRead".to_owned(),
+            operation: "mergeMaterializedRead".to_owned(),
             json: r#"["documents","document-1","body","not-json"]"#.to_owned(),
             buffers: vec![],
         };
@@ -1413,7 +1413,7 @@ mod tests {
                 "name": "issues",
                 "placement": "replicated",
                 "columns": [{"name": "status", "field": "status"}],
-                "crdtFields": [],
+                "mergeFields": [],
                 "localFields": [],
                 "indexes": [{"name": "by_status", "fields": ["status"], "columns": ["status"]}],
             }],

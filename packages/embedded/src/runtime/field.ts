@@ -15,7 +15,7 @@ import {
 import {
   capability as fieldCapability,
   type CountFieldCapability,
-  type CrdtFieldCapabilityKind,
+  type MergeFieldCapabilityKind,
   type DocFieldCapability,
   type SetFieldCapability,
   type TextFieldCapability,
@@ -26,7 +26,7 @@ import { unbase64 } from "../lib/base64";
 import { encodeNativeFieldValue, fromNativeFieldToken, toNativeFieldToken } from "./field-author";
 
 declare const docScope: unique symbol;
-export interface CrdtDocScope<Projection> {
+export interface MergeDocScope<Projection> {
   readonly [docScope]: Projection;
 }
 
@@ -38,7 +38,7 @@ export interface CrdtDocScope<Projection> {
  * receipt resolves plan-local symbols to durable identities.
  */
 export type DocHandle<Projection extends Value> = ReturnType<
-  typeof bindField<CrdtDocScope<Projection>, "map">
+  typeof bindField<MergeDocScope<Projection>, "map">
 >;
 /**
  * A collaborative text field handle rooted at a text container.
@@ -46,13 +46,13 @@ export type DocHandle<Projection extends Value> = ReturnType<
  * @remarks Text positions and scalar identities remain stable across concurrent edits; visible
  * indexes are only captured or located through the handle.
  */
-export type TextHandle = ReturnType<typeof bindField<CrdtTextScope, "text">>;
+export type TextHandle = ReturnType<typeof bindField<MergeTextScope, "text">>;
 /**
  * A collaborative counter field handle rooted at a count container.
  *
  * @remarks Counts accept exact `bigint` deltas and materialize as an exact `bigint` total.
  */
-export type CountHandle = ReturnType<typeof bindField<CrdtCountScope, "count">>;
+export type CountHandle = ReturnType<typeof bindField<MergeCountScope, "count">>;
 type TypedSetRoot<Member> = {
   has(args: { value: Member }): Promise<boolean>;
   list(args: { paginationOpts: PaginationOpts }): Promise<Page<Member>>;
@@ -66,7 +66,7 @@ type TypedSetRoot<Member> = {
  */
 export type SetHandle<Member = unknown> = Omit<
   ReturnType<
-    typeof bindField<CrdtSetScope<Member>, "set", FieldValue<CrdtSetScope<Member>>, Member>
+    typeof bindField<MergeSetScope<Member>, "set", FieldValue<MergeSetScope<Member>>, Member>
   >,
   "root"
 > & { readonly root: TypedSetRoot<Member> };
@@ -74,13 +74,13 @@ export type SetHandle<Member = unknown> = Omit<
 declare const textScope: unique symbol;
 declare const countScope: unique symbol;
 declare const setScope: unique symbol;
-interface CrdtTextScope {
+interface MergeTextScope {
   readonly [textScope]: true;
 }
-interface CrdtCountScope {
+interface MergeCountScope {
   readonly [countScope]: true;
 }
-interface CrdtSetScope<Member> {
+interface MergeSetScope<Member> {
   readonly [setScope]: Member;
 }
 
@@ -155,7 +155,7 @@ export interface SetOptions<Args extends Record<string, Value>, Member, Mutation
 }
 
 /** @internal */
-export interface CrdtFieldAddress {
+export interface MergeFieldAddress {
   readonly table: string;
   readonly rowId: string;
   readonly field: string;
@@ -165,8 +165,8 @@ export interface CrdtFieldAddress {
 /** @internal */
 export type FieldSettlementListener = (rejected: boolean) => void;
 
-export type OpenCrdtFieldBackend = (
-  address: CrdtFieldAddress,
+export type OpenMergeFieldBackend = (
+  address: MergeFieldAddress,
   apply: (update: ArrayBuffer) => Promise<void>,
 ) => Promise<FieldBackend>;
 
@@ -382,12 +382,12 @@ function nativeRefusal(value: unknown): Record<string, unknown> | null {
 
 export async function openNativeFieldBackend(
   store: NativeFieldSurface,
-  address: CrdtFieldAddress,
+  address: MergeFieldAddress,
   apply: (update: ArrayBuffer) => Promise<void>,
   subscribeCommitted?: (listener: DiagnosticEventListener) => () => void,
   subscribeSettlements?: (listener: FieldSettlementListener) => () => void,
 ): Promise<FieldBackend> {
-  const manifest = await store.crdtManifestRead({
+  const manifest = await store.mergeManifestRead({
     table: address.table,
     rowId: address.rowId,
     field: address.field,
@@ -397,10 +397,10 @@ export async function openNativeFieldBackend(
     typeof manifestEpoch === "number" &&
     (!Number.isSafeInteger(manifestEpoch) || manifestEpoch < 0)
   )
-    throw new Error("Authorized CRDT field has an invalid epoch");
+    throw new Error("Authorized merge field has an invalid epoch");
   const epoch = typeof manifestEpoch === "bigint" ? manifestEpoch : BigInt(manifestEpoch);
   if (epoch < 0n || epoch > 0xffffffffffffffffn)
-    throw new Error("Authorized CRDT field has an invalid epoch");
+    throw new Error("Authorized merge field has an invalid epoch");
   let currentEpoch = epoch;
   let closed = false;
   const manifestVersion = (value: { version?: number | bigint }): bigint | undefined => {
@@ -409,9 +409,9 @@ export async function openNativeFieldBackend(
       typeof value.version === "number" &&
       (!Number.isSafeInteger(value.version) || value.version < 0)
     )
-      throw new Error("Authorized CRDT field has an invalid version");
+      throw new Error("Authorized merge field has an invalid version");
     const version = typeof value.version === "bigint" ? value.version : BigInt(value.version);
-    if (version < 0n) throw new Error("Authorized CRDT field has an invalid version");
+    if (version < 0n) throw new Error("Authorized merge field has an invalid version");
     return version;
   };
   let committedStamp = {
@@ -427,8 +427,8 @@ export async function openNativeFieldBackend(
     refused: 0,
   };
   const hasPending = async () => {
-    if (!store.crdtFieldHasPending) return false;
-    const value = await store.crdtFieldHasPending({
+    if (!store.mergeFieldHasPending) return false;
+    const value = await store.mergeFieldHasPending({
       table: address.table,
       rowId: address.rowId,
       field: address.field,
@@ -464,7 +464,7 @@ export async function openNativeFieldBackend(
   let refreshing = false;
   const refresh = async (scope: RefreshScope): Promise<void> => {
     if (scopeRank(scope) >= scopeRank("committed")) {
-      const latest = await store.crdtManifestRead({
+      const latest = await store.mergeManifestRead({
         table: address.table,
         rowId: address.rowId,
         field: address.field,
@@ -474,7 +474,7 @@ export async function openNativeFieldBackend(
           typeof latest.epoch === "number" &&
           (!Number.isSafeInteger(latest.epoch) || latest.epoch < 0)
         )
-          throw new Error("Authorized CRDT field has an invalid epoch");
+          throw new Error("Authorized merge field has an invalid epoch");
         const nextEpoch = typeof latest.epoch === "bigint" ? latest.epoch : BigInt(latest.epoch);
         const nextVersion = manifestVersion(latest);
         if (nextEpoch !== committedStamp.epoch) {
@@ -490,7 +490,7 @@ export async function openNativeFieldBackend(
         }
       }
     }
-    if (!closed && scope === "committed-and-refusals" && store.crdtRefusalCount) {
+    if (!closed && scope === "committed-and-refusals" && store.mergeRefusalCount) {
       await refreshRefusalCount();
     }
     const durablePending = await hasPending();
@@ -536,8 +536,8 @@ export async function openNativeFieldBackend(
     if (closed || status.lifecycle === "closed") throw new Error("Native field backend is closed");
   };
   const refusalCount = async () => {
-    if (!store.crdtRefusalCount) throw new Error("Native field refusal recovery is unavailable");
-    const value = await store.crdtRefusalCount({
+    if (!store.mergeRefusalCount) throw new Error("Native field refusal recovery is unavailable");
+    const value = await store.mergeRefusalCount({
       table: address.table,
       rowId: address.rowId,
       field: address.field,
@@ -557,15 +557,15 @@ export async function openNativeFieldBackend(
     if (!status.dirty) return;
     requestRefresh(rejected ? "committed-and-refusals" : "pending");
   });
-  if (store.crdtRefusalCount) await refreshRefusalCount();
+  if (store.mergeRefusalCount) await refreshRefusalCount();
   if (await hasPending()) updateStatus({ dirty: true });
   const read = async (request: FieldRequest): Promise<unknown> => {
     ready();
     if (request.method === "refusal.get") {
-      if (!store.crdtRefusalGet) throw new Error("Native field refusal recovery is unavailable");
+      if (!store.mergeRefusalGet) throw new Error("Native field refusal recovery is unavailable");
       const id = request.args.id as Token;
       return nativeRefusal(
-        await store.crdtRefusalGet({
+        await store.mergeRefusalGet({
           table: address.table,
           rowId: address.rowId,
           field: address.field,
@@ -574,10 +574,10 @@ export async function openNativeFieldBackend(
       );
     }
     if (request.method === "change.list") {
-      if (!store.crdtChangeList) throw new Error("Native field change journal is unavailable");
+      if (!store.mergeChangeList) throw new Error("Native field change journal is unavailable");
       const pagination = request.args.paginationOpts as { numItems: number; cursor: string | null };
       return nativeReadResult(
-        await store.crdtChangeList({
+        await store.mergeChangeList({
           table: address.table,
           rowId: address.rowId,
           field: address.field,
@@ -587,12 +587,12 @@ export async function openNativeFieldBackend(
       );
     }
     if (request.method === "refusal.list") {
-      if (!store.crdtRefusalList) throw new Error("Native field refusal recovery is unavailable");
+      if (!store.mergeRefusalList) throw new Error("Native field refusal recovery is unavailable");
       const pagination = request.args.paginationOpts as {
         numItems: number;
         cursor: string | null;
       };
-      const page = await store.crdtRefusalList({
+      const page = await store.mergeRefusalList({
         table: address.table,
         rowId: address.rowId,
         field: address.field,
@@ -615,14 +615,14 @@ export async function openNativeFieldBackend(
         continueCursor: page.continueCursor,
       };
     }
-    const encoded = await store.crdtMaterializedRead(
+    const encoded = await store.mergeMaterializedRead(
       address.table,
       address.rowId,
       address.field,
       nativeReadRequest(request),
     );
     if (encoded === null || encoded === undefined)
-      throw new Error("Authorized CRDT field has no materialized state");
+      throw new Error("Authorized merge field has no materialized state");
     const parsed = JSON.parse(encoded) as unknown;
     if (
       typeof parsed === "string" &&
@@ -659,7 +659,7 @@ export async function openNativeFieldBackend(
     epoch: () => currentEpoch,
     execute: (plan) =>
       publish(async () => {
-        const executed = await store.crdtFieldAuthorExecute(address, JSON.stringify(plan));
+        const executed = await store.mergeFieldAuthorExecute(address, JSON.stringify(plan));
         if (!(executed.update instanceof Uint8Array))
           throw new Error("Invalid native field authoring update");
         await apply(Uint8Array.from(executed.update).buffer);
@@ -702,7 +702,7 @@ export async function openNativeFieldBackend(
     },
     visibility: ({ targetGroupId, visible }) =>
       publish(async () => {
-        const encoded = await store.crdtFieldVisibilityEncode(
+        const encoded = await store.mergeFieldVisibilityEncode(
           address,
           {
             bytes: new Uint8Array(targetGroupId.bytes.slice(0)),
@@ -718,7 +718,7 @@ export async function openNativeFieldBackend(
         return { id, operationId };
       }),
     removeRefusal: async ({ id }) => {
-      if (!store.crdtRefusalGet || !store.crdtRefusalRemove)
+      if (!store.mergeRefusalGet || !store.mergeRefusalRemove)
         throw new Error("Native field refusal recovery is unavailable");
       const field = {
         table: address.table,
@@ -726,9 +726,9 @@ export async function openNativeFieldBackend(
         field: address.field,
         id: toNativeFieldToken(id),
       };
-      if (!(await store.crdtRefusalGet!(field))) return;
+      if (!(await store.mergeRefusalGet!(field))) return;
       await publish(async () => {
-        const removed = await store.crdtRefusalRemove!({
+        const removed = await store.mergeRefusalRemove!({
           ...field,
         });
         if (!removed) return false;
@@ -739,7 +739,7 @@ export async function openNativeFieldBackend(
   };
 }
 
-interface CrdtFieldClient {
+interface MergeFieldClient {
   query(reference: FunctionReference<"query">, args: Record<string, Value>): Promise<unknown>;
   mutation(reference: FunctionReference<"mutation">, args: Record<string, Value>): Promise<unknown>;
   watchQuery(
@@ -754,7 +754,7 @@ type FieldCapability =
   | SetFieldCapability
   | TextFieldCapability;
 
-const capabilityKind = (kind: CrdtFieldAddress["kind"]): CrdtFieldCapabilityKind =>
+const capabilityKind = (kind: MergeFieldAddress["kind"]): MergeFieldCapabilityKind =>
   kind === "doc" ? "docField" : `${kind}Field`;
 
 async function openField<
@@ -762,14 +762,14 @@ async function openField<
   MutationResult,
   Capability extends FieldCapability,
 >(
-  client: CrdtFieldClient,
+  client: MergeFieldClient,
   options: {
     capability: FunctionReference<"query", "public", Args, Capability>;
     apply: FunctionReference<"mutation", "public", Args & { update: ArrayBuffer }, MutationResult>;
     args: Args;
   },
-  open: OpenCrdtFieldBackend,
-  kind: CrdtFieldAddress["kind"],
+  open: OpenMergeFieldBackend,
+  kind: MergeFieldAddress["kind"],
 ): Promise<FieldBackend> {
   const args = structuredClone(options.args);
   const capability = fieldCapability(
@@ -781,7 +781,7 @@ async function openField<
       `Authorized ${capabilityKind(kind)} query did not return a collaborative field capability.`,
     );
   }
-  const address: CrdtFieldAddress = Object.freeze({
+  const address: MergeFieldAddress = Object.freeze({
     table: capability.table,
     rowId: capability.rowId,
     field: capability.field,
@@ -816,41 +816,41 @@ export async function openDocument<
   Projection extends Value,
   MutationResult,
 >(
-  client: CrdtFieldClient,
+  client: MergeFieldClient,
   options: DocOptions<Args, Projection, MutationResult>,
-  open: OpenCrdtFieldBackend,
+  open: OpenMergeFieldBackend,
 ): Promise<DocHandle<Projection>> {
-  return bindField<CrdtDocScope<Projection>, "map">(
+  return bindField<MergeDocScope<Projection>, "map">(
     await openField(client, options, open, "doc"),
     "map",
   );
 }
 
 export async function openText<Args extends Record<string, Value>, MutationResult>(
-  client: CrdtFieldClient,
+  client: MergeFieldClient,
   options: TextOptions<Args, MutationResult>,
-  open: OpenCrdtFieldBackend,
+  open: OpenMergeFieldBackend,
 ): Promise<TextHandle> {
-  return bindField<CrdtTextScope, "text">(await openField(client, options, open, "text"), "text");
+  return bindField<MergeTextScope, "text">(await openField(client, options, open, "text"), "text");
 }
 
 export async function openCount<Args extends Record<string, Value>, MutationResult>(
-  client: CrdtFieldClient,
+  client: MergeFieldClient,
   options: CountOptions<Args, MutationResult>,
-  open: OpenCrdtFieldBackend,
+  open: OpenMergeFieldBackend,
 ): Promise<CountHandle> {
-  return bindField<CrdtCountScope, "count">(
+  return bindField<MergeCountScope, "count">(
     await openField(client, options, open, "count"),
     "count",
   );
 }
 
 export async function openSet<Args extends Record<string, Value>, Member, MutationResult>(
-  client: CrdtFieldClient,
+  client: MergeFieldClient,
   options: SetOptions<Args, Member, MutationResult>,
-  open: OpenCrdtFieldBackend,
+  open: OpenMergeFieldBackend,
 ): Promise<SetHandle<Member>> {
-  return bindField<CrdtSetScope<Member>, "set", FieldValue<CrdtSetScope<Member>>, Member>(
+  return bindField<MergeSetScope<Member>, "set", FieldValue<MergeSetScope<Member>>, Member>(
     await openField(client, options, open, "set"),
     "set",
   ) as SetHandle<Member>;

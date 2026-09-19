@@ -30,7 +30,7 @@ fn schema() -> StoreSchema {
                     field: None,
                 },
             ],
-            crdt_fields: vec![],
+            merge_fields: vec![],
             document: None,
             indexes: vec![
                 IndexDef {
@@ -91,7 +91,7 @@ fn mutation_options(mutation_id: &str, now_ms: i64) -> CommitOptions {
         true,
         Some(CommitPush {
             mutation_id: mutation_id.into(),
-            json: format!(r#"{{"mutationId":"{mutation_id}","commitSeq":0,"crdt":[]}}"#),
+            json: format!(r#"{{"mutationId":"{mutation_id}","commitSeq":0,"merge":[]}}"#),
             now_ms,
             after_images_commit_ts: false,
         }),
@@ -182,7 +182,7 @@ fn main() {
                 page_size: Some(32),
                 cursor,
                 resume_after_key: None,
-                crdt: None,
+                merge: None,
             })
             .unwrap();
         pages += 1;
@@ -211,7 +211,7 @@ fn main() {
             page_size: Some(100),
             cursor: None,
             resume_after_key: None,
-            crdt: None,
+            merge: None,
         })
         .unwrap();
     assert!(range.text.contains("m-10"));
@@ -224,7 +224,7 @@ fn main() {
             page_size: Some(50),
             cursor: None,
             resume_after_key: None,
-            crdt: None,
+            merge: None,
         })
         .unwrap();
     assert!(!keys.text.is_empty());
@@ -298,7 +298,7 @@ fn main() {
                 }],
                 schedules: Vec::new(),
                 projections: vec![projection(Some("local00000000"), &server_id(0), 0, 1.0)],
-                crdt: Vec::new(),
+                merge: Vec::new(),
             },
         })
         .unwrap();
@@ -315,7 +315,7 @@ fn main() {
                 }],
                 schedules: Vec::new(),
                 projections: vec![projection(Some("side00000000"), &server_id(1), 0, 2.0)],
-                crdt: Vec::new(),
+                merge: Vec::new(),
             },
         })
         .unwrap();
@@ -338,7 +338,7 @@ fn main() {
             subscription: subscription.into(),
             members,
             projections: page_rows,
-            crdt: Vec::new(),
+            merge: Vec::new(),
             blobs: Vec::new(),
             cursor: Some("c:1:20".into()),
             received_time: 80,

@@ -1,4 +1,4 @@
-import { emptyCrdtStorage, idStorage } from "../testkit/storage";
+import { emptyMergeStorage, idStorage } from "../testkit/storage";
 import { v } from "convex/values";
 import { describe, expect, expectTypeOf, test } from "vitest";
 
@@ -550,7 +550,7 @@ function fakeStore(): RuntimeStorageWriter {
       },
       count: { read: async () => 0 },
     },
-    crdt: emptyCrdtStorage(),
+    merge: emptyMergeStorage(),
     id: idStorage(new Map()),
     key: {
       page: { read: async () => ({ ids: [], creationTimes: [], cursor: null }) },

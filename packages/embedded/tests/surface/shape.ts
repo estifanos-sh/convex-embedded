@@ -101,11 +101,11 @@ function endpointArguments(): Array<{ path: string; args: ts.TypeNode }> {
 }
 
 /**
- * The CRDT field writers the public replicated mutation builder hands an application on `ctx.db`.
+ * The merge field writers the public replicated mutation builder hands an application on `ctx.db`.
  * the rule names `ctx.db.merge.apply` as public API, so these are public operations on a
- * CRDT field rather than Convex primitives the rule exempts.
+ * merge field rather than Convex primitives the rule exempts.
  */
-function crdtFieldWriters(): Array<{ path: string; parameters: ts.ParameterDeclaration[] }> {
+function mergeFieldWriters(): Array<{ path: string; parameters: ts.ParameterDeclaration[] }> {
   const db = property(alias("EmbeddedMutationCtx"), "db")?.type;
   if (db === undefined || !ts.isIntersectionTypeNode(db)) {
     throw new Error("the public mutation ctx does not intersect a db writer");
@@ -137,7 +137,7 @@ function crdtFieldWriters(): Array<{ path: string; parameters: ts.ParameterDecla
 
 const OPERATIONS = componentOperations();
 const ENDPOINTS = endpointArguments();
-const CRDT_WRITERS = crdtFieldWriters();
+const MERGE_WRITERS = mergeFieldWriters();
 
 function operationAt(path: string): ComponentOperation {
   const found = OPERATIONS.find((operation) => operation.path === path);
@@ -147,25 +147,25 @@ function operationAt(path: string): ComponentOperation {
 
 /**
  * the rule keeps `file`, `mutation`, and `remote` as storage or protocol nouns, and
- * `protocol` is one on its face, so none of them holds a public entity. `crdt` and `rev` are the
+ * `protocol` is one on its face, so none of them holds a public entity. `merge` and `rev` are the
  * documented public nouns, and the rule names their operations, so an entity
  * law reaches those two namespaces and no others.
  */
-const ENTITY_NAMESPACES = ["crdt", "rev"];
+const ENTITY_NAMESPACES = ["merge", "rev"];
 
 function isEntityOperation(operation: ComponentOperation): boolean {
   return ENTITY_NAMESPACES.includes(operation.path.split(".")[0]!);
 }
 
 describe("the published surface was read", () => {
-  test("the component surface, the protocol endpoints, and the CRDT field writers are all present", () => {
+  test("the component surface, the protocol endpoints, and the merge field writers are all present", () => {
     expect(OPERATIONS.map((operation) => operation.path)).toEqual(
-      expect.arrayContaining(["crdt.get", "crdt.list", "crdt.remove", "rev.get", "rev.list"]),
+      expect.arrayContaining(["merge.get", "merge.list", "merge.remove", "rev.get", "rev.list"]),
     );
     expect(ENDPOINTS.map((endpoint) => endpoint.path)).toEqual(
       expect.arrayContaining(["buildPull", "buildPush", "buildUpload"]),
     );
-    expect(CRDT_WRITERS.map((writer) => writer.path)).toEqual([
+    expect(MERGE_WRITERS.map((writer) => writer.path)).toEqual([
       "ctx.db.merge.apply",
       "ctx.db.text.splice",
       "ctx.db.count.add",
@@ -175,7 +175,7 @@ describe("the published surface was read", () => {
   });
 
   test("does not retain the retired document-specific opaque apply path", () => {
-    expect(CRDT_WRITERS.map((writer) => writer.path)).not.toContain("ctx.db.doc.apply");
+    expect(MERGE_WRITERS.map((writer) => writer.path)).not.toContain("ctx.db.doc.apply");
   });
 });
 
@@ -196,7 +196,7 @@ describe("identity argument names", () => {
     }
   });
 
-  test("a component CRDT field operation takes { table, rowId, field }", () => {
+  test("a component merge field operation takes { table, rowId, field }", () => {
     const fieldOperations = OPERATIONS.filter(
       (operation) =>
         isEntityOperation(operation) && properties(operation.args)?.includes("field") === true,
@@ -210,8 +210,8 @@ describe("identity argument names", () => {
     }
   });
 
-  test("a destructive CRDT transition compares an expected epoch", () => {
-    expect(properties(operationAt("crdt.remove").args)).toContain("expectedEpoch");
+  test("a destructive merge transition compares an expected epoch", () => {
+    expect(properties(operationAt("merge.remove").args)).toContain("expectedEpoch");
   });
 });
 

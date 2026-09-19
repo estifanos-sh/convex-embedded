@@ -249,14 +249,14 @@ const droppedPreferencesModule = {
 };
 stampLocal("local/upgrade", "dropped-preferences-current", droppedPreferencesModule);
 
-const crdtSchema = defineEmbeddedSchema({
+const mergeSchema = defineEmbeddedSchema({
   documents: replicatedTable({
     body: e.text(),
     title: v.string(),
   }).index("by_title", ["title"]),
   preferences: localTable({ compact: v.boolean() }),
 });
-const upgradedCrdtSchema = defineEmbeddedSchema({
+const upgradedMergeSchema = defineEmbeddedSchema({
   documents: replicatedTable({
     body: e.text(),
     title: v.string(),
@@ -264,7 +264,7 @@ const upgradedCrdtSchema = defineEmbeddedSchema({
   preferences: localTable({ compact: v.boolean() }),
   notices: localTable({ read: v.boolean() }),
 });
-const twiceUpgradedCrdtSchema = defineEmbeddedSchema({
+const twiceUpgradedMergeSchema = defineEmbeddedSchema({
   documents: replicatedTable({
     body: e.text(),
     title: v.string(),
@@ -273,24 +273,24 @@ const twiceUpgradedCrdtSchema = defineEmbeddedSchema({
   notices: localTable({ read: v.boolean() }),
   drafts: localTable({ text: v.string() }),
 });
-type CrdtDataModel = DataModelFromSchemaDefinition<typeof crdtSchema>;
-const crdtFunctions = defineFunctions<CrdtDataModel>().replicated;
-const crdtModules = {
-  create: crdtFunctions.mutation({
+type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+const mergeFunctions = defineFunctions<MergeDataModel>().replicated;
+const mergeModules = {
+  create: mergeFunctions.mutation({
     args: { body: v.string(), title: v.string() },
     handler: (ctx, args) => ctx.db.insert("documents", args),
   }),
-  list: crdtFunctions.query({
+  list: mergeFunctions.query({
     args: {},
     handler: (ctx) => ctx.db.query("documents").collect(),
   }),
 };
-const createCrdtDocument = makeFunctionReference<
+const createMergeDocument = makeFunctionReference<
   "mutation",
   { body: string; title: string },
   string
 >("documents:create");
-const listCrdtDocuments = makeFunctionReference<
+const listMergeDocuments = makeFunctionReference<
   "query",
   Record<string, never>,
   Array<{ body: string; title: string }>
@@ -519,40 +519,40 @@ describe("current embedded client", () => {
     }
   });
 
-  test("carries CRDT field state through a compatible schema upgrade", async () => {
-    const path = join(tmpdir(), `convex-embedded-crdt-upgrade-${crypto.randomUUID()}.sqlite3`);
+  test("carries merge field state through a compatible schema upgrade", async () => {
+    const path = join(tmpdir(), `convex-embedded-merge-upgrade-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
     const first = new ConvexEmbeddedClient({
-      schema: crdtSchema,
-      modules: { documents: crdtModules },
+      schema: mergeSchema,
+      modules: { documents: mergeModules },
       path,
       native,
     });
     try {
       await first.open();
-      await first.mutation(createCrdtDocument, { body: "abc", title: "one" });
+      await first.mutation(createMergeDocument, { body: "abc", title: "one" });
       await first.close();
       const second = new ConvexEmbeddedClient({
-        schema: upgradedCrdtSchema,
-        modules: { documents: crdtModules },
+        schema: upgradedMergeSchema,
+        modules: { documents: mergeModules },
         path,
         native,
       });
       try {
         await expect(second.open()).resolves.toBeUndefined();
-        await expect(second.query(listCrdtDocuments, {})).resolves.toMatchObject([
+        await expect(second.query(listMergeDocuments, {})).resolves.toMatchObject([
           { body: "abc", title: "one" },
         ]);
         await second.close();
         const third = new ConvexEmbeddedClient({
-          schema: twiceUpgradedCrdtSchema,
-          modules: { documents: crdtModules },
+          schema: twiceUpgradedMergeSchema,
+          modules: { documents: mergeModules },
           path,
           native,
         });
         try {
           await expect(third.open()).resolves.toBeUndefined();
-          await expect(third.query(listCrdtDocuments, {})).resolves.toMatchObject([
+          await expect(third.query(listMergeDocuments, {})).resolves.toMatchObject([
             { body: "abc", title: "one" },
           ]);
         } finally {
@@ -1294,7 +1294,7 @@ function prebuiltRunner(localConfigured: boolean): Runner {
     action: async () => undefined,
     upload: async () => ({ storageId: "unused" }),
     devtools: async () => ({
-      crdt: [],
+      merge: [],
       data: [],
       functions: [],
       runtime: { role: "client", tableCount: 0 },

@@ -47,7 +47,7 @@ export interface HostedDocument {
 export interface HostedRevEntry {
   doc: HostedDocument | null;
   rev: {
-    crdt: Array<{ field: string; hash: string; kind: string }>;
+    merge: Array<{ field: string; hash: string; kind: string }>;
     deleted: boolean;
     groupId: string;
     origin: string;
@@ -113,7 +113,7 @@ export interface HostedDeviceState {
   close(): Promise<void>;
   create(title: string): Promise<string>;
   allDevtoolsRows(): Promise<HostedDocument[]>;
-  crdtFields(): Promise<Array<Record<string, unknown>>>;
+  mergeFields(): Promise<Array<Record<string, unknown>>>;
   devtoolsRows(): Promise<HostedDocument[]>;
   dirtyHeads(): Promise<Array<Record<string, unknown>>>;
   idMappings(): Promise<Array<Record<string, unknown>>>;
@@ -138,7 +138,7 @@ export interface HostedDeviceState {
 
 export interface HostedDeviceStatus {
   allDevtoolsRows: HostedDocument[];
-  crdtFields: Array<Record<string, unknown>>;
+  mergeFields: Array<Record<string, unknown>>;
   devtoolsRows: HostedDocument[];
   dirtyHeads: Array<Record<string, unknown>>;
   errors: string[];
@@ -213,8 +213,8 @@ export async function installHostedDevicePage(
       type TestDevtoolsSource = {
         dispose(): void;
         refresh(): Promise<void>;
-        getSnapshot(view: "crdt"): {
-          crdt: {
+        getSnapshot(view: "merge"): {
+          merge: {
             fields: Array<Record<string, unknown>>;
           };
         };
@@ -312,7 +312,7 @@ export async function installHostedDevicePage(
         stopWatch = undefined;
         if (!client || watchTarget.kind === "none") return;
         // A watch's args are the pull scope the deployment re-runs, and `documents` declares two
-        // CRDT fields, so an unscoped window over a shared deployment crosses the component's
+        // merge fields, so an unscoped window over a shared deployment crosses the component's
         // 128-field materialization bound at 65 rows. `prefix` holds the scope inside the run.
         const watch =
           watchTarget.kind === "document"
@@ -463,8 +463,8 @@ export async function installHostedDevicePage(
         return {
           doc: null,
           rev: {
-            crdt: Array.isArray(revision.crdt)
-              ? revision.crdt.flatMap((entry) => {
+            merge: Array.isArray(revision.merge)
+              ? revision.merge.flatMap((entry) => {
                   if (
                     entry === null ||
                     typeof entry !== "object" ||
@@ -537,11 +537,11 @@ export async function installHostedDevicePage(
         await source.refresh();
         return source.getSnapshot("storage").storage.projections ?? [];
       };
-      const crdtFields = async () => {
+      const mergeFields = async () => {
         const source = currentDevtools();
         await source.refresh();
         const currentIds = new Set((await rows()).map((row) => row._id));
-        return source.getSnapshot("crdt").crdt.fields.filter((field) => {
+        return source.getSnapshot("merge").merge.fields.filter((field) => {
           return (
             field.table === "documents" &&
             typeof field.rowId === "string" &&
@@ -666,7 +666,7 @@ export async function installHostedDevicePage(
           return doc._id;
         },
         allDevtoolsRows,
-        crdtFields,
+        mergeFields,
         devtoolsRows,
         dirtyHeads,
         errors,

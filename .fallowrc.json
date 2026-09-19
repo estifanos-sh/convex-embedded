@@ -4,11 +4,12 @@
     "packages/embedded/src/bundler/bundle.ts",
     "packages/embedded/src/browser/embedded.ts",
     "packages/embedded/src/browser.ts",
-    "packages/embedded/src/component/crdt.ts",
+    "packages/embedded/src/component/merge.ts",
     "packages/embedded/src/component/merge/engine.ts",
     "packages/embedded/src/component/merge/field.ts",
     "packages/embedded/src/component/merge/lineage.ts",
     "packages/embedded/src/component/convex.config.ts",
+    "packages/embedded/src/component/crons.ts",
     "packages/embedded/src/component/_generated/component.ts",
     "packages/embedded/src/component/file.ts",
     "packages/embedded/src/component/mutation.ts",
@@ -99,7 +100,7 @@
       {
         "name": "component-public",
         "patterns": [
-          "packages/embedded/src/component/crdt.ts",
+          "packages/embedded/src/component/merge.ts",
           "packages/embedded/src/component/merge/**",
           "packages/embedded/src/component/rev.ts",
           "packages/embedded/src/component/file.ts",
@@ -184,7 +185,7 @@
     "rules": [
       {
         "from": "component-public",
-        "allow": ["lib", "merge"]
+        "allow": ["lib", "contract", "merge"]
       },
       {
         "from": "component-transport",

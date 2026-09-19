@@ -36,14 +36,14 @@ const localId = localIdForKey("documents", "a1b2c3d4e5f60718");
 const localStored = { _id: localId, _creationTime: 1, title: "projected" } as StoredDoc;
 const localDeviceFields = { [localId]: { body: "large history", expanded: true } };
 
-const noCrdtSchema = defineEmbeddedSchema({
+const noMergeSchema = defineEmbeddedSchema({
   documents: replicatedTable({ expanded: e.local(v.boolean()) }),
   notes: replicatedTable({ title: v.string() }),
 });
-const noCrdtRuntimeSchema = toSchema(toRuntimeStoreSchema(noCrdtSchema));
-const noCrdtId = localIdForKey("documents", "b1c2d3e4f5061728");
-const noCrdtStored = { _id: noCrdtId, _creationTime: 1 } as StoredDoc;
-const noCrdtDeviceFields = { [noCrdtId]: { expanded: true } };
+const noMergeRuntimeSchema = toSchema(toRuntimeStoreSchema(noMergeSchema));
+const noMergeId = localIdForKey("documents", "b1c2d3e4f5061728");
+const noMergeStored = { _id: noMergeId, _creationTime: 1 } as StoredDoc;
+const noMergeDeviceFields = { [noMergeId]: { expanded: true } };
 const startCursor = btoa(JSON.stringify({ f: ["_creationTime", "_id"], k: [0, ""], u: [] }))
   .replaceAll("+", "-")
   .replaceAll("/", "_")
@@ -57,7 +57,7 @@ function reader(disclosure?: Readonly<Record<string, readonly string[]>>) {
       page: { read: async () => ({ docs: [stored], cursor: null, deviceFields }) },
     },
     local: { fields: { read: async () => deviceFields[id] } },
-    crdt: { manifest: { read: async () => undefined } },
+    merge: { manifest: { read: async () => undefined } },
   };
   return createReader(store as never, runtimeSchema, undefined, "device", disclosure);
 }
@@ -96,12 +96,12 @@ function localReader(
       page: { read: async () => ({ docs: [document], cursor: null, deviceFields: device }) },
     },
     local: { fields: { read: async () => device[documentId] } },
-    crdt: { manifest: { read: async () => undefined } },
+    merge: { manifest: { read: async () => undefined } },
   };
   return createReader(store as never, runtime, undefined, view, disclosure);
 }
 
-test("a withheld CRDT field stays unreadable in a row the store froze", async () => {
+test("a withheld merge field stays unreadable in a row the store froze", async () => {
   const frozen = Object.freeze({ ...localStored, body: "large history" }) as StoredDoc;
   const db = localReader(
     localRuntimeSchema,
@@ -118,7 +118,7 @@ test("a withheld CRDT field stays unreadable in a row the store froze", async ()
   expect(Object.keys(taken[0]!)).toEqual(["_id", "_creationTime", "title"]);
 });
 
-test("device-local fields survive collection and point reads beside a hidden CRDT field", async () => {
+test("device-local fields survive collection and point reads beside a hidden merge field", async () => {
   const db = localReader(localRuntimeSchema, localId, localStored, localDeviceFields, {
     documents: ["title"],
   });
@@ -147,12 +147,12 @@ test("a fully disclosed device overlay keeps its take result shareable", async (
   expect(Object.isFrozen(taken[0])).toBe(true);
 });
 
-test("device-local fields survive a table that declares no CRDT field", async () => {
-  const db = localReader(noCrdtRuntimeSchema, noCrdtId, noCrdtStored, noCrdtDeviceFields, {
+test("device-local fields survive a table that declares no merge field", async () => {
+  const db = localReader(noMergeRuntimeSchema, noMergeId, noMergeStored, noMergeDeviceFields, {
     documents: [],
   });
 
-  const document = await db.get("documents", noCrdtId as never);
+  const document = await db.get("documents", noMergeId as never);
   expect((document as unknown as { expanded?: boolean })?.expanded).toBe(true);
 
   const collected = await db.query("documents").collect();

@@ -47,11 +47,11 @@ use remote::{
 };
 use storage::RemotePageWriteResult;
 use storage::{
-    Bound, ColValue, ColumnDef, CommitOptions, CommitResult, CountSpec, CrdtCheckpoint,
-    CrdtEffectCursor, CrdtEffectPage, CrdtEffectRecord, CrdtFieldAuthorRequest, CrdtFieldDef,
-    CrdtFieldKind, CrdtFieldManifest, CrdtMaterialization, CrdtMaterializedReadRequest,
-    CrdtObservation, CrdtOp, CrdtOperation, CrdtProjectedValue, CrdtRefusal, CrdtRefusalPage,
-    CrdtRestore, CrdtToken, CrdtVisibilityGroup, CrdtWireOp, DeleteIn, DeleteResult,
+    Bound, ColValue, ColumnDef, CommitOptions, CommitResult, CountSpec, MergeCheckpoint,
+    MergeEffectCursor, MergeEffectPage, MergeEffectRecord, MergeFieldAuthorRequest, MergeFieldDef,
+    MergeFieldKind, MergeFieldManifest, MergeMaterialization, MergeMaterializedReadRequest,
+    MergeObservation, MergeOp, MergeOperation, MergeProjectedValue, MergeRefusal, MergeRefusalPage,
+    MergeRestore, MergeToken, MergeVisibilityGroup, MergeWireOp, DeleteIn, DeleteResult,
     DirtyHeadDebug, DocWrite, EmbeddedStore, FileMetadata, FileStore, IdMapping, IdMappingContent,
     IndexDef, LocalFieldDef, LocalFieldDelete, LocalFieldWrite, MigrationCandidate, MigrationStep,
     MutationCall, MutationRecord, MutationStatus, Order, OriginCursor, OriginPage, Page,
@@ -92,7 +92,7 @@ pub struct JsTable {
     pub name: String,
     pub placement: String,
     pub columns: Vec<JsColumn>,
-    pub crdt_fields: Option<Vec<JsCrdtField>>,
+    pub merge_fields: Option<Vec<JsMergeField>>,
     pub local_fields: Option<Vec<JsLocalField>>,
     /// The declared `ValidatorJSON` for the table's document. The store never reads it; it is
     /// carried so the schema a candidate reports back is the schema TypeScript declared.
@@ -107,7 +107,7 @@ pub struct JsLocalField {
 }
 
 #[napi(object)]
-pub struct JsCrdtField {
+pub struct JsMergeField {
     pub field: String,
     pub kind: String,
     pub optional: Option<bool>,
@@ -169,8 +169,8 @@ pub struct JsReadSpec {
     /// Alternative to `cursor`: resume strictly after this explicit key tuple, one value per
     /// physical order column (`index columns…, creationTimeMs, id`).
     pub resume_after_key: Option<Vec<JsScalar>>,
-    /// CRDT field paths the caller discloses; absent materialises every declared field.
-    pub crdt: Option<Vec<String>>,
+    /// merge field paths the caller discloses; absent materialises every declared field.
+    pub merge: Option<Vec<String>>,
 }
 
 #[napi(object)]
@@ -202,8 +202,8 @@ pub struct JsWriteBatch {
     pub deletes: Vec<JsDelete>,
     pub local_field_writes: Option<Vec<JsLocalFieldWrite>>,
     pub local_field_deletes: Option<Vec<JsLocalFieldDelete>>,
-    pub crdt_ops: Option<Vec<JsCrdtOp>>,
-    pub crdt_restores: Option<Vec<JsCrdtRestore>>,
+    pub merge_ops: Option<Vec<JsMergeOp>>,
+    pub merge_restores: Option<Vec<JsMergeRestore>>,
     pub fresh_ids: Option<Vec<JsDelete>>,
     pub data_only_ids: Option<Vec<JsDelete>>,
     pub id_mappings: Option<Vec<JsIdMapping>>,
@@ -227,7 +227,7 @@ pub struct JsLocalFieldDelete {
 }
 
 #[napi(object)]
-pub struct JsCrdtRestore {
+pub struct JsMergeRestore {
     pub table: String,
     pub id: String,
     pub field: String,
@@ -238,7 +238,7 @@ pub struct JsCrdtRestore {
 }
 
 #[napi(object)]
-pub struct JsCrdtOp {
+pub struct JsMergeOp {
     pub table: String,
     pub id: String,
     pub field: String,
@@ -277,13 +277,13 @@ pub struct JsCommitResult {
     pub wal_checkpoint_due: bool,
     /// Decimal signed int64 allocated atomically for a commit that used `db.vars.commitTs`.
     pub commit_ts: Option<String>,
-    /// CRDT-field edits this commit produced (§1/§8-A). `update` is base64 Doc bytes; the client
-    /// carries them on the one push (`crdtOps`) — a pure-CRDT commit forms a `fn:""` push call.
-    pub crdt_ops: Vec<JsCrdtWireOp>,
+    /// merge-field edits this commit produced (§1/§8-A). `update` is base64 Doc bytes; the client
+    /// carries them on the one push (`mergeOps`) — a pure-merge commit forms a `fn:""` push call.
+    pub merge_ops: Vec<JsMergeWireOp>,
 }
 
 #[napi(object)]
-pub struct JsCrdtWireOp {
+pub struct JsMergeWireOp {
     pub effect_id: String,
     pub actor_id: String,
     pub table: String,
@@ -296,14 +296,14 @@ pub struct JsCrdtWireOp {
 }
 
 #[napi(object)]
-pub struct JsCrdtFieldRef {
+pub struct JsMergeFieldRef {
     pub table: String,
     pub row_id: String,
     pub field: String,
 }
 
 #[napi(object)]
-pub struct JsCrdtCheckpointRef {
+pub struct JsMergeCheckpointRef {
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -311,7 +311,7 @@ pub struct JsCrdtCheckpointRef {
 }
 
 #[napi(object)]
-pub struct JsCrdtEffectRef {
+pub struct JsMergeEffectRef {
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -319,24 +319,24 @@ pub struct JsCrdtEffectRef {
 }
 
 #[napi(object)]
-pub struct JsCrdtEffectCursor {
+pub struct JsMergeEffectCursor {
     pub created_time: i64,
     pub effect_id: String,
     pub cursor: String,
 }
 
 #[napi(object)]
-pub struct JsCrdtEffectPageRead {
+pub struct JsMergeEffectPageRead {
     pub table: String,
     pub row_id: String,
     pub field: String,
     pub epoch: i64,
-    pub cursor: Option<JsCrdtEffectCursor>,
+    pub cursor: Option<JsMergeEffectCursor>,
     pub limit: i64,
 }
 
 #[napi(object)]
-pub struct JsCrdtManifest {
+pub struct JsMergeManifest {
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -351,7 +351,7 @@ pub struct JsCrdtManifest {
 }
 
 #[napi(object)]
-pub struct JsCrdtCheckpoint {
+pub struct JsMergeCheckpoint {
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -364,7 +364,7 @@ pub struct JsCrdtCheckpoint {
 }
 
 #[napi(object)]
-pub struct JsCrdtEffect {
+pub struct JsMergeEffect {
     pub effect_id: String,
     pub actor_id: Option<String>,
     pub table: String,
@@ -381,22 +381,22 @@ pub struct JsCrdtEffect {
 }
 
 #[napi(object)]
-pub struct JsCrdtEffectPage {
-    pub entries: Vec<JsCrdtEffect>,
-    pub cursor: Option<JsCrdtEffectCursor>,
+pub struct JsMergeEffectPage {
+    pub entries: Vec<JsMergeEffect>,
+    pub cursor: Option<JsMergeEffectCursor>,
     pub is_done: bool,
 }
 
 #[napi(object)]
-pub struct JsCrdtRefusalRef {
+pub struct JsMergeRefusalRef {
     pub table: String,
     pub row_id: String,
     pub field: String,
-    pub id: JsCrdtToken,
+    pub id: JsMergeToken,
 }
 
 #[napi(object)]
-pub struct JsCrdtFieldPageRead {
+pub struct JsMergeFieldPageRead {
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -405,34 +405,34 @@ pub struct JsCrdtFieldPageRead {
 }
 
 #[napi(object)]
-pub struct JsCrdtRefusalCause {
+pub struct JsMergeRefusalCause {
     pub code: Option<String>,
     pub message: String,
 }
 
 #[napi(object)]
-pub struct JsCrdtRefusal {
-    pub id: JsCrdtToken,
+pub struct JsMergeRefusal {
+    pub id: JsMergeToken,
     pub code: String,
-    pub cause: JsCrdtRefusalCause,
+    pub cause: JsMergeRefusalCause,
 }
 
 #[napi(object)]
-pub struct JsCrdtRefusalPage {
-    pub page: Vec<JsCrdtRefusal>,
+pub struct JsMergeRefusalPage {
+    pub page: Vec<JsMergeRefusal>,
     pub is_done: bool,
     pub continue_cursor: String,
 }
 
 #[napi(object)]
-pub struct JsCrdtChangePage {
+pub struct JsMergeChangePage {
     pub page: Vec<serde_json::Value>,
     pub is_done: bool,
     pub continue_cursor: String,
 }
 
 #[napi(object)]
-pub struct JsCrdtMaterialization {
+pub struct JsMergeMaterialization {
     pub field: String,
     pub kind: String,
     pub bytes: Uint8Array,
@@ -900,20 +900,20 @@ pub struct Store {
 }
 
 #[napi(object)]
-pub struct JsCrdtToken {
+pub struct JsMergeToken {
     pub bytes: Uint8Array,
     pub key: String,
 }
 
 #[napi(object)]
-pub struct JsCrdtVisibilityGroup {
-    pub group_id: JsCrdtToken,
-    pub operation_id: JsCrdtToken,
+pub struct JsMergeVisibilityGroup {
+    pub group_id: JsMergeToken,
+    pub operation_id: JsMergeToken,
     pub update: Uint8Array,
 }
 
 #[napi(object)]
-pub struct JsCrdtFieldAuthorRequest {
+pub struct JsMergeFieldAuthorRequest {
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -921,8 +921,8 @@ pub struct JsCrdtFieldAuthorRequest {
 }
 
 #[napi(object)]
-pub struct JsCrdtAuthorExecution {
-    pub group_id: JsCrdtToken,
+pub struct JsMergeAuthorExecution {
+    pub group_id: JsMergeToken,
     pub result: String,
     pub update: Uint8Array,
 }
@@ -1146,8 +1146,8 @@ macro_rules! store_shared_impl {
             }
 
             #[napi]
-            pub $($asyncness)* fn doc_read(&self, table: String, id: String, crdt: Option<Vec<String>>) -> napi::Result<Option<String>> {
-                self.run($($capture)* |store| store.doc_read_fields(&table, &id, crdt.as_deref()))$($awaiting)*
+            pub $($asyncness)* fn doc_read(&self, table: String, id: String, merge: Option<Vec<String>>) -> napi::Result<Option<String>> {
+                self.run($($capture)* |store| store.doc_read_fields(&table, &id, merge.as_deref()))$($awaiting)*
             }
 
             #[napi]
@@ -1171,66 +1171,66 @@ macro_rules! store_shared_impl {
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_field_has_pending(
+            pub $($asyncness)* fn merge_field_has_pending(
                 &self,
-                field: JsCrdtFieldRef,
+                field: JsMergeFieldRef,
             ) -> napi::Result<bool> {
                 self.run($($capture)* |store| {
-                    store.crdt_field_has_pending(&field.table, &field.row_id, &field.field)
+                    store.merge_field_has_pending(&field.table, &field.row_id, &field.field)
                 })
                 $($awaiting)*
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_manifest_read(
+            pub $($asyncness)* fn merge_manifest_read(
                 &self,
-                field: JsCrdtFieldRef,
-            ) -> napi::Result<Option<JsCrdtManifest>> {
+                field: JsMergeFieldRef,
+            ) -> napi::Result<Option<JsMergeManifest>> {
                 self.run($($capture)* |store| {
                     store
-                        .crdt_manifest_read(&field.table, &field.row_id, &field.field)
-                        .map(|value| value.map(js_crdt_manifest))
+                        .merge_manifest_read(&field.table, &field.row_id, &field.field)
+                        .map(|value| value.map(js_merge_manifest))
                 })
                 $($awaiting)*
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_checkpoint_read(
+            pub $($asyncness)* fn merge_checkpoint_read(
                 &self,
-                field: JsCrdtCheckpointRef,
-            ) -> napi::Result<Option<JsCrdtCheckpoint>> {
+                field: JsMergeCheckpointRef,
+            ) -> napi::Result<Option<JsMergeCheckpoint>> {
                 self.run($($capture)* |store| {
                     store
-                        .crdt_checkpoint_read(&field.table, &field.row_id, &field.field, field.epoch)
-                        .map(|value| value.map(js_crdt_checkpoint))
+                        .merge_checkpoint_read(&field.table, &field.row_id, &field.field, field.epoch)
+                        .map(|value| value.map(js_merge_checkpoint))
                 })
                 $($awaiting)*
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_effect_read(
+            pub $($asyncness)* fn merge_effect_read(
                 &self,
-                field: JsCrdtEffectRef,
-            ) -> napi::Result<Option<JsCrdtEffect>> {
+                field: JsMergeEffectRef,
+            ) -> napi::Result<Option<JsMergeEffect>> {
                 self.run($($capture)* |store| {
                     store
-                        .crdt_effect_read(&field.table, &field.row_id, &field.field, &field.effect_id)
-                        .map(|value| value.map(js_crdt_effect))
+                        .merge_effect_read(&field.table, &field.row_id, &field.field, &field.effect_id)
+                        .map(|value| value.map(js_merge_effect))
                 })
                 $($awaiting)*
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_effect_page_read(
+            pub $($asyncness)* fn merge_effect_page_read(
                 &self,
-                request: JsCrdtEffectPageRead,
-            ) -> napi::Result<JsCrdtEffectPage> {
+                request: JsMergeEffectPageRead,
+            ) -> napi::Result<JsMergeEffectPage> {
                 let limit = usize::try_from(request.limit)
-                    .map_err(|_| napi::Error::from_reason("CRDT effect page limit must be nonnegative"))?;
-                let cursor = request.cursor.map(js_crdt_effect_cursor_into);
+                    .map_err(|_| napi::Error::from_reason("merge effect page limit must be nonnegative"))?;
+                let cursor = request.cursor.map(js_merge_effect_cursor_into);
                 self.run($($capture)* |store| {
                     store
-                        .crdt_effect_page_read_after(
+                        .merge_effect_page_read_after(
                             &request.table,
                             &request.row_id,
                             &request.field,
@@ -1238,23 +1238,23 @@ macro_rules! store_shared_impl {
                             cursor.as_ref(),
                             limit,
                         )
-                        .map(js_crdt_effect_page)
+                        .map(js_merge_effect_page)
                 })
                 $($awaiting)*
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_refusal_count(
+            pub $($asyncness)* fn merge_refusal_count(
                 &self,
-                field: JsCrdtFieldRef,
+                field: JsMergeFieldRef,
             ) -> napi::Result<i64> {
                 self.run($($capture)* |store| {
                     store
-                        .crdt_refusal_count(&field.table, &field.row_id, &field.field)
+                        .merge_refusal_count(&field.table, &field.row_id, &field.field)
                         .and_then(|count| {
                             i64::try_from(count).map_err(|_| {
                                 StorageError::Unsatisfiable(
-                                    "CRDT refusal count exceeds JavaScript integer range".into(),
+                                    "merge refusal count exceeds JavaScript integer range".into(),
                                 )
                             })
                         })
@@ -1263,158 +1263,158 @@ macro_rules! store_shared_impl {
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_refusal_get(
+            pub $($asyncness)* fn merge_refusal_get(
                 &self,
-                field: JsCrdtRefusalRef,
-            ) -> napi::Result<Option<JsCrdtRefusal>> {
-                let id = crdt_token(field.id);
+                field: JsMergeRefusalRef,
+            ) -> napi::Result<Option<JsMergeRefusal>> {
+                let id = merge_token(field.id);
                 self.run($($capture)* |store| {
                     store
-                        .crdt_refusal_get(&field.table, &field.row_id, &field.field, &id)
-                        .map(|value| value.map(js_crdt_refusal))
+                        .merge_refusal_get(&field.table, &field.row_id, &field.field, &id)
+                        .map(|value| value.map(js_merge_refusal))
                 })
                 $($awaiting)*
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_refusal_list(
+            pub $($asyncness)* fn merge_refusal_list(
                 &self,
-                request: JsCrdtFieldPageRead,
-            ) -> napi::Result<JsCrdtRefusalPage> {
+                request: JsMergeFieldPageRead,
+            ) -> napi::Result<JsMergeRefusalPage> {
                 let limit = usize::try_from(request.limit).map_err(|_| {
-                    napi::Error::from_reason("CRDT refusal page limit must be nonnegative")
+                    napi::Error::from_reason("merge refusal page limit must be nonnegative")
                 })?;
                 self.run($($capture)* |store| {
                     store
-                        .crdt_refusal_page_read(
+                        .merge_refusal_page_read(
                             &request.table,
                             &request.row_id,
                             &request.field,
                             limit,
                             request.cursor.as_deref(),
                         )
-                        .map(js_crdt_refusal_page)
+                        .map(js_merge_refusal_page)
                 })
                 $($awaiting)*
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_refusal_remove(
+            pub $($asyncness)* fn merge_refusal_remove(
                 &self,
-                field: JsCrdtRefusalRef,
+                field: JsMergeRefusalRef,
             ) -> napi::Result<bool> {
-                let id = crdt_token(field.id);
+                let id = merge_token(field.id);
                 self.run($($capture)* |store| {
-                    store.crdt_refusal_remove(&field.table, &field.row_id, &field.field, &id)
+                    store.merge_refusal_remove(&field.table, &field.row_id, &field.field, &id)
                 })
                 $($awaiting)*
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_change_list(
+            pub $($asyncness)* fn merge_change_list(
                 &self,
-                request: JsCrdtFieldPageRead,
-            ) -> napi::Result<JsCrdtChangePage> {
-                let limit = usize::try_from(request.limit).map_err(|_| napi::Error::from_reason("CRDT change page limit must be nonnegative"))?;
+                request: JsMergeFieldPageRead,
+            ) -> napi::Result<JsMergeChangePage> {
+                let limit = usize::try_from(request.limit).map_err(|_| napi::Error::from_reason("merge change page limit must be nonnegative"))?;
                 self.run($($capture)* |store| {
-                    store.crdt_tokenized_change_page_read(
+                    store.merge_tokenized_change_page_read(
                         &request.table, &request.row_id, &request.field, limit, request.cursor.as_deref(),
-                    ).map(js_crdt_change_page)
+                    ).map(js_merge_change_page)
                 })
                 $($awaiting)*
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_materialize_read(
+            pub $($asyncness)* fn merge_materialize_read(
                 &self,
                 table: String,
                 row_id: String,
-                ops: Option<Vec<JsCrdtOp>>,
-            ) -> napi::Result<Vec<JsCrdtMaterialization>> {
+                ops: Option<Vec<JsMergeOp>>,
+            ) -> napi::Result<Vec<JsMergeMaterialization>> {
                 let ops = ops
                     .unwrap_or_default()
                     .into_iter()
-                    .map(to_crdt_op)
+                    .map(to_merge_op)
                     .collect::<napi::Result<Vec<_>>>()?;
-                self.run($($capture)* |store| store.crdt_materialize_read(&table, &row_id, &ops))
+                self.run($($capture)* |store| store.merge_materialize_read(&table, &row_id, &ops))
                     $($awaiting)*
-                    .map(|values| values.into_iter().map(js_crdt_materialization).collect())
+                    .map(|values| values.into_iter().map(js_merge_materialization).collect())
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_value_read(
+            pub $($asyncness)* fn merge_value_read(
                 &self,
                 table: String,
                 row_id: String,
                 field: String,
-                ops: Option<Vec<JsCrdtOp>>,
+                ops: Option<Vec<JsMergeOp>>,
             ) -> napi::Result<Option<String>> {
                 let ops = ops
                     .unwrap_or_default()
                     .into_iter()
-                    .map(to_crdt_op)
+                    .map(to_merge_op)
                     .collect::<napi::Result<Vec<_>>>()?;
-                self.run($($capture)* |store| store.crdt_value_read(&table, &row_id, &field, &ops))
+                self.run($($capture)* |store| store.merge_value_read(&table, &row_id, &field, &ops))
                     $($awaiting)*
-                    .and_then(crdt_value_json)
+                    .and_then(merge_value_json)
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_observation_read(
+            pub $($asyncness)* fn merge_observation_read(
                 &self,
                 table: String,
                 row_id: String,
                 field: String,
             ) -> napi::Result<Option<String>> {
-                self.run($($capture)* |store| store.crdt_observation_read(&table, &row_id, &field))
+                self.run($($capture)* |store| store.merge_observation_read(&table, &row_id, &field))
                     $($awaiting)*
-                    .and_then(crdt_observation_json)
+                    .and_then(merge_observation_json)
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_materialized_read(
+            pub $($asyncness)* fn merge_materialized_read(
                 &self,
                 table: String,
                 row_id: String,
                 field: String,
                 request_json: String,
             ) -> napi::Result<Option<String>> {
-                let request = CrdtMaterializedReadRequest::from_json(&request_json).map_err(map_err)?;
+                let request = MergeMaterializedReadRequest::from_json(&request_json).map_err(map_err)?;
                 self.run($($capture)* |store| {
                     store
-                        .crdt_materialized_read(&table, &row_id, &field, request)
-                        .map(|result| result.map(storage::CrdtMaterializedReadResult::into_json))
+                        .merge_materialized_read(&table, &row_id, &field, request)
+                        .map(|result| result.map(storage::MergeMaterializedReadResult::into_json))
                 })
                 $($awaiting)*
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_field_visibility_encode(
+            pub $($asyncness)* fn merge_field_visibility_encode(
                 &self,
-                request: JsCrdtFieldAuthorRequest,
-                target_group: JsCrdtToken,
+                request: JsMergeFieldAuthorRequest,
+                target_group: JsMergeToken,
                 visible: bool,
-            ) -> napi::Result<JsCrdtVisibilityGroup> {
-                let request = crdt_field_author_request(request)?;
-                let target_group = crdt_token(target_group);
+            ) -> napi::Result<JsMergeVisibilityGroup> {
+                let request = merge_field_author_request(request)?;
+                let target_group = merge_token(target_group);
                 self.run($($capture)* |store| {
-                    store.crdt_field_visibility_encode(request, &target_group, visible)
+                    store.merge_field_visibility_encode(request, &target_group, visible)
                 })
                 $($awaiting)*
-                .map(js_crdt_visibility_group)
+                .map(js_merge_visibility_group)
             }
 
             #[napi]
-            pub $($asyncness)* fn crdt_field_author_execute(
+            pub $($asyncness)* fn merge_field_author_execute(
                 &self,
-                request: JsCrdtFieldAuthorRequest,
+                request: JsMergeFieldAuthorRequest,
                 plan: String,
-            ) -> napi::Result<JsCrdtAuthorExecution> {
-                let request = crdt_field_author_request(request)?;
-                let plan = storage::CrdtAuthorPlan::from_json(&plan).map_err(map_err)?;
-                self.run($($capture)* |store| store.crdt_field_author_execute(request, plan))
+            ) -> napi::Result<JsMergeAuthorExecution> {
+                let request = merge_field_author_request(request)?;
+                let plan = storage::MergeAuthorPlan::from_json(&plan).map_err(map_err)?;
+                self.run($($capture)* |store| store.merge_field_author_execute(request, plan))
                     $($awaiting)*
-                    .map(js_crdt_author_execution)
+                    .map(js_merge_author_execution)
             }
 
             #[napi]
@@ -2703,26 +2703,26 @@ impl RemoteStore for NapiRemoteStore {
         self.run_write(move |store| store.remote_settlement_write(&settlement))
     }
 
-    fn crdt_manifest_read(
+    fn merge_manifest_read(
         &self,
         table: &str,
         id: &str,
         field: &str,
-    ) -> Result<Option<storage::CrdtFieldManifest>, StorageError> {
+    ) -> Result<Option<storage::MergeFieldManifest>, StorageError> {
         let table = table.to_owned();
         let id = id.to_owned();
         let field = field.to_owned();
-        self.run(move |store| store.crdt_manifest_read(&table, &id, &field))
+        self.run(move |store| store.merge_manifest_read(&table, &id, &field))
     }
 
-    fn crdt_materialize_read(
+    fn merge_materialize_read(
         &self,
         table: &str,
         id: &str,
-    ) -> Result<Vec<storage::CrdtMaterialization>, StorageError> {
+    ) -> Result<Vec<storage::MergeMaterialization>, StorageError> {
         let table = table.to_owned();
         let id = id.to_owned();
-        self.run(move |store| store.crdt_materialize_read(&table, &id, &[]))
+        self.run(move |store| store.merge_materialize_read(&table, &id, &[]))
     }
 
     fn remote_page_write(
@@ -3147,55 +3147,55 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-fn crdt_field_kind(kind: &str) -> napi::Result<CrdtFieldKind> {
+fn merge_field_kind(kind: &str) -> napi::Result<MergeFieldKind> {
     match kind {
-        "count" => Ok(CrdtFieldKind::Count),
-        "doc" => Ok(CrdtFieldKind::Doc),
-        "set" => Ok(CrdtFieldKind::Set),
-        "text" => Ok(CrdtFieldKind::Text),
-        _ => Err(napi::Error::from_reason("unknown CRDT field kind")),
+        "count" => Ok(MergeFieldKind::Count),
+        "doc" => Ok(MergeFieldKind::Doc),
+        "set" => Ok(MergeFieldKind::Set),
+        "text" => Ok(MergeFieldKind::Text),
+        _ => Err(napi::Error::from_reason("unknown merge field kind")),
     }
 }
 
-fn crdt_field_author_request(
-    request: JsCrdtFieldAuthorRequest,
-) -> napi::Result<CrdtFieldAuthorRequest> {
-    Ok(CrdtFieldAuthorRequest {
+fn merge_field_author_request(
+    request: JsMergeFieldAuthorRequest,
+) -> napi::Result<MergeFieldAuthorRequest> {
+    Ok(MergeFieldAuthorRequest {
         table: request.table,
         row_id: request.row_id,
         field: request.field,
-        kind: crdt_field_kind(&request.kind)?,
+        kind: merge_field_kind(&request.kind)?,
     })
 }
 
-fn crdt_token(value: JsCrdtToken) -> CrdtToken {
-    CrdtToken {
+fn merge_token(value: JsMergeToken) -> MergeToken {
+    MergeToken {
         bytes: value.bytes.to_vec(),
         key: value.key,
     }
 }
 
-fn js_crdt_token(value: CrdtToken) -> JsCrdtToken {
-    JsCrdtToken {
+fn js_merge_token(value: MergeToken) -> JsMergeToken {
+    JsMergeToken {
         bytes: Uint8Array::from(value.bytes),
         key: value.key,
     }
 }
 
-fn js_crdt_author_execution(value: storage::CrdtAuthorExecution) -> JsCrdtAuthorExecution {
-    JsCrdtAuthorExecution {
-        group_id: js_crdt_token(value.group_id),
+fn js_merge_author_execution(value: storage::MergeAuthorExecution) -> JsMergeAuthorExecution {
+    JsMergeAuthorExecution {
+        group_id: js_merge_token(value.group_id),
         result: value.result.to_string(),
         update: value.update.into(),
     }
 }
 
-fn js_crdt_visibility_group(group: CrdtVisibilityGroup) -> JsCrdtVisibilityGroup {
+fn js_merge_visibility_group(group: MergeVisibilityGroup) -> JsMergeVisibilityGroup {
     let group_id = group.group_id.clone();
     let operation_id = group.operation_id.clone();
-    JsCrdtVisibilityGroup {
-        group_id: js_crdt_token(group_id),
-        operation_id: js_crdt_token(operation_id),
+    JsMergeVisibilityGroup {
+        group_id: js_merge_token(group_id),
+        operation_id: js_merge_token(operation_id),
         update: group.into_update().into(),
     }
 }
@@ -3224,11 +3224,11 @@ fn to_schema(schema: JsSchema) -> napi::Result<StoreSchema> {
                 }
             },
             columns,
-            crdt_fields: t
-                .crdt_fields
+            merge_fields: t
+                .merge_fields
                 .unwrap_or_default()
                 .into_iter()
-                .map(to_crdt_field)
+                .map(to_merge_field)
                 .collect::<napi::Result<Vec<_>>>()?,
             local_fields: t
                 .local_fields
@@ -3326,9 +3326,9 @@ fn json_i64(value: &serde_json::Value, field: &str) -> napi::Result<i64> {
         .ok_or_else(|| napi::Error::from_reason(format!("missing integer field {field}")))
 }
 
-fn to_crdt_field(field: JsCrdtField) -> napi::Result<CrdtFieldDef> {
-    let kind = crdt_field_kind(&field.kind)?;
-    Ok(CrdtFieldDef {
+fn to_merge_field(field: JsMergeField) -> napi::Result<MergeFieldDef> {
+    let kind = merge_field_kind(&field.kind)?;
+    Ok(MergeFieldDef {
         field: field.field,
         kind,
         optional: field.optional.unwrap_or(false),
@@ -3373,7 +3373,7 @@ fn to_read_spec(spec: JsReadSpec) -> napi::Result<ReadSpec> {
             .resume_after_key
             .map(|values| values.into_iter().map(to_value).collect())
             .transpose()?,
-        crdt: spec.crdt,
+        merge: spec.merge,
     })
 }
 
@@ -3412,8 +3412,8 @@ fn to_bound(bound: JsBound) -> napi::Result<Bound> {
 
 fn to_write_batch(batch: JsWriteBatch) -> napi::Result<WriteBatch> {
     let JsWriteBatch {
-        crdt_ops,
-        crdt_restores,
+        merge_ops,
+        merge_restores,
         data_only_ids,
         deletes,
         local_field_writes,
@@ -3470,15 +3470,15 @@ fn to_write_batch(batch: JsWriteBatch) -> napi::Result<WriteBatch> {
                 field: delete.field,
             })
             .collect(),
-        crdt_ops: crdt_ops
+        merge_ops: merge_ops
             .unwrap_or_default()
             .into_iter()
-            .map(to_crdt_op)
+            .map(to_merge_op)
             .collect::<napi::Result<Vec<_>>>()?,
-        crdt_restores: crdt_restores
+        merge_restores: merge_restores
             .unwrap_or_default()
             .into_iter()
-            .map(to_crdt_restore)
+            .map(to_merge_restore)
             .collect::<napi::Result<Vec<_>>>()?,
         fresh_ids: fresh_ids
             .unwrap_or_default()
@@ -3511,54 +3511,54 @@ fn to_write_batch(batch: JsWriteBatch) -> napi::Result<WriteBatch> {
     })
 }
 
-fn to_crdt_op(op: JsCrdtOp) -> napi::Result<CrdtOp> {
+fn to_merge_op(op: JsMergeOp) -> napi::Result<MergeOp> {
     let operation = match op.kind.as_str() {
-        "count.add" => CrdtOperation::CountAdd {
+        "count.add" => MergeOperation::CountAdd {
             delta: op
                 .delta
-                .ok_or_else(|| napi::Error::from_reason("count.add CRDT op missing delta"))?,
+                .ok_or_else(|| napi::Error::from_reason("count.add merge op missing delta"))?,
         },
-        "merge.apply" => CrdtOperation::MergeApply {
+        "merge.apply" => MergeOperation::MergeApply {
             update: op
                 .update
-                .ok_or_else(|| napi::Error::from_reason("merge.apply CRDT op missing update"))?
+                .ok_or_else(|| napi::Error::from_reason("merge.apply merge op missing update"))?
                 .to_vec(),
         },
-        "set.add" => CrdtOperation::SetAdd {
+        "set.add" => MergeOperation::SetAdd {
             value_json: op
                 .value_json
-                .ok_or_else(|| napi::Error::from_reason("set.add CRDT op missing valueJson"))?,
+                .ok_or_else(|| napi::Error::from_reason("set.add merge op missing valueJson"))?,
         },
-        "set.delete" => CrdtOperation::SetDelete {
+        "set.delete" => MergeOperation::SetDelete {
             value_json: op
                 .value_json
-                .ok_or_else(|| napi::Error::from_reason("set.delete CRDT op missing valueJson"))?,
+                .ok_or_else(|| napi::Error::from_reason("set.delete merge op missing valueJson"))?,
         },
-        "text.splice" => CrdtOperation::TextSplice {
+        "text.splice" => MergeOperation::TextSplice {
             index: op
                 .index
-                .ok_or_else(|| napi::Error::from_reason("text.splice CRDT op missing index"))?,
+                .ok_or_else(|| napi::Error::from_reason("text.splice merge op missing index"))?,
             delete: op
                 .delete
-                .ok_or_else(|| napi::Error::from_reason("text.splice CRDT op missing delete"))?,
+                .ok_or_else(|| napi::Error::from_reason("text.splice merge op missing delete"))?,
             insert: op
                 .insert
-                .ok_or_else(|| napi::Error::from_reason("text.splice CRDT op missing insert"))?,
+                .ok_or_else(|| napi::Error::from_reason("text.splice merge op missing insert"))?,
         },
         other => {
             return Err(napi::Error::from_reason(format!(
-                "invalid CRDT op kind: {other}"
+                "invalid merge op kind: {other}"
             )));
         }
     };
-    Ok(CrdtOp {
+    Ok(MergeOp {
         field: op.field,
         seed: op
             .seed_json
             .map(|seed| serde_json::from_str(&seed))
             .transpose()
             .map_err(|error| {
-                napi::Error::from_reason(format!("invalid CRDT seed JSON: {error}"))
+                napi::Error::from_reason(format!("invalid merge seed JSON: {error}"))
             })?,
         operation,
         row: RowKey {
@@ -3568,22 +3568,22 @@ fn to_crdt_op(op: JsCrdtOp) -> napi::Result<CrdtOp> {
     })
 }
 
-fn to_crdt_restore(restore: JsCrdtRestore) -> napi::Result<CrdtRestore> {
-    let kind = CrdtFieldKind::parse_wire(&restore.kind).ok_or_else(|| {
-        napi::Error::from_reason(format!("invalid CRDT restore kind: {}", restore.kind))
+fn to_merge_restore(restore: JsMergeRestore) -> napi::Result<MergeRestore> {
+    let kind = MergeFieldKind::parse_wire(&restore.kind).ok_or_else(|| {
+        napi::Error::from_reason(format!("invalid merge restore kind: {}", restore.kind))
     })?;
     let clear = restore.clear.unwrap_or(false);
     if clear && (restore.bytes.is_some() || restore.hash.is_some()) {
         return Err(napi::Error::from_reason(
-            "cleared CRDT restore cannot include checkpoint bytes",
+            "cleared merge restore cannot include checkpoint bytes",
         ));
     }
     if !clear && (restore.bytes.is_none() || restore.hash.is_none()) {
         return Err(napi::Error::from_reason(
-            "CRDT restore requires checkpoint bytes and hash",
+            "merge restore requires checkpoint bytes and hash",
         ));
     }
-    Ok(CrdtRestore {
+    Ok(MergeRestore {
         row: RowKey {
             table: restore.table,
             document_id: restore.id,
@@ -3788,12 +3788,12 @@ fn js_commit_result(result: CommitResult, include_changes: bool) -> JsCommitResu
         commit_seq: result.commit_seq,
         wal_checkpoint_due: result.wal_checkpoint_due,
         commit_ts: result.commit_ts.map(|timestamp| timestamp.to_string()),
-        crdt_ops: result.crdt_ops.into_iter().map(js_crdt_wire_op).collect(),
+        merge_ops: result.merge_ops.into_iter().map(js_merge_wire_op).collect(),
     }
 }
 
-fn js_crdt_wire_op(op: CrdtWireOp) -> JsCrdtWireOp {
-    JsCrdtWireOp {
+fn js_merge_wire_op(op: MergeWireOp) -> JsMergeWireOp {
+    JsMergeWireOp {
         effect_id: op.effect_id,
         actor_id: op.actor_id,
         table: op.table,
@@ -3806,8 +3806,8 @@ fn js_crdt_wire_op(op: CrdtWireOp) -> JsCrdtWireOp {
     }
 }
 
-fn js_crdt_manifest(value: CrdtFieldManifest) -> JsCrdtManifest {
-    JsCrdtManifest {
+fn js_merge_manifest(value: MergeFieldManifest) -> JsMergeManifest {
+    JsMergeManifest {
         table: value.table,
         row_id: value.row_id,
         field: value.field,
@@ -3827,8 +3827,8 @@ fn js_crdt_manifest(value: CrdtFieldManifest) -> JsCrdtManifest {
     }
 }
 
-fn js_crdt_checkpoint(value: CrdtCheckpoint) -> JsCrdtCheckpoint {
-    JsCrdtCheckpoint {
+fn js_merge_checkpoint(value: MergeCheckpoint) -> JsMergeCheckpoint {
+    JsMergeCheckpoint {
         table: value.table,
         row_id: value.row_id,
         field: value.field,
@@ -3841,8 +3841,8 @@ fn js_crdt_checkpoint(value: CrdtCheckpoint) -> JsCrdtCheckpoint {
     }
 }
 
-fn js_crdt_effect(value: CrdtEffectRecord) -> JsCrdtEffect {
-    JsCrdtEffect {
+fn js_merge_effect(value: MergeEffectRecord) -> JsMergeEffect {
+    JsMergeEffect {
         effect_id: value.effect_id,
         actor_id: value.actor_id,
         table: value.table,
@@ -3859,63 +3859,63 @@ fn js_crdt_effect(value: CrdtEffectRecord) -> JsCrdtEffect {
     }
 }
 
-fn js_crdt_effect_cursor(value: CrdtEffectCursor) -> JsCrdtEffectCursor {
-    JsCrdtEffectCursor {
+fn js_merge_effect_cursor(value: MergeEffectCursor) -> JsMergeEffectCursor {
+    JsMergeEffectCursor {
         created_time: value.created_time,
         effect_id: value.effect_id,
         cursor: value.cursor,
     }
 }
 
-fn js_crdt_effect_cursor_into(value: JsCrdtEffectCursor) -> CrdtEffectCursor {
-    CrdtEffectCursor {
+fn js_merge_effect_cursor_into(value: JsMergeEffectCursor) -> MergeEffectCursor {
+    MergeEffectCursor {
         created_time: value.created_time,
         effect_id: value.effect_id,
         cursor: value.cursor,
     }
 }
 
-fn js_crdt_effect_page(value: CrdtEffectPage) -> JsCrdtEffectPage {
-    JsCrdtEffectPage {
-        entries: value.entries.into_iter().map(js_crdt_effect).collect(),
-        cursor: value.cursor.map(js_crdt_effect_cursor),
+fn js_merge_effect_page(value: MergeEffectPage) -> JsMergeEffectPage {
+    JsMergeEffectPage {
+        entries: value.entries.into_iter().map(js_merge_effect).collect(),
+        cursor: value.cursor.map(js_merge_effect_cursor),
         is_done: value.is_done,
     }
 }
 
-fn js_crdt_refusal(value: CrdtRefusal) -> JsCrdtRefusal {
-    JsCrdtRefusal {
-        id: js_crdt_token(value.id),
+fn js_merge_refusal(value: MergeRefusal) -> JsMergeRefusal {
+    JsMergeRefusal {
+        id: js_merge_token(value.id),
         code: value.code.as_wire().to_owned(),
-        cause: JsCrdtRefusalCause {
+        cause: JsMergeRefusalCause {
             code: value.cause.code,
             message: value.cause.message,
         },
     }
 }
 
-fn js_crdt_refusal_page(value: CrdtRefusalPage) -> JsCrdtRefusalPage {
-    JsCrdtRefusalPage {
-        page: value.page.into_iter().map(js_crdt_refusal).collect(),
+fn js_merge_refusal_page(value: MergeRefusalPage) -> JsMergeRefusalPage {
+    JsMergeRefusalPage {
+        page: value.page.into_iter().map(js_merge_refusal).collect(),
         is_done: value.is_done,
         continue_cursor: value.continue_cursor,
     }
 }
 
-fn js_crdt_change_page(value: storage::CrdtTokenizedChangePage) -> JsCrdtChangePage {
-    JsCrdtChangePage {
+fn js_merge_change_page(value: storage::MergeTokenizedChangePage) -> JsMergeChangePage {
+    JsMergeChangePage {
         page: value
             .page
             .into_iter()
-            .map(|item| serde_json::to_value(item).expect("tokenized CRDT change serializes"))
+            .map(|item| serde_json::to_value(item).expect("tokenized merge change serializes"))
             .collect(),
         is_done: value.is_done,
         continue_cursor: value.continue_cursor,
     }
 }
 
-fn js_crdt_materialization(value: CrdtMaterialization) -> JsCrdtMaterialization {
-    JsCrdtMaterialization {
+fn js_merge_materialization(value: MergeMaterialization) -> JsMergeMaterialization {
+    JsMergeMaterialization {
         field: value.field,
         kind: value.kind.as_wire().to_owned(),
         bytes: value.bytes.into(),
@@ -3927,16 +3927,16 @@ fn js_crdt_materialization(value: CrdtMaterialization) -> JsCrdtMaterialization 
     clippy::unnecessary_wraps,
     reason = "the shared native and wasm method body composes storage results with this converter"
 )]
-fn crdt_value_json(value: Option<CrdtProjectedValue>) -> napi::Result<Option<String>> {
-    Ok(value.map(CrdtProjectedValue::into_json))
+fn merge_value_json(value: Option<MergeProjectedValue>) -> napi::Result<Option<String>> {
+    Ok(value.map(MergeProjectedValue::into_json))
 }
 
 #[expect(
     clippy::unnecessary_wraps,
     reason = "the shared native and wasm method body composes storage results with this converter"
 )]
-fn crdt_observation_json(value: Option<CrdtObservation>) -> napi::Result<Option<String>> {
-    Ok(value.map(CrdtObservation::into_json))
+fn merge_observation_json(value: Option<MergeObservation>) -> napi::Result<Option<String>> {
+    Ok(value.map(MergeObservation::into_json))
 }
 
 fn js_row_change(change: RowChange) -> JsRowChange {
@@ -4307,7 +4307,7 @@ mod tests {
 
     #[test]
     fn node_serializes_a_deep_projected_tree_without_recursive_serde() {
-        let encoded = super::crdt_value_json(Some(storage::CrdtProjectedValue::from_json(
+        let encoded = super::merge_value_json(Some(storage::MergeProjectedValue::from_json(
             deep_tree(2048),
         )))
         .expect("serialization succeeds")
@@ -4318,8 +4318,8 @@ mod tests {
 
         let mut table = serde_json::Map::new();
         table.insert("generated".to_owned(), deep_tree(2048));
-        let observation = super::crdt_observation_json(Some(storage::CrdtObservation {
-            kind: storage::CrdtFieldKind::Doc,
+        let observation = super::merge_observation_json(Some(storage::MergeObservation {
+            kind: storage::MergeFieldKind::Doc,
             epoch: 7,
             version: 11,
             observation: serde_json::Value::Object(table),
@@ -4416,10 +4416,10 @@ mod tests {
     }
 
     #[test]
-    fn native_remote_store_reads_a_crdt_manifest_from_storage() {
+    fn native_remote_store_reads_a_merge_manifest_from_storage() {
         use remote::RemoteStore as _;
 
-        let path = storage::testkit::tmp_path("node_remote_crdt_manifest.db");
+        let path = storage::testkit::tmp_path("node_remote_merge_manifest.db");
         let thread_path = path.clone();
         let (jobs, work) = std::sync::mpsc::channel::<super::Job>();
         let thread = std::thread::spawn(move || {
@@ -4438,14 +4438,14 @@ mod tests {
         remote
             .run(|store| {
                 store.setup(&storage::testkit::schema())?;
-                let _ = store.crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
+                let _ = store.merge_repository_intent_apply(&storage::MergeRepositoryIntent {
                     effect_id: "seed".to_owned(),
-                    actor_id: storage::crdt::SEED_ACTOR_ID.to_owned(),
+                    actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
                     table: "issues".to_owned(),
                     row_id: "row-1".to_owned(),
                     field: "body".to_owned(),
-                    kind: storage::CrdtFieldKind::Text,
-                    intent: storage::CrdtRepositoryIntentKind::Initializer {
+                    kind: storage::MergeFieldKind::Text,
+                    intent: storage::MergeRepositoryIntentKind::Initializer {
                         value: serde_json::json!("hello"),
                     },
                     created_time: 1,
@@ -4455,11 +4455,11 @@ mod tests {
             .expect("test field repository should initialize");
 
         let manifest = remote
-            .crdt_manifest_read("issues", "row-1", "body")
-            .expect("native remote store should read CRDT manifests")
+            .merge_manifest_read("issues", "row-1", "body")
+            .expect("native remote store should read merge manifests")
             .expect("the seeded field has a manifest");
 
-        assert_eq!(manifest.kind, storage::CrdtFieldKind::Text);
+        assert_eq!(manifest.kind, storage::MergeFieldKind::Text);
 
         drop(remote);
         thread.join().expect("storage thread should stop");
@@ -4478,7 +4478,7 @@ mod tests {
                     name: "status".into(),
                     field: None,
                 }],
-                crdt_fields: Vec::new(),
+                merge_fields: Vec::new(),
                 document: None,
                 indexes: vec![IndexDef {
                     name: "by_status".into(),
@@ -4506,7 +4506,7 @@ mod tests {
             subscription: "issues:list:{}".into(),
             members,
             projections,
-            crdt: Vec::new(),
+            merge: Vec::new(),
             blobs: Vec::new(),
             cursor: None,
             received_time,
@@ -4607,7 +4607,7 @@ mod tests {
                         server_document_id: server_id.into(),
                         table: "issues".into(),
                     }],
-                    crdt: None,
+                    merge: None,
                 },
             })
             .unwrap()
@@ -4798,7 +4798,7 @@ mod tests {
             cursor: optional_text(value, "cursor"),
             resume_after_key: optional_list(value, "resumeAfterKey")
                 .map(|values| values.iter().map(js_scalar).collect()),
-            crdt: optional_list(value, "crdt").map(|values| {
+            merge: optional_list(value, "merge").map(|values| {
                 values
                     .iter()
                     .filter_map(|entry| entry.as_str().map(str::to_owned))
@@ -4821,8 +4821,8 @@ mod tests {
             deletes: map(list(value, "deletes")?, js_delete)?,
             local_field_writes: optional_map(value, "localFieldWrites", js_local_field_write)?,
             local_field_deletes: optional_map(value, "localFieldDeletes", js_local_field_delete)?,
-            crdt_ops: optional_map(value, "crdtOps", js_crdt_op)?,
-            crdt_restores: optional_map(value, "crdtRestores", js_crdt_restore)?,
+            merge_ops: optional_map(value, "mergeOps", js_merge_op)?,
+            merge_restores: optional_map(value, "mergeRestores", js_merge_restore)?,
             fresh_ids: optional_map(value, "freshIds", js_delete)?,
             data_only_ids: optional_map(value, "dataOnlyIds", js_delete)?,
             id_mappings: optional_map(value, "idMappings", js_id_mapping)?,
@@ -4878,8 +4878,8 @@ mod tests {
         })
     }
 
-    fn js_crdt_op(value: &serde_json::Value) -> napi::Result<super::JsCrdtOp> {
-        Ok(super::JsCrdtOp {
+    fn js_merge_op(value: &serde_json::Value) -> napi::Result<super::JsMergeOp> {
+        Ok(super::JsMergeOp {
             table: text(value, "table")?,
             id: text(value, "id")?,
             field: text(value, "field")?,
@@ -4894,8 +4894,8 @@ mod tests {
         })
     }
 
-    fn js_crdt_restore(value: &serde_json::Value) -> napi::Result<super::JsCrdtRestore> {
-        Ok(super::JsCrdtRestore {
+    fn js_merge_restore(value: &serde_json::Value) -> napi::Result<super::JsMergeRestore> {
+        Ok(super::JsMergeRestore {
             table: text(value, "table")?,
             id: text(value, "id")?,
             field: text(value, "field")?,
@@ -4944,8 +4944,8 @@ mod tests {
             name: text(value, "name")?,
             placement: text(value, "placement")?,
             columns: map(list(value, "columns")?, js_column)?,
-            crdt_fields: optional_list(value, "crdtFields")
-                .map(|values| map(values, js_crdt_field))
+            merge_fields: optional_list(value, "mergeFields")
+                .map(|values| map(values, js_merge_field))
                 .transpose()?,
             local_fields: optional_list(value, "localFields")
                 .map(|values| map(values, js_local_field))
@@ -4969,8 +4969,8 @@ mod tests {
         })
     }
 
-    fn js_crdt_field(value: &serde_json::Value) -> napi::Result<super::JsCrdtField> {
-        Ok(super::JsCrdtField {
+    fn js_merge_field(value: &serde_json::Value) -> napi::Result<super::JsMergeField> {
+        Ok(super::JsMergeField {
             field: text(value, "field")?,
             kind: text(value, "kind")?,
             optional: value.get("optional").and_then(serde_json::Value::as_bool),
@@ -5172,7 +5172,7 @@ mod tests {
     }
 
     fn assert_commit_result_converter(corpus: &serde_json::Value) {
-        let intent = corpus["commit"]["result"]["crdtOps"][0]["intentJson"]
+        let intent = corpus["commit"]["result"]["mergeOps"][0]["intentJson"]
             .as_str()
             .expect("intent JSON");
         let commit = super::js_commit_result(
@@ -5182,13 +5182,13 @@ mod tests {
                 changed_tables: vec!["documents".to_owned()],
                 changes: Vec::new(),
                 wal_checkpoint_due: false,
-                crdt_ops: vec![storage::CrdtWireOp {
+                merge_ops: vec![storage::MergeWireOp {
                     effect_id: "effect:1".to_owned(),
                     actor_id: "00000000000000000000000000000001".to_owned(),
                     table: "documents".to_owned(),
                     row_id: "documents:1".to_owned(),
                     field: "body".to_owned(),
-                    kind: storage::CrdtFieldKind::Text,
+                    kind: storage::MergeFieldKind::Text,
                     payload: vec![1, 2, 3],
                     hash: "hash:1".to_owned(),
                     intent: serde_json::from_str(intent).expect("intent is JSON"),
@@ -5207,28 +5207,28 @@ mod tests {
         );
         assert_eq!(commit.commit_seq, 2);
         assert_eq!(commit.commit_ts.as_deref(), Some("2"));
-        assert_eq!(commit.crdt_ops[0].kind, "text");
-        assert_eq!(commit.crdt_ops[0].payload, "AQID");
-        assert_eq!(commit.crdt_ops[0].hash, "hash:1");
+        assert_eq!(commit.merge_ops[0].kind, "text");
+        assert_eq!(commit.merge_ops[0].payload, "AQID");
+        assert_eq!(commit.merge_ops[0].hash, "hash:1");
         assert_eq!(
-            serde_json::from_str::<serde_json::Value>(&commit.crdt_ops[0].intent_json)
+            serde_json::from_str::<serde_json::Value>(&commit.merge_ops[0].intent_json)
                 .expect("native intent JSON"),
             serde_json::from_str::<serde_json::Value>(intent).expect("fixture intent is JSON")
         );
     }
 
     fn assert_manifest_converter(corpus: &serde_json::Value) {
-        let manifest = super::js_crdt_manifest(storage::CrdtFieldManifest {
+        let manifest = super::js_merge_manifest(storage::MergeFieldManifest {
             table: "documents".to_owned(),
             row_id: "documents:1".to_owned(),
             field: "body".to_owned(),
-            kind: storage::CrdtFieldKind::Text,
+            kind: storage::MergeFieldKind::Text,
             epoch: 2,
             version: 2,
             frontier: vec![1, 2],
             accepted_frontier: vec![3],
             accepted_cursor: None,
-            checkpoint: Some(storage::CrdtCheckpointRef {
+            checkpoint: Some(storage::MergeCheckpointRef {
                 hash: "checkpoint:1".to_owned(),
                 through_cursor: None,
             }),
@@ -5238,7 +5238,7 @@ mod tests {
         assert_eq!(manifest.field, "body");
         assert_eq!(
             manifest.kind,
-            corpus["crdt"]["manifest"]["kind"]
+            corpus["merge"]["manifest"]["kind"]
                 .as_str()
                 .expect("manifest kind")
         );
@@ -5248,26 +5248,26 @@ mod tests {
         assert_eq!(manifest.accepted_frontier.to_vec(), [3]);
         assert_eq!(
             manifest.checkpoint_hash.as_deref(),
-            corpus["crdt"]["manifest"]["checkpoint"]["hash"].as_str()
+            corpus["merge"]["manifest"]["checkpoint"]["hash"].as_str()
         );
     }
 
     fn assert_effect_converter(corpus: &serde_json::Value) {
-        let intent = corpus["crdt"]["effect"]["intentJson"]
+        let intent = corpus["merge"]["effect"]["intentJson"]
             .as_str()
             .expect("effect intent JSON");
-        let effect = super::js_crdt_effect(storage::CrdtEffectRecord {
+        let effect = super::js_merge_effect(storage::MergeEffectRecord {
             effect_id: "effect:1".to_owned(),
             actor_id: None,
             table: "documents".to_owned(),
             row_id: "documents:1".to_owned(),
             field: "body".to_owned(),
-            kind: storage::CrdtFieldKind::Text,
+            kind: storage::MergeFieldKind::Text,
             epoch: 2,
             payload: vec![1, 2, 3],
             hash: "hash:1".to_owned(),
             intent: Some(serde_json::from_str(intent).expect("effect intent is JSON")),
-            status: storage::CrdtEffectStatus::Applied,
+            status: storage::MergeEffectStatus::Applied,
             append_cursor: None,
             created_time: 3,
         });
@@ -5277,7 +5277,7 @@ mod tests {
         assert_eq!(effect.actor_id, None);
         assert_eq!(
             effect.status,
-            corpus["crdt"]["effect"]["status"]
+            corpus["merge"]["effect"]["status"]
                 .as_str()
                 .expect("effect status")
         );
@@ -5297,13 +5297,13 @@ mod tests {
     }
 
     fn assert_refusal_and_materialization_converters(corpus: &serde_json::Value) {
-        let refusal = super::js_crdt_refusal(storage::CrdtRefusal {
-            id: storage::CrdtToken {
+        let refusal = super::js_merge_refusal(storage::MergeRefusal {
+            id: storage::MergeToken {
                 bytes: vec![4, 5],
                 key: "group:1".to_owned(),
             },
-            code: storage::CrdtGroupRejectionCode::StaleEpoch,
-            cause: storage::CrdtRecoveryCause {
+            code: storage::MergeGroupRejectionCode::StaleEpoch,
+            cause: storage::MergeRecoveryCause {
                 code: None,
                 message: "stale epoch".to_owned(),
             },
@@ -5312,34 +5312,34 @@ mod tests {
         assert_eq!(refusal.id.key, "group:1");
         assert_eq!(
             refusal.code,
-            corpus["crdt"]["refusal"]["code"]
+            corpus["merge"]["refusal"]["code"]
                 .as_str()
                 .expect("refusal code")
         );
         assert_eq!(
             refusal.cause.message,
-            corpus["crdt"]["refusal"]["cause"]["message"]
+            corpus["merge"]["refusal"]["cause"]["message"]
                 .as_str()
                 .expect("refusal message")
         );
 
-        let materialized = super::js_crdt_materialization(storage::CrdtMaterialization {
+        let materialized = super::js_merge_materialization(storage::MergeMaterialization {
             field: "body".to_owned(),
-            kind: storage::CrdtFieldKind::Text,
+            kind: storage::MergeFieldKind::Text,
             bytes: vec![1, 2],
             hash: "materialized:1".to_owned(),
         });
         assert_eq!(materialized.field, "body");
         assert_eq!(
             materialized.kind,
-            corpus["crdt"]["materialization"][0]["kind"]
+            corpus["merge"]["materialization"][0]["kind"]
                 .as_str()
                 .expect("materialized kind")
         );
         assert_eq!(materialized.bytes.to_vec(), [1, 2]);
         assert_eq!(
             materialized.hash,
-            corpus["crdt"]["materialization"][0]["hash"]
+            corpus["merge"]["materialization"][0]["hash"]
                 .as_str()
                 .expect("materialized hash")
         );

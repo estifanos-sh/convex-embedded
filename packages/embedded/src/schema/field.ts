@@ -1,5 +1,5 @@
 import { hashValue } from "../lib/hash";
-import type { EmbeddedCrdtKind } from "./meta";
+import type { EmbeddedMergeKind } from "./meta";
 
 const STALE_TEXT_BASE_ERROR_NAME = "ConvexEmbeddedStaleTextBaseError";
 
@@ -45,8 +45,8 @@ export function hasUnpairedSurrogate(text: string): boolean {
 export function assertIntentField(
   table: string,
   field: string,
-  kind: EmbeddedCrdtKind,
-  declared: EmbeddedCrdtKind | undefined,
+  kind: EmbeddedMergeKind,
+  declared: EmbeddedMergeKind | undefined,
 ): void {
   if (declared === undefined) throw new Error(`${table}.${field} is not an embedded ${kind} field`);
   if (declared !== kind) throw new Error(`${table}.${field} is embedded ${declared}, not ${kind}`);
@@ -58,7 +58,7 @@ export function assertFiniteDelta(table: string, field: string, delta: number): 
   }
 }
 
-export function emptyCrdtValue(kind: EmbeddedCrdtKind): "" | 0 | [] | Record<string, never> {
+export function emptyMergeValue(kind: EmbeddedMergeKind): "" | 0 | [] | Record<string, never> {
   switch (kind) {
     case "text":
       return "";
@@ -71,8 +71,8 @@ export function emptyCrdtValue(kind: EmbeddedCrdtKind): "" | 0 | [] | Record<str
   }
 }
 
-export function withEmptyCrdtValues<T extends Record<string, unknown>>(
-  required: ReadonlyMap<string, EmbeddedCrdtKind> | undefined,
+export function withEmptyMergeValues<T extends Record<string, unknown>>(
+  required: ReadonlyMap<string, EmbeddedMergeKind> | undefined,
   values: T,
 ): T {
   if (required === undefined || required.size === 0) return values;
@@ -80,7 +80,7 @@ export function withEmptyCrdtValues<T extends Record<string, unknown>>(
   for (const [field, kind] of required) {
     if (filled[field] !== undefined) continue;
     if (filled === values) filled = { ...values };
-    filled[field] = emptyCrdtValue(kind);
+    filled[field] = emptyMergeValue(kind);
   }
   return filled as T;
 }

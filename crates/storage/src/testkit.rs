@@ -3,10 +3,10 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::crdt::CrdtField;
+use crate::field::MergeField;
 use crate::{
-    ColValue, ColumnDef, CommitOptions, CommitResult, CountSpec, CrdtFieldKind,
-    CrdtMaterializedReadRequest, CrdtMaterializedReadResult, DocWrite, EmbeddedStore, IndexDef,
+    ColValue, ColumnDef, CommitOptions, CommitResult, CountSpec, MergeFieldKind,
+    MergeMaterializedReadRequest, MergeMaterializedReadResult, DocWrite, EmbeddedStore, IndexDef,
     MigrationCandidate, Page, ReadSpec, RevState, StorageError, StoreSchema, TableDef,
     TablePlacement, WriteBatch,
 };
@@ -59,45 +59,45 @@ pub fn cutover_migration(
     store.migration_cutover(schema, generation)
 }
 
-pub fn crdt_lineage_ensure(
+pub fn merge_lineage_ensure(
     store: &EmbeddedStore,
     table: &str,
     row_id: &str,
     field: &str,
 ) -> Result<merge::checkpoint::CausalScope, StorageError> {
-    store.crdt_lineage_ensure(table, row_id, field)
+    store.merge_lineage_ensure(table, row_id, field)
 }
 
-pub fn crdt_lineage_read(
+pub fn merge_lineage_read(
     store: &EmbeddedStore,
     table: &str,
     row_id: &str,
     field: &str,
 ) -> Result<Option<merge::checkpoint::CausalScope>, StorageError> {
-    store.crdt_lineage_read(table, row_id, field)
+    store.merge_lineage_read(table, row_id, field)
 }
 
-pub fn crdt_lineage_rekey(
+pub fn merge_lineage_rekey(
     store: &EmbeddedStore,
     table: &str,
     from: &str,
     to: &str,
 ) -> Result<(), StorageError> {
-    store.crdt_lineage_rekey_for_testkit(table, from, to)
+    store.merge_lineage_rekey_for_testkit(table, from, to)
 }
 
-pub fn crdt_hydrated_cache_clear(store: &EmbeddedStore) {
-    store.crdt_hydrated_cache_clear_for_testkit();
+pub fn merge_hydrated_cache_clear(store: &EmbeddedStore) {
+    store.merge_hydrated_cache_clear_for_testkit();
 }
 
-pub fn crdt_hydrated_cache_len(store: &EmbeddedStore) -> usize {
-    store.crdt_hydrated_cache_len_for_testkit()
+pub fn merge_hydrated_cache_len(store: &EmbeddedStore) -> usize {
+    store.merge_hydrated_cache_len_for_testkit()
 }
 
 /// Full hydrations the store has performed since it opened.
 #[must_use]
-pub fn crdt_hydrations(store: &EmbeddedStore) -> usize {
-    store.crdt_hydrations_for_testkit()
+pub fn merge_hydrations(store: &EmbeddedStore) -> usize {
+    store.merge_hydrations_for_testkit()
 }
 
 pub fn replica_id_read(store: &EmbeddedStore) -> Result<[u8; 16], StorageError> {
@@ -116,36 +116,36 @@ pub fn replica_raw_delete(store: &EmbeddedStore) -> Result<(), StorageError> {
     store.replica_raw_delete_for_testkit()
 }
 
-pub fn crdt_read_transaction(store: &EmbeddedStore) -> Result<(), StorageError> {
-    store.crdt_read_transaction_for_testkit()
+pub fn merge_read_transaction(store: &EmbeddedStore) -> Result<(), StorageError> {
+    store.merge_read_transaction_for_testkit()
 }
 
-pub fn crdt_read_metadata(store: &EmbeddedStore) -> Result<(), StorageError> {
-    store.crdt_read_metadata_for_testkit()
+pub fn merge_read_metadata(store: &EmbeddedStore) -> Result<(), StorageError> {
+    store.merge_read_metadata_for_testkit()
 }
 
-pub fn crdt_forked_field(
+pub fn merge_forked_field(
     store: &EmbeddedStore,
     table: &str,
     row_id: &str,
     field: &str,
-) -> Result<Option<CrdtField>, StorageError> {
-    store.crdt_forked_field_for_testkit(table, row_id, field)
+) -> Result<Option<MergeField>, StorageError> {
+    store.merge_forked_field_for_testkit(table, row_id, field)
 }
 
-pub struct CrdtMaterializedReaderFixture {
-    field: CrdtField,
-    kind: CrdtFieldKind,
+pub struct MergeMaterializedReaderFixture {
+    field: MergeField,
+    kind: MergeFieldKind,
     scope: merge::checkpoint::CausalScope,
     version: i64,
 }
 
-impl CrdtMaterializedReaderFixture {
+impl MergeMaterializedReaderFixture {
     pub fn execute(
         &self,
-        request: CrdtMaterializedReadRequest,
-    ) -> Result<CrdtMaterializedReadResult, StorageError> {
-        crate::crdt::CrdtMaterializedReader::new(
+        request: MergeMaterializedReadRequest,
+    ) -> Result<MergeMaterializedReadResult, StorageError> {
+        crate::field::MergeMaterializedReader::new(
             &self.field,
             self.kind,
             self.scope,
@@ -156,22 +156,22 @@ impl CrdtMaterializedReaderFixture {
     }
 }
 
-pub fn crdt_materialized_reader_fixture(
+pub fn merge_materialized_reader_fixture(
     store: &EmbeddedStore,
     table: &str,
     row_id: &str,
     field: &str,
-) -> Result<Option<CrdtMaterializedReaderFixture>, StorageError> {
-    let Some(manifest) = store.crdt_manifest_read(table, row_id, field)? else {
+) -> Result<Option<MergeMaterializedReaderFixture>, StorageError> {
+    let Some(manifest) = store.merge_manifest_read(table, row_id, field)? else {
         return Ok(None);
     };
-    let Some(scope) = crdt_lineage_read(store, table, row_id, field)? else {
+    let Some(scope) = merge_lineage_read(store, table, row_id, field)? else {
         return Ok(None);
     };
-    let Some(field) = store.crdt_field_hydrate(table, row_id, field, 128, 1024 * 1024)? else {
+    let Some(field) = store.merge_field_hydrate(table, row_id, field, 128, 1024 * 1024)? else {
         return Ok(None);
     };
-    Ok(Some(CrdtMaterializedReaderFixture {
+    Ok(Some(MergeMaterializedReaderFixture {
         field,
         kind: manifest.kind,
         scope,
@@ -179,7 +179,7 @@ pub fn crdt_materialized_reader_fixture(
     }))
 }
 
-pub fn install_crdt_insert_provenance(
+pub fn install_merge_insert_provenance(
     store: &EmbeddedStore,
     table: &str,
     row_id: &str,
@@ -188,7 +188,7 @@ pub fn install_crdt_insert_provenance(
     mutation_id: &str,
     insert_ordinal: u32,
 ) -> Result<(), StorageError> {
-    store.install_crdt_insert_provenance_for_testkit(
+    store.install_merge_insert_provenance_for_testkit(
         table,
         row_id,
         field,
@@ -233,7 +233,7 @@ pub fn schema() -> StoreSchema {
                     name: "status".into(),
                     field: None,
                 }],
-                crdt_fields: vec![],
+                merge_fields: vec![],
                 document: None,
                 indexes: vec![IndexDef {
                     name: "by_status".into(),
@@ -246,7 +246,7 @@ pub fn schema() -> StoreSchema {
                 placement: TablePlacement::Replicated,
                 local_fields: vec![],
                 columns: vec![],
-                crdt_fields: vec![],
+                merge_fields: vec![],
                 document: None,
                 indexes: vec![],
             },
@@ -267,7 +267,7 @@ pub fn bool_schema() -> StoreSchema {
                 name: "active".into(),
                 field: None,
             }],
-            crdt_fields: vec![],
+            merge_fields: vec![],
             document: None,
             indexes: vec![IndexDef {
                 name: "by_active".into(),
@@ -291,7 +291,7 @@ pub fn alias_schema() -> StoreSchema {
                 name: "idx_profile_email".into(),
                 field: Some("profile.email".into()),
             }],
-            crdt_fields: vec![],
+            merge_fields: vec![],
             document: None,
             indexes: vec![
                 IndexDef {
@@ -330,7 +330,7 @@ pub fn sql_table() -> TableDef {
                 name: "rank".to_owned(),
             },
         ],
-        crdt_fields: vec![],
+        merge_fields: vec![],
         document: None,
         indexes: vec![IndexDef {
             columns: None,
@@ -353,7 +353,7 @@ pub fn vals_schema() -> StoreSchema {
                 name: "v".into(),
                 field: None,
             }],
-            crdt_fields: vec![],
+            merge_fields: vec![],
             document: None,
             indexes: vec![IndexDef {
                 name: "by_v".into(),
@@ -440,8 +440,8 @@ pub fn doc_writes(rows: Vec<DocWrite>) -> WriteBatch {
         doc_writes: rows,
         local_field_writes: vec![],
         local_field_deletes: vec![],
-        crdt_ops: vec![],
-        crdt_restores: vec![],
+        merge_ops: vec![],
+        merge_restores: vec![],
         deletes: vec![],
         fresh_ids: vec![],
         data_only_ids: vec![],
@@ -483,28 +483,28 @@ pub fn fail_next_commit() {
     crate::driver::fail_next_commit();
 }
 
-pub fn fail_next_crdt_publish() {
-    crate::store::fail_next_crdt_publish();
+pub fn fail_next_merge_publish() {
+    crate::store::fail_next_merge_publish();
 }
 
-pub struct CrdtGroupRequest {
+pub struct MergeGroupRequest {
     pub effect_id: String,
     pub actor_id: String,
     pub table: String,
     pub row_id: String,
     pub field: String,
-    pub kind: CrdtFieldKind,
+    pub kind: MergeFieldKind,
     pub created_time: i64,
 }
 
-pub struct CrdtGroupDraft(crate::store::CrdtGroupDraft);
+pub struct MergeGroupDraft(crate::store::MergeGroupDraft);
 
-pub struct CrdtPublishedGroup {
+pub struct MergePublishedGroup {
     pub group_id: merge::GroupId,
     pub operation_ids: Vec<merge::OperationId>,
 }
 
-impl CrdtGroupDraft {
+impl MergeGroupDraft {
     pub const fn group_id(&self) -> &merge::GroupId {
         self.0.group_id()
     }
@@ -564,12 +564,12 @@ impl CrdtGroupDraft {
     }
 }
 
-pub fn crdt_group_begin(
+pub fn merge_group_begin(
     store: &EmbeddedStore,
-    request: CrdtGroupRequest,
-) -> Result<CrdtGroupDraft, StorageError> {
+    request: MergeGroupRequest,
+) -> Result<MergeGroupDraft, StorageError> {
     store
-        .crdt_group_begin(crate::store::CrdtGroupRequest {
+        .merge_group_begin(crate::store::MergeGroupRequest {
             effect_id: request.effect_id,
             actor_id: request.actor_id,
             table: request.table,
@@ -578,44 +578,44 @@ pub fn crdt_group_begin(
             kind: request.kind,
             created_time: request.created_time,
         })
-        .map(CrdtGroupDraft)
+        .map(MergeGroupDraft)
 }
 
-pub fn crdt_group_publish(
+pub fn merge_group_publish(
     store: &EmbeddedStore,
-    draft: CrdtGroupDraft,
-) -> Result<CrdtPublishedGroup, StorageError> {
+    draft: MergeGroupDraft,
+) -> Result<MergePublishedGroup, StorageError> {
     store
-        .crdt_group_publish(draft.0)
-        .map(|published| CrdtPublishedGroup {
+        .merge_group_publish(draft.0)
+        .map(|published| MergePublishedGroup {
             group_id: published.group_id,
             operation_ids: published.operation_ids,
         })
 }
 
-pub fn crdt_encoded_group(group_id: crate::CrdtToken, update: Vec<u8>) -> crate::CrdtEncodedGroup {
-    crate::CrdtEncodedGroup::new(group_id, update)
+pub fn merge_encoded_group(group_id: crate::MergeToken, update: Vec<u8>) -> crate::MergeEncodedGroup {
+    crate::MergeEncodedGroup::new(group_id, update)
 }
 
-pub fn set_crdt_actor_draws(draws: Vec<[u8; 16]>) {
-    crate::store::set_crdt_actor_draws(draws);
+pub fn set_merge_actor_draws(draws: Vec<[u8; 16]>) {
+    crate::store::set_merge_actor_draws(draws);
 }
 
-pub fn crdt_writer_record_encode(actor: [u8; 16], next_counter: Option<u64>) -> (Vec<u8>, String) {
-    crate::store::crdt_writer_record_encode(actor, next_counter)
+pub fn merge_writer_record_encode(actor: [u8; 16], next_counter: Option<u64>) -> (Vec<u8>, String) {
+    crate::store::merge_writer_record_encode(actor, next_counter)
 }
 
-pub fn crdt_writer_record_read(
+pub fn merge_writer_record_read(
     store: &EmbeddedStore,
     table: &str,
     row_id: &str,
     field: &str,
     epoch: i64,
 ) -> Result<Option<(Vec<u8>, String)>, StorageError> {
-    store.crdt_writer_record_read_for_testkit(table, row_id, field, epoch)
+    store.merge_writer_record_read_for_testkit(table, row_id, field, epoch)
 }
 
-pub fn crdt_writer_record_write(
+pub fn merge_writer_record_write(
     store: &EmbeddedStore,
     table: &str,
     row_id: &str,
@@ -624,20 +624,20 @@ pub fn crdt_writer_record_write(
     actor: [u8; 16],
     next_counter: Option<u64>,
 ) -> Result<(), StorageError> {
-    store.crdt_writer_record_write_for_testkit(table, row_id, field, epoch, actor, next_counter)
+    store.merge_writer_record_write_for_testkit(table, row_id, field, epoch, actor, next_counter)
 }
 
-pub fn crdt_writer_record_raw_read(
+pub fn merge_writer_record_raw_read(
     store: &EmbeddedStore,
     table: &str,
     row_id: &str,
     field: &str,
     epoch: i64,
 ) -> Result<Option<Vec<u8>>, StorageError> {
-    store.crdt_writer_record_raw_read_for_testkit(table, row_id, field, epoch)
+    store.merge_writer_record_raw_read_for_testkit(table, row_id, field, epoch)
 }
 
-pub fn crdt_writer_record_raw_write(
+pub fn merge_writer_record_raw_write(
     store: &EmbeddedStore,
     table: &str,
     row_id: &str,
@@ -645,12 +645,12 @@ pub fn crdt_writer_record_raw_write(
     epoch: i64,
     encoded: &[u8],
 ) -> Result<(), StorageError> {
-    store.crdt_writer_record_raw_write_for_testkit(table, row_id, field, epoch, encoded)
+    store.merge_writer_record_raw_write_for_testkit(table, row_id, field, epoch, encoded)
 }
 
-/// Materialize the document a rev projects to, or `None` for a tombstone (crdt internals).
+/// Materialize the document a rev projects to, or `None` for a tombstone (merge internals).
 pub fn rev_doc_read(state: &RevState, document_id: &str) -> Result<Option<String>, StorageError> {
-    crate::crdt::rev_doc_read(state, document_id)
+    crate::field::rev_doc_read(state, document_id)
 }
 
 /// Decode a keyset cursor against an expected scan shape (sql internals).

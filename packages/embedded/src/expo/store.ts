@@ -34,20 +34,20 @@ export class ExpoStoreBinding implements StoreBinding {
 
   constructor(private readonly native: NativeStoreObject) {}
 
-  crdtFieldAuthorExecute = (
+  mergeFieldAuthorExecute = (
     request: NativeFieldAuthorRequest,
     plan: NativeFieldAuthorPlan,
-  ): Promise<NativeFieldAuthorExecution> => this.invoke("crdtFieldAuthorExecute", [request, plan]);
+  ): Promise<NativeFieldAuthorExecution> => this.invoke("mergeFieldAuthorExecute", [request, plan]);
 
-  crdtFieldHasPending: NonNullable<StoreBinding["crdtFieldHasPending"]> = (field) =>
-    this.invoke("crdtFieldHasPending", [field]);
+  mergeFieldHasPending: NonNullable<StoreBinding["mergeFieldHasPending"]> = (field) =>
+    this.invoke("mergeFieldHasPending", [field]);
 
-  crdtFieldVisibilityEncode = (
+  mergeFieldVisibilityEncode = (
     request: NativeFieldAuthorRequest,
     targetGroupId: NativeFieldToken,
     visible: boolean,
   ): Promise<NativeVisibilityGroup> =>
-    this.invoke("crdtFieldVisibilityEncode", [request, targetGroupId, visible]);
+    this.invoke("mergeFieldVisibilityEncode", [request, targetGroupId, visible]);
 
   setup: StoreBinding["setup"] = (schema) => this.invoke("setup", [schema]);
   migrationPrepare: StoreBinding["migrationPrepare"] = (schema) =>
@@ -105,41 +105,42 @@ export class ExpoStoreBinding implements StoreBinding {
     return this.native.clockRead();
   };
   commit: StoreBinding["commit"] = (batch, options) => this.invoke("commit", [batch, options]);
-  docRead: StoreBinding["docRead"] = (table, id, crdt) => this.invoke("docRead", [table, id, crdt]);
+  docRead: StoreBinding["docRead"] = (table, id, merge) =>
+    this.invoke("docRead", [table, id, merge]);
   localFieldsRead: NonNullable<StoreBinding["localFieldsRead"]> = (table, id) =>
     this.invoke("localFieldsRead", [table, id]);
   docVersionRead: StoreBinding["docVersionRead"] = (table, id) =>
     this.invoke("docVersionRead", [table, id]);
-  crdtManifestRead: StoreBinding["crdtManifestRead"] = (field) =>
-    this.invoke("crdtManifestRead", [field]);
-  crdtMaterializedRead: NonNullable<StoreBinding["crdtMaterializedRead"]> = (
+  mergeManifestRead: StoreBinding["mergeManifestRead"] = (field) =>
+    this.invoke("mergeManifestRead", [field]);
+  mergeMaterializedRead: NonNullable<StoreBinding["mergeMaterializedRead"]> = (
     table,
     rowId,
     field,
     requestJson,
-  ) => this.invoke("crdtMaterializedRead", [table, rowId, field, requestJson]);
-  crdtCheckpointRead: StoreBinding["crdtCheckpointRead"] = (field) =>
-    this.invoke("crdtCheckpointRead", [field]);
-  crdtEffectRead: StoreBinding["crdtEffectRead"] = (field) =>
-    this.invoke("crdtEffectRead", [field]);
-  crdtEffectPageRead: StoreBinding["crdtEffectPageRead"] = (request) =>
-    this.invoke("crdtEffectPageRead", [request]);
-  crdtRefusalCount: NonNullable<StoreBinding["crdtRefusalCount"]> = (field) =>
-    this.invoke("crdtRefusalCount", [field]);
-  crdtRefusalGet: NonNullable<StoreBinding["crdtRefusalGet"]> = (field) =>
-    this.invoke("crdtRefusalGet", [field]);
-  crdtRefusalList: NonNullable<StoreBinding["crdtRefusalList"]> = (field) =>
-    this.invoke("crdtRefusalList", [field]);
-  crdtChangeList: NonNullable<StoreBinding["crdtChangeList"]> = (field) =>
-    this.invoke("crdtChangeList", [field]);
-  crdtRefusalRemove: NonNullable<StoreBinding["crdtRefusalRemove"]> = (field) =>
-    this.invoke("crdtRefusalRemove", [field]);
-  crdtMaterializeRead: StoreBinding["crdtMaterializeRead"] = (table, rowId, ops) =>
-    this.invoke("crdtMaterializeRead", [table, rowId, ops]);
-  crdtObservationRead: StoreBinding["crdtObservationRead"] = (table, rowId, field) =>
-    this.invoke("crdtObservationRead", [table, rowId, field]);
-  crdtValueRead: StoreBinding["crdtValueRead"] = (table, rowId, field, ops) =>
-    this.invoke("crdtValueRead", [table, rowId, field, ops]);
+  ) => this.invoke("mergeMaterializedRead", [table, rowId, field, requestJson]);
+  mergeCheckpointRead: StoreBinding["mergeCheckpointRead"] = (field) =>
+    this.invoke("mergeCheckpointRead", [field]);
+  mergeEffectRead: StoreBinding["mergeEffectRead"] = (field) =>
+    this.invoke("mergeEffectRead", [field]);
+  mergeEffectPageRead: StoreBinding["mergeEffectPageRead"] = (request) =>
+    this.invoke("mergeEffectPageRead", [request]);
+  mergeRefusalCount: NonNullable<StoreBinding["mergeRefusalCount"]> = (field) =>
+    this.invoke("mergeRefusalCount", [field]);
+  mergeRefusalGet: NonNullable<StoreBinding["mergeRefusalGet"]> = (field) =>
+    this.invoke("mergeRefusalGet", [field]);
+  mergeRefusalList: NonNullable<StoreBinding["mergeRefusalList"]> = (field) =>
+    this.invoke("mergeRefusalList", [field]);
+  mergeChangeList: NonNullable<StoreBinding["mergeChangeList"]> = (field) =>
+    this.invoke("mergeChangeList", [field]);
+  mergeRefusalRemove: NonNullable<StoreBinding["mergeRefusalRemove"]> = (field) =>
+    this.invoke("mergeRefusalRemove", [field]);
+  mergeMaterializeRead: StoreBinding["mergeMaterializeRead"] = (table, rowId, ops) =>
+    this.invoke("mergeMaterializeRead", [table, rowId, ops]);
+  mergeObservationRead: StoreBinding["mergeObservationRead"] = (table, rowId, field) =>
+    this.invoke("mergeObservationRead", [table, rowId, field]);
+  mergeValueRead: StoreBinding["mergeValueRead"] = (table, rowId, field, ops) =>
+    this.invoke("mergeValueRead", [table, rowId, field, ops]);
   docPageRead: StoreBinding["docPageRead"] = (spec) => this.invoke("docPageRead", [spec]);
   keyPageRead: StoreBinding["keyPageRead"] = (spec) => this.invoke("keyPageRead", [spec]);
   docCountRead: StoreBinding["docCountRead"] = (spec) => this.invoke("docCountRead", [spec]);

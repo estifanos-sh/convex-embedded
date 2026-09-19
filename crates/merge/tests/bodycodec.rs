@@ -859,13 +859,13 @@ fn measure_push(members: &[PushMember]) -> Result<BTreeMap<String, u64>> {
         .collect();
     let raw_bytes = decoded.iter().map(|(_, bytes)| bytes.len() as u64).sum();
     if raw_bytes > 1_048_576 {
-        return Err(limit("rawPushCrdtBytes"));
+        return Err(limit("rawPushMergeBytes"));
     }
     if decoded.len() > 256 {
         return Err(limit("groupsPerPush"));
     }
     let mut metrics = BTreeMap::from([
-        ("rawPushCrdtBytes".to_owned(), raw_bytes),
+        ("rawPushMergeBytes".to_owned(), raw_bytes),
         ("groupsPerPush".to_owned(), decoded.len() as u64),
         ("operationsPerPush".to_owned(), 0),
         ("distinctFieldsPerPush".to_owned(), 0),
@@ -1534,7 +1534,7 @@ fn rust_independently_reviews_workload_precedence_and_allocations() {
     assert_eq!(
         corpus.precedence,
         [
-            "rawPushCrdtBytes",
+            "rawPushMergeBytes",
             "groupsPerPush",
             "operationsPerPush",
             "distinctFieldsPerPush",

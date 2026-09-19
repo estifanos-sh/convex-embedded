@@ -14,7 +14,7 @@ import {
  * An opaque, field-scoped causal identity.
  *
  * @typeParam Scope Phantom type preventing identities from different fields from being mixed.
- * @typeParam Kind Phantom type preventing identities for different CRDT entities from being mixed.
+ * @typeParam Kind Phantom type preventing identities for different merge entities from being mixed.
  */
 export interface Identity<Scope, Kind> {
   /** Binary identity bytes. Treat as opaque and retain with `key`. */
@@ -36,14 +36,14 @@ declare const epochBrand: unique symbol;
 /** Monotonically increasing field generation; a changed value invalidates existing handles. */
 export type Epoch = bigint & { readonly [epochBrand]: true };
 /**
- * A stable boundary between CRDT elements, rather than a mutable numeric index.
+ * A stable boundary between merge elements, rather than a mutable numeric index.
  *
  * @typeParam S The field scope.
  * @typeParam K The ordered container family.
  */
 export type Position<S, K extends "sequence" | "text" | "tree"> = Identity<S, `positionToken:${K}`>;
 /**
- * A typed reference to a materialized CRDT container.
+ * A typed reference to a materialized merge container.
  *
  * @typeParam S The field scope.
  * @typeParam K The container family.
@@ -476,7 +476,7 @@ function argumentsCheck(method: string, args: Record<string, unknown>) {
 }
 
 /**
- * Binds one authorized CRDT field to read handles and an atomic planned-authoring surface.
+ * Binds one authorized merge field to read handles and an atomic planned-authoring surface.
  *
  * `group.create` invokes its callback synchronously, records no external effects until it returns,
  * and sends exactly one plan to the backend. Positions authored through the builder are stable

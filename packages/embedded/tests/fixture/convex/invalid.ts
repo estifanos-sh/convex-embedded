@@ -5,7 +5,7 @@ import { read as readTime } from "./time";
 
 /**
  * Deliberately remote so rollback can be verified against an invalid replay target. A remote
- * function cannot see `title` or `body` at all — the hosted data model omits CRDT fields — so this
+ * function cannot see `title` or `body` at all — the hosted data model omits merge fields — so this
  * inserts only the plain columns.
  */
 export const rawMutationTarget = remote.mutation({

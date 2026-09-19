@@ -14,7 +14,7 @@ const contract = JSON.parse(
 test("browser acquisition requires one stateless Execute(plan) worker request", () => {
   expect(contract).toMatchObject({
     execution: {
-      binding: "crdtFieldAuthorExecute",
+      binding: "mergeFieldAuthorExecute",
       request: "one-command-plan",
       authority: "rust-sole-semantic-author",
       atomicity: "all-commands-or-no-authored-update",
@@ -31,10 +31,10 @@ test("browser acquisition requires one stateless Execute(plan) worker request", 
     },
   });
   const commands = WorkerCommand as Record<string, unknown>;
-  expect(commands.CrdtFieldAuthorExecute).toEqual(expect.any(Number));
-  expect(commands).not.toHaveProperty("CrdtFieldAuthorOpen");
-  expect(commands).not.toHaveProperty("CrdtFieldAuthorValidate");
-  expect(commands).not.toHaveProperty("CrdtFieldAuthorClose");
+  expect(commands.MergeFieldAuthorExecute).toEqual(expect.any(Number));
+  expect(commands).not.toHaveProperty("MergeFieldAuthorOpen");
+  expect(commands).not.toHaveProperty("MergeFieldAuthorValidate");
+  expect(commands).not.toHaveProperty("MergeFieldAuthorClose");
 });
 
 test("authoring plan carries every native verb and only stable relative positions", () => {

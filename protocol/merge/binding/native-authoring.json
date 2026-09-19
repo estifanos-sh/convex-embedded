@@ -33,7 +33,7 @@
     }
   },
   "execution": {
-    "binding": "crdtFieldAuthorExecute",
+    "binding": "mergeFieldAuthorExecute",
     "request": "one-command-plan",
     "authority": "rust-sole-semantic-author",
     "atomicity": "all-commands-or-no-authored-update",

@@ -1,6 +1,6 @@
 //! Equivalence between the batched page-read sidecars and the per-row reads they replaced.
 //!
-//! `doc_page_read` collapses a page's projection, device-field, and CRDT-manifest lookups into a
+//! `doc_page_read` collapses a page's projection, device-field, and merge-manifest lookups into a
 //! few `IN` statements. These tests read the same rows one by one through the single-row APIs and
 //! assert the batched page returns exactly that: same order, same versions, same overlays, same
 //! materialized documents — including rows that have no projection, no overlay, or no manifest.
@@ -9,8 +9,8 @@
 use serde_json::Value;
 use storage::testkit::{doc_writes, parse_docs, tmp_path};
 use storage::{
-    AuthoritativeRow, CommitChanges, CommitMutation, CommitOptions, CommitSource, CrdtFieldDef,
-    CrdtFieldKind, CrdtFieldManifest, CrdtOp, DocWrite, EmbeddedStore, LocalFieldDef,
+    AuthoritativeRow, CommitChanges, CommitMutation, CommitOptions, CommitSource, MergeFieldDef,
+    MergeFieldKind, MergeFieldManifest, MergeOp, DocWrite, EmbeddedStore, LocalFieldDef,
     LocalFieldWrite, ReadSpec, RemoteMember, RemotePageWrite, RowKey, StoreSchema, TableDef,
     TablePlacement, WriteBatch,
 };
@@ -51,7 +51,7 @@ fn sidecar_schema() -> StoreSchema {
             name: "notes".into(),
             placement: TablePlacement::Replicated,
             columns: vec![],
-            crdt_fields: vec![],
+            merge_fields: vec![],
             local_fields: vec![LocalFieldDef {
                 field: "expanded".into(),
                 validator: None,
@@ -70,15 +70,15 @@ fn manifest_schema() -> StoreSchema {
             name: "notes".into(),
             placement: TablePlacement::Replicated,
             columns: vec![],
-            crdt_fields: vec![
-                CrdtFieldDef {
+            merge_fields: vec![
+                MergeFieldDef {
                     field: "body".into(),
-                    kind: CrdtFieldKind::Text,
+                    kind: MergeFieldKind::Text,
                     optional: false,
                 },
-                CrdtFieldDef {
+                MergeFieldDef {
                     field: "label".into(),
-                    kind: CrdtFieldKind::Text,
+                    kind: MergeFieldKind::Text,
                     optional: true,
                 },
             ],
@@ -145,7 +145,7 @@ fn batched_page_sidecars_match_every_per_row_read() {
                 projection("s-a", 1, Some(11.0)),
                 projection("s-c", 3, Some(33.0)),
             ],
-            crdt: Vec::new(),
+            merge: Vec::new(),
             blobs: Vec::new(),
             cursor: Some("c:1".into()),
             received_time: 1,
@@ -238,7 +238,7 @@ fn batched_page_sidecars_match_every_per_row_read() {
 }
 
 #[test]
-fn batched_page_materialization_matches_per_row_with_crdt_manifests() {
+fn batched_page_materialization_matches_per_row_with_merge_manifests() {
     let store = EmbeddedStore::open(tmp_path("read_batch_manifests.db").to_str().unwrap()).unwrap();
     store.setup(&manifest_schema()).unwrap();
 
@@ -250,14 +250,14 @@ fn batched_page_materialization_matches_per_row_with_crdt_manifests() {
                     doc("d1", serde_json::json!({ "body": "" }), 2.0),
                     doc("d2", serde_json::json!({ "body": "raw-d2" }), 3.0),
                 ],
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "notes".into(),
                         document_id: "d1".into(),
                     },
                     field: "body".into(),
                     seed: None,
-                    operation: storage::CrdtOperation::TextSplice {
+                    operation: storage::MergeOperation::TextSplice {
                         index: 0,
                         delete: 0,
                         insert: "authored-d1".to_owned(),
@@ -272,11 +272,11 @@ fn batched_page_materialization_matches_per_row_with_crdt_manifests() {
     // A hand-written manifest pins a distinctive epoch/version pair for `d2`, so a batch query that
     // misaligned its `document_id`/`field` prefix would decode the wrong row or magnitudes.
     for (field, kind, epoch, version) in [
-        ("body", CrdtFieldKind::Text, 2, 3),
-        ("label", CrdtFieldKind::Text, 4, 9),
+        ("body", MergeFieldKind::Text, 2, 3),
+        ("label", MergeFieldKind::Text, 4, 9),
     ] {
         store
-            .crdt_manifest_write(&CrdtFieldManifest {
+            .merge_manifest_write(&MergeFieldManifest {
                 table: "notes".into(),
                 row_id: "d2".into(),
                 field: field.into(),
@@ -299,7 +299,7 @@ fn batched_page_materialization_matches_per_row_with_crdt_manifests() {
         assert_eq!(doc, &per_row, "materialized document for {id}");
     }
 
-    // The fixtures are distinguishable: `d1` carries the authored CRDT text, and `d2`'s manifest
+    // The fixtures are distinguishable: `d1` carries the authored merge text, and `d2`'s manifest
     // drives its optional `label` to the empty-text default where `d0`'s absence leaves it unset.
     assert_eq!(docs[0]["body"], "");
     assert_eq!(docs[1]["body"], "authored-d1");

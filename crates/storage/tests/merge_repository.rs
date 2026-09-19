@@ -5,15 +5,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
 use sha2::{Digest, Sha256};
-use storage::crdt::CrdtField;
-use storage::CrdtWireOp;
+use storage::field::MergeField;
+use storage::MergeWireOp;
 use storage::{
-    ColValue, ColumnDef, CommitOptions, CrdtFieldDef, CrdtOp, DocWrite, RowKey, TableDef,
+    ColValue, ColumnDef, CommitOptions, MergeFieldDef, MergeOp, DocWrite, RowKey, TableDef,
     TablePlacement, WriteBatch,
 };
 use storage::{
-    CrdtCheckpoint, CrdtCheckpointRef, CrdtEffectRecord, CrdtEffectStatus, CrdtFieldKind,
-    CrdtFieldManifest, CrdtOperation, CrdtRepositoryIntent, CrdtRepositoryIntentKind,
+    MergeCheckpoint, MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus, MergeFieldKind,
+    MergeFieldManifest, MergeOperation, MergeRepositoryIntent, MergeRepositoryIntentKind,
     EmbeddedStore, StorageError, StoreSchema,
 };
 
@@ -22,7 +22,7 @@ static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
 fn store() -> EmbeddedStore {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
-        "convex_embedded_crdt_repository_{}_{}.db",
+        "convex_embedded_merge_repository_{}_{}.db",
         std::process::id(),
         sequence
     ));
@@ -42,7 +42,7 @@ fn store_at(path: &std::path::Path) -> EmbeddedStore {
     store
 }
 
-fn document_store(path: &std::path::Path, kind: CrdtFieldKind) -> EmbeddedStore {
+fn document_store(path: &std::path::Path, kind: MergeFieldKind) -> EmbeddedStore {
     let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
         .expect("open document store");
     store
@@ -56,7 +56,7 @@ fn document_store(path: &std::path::Path, kind: CrdtFieldKind) -> EmbeddedStore 
                     name: "title".to_owned(),
                     field: None,
                 }],
-                crdt_fields: vec![CrdtFieldDef {
+                merge_fields: vec![MergeFieldDef {
                     field: "body".to_owned(),
                     kind,
                     optional: false,
@@ -70,33 +70,33 @@ fn document_store(path: &std::path::Path, kind: CrdtFieldKind) -> EmbeddedStore 
     store
 }
 
-fn document_input(kind: CrdtFieldKind) -> &'static str {
+fn document_input(kind: MergeFieldKind) -> &'static str {
     match kind {
-        CrdtFieldKind::Text => r#"{"body":"","title":"draft"}"#,
-        CrdtFieldKind::Count => r#"{"body":0,"title":"draft"}"#,
-        CrdtFieldKind::Set => r#"{"body":[],"title":"draft"}"#,
-        CrdtFieldKind::Doc => r#"{"body":{},"title":"draft"}"#,
+        MergeFieldKind::Text => r#"{"body":"","title":"draft"}"#,
+        MergeFieldKind::Count => r#"{"body":0,"title":"draft"}"#,
+        MergeFieldKind::Set => r#"{"body":[],"title":"draft"}"#,
+        MergeFieldKind::Doc => r#"{"body":{},"title":"draft"}"#,
     }
 }
 
-fn document_operation(kind: CrdtFieldKind) -> CrdtOperation {
+fn document_operation(kind: MergeFieldKind) -> MergeOperation {
     match kind {
-        CrdtFieldKind::Text => CrdtOperation::TextSplice {
+        MergeFieldKind::Text => MergeOperation::TextSplice {
             index: 0,
             delete: 0,
             insert: "local".to_owned(),
         },
-        CrdtFieldKind::Count => CrdtOperation::CountAdd { delta: 3.0 },
-        CrdtFieldKind::Set => CrdtOperation::SetAdd {
+        MergeFieldKind::Count => MergeOperation::CountAdd { delta: 3.0 },
+        MergeFieldKind::Set => MergeOperation::SetAdd {
             value_json: r#""member""#.to_owned(),
         },
-        CrdtFieldKind::Doc => {
+        MergeFieldKind::Doc => {
             // The update a map-kind apply carries is a canonical group frame, which is what the
             // field authors natively; there is no separate export step to take it through.
-            let mut field = CrdtField::default();
+            let mut field = MergeField::default();
             let update = field
                 .author(
-                    CrdtFieldKind::Doc,
+                    MergeFieldKind::Doc,
                     FIXTURE_ACTOR,
                     0,
                     &[merge::AuthoredOperation::MapAssign {
@@ -108,25 +108,25 @@ fn document_operation(kind: CrdtFieldKind) -> CrdtOperation {
                     }],
                 )
                 .expect("author map test update");
-            CrdtOperation::MergeApply { update }
+            MergeOperation::MergeApply { update }
         }
     }
 }
 
 fn repository_intent(
     effect_id: &str,
-    kind: CrdtFieldKind,
-    intent: CrdtRepositoryIntentKind,
+    kind: MergeFieldKind,
+    intent: MergeRepositoryIntentKind,
     created_time: i64,
-) -> CrdtRepositoryIntent {
+) -> MergeRepositoryIntent {
     let actor_id = match intent {
-        CrdtRepositoryIntentKind::Initializer { .. } => storage::crdt::SEED_ACTOR_ID.to_owned(),
-        CrdtRepositoryIntentKind::Operation(_)
-        | CrdtRepositoryIntentKind::SeededOperation { .. } => {
+        MergeRepositoryIntentKind::Initializer { .. } => storage::field::SEED_ACTOR_ID.to_owned(),
+        MergeRepositoryIntentKind::Operation(_)
+        | MergeRepositoryIntentKind::SeededOperation { .. } => {
             "00000000000000000000000000000007".to_owned()
         }
     };
-    CrdtRepositoryIntent {
+    MergeRepositoryIntent {
         effect_id: effect_id.to_owned(),
         actor_id,
         table: "issues".to_owned(),
@@ -147,11 +147,11 @@ fn hash(bytes: &[u8]) -> String {
 }
 
 fn manifest(
-    kind: CrdtFieldKind,
+    kind: MergeFieldKind,
     version: i64,
-    checkpoint: Option<CrdtCheckpointRef>,
-) -> CrdtFieldManifest {
-    CrdtFieldManifest {
+    checkpoint: Option<MergeCheckpointRef>,
+) -> MergeFieldManifest {
+    MergeFieldManifest {
         table: "issues".to_owned(),
         row_id: "row-1".to_owned(),
         field: "body".to_owned(),
@@ -165,8 +165,8 @@ fn manifest(
     }
 }
 
-fn checkpoint(kind: CrdtFieldKind, bytes: Vec<u8>, through_cursor: &str) -> CrdtCheckpoint {
-    CrdtCheckpoint {
+fn checkpoint(kind: MergeFieldKind, bytes: Vec<u8>, through_cursor: &str) -> MergeCheckpoint {
+    MergeCheckpoint {
         table: "issues".to_owned(),
         row_id: "row-1".to_owned(),
         field: "body".to_owned(),
@@ -181,13 +181,13 @@ fn checkpoint(kind: CrdtFieldKind, bytes: Vec<u8>, through_cursor: &str) -> Crdt
 
 fn effect(
     id: &str,
-    kind: CrdtFieldKind,
+    kind: MergeFieldKind,
     payload: Vec<u8>,
-    status: CrdtEffectStatus,
+    status: MergeEffectStatus,
     append_cursor: Option<&str>,
     created_time: i64,
-) -> CrdtEffectRecord {
-    CrdtEffectRecord {
+) -> MergeEffectRecord {
+    MergeEffectRecord {
         effect_id: id.to_owned(),
         actor_id: Some("00000000000000000000000000000007".to_owned()),
         table: "issues".to_owned(),
@@ -208,10 +208,10 @@ fn effect(
 ///
 /// The phases exist to produce distinguishable causal history, not to exercise a particular
 /// container API, so each kind contributes whatever its own verb contributes.
-fn phase_operations(kind: CrdtFieldKind, phase: usize) -> Vec<merge::AuthoredOperation> {
+fn phase_operations(kind: MergeFieldKind, phase: usize) -> Vec<merge::AuthoredOperation> {
     use merge::{protocol::CanonicalValue, AuthoredOperation};
     match kind {
-        CrdtFieldKind::Text => vec![AuthoredOperation::TextInsert {
+        MergeFieldKind::Text => vec![AuthoredOperation::TextInsert {
             container: None,
             after: None,
             text: match phase {
@@ -222,17 +222,17 @@ fn phase_operations(kind: CrdtFieldKind, phase: usize) -> Vec<merge::AuthoredOpe
             }
             .to_owned(),
         }],
-        CrdtFieldKind::Count => vec![AuthoredOperation::CountAdd {
+        MergeFieldKind::Count => vec![AuthoredOperation::CountAdd {
             container: None,
             delta: (phase + 1).to_string(),
         }],
-        CrdtFieldKind::Set => vec![AuthoredOperation::SetAdd {
+        MergeFieldKind::Set => vec![AuthoredOperation::SetAdd {
             container: None,
             value: CanonicalValue::String {
                 value: format!("member-{phase}"),
             },
         }],
-        CrdtFieldKind::Doc => vec![AuthoredOperation::MapAssign {
+        MergeFieldKind::Doc => vec![AuthoredOperation::MapAssign {
             container: None,
             key: format!("field-{phase}"),
             value: CanonicalValue::Integer {
@@ -249,14 +249,14 @@ fn phase_operations(kind: CrdtFieldKind, phase: usize) -> Vec<merge::AuthoredOpe
 /// The actor the fixture's own updates are authored under, distinct from the device actor.
 const FIXTURE_ACTOR: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 9];
 
-fn next_update(doc: &mut CrdtField, kind: CrdtFieldKind, phase: usize) -> Vec<u8> {
+fn next_update(doc: &mut MergeField, kind: MergeFieldKind, phase: usize) -> Vec<u8> {
     doc.author(kind, FIXTURE_ACTOR, 0, &phase_operations(kind, phase))
         .expect("author a phase")
 }
 
 #[derive(Debug, PartialEq)]
 struct LocalCommitObservation {
-    kind: CrdtFieldKind,
+    kind: MergeFieldKind,
     effect_count: usize,
     value: serde_json::Value,
     durable_row_omits_value: bool,
@@ -265,9 +265,9 @@ struct LocalCommitObservation {
     restarted_value: serde_json::Value,
 }
 
-fn local_commit_observation(kind: CrdtFieldKind, sequence: u64) -> LocalCommitObservation {
+fn local_commit_observation(kind: MergeFieldKind, sequence: u64) -> LocalCommitObservation {
     let path = std::env::temp_dir().join(format!(
-        "convex_embedded_crdt_local_commit_{}_{}.db",
+        "convex_embedded_merge_local_commit_{}_{}.db",
         std::process::id(),
         sequence
     ));
@@ -282,7 +282,7 @@ fn local_commit_observation(kind: CrdtFieldKind, sequence: u64) -> LocalCommitOb
                     cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
                     creation_time: 1.0,
                 }],
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "issues".to_owned(),
                         document_id: "row-1".to_owned(),
@@ -295,7 +295,7 @@ fn local_commit_observation(kind: CrdtFieldKind, sequence: u64) -> LocalCommitOb
             },
             &CommitOptions::default(),
         )
-        .expect("commit local CRDT effect");
+        .expect("commit local merge effect");
     let materialized = document_body(&store, "read materialized row");
     let durable_row_omits_value = serde_json::from_str::<serde_json::Value>(
         &store
@@ -307,10 +307,10 @@ fn local_commit_observation(kind: CrdtFieldKind, sequence: u64) -> LocalCommitOb
     .get("body")
     .is_none();
     let repository_effect_count = store
-        .crdt_effect_page_read("issues", "row-1", "body", 8)
+        .merge_effect_page_read("issues", "row-1", "body", 8)
         .expect("read immutable effect")
         .len();
-    let effect = committed.crdt_ops.first().expect("one CRDT effect");
+    let effect = committed.merge_ops.first().expect("one merge effect");
     store
         .remote_push_envelope_write(
             "local",
@@ -318,7 +318,7 @@ fn local_commit_observation(kind: CrdtFieldKind, sequence: u64) -> LocalCommitOb
             &serde_json::json!({
                 "mutationId": "local",
                 "commitSeq": committed.commit_seq,
-                "crdt": [{
+                "merge": [{
                     "effectId": effect.effect_id,
                     "actorId": effect.actor_id,
                     "table": effect.table,
@@ -339,7 +339,7 @@ fn local_commit_observation(kind: CrdtFieldKind, sequence: u64) -> LocalCommitOb
         .first()
         .and_then(|envelope| serde_json::from_str::<serde_json::Value>(envelope).ok())
         .and_then(|envelope| {
-            envelope["crdt"][0]["payload"]["$bytes"]
+            envelope["merge"][0]["payload"]["$bytes"]
                 .as_str()
                 .map(str::to_owned)
         })
@@ -350,7 +350,7 @@ fn local_commit_observation(kind: CrdtFieldKind, sequence: u64) -> LocalCommitOb
     let restarted = document_body(&document_store(&path, kind), "read restarted row");
     LocalCommitObservation {
         kind,
-        effect_count: committed.crdt_ops.len(),
+        effect_count: committed.merge_ops.len(),
         value: materialized,
         durable_row_omits_value,
         repository_effect_count,
@@ -370,11 +370,11 @@ fn document_body(store: &EmbeddedStore, context: &str) -> serde_json::Value {
         .clone()
 }
 
-fn queue_crdt_reference(
+fn queue_merge_reference(
     store: &EmbeddedStore,
     mutation_id: &str,
     commit_seq: i64,
-    effect: &CrdtWireOp,
+    effect: &MergeWireOp,
 ) {
     store
         .remote_push_envelope_write(
@@ -383,7 +383,7 @@ fn queue_crdt_reference(
             &serde_json::json!({
                 "mutationId": mutation_id,
                 "commitSeq": commit_seq,
-                "crdt": [{
+                "merge": [{
                     "effectId": effect.effect_id,
                     "actorId": effect.actor_id,
                     "table": effect.table,
@@ -409,8 +409,8 @@ fn repository_intent_rejects_noncanonical_actor_ids() {
     ] {
         let mut request = repository_intent(
             "invalid-actor",
-            CrdtFieldKind::Text,
-            CrdtRepositoryIntentKind::Operation(CrdtOperation::TextSplice {
+            MergeFieldKind::Text,
+            MergeRepositoryIntentKind::Operation(MergeOperation::TextSplice {
                 index: 0,
                 delete: 0,
                 insert: "x".to_owned(),
@@ -419,20 +419,20 @@ fn repository_intent_rejects_noncanonical_actor_ids() {
         );
         request.actor_id = actor_id.to_owned();
         assert!(matches!(
-            store().crdt_repository_intent_apply(&request),
+            store().merge_repository_intent_apply(&request),
             Err(StorageError::Unsatisfiable(_))
         ));
     }
 }
 
 #[test]
-fn local_commits_materialize_every_crdt_kind_from_immutable_effects() {
+fn local_commits_materialize_every_merge_kind_from_immutable_effects() {
     let sequence = NEXT_PATH.fetch_add(4, Ordering::Relaxed);
     let observed = [
-        CrdtFieldKind::Text,
-        CrdtFieldKind::Count,
-        CrdtFieldKind::Set,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Text,
+        MergeFieldKind::Count,
+        MergeFieldKind::Set,
+        MergeFieldKind::Doc,
     ]
     .into_iter()
     .enumerate()
@@ -442,7 +442,7 @@ fn local_commits_materialize_every_crdt_kind_from_immutable_effects() {
         observed,
         vec![
             LocalCommitObservation {
-                kind: CrdtFieldKind::Text,
+                kind: MergeFieldKind::Text,
                 effect_count: 1,
                 value: serde_json::json!("local"),
                 durable_row_omits_value: true,
@@ -451,7 +451,7 @@ fn local_commits_materialize_every_crdt_kind_from_immutable_effects() {
                 restarted_value: serde_json::json!("local")
             },
             LocalCommitObservation {
-                kind: CrdtFieldKind::Count,
+                kind: MergeFieldKind::Count,
                 effect_count: 1,
                 value: serde_json::json!(3.0),
                 durable_row_omits_value: true,
@@ -460,7 +460,7 @@ fn local_commits_materialize_every_crdt_kind_from_immutable_effects() {
                 restarted_value: serde_json::json!(3.0)
             },
             LocalCommitObservation {
-                kind: CrdtFieldKind::Set,
+                kind: MergeFieldKind::Set,
                 effect_count: 1,
                 value: serde_json::json!(["member"]),
                 durable_row_omits_value: true,
@@ -472,7 +472,7 @@ fn local_commits_materialize_every_crdt_kind_from_immutable_effects() {
             // assigns `title` into that root — `container: None` — so the field is that one key,
             // not a `root` container nested inside another map.
             LocalCommitObservation {
-                kind: CrdtFieldKind::Doc,
+                kind: MergeFieldKind::Doc,
                 effect_count: 1,
                 value: serde_json::json!({ "title": "local" }),
                 durable_row_omits_value: true,
@@ -488,29 +488,29 @@ fn local_commits_materialize_every_crdt_kind_from_immutable_effects() {
 fn queued_effect_references_resolve_exact_pending_bytes_after_restart() {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
-        "convex_embedded_crdt_exact_effect_{}_{}.db",
+        "convex_embedded_merge_exact_effect_{}_{}.db",
         std::process::id(),
         sequence
     ));
-    let store = document_store(&path, CrdtFieldKind::Text);
+    let store = document_store(&path, MergeFieldKind::Text);
     let first = store
         .commit(
             WriteBatch {
                 doc_writes: vec![DocWrite {
                     table: "issues".to_owned(),
                     id: "row-1".to_owned(),
-                    data: document_input(CrdtFieldKind::Text).to_owned(),
+                    data: document_input(MergeFieldKind::Text).to_owned(),
                     cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
                     creation_time: 1.0,
                 }],
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "issues".to_owned(),
                         document_id: "row-1".to_owned(),
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: CrdtOperation::TextSplice {
+                    operation: MergeOperation::TextSplice {
                         index: 0,
                         delete: 0,
                         insert: "a".to_owned(),
@@ -524,14 +524,14 @@ fn queued_effect_references_resolve_exact_pending_bytes_after_restart() {
     let second = store
         .commit(
             WriteBatch {
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "issues".to_owned(),
                         document_id: "row-1".to_owned(),
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: CrdtOperation::TextSplice {
+                    operation: MergeOperation::TextSplice {
                         index: 1,
                         delete: 0,
                         insert: "b".to_owned(),
@@ -545,15 +545,15 @@ fn queued_effect_references_resolve_exact_pending_bytes_after_restart() {
     let effects = [
         (
             first.commit_seq,
-            first.crdt_ops.first().expect("first effect"),
+            first.merge_ops.first().expect("first effect"),
         ),
         (
             second.commit_seq,
-            second.crdt_ops.first().expect("second effect"),
+            second.merge_ops.first().expect("second effect"),
         ),
     ];
     for (index, (commit_seq, effect)) in effects.iter().enumerate() {
-        queue_crdt_reference(&store, &format!("effect-{index}"), *commit_seq, effect);
+        queue_merge_reference(&store, &format!("effect-{index}"), *commit_seq, effect);
     }
     let hydrated = store
         .remote_push_envelope_read(2)
@@ -561,7 +561,7 @@ fn queued_effect_references_resolve_exact_pending_bytes_after_restart() {
     assert_eq!(hydrated.len(), 2);
     for ((_, effect), envelope) in effects.iter().zip(hydrated) {
         let value: serde_json::Value = serde_json::from_str(&envelope).expect("decode envelope");
-        let payload = value["crdt"][0]["payload"]["$bytes"]
+        let payload = value["merge"][0]["payload"]["$bytes"]
             .as_str()
             .expect("payload bytes");
         assert_eq!(
@@ -570,7 +570,7 @@ fn queued_effect_references_resolve_exact_pending_bytes_after_restart() {
         );
     }
     drop(store);
-    let reopened = document_store(&path, CrdtFieldKind::Text);
+    let reopened = document_store(&path, MergeFieldKind::Text);
     assert_eq!(
         document_body(&reopened, "read restarted row"),
         serde_json::json!("ab")
@@ -587,16 +587,16 @@ fn queued_effect_references_resolve_exact_pending_bytes_after_restart() {
 #[test]
 fn queued_effect_references_reject_mismatched_metadata() {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
-    let observation = local_commit_observation(CrdtFieldKind::Text, sequence);
+    let observation = local_commit_observation(MergeFieldKind::Text, sequence);
     assert!(observation.outbox_payload_matches);
     let path = std::env::temp_dir().join(format!(
-        "convex_embedded_crdt_local_commit_{}_{}.db",
+        "convex_embedded_merge_local_commit_{}_{}.db",
         std::process::id(),
         sequence
     ));
-    let store = document_store(&path, CrdtFieldKind::Text);
+    let store = document_store(&path, MergeFieldKind::Text);
     let effect = store
-        .crdt_effect_page_read("issues", "row-1", "body", 1)
+        .merge_effect_page_read("issues", "row-1", "body", 1)
         .expect("read effect")
         .pop()
         .expect("one effect");
@@ -607,7 +607,7 @@ fn queued_effect_references_reject_mismatched_metadata() {
             &serde_json::json!({
                 "mutationId": "wrong-hash",
                 "commitSeq": effect.created_time,
-                "crdt": [{
+                "merge": [{
                     "effectId": effect.effect_id,
                     "actorId": effect.actor_id,
                     "table": effect.table,
@@ -631,16 +631,16 @@ fn queued_effect_references_reject_mismatched_metadata() {
 #[test]
 fn queued_effect_references_reject_embedded_payloads() {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
-    let observation = local_commit_observation(CrdtFieldKind::Text, sequence);
+    let observation = local_commit_observation(MergeFieldKind::Text, sequence);
     assert!(observation.outbox_payload_matches);
     let path = std::env::temp_dir().join(format!(
-        "convex_embedded_crdt_local_commit_{}_{}.db",
+        "convex_embedded_merge_local_commit_{}_{}.db",
         std::process::id(),
         sequence
     ));
-    let store = document_store(&path, CrdtFieldKind::Text);
+    let store = document_store(&path, MergeFieldKind::Text);
     let effect = store
-        .crdt_effect_page_read("issues", "row-1", "body", 1)
+        .merge_effect_page_read("issues", "row-1", "body", 1)
         .expect("read effect")
         .pop()
         .expect("one effect");
@@ -651,7 +651,7 @@ fn queued_effect_references_reject_embedded_payloads() {
             &serde_json::json!({
                 "mutationId": "embedded-bytes",
                 "commitSeq": effect.created_time,
-                "crdt": [{
+                "merge": [{
                     "effectId": effect.effect_id,
                     "actorId": effect.actor_id,
                     "table": effect.table,
@@ -677,29 +677,29 @@ fn queued_effect_references_reject_embedded_payloads() {
 fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_references() {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
-        "convex_embedded_crdt_candidate_{}_{}.db",
+        "convex_embedded_merge_candidate_{}_{}.db",
         std::process::id(),
         sequence
     ));
-    let store = document_store(&path, CrdtFieldKind::Text);
+    let store = document_store(&path, MergeFieldKind::Text);
     let committed = store
         .commit(
             WriteBatch {
                 doc_writes: vec![DocWrite {
                     table: "issues".to_owned(),
                     id: "row-1".to_owned(),
-                    data: document_input(CrdtFieldKind::Text).to_owned(),
+                    data: document_input(MergeFieldKind::Text).to_owned(),
                     cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
                     creation_time: 1.0,
                 }],
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "issues".to_owned(),
                         document_id: "row-1".to_owned(),
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: CrdtOperation::TextSplice {
+                    operation: MergeOperation::TextSplice {
                         index: 0,
                         delete: 0,
                         insert: "queued".to_owned(),
@@ -710,8 +710,8 @@ fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_referenc
             &CommitOptions::default(),
         )
         .expect("commit pending effect");
-    let effect = committed.crdt_ops.first().expect("one pending effect");
-    queue_crdt_reference(&store, "candidate-effect", committed.commit_seq, effect);
+    let effect = committed.merge_ops.first().expect("one pending effect");
+    queue_merge_reference(&store, "candidate-effect", committed.commit_seq, effect);
     let target = StoreSchema {
         hash: "2".repeat(64),
         setup_hash: String::new(),
@@ -722,9 +722,9 @@ fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_referenc
                 name: "title".to_owned(),
                 field: None,
             }],
-            crdt_fields: vec![CrdtFieldDef {
+            merge_fields: vec![MergeFieldDef {
                 field: "body".to_owned(),
-                kind: CrdtFieldKind::Text,
+                kind: MergeFieldKind::Text,
                 optional: false,
             }],
             local_fields: Vec::new(),
@@ -742,7 +742,7 @@ fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_referenc
         .done
     {}
     let copied = store
-        .crdt_effect_page_read("issues", "row-1", "body", 8)
+        .merge_effect_page_read("issues", "row-1", "body", 8)
         .expect("read copied effect");
     assert_eq!(copied.len(), 1);
     assert_eq!(copied[0].effect_id, effect.effect_id);
@@ -753,7 +753,7 @@ fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_referenc
         .expect("hydrate copied queue reference");
     assert_eq!(hydrated.len(), 1);
     let payload = serde_json::from_str::<serde_json::Value>(&hydrated[0])
-        .expect("decode queue envelope")["crdt"][0]["payload"]["$bytes"]
+        .expect("decode queue envelope")["merge"][0]["payload"]["$bytes"]
         .as_str()
         .expect("copied payload")
         .to_owned();
@@ -767,22 +767,22 @@ fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_referenc
 #[test]
 fn a_checkpoint_of_a_field_that_held_nothing_installs_and_a_wrong_hash_does_not() {
     let store = store();
-    let empty = CrdtField::default();
+    let empty = MergeField::default();
     assert!(empty.checkpoint_bytes().is_empty());
     // A revision taken straight after an empty seed folds no groups, so its bytes are empty. That
     // is a checkpoint of a field that held nothing, not a malformed one — the hash is what decides.
-    let installable = checkpoint(CrdtFieldKind::Text, empty.checkpoint_bytes(), "applied:1");
+    let installable = checkpoint(MergeFieldKind::Text, empty.checkpoint_bytes(), "applied:1");
     store
-        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 1, None))
+        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
         .expect("install empty manifest");
     store
-        .crdt_checkpoint_write(&installable)
+        .merge_checkpoint_write(&installable)
         .expect("install the checkpoint of an empty field");
 
     let mut corrupt = installable;
     corrupt.hash = hash(b"not the bytes this checkpoint carries");
     assert!(
-        store.crdt_checkpoint_write(&corrupt).is_err(),
+        store.merge_checkpoint_write(&corrupt).is_err(),
         "an empty checkpoint whose hash does not match its bytes must still be refused"
     );
 }
@@ -790,35 +790,35 @@ fn a_checkpoint_of_a_field_that_held_nothing_installs_and_a_wrong_hash_does_not(
 #[test]
 fn checkpoint_install_is_idempotent_and_manifest_can_reference_it_later() {
     let store = store();
-    let mut doc = CrdtField::default();
-    let bytes = next_update(&mut doc, CrdtFieldKind::Text, 0);
-    let initial_checkpoint = checkpoint(CrdtFieldKind::Text, doc.checkpoint_bytes(), "applied:1");
+    let mut doc = MergeField::default();
+    let bytes = next_update(&mut doc, MergeFieldKind::Text, 0);
+    let initial_checkpoint = checkpoint(MergeFieldKind::Text, doc.checkpoint_bytes(), "applied:1");
     store
-        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 1, None))
+        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
         .expect("install empty manifest");
     store
-        .crdt_checkpoint_write(&initial_checkpoint)
+        .merge_checkpoint_write(&initial_checkpoint)
         .expect("install checkpoint after empty manifest");
     store
-        .crdt_checkpoint_write(&initial_checkpoint)
+        .merge_checkpoint_write(&initial_checkpoint)
         .expect("idempotent checkpoint install");
     assert!(!bytes.is_empty());
 
-    let reference = CrdtCheckpointRef {
+    let reference = MergeCheckpointRef {
         hash: initial_checkpoint.hash.clone(),
         through_cursor: initial_checkpoint.through_cursor.clone(),
     };
     store
-        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 2, Some(reference)))
+        .merge_manifest_write(&manifest(MergeFieldKind::Text, 2, Some(reference)))
         .expect("advance manifest to checkpoint reference");
     assert_eq!(
         store
-            .crdt_manifest_read("issues", "row-1", "body")
+            .merge_manifest_read("issues", "row-1", "body")
             .expect("read manifest"),
         Some(manifest(
-            CrdtFieldKind::Text,
+            MergeFieldKind::Text,
             2,
-            Some(CrdtCheckpointRef {
+            Some(MergeCheckpointRef {
                 hash: initial_checkpoint.hash.clone(),
                 through_cursor: initial_checkpoint.through_cursor.clone(),
             })
@@ -826,20 +826,20 @@ fn checkpoint_install_is_idempotent_and_manifest_can_reference_it_later() {
     );
     assert_eq!(
         store
-            .crdt_checkpoint_read("issues", "row-1", "body", 0)
+            .merge_checkpoint_read("issues", "row-1", "body", 0)
             .expect("read checkpoint"),
         Some(initial_checkpoint.clone())
     );
 
-    let mut different_doc = CrdtField::default();
-    let _ = next_update(&mut different_doc, CrdtFieldKind::Text, 1);
+    let mut different_doc = MergeField::default();
+    let _ = next_update(&mut different_doc, MergeFieldKind::Text, 1);
     let replacement = checkpoint(
-        CrdtFieldKind::Text,
+        MergeFieldKind::Text,
         different_doc.checkpoint_bytes(),
         "applied:1",
     );
     assert!(matches!(
-        store.crdt_checkpoint_write(&replacement),
+        store.merge_checkpoint_write(&replacement),
         Err(StorageError::Unsatisfiable(_))
     ));
 }
@@ -847,24 +847,24 @@ fn checkpoint_install_is_idempotent_and_manifest_can_reference_it_later() {
 #[test]
 fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refused() {
     let store = store();
-    let mut doc = CrdtField::default();
-    let _ = next_update(&mut doc, CrdtFieldKind::Text, 0);
+    let mut doc = MergeField::default();
+    let _ = next_update(&mut doc, MergeFieldKind::Text, 0);
     let first = checkpoint(
-        CrdtFieldKind::Text,
+        MergeFieldKind::Text,
         doc.checkpoint_bytes(),
         "applied:0000001",
     );
     store
-        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 1, None))
+        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
         .expect("install empty manifest");
     store
-        .crdt_checkpoint_write(&first)
+        .merge_checkpoint_write(&first)
         .expect("install the first fold");
     store
-        .crdt_manifest_write(&manifest(
-            CrdtFieldKind::Text,
+        .merge_manifest_write(&manifest(
+            MergeFieldKind::Text,
             2,
-            Some(CrdtCheckpointRef {
+            Some(MergeCheckpointRef {
                 hash: first.hash.clone(),
                 through_cursor: first.through_cursor.clone(),
             }),
@@ -873,21 +873,21 @@ fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refuse
 
     // The hosted in-push fold rewrites a field's checkpoint inside one epoch: new bytes, new hash,
     // and an advanced append cursor. The pull driver re-installs it in the order used here.
-    let _ = next_update(&mut doc, CrdtFieldKind::Text, 1);
+    let _ = next_update(&mut doc, MergeFieldKind::Text, 1);
     let second = checkpoint(
-        CrdtFieldKind::Text,
+        MergeFieldKind::Text,
         doc.checkpoint_bytes(),
         "applied:0000002",
     );
     assert_ne!(second.hash, first.hash);
     store
-        .crdt_checkpoint_write(&second)
+        .merge_checkpoint_write(&second)
         .expect("an advancing fold replaces the stored checkpoint");
     store
-        .crdt_manifest_write(&manifest(
-            CrdtFieldKind::Text,
+        .merge_manifest_write(&manifest(
+            MergeFieldKind::Text,
             3,
-            Some(CrdtCheckpointRef {
+            Some(MergeCheckpointRef {
                 hash: second.hash.clone(),
                 through_cursor: second.through_cursor.clone(),
             }),
@@ -895,7 +895,7 @@ fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refuse
         .expect("reference the second fold");
     assert_eq!(
         store
-            .crdt_checkpoint_read("issues", "row-1", "body", 0)
+            .merge_checkpoint_read("issues", "row-1", "body", 0)
             .expect("read the folded checkpoint"),
         Some(second.clone())
     );
@@ -904,27 +904,27 @@ fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refuse
     let mut reinstalled = second.clone();
     reinstalled.created_time = second.created_time + 5_000;
     store
-        .crdt_checkpoint_write(&reinstalled)
+        .merge_checkpoint_write(&reinstalled)
         .expect("re-installing the same fold is idempotent");
 
     let regressed = checkpoint(
-        CrdtFieldKind::Text,
+        MergeFieldKind::Text,
         doc.checkpoint_bytes(),
         "applied:0000001",
     );
     assert!(matches!(
-        store.crdt_checkpoint_write(&regressed),
+        store.merge_checkpoint_write(&regressed),
         Err(StorageError::Unsatisfiable(_))
     ));
     let mut cursorless = second.clone();
     cursorless.through_cursor = None;
     assert!(matches!(
-        store.crdt_checkpoint_write(&cursorless),
+        store.merge_checkpoint_write(&cursorless),
         Err(StorageError::Unsatisfiable(_))
     ));
     assert_eq!(
         store
-            .crdt_checkpoint_read("issues", "row-1", "body", 0)
+            .merge_checkpoint_read("issues", "row-1", "body", 0)
             .expect("read after refused writes"),
         Some(second)
     );
@@ -934,64 +934,64 @@ fn an_advancing_fold_replaces_a_same_epoch_checkpoint_and_a_regression_is_refuse
 fn manifest_effect_pages_round_trip_and_reject_corruption() {
     let store = store();
     store
-        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 1, None))
+        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
         .expect("write manifest");
     let first = effect(
         "effect-a",
-        CrdtFieldKind::Text,
+        MergeFieldKind::Text,
         vec![1],
-        CrdtEffectStatus::Pending,
+        MergeEffectStatus::Pending,
         None,
         1,
     );
     let second = effect(
         "effect-b",
-        CrdtFieldKind::Text,
+        MergeFieldKind::Text,
         vec![2],
-        CrdtEffectStatus::Pending,
+        MergeEffectStatus::Pending,
         None,
         2,
     );
     store
-        .crdt_effect_append(&first)
+        .merge_effect_append(&first)
         .expect("append first effect");
-    assert!(store.crdt_effect_append(&first).is_err());
+    assert!(store.merge_effect_append(&first).is_err());
     store
-        .crdt_effect_append(&second)
+        .merge_effect_append(&second)
         .expect("append second effect");
     let first_page = store
-        .crdt_effect_page_read_after("issues", "row-1", "body", 0, None, 1)
+        .merge_effect_page_read_after("issues", "row-1", "body", 0, None, 1)
         .expect("read first page");
     assert_eq!(first_page.entries, vec![first]);
     assert!(!first_page.is_done);
     let second_page = store
-        .crdt_effect_page_read_after("issues", "row-1", "body", 0, first_page.cursor.as_ref(), 1)
+        .merge_effect_page_read_after("issues", "row-1", "body", 0, first_page.cursor.as_ref(), 1)
         .expect("read second page");
     assert_eq!(second_page.entries, vec![second]);
     assert!(second_page.is_done);
     assert_eq!(second_page.cursor, None);
 
-    let corrupt = CrdtEffectRecord {
+    let corrupt = MergeEffectRecord {
         hash: "f".repeat(64),
         ..effect(
             "effect-corrupt",
-            CrdtFieldKind::Text,
+            MergeFieldKind::Text,
             vec![3],
-            CrdtEffectStatus::Pending,
+            MergeEffectStatus::Pending,
             None,
             3,
         )
     };
     assert!(matches!(
-        store.crdt_effect_append(&corrupt),
+        store.merge_effect_append(&corrupt),
         Err(StorageError::Unsatisfiable(_))
     ));
     assert!(matches!(
-        store.crdt_effect_append(&effect(
+        store.merge_effect_append(&effect(
             "effect-bad-cursor",
-            CrdtFieldKind::Text,
+            MergeFieldKind::Text,
             vec![4],
-            CrdtEffectStatus::Pending,
+            MergeEffectStatus::Pending,
             Some("applied:4"),
             4,
         )),
@@ -1002,49 +1002,49 @@ fn manifest_effect_pages_round_trip_and_reject_corruption() {
 #[test]
 fn raw_effect_append_evicts_cached_hydration_only_after_a_successful_append() {
     let store = store();
-    let mut expected = CrdtField::default();
-    let first = next_update(&mut expected, CrdtFieldKind::Text, 0);
+    let mut expected = MergeField::default();
+    let first = next_update(&mut expected, MergeFieldKind::Text, 0);
     store
-        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 1, None))
+        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
         .expect("write manifest");
     let first = effect(
         "effect-cache-first",
-        CrdtFieldKind::Text,
+        MergeFieldKind::Text,
         first,
-        CrdtEffectStatus::Pending,
+        MergeEffectStatus::Pending,
         None,
         1,
     );
     store
-        .crdt_effect_append(&first)
+        .merge_effect_append(&first)
         .expect("append first effect");
     assert_eq!(
         store
-            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
             .expect("hydrate first field")
             .expect("first field exists")
             .deep_value(),
         expected.deep_value()
     );
-    assert_eq!(storage::testkit::crdt_hydrated_cache_len(&store), 1);
-    assert!(store.crdt_effect_append(&first).is_err());
-    assert_eq!(storage::testkit::crdt_hydrated_cache_len(&store), 1);
+    assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
+    assert!(store.merge_effect_append(&first).is_err());
+    assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
 
-    let second = next_update(&mut expected, CrdtFieldKind::Text, 1);
+    let second = next_update(&mut expected, MergeFieldKind::Text, 1);
     store
-        .crdt_effect_append(&effect(
+        .merge_effect_append(&effect(
             "effect-cache-second",
-            CrdtFieldKind::Text,
+            MergeFieldKind::Text,
             second,
-            CrdtEffectStatus::Pending,
+            MergeEffectStatus::Pending,
             None,
             2,
         ))
         .expect("append second effect");
-    assert_eq!(storage::testkit::crdt_hydrated_cache_len(&store), 0);
+    assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 0);
     assert_eq!(
         store
-            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
             .expect("hydrate appended field")
             .expect("appended field exists")
             .deep_value(),
@@ -1055,53 +1055,53 @@ fn raw_effect_append_evicts_cached_hydration_only_after_a_successful_append() {
 #[test]
 fn raw_manifest_write_evicts_its_cached_field_only_after_a_version_advance() {
     let store = store();
-    let mut expected = CrdtField::default();
-    let update = next_update(&mut expected, CrdtFieldKind::Text, 0);
+    let mut expected = MergeField::default();
+    let update = next_update(&mut expected, MergeFieldKind::Text, 0);
     store
-        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 1, None))
+        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
         .expect("write initial manifest");
     store
-        .crdt_effect_append(&effect(
+        .merge_effect_append(&effect(
             "effect-manifest-cache",
-            CrdtFieldKind::Text,
+            MergeFieldKind::Text,
             update,
-            CrdtEffectStatus::Pending,
+            MergeEffectStatus::Pending,
             None,
             1,
         ))
         .expect("append effect");
     assert_eq!(
         store
-            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
             .expect("hydrate cached field")
             .expect("cached field exists")
             .deep_value(),
         expected.deep_value()
     );
-    assert_eq!(storage::testkit::crdt_hydrated_cache_len(&store), 1);
+    assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
     assert!(store
-        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 1, None))
+        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
         .is_ok());
-    assert_eq!(storage::testkit::crdt_hydrated_cache_len(&store), 1);
+    assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
     assert!(store
-        .crdt_manifest_write(&manifest(
-            CrdtFieldKind::Text,
+        .merge_manifest_write(&manifest(
+            MergeFieldKind::Text,
             1,
-            Some(CrdtCheckpointRef {
+            Some(MergeCheckpointRef {
                 hash: "0".repeat(64),
                 through_cursor: None,
             })
         ))
         .is_err());
-    assert_eq!(storage::testkit::crdt_hydrated_cache_len(&store), 1);
+    assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
 
     store
-        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 2, None))
+        .merge_manifest_write(&manifest(MergeFieldKind::Text, 2, None))
         .expect("advance manifest");
-    assert_eq!(storage::testkit::crdt_hydrated_cache_len(&store), 0);
+    assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 0);
     assert_eq!(
         store
-            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
             .expect("hydrate advanced field")
             .expect("advanced field exists")
             .deep_value(),
@@ -1112,21 +1112,21 @@ fn raw_manifest_write_evicts_its_cached_field_only_after_a_version_advance() {
 #[test]
 fn raw_checkpoint_write_evicts_cached_hydration_before_its_manifest_is_repointed() {
     let store = store();
-    let mut expected = CrdtField::default();
-    let _ = next_update(&mut expected, CrdtFieldKind::Text, 0);
+    let mut expected = MergeField::default();
+    let _ = next_update(&mut expected, MergeFieldKind::Text, 0);
     let first = checkpoint(
-        CrdtFieldKind::Text,
+        MergeFieldKind::Text,
         expected.checkpoint_bytes(),
         "applied:0000001",
     );
     store
-        .crdt_checkpoint_write(&first)
+        .merge_checkpoint_write(&first)
         .expect("write first checkpoint");
     store
-        .crdt_manifest_write(&manifest(
-            CrdtFieldKind::Text,
+        .merge_manifest_write(&manifest(
+            MergeFieldKind::Text,
             1,
-            Some(CrdtCheckpointRef {
+            Some(MergeCheckpointRef {
                 hash: first.hash.clone(),
                 through_cursor: first.through_cursor.clone(),
             }),
@@ -1134,33 +1134,33 @@ fn raw_checkpoint_write_evicts_cached_hydration_before_its_manifest_is_repointed
         .expect("reference first checkpoint");
     assert_eq!(
         store
-            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
             .expect("hydrate first checkpoint")
             .expect("first checkpoint exists")
             .deep_value(),
         expected.deep_value()
     );
-    assert_eq!(storage::testkit::crdt_hydrated_cache_len(&store), 1);
+    assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
 
-    let _ = next_update(&mut expected, CrdtFieldKind::Text, 1);
+    let _ = next_update(&mut expected, MergeFieldKind::Text, 1);
     let second = checkpoint(
-        CrdtFieldKind::Text,
+        MergeFieldKind::Text,
         expected.checkpoint_bytes(),
         "applied:0000002",
     );
     store
-        .crdt_checkpoint_write(&second)
+        .merge_checkpoint_write(&second)
         .expect("advance checkpoint");
-    assert_eq!(storage::testkit::crdt_hydrated_cache_len(&store), 0);
+    assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 0);
     assert!(store
-        .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+        .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
         .is_err());
 
     store
-        .crdt_manifest_write(&manifest(
-            CrdtFieldKind::Text,
+        .merge_manifest_write(&manifest(
+            MergeFieldKind::Text,
             2,
-            Some(CrdtCheckpointRef {
+            Some(MergeCheckpointRef {
                 hash: second.hash.clone(),
                 through_cursor: second.through_cursor.clone(),
             }),
@@ -1168,76 +1168,76 @@ fn raw_checkpoint_write_evicts_cached_hydration_before_its_manifest_is_repointed
         .expect("reference second checkpoint");
     assert_eq!(
         store
-            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
             .expect("hydrate second checkpoint")
             .expect("second checkpoint exists")
             .deep_value(),
         expected.deep_value()
     );
-    assert_eq!(storage::testkit::crdt_hydrated_cache_len(&store), 1);
-    assert!(store.crdt_checkpoint_write(&first).is_err());
-    assert_eq!(storage::testkit::crdt_hydrated_cache_len(&store), 1);
+    assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
+    assert!(store.merge_checkpoint_write(&first).is_err());
+    assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
 }
 
 #[test]
 fn imported_applied_effects_omit_outbound_metadata() {
     let store = store();
     store
-        .crdt_manifest_write(&manifest(CrdtFieldKind::Text, 1, None))
+        .merge_manifest_write(&manifest(MergeFieldKind::Text, 1, None))
         .expect("write manifest");
-    let imported = CrdtEffectRecord {
+    let imported = MergeEffectRecord {
         actor_id: None,
         intent: None,
         ..effect(
             "effect-imported",
-            CrdtFieldKind::Text,
+            MergeFieldKind::Text,
             vec![1],
-            CrdtEffectStatus::Applied,
+            MergeEffectStatus::Applied,
             Some("applied:1"),
             1,
         )
     };
     store
-        .crdt_effect_append(&imported)
+        .merge_effect_append(&imported)
         .expect("append imported effect without local metadata");
     assert_eq!(
         store
-            .crdt_effect_page_read("issues", "row-1", "body", 8)
+            .merge_effect_page_read("issues", "row-1", "body", 8)
             .expect("read imported effect"),
         vec![imported]
     );
 
-    let pending_without_outbound_metadata = CrdtEffectRecord {
+    let pending_without_outbound_metadata = MergeEffectRecord {
         actor_id: None,
         intent: None,
         ..effect(
             "effect-invalid-pending",
-            CrdtFieldKind::Text,
+            MergeFieldKind::Text,
             vec![2],
-            CrdtEffectStatus::Pending,
+            MergeEffectStatus::Pending,
             None,
             2,
         )
     };
     assert!(matches!(
-        store.crdt_effect_append(&pending_without_outbound_metadata),
+        store.merge_effect_append(&pending_without_outbound_metadata),
         Err(StorageError::Unsatisfiable(_))
     ));
 
-    let applied_with_partial_metadata = CrdtEffectRecord {
+    let applied_with_partial_metadata = MergeEffectRecord {
         actor_id: Some("00000000000000000000000000000007".to_owned()),
         intent: None,
         ..effect(
             "effect-invalid-applied",
-            CrdtFieldKind::Text,
+            MergeFieldKind::Text,
             vec![3],
-            CrdtEffectStatus::Applied,
+            MergeEffectStatus::Applied,
             Some("applied:2"),
             3,
         )
     };
     assert!(matches!(
-        store.crdt_effect_append(&applied_with_partial_metadata),
+        store.merge_effect_append(&applied_with_partial_metadata),
         Err(StorageError::Unsatisfiable(_))
     ));
 }
@@ -1245,23 +1245,23 @@ fn imported_applied_effects_omit_outbound_metadata() {
 #[test]
 fn hydrate_repository_checkpoint_tail_for_every_field_kind() {
     for kind in [
-        CrdtFieldKind::Text,
-        CrdtFieldKind::Count,
-        CrdtFieldKind::Set,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Text,
+        MergeFieldKind::Count,
+        MergeFieldKind::Set,
+        MergeFieldKind::Doc,
     ] {
         let store = store();
-        let mut doc = CrdtField::default();
+        let mut doc = MergeField::default();
         let covered = next_update(&mut doc, kind, 0);
         let checkpoint = checkpoint(kind, doc.checkpoint_bytes(), "applied:1");
         store
-            .crdt_checkpoint_write(&checkpoint)
+            .merge_checkpoint_write(&checkpoint)
             .expect("write checkpoint");
         store
-            .crdt_manifest_write(&manifest(
+            .merge_manifest_write(&manifest(
                 kind,
                 1,
-                Some(CrdtCheckpointRef {
+                Some(MergeCheckpointRef {
                     hash: checkpoint.hash.clone(),
                     through_cursor: checkpoint.through_cursor.clone(),
                 }),
@@ -1278,7 +1278,7 @@ fn hydrate_repository_checkpoint_tail_for_every_field_kind() {
                 "effect-third",
                 kind,
                 third,
-                CrdtEffectStatus::Applied,
+                MergeEffectStatus::Applied,
                 Some("applied:3"),
                 10,
             ),
@@ -1286,7 +1286,7 @@ fn hydrate_repository_checkpoint_tail_for_every_field_kind() {
                 "effect-second",
                 kind,
                 second,
-                CrdtEffectStatus::Applied,
+                MergeEffectStatus::Applied,
                 Some("applied:2"),
                 20,
             ),
@@ -1294,7 +1294,7 @@ fn hydrate_repository_checkpoint_tail_for_every_field_kind() {
                 "effect-covered",
                 kind,
                 covered,
-                CrdtEffectStatus::Applied,
+                MergeEffectStatus::Applied,
                 Some("applied:1"),
                 30,
             ),
@@ -1302,51 +1302,51 @@ fn hydrate_repository_checkpoint_tail_for_every_field_kind() {
                 "effect-pending",
                 kind,
                 pending,
-                CrdtEffectStatus::Pending,
+                MergeEffectStatus::Pending,
                 None,
                 1,
             ),
         ] {
-            store.crdt_effect_append(&entry).expect("append effect");
+            store.merge_effect_append(&entry).expect("append effect");
         }
         let hydrated = store
-            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
             .expect("hydrate repository field")
             .expect("manifest exists");
         assert_eq!(hydrated.deep_value(), doc.deep_value(), "kind {kind:?}");
     }
 }
 
-fn initializer(kind: CrdtFieldKind) -> CrdtRepositoryIntentKind {
+fn initializer(kind: MergeFieldKind) -> MergeRepositoryIntentKind {
     let value = match kind {
-        CrdtFieldKind::Text => serde_json::json!("base"),
-        CrdtFieldKind::Count => serde_json::json!(1),
-        CrdtFieldKind::Set => serde_json::json!(["base"]),
-        CrdtFieldKind::Doc => serde_json::json!({ "base": true }),
+        MergeFieldKind::Text => serde_json::json!("base"),
+        MergeFieldKind::Count => serde_json::json!(1),
+        MergeFieldKind::Set => serde_json::json!(["base"]),
+        MergeFieldKind::Doc => serde_json::json!({ "base": true }),
     };
-    CrdtRepositoryIntentKind::Initializer { value }
+    MergeRepositoryIntentKind::Initializer { value }
 }
 
-fn operation(kind: CrdtFieldKind) -> CrdtRepositoryIntentKind {
+fn operation(kind: MergeFieldKind) -> MergeRepositoryIntentKind {
     let operation = match kind {
-        CrdtFieldKind::Text => CrdtOperation::TextSplice {
+        MergeFieldKind::Text => MergeOperation::TextSplice {
             index: 4,
             delete: 0,
             insert: "-next".to_owned(),
         },
-        CrdtFieldKind::Count => CrdtOperation::CountAdd { delta: 2.0 },
-        CrdtFieldKind::Set => CrdtOperation::SetAdd {
+        MergeFieldKind::Count => MergeOperation::CountAdd { delta: 2.0 },
+        MergeFieldKind::Set => MergeOperation::SetAdd {
             value_json: "\"next\"".to_owned(),
         },
-        CrdtFieldKind::Doc => {
-            let mut authored = CrdtField::default();
+        MergeFieldKind::Doc => {
+            let mut authored = MergeField::default();
             // A structural update authored by an application-owned field, not by the store: the
             // effect is attributed to the actor its own bytes name.
             let mut actor = [0u8; 16];
             actor[15] = 42;
             let update = authored
                 .author(
-                    CrdtFieldKind::Doc,
+                    MergeFieldKind::Doc,
                     actor,
                     0,
                     &[merge::AuthoredOperation::MapAssign {
@@ -1356,10 +1356,10 @@ fn operation(kind: CrdtFieldKind) -> CrdtRepositoryIntentKind {
                     }],
                 )
                 .expect("author a structural update");
-            CrdtOperation::MergeApply { update }
+            MergeOperation::MergeApply { update }
         }
     };
-    CrdtRepositoryIntentKind::Operation(operation)
+    MergeRepositoryIntentKind::Operation(operation)
 }
 
 /// A row created with its collaborative field already at the kind's empty value is ordinary, so it
@@ -1369,18 +1369,18 @@ fn operation(kind: CrdtFieldKind) -> CrdtRepositoryIntentKind {
 #[test]
 fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
     for (kind, empty) in [
-        (CrdtFieldKind::Text, serde_json::json!("")),
-        (CrdtFieldKind::Count, serde_json::json!(0)),
-        (CrdtFieldKind::Set, serde_json::json!([])),
-        (CrdtFieldKind::Doc, serde_json::json!({})),
+        (MergeFieldKind::Text, serde_json::json!("")),
+        (MergeFieldKind::Count, serde_json::json!(0)),
+        (MergeFieldKind::Set, serde_json::json!([])),
+        (MergeFieldKind::Doc, serde_json::json!({})),
     ] {
         let store = store();
         assert!(
             store
-                .crdt_repository_intent_apply(&repository_intent(
+                .merge_repository_intent_apply(&repository_intent(
                     "initialize",
                     kind,
-                    CrdtRepositoryIntentKind::Initializer { value: empty },
+                    MergeRepositoryIntentKind::Initializer { value: empty },
                     1,
                 ))
                 .expect("an empty seed is not a failure")
@@ -1388,7 +1388,7 @@ fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
             "kind {kind:?} authored an effect for an empty seed"
         );
         let manifest = store
-            .crdt_manifest_read("issues", "row-1", "body")
+            .merge_manifest_read("issues", "row-1", "body")
             .expect("read manifest")
             .expect("an empty seed still declares the field collaborative");
         assert_eq!(manifest.kind, kind);
@@ -1398,7 +1398,7 @@ fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
         assert!(manifest.frontier.is_empty(), "kind {kind:?}");
         assert_eq!(
             store
-                .crdt_effect_page_read_after("issues", "row-1", "body", 0, None, 8)
+                .merge_effect_page_read_after("issues", "row-1", "body", 0, None, 8)
                 .expect("read effects")
                 .entries
                 .len(),
@@ -1409,7 +1409,7 @@ fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
         // The field is still writable, and the edit that follows is an ordinary operation rather
         // than a second seed. A text splice anchors at zero because the seed left no scalars.
         let intent = match kind {
-            CrdtFieldKind::Text => CrdtRepositoryIntentKind::Operation(CrdtOperation::TextSplice {
+            MergeFieldKind::Text => MergeRepositoryIntentKind::Operation(MergeOperation::TextSplice {
                 index: 0,
                 delete: 0,
                 insert: "next".to_owned(),
@@ -1417,13 +1417,13 @@ fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
             _ => operation(kind),
         };
         let effect = store
-            .crdt_repository_intent_apply(&repository_intent("next", kind, intent, 2))
+            .merge_repository_intent_apply(&repository_intent("next", kind, intent, 2))
             .expect("apply an operation onto the empty seed")
             .expect("an operation authors an effect");
         assert_eq!(effect.epoch, 0);
         assert_eq!(
             store
-                .crdt_manifest_read("issues", "row-1", "body")
+                .merge_manifest_read("issues", "row-1", "body")
                 .expect("read manifest after the edit")
                 .expect("manifest exists")
                 .version,
@@ -1443,16 +1443,16 @@ fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
 fn many_front_splices_keep_their_order_across_a_restart() {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
-        "convex_embedded_crdt_front_splices_{}_{}.db",
+        "convex_embedded_merge_front_splices_{}_{}.db",
         std::process::id(),
         sequence
     ));
     let store = store_at(&path);
     store
-        .crdt_repository_intent_apply(&repository_intent(
+        .merge_repository_intent_apply(&repository_intent(
             "initialize",
-            CrdtFieldKind::Text,
-            CrdtRepositoryIntentKind::Initializer {
+            MergeFieldKind::Text,
+            MergeRepositoryIntentKind::Initializer {
                 value: serde_json::json!("history"),
             },
             1,
@@ -1461,10 +1461,10 @@ fn many_front_splices_keep_their_order_across_a_restart() {
         .expect("a non-empty seed authors an effect");
     for index in 0..64u32 {
         store
-            .crdt_repository_intent_apply(&repository_intent(
+            .merge_repository_intent_apply(&repository_intent(
                 &format!("edit-{index}"),
-                CrdtFieldKind::Text,
-                CrdtRepositoryIntentKind::Operation(CrdtOperation::TextSplice {
+                MergeFieldKind::Text,
+                MergeRepositoryIntentKind::Operation(MergeOperation::TextSplice {
                     index: 0,
                     delete: 0,
                     insert: "x".to_owned(),
@@ -1476,10 +1476,10 @@ fn many_front_splices_keep_their_order_across_a_restart() {
     }
     let expected = serde_json::json!(format!("{}history", "x".repeat(64)));
     let before = store
-        .crdt_field_hydrate("issues", "row-1", "body", 128, 1024 * 1024)
+        .merge_field_hydrate("issues", "row-1", "body", 128, 1024 * 1024)
         .expect("hydrate before restart")
         .expect("field exists")
-        .value(CrdtFieldKind::Text)
+        .value(MergeFieldKind::Text)
         .expect("materialize before restart");
     assert_eq!(
         before, expected,
@@ -1489,10 +1489,10 @@ fn many_front_splices_keep_their_order_across_a_restart() {
 
     let reopened = store_at(&path);
     let after = reopened
-        .crdt_field_hydrate("issues", "row-1", "body", 128, 1024 * 1024)
+        .merge_field_hydrate("issues", "row-1", "body", 128, 1024 * 1024)
         .expect("hydrate after restart")
         .expect("field exists")
-        .value(CrdtFieldKind::Text)
+        .value(MergeFieldKind::Text)
         .expect("materialize after restart");
     assert_eq!(after, expected, "a restart must not reorder the text");
 }
@@ -1500,20 +1500,20 @@ fn many_front_splices_keep_their_order_across_a_restart() {
 #[test]
 fn repository_intents_are_sequential_and_survive_restart_for_every_kind() {
     for kind in [
-        CrdtFieldKind::Text,
-        CrdtFieldKind::Count,
-        CrdtFieldKind::Set,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Text,
+        MergeFieldKind::Count,
+        MergeFieldKind::Set,
+        MergeFieldKind::Doc,
     ] {
         let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
         let path = std::env::temp_dir().join(format!(
-            "convex_embedded_crdt_repository_restart_{}_{}.db",
+            "convex_embedded_merge_repository_restart_{}_{}.db",
             std::process::id(),
             sequence
         ));
         let store = store_at(&path);
         let first = store
-            .crdt_repository_intent_apply(&repository_intent(
+            .merge_repository_intent_apply(&repository_intent(
                 "initialize",
                 kind,
                 initializer(kind),
@@ -1522,19 +1522,19 @@ fn repository_intents_are_sequential_and_survive_restart_for_every_kind() {
             .expect("apply initializer")
             .expect("a non-empty seed authors an effect");
         let second = store
-            .crdt_repository_intent_apply(&repository_intent("next", kind, operation(kind), 2))
+            .merge_repository_intent_apply(&repository_intent("next", kind, operation(kind), 2))
             .expect("apply sequential operation")
             .expect("an operation authors an effect");
         assert_eq!(first.epoch, 0);
         assert_eq!(second.epoch, 0);
         let before_restart = store
-            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
             .expect("hydrate sequential repository")
             .expect("repository document exists")
             .deep_value();
         assert_eq!(
             store
-                .crdt_manifest_read("issues", "row-1", "body")
+                .merge_manifest_read("issues", "row-1", "body")
                 .expect("read manifest")
                 .expect("manifest exists")
                 .version,
@@ -1545,7 +1545,7 @@ fn repository_intents_are_sequential_and_survive_restart_for_every_kind() {
         let reopened = store_at(&path);
         assert_eq!(
             reopened
-                .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+                .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
                 .expect("hydrate after restart")
                 .expect("repository document exists")
                 .deep_value(),
@@ -1559,57 +1559,57 @@ fn repository_intents_are_sequential_and_survive_restart_for_every_kind() {
 fn repository_intent_failures_roll_back_effect_and_manifest() {
     let store = store();
     store
-        .crdt_repository_intent_apply(&repository_intent(
+        .merge_repository_intent_apply(&repository_intent(
             "once",
-            CrdtFieldKind::Text,
-            initializer(CrdtFieldKind::Text),
+            MergeFieldKind::Text,
+            initializer(MergeFieldKind::Text),
             1,
         ))
         .expect("apply initializer")
         .expect("a non-empty seed authors an effect");
     let manifest = store
-        .crdt_manifest_read("issues", "row-1", "body")
+        .merge_manifest_read("issues", "row-1", "body")
         .expect("read manifest")
         .expect("manifest exists");
     assert!(store
-        .crdt_repository_intent_apply(&repository_intent(
+        .merge_repository_intent_apply(&repository_intent(
             "once",
-            CrdtFieldKind::Text,
-            operation(CrdtFieldKind::Text),
+            MergeFieldKind::Text,
+            operation(MergeFieldKind::Text),
             2,
         ))
         .is_err());
     assert_eq!(
         store
-            .crdt_manifest_read("issues", "row-1", "body")
+            .merge_manifest_read("issues", "row-1", "body")
             .expect("read manifest after duplicate"),
         Some(manifest.clone())
     );
     let hydrated_before_failure = store
-        .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+        .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
         .expect("hydrate before failed transaction")
         .expect("manifest exists");
 
     let mut overflow = manifest;
     overflow.version = i64::MAX;
     store
-        .crdt_manifest_write(&overflow)
+        .merge_manifest_write(&overflow)
         .expect("install overflowing manifest version");
     assert!(store
-        .crdt_repository_intent_apply(&repository_intent(
+        .merge_repository_intent_apply(&repository_intent(
             "overflow",
-            CrdtFieldKind::Text,
-            operation(CrdtFieldKind::Text),
+            MergeFieldKind::Text,
+            operation(MergeFieldKind::Text),
             3,
         ))
         .is_err());
     let page = store
-        .crdt_effect_page_read_after("issues", "row-1", "body", 0, None, 8)
+        .merge_effect_page_read_after("issues", "row-1", "body", 0, None, 8)
         .expect("read effects after failed transaction");
     assert_eq!(page.entries.len(), 1);
     assert_eq!(
         store
-            .crdt_manifest_read("issues", "row-1", "body")
+            .merge_manifest_read("issues", "row-1", "body")
             .expect("read manifest after overflow")
             .expect("manifest exists")
             .version,
@@ -1617,7 +1617,7 @@ fn repository_intent_failures_roll_back_effect_and_manifest() {
     );
     assert_eq!(
         store
-            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
             .expect("hydrate after failed transaction")
             .expect("manifest exists")
             .deep_value(),
@@ -1632,7 +1632,7 @@ fn repository_intent_failures_roll_back_effect_and_manifest() {
 #[test]
 fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
     let store = store();
-    let mut authored = CrdtField::default();
+    let mut authored = MergeField::default();
     // The actor the structural updates are authored under; every effect must be attributed to it
     // rather than to the device that relayed it.
     let actor = FIXTURE_ACTOR.iter().fold(String::new(), |mut out, byte| {
@@ -1645,12 +1645,12 @@ fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
         "the fixture's device actor must not be the author"
     );
     for phase in 0..2 {
-        let update = next_update(&mut authored, CrdtFieldKind::Doc, phase);
+        let update = next_update(&mut authored, MergeFieldKind::Doc, phase);
         let effect = store
-            .crdt_repository_intent_apply(&repository_intent(
+            .merge_repository_intent_apply(&repository_intent(
                 &format!("effect-{phase}"),
-                CrdtFieldKind::Doc,
-                CrdtRepositoryIntentKind::Operation(CrdtOperation::MergeApply { update }),
+                MergeFieldKind::Doc,
+                MergeRepositoryIntentKind::Operation(MergeOperation::MergeApply { update }),
                 phase as i64 + 1,
             ))
             .expect("apply a structural update authored on the field's existing history")
@@ -1659,7 +1659,7 @@ fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
     }
     assert_eq!(
         store
-            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
             .expect("hydrate the structural field")
             .expect("repository document exists")
             .deep_value(),
@@ -1680,10 +1680,10 @@ fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
 #[test]
 fn structural_doc_update_refuses_a_text_root_without_persisting() {
     let store = store();
-    let mut authored = CrdtField::default();
+    let mut authored = MergeField::default();
     let update = authored
         .author(
-            CrdtFieldKind::Text,
+            MergeFieldKind::Text,
             FIXTURE_ACTOR,
             0,
             &[merge::AuthoredOperation::TextInsert {
@@ -1695,20 +1695,20 @@ fn structural_doc_update_refuses_a_text_root_without_persisting() {
         .expect("author a text-root update");
 
     let error = store
-        .crdt_repository_intent_apply(&repository_intent(
+        .merge_repository_intent_apply(&repository_intent(
             "wrong-root",
-            CrdtFieldKind::Doc,
-            CrdtRepositoryIntentKind::Operation(CrdtOperation::MergeApply { update }),
+            MergeFieldKind::Doc,
+            MergeRepositoryIntentKind::Operation(MergeOperation::MergeApply { update }),
             1,
         ))
         .expect_err("a document field must reject a text-root structural update");
     assert!(error.to_string().contains("root does not match"), "{error}");
     assert!(store
-        .crdt_manifest_read("issues", "row-1", "body")
+        .merge_manifest_read("issues", "row-1", "body")
         .expect("read manifest")
         .is_none());
     assert!(store
-        .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+        .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
         .expect("hydrate rejected field")
         .is_none());
 }
@@ -1716,13 +1716,13 @@ fn structural_doc_update_refuses_a_text_root_without_persisting() {
 #[test]
 fn structural_updates_refuse_every_mismatched_declared_root_without_persisting() {
     for (declared, authored_kind) in [
-        (CrdtFieldKind::Doc, CrdtFieldKind::Text),
-        (CrdtFieldKind::Text, CrdtFieldKind::Count),
-        (CrdtFieldKind::Count, CrdtFieldKind::Set),
-        (CrdtFieldKind::Set, CrdtFieldKind::Doc),
+        (MergeFieldKind::Doc, MergeFieldKind::Text),
+        (MergeFieldKind::Text, MergeFieldKind::Count),
+        (MergeFieldKind::Count, MergeFieldKind::Set),
+        (MergeFieldKind::Set, MergeFieldKind::Doc),
     ] {
         let store = store();
-        let mut authored = CrdtField::default();
+        let mut authored = MergeField::default();
         let update = authored
             .author(
                 authored_kind,
@@ -1733,20 +1733,20 @@ fn structural_updates_refuse_every_mismatched_declared_root_without_persisting()
             .expect("author a mismatched-root update");
 
         let error = store
-            .crdt_repository_intent_apply(&repository_intent(
+            .merge_repository_intent_apply(&repository_intent(
                 "wrong-root-matrix",
                 declared,
-                CrdtRepositoryIntentKind::Operation(CrdtOperation::MergeApply { update }),
+                MergeRepositoryIntentKind::Operation(MergeOperation::MergeApply { update }),
                 1,
             ))
             .expect_err("a mismatched structural root must be refused");
         assert!(error.to_string().contains("root does not match"), "{error}");
         assert!(store
-            .crdt_manifest_read("issues", "row-1", "body")
+            .merge_manifest_read("issues", "row-1", "body")
             .expect("read manifest")
             .is_none());
         assert!(store
-            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
             .expect("hydrate rejected field")
             .is_none());
     }
@@ -1755,10 +1755,10 @@ fn structural_updates_refuse_every_mismatched_declared_root_without_persisting()
 #[test]
 fn structural_update_accepts_the_declared_text_root_without_reauthoring() {
     let store = store();
-    let mut authored = CrdtField::default();
+    let mut authored = MergeField::default();
     let update = authored
         .author(
-            CrdtFieldKind::Text,
+            MergeFieldKind::Text,
             FIXTURE_ACTOR,
             0,
             &[merge::AuthoredOperation::TextInsert {
@@ -1770,24 +1770,24 @@ fn structural_update_accepts_the_declared_text_root_without_reauthoring() {
         .expect("author a text-root update");
 
     let effect = store
-        .crdt_repository_intent_apply(&repository_intent(
+        .merge_repository_intent_apply(&repository_intent(
             "text-root",
-            CrdtFieldKind::Text,
-            CrdtRepositoryIntentKind::Operation(CrdtOperation::MergeApply {
+            MergeFieldKind::Text,
+            MergeRepositoryIntentKind::Operation(MergeOperation::MergeApply {
                 update: update.clone(),
             }),
             1,
         ))
         .expect("apply the authored text update")
         .expect("an opaque update becomes one effect");
-    assert_eq!(effect.kind, CrdtFieldKind::Text);
+    assert_eq!(effect.kind, MergeFieldKind::Text);
     assert_eq!(effect.payload, update);
     assert_eq!(
         store
-            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
             .expect("hydrate text field")
             .expect("text field exists")
-            .value(CrdtFieldKind::Text)
+            .value(MergeFieldKind::Text)
             .expect("read text root"),
         serde_json::json!("native root"),
     );
@@ -1796,22 +1796,22 @@ fn structural_update_accepts_the_declared_text_root_without_reauthoring() {
 #[test]
 fn structural_updates_preserve_bytes_for_every_declared_root() {
     for kind in [
-        CrdtFieldKind::Doc,
-        CrdtFieldKind::Text,
-        CrdtFieldKind::Count,
-        CrdtFieldKind::Set,
+        MergeFieldKind::Doc,
+        MergeFieldKind::Text,
+        MergeFieldKind::Count,
+        MergeFieldKind::Set,
     ] {
         let store = store();
-        let mut authored = CrdtField::default();
+        let mut authored = MergeField::default();
         let update = authored
             .author(kind, FIXTURE_ACTOR, 0, &phase_operations(kind, 0))
             .expect("author a declared-root update");
 
         let effect = store
-            .crdt_repository_intent_apply(&repository_intent(
+            .merge_repository_intent_apply(&repository_intent(
                 "declared-root",
                 kind,
-                CrdtRepositoryIntentKind::Operation(CrdtOperation::MergeApply {
+                MergeRepositoryIntentKind::Operation(MergeOperation::MergeApply {
                     update: update.clone(),
                 }),
                 1,
@@ -1821,11 +1821,11 @@ fn structural_updates_preserve_bytes_for_every_declared_root() {
         assert_eq!(effect.kind, kind);
         assert_eq!(effect.payload, update);
         assert!(store
-            .crdt_manifest_read("issues", "row-1", "body")
+            .merge_manifest_read("issues", "row-1", "body")
             .expect("read manifest")
             .is_some());
         assert!(store
-            .crdt_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
+            .merge_field_hydrate("issues", "row-1", "body", 8, 1024 * 1024)
             .expect("hydrate declared-root field")
             .is_some());
     }
@@ -1835,15 +1835,15 @@ fn structural_updates_preserve_bytes_for_every_declared_root() {
 fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
     let store = store();
     let _ = store
-        .crdt_repository_intent_apply(&repository_intent(
+        .merge_repository_intent_apply(&repository_intent(
             "initialize",
-            CrdtFieldKind::Text,
-            initializer(CrdtFieldKind::Text),
+            MergeFieldKind::Text,
+            initializer(MergeFieldKind::Text),
             1,
         ))
         .expect("apply initializer");
     let initial = store
-        .crdt_manifest_read("issues", "row-1", "body")
+        .merge_manifest_read("issues", "row-1", "body")
         .expect("read initial manifest")
         .expect("manifest exists");
     let initial_bytes = initial.frontier.len()
@@ -1865,10 +1865,10 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
         let quarter = usize::try_from(index / 2_500).expect("quarter fits");
         let edit_started = Instant::now();
         let _ = store
-            .crdt_repository_intent_apply(&repository_intent(
+            .merge_repository_intent_apply(&repository_intent(
                 &format!("edit-{index}"),
-                CrdtFieldKind::Text,
-                CrdtRepositoryIntentKind::Operation(CrdtOperation::TextSplice {
+                MergeFieldKind::Text,
+                MergeRepositoryIntentKind::Operation(MergeOperation::TextSplice {
                     index: 4 + i64::from(index),
                     delete: 0,
                     insert: "x".to_owned(),
@@ -1883,7 +1883,7 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
             // from here on. That step is the actor count, not the edit count, and what this test is
             // for is that the next 9,999 edits add nothing at all.
             let seeded = store
-                .crdt_manifest_read("issues", "row-1", "body")
+                .merge_manifest_read("issues", "row-1", "body")
                 .expect("read manifest after first edit")
                 .expect("manifest exists");
             settled_bytes = seeded.frontier.len()
@@ -1911,7 +1911,7 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
         elapsed.as_secs()
     );
     let final_manifest = store
-        .crdt_manifest_read("issues", "row-1", "body")
+        .merge_manifest_read("issues", "row-1", "body")
         .expect("read final manifest")
         .expect("manifest exists");
     let final_bytes = final_manifest.frontier.len()
@@ -1957,7 +1957,7 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
     assert_eq!(final_manifest.version, 10_002);
 }
 
-/// A row inserted and spliced by one mutation must seed its CRDT field with the value the insert
+/// A row inserted and spliced by one mutation must seed its merge field with the value the insert
 /// supplied — the pre-op value the server's `consume()` compares a carried seed against — and then
 /// apply the splice exactly once.
 ///
@@ -1965,11 +1965,11 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
 fn same_batch_insert_and_splice_seeds_the_inserted_value_and_applies_the_op_once() {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
-        "convex_embedded_crdt_insert_splice_{}_{}.db",
+        "convex_embedded_merge_insert_splice_{}_{}.db",
         std::process::id(),
         sequence
     ));
-    let store = document_store(&path, CrdtFieldKind::Text);
+    let store = document_store(&path, MergeFieldKind::Text);
     let row = RowKey {
         table: "issues".to_owned(),
         document_id: "row-1".to_owned(),
@@ -1985,11 +1985,11 @@ fn same_batch_insert_and_splice_seeds_the_inserted_value_and_applies_the_op_once
                     cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
                     creation_time: 1.0,
                 }],
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: row.clone(),
                     field: "body".to_owned(),
                     seed: Some(serde_json::json!("hello")),
-                    operation: CrdtOperation::TextSplice {
+                    operation: MergeOperation::TextSplice {
                         index: 5,
                         delete: 0,
                         insert: " world".to_owned(),
@@ -2003,7 +2003,7 @@ fn same_batch_insert_and_splice_seeds_the_inserted_value_and_applies_the_op_once
         .expect("commit an insert and a splice in one batch");
 
     assert_eq!(
-        committed.crdt_ops.first().expect("one CRDT effect").intent["seed"],
+        committed.merge_ops.first().expect("one merge effect").intent["seed"],
         serde_json::json!("hello")
     );
     assert_eq!(
@@ -2016,11 +2016,11 @@ fn same_batch_insert_and_splice_seeds_the_inserted_value_and_applies_the_op_once
 fn same_batch_operations_seed_once_then_apply_in_order() {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
-        "convex_embedded_crdt_two_splices_{}_{}.db",
+        "convex_embedded_merge_two_splices_{}_{}.db",
         std::process::id(),
         sequence
     ));
-    let store = document_store(&path, CrdtFieldKind::Text);
+    let store = document_store(&path, MergeFieldKind::Text);
     let row = RowKey {
         table: "issues".to_owned(),
         document_id: "row-1".to_owned(),
@@ -2035,22 +2035,22 @@ fn same_batch_operations_seed_once_then_apply_in_order() {
                     cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
                     creation_time: 1.0,
                 }],
-                crdt_ops: vec![
-                    CrdtOp {
+                merge_ops: vec![
+                    MergeOp {
                         row: row.clone(),
                         field: "body".to_owned(),
                         seed: Some(serde_json::json!("hello")),
-                        operation: CrdtOperation::TextSplice {
+                        operation: MergeOperation::TextSplice {
                             index: 5,
                             delete: 0,
                             insert: " first".to_owned(),
                         },
                     },
-                    CrdtOp {
+                    MergeOp {
                         row: row.clone(),
                         field: "body".to_owned(),
                         seed: Some(serde_json::json!("hello first")),
-                        operation: CrdtOperation::TextSplice {
+                        operation: MergeOperation::TextSplice {
                             index: 11,
                             delete: 0,
                             insert: " second".to_owned(),
@@ -2064,19 +2064,19 @@ fn same_batch_operations_seed_once_then_apply_in_order() {
         )
         .expect("commit two splices on the first collaborative write");
 
-    assert_eq!(committed.crdt_ops.len(), 2);
+    assert_eq!(committed.merge_ops.len(), 2);
     assert_eq!(
-        committed.crdt_ops[0].intent["seed"],
+        committed.merge_ops[0].intent["seed"],
         serde_json::json!("hello")
     );
-    assert!(committed.crdt_ops[1].intent.get("seed").is_none());
+    assert!(committed.merge_ops[1].intent.get("seed").is_none());
     assert_eq!(
         document_body(&store, "read the twice-spliced row"),
         serde_json::json!("hello first second")
     );
 }
 
-fn document_target(hash: char, kind: CrdtFieldKind) -> StoreSchema {
+fn document_target(hash: char, kind: MergeFieldKind) -> StoreSchema {
     StoreSchema {
         hash: hash.to_string().repeat(64),
         setup_hash: String::new(),
@@ -2087,7 +2087,7 @@ fn document_target(hash: char, kind: CrdtFieldKind) -> StoreSchema {
                 name: "title".to_owned(),
                 field: None,
             }],
-            crdt_fields: vec![CrdtFieldDef {
+            merge_fields: vec![MergeFieldDef {
                 field: "body".to_owned(),
                 kind,
                 optional: false,
@@ -2106,18 +2106,18 @@ fn seed_text_document(store: &EmbeddedStore) {
                 doc_writes: vec![DocWrite {
                     table: "issues".to_owned(),
                     id: "row-1".to_owned(),
-                    data: document_input(CrdtFieldKind::Text).to_owned(),
+                    data: document_input(MergeFieldKind::Text).to_owned(),
                     cols: vec![("title".to_owned(), ColValue::Text("draft".to_owned()))],
                     creation_time: 1.0,
                 }],
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "issues".to_owned(),
                         document_id: "row-1".to_owned(),
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: CrdtOperation::TextSplice {
+                    operation: MergeOperation::TextSplice {
                         index: 0,
                         delete: 0,
                         insert: "history".to_owned(),
@@ -2130,23 +2130,23 @@ fn seed_text_document(store: &EmbeddedStore) {
         .expect("commit seed document");
 }
 
-/// The finalize reset deliberately leaves the CRDT repository standing, so the copy it rewinds
+/// The finalize reset deliberately leaves the merge repository standing, so the copy it rewinds
 /// replays over rows that already exist. Every copy write must therefore be an idempotent upsert.
 #[test]
 fn a_rewound_candidate_copy_replays_over_the_repository_the_reset_left_standing() {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
-        "convex_embedded_crdt_replayed_copy_{}_{}.db",
+        "convex_embedded_merge_replayed_copy_{}_{}.db",
         std::process::id(),
         sequence
     ));
-    let store = document_store(&path, CrdtFieldKind::Text);
+    let store = document_store(&path, MergeFieldKind::Text);
     seed_text_document(&store);
     let source_effects = store
-        .crdt_effect_page_read("issues", "row-1", "body", 8)
+        .merge_effect_page_read("issues", "row-1", "body", 8)
         .expect("read source effects");
     assert_eq!(source_effects.len(), 1);
-    let target = document_target('2', CrdtFieldKind::Text);
+    let target = document_target('2', MergeFieldKind::Text);
     let candidate = store.migration_prepare(&target).expect("prepare candidate");
     let generation = candidate.candidate_generation;
     while !store.migration_copy_step(generation).expect("copy").done {}
@@ -2180,31 +2180,31 @@ fn a_rewound_candidate_copy_replays_over_the_repository_the_reset_left_standing(
         .done
     {}
     let copied = store
-        .crdt_effect_page_read("issues", "row-1", "body", 8)
+        .merge_effect_page_read("issues", "row-1", "body", 8)
         .expect("read replayed effects");
     store.migration_unbind().expect("unbind candidate");
     assert_eq!(copied, source_effects);
 }
 
-/// A CRDT field's kind is part of its durable identity. The copy refuses the change before anything
+/// A merge field's kind is part of its durable identity. The copy refuses the change before anything
 /// is published, naming the row and both kinds, instead of carrying state a later read cannot
 /// interpret.
 #[test]
-fn a_crdt_kind_change_refuses_the_candidate_copy_and_preserves_the_active_store() {
+fn a_merge_kind_change_refuses_the_candidate_copy_and_preserves_the_active_store() {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
-        "convex_embedded_crdt_kind_change_{}_{}.db",
+        "convex_embedded_merge_kind_change_{}_{}.db",
         std::process::id(),
         sequence
     ));
-    let store = document_store(&path, CrdtFieldKind::Text);
+    let store = document_store(&path, MergeFieldKind::Text);
     seed_text_document(&store);
-    let target = document_target('3', CrdtFieldKind::Doc);
+    let target = document_target('3', MergeFieldKind::Doc);
     let candidate = store.migration_prepare(&target).expect("prepare candidate");
     let generation = candidate.candidate_generation;
     let error = loop {
         match store.migration_copy_step(generation) {
-            Ok(step) => assert!(!step.done, "the copy accepted a CRDT field kind change"),
+            Ok(step) => assert!(!step.done, "the copy accepted a merge field kind change"),
             Err(error) => break error.to_string(),
         }
     };
@@ -2222,26 +2222,26 @@ fn a_crdt_kind_change_refuses_the_candidate_copy_and_preserves_the_active_store(
     assert_eq!(document_body(&store, "preserved active body"), "history");
 }
 
-/// A field that gains CRDT status has no causal state to reinterpret, so the copy must carry the
+/// A field that gains merge status has no causal state to reinterpret, so the copy must carry the
 /// migration through rather than treat it as the kind change it superficially resembles.
 #[test]
-fn a_plain_field_that_becomes_a_crdt_field_migrates_without_refusing_the_copy() {
+fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy() {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
-        "convex_embedded_crdt_seeded_kind_{}_{}.db",
+        "convex_embedded_merge_seeded_kind_{}_{}.db",
         std::process::id(),
         sequence
     ));
-    let store = document_store(&path, CrdtFieldKind::Text);
+    let store = document_store(&path, MergeFieldKind::Text);
     seed_text_document(&store);
     let source_effects = store
-        .crdt_effect_page_read("issues", "row-1", "body", 8)
+        .merge_effect_page_read("issues", "row-1", "body", 8)
         .expect("read source effects");
     assert_eq!(source_effects.len(), 1);
-    let mut target = document_target('4', CrdtFieldKind::Text);
-    target.tables[0].crdt_fields.push(CrdtFieldDef {
+    let mut target = document_target('4', MergeFieldKind::Text);
+    target.tables[0].merge_fields.push(MergeFieldDef {
         field: "title".to_owned(),
-        kind: CrdtFieldKind::Text,
+        kind: MergeFieldKind::Text,
         optional: false,
     });
     let candidate = storage::testkit::prepare_migration(&store, &target).expect("copy candidate");
@@ -2268,16 +2268,16 @@ fn a_plain_field_that_becomes_a_crdt_field_migrates_without_refusing_the_copy() 
         .migration_cutover(&target, generation)
         .expect("cut over");
 
-    // The field that kept its kind kept its history; the field that gained CRDT status starts with
+    // The field that kept its kind kept its history; the field that gained merge status starts with
     // none, which is what lets its first edit seed from the row's stored plain value.
     assert_eq!(
         store
-            .crdt_effect_page_read("issues", "row-1", "body", 8)
+            .merge_effect_page_read("issues", "row-1", "body", 8)
             .expect("read migrated effects"),
         source_effects
     );
     assert!(store
-        .crdt_manifest_read("issues", "row-1", "title")
+        .merge_manifest_read("issues", "row-1", "title")
         .expect("read title manifest")
         .is_none());
 }
@@ -2286,30 +2286,30 @@ fn a_plain_field_that_becomes_a_crdt_field_migrates_without_refusing_the_copy() 
 /// migration that goes through. The abandoned field's state is retained, not discarded: it stays
 /// dormant in the new generation, so a later release can declare it again and reclaim it.
 #[test]
-fn a_crdt_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant() {
+fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant() {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
-        "convex_embedded_crdt_dormant_{}_{}.db",
+        "convex_embedded_merge_dormant_{}_{}.db",
         std::process::id(),
         sequence
     ));
-    let store = document_store(&path, CrdtFieldKind::Text);
+    let store = document_store(&path, MergeFieldKind::Text);
     seed_text_document(&store);
     let source_effects = store
-        .crdt_effect_page_read("issues", "row-1", "body", 8)
+        .merge_effect_page_read("issues", "row-1", "body", 8)
         .expect("read source effects");
     assert_eq!(source_effects.len(), 1);
     let source_manifest = store
-        .crdt_manifest_read("issues", "row-1", "body")
+        .merge_manifest_read("issues", "row-1", "body")
         .expect("read source manifest")
         .expect("source manifest is present");
 
     // `body: e.text()` is replaced by `note: e.doc()` under a new name, exactly the remedy the
     // kind-change refusal names.
-    let mut target = document_target('5', CrdtFieldKind::Text);
-    target.tables[0].crdt_fields = vec![CrdtFieldDef {
+    let mut target = document_target('5', MergeFieldKind::Text);
+    target.tables[0].merge_fields = vec![MergeFieldDef {
         field: "note".to_owned(),
-        kind: CrdtFieldKind::Doc,
+        kind: MergeFieldKind::Doc,
         optional: false,
     }];
     let candidate = storage::testkit::prepare_migration(&store, &target).expect("copy candidate");
@@ -2338,24 +2338,24 @@ fn a_crdt_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant(
 
     assert_eq!(
         store
-            .crdt_manifest_read("issues", "row-1", "body")
+            .merge_manifest_read("issues", "row-1", "body")
             .expect("read dormant manifest"),
         Some(source_manifest)
     );
     assert_eq!(
         store
-            .crdt_effect_page_read("issues", "row-1", "body", 8)
+            .merge_effect_page_read("issues", "row-1", "body", 8)
             .expect("read dormant effects"),
         source_effects
     );
 }
 
 /// A cold first pull writes its rows through a batched seed path. That path must strip declared
-/// CRDT fields exactly like every other durable write: a server row's plain value for a CRDT field
-/// is not that field's causal state, and surfacing it makes the app edit content the CRDT does not
+/// merge fields exactly like every other durable write: a server row's plain value for a merge field
+/// is not that field's causal state, and surfacing it makes the app edit content the merge does not
 /// have.
 #[test]
-fn a_cold_pull_seed_does_not_leave_plain_values_in_a_crdt_field() {
+fn a_cold_pull_seed_does_not_leave_plain_values_in_a_merge_field() {
     use storage::{AuthoritativeRow, RemoteMember, RemotePageWrite};
 
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
@@ -2364,7 +2364,7 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_crdt_field() {
         std::process::id(),
         sequence
     ));
-    let store = document_store(&path, CrdtFieldKind::Text);
+    let store = document_store(&path, MergeFieldKind::Text);
 
     // The seed path engages only on a cold store and only above its batch floor.
     let count = 64;
@@ -2396,7 +2396,7 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_crdt_field() {
             subscription: "issues:list".to_owned(),
             members,
             projections,
-            crdt: vec![],
+            merge: vec![],
             blobs: vec![],
             cursor: Some("cursor:cold".to_owned()),
             received_time: 1,
@@ -2421,7 +2421,7 @@ fn a_cold_pull_seed_does_not_leave_plain_values_in_a_crdt_field() {
     );
     assert_eq!(
         value["body"], "",
-        "the CRDT field kept a plain value from the cold pull seed: {row}"
+        "the merge field kept a plain value from the cold pull seed: {row}"
     );
 }
 
@@ -2435,7 +2435,7 @@ fn effect_totals(store: &EmbeddedStore) -> (usize, usize) {
     let mut cursor = None;
     loop {
         let page = store
-            .crdt_effect_page_read_after("issues", "row-1", "body", 0, cursor.as_ref(), 256)
+            .merge_effect_page_read_after("issues", "row-1", "body", 0, cursor.as_ref(), 256)
             .expect("read effect page");
         payload_bytes += page
             .entries

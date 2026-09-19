@@ -35,7 +35,7 @@ const MAX_COUNT = 0xff_ff_ff_ff;
 /** The one NaN this codec admits; every other NaN bit pattern is noncanonical. */
 const CANONICAL_NAN = 0x7ff8_0000_0000_0000n;
 
-export type CrdtValue =
+export type MergeValue =
   | { readonly kind: "null" }
   | { readonly kind: "boolean"; readonly value: boolean }
   | { readonly kind: "string"; readonly value: string }
@@ -43,10 +43,10 @@ export type CrdtValue =
   | { readonly kind: "number"; readonly bits: bigint }
   | { readonly kind: "bytes"; readonly value: Uint8Array }
   | { readonly kind: "container"; readonly operationId: Uint8Array }
-  | { readonly kind: "array"; readonly items: readonly CrdtValue[] }
+  | { readonly kind: "array"; readonly items: readonly MergeValue[] }
   | {
       readonly kind: "object";
-      readonly entries: readonly { readonly key: string; readonly value: CrdtValue }[];
+      readonly entries: readonly { readonly key: string; readonly value: MergeValue }[];
     };
 
 /** Which bound a `limitExceeded` refusal hit, so the fault names itself rather than a category. */
@@ -149,7 +149,7 @@ export const readBigint = (reader: ByteReader): bigint => {
   return negative ? -value : value;
 };
 
-export const readValue = (reader: ByteReader, depth = 0): CrdtValue => {
+export const readValue = (reader: ByteReader, depth = 0): MergeValue => {
   const tag = reader.byte();
   switch (tag) {
     case TAG_NULL:
@@ -194,7 +194,7 @@ export const readValue = (reader: ByteReader, depth = 0): CrdtValue => {
       // Counted before any item is read, so an over-large count is reported as the bound it broke
       // rather than as the truncation that reading it would have produced.
       if (count > MAX_ARRAY_ITEMS) refuse("limitExceeded", "arrayItems");
-      const items: CrdtValue[] = [];
+      const items: MergeValue[] = [];
       for (let index = 0; index < count; index += 1) items.push(readValue(reader, depth + 1));
       return { kind: "array", items };
     }
@@ -202,7 +202,7 @@ export const readValue = (reader: ByteReader, depth = 0): CrdtValue => {
       if (depth >= MAX_DEPTH) refuse("limitExceeded", "valueNesting");
       const count = reader.vu32();
       if (count > MAX_OBJECT_ENTRIES) refuse("limitExceeded", "objectEntries");
-      const entries: { key: string; value: CrdtValue }[] = [];
+      const entries: { key: string; value: MergeValue }[] = [];
       let previous: Uint8Array | undefined;
       for (let index = 0; index < count; index += 1) {
         const keyBytes = reader.take(reader.vu32());
@@ -232,7 +232,7 @@ export const readValue = (reader: ByteReader, depth = 0): CrdtValue => {
  * two strings `"a"` and `"b"`, and the corpus carries that pair to prove the point. Equality walks
  * the decoded values instead.
  */
-export function valuesEqual(left: CrdtValue, right: CrdtValue): boolean {
+export function valuesEqual(left: MergeValue, right: MergeValue): boolean {
   if (left.kind !== right.kind) return false;
   switch (left.kind) {
     case "null":

@@ -22,7 +22,46 @@ import type { FunctionReference } from "convex/server";
  * ```
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> = {
-  crdt: {
+  file: {
+    read: FunctionReference<
+      "query",
+      "internal",
+      {
+        paginationOpts: {
+          cursor: string | null;
+          endCursor?: string | null;
+          id?: number;
+          maximumBytesRead?: number;
+          maximumRowsRead?: number;
+          numItems: number;
+        };
+        state?: "referenced" | "unreferenced";
+        updatedBefore?: number;
+      },
+      {
+        continueCursor: string;
+        isDone: boolean;
+        page: Array<{
+          references: number;
+          storageId: string;
+          updatedAt: number;
+          version: number;
+        }>;
+      },
+      Name
+    >;
+    remove: FunctionReference<
+      "mutation",
+      "internal",
+      { expectedVersion: number; storageId: string },
+      | { deletion: "deleted" }
+      | { deletion: "missing" }
+      | { deletion: "referenced" }
+      | { deletion: "changed" },
+      Name
+    >;
+  };
+  merge: {
     get: FunctionReference<
       "query",
       "internal",
@@ -84,45 +123,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         table: string;
       },
       { deleted: number; isDone: boolean },
-      Name
-    >;
-  };
-  file: {
-    read: FunctionReference<
-      "query",
-      "internal",
-      {
-        paginationOpts: {
-          cursor: string | null;
-          endCursor?: string | null;
-          id?: number;
-          maximumBytesRead?: number;
-          maximumRowsRead?: number;
-          numItems: number;
-        };
-        state?: "referenced" | "unreferenced";
-        updatedBefore?: number;
-      },
-      {
-        continueCursor: string;
-        isDone: boolean;
-        page: Array<{
-          references: number;
-          storageId: string;
-          updatedAt: number;
-          version: number;
-        }>;
-      },
-      Name
-    >;
-    remove: FunctionReference<
-      "mutation",
-      "internal",
-      { expectedVersion: number; storageId: string },
-      | { deletion: "deleted" }
-      | { deletion: "missing" }
-      | { deletion: "referenced" }
-      | { deletion: "changed" },
       Name
     >;
   };
@@ -250,7 +250,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               >;
               commitSeq: bigint;
               consumedSeq: bigint;
-              crdt: Array<{
+              files: Array<{ delta: number; storageId: string }>;
+              fingerprint: string;
+              identity?: string;
+              kind: "apply";
+              logicalFingerprint: string;
+              merge: Array<{
                 actorId: string;
                 effectId: string;
                 field: string;
@@ -272,15 +277,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 rowId: string;
                 table: string;
               }>;
-              files: Array<{ delta: number; storageId: string }>;
-              fingerprint: string;
-              identity?: string;
-              kind: "apply";
-              logicalFingerprint: string;
               replayId: string;
               replicaId: string;
               runtime: {
-                contractId: "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229";
+                contractId: "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd";
                 moduleGraphHash: string;
                 schemaHash: string;
               };
@@ -355,7 +355,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 | { content: "deleted"; rowId: string; table: string }
               >;
               runtime: {
-                contractId: "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229";
+                contractId: "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd";
                 moduleGraphHash: string;
                 schemaHash: string;
               };
@@ -425,7 +425,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
-          crdt: Array<{
+          inserts: Array<{ id: string; ordinal: number; table: string }>;
+          merge: Array<{
             effectId: string;
             field: string;
             hash: string;
@@ -433,7 +434,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             rowId: string;
             table: string;
           }>;
-          inserts: Array<{ id: string; ordinal: number; table: string }>;
           mutationId: string;
           outcome: "applied";
           result: any;
@@ -452,7 +452,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
-          crdt: Array<{
+          error: any;
+          inserts: Array<{ id: string; ordinal: number; table: string }>;
+          merge: Array<{
             effectId: string;
             field: string;
             hash: string;
@@ -460,8 +462,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             rowId: string;
             table: string;
           }>;
-          error: any;
-          inserts: Array<{ id: string; ordinal: number; table: string }>;
           mutationId: string;
           outcome: "conflict";
           revisions: Array<{ revId: string; rowId: string; table: string }>;
@@ -479,7 +479,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
-          crdt: Array<{
+          error: any;
+          inserts: Array<{ id: string; ordinal: number; table: string }>;
+          merge: Array<{
             effectId: string;
             field: string;
             hash: string;
@@ -487,8 +489,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             rowId: string;
             table: string;
           }>;
-          error: any;
-          inserts: Array<{ id: string; ordinal: number; table: string }>;
           mutationId: string;
           outcome: "rejected";
           revisions: Array<{ revId: string; rowId: string; table: string }>;
@@ -506,7 +506,9 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
-          crdt: Array<{
+          error: any;
+          inserts: Array<{ id: string; ordinal: number; table: string }>;
+          merge: Array<{
             effectId: string;
             field: string;
             hash: string;
@@ -514,8 +516,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             rowId: string;
             table: string;
           }>;
-          error: any;
-          inserts: Array<{ id: string; ordinal: number; table: string }>;
           mutationId: string;
           outcome: "rebase";
           revisions: Array<{ revId: string; rowId: string; table: string }>;
@@ -545,14 +545,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "internal",
       {
         rows: Array<{
-          crdtFields: Array<string>;
           disclosedFields?: Array<string>;
           fields: any;
+          mergeFields: Array<string>;
           rowId: string;
           table: string;
         }>;
         runtime: {
-          contractId: "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229";
+          contractId: "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd";
           moduleGraphHash: string;
           schemaHash: string;
         };
@@ -568,7 +568,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }
           | { op: "del"; plainHash: string; rowId: string; table: string }
         >;
-        crdt: Array<{
+        members: Array<{ rowId: string; table: string }>;
+        merge: Array<{
           checkpoint?: {
             bytes: number;
             epoch: number;
@@ -593,7 +594,6 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           rowId: string;
           table: string;
         }>;
-        members: Array<{ rowId: string; table: string }>;
       },
       Name
     >;
@@ -602,7 +602,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "internal",
       { rows: Array<{ rowId: string; table: string }> },
       Array<{
-        crdt: Array<{ cursor?: string; epoch: number; field: string }>;
+        merge: Array<{ cursor?: string; epoch: number; field: string }>;
         rowId: string;
         table: string;
       }>,
@@ -615,14 +615,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "internal",
       { deleted: boolean; rowId: string; table: string; value?: any },
       {
-        crdt: Array<{
+        createdAt: number;
+        deleted: boolean;
+        groupId: string;
+        merge: Array<{
           field: string;
           hash: string;
           kind: "text" | "count" | "doc" | "set";
         }>;
-        createdAt: number;
-        deleted: boolean;
-        groupId: string;
         origin: "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
         parentRevId?: string;
         revId: string;
@@ -650,14 +650,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         value?: any;
       },
       {
-        crdt: Array<{
+        createdAt: number;
+        deleted: boolean;
+        groupId: string;
+        merge: Array<{
           field: string;
           hash: string;
           kind: "text" | "count" | "doc" | "set";
         }>;
-        createdAt: number;
-        deleted: boolean;
-        groupId: string;
         origin: "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
         parentRevId?: string;
         revId: string;
@@ -673,14 +673,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "internal",
       { revId: string; rowId: string; table: string },
       {
-        crdt: Array<{
+        createdAt: number;
+        deleted: boolean;
+        groupId: string;
+        merge: Array<{
           field: string;
           hash: string;
           kind: "text" | "count" | "doc" | "set";
         }>;
-        createdAt: number;
-        deleted: boolean;
-        groupId: string;
         origin: "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
         parentRevId?: string;
         revId: string;
@@ -715,14 +715,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         continueCursor: string;
         isDone: boolean;
         page: Array<{
-          crdt: Array<{
+          createdAt: number;
+          deleted: boolean;
+          groupId: string;
+          merge: Array<{
             field: string;
             hash: string;
             kind: "text" | "count" | "doc" | "set";
           }>;
-          createdAt: number;
-          deleted: boolean;
-          groupId: string;
           origin: "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
           parentRevId?: string;
           revId: string;
@@ -746,14 +746,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "internal",
       { revId: string; rowId: string; table: string },
       {
-        crdt: Array<{
+        createdAt: number;
+        deleted: boolean;
+        groupId: string;
+        merge: Array<{
           field: string;
           hash: string;
           kind: "text" | "count" | "doc" | "set";
         }>;
-        createdAt: number;
-        deleted: boolean;
-        groupId: string;
         origin: "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
         parentRevId?: string;
         revId: string;
@@ -781,14 +781,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         value?: any;
       },
       {
-        crdt: Array<{
+        createdAt: number;
+        deleted: boolean;
+        groupId: string;
+        merge: Array<{
           field: string;
           hash: string;
           kind: "text" | "count" | "doc" | "set";
         }>;
-        createdAt: number;
-        deleted: boolean;
-        groupId: string;
         origin: "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
         parentRevId?: string;
         revId: string;

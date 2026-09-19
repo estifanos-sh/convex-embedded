@@ -103,9 +103,9 @@ export function createMutationTransaction(
         }
       }
       const change = watching ? new Change() : undefined;
-      const crdtOps: NonNullable<WriteBatch["crdtOps"]> = [];
-      const crdtOnlyIds: NonNullable<WriteBatch["crdtOnlyIds"]> = [];
-      const crdtRestores: NonNullable<WriteBatch["crdtRestores"]> = [];
+      const mergeOps: NonNullable<WriteBatch["mergeOps"]> = [];
+      const mergeOnlyIds: NonNullable<WriteBatch["mergeOnlyIds"]> = [];
+      const mergeRestores: NonNullable<WriteBatch["mergeRestores"]> = [];
       const docWrites: WriteBatch["docWrites"] = [];
       const deletes: WriteBatch["deletes"] = [];
       const freshIds: NonNullable<WriteBatch["freshIds"]> = [];
@@ -123,9 +123,9 @@ export function createMutationTransaction(
         const namespaced = namespaceBatch(instancePath, batch);
         docWrites.push(...namespaced.docWrites);
         deletes.push(...namespaced.deletes);
-        crdtOps.push(...(namespaced.crdtOps ?? []));
-        crdtOnlyIds.push(...(namespaced.crdtOnlyIds ?? []));
-        crdtRestores.push(...(namespaced.crdtRestores ?? []));
+        mergeOps.push(...(namespaced.mergeOps ?? []));
+        mergeOnlyIds.push(...(namespaced.mergeOnlyIds ?? []));
+        mergeRestores.push(...(namespaced.mergeRestores ?? []));
         freshIds.push(...(namespaced.freshIds ?? []));
         dataOnlyIds.push(...(namespaced.dataOnlyIds ?? []));
         idMappings.push(...(namespaced.idMappings ?? []));
@@ -134,9 +134,9 @@ export function createMutationTransaction(
       }
       return {
         batch: {
-          crdtOnlyIds,
-          crdtOps,
-          crdtRestores,
+          mergeOnlyIds,
+          mergeOps,
+          mergeRestores,
           dataOnlyIds,
           deletes,
           freshIds,

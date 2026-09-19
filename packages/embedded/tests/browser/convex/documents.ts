@@ -52,7 +52,7 @@ const documentFieldCapabilityValidator = v.object({
 
 export const read = replicated.query({
   // Mirrors the demo's own declaration: `body` is not disclosed through the metadata list.
-  crdt: { documents: ["title"] },
+  merge: { documents: ["title"] },
   args: {
     id: v.optional(v.id("documents")),
     slug: v.optional(v.string()),

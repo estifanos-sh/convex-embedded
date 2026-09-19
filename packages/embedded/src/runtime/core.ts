@@ -3,7 +3,7 @@ import type { RunnerMode } from "../storage/candidate";
 import { errorMessage } from "../lib/error";
 import { withEntropy } from "../lib/entropy";
 import { getElapsedTime, getTimerTime } from "../lib/time";
-import type { CrdtFieldsByTable } from "./cache";
+import type { MergeFieldsByTable } from "./cache";
 import { callSafely } from "./call";
 import { invalidationKey } from "./components";
 import type { DiagnosticEvent, DiagnosticEventListener, EmbeddedSpanEvent } from "./events";
@@ -55,7 +55,7 @@ export interface Core {
   readonly manifest: RuntimeFunctionManifest | undefined;
   readonly tables: ReadonlySet<InvalidationKey>;
   readonly replicated: readonly string[];
-  readonly crdtFields: CrdtFieldsByTable;
+  readonly mergeFields: MergeFieldsByTable;
   readonly uploads: Map<string, UploadUrl>;
   readonly objects: Map<string, string>;
   readonly cache: CacheCounters;
@@ -99,10 +99,10 @@ export function createCore(
     replicated: schema.tables
       .filter((table) => table.placement === "replicated")
       .map((table) => table.name),
-    crdtFields: new Map(
+    mergeFields: new Map(
       schema.tables.map((table) => [
         table.name,
-        new Set((table.crdtFields ?? []).map((field) => field.field)),
+        new Set((table.mergeFields ?? []).map((field) => field.field)),
       ]),
     ),
     uploads: new Map(),

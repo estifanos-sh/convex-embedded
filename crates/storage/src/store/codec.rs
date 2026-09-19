@@ -215,7 +215,7 @@ pub(super) fn origin_payload_references(
     let mut references = match kind {
         OriginKind::Blob => vec![decode_base64_field(&value, "bytesHash")?],
         OriginKind::Revision => vec![decode_base64_field(&value, "snapshotHash")?],
-        OriginKind::CrdtEffect
+        OriginKind::MergeEffect
         | OriginKind::Identity
         | OriginKind::DeviceDocument
         | OriginKind::LocalField
@@ -420,7 +420,7 @@ pub(super) fn origin_key(parts: &[&[u8]]) -> Vec<u8> {
     key
 }
 
-fn crdt_effect_id(
+fn merge_effect_id(
     commit_seq: i64,
     ordinal: usize,
     table: &str,
@@ -429,7 +429,7 @@ fn crdt_effect_id(
     payload_hash: &str,
 ) -> String {
     let mut digest = Sha256::new();
-    digest.update(b"convex-embedded-crdt-effect\0");
+    digest.update(b"convex-embedded-merge-effect\0");
     digest.update(commit_seq.to_be_bytes());
     digest.update((ordinal as u64).to_be_bytes());
     for value in [table, row_id, field, payload_hash] {
@@ -439,16 +439,16 @@ fn crdt_effect_id(
     hex(&digest.finalize())
 }
 
-pub(super) fn crdt_wire_op(
-    effect: crate::types::CrdtEffectRecord,
-) -> Result<crate::types::CrdtWireOp, StorageError> {
+pub(super) fn merge_wire_op(
+    effect: crate::types::MergeEffectRecord,
+) -> Result<crate::types::MergeWireOp, StorageError> {
     let actor_id = effect.actor_id.ok_or_else(|| {
-        StorageError::Unsatisfiable("local pending CRDT effect is missing its peer id".to_owned())
+        StorageError::Unsatisfiable("local pending merge effect is missing its peer id".to_owned())
     })?;
     let intent = effect.intent.ok_or_else(|| {
-        StorageError::Unsatisfiable("local pending CRDT effect is missing its intent".to_owned())
+        StorageError::Unsatisfiable("local pending merge effect is missing its intent".to_owned())
     })?;
-    Ok(crate::types::CrdtWireOp {
+    Ok(crate::types::MergeWireOp {
         effect_id: effect.effect_id,
         actor_id,
         table: effect.table,
@@ -461,18 +461,18 @@ pub(super) fn crdt_wire_op(
     })
 }
 
-pub(super) fn crdt_effect_id_for_intent(
+pub(super) fn merge_effect_id_for_intent(
     commit_seq: i64,
     ordinal: usize,
     table: &str,
     row_id: &str,
     field: &str,
-    intent: &crate::types::CrdtRepositoryIntentKind,
+    intent: &crate::types::MergeRepositoryIntentKind,
 ) -> Result<String, StorageError> {
-    let encoded = serde_json::to_vec(&crdt_repository_intent_json(intent)?).map_err(|error| {
-        StorageError::Unsatisfiable(format!("CRDT effect intent JSON encode failed: {error}"))
+    let encoded = serde_json::to_vec(&merge_repository_intent_json(intent)?).map_err(|error| {
+        StorageError::Unsatisfiable(format!("merge effect intent JSON encode failed: {error}"))
     })?;
-    Ok(crdt_effect_id(
+    Ok(merge_effect_id(
         commit_seq,
         ordinal,
         table,
@@ -482,47 +482,47 @@ pub(super) fn crdt_effect_id_for_intent(
     ))
 }
 
-pub(super) fn direct_crdt_effect_id(
+pub(super) fn direct_merge_effect_id(
     created_time: i64,
     table: &str,
     row_id: &str,
     field: &str,
-    intent: &crate::types::CrdtRepositoryIntentKind,
+    intent: &crate::types::MergeRepositoryIntentKind,
 ) -> Result<String, StorageError> {
-    crdt_effect_id_for_intent(created_time, 0, table, row_id, field, intent)
+    merge_effect_id_for_intent(created_time, 0, table, row_id, field, intent)
 }
 
-pub(super) fn crdt_hydration_effects(
-    checkpoint: Option<&crate::types::CrdtCheckpoint>,
-    effects: Vec<crate::types::CrdtEffectRecord>,
-) -> Result<Vec<crate::types::CrdtEffectRecord>, StorageError> {
+pub(super) fn merge_hydration_effects(
+    checkpoint: Option<&crate::types::MergeCheckpoint>,
+    effects: Vec<crate::types::MergeEffectRecord>,
+) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
     let checkpoint_cursor = checkpoint.and_then(|value| value.through_cursor.as_deref());
     let mut applied = Vec::new();
     let mut pending = Vec::new();
     for effect in effects {
         match effect.status {
-            crate::types::CrdtEffectStatus::Applied => {
+            crate::types::MergeEffectStatus::Applied => {
                 let cursor = effect.append_cursor.as_deref().ok_or_else(|| {
                     StorageError::Unsatisfiable(
-                        "applied CRDT effect has no append cursor".to_owned(),
+                        "applied merge effect has no append cursor".to_owned(),
                     )
                 })?;
                 if checkpoint_cursor.is_none_or(|checkpoint| cursor > checkpoint) {
                     applied.push(effect);
                 }
             }
-            crate::types::CrdtEffectStatus::Pending | crate::types::CrdtEffectStatus::Accepted => {
+            crate::types::MergeEffectStatus::Pending | crate::types::MergeEffectStatus::Accepted => {
                 if effect.append_cursor.is_some() {
                     return Err(StorageError::Unsatisfiable(
-                        "pending CRDT effect has an append cursor".to_owned(),
+                        "pending merge effect has an append cursor".to_owned(),
                     ));
                 }
                 pending.push(effect);
             }
-            crate::types::CrdtEffectStatus::Rejected => {
+            crate::types::MergeEffectStatus::Rejected => {
                 if effect.append_cursor.is_some() {
                     return Err(StorageError::Unsatisfiable(
-                        "rejected CRDT effect has an append cursor".to_owned(),
+                        "rejected merge effect has an append cursor".to_owned(),
                     ));
                 }
             }
@@ -536,10 +536,10 @@ pub(super) fn crdt_hydration_effects(
     Ok(applied)
 }
 
-pub(super) fn crdt_hydrated_field_key(
-    manifest: &crate::types::CrdtFieldManifest,
-) -> crate::crdt::HydratedFieldKey {
-    crate::crdt::HydratedFieldKey {
+pub(super) fn merge_hydrated_field_key(
+    manifest: &crate::types::MergeFieldManifest,
+) -> crate::field::HydratedFieldKey {
+    crate::field::HydratedFieldKey {
         table: manifest.table.clone(),
         row_id: manifest.row_id.clone(),
         field: manifest.field.clone(),
@@ -547,36 +547,36 @@ pub(super) fn crdt_hydrated_field_key(
     }
 }
 
-pub(super) fn crdt_repository_intent_json(
-    intent: &crate::types::CrdtRepositoryIntentKind,
+pub(super) fn merge_repository_intent_json(
+    intent: &crate::types::MergeRepositoryIntentKind,
 ) -> Result<serde_json::Value, StorageError> {
     match intent {
-        crate::types::CrdtRepositoryIntentKind::Initializer { value } => {
+        crate::types::MergeRepositoryIntentKind::Initializer { value } => {
             Ok(serde_json::json!({ "op": "initialize", "value": value }))
         }
-        crate::types::CrdtRepositoryIntentKind::Operation(operation) => {
-            crdt_intent_json(operation, None)
+        crate::types::MergeRepositoryIntentKind::Operation(operation) => {
+            merge_intent_json(operation, None)
         }
-        crate::types::CrdtRepositoryIntentKind::SeededOperation { operation, seed } => {
-            crdt_intent_json(operation, Some(seed))
+        crate::types::MergeRepositoryIntentKind::SeededOperation { operation, seed } => {
+            merge_intent_json(operation, Some(seed))
         }
     }
 }
 
-fn crdt_intent_json(
-    operation: &CrdtOperation,
+fn merge_intent_json(
+    operation: &MergeOperation,
     seed: Option<&serde_json::Value>,
 ) -> Result<serde_json::Value, StorageError> {
     let mut intent = match operation {
-        CrdtOperation::TextSplice {
+        MergeOperation::TextSplice {
             index,
             delete,
             insert,
         } => {
             serde_json::json!({ "op": "splice", "index": index, "delete": delete, "insert": insert })
         }
-        CrdtOperation::CountAdd { delta } => serde_json::json!({ "op": "add", "delta": delta }),
-        CrdtOperation::SetAdd { value_json } => serde_json::json!({
+        MergeOperation::CountAdd { delta } => serde_json::json!({ "op": "add", "delta": delta }),
+        MergeOperation::SetAdd { value_json } => serde_json::json!({
             "op": "add",
             "value": serde_json::from_str::<serde_json::Value>(value_json).map_err(|error| StorageError::Decode {
                 expected: "set intent JSON",
@@ -584,7 +584,7 @@ fn crdt_intent_json(
                 got: error.to_string(),
             })?,
         }),
-        CrdtOperation::SetDelete { value_json } => serde_json::json!({
+        MergeOperation::SetDelete { value_json } => serde_json::json!({
             "op": "delete",
             "value": serde_json::from_str::<serde_json::Value>(value_json).map_err(|error| StorageError::Decode {
                 expected: "set intent JSON",
@@ -592,7 +592,7 @@ fn crdt_intent_json(
                 got: error.to_string(),
             })?,
         }),
-        CrdtOperation::MergeApply { update } => serde_json::json!({
+        MergeOperation::MergeApply { update } => serde_json::json!({
             "op": "apply",
             "updateHash": hex(&Sha256::digest(update)),
         }),
@@ -600,7 +600,7 @@ fn crdt_intent_json(
     if let Some(seed) = seed {
         intent
             .as_object_mut()
-            .ok_or_else(|| StorageError::Unsatisfiable("CRDT intent must be an object".to_owned()))?
+            .ok_or_else(|| StorageError::Unsatisfiable("merge intent must be an object".to_owned()))?
             .insert("seed".to_owned(), seed.clone());
     }
     Ok(intent)
@@ -711,7 +711,7 @@ pub(super) fn json_bytes(
     base64::decode(encoded).map_err(|error| json_decode(&error.to_string()))
 }
 
-pub(super) fn crdt_effect_reference_encode(ops: &[crate::types::CrdtWireOp]) -> serde_json::Value {
+pub(super) fn merge_effect_reference_encode(ops: &[crate::types::MergeWireOp]) -> serde_json::Value {
     serde_json::Value::Array(
         ops.iter()
             .map(|op| {

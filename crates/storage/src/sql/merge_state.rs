@@ -6,11 +6,11 @@ use super::core::{
 use sea_query::{Asterisk, Expr, ExprTrait, Index, SqliteQueryBuilder, Table};
 use std::sync::LazyLock;
 
-pub(super) const CRDT_MANIFEST: &str = "__embedded_crdt_manifest";
-const CRDT_CHANGE_VERSIONS: &str = "__embedded_crdt_change_versions";
-const CRDT_REFUSALS: &str = "__embedded_crdt_refusals";
-pub(super) const CRDT_EFFECTS: &str = "__embedded_crdt_effects";
-pub(super) const CRDT_CHECKPOINT: &str = "__embedded_crdt_checkpoint";
+pub(super) const MERGE_MANIFEST: &str = "__embedded_merge_manifest";
+const MERGE_CHANGE_VERSIONS: &str = "__embedded_merge_change_versions";
+const MERGE_REFUSALS: &str = "__embedded_merge_refusals";
+pub(super) const MERGE_EFFECTS: &str = "__embedded_merge_effects";
+pub(super) const MERGE_CHECKPOINT: &str = "__embedded_merge_checkpoint";
 const LOCAL_FIELDS: &str = "__embedded_local_fields";
 const ACTOR_ID: &str = "actor_id";
 const EFFECT_ID: &str = "effect_id";
@@ -34,11 +34,11 @@ const CAUSE_MESSAGE: &str = "cause_message";
 const FIELD: &str = "field";
 const VALUE_JSON: &str = "value_json";
 
-pub(crate) fn create_crdt_manifest() -> &'static str {
+pub(crate) fn create_merge_manifest() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         strict(
             &Table::create()
-                .table(alias(CRDT_MANIFEST))
+                .table(alias(MERGE_MANIFEST))
                 .if_not_exists()
                 .col(text_col(IDENTITY_KEY))
                 .col(text_col(TABLE_NAME))
@@ -66,11 +66,11 @@ pub(crate) fn create_crdt_manifest() -> &'static str {
     &SQL
 }
 
-pub(crate) fn create_crdt_change_versions() -> &'static str {
+pub(crate) fn create_merge_change_versions() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         strict(
             &Table::create()
-                .table(alias(CRDT_CHANGE_VERSIONS))
+                .table(alias(MERGE_CHANGE_VERSIONS))
                 .if_not_exists()
                 .col(text_col(IDENTITY_KEY))
                 .col(text_col(TABLE_NAME))
@@ -98,11 +98,11 @@ pub(crate) fn create_crdt_change_versions() -> &'static str {
     &SQL
 }
 
-pub(crate) fn create_crdt_refusals() -> &'static str {
+pub(crate) fn create_merge_refusals() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         strict(
             &Table::create()
-                .table(alias(CRDT_REFUSALS))
+                .table(alias(MERGE_REFUSALS))
                 .if_not_exists()
                 .col(text_col(IDENTITY_KEY))
                 .col(text_col(TABLE_NAME))
@@ -129,11 +129,11 @@ pub(crate) fn create_crdt_refusals() -> &'static str {
     &SQL
 }
 
-pub(crate) fn create_crdt_effects() -> &'static str {
+pub(crate) fn create_merge_effects() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         strict(
             &Table::create()
-                .table(alias(CRDT_EFFECTS))
+                .table(alias(MERGE_EFFECTS))
                 .if_not_exists()
                 .col(text_col(IDENTITY_KEY))
                 .col(text_col(TABLE_NAME))
@@ -164,12 +164,12 @@ pub(crate) fn create_crdt_effects() -> &'static str {
     &SQL
 }
 
-pub(crate) fn create_crdt_effects_cursor_index() -> &'static str {
+pub(crate) fn create_merge_effects_cursor_index() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         Index::create()
             .if_not_exists()
-            .name("__embedded_crdt_effects_cursor")
-            .table(alias(CRDT_EFFECTS))
+            .name("__embedded_merge_effects_cursor")
+            .table(alias(MERGE_EFFECTS))
             .col(alias(IDENTITY_KEY))
             .col(alias(TABLE_NAME))
             .col(alias(DOCUMENT_ID))
@@ -181,11 +181,11 @@ pub(crate) fn create_crdt_effects_cursor_index() -> &'static str {
     &SQL
 }
 
-pub(crate) fn create_crdt_checkpoint() -> &'static str {
+pub(crate) fn create_merge_checkpoint() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         strict(
             &Table::create()
-                .table(alias(CRDT_CHECKPOINT))
+                .table(alias(MERGE_CHECKPOINT))
                 .if_not_exists()
                 .col(text_col(IDENTITY_KEY))
                 .col(text_col(TABLE_NAME))
@@ -211,10 +211,10 @@ pub(crate) fn create_crdt_checkpoint() -> &'static str {
     &SQL
 }
 
-pub(crate) fn write_crdt_manifest() -> &'static str {
+pub(crate) fn write_merge_manifest() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         write(
-            CRDT_MANIFEST,
+            MERGE_MANIFEST,
             [
                 IDENTITY_KEY,
                 TABLE_NAME,
@@ -237,10 +237,10 @@ pub(crate) fn write_crdt_manifest() -> &'static str {
     &SQL
 }
 
-pub(crate) fn read_crdt_manifest() -> &'static str {
+pub(crate) fn read_merge_manifest() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         select_where(
-            CRDT_MANIFEST,
+            MERGE_MANIFEST,
             [
                 Expr::col(alias(KIND)),
                 Expr::col(alias(EPOCH)),
@@ -257,15 +257,15 @@ pub(crate) fn read_crdt_manifest() -> &'static str {
     &SQL
 }
 
-pub(crate) fn read_crdt_manifests_after() -> &'static str {
-    "SELECT table_name, document_id, field, kind, epoch, manifest_version, frontier, accepted_frontier, accepted_cursor, checkpoint_hash, checkpoint_cursor FROM __embedded_crdt_manifest WHERE identity_key = ? AND (table_name > ? OR (table_name = ? AND (document_id > ? OR (document_id = ? AND field > ?)))) ORDER BY table_name, document_id, field LIMIT ?"
+pub(crate) fn read_merge_manifests_after() -> &'static str {
+    "SELECT table_name, document_id, field, kind, epoch, manifest_version, frontier, accepted_frontier, accepted_cursor, checkpoint_hash, checkpoint_cursor FROM __embedded_merge_manifest WHERE identity_key = ? AND (table_name > ? OR (table_name = ? AND (document_id > ? OR (document_id = ? AND field > ?)))) ORDER BY table_name, document_id, field LIMIT ?"
 }
 
 /// Every manifest for the requested rows of one table, so materializing a page reads the manifest
 /// table once instead of once per row and field.
-pub(crate) fn read_page_crdt_manifests(count: usize) -> String {
+pub(crate) fn read_page_merge_manifests(count: usize) -> String {
     select_where(
-        CRDT_MANIFEST,
+        MERGE_MANIFEST,
         [
             Expr::col(alias(DOCUMENT_ID)),
             Expr::col(alias(FIELD)),
@@ -282,26 +282,26 @@ pub(crate) fn read_page_crdt_manifests(count: usize) -> String {
     )
 }
 
-pub(crate) fn delete_crdt_manifest() -> &'static str {
+pub(crate) fn delete_merge_manifest() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         delete_where(
-            CRDT_MANIFEST,
+            MERGE_MANIFEST,
             [eq(IDENTITY_KEY), eq(TABLE_NAME), eq(DOCUMENT_ID), eq(FIELD)],
         )
     });
     &SQL
 }
 
-pub(crate) fn clear_crdt_manifest() -> &'static str {
+pub(crate) fn clear_merge_manifest() -> &'static str {
     static SQL: LazyLock<String> =
-        LazyLock::new(|| delete_where(CRDT_MANIFEST, [eq(IDENTITY_KEY)]));
+        LazyLock::new(|| delete_where(MERGE_MANIFEST, [eq(IDENTITY_KEY)]));
     &SQL
 }
 
-pub(crate) fn write_crdt_change_version() -> &'static str {
+pub(crate) fn write_merge_change_version() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         write(
-            CRDT_CHANGE_VERSIONS,
+            MERGE_CHANGE_VERSIONS,
             [
                 IDENTITY_KEY,
                 TABLE_NAME,
@@ -323,32 +323,32 @@ pub(crate) fn write_crdt_change_version() -> &'static str {
     &SQL
 }
 
-pub(crate) fn write_crdt_change_after_image() -> &'static str {
-    "UPDATE __embedded_crdt_change_versions SET after_image = ? WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND manifest_version = ?"
+pub(crate) fn write_merge_change_after_image() -> &'static str {
+    "UPDATE __embedded_merge_change_versions SET after_image = ? WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND manifest_version = ?"
 }
 
-pub(crate) fn read_crdt_change_baseline() -> &'static str {
-    "SELECT 1 FROM __embedded_crdt_change_versions WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND after_image IS NOT NULL LIMIT 1"
+pub(crate) fn read_merge_change_baseline() -> &'static str {
+    "SELECT 1 FROM __embedded_merge_change_versions WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND after_image IS NOT NULL LIMIT 1"
 }
 
-pub(crate) fn read_crdt_change_versions() -> &'static str {
-    "SELECT kind, epoch, manifest_version, after_image, items, item_count, item_bytes, reset FROM __embedded_crdt_change_versions WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND manifest_version >= ? ORDER BY manifest_version LIMIT ?"
+pub(crate) fn read_merge_change_versions() -> &'static str {
+    "SELECT kind, epoch, manifest_version, after_image, items, item_count, item_bytes, reset FROM __embedded_merge_change_versions WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND manifest_version >= ? ORDER BY manifest_version LIMIT ?"
 }
 
-pub(crate) fn delete_crdt_change_versions_before() -> &'static str {
-    "DELETE FROM __embedded_crdt_change_versions WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND manifest_version < ?"
+pub(crate) fn delete_merge_change_versions_before() -> &'static str {
+    "DELETE FROM __embedded_merge_change_versions WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND manifest_version < ?"
 }
 
-pub(crate) fn clear_crdt_change_versions() -> &'static str {
+pub(crate) fn clear_merge_change_versions() -> &'static str {
     static SQL: LazyLock<String> =
-        LazyLock::new(|| delete_where(CRDT_CHANGE_VERSIONS, [eq(IDENTITY_KEY)]));
+        LazyLock::new(|| delete_where(MERGE_CHANGE_VERSIONS, [eq(IDENTITY_KEY)]));
     &SQL
 }
 
-pub(crate) fn write_crdt_refusal() -> &'static str {
+pub(crate) fn write_merge_refusal() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         write(
-            CRDT_REFUSALS,
+            MERGE_REFUSALS,
             [
                 IDENTITY_KEY,
                 TABLE_NAME,
@@ -368,14 +368,14 @@ pub(crate) fn write_crdt_refusal() -> &'static str {
     &SQL
 }
 
-pub(crate) fn read_crdt_refusals() -> &'static str {
-    "SELECT group_id, effect_id, rejection_code, cause_code, cause_message FROM __embedded_crdt_refusals WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? ORDER BY group_id DESC"
+pub(crate) fn read_merge_refusals() -> &'static str {
+    "SELECT group_id, effect_id, rejection_code, cause_code, cause_message FROM __embedded_merge_refusals WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? ORDER BY group_id DESC"
 }
 
-pub(crate) fn count_crdt_refusals() -> &'static str {
+pub(crate) fn count_merge_refusals() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         select_where(
-            CRDT_REFUSALS,
+            MERGE_REFUSALS,
             [Expr::col(Asterisk).count()],
             [
                 eq(IDENTITY_KEY),
@@ -389,10 +389,10 @@ pub(crate) fn count_crdt_refusals() -> &'static str {
     &SQL
 }
 
-pub(crate) fn delete_crdt_refusal() -> &'static str {
+pub(crate) fn delete_merge_refusal() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         delete_where(
-            CRDT_REFUSALS,
+            MERGE_REFUSALS,
             [
                 eq(IDENTITY_KEY),
                 eq(TABLE_NAME),
@@ -406,10 +406,10 @@ pub(crate) fn delete_crdt_refusal() -> &'static str {
     &SQL
 }
 
-pub(crate) fn delete_crdt_effect() -> &'static str {
+pub(crate) fn delete_merge_effect() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         delete_where(
-            CRDT_EFFECTS,
+            MERGE_EFFECTS,
             [
                 eq(IDENTITY_KEY),
                 eq(TABLE_NAME),
@@ -423,16 +423,16 @@ pub(crate) fn delete_crdt_effect() -> &'static str {
     &SQL
 }
 
-pub(crate) fn clear_crdt_refusals() -> &'static str {
+pub(crate) fn clear_merge_refusals() -> &'static str {
     static SQL: LazyLock<String> =
-        LazyLock::new(|| delete_where(CRDT_REFUSALS, [eq(IDENTITY_KEY)]));
+        LazyLock::new(|| delete_where(MERGE_REFUSALS, [eq(IDENTITY_KEY)]));
     &SQL
 }
 
-pub(crate) fn write_crdt_effect() -> &'static str {
+pub(crate) fn write_merge_effect() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         write(
-            CRDT_EFFECTS,
+            MERGE_EFFECTS,
             [
                 IDENTITY_KEY,
                 TABLE_NAME,
@@ -456,43 +456,43 @@ pub(crate) fn write_crdt_effect() -> &'static str {
     &SQL
 }
 
-pub(crate) fn read_crdt_effects() -> &'static str {
-    "SELECT effect_id, actor_id, kind, sha256, intent_json, status, append_cursor, bytes, created_time_ms FROM __embedded_crdt_effects WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND (created_time_ms > ? OR (created_time_ms = ? AND effect_id > ?)) ORDER BY created_time_ms, effect_id LIMIT ?"
+pub(crate) fn read_merge_effects() -> &'static str {
+    "SELECT effect_id, actor_id, kind, sha256, intent_json, status, append_cursor, bytes, created_time_ms FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND (created_time_ms > ? OR (created_time_ms = ? AND effect_id > ?)) ORDER BY created_time_ms, effect_id LIMIT ?"
 }
 
-pub(crate) fn read_crdt_effect_by_id() -> &'static str {
-    "SELECT effect_id, actor_id, kind, sha256, intent_json, status, append_cursor, bytes, created_time_ms FROM __embedded_crdt_effects WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND effect_id = ?"
+pub(crate) fn read_merge_effect_by_id() -> &'static str {
+    "SELECT effect_id, actor_id, kind, sha256, intent_json, status, append_cursor, bytes, created_time_ms FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND effect_id = ?"
 }
 
-pub(crate) fn read_crdt_effects_after_global() -> &'static str {
-    "SELECT table_name, document_id, field, epoch, effect_id, actor_id, kind, sha256, intent_json, status, append_cursor, bytes, created_time_ms FROM __embedded_crdt_effects WHERE identity_key = ? AND (table_name > ? OR (table_name = ? AND (document_id > ? OR (document_id = ? AND (field > ? OR (field = ? AND (epoch > ? OR (epoch = ? AND effect_id > ?)))))))) ORDER BY table_name, document_id, field, epoch, effect_id LIMIT ?"
+pub(crate) fn read_merge_effects_after_global() -> &'static str {
+    "SELECT table_name, document_id, field, epoch, effect_id, actor_id, kind, sha256, intent_json, status, append_cursor, bytes, created_time_ms FROM __embedded_merge_effects WHERE identity_key = ? AND (table_name > ? OR (table_name = ? AND (document_id > ? OR (document_id = ? AND (field > ? OR (field = ? AND (epoch > ? OR (epoch = ? AND effect_id > ?)))))))) ORDER BY table_name, document_id, field, epoch, effect_id LIMIT ?"
 }
 
-pub(crate) fn has_crdt_pending() -> &'static str {
-    "SELECT 1 FROM __embedded_crdt_effects WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND status = 'pending' LIMIT 1"
+pub(crate) fn has_merge_pending() -> &'static str {
+    "SELECT 1 FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND status = 'pending' LIMIT 1"
 }
 
-pub(crate) fn settle_crdt_effect() -> &'static str {
-    "UPDATE __embedded_crdt_effects SET status = ?, append_cursor = ? WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND effect_id = ? AND status IN ('pending', 'accepted')"
+pub(crate) fn settle_merge_effect() -> &'static str {
+    "UPDATE __embedded_merge_effects SET status = ?, append_cursor = ? WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND effect_id = ? AND status IN ('pending', 'accepted')"
 }
 
-pub(crate) fn accept_crdt_effect() -> &'static str {
-    "UPDATE __embedded_crdt_effects SET status = 'accepted' WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND effect_id = ? AND status = 'pending'"
+pub(crate) fn accept_merge_effect() -> &'static str {
+    "UPDATE __embedded_merge_effects SET status = 'accepted' WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND effect_id = ? AND status = 'pending'"
 }
 
-pub(crate) fn reject_crdt_effect() -> &'static str {
-    "UPDATE __embedded_crdt_effects SET status = 'rejected' WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND effect_id = ? AND status = 'pending'"
+pub(crate) fn reject_merge_effect() -> &'static str {
+    "UPDATE __embedded_merge_effects SET status = 'rejected' WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND effect_id = ? AND status = 'pending'"
 }
 
-pub(crate) fn clear_crdt_effects() -> &'static str {
-    static SQL: LazyLock<String> = LazyLock::new(|| delete_where(CRDT_EFFECTS, [eq(IDENTITY_KEY)]));
+pub(crate) fn clear_merge_effects() -> &'static str {
+    static SQL: LazyLock<String> = LazyLock::new(|| delete_where(MERGE_EFFECTS, [eq(IDENTITY_KEY)]));
     &SQL
 }
 
-pub(crate) fn write_crdt_checkpoint() -> &'static str {
+pub(crate) fn write_merge_checkpoint() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         write(
-            CRDT_CHECKPOINT,
+            MERGE_CHECKPOINT,
             [
                 IDENTITY_KEY,
                 TABLE_NAME,
@@ -512,10 +512,10 @@ pub(crate) fn write_crdt_checkpoint() -> &'static str {
     &SQL
 }
 
-pub(crate) fn read_crdt_checkpoint() -> &'static str {
+pub(crate) fn read_merge_checkpoint() -> &'static str {
     static SQL: LazyLock<String> = LazyLock::new(|| {
         select_where(
-            CRDT_CHECKPOINT,
+            MERGE_CHECKPOINT,
             [
                 Expr::col(alias(KIND)),
                 Expr::col(alias(SHA256)),
@@ -535,13 +535,13 @@ pub(crate) fn read_crdt_checkpoint() -> &'static str {
     &SQL
 }
 
-pub(crate) fn read_crdt_checkpoints_after() -> &'static str {
-    "SELECT table_name, document_id, field, epoch, kind, sha256, append_cursor, bytes, created_time_ms FROM __embedded_crdt_checkpoint WHERE identity_key = ? AND (table_name > ? OR (table_name = ? AND (document_id > ? OR (document_id = ? AND (field > ? OR (field = ? AND epoch > ?)))))) ORDER BY table_name, document_id, field, epoch LIMIT ?"
+pub(crate) fn read_merge_checkpoints_after() -> &'static str {
+    "SELECT table_name, document_id, field, epoch, kind, sha256, append_cursor, bytes, created_time_ms FROM __embedded_merge_checkpoint WHERE identity_key = ? AND (table_name > ? OR (table_name = ? AND (document_id > ? OR (document_id = ? AND (field > ? OR (field = ? AND epoch > ?)))))) ORDER BY table_name, document_id, field, epoch LIMIT ?"
 }
 
-pub(crate) fn clear_crdt_checkpoint() -> &'static str {
+pub(crate) fn clear_merge_checkpoint() -> &'static str {
     static SQL: LazyLock<String> =
-        LazyLock::new(|| delete_where(CRDT_CHECKPOINT, [eq(IDENTITY_KEY)]));
+        LazyLock::new(|| delete_where(MERGE_CHECKPOINT, [eq(IDENTITY_KEY)]));
     &SQL
 }
 

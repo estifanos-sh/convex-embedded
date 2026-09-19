@@ -157,7 +157,7 @@ function isDataOnlyQueryCacheSafe(batch: WriteBatch): boolean {
   if ((batch.localFieldWrites?.length ?? 0) > 0) return false;
   if ((batch.localFieldDeletes?.length ?? 0) > 0) return false;
   if (batch.docWrites.length === 0 || batch.deletes.length > 0) return false;
-  if ((batch.crdtOps?.length ?? 0) > 0) return false;
+  if ((batch.mergeOps?.length ?? 0) > 0) return false;
   if ((batch.freshIds?.length ?? 0) > 0) return false;
   const dataOnlyIds = batch.dataOnlyIds ?? [];
   if (dataOnlyIds.length !== batch.docWrites.length) return false;
@@ -580,8 +580,8 @@ export class ReadCache {
     if (!this.schema) return undefined;
     if (batch.deletes.length > 0) return undefined;
     if (batch.docWrites.length === 0) return undefined;
-    if ((batch.crdtOps?.length ?? 0) > 0) return undefined;
-    if ((batch.crdtRestores?.length ?? 0) > 0) return undefined;
+    if ((batch.mergeOps?.length ?? 0) > 0) return undefined;
+    if ((batch.mergeRestores?.length ?? 0) > 0) return undefined;
     if ((batch.localFieldWrites?.length ?? 0) > 0) return undefined;
     if ((batch.localFieldDeletes?.length ?? 0) > 0) return undefined;
     const fresh = new Set((batch.freshIds ?? []).map((row) => `${row.table}\0${row.id}`));

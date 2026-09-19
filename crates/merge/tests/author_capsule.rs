@@ -42,7 +42,7 @@ fn rust_group_author_encodes_and_validates_a_complete_frame() {
         fixture["execution"]["authority"],
         "rust-sole-semantic-author"
     );
-    assert_eq!(fixture["execution"]["binding"], "crdtFieldAuthorExecute");
+    assert_eq!(fixture["execution"]["binding"], "mergeFieldAuthorExecute");
     assert_eq!(fixture["platforms"]["browser"]["capsule"], "forbidden");
 
     let header = GroupHeader {

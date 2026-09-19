@@ -1,4 +1,4 @@
-//! A CRDT field's local state, merged by the merge engine.
+//! A merge field's local state, merged by the merge engine.
 //!
 //! A field retains canonical group frames and incrementally materializes the merge engine that
 //! reads them. The frames remain authoritative, so identical groups converge regardless of their
@@ -18,9 +18,9 @@ use merge::{
 };
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 
-use crate::crdt::project::project_container;
+use crate::field::project::project_container;
 use crate::error::StorageError;
-use crate::types::CrdtFieldKind;
+use crate::types::MergeFieldKind;
 
 /// The reserved actor for the deterministic seed group.
 ///
@@ -37,7 +37,7 @@ pub const SEED_ACTOR_ID: &str = "73656564000000000000000000000001";
 const ROOT: &str = "";
 
 #[derive(Clone, Default)]
-pub struct CrdtField {
+pub struct MergeField {
     groups: Vec<Group>,
     delivery: Vec<String>,
     /// The exact frames the groups were decoded from.
@@ -48,13 +48,13 @@ pub struct CrdtField {
     /// checkpoint nobody can verify.
     frames: Vec<Vec<u8>>,
     /// The engine is keyed by root kind so map and text reads cannot share incompatible state.
-    engine: std::cell::RefCell<Option<(CrdtFieldKind, Engine)>>,
+    engine: std::cell::RefCell<Option<(MergeFieldKind, Engine)>>,
 }
 
-impl std::fmt::Debug for CrdtField {
+impl std::fmt::Debug for MergeField {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("CrdtField")
+            .debug_struct("MergeField")
             .field("groups", &self.groups)
             .field("delivery", &self.delivery)
             .field("frames", &self.frames)
@@ -62,7 +62,7 @@ impl std::fmt::Debug for CrdtField {
     }
 }
 
-impl CrdtField {
+impl MergeField {
     #[must_use]
     pub fn fork(&self) -> Self {
         self.clone()
@@ -102,7 +102,7 @@ impl CrdtField {
         if let Some(epoch) = self.established_epoch() {
             if group.epoch != epoch {
                 return Err(StorageError::Unsatisfiable(
-                    "CRDT group wire epoch does not match the field wire epoch".to_owned(),
+                    "merge group wire epoch does not match the field wire epoch".to_owned(),
                 ));
             }
         }
@@ -117,21 +117,21 @@ impl CrdtField {
             return Ok(true);
         }
         Err(StorageError::Unsatisfiable(
-            "CRDT group ID was reused with different canonical bytes".to_owned(),
+            "merge group ID was reused with different canonical bytes".to_owned(),
         ))
     }
 
     pub(crate) fn authoring_epoch(&self, fallback: u64) -> Result<u64, StorageError> {
         self.established_epoch().map_or(Ok(fallback), |epoch| {
             epoch.parse::<u64>().map_err(|_| {
-                StorageError::Unsatisfiable("CRDT field wire epoch is invalid".to_owned())
+                StorageError::Unsatisfiable("merge field wire epoch is invalid".to_owned())
             })
         })
     }
 
     fn admit_frame(&mut self, frame: &[u8]) -> Result<(), StorageError> {
         let group = decode_group(frame).map_err(|error| {
-            StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+            StorageError::Unsatisfiable(format!("merge group is not canonical: {error:?}"))
         })?;
         self.validate_epoch(&group)?;
         if self.held_frame_matches(&group.id, frame)? {
@@ -177,7 +177,7 @@ impl CrdtField {
     /// placement is derived from group identities and roots, never from what its operations touch.
     pub(crate) fn author_context(
         &self,
-        kind: CrdtFieldKind,
+        kind: MergeFieldKind,
         epoch: u64,
     ) -> Result<([u8; 32], Vec<merge::checkpoint::ActorClockLeaf>), StorageError> {
         if self.groups.is_empty() {
@@ -186,12 +186,12 @@ impl CrdtField {
         self.materialized(kind)?;
         let engine = self.engine.borrow();
         let (_, engine) = engine.as_ref().ok_or_else(|| {
-            StorageError::Unsatisfiable("CRDT field has no engine to author against".to_owned())
+            StorageError::Unsatisfiable("merge field has no engine to author against".to_owned())
         })?;
         match (engine.context_root(), engine.context_leaves()) {
             (Some(root), Some(leaves)) => Ok((root, leaves)),
             _ => Err(StorageError::Unsatisfiable(
-                "CRDT field holds a group its clock cannot represent".to_owned(),
+                "merge field holds a group its clock cannot represent".to_owned(),
             )),
         }
     }
@@ -199,7 +199,7 @@ impl CrdtField {
     /// Author one group into this field and return its canonical bytes.
     pub fn author(
         &mut self,
-        kind: CrdtFieldKind,
+        kind: MergeFieldKind,
         actor: [u8; 16],
         epoch: u64,
         operations: &[AuthoredOperation],
@@ -215,7 +215,7 @@ impl CrdtField {
 
     pub(crate) fn author_reserved(
         &mut self,
-        kind: CrdtFieldKind,
+        kind: MergeFieldKind,
         actor: [u8; 16],
         counter: u64,
         epoch: u64,
@@ -234,7 +234,7 @@ impl CrdtField {
             context,
         };
         let frame = encode_group(&header, operations).map_err(|error| {
-            StorageError::Unsatisfiable(format!("CRDT group cannot be authored: {error:?}"))
+            StorageError::Unsatisfiable(format!("merge group cannot be authored: {error:?}"))
         })?;
         self.admit(&frame)?;
         Ok(frame)
@@ -336,7 +336,7 @@ impl CrdtField {
         while at < bytes.len() {
             if at + 4 > bytes.len() {
                 return Err(StorageError::Unsatisfiable(
-                    "CRDT checkpoint is truncated".to_owned(),
+                    "merge checkpoint is truncated".to_owned(),
                 ));
             }
             let length =
@@ -344,21 +344,21 @@ impl CrdtField {
                     as usize;
             at += 4;
             let end = at.checked_add(length).ok_or_else(|| {
-                StorageError::Unsatisfiable("CRDT checkpoint length overflows".to_owned())
+                StorageError::Unsatisfiable("merge checkpoint length overflows".to_owned())
             })?;
             if end > bytes.len() {
                 return Err(StorageError::Unsatisfiable(
-                    "CRDT checkpoint frame runs past its end".to_owned(),
+                    "merge checkpoint frame runs past its end".to_owned(),
                 ));
             }
             let frame = &bytes[at..end];
             let group = decode_group(frame).map_err(|error| {
-                StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+                StorageError::Unsatisfiable(format!("merge group is not canonical: {error:?}"))
             })?;
             match &epoch {
                 Some(held) if held != &group.epoch => {
                     return Err(StorageError::Unsatisfiable(
-                        "CRDT group wire epoch does not match the field wire epoch".to_owned(),
+                        "merge group wire epoch does not match the field wire epoch".to_owned(),
                     ));
                 }
                 Some(_) => {}
@@ -368,7 +368,7 @@ impl CrdtField {
             if let Some(held) = by_id.insert(group.id, frame) {
                 if held != frame {
                     return Err(StorageError::Unsatisfiable(
-                        "CRDT group ID was reused with different canonical bytes".to_owned(),
+                        "merge group ID was reused with different canonical bytes".to_owned(),
                     ));
                 }
             }
@@ -385,7 +385,7 @@ impl CrdtField {
     ///
     /// Only ever called with groups held: a field holding nothing reads as its kind's empty value
     /// without an engine at all.
-    pub(crate) fn observation(&self, kind: CrdtFieldKind) -> Result<JsonValue, StorageError> {
+    pub(crate) fn observation(&self, kind: MergeFieldKind) -> Result<JsonValue, StorageError> {
         self.materialized(kind)?;
         let slot = self.engine.borrow();
         let (_, engine) = slot.as_ref().expect("engine installed above");
@@ -394,12 +394,12 @@ impl CrdtField {
 
     pub(crate) fn author_observation(
         &self,
-        kind: CrdtFieldKind,
+        kind: MergeFieldKind,
     ) -> Result<JsonValue, StorageError> {
         let mut observation = self.observation(kind)?;
         let Some(containers) = observation.as_object_mut() else {
             return Err(StorageError::Unsatisfiable(
-                "CRDT author observation is not an object".to_owned(),
+                "merge author observation is not an object".to_owned(),
             ));
         };
         AuthorHistory::from_groups(&self.groups).write_into(containers);
@@ -411,7 +411,7 @@ impl CrdtField {
     /// Separate from [`Self::observation`] because a caller that only needs the merge state — the
     /// causal context an author commits to — would otherwise pay to materialize the whole value,
     /// which for text grows with the document and turns an edit into a linear read.
-    fn materialized(&self, kind: CrdtFieldKind) -> Result<(), StorageError> {
+    fn materialized(&self, kind: MergeFieldKind) -> Result<(), StorageError> {
         let mut slot = self.engine.borrow_mut();
         if matches!(slot.as_ref(), Some((cached, _)) if *cached == kind) {
             return Ok(());
@@ -433,13 +433,13 @@ impl CrdtField {
 
     /// Install the engine for `kind` on this field so every fork taken from it carries the
     /// engine along instead of replaying the groups; the cache calls this once per hydration.
-    pub(crate) fn materialize(&self, kind: CrdtFieldKind) -> Result<(), StorageError> {
+    pub(crate) fn materialize(&self, kind: MergeFieldKind) -> Result<(), StorageError> {
         self.materialized(kind)
     }
 
     pub(crate) fn with_materialized_engine<T>(
         &self,
-        kind: CrdtFieldKind,
+        kind: MergeFieldKind,
         read: impl FnOnce(&Engine) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         self.materialized(kind)?;
@@ -450,11 +450,11 @@ impl CrdtField {
 
     pub(crate) fn validate_group(
         &self,
-        kind: CrdtFieldKind,
+        kind: MergeFieldKind,
         frame: &[u8],
     ) -> Result<(), StorageError> {
         let group = decode_group(frame).map_err(|error| {
-            StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+            StorageError::Unsatisfiable(format!("merge group is not canonical: {error:?}"))
         })?;
         self.validate_epoch(&group)?;
         if self.held_frame_matches(&group.id, frame)? {
@@ -478,21 +478,21 @@ impl CrdtField {
 
     pub(crate) fn validate_update(
         &self,
-        kind: CrdtFieldKind,
+        kind: MergeFieldKind,
         bytes: &[u8],
     ) -> Result<(), StorageError> {
         let mut candidate = self.fork();
         candidate.admit(bytes)?;
         let root = root_container(kind).kind;
-        for frame in crate::crdt::update_frames(bytes)? {
+        for frame in crate::field::update_frames(bytes)? {
             let group = decode_group(frame).map_err(|error| {
-                StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+                StorageError::Unsatisfiable(format!("merge group is not canonical: {error:?}"))
             })?;
             if group.operations.iter().any(|operation| {
                 operation.container_id() == Some(ROOT) && operation.target_kind() != Some(root)
             }) {
                 return Err(StorageError::Unsatisfiable(
-                    "CRDT update root does not match the field kind".to_owned(),
+                    "merge update root does not match the field kind".to_owned(),
                 ));
             }
         }
@@ -504,12 +504,12 @@ impl CrdtField {
     /// A field's whole state rather than one container's reading, so two fields can be compared
     /// without first agreeing on which kind to read them as. Derived from the groups like every
     /// other observation: there is no stored snapshot that could answer differently.
-    pub fn deep_value(&self) -> crate::types::CrdtProjectedValue {
+    pub fn deep_value(&self) -> crate::types::MergeProjectedValue {
         if self.groups.is_empty() {
-            return crate::types::CrdtProjectedValue::from_json(JsonValue::Null);
+            return crate::types::MergeProjectedValue::from_json(JsonValue::Null);
         }
-        crate::types::CrdtProjectedValue::from_json(
-            self.observation(CrdtFieldKind::Doc)
+        crate::types::MergeProjectedValue::from_json(
+            self.observation(MergeFieldKind::Doc)
                 .unwrap_or(JsonValue::Null),
         )
     }
@@ -523,7 +523,7 @@ impl CrdtField {
         if self.groups.is_empty() {
             return Vec::new();
         }
-        let Ok(observed) = self.observation(CrdtFieldKind::Text) else {
+        let Ok(observed) = self.observation(MergeFieldKind::Text) else {
             return Vec::new();
         };
         observed
@@ -547,13 +547,13 @@ impl CrdtField {
     /// the projection rather than the root's entry alone.
     pub fn value(
         &self,
-        kind: CrdtFieldKind,
-    ) -> Result<crate::types::CrdtProjectedValue, StorageError> {
+        kind: MergeFieldKind,
+    ) -> Result<crate::types::MergeProjectedValue, StorageError> {
         self.value_json(kind)
-            .map(crate::types::CrdtProjectedValue::from_json)
+            .map(crate::types::MergeProjectedValue::from_json)
     }
 
-    pub(crate) fn value_json(&self, kind: CrdtFieldKind) -> Result<JsonValue, StorageError> {
+    pub(crate) fn value_json(&self, kind: MergeFieldKind) -> Result<JsonValue, StorageError> {
         if self.groups.is_empty() {
             return Ok(empty_value(kind));
         }
@@ -756,30 +756,30 @@ fn author_container(kind: ContainerKind) -> JsonValue {
     }
 }
 
-fn root_container(kind: CrdtFieldKind) -> merge::protocol::Container {
+fn root_container(kind: MergeFieldKind) -> merge::protocol::Container {
     use merge::protocol::{Container, ContainerKind};
     Container {
         id: ROOT.to_owned(),
         kind: match kind {
-            CrdtFieldKind::Text => ContainerKind::Text,
-            CrdtFieldKind::Count => ContainerKind::Count,
-            CrdtFieldKind::Set => ContainerKind::Set,
-            CrdtFieldKind::Doc => ContainerKind::Map,
+            MergeFieldKind::Text => ContainerKind::Text,
+            MergeFieldKind::Count => ContainerKind::Count,
+            MergeFieldKind::Set => ContainerKind::Set,
+            MergeFieldKind::Doc => ContainerKind::Map,
         },
     }
 }
 
 fn engine_error(error: &merge::EngineError) -> StorageError {
-    StorageError::Unsatisfiable(format!("CRDT field does not merge: {error:?}"))
+    StorageError::Unsatisfiable(format!("merge field does not merge: {error:?}"))
 }
 
 /// The value a field of each kind reads as while it holds nothing.
-pub(crate) fn empty_value(kind: CrdtFieldKind) -> JsonValue {
+pub(crate) fn empty_value(kind: MergeFieldKind) -> JsonValue {
     match kind {
-        CrdtFieldKind::Text => JsonValue::String(String::new()),
-        CrdtFieldKind::Count => json!(0),
-        CrdtFieldKind::Set => JsonValue::Array(Vec::new()),
-        CrdtFieldKind::Doc => JsonValue::Object(JsonMap::new()),
+        MergeFieldKind::Text => JsonValue::String(String::new()),
+        MergeFieldKind::Count => json!(0),
+        MergeFieldKind::Set => JsonValue::Array(Vec::new()),
+        MergeFieldKind::Doc => JsonValue::Object(JsonMap::new()),
     }
 }
 
@@ -829,8 +829,8 @@ fn decode_hex16(text: &str) -> Option<[u8; 16]> {
 
 #[cfg(test)]
 mod tests {
-    use super::{actor_id_bytes, CrdtField};
-    use crate::types::CrdtFieldKind;
+    use super::{actor_id_bytes, MergeField};
+    use crate::types::MergeFieldKind;
     use merge::{encode_group, AuthoredOperation, GroupHeader};
 
     fn group(header: &GroupHeader, text: &str) -> Vec<u8> {
@@ -866,23 +866,23 @@ mod tests {
             after: None,
             text: "x".to_owned(),
         };
-        let mut first = CrdtField::default();
+        let mut first = MergeField::default();
         first
             .author(
-                CrdtFieldKind::Text,
+                MergeFieldKind::Text,
                 [1; 16],
                 7,
                 std::slice::from_ref(&operation),
             )
             .expect("author first frame");
-        let mut foreign = CrdtField::default();
+        let mut foreign = MergeField::default();
         foreign
-            .author(CrdtFieldKind::Text, [2; 16], 8, &[operation])
+            .author(MergeFieldKind::Text, [2; 16], 8, &[operation])
             .expect("author foreign frame");
         let mut checkpoint = first.checkpoint_bytes();
         checkpoint.extend(foreign.checkpoint_bytes());
 
-        let mut target = CrdtField::default();
+        let mut target = MergeField::default();
         assert!(target.admit_checkpoint(&checkpoint).is_err());
         assert!(target.is_empty());
     }
@@ -894,21 +894,21 @@ mod tests {
             after: None,
             text: "x".to_owned(),
         };
-        let mut source = CrdtField::default();
+        let mut source = MergeField::default();
         let frame = source
-            .author(CrdtFieldKind::Text, [1; 16], 7, &[operation])
+            .author(MergeFieldKind::Text, [1; 16], 7, &[operation])
             .expect("author source frame");
 
-        let mut target = CrdtField::default();
+        let mut target = MergeField::default();
         target
-            .observation(CrdtFieldKind::Text)
+            .observation(MergeFieldKind::Text)
             .expect("materialize empty field");
         target
-            .validate_group(CrdtFieldKind::Text, &frame)
+            .validate_group(MergeFieldKind::Text, &frame)
             .expect("validate first frame");
         target.admit(&frame).expect("admit first frame");
         assert_eq!(
-            target.value(CrdtFieldKind::Text).expect("read first frame"),
+            target.value(MergeFieldKind::Text).expect("read first frame"),
             serde_json::json!("x")
         );
     }
@@ -924,21 +924,21 @@ mod tests {
         };
         let first = group(&header, "x");
         let conflicting = group(&header, "y");
-        let mut source = CrdtField::default();
+        let mut source = MergeField::default();
         source.admit(&first).expect("admit first frame");
 
-        let mut target = CrdtField::default();
+        let mut target = MergeField::default();
         target
             .admit_checkpoint(&source.checkpoint_bytes())
             .expect("hydrate checkpoint");
         target
-            .validate_group(CrdtFieldKind::Text, &conflicting)
+            .validate_group(MergeFieldKind::Text, &conflicting)
             .expect_err("reject conflicting group validation");
         target
             .admit(&conflicting)
             .expect_err("reject conflicting group admission");
         assert_eq!(
-            target.value(CrdtFieldKind::Text).expect("read held group"),
+            target.value(MergeFieldKind::Text).expect("read held group"),
             serde_json::json!("x")
         );
     }
@@ -964,7 +964,7 @@ mod tests {
             checkpoint.extend_from_slice(frame);
         }
 
-        let mut target = CrdtField::default();
+        let mut target = MergeField::default();
         target
             .admit_checkpoint(&checkpoint)
             .expect_err("reject conflicting checkpoint");
@@ -983,20 +983,20 @@ mod tests {
             },
             "x",
         );
-        let mut field = CrdtField::default();
+        let mut field = MergeField::default();
         field
             .admit(&frame)
             .expect("admit text-root frame without field validation");
 
         field
-            .validate_update(CrdtFieldKind::Doc, &frame)
+            .validate_update(MergeFieldKind::Doc, &frame)
             .expect_err("reject wrong-root replay");
         field
-            .validate_update(CrdtFieldKind::Text, &frame)
+            .validate_update(MergeFieldKind::Text, &frame)
             .expect("keep valid exact replay idempotent");
         assert_eq!(
             field
-                .value(CrdtFieldKind::Text)
+                .value(MergeFieldKind::Text)
                 .expect("read retained frame"),
             serde_json::json!("x")
         );

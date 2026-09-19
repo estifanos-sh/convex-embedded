@@ -9,7 +9,6 @@
  */
 
 import type * as benchmark from "../benchmark.js";
-import type * as crdt from "../crdt.js";
 import type * as documents from "../documents.js";
 import type * as embedded from "../embedded.js";
 import type * as files from "../files.js";
@@ -17,6 +16,7 @@ import type * as hosted from "../hosted.js";
 import type * as http from "../http.js";
 import type * as lib_attachments from "../lib/attachments.js";
 import type * as lib_revision from "../lib/revision.js";
+import type * as merge from "../merge.js";
 import type * as migrations from "../migrations.js";
 import type * as remote from "../remote.js";
 import type * as rev from "../rev.js";
@@ -33,7 +33,6 @@ import type {
 
 declare const fullApi: ApiFromModules<{
   benchmark: typeof benchmark;
-  crdt: typeof crdt;
   documents: typeof documents;
   embedded: typeof embedded;
   files: typeof files;
@@ -41,6 +40,7 @@ declare const fullApi: ApiFromModules<{
   http: typeof http;
   "lib/attachments": typeof lib_attachments;
   "lib/revision": typeof lib_revision;
+  merge: typeof merge;
   migrations: typeof migrations;
   remote: typeof remote;
   rev: typeof rev;

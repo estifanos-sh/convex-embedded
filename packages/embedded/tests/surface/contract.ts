@@ -88,8 +88,8 @@ describe("generated contracts", () => {
     expectSurfaceDrift(
       "storage",
       "crates/node/src/lib.rs",
-      "fn crdt_materialized_read",
-      "fn changed_crdt_materialized_read",
+      "fn merge_materialized_read",
+      "fn changed_merge_materialized_read",
     );
     expectSurfaceDrift(
       "storage",

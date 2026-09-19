@@ -43,7 +43,7 @@ const read = (hex: string): { status: string; code?: string } => {
     if (error instanceof Refusal) return { status: "rejected", code: error.code };
     // A prelude refusal is reported as a message rather than as a `Refusal`, because the prelude
     // decoder returns its verdict and the frame decoder is the one that has to throw.
-    const prefix = "CRDT group is not canonical: ";
+    const prefix = "merge group is not canonical: ";
     if (error instanceof Error && error.message.startsWith(prefix)) {
       return { status: "rejected", code: error.message.slice(prefix.length) };
     }

@@ -5,7 +5,7 @@ import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { getTimerTime } from "../lib/time";
 import type {
   CommitOptions,
-  CrdtRevisionSnapshot,
+  MergeRevisionSnapshot,
   ScheduledFunctionKind,
   ScheduledJob,
 } from "../storage/types";
@@ -54,7 +54,7 @@ interface RevisionReplay {
     operation: "create" | "retain";
     rowId: string;
     table: string;
-    snapshots: CrdtRevisionSnapshot[];
+    snapshots: MergeRevisionSnapshot[];
   }>;
 }
 
@@ -138,7 +138,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
       createMutationTransaction(core, {
         placement: fn.placement === "local" ? "local" : "replicated",
         tracker: readSetCollector?.tracker,
-        disclosure: fn.crdtDisclosure,
+        disclosure: fn.mergeDisclosure,
       });
     const snapshot = tx?.snapshot();
     const revisionReplaySnapshot = options.revisionReplay
@@ -155,11 +155,11 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
         : undefined;
     const captureRevisionSnapshots = async (
       revision: Record<string, unknown>,
-    ): Promise<CrdtRevisionSnapshot[]> => {
+    ): Promise<MergeRevisionSnapshot[]> => {
       const table = String(revision.table);
       const rowId = String(revision.rowId);
       const batch = root.toBatch().rootBatch;
-      return await store.crdt.materialize.read(table, rowId, batch.crdtOps ?? []);
+      return await store.merge.materialize.read(table, rowId, batch.mergeOps ?? []);
     };
     if (componentRevision === "create" && options.revisionReplay) {
       await validateRevisionCreate(root.writer(core.scope).rows, args);
@@ -398,18 +398,18 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
           scope: core.scope,
           tx: root,
           allowInternal: true,
-        })) as CrdtRevisionSnapshot[];
+        })) as MergeRevisionSnapshot[];
         const restoredFields = new Set(snapshots.map((snapshot) => snapshot.field));
         for (const snapshot of snapshots) {
-          root.writer(core.scope).crdtRestore({
+          root.writer(core.scope).mergeRestore({
             table: revision.table,
             id: revision.rowId,
             ...snapshot,
           });
         }
-        for (const field of core.table(revision.table)?.crdtFields ?? []) {
+        for (const field of core.table(revision.table)?.mergeFields ?? []) {
           if (restoredFields.has(field.field)) continue;
-          root.writer(core.scope).crdtRestore({
+          root.writer(core.scope).mergeRestore({
             table: revision.table,
             id: revision.rowId,
             field: field.field,
@@ -502,7 +502,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
             batchInfo?.rootBatch.freshIds ?? [],
             scheduledJobs,
             generatedUploadUrls,
-            core.crdtFields,
+            core.mergeFields,
           ),
           inserts: (batchInfo?.rootBatch.freshIds ?? []).map((fresh, ordinal) => ({
             mutationId,
@@ -515,7 +515,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
           schedules: scheduledJobs.map((_, ordinal) => ({ mutationId, ordinal })),
           uploads: generatedUploadUrls.map((_, ordinal) => ({ mutationId, ordinal })),
           afterImages: afterImages(batchInfo!.rootBatch, tables),
-          crdt: [],
+          merge: [],
           revisionCheckpoints: (revisionReplay?.checkpoints ?? []).map((checkpoint) => ({
             ...checkpoint,
             snapshots: checkpoint.snapshots.map((snapshot) => ({

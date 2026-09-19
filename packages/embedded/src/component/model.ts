@@ -1,20 +1,20 @@
 import { v } from "convex/values";
 
-export const crdtKindValidator = v.union(
+export const mergeKindValidator = v.union(
   v.literal("text"),
   v.literal("count"),
   v.literal("doc"),
   v.literal("set"),
 );
 
-export const publicCrdtKindValidator = v.union(
+export const publicMergeKindValidator = v.union(
   v.literal("text"),
   v.literal("count"),
   v.literal("doc"),
   v.literal("set"),
 );
 
-export function publicCrdtKind(kind: "text" | "count" | "doc" | "set") {
+export function publicMergeKind(kind: "text" | "count" | "doc" | "set") {
   return kind === "doc" ? ("doc" as const) : kind;
 }
 
@@ -58,13 +58,13 @@ export const failureSettlementInputValidator = v.union(
 
 export const settlementFields = {
   ...settlementInputFields,
-  crdt: v.array(
+  merge: v.array(
     v.object({
       effectId: v.string(),
       table: v.string(),
       rowId: v.string(),
       field: v.string(),
-      kind: crdtKindValidator,
+      kind: mergeKindValidator,
       hash: v.string(),
     }),
   ),
@@ -119,7 +119,7 @@ export const rowInputValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   fields: v.any(),
-  crdtFields: v.array(v.string()),
+  mergeFields: v.array(v.string()),
   disclosedFields: v.optional(v.array(v.string())),
 });
 
@@ -161,7 +161,7 @@ export const resultRowValidator = v.object({
   rowId: v.string(),
 });
 
-export const crdtCheckpointManifestValidator = v.object({
+export const mergeCheckpointManifestValidator = v.object({
   id: v.string(),
   epoch: v.number(),
   bytes: v.number(),
@@ -187,19 +187,19 @@ export const pullRecentValidator = v.object({
  * checkpoint, its live cursor, nor its recent effects — a subscription that discloses the field
  * brings those.
  */
-export const pullCrdtValidator = v.object({
+export const pullMergeValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
-  kind: crdtKindValidator,
+  kind: mergeKindValidator,
   epoch: v.number(),
   lazy: v.optional(v.literal(true)),
-  checkpoint: v.optional(crdtCheckpointManifestValidator),
+  checkpoint: v.optional(mergeCheckpointManifestValidator),
   latestCursor: v.optional(v.string()),
   recent: v.optional(pullRecentValidator),
 });
 
-const crdtIntentValidator = v.union(
+const mergeIntentValidator = v.union(
   v.object({
     op: v.literal("splice"),
     index: v.number(),
@@ -217,27 +217,16 @@ const crdtIntentValidator = v.union(
   v.object({ op: v.literal("initialize"), value: v.any() }),
 );
 
-export const crdtEffectValidator = v.object({
+export const mergeEffectValidator = v.object({
   effectId: v.string(),
   actorId: v.string(),
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
-  kind: crdtKindValidator,
+  kind: mergeKindValidator,
   payload: v.bytes(),
   hash: v.string(),
-  intent: crdtIntentValidator,
-});
-
-export const crdtEffectReferenceValidator = v.object({
-  effectId: v.string(),
-  table: v.string(),
-  rowId: v.string(),
-  field: v.string(),
-  kind: crdtKindValidator,
-  hash: v.string(),
-  actorId: v.string(),
-  intent: crdtIntentValidator,
+  intent: mergeIntentValidator,
 });
 
 export const revisionCheckpointValidator = v.object({
@@ -248,23 +237,8 @@ export const revisionCheckpointValidator = v.object({
   snapshots: v.array(
     v.object({
       field: v.string(),
-      kind: crdtKindValidator,
+      kind: mergeKindValidator,
       bytes: v.bytes(),
-      hash: v.string(),
-    }),
-  ),
-});
-
-export const revisionCheckpointReferenceValidator = v.object({
-  captureId: v.string(),
-  ordinal: v.number(),
-  operation: v.union(v.literal("create"), v.literal("retain")),
-  table: v.string(),
-  rowId: v.string(),
-  snapshots: v.array(
-    v.object({
-      field: v.string(),
-      kind: crdtKindValidator,
       hash: v.string(),
     }),
   ),
@@ -311,7 +285,7 @@ export const pointReadWitnessValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   plainHash: v.string(),
-  crdt: v.array(
+  merge: v.array(
     v.object({
       field: v.string(),
       epoch: v.number(),
@@ -319,20 +293,3 @@ export const pointReadWitnessValidator = v.object({
     }),
   ),
 });
-
-export const readWitnessValidator = v.union(
-  pointReadWitnessValidator,
-  v.object({
-    kind: v.literal("range"),
-    table: v.string(),
-    index: v.optional(v.string()),
-    equality: v.array(
-      v.object({ field: v.string(), value: v.any(), commitTs: v.optional(v.literal(true)) }),
-    ),
-    limit: v.optional(v.number()),
-    lower: v.optional(readBoundValidator),
-    upper: v.optional(readBoundValidator),
-    order: v.union(v.literal("asc"), v.literal("desc")),
-    membersHash: v.string(),
-  }),
-);

@@ -4,8 +4,8 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 use storage::{
-    CommitOptions, CrdtAuthorPlan, CrdtFieldAuthorRequest, CrdtFieldDef, CrdtFieldKind,
-    CrdtFieldManifest, CrdtOp, CrdtOperation, EmbeddedStore, IdMapping, IdMappingContent,
+    CommitOptions, MergeAuthorPlan, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind,
+    MergeFieldManifest, MergeOp, MergeOperation, EmbeddedStore, IdMapping, IdMappingContent,
     MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
@@ -20,9 +20,9 @@ fn store(name: &str) -> EmbeddedStore {
                 name: "notes".to_owned(),
                 placement: TablePlacement::Replicated,
                 columns: Vec::new(),
-                crdt_fields: vec![CrdtFieldDef {
+                merge_fields: vec![MergeFieldDef {
                     field: "body".to_owned(),
-                    kind: CrdtFieldKind::Doc,
+                    kind: MergeFieldKind::Doc,
                     optional: false,
                 }],
                 local_fields: Vec::new(),
@@ -32,11 +32,11 @@ fn store(name: &str) -> EmbeddedStore {
         })
         .expect("setup");
     store
-        .crdt_manifest_write(&CrdtFieldManifest {
+        .merge_manifest_write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
-            kind: CrdtFieldKind::Doc,
+            kind: MergeFieldKind::Doc,
             epoch: 7,
             version: 1,
             frontier: Vec::new(),
@@ -59,34 +59,34 @@ fn store(name: &str) -> EmbeddedStore {
     store
 }
 
-fn request() -> CrdtFieldAuthorRequest {
-    CrdtFieldAuthorRequest {
+fn request() -> MergeFieldAuthorRequest {
+    MergeFieldAuthorRequest {
         table: "notes".to_owned(),
         row_id: "note-1".to_owned(),
         field: "body".to_owned(),
-        kind: CrdtFieldKind::Doc,
+        kind: MergeFieldKind::Doc,
     }
 }
 
-fn plan(mut value: Value) -> CrdtAuthorPlan {
+fn plan(mut value: Value) -> MergeAuthorPlan {
     if value.get("result").is_none() {
         value["result"] = json!({"type": "null"});
     }
-    CrdtAuthorPlan::from_json(&value.to_string()).expect("plan")
+    MergeAuthorPlan::from_json(&value.to_string()).expect("plan")
 }
 
 fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
     store
         .commit(
             WriteBatch {
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "notes".to_owned(),
                         document_id: "note-1".to_owned(),
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: CrdtOperation::MergeApply { update },
+                    operation: MergeOperation::MergeApply { update },
                 }],
                 ..WriteBatch::default()
             },
@@ -114,10 +114,10 @@ fn percentile(samples: &mut [u128], p: f64) -> u128 {
 /// groups on every author showed up here as a hundredfold ratio.
 #[test]
 fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x75; 16]]);
-    let store = store("crdt-author-bench.db");
+    storage::testkit::set_merge_actor_draws(vec![[0x75; 16]]);
+    let store = store("merge-author-bench.db");
     let created = store
-        .crdt_field_author_execute(
+        .merge_field_author_execute(
             request(),
             plan(json!({"commands": [
                 {"type": "containerCreate", "slot": 0, "kind": "text"},
@@ -134,7 +134,7 @@ fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
     for index in 0..400 {
         let started = Instant::now();
         let executed = store
-            .crdt_field_author_execute(
+            .merge_field_author_execute(
                 request(),
                 plan(json!({"commands": [{
                     "type": "textInsert",
@@ -172,10 +172,10 @@ fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
 
 #[test]
 fn a_container_created_by_the_previous_group_is_addressable_from_the_cached_field() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x76; 16]]);
-    let store = store("crdt-author-cache-container.db");
+    storage::testkit::set_merge_actor_draws(vec![[0x76; 16]]);
+    let store = store("merge-author-cache-container.db");
     let first = store
-        .crdt_field_author_execute(
+        .merge_field_author_execute(
             request(),
             plan(json!({"commands": [
                 {"type": "containerCreate", "slot": 0, "kind": "text"},
@@ -187,7 +187,7 @@ fn a_container_created_by_the_previous_group_is_addressable_from_the_cached_fiel
         .expect("create first text");
     commit(&store, first.update, "first");
     let second = store
-        .crdt_field_author_execute(
+        .merge_field_author_execute(
             request(),
             plan(json!({"commands": [
                 {"type": "containerCreate", "slot": 0, "kind": "text"},
@@ -199,7 +199,7 @@ fn a_container_created_by_the_previous_group_is_addressable_from_the_cached_fiel
     let second_text = second.result.clone();
     commit(&store, second.update, "second");
     let third = store
-        .crdt_field_author_execute(
+        .merge_field_author_execute(
             request(),
             plan(json!({"commands": [{
                 "type": "textInsert",
@@ -212,7 +212,7 @@ fn a_container_created_by_the_previous_group_is_addressable_from_the_cached_fiel
         .expect("insert into the second text");
     commit(&store, third.update, "third");
     let value = store
-        .crdt_field_value("notes", "note-1", "body", CrdtFieldKind::Doc)
+        .merge_field_value("notes", "note-1", "body", MergeFieldKind::Doc)
         .expect("value")
         .expect("present");
     let rendered = value.as_json().to_string();

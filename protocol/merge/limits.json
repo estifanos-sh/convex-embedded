@@ -6,7 +6,7 @@
       "unit": "bytes",
       "enforcedAt": "codec"
     },
-    "rawPushCrdtBytes": {
+    "rawPushMergeBytes": {
       "maximum": 1048576,
       "unit": "bytes",
       "enforcedAt": "codec"

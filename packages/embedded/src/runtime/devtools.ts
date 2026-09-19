@@ -1,7 +1,7 @@
 import type { GenericDataModel } from "convex/server";
 import type { ValidatorJSON } from "convex/values";
 import type {
-  CrdtEffectPage,
+  MergeEffectPage,
   DirtyHeadDebug,
   RuntimeStorageWriter,
   ScheduledJob,
@@ -38,13 +38,13 @@ export interface RunnerDevtoolsSchemaTable {
   name: string;
 }
 
-/** Whether the CRDT effect page behind the tail and local counts was read in full. */
-export type RunnerDevtoolsCrdtEffectRead =
+/** Whether the merge effect page behind the tail and local counts was read in full. */
+export type RunnerDevtoolsMergeEffectRead =
   | { status: "complete" }
   | { status: "truncated" }
   | { status: "unavailable"; error: string };
 
-export interface RunnerDevtoolsCrdtField {
+export interface RunnerDevtoolsMergeField {
   table: string;
   rowId: string;
   field: string;
@@ -57,16 +57,16 @@ export interface RunnerDevtoolsCrdtField {
    * When `unavailable` the counts below are zero because the page was never observed, not because
    * it is empty.
    */
-  effectRead: RunnerDevtoolsCrdtEffectRead;
+  effectRead: RunnerDevtoolsMergeEffectRead;
   tail: number;
   tailBytes: number;
   pending: number;
   rejected: number;
   /** The held effects the page observed, in local order: what this replica's log looks like. */
-  effects: RunnerDevtoolsCrdtEffect[];
+  effects: RunnerDevtoolsMergeEffect[];
 }
 
-export interface RunnerDevtoolsCrdtEffect {
+export interface RunnerDevtoolsMergeEffect {
   effectId: string;
   status: "pending" | "accepted" | "applied" | "rejected";
   cursor?: string;
@@ -118,7 +118,7 @@ export interface RunnerDevtoolsRuntime {
 }
 
 export interface RunnerDevtoolsSnapshot {
-  crdt: RunnerDevtoolsCrdtField[];
+  merge: RunnerDevtoolsMergeField[];
   data: RunnerDevtoolsTable[];
   functions: RunnerDevtoolsFunction[];
   runtime: RunnerDevtoolsRuntime;
@@ -163,7 +163,7 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
 
   async function devtoolsSnapshot(): Promise<RunnerDevtoolsSnapshot> {
     const service = fullStore(store);
-    const [data, storage, jobs, functions, crdt] = await Promise.all([
+    const [data, storage, jobs, functions, merge] = await Promise.all([
       Promise.all(
         appTables.map(async (table) => ({
           name: table.name,
@@ -174,10 +174,10 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
       devtoolsStorage(),
       service.schedule?.read() ?? Promise.resolve([]),
       devtoolsFunctions(),
-      devtoolsCrdt(),
+      devtoolsMerge(),
     ]);
     return {
-      crdt,
+      merge,
       data,
       functions,
       runtime: {
@@ -426,21 +426,21 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
     return { dirtyHeads, files, idMappings, projections, uploads };
   }
 
-  async function devtoolsCrdt(): Promise<RunnerDevtoolsCrdtField[]> {
+  async function devtoolsMerge(): Promise<RunnerDevtoolsMergeField[]> {
     const service = fullStore(store);
-    const fields: RunnerDevtoolsCrdtField[] = [];
+    const fields: RunnerDevtoolsMergeField[] = [];
     for (const table of appTables) {
-      const declared = table.crdtFields ?? [];
+      const declared = table.mergeFields ?? [];
       if (!declared.length || table.placement !== "replicated") continue;
       for (const mapping of await service.id.page.read(table.name)) {
         const rowId = mapping.localId;
         for (const declaration of declared) {
-          const manifest = await service.crdt.manifest.read(table.name, rowId, declaration.field);
+          const manifest = await service.merge.manifest.read(table.name, rowId, declaration.field);
           if (!manifest) continue;
-          const checkpoint = await service.crdt.checkpoint
+          const checkpoint = await service.merge.checkpoint
             .read(table.name, rowId, declaration.field, manifest.epoch)
             .catch(() => undefined);
-          const counts = await crdtEffectCounts(
+          const counts = await mergeEffectCounts(
             service,
             table.name,
             rowId,
@@ -484,10 +484,10 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
   return { deleteDocument: deleteDoc, handle: handleDevtools };
 }
 
-const DEVTOOLS_CRDT_EFFECT_PAGE = 256;
+const DEVTOOLS_MERGE_EFFECT_PAGE = 256;
 
 /** @internal */
-export async function crdtEffectCounts(
+export async function mergeEffectCounts(
   service: ServiceStore,
   table: string,
   rowId: string,
@@ -496,16 +496,16 @@ export async function crdtEffectCounts(
   throughCursor: string | undefined,
 ): Promise<
   Pick<
-    RunnerDevtoolsCrdtField,
+    RunnerDevtoolsMergeField,
     "effectRead" | "effects" | "pending" | "rejected" | "tail" | "tailBytes"
   >
 > {
-  let page: CrdtEffectPage;
+  let page: MergeEffectPage;
   try {
-    page = await service.crdt.effect.page.read({
+    page = await service.merge.effect.page.read({
       epoch,
       field,
-      limit: DEVTOOLS_CRDT_EFFECT_PAGE,
+      limit: DEVTOOLS_MERGE_EFFECT_PAGE,
       rowId,
       table,
     });
@@ -554,7 +554,7 @@ export async function crdtEffectCounts(
   };
 }
 
-function devtoolsGroup(bytes: Uint8Array | ArrayBuffer): Pick<RunnerDevtoolsCrdtEffect, "group"> {
+function devtoolsGroup(bytes: Uint8Array | ArrayBuffer): Pick<RunnerDevtoolsMergeEffect, "group"> {
   try {
     const decoded = decodeFrame(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
     return {

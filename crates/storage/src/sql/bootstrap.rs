@@ -1,8 +1,8 @@
 use super::assets::{create_files, create_uploads};
-use super::crdt_state::{
-    create_crdt_change_versions, create_crdt_checkpoint, create_crdt_effects,
-    create_crdt_effects_cursor_index, create_crdt_manifest, create_crdt_refusals,
-    create_local_fields, CRDT_CHECKPOINT, CRDT_EFFECTS, CRDT_MANIFEST,
+use super::merge_state::{
+    create_merge_change_versions, create_merge_checkpoint, create_merge_effects,
+    create_merge_effects_cursor_index, create_merge_manifest, create_merge_refusals,
+    create_local_fields, MERGE_CHECKPOINT, MERGE_EFFECTS, MERGE_MANIFEST,
 };
 use super::documents::{create_doc_index, create_doc_table};
 use super::ledger::{
@@ -221,7 +221,7 @@ pub(crate) fn generation_contract_manifest() -> Vec<String> {
                 field: Some("nested.value".to_owned()),
             },
         ],
-        crdt_fields: Vec::new(),
+        merge_fields: Vec::new(),
         local_fields: Vec::new(),
         document: None,
         indexes: Vec::new(),
@@ -252,12 +252,12 @@ pub(crate) fn generation_layout_manifest() -> Vec<&'static str> {
         create_revs(),
         create_dirty_heads(),
         create_dirty_heads_seq_index(),
-        create_crdt_manifest(),
-        create_crdt_change_versions(),
-        create_crdt_refusals(),
-        create_crdt_effects(),
-        create_crdt_effects_cursor_index(),
-        create_crdt_checkpoint(),
+        create_merge_manifest(),
+        create_merge_change_versions(),
+        create_merge_refusals(),
+        create_merge_effects(),
+        create_merge_effects_cursor_index(),
+        create_merge_checkpoint(),
         create_local_fields(),
         create_projections(),
         create_projections_server_index(),
@@ -343,11 +343,11 @@ pub(crate) fn generation_identifier(identifier: &str, generation: i64) -> String
     }
 }
 
-pub(crate) fn crdt_repository_tables(generation: i64) -> [String; 3] {
+pub(crate) fn merge_repository_tables(generation: i64) -> [String; 3] {
     [
-        generation_identifier(CRDT_MANIFEST, generation),
-        generation_identifier(CRDT_EFFECTS, generation),
-        generation_identifier(CRDT_CHECKPOINT, generation),
+        generation_identifier(MERGE_MANIFEST, generation),
+        generation_identifier(MERGE_EFFECTS, generation),
+        generation_identifier(MERGE_CHECKPOINT, generation),
     ]
 }
 

@@ -13,41 +13,41 @@ use merge::token::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::store::CrdtGroupDraft;
-use crate::{CrdtFieldKind, StorageError};
+use crate::store::MergeGroupDraft;
+use crate::{MergeFieldKind, StorageError};
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CrdtToken {
+pub struct MergeToken {
     pub bytes: Vec<u8>,
     pub key: String,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CrdtFieldAuthorRequest {
+pub struct MergeFieldAuthorRequest {
     pub table: String,
     pub row_id: String,
     pub field: String,
-    pub kind: CrdtFieldKind,
+    pub kind: MergeFieldKind,
 }
 
 #[derive(Clone, Debug)]
-pub enum CrdtAuthorValue {
+pub enum MergeAuthorValue {
     Null,
     Boolean(bool),
     String(String),
     Integer(String),
     Float(String),
     Bytes(String),
-    Container { id: CrdtToken, kind: ContainerKind },
+    Container { id: MergeToken, kind: ContainerKind },
     Array(Vec<Self>),
     Object(Vec<(String, Self)>),
 }
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum CrdtAuthorValueWire {
+enum MergeAuthorValueWire {
     Null,
     Boolean {
         value: bool,
@@ -65,46 +65,46 @@ enum CrdtAuthorValueWire {
         base64: String,
     },
     Container {
-        id: CrdtToken,
+        id: MergeToken,
         kind: ContainerKind,
     },
     Array {
         items: Vec<Self>,
     },
     Object {
-        entries: Vec<CrdtAuthorObjectEntryWire>,
+        entries: Vec<MergeAuthorObjectEntryWire>,
     },
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CrdtAuthorObjectEntryWire {
+struct MergeAuthorObjectEntryWire {
     key: String,
-    value: CrdtAuthorValueWire,
+    value: MergeAuthorValueWire,
 }
 
-impl CrdtAuthorValue {
+impl MergeAuthorValue {
     pub fn from_json(json: &str) -> Result<Self, StorageError> {
-        serde_json::from_str::<CrdtAuthorValueWire>(json)
+        serde_json::from_str::<MergeAuthorValueWire>(json)
             .map(Self::from)
             .map_err(|error| author_error(format!("invalid author value: {error}")))
     }
 }
 
-impl From<CrdtAuthorValueWire> for CrdtAuthorValue {
-    fn from(value: CrdtAuthorValueWire) -> Self {
+impl From<MergeAuthorValueWire> for MergeAuthorValue {
+    fn from(value: MergeAuthorValueWire) -> Self {
         match value {
-            CrdtAuthorValueWire::Null => Self::Null,
-            CrdtAuthorValueWire::Boolean { value } => Self::Boolean(value),
-            CrdtAuthorValueWire::String { value } => Self::String(value),
-            CrdtAuthorValueWire::Integer { value } => Self::Integer(value),
-            CrdtAuthorValueWire::Float { bits } => Self::Float(bits),
-            CrdtAuthorValueWire::Bytes { base64 } => Self::Bytes(base64),
-            CrdtAuthorValueWire::Container { id, kind } => Self::Container { id, kind },
-            CrdtAuthorValueWire::Array { items } => {
+            MergeAuthorValueWire::Null => Self::Null,
+            MergeAuthorValueWire::Boolean { value } => Self::Boolean(value),
+            MergeAuthorValueWire::String { value } => Self::String(value),
+            MergeAuthorValueWire::Integer { value } => Self::Integer(value),
+            MergeAuthorValueWire::Float { bits } => Self::Float(bits),
+            MergeAuthorValueWire::Bytes { base64 } => Self::Bytes(base64),
+            MergeAuthorValueWire::Container { id, kind } => Self::Container { id, kind },
+            MergeAuthorValueWire::Array { items } => {
                 Self::Array(items.into_iter().map(Self::from).collect())
             }
-            CrdtAuthorValueWire::Object { entries } => Self::Object(
+            MergeAuthorValueWire::Object { entries } => Self::Object(
                 entries
                     .into_iter()
                     .map(|entry| (entry.key, Self::from(entry.value)))
@@ -119,12 +119,12 @@ const AUTHOR_PLAN_MAX_COMMANDS: usize = 256;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CrdtAuthorPlan {
-    commands: Vec<CrdtAuthorCommand>,
-    result: CrdtAuthorProjection,
+pub struct MergeAuthorPlan {
+    commands: Vec<MergeAuthorCommand>,
+    result: MergeAuthorProjection,
 }
 
-impl CrdtAuthorPlan {
+impl MergeAuthorPlan {
     pub fn from_json(json: &str) -> Result<Self, StorageError> {
         if json.len() > AUTHOR_PLAN_MAX_BYTES {
             return Err(author_error("plan exceeds its byte limit"));
@@ -140,101 +140,101 @@ impl CrdtAuthorPlan {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum CrdtAuthorCommand {
+enum MergeAuthorCommand {
     ContainerCreate {
         slot: u32,
         kind: ContainerKind,
     },
     RegisterAssign {
         slot: u32,
-        target: CrdtAuthorTarget,
-        value: CrdtAuthorPlanValue,
+        target: MergeAuthorTarget,
+        value: MergeAuthorPlanValue,
     },
     CountAdd {
         slot: u32,
-        target: CrdtAuthorTarget,
+        target: MergeAuthorTarget,
         delta: String,
     },
     SetAdd {
         slot: u32,
-        target: CrdtAuthorTarget,
-        value: CrdtAuthorPlanValue,
+        target: MergeAuthorTarget,
+        value: MergeAuthorPlanValue,
     },
     SetRetract {
         slot: u32,
-        target: CrdtAuthorTarget,
-        value: CrdtAuthorPlanValue,
+        target: MergeAuthorTarget,
+        value: MergeAuthorPlanValue,
     },
     MapAssign {
         slot: u32,
-        target: CrdtAuthorTarget,
+        target: MergeAuthorTarget,
         key: String,
-        value: CrdtAuthorPlanValue,
+        value: MergeAuthorPlanValue,
     },
     MapRetract {
         slot: u32,
-        target: CrdtAuthorTarget,
+        target: MergeAuthorTarget,
         key: String,
     },
     SequenceInsert {
         slot: u32,
-        target: CrdtAuthorTarget,
-        anchor: CrdtAuthorAnchor,
-        value: CrdtAuthorPlanValue,
+        target: MergeAuthorTarget,
+        anchor: MergeAuthorAnchor,
+        value: MergeAuthorPlanValue,
     },
     SequenceMove {
         slot: u32,
-        target: CrdtAuthorTarget,
-        element: CrdtAuthorReference,
-        anchor: CrdtAuthorAnchor,
+        target: MergeAuthorTarget,
+        element: MergeAuthorReference,
+        anchor: MergeAuthorAnchor,
     },
     SequenceRetract {
         slot: u32,
-        target: CrdtAuthorTarget,
-        element: CrdtAuthorReference,
+        target: MergeAuthorTarget,
+        element: MergeAuthorReference,
     },
     TreeInsert {
         slot: u32,
-        target: CrdtAuthorTarget,
-        parent: Option<CrdtAuthorReference>,
-        anchor: CrdtAuthorAnchor,
-        value: CrdtAuthorPlanValue,
+        target: MergeAuthorTarget,
+        parent: Option<MergeAuthorReference>,
+        anchor: MergeAuthorAnchor,
+        value: MergeAuthorPlanValue,
     },
     TreeMove {
         slot: u32,
-        target: CrdtAuthorTarget,
-        node: CrdtAuthorReference,
-        parent: Option<CrdtAuthorReference>,
-        anchor: CrdtAuthorAnchor,
+        target: MergeAuthorTarget,
+        node: MergeAuthorReference,
+        parent: Option<MergeAuthorReference>,
+        anchor: MergeAuthorAnchor,
     },
     TreeRetract {
         slot: u32,
-        target: CrdtAuthorTarget,
-        node: CrdtAuthorReference,
+        target: MergeAuthorTarget,
+        node: MergeAuthorReference,
     },
     TextInsert {
         slot: u32,
-        target: CrdtAuthorTarget,
-        anchor: CrdtAuthorAnchor,
+        target: MergeAuthorTarget,
+        anchor: MergeAuthorAnchor,
         text: String,
     },
     TextMarkAssign {
         slot: u32,
-        target: CrdtAuthorTarget,
-        scalars: Vec<CrdtAuthorReference>,
+        target: MergeAuthorTarget,
+        scalars: Vec<MergeAuthorReference>,
         key: String,
-        value: CrdtAuthorPlanValue,
+        value: MergeAuthorPlanValue,
         affinity: TextMarkAffinity,
     },
     TextRetract {
         slot: u32,
-        target: CrdtAuthorTarget,
-        scalars: Vec<CrdtAuthorReference>,
+        target: MergeAuthorTarget,
+        scalars: Vec<MergeAuthorReference>,
     },
     TextMarkRetract {
         slot: u32,
-        target: CrdtAuthorTarget,
-        scalars: Vec<CrdtAuthorReference>,
+        target: MergeAuthorTarget,
+        scalars: Vec<MergeAuthorReference>,
         key: String,
         affinity: TextMarkAffinity,
     },
@@ -242,48 +242,48 @@ enum CrdtAuthorCommand {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum CrdtAuthorTarget {
+enum MergeAuthorTarget {
     Root,
     Slot { slot: u32 },
-    External { token: CrdtToken },
+    External { token: MergeToken },
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum CrdtAuthorAnchor {
+enum MergeAuthorAnchor {
     Start,
     End,
     Before {
         #[serde(rename = "ref")]
-        reference: CrdtAuthorReference,
+        reference: MergeAuthorReference,
     },
     After {
         #[serde(rename = "ref")]
-        reference: CrdtAuthorReference,
+        reference: MergeAuthorReference,
     },
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum CrdtAuthorReference {
+enum MergeAuthorReference {
     External {
-        token: CrdtToken,
+        token: MergeToken,
     },
     Slot {
         slot: u32,
         #[serde(default)]
-        output: Option<CrdtAuthorSlotOutput>,
+        output: Option<MergeAuthorSlotOutput>,
         #[serde(default, rename = "scalarOffset")]
         scalar_offset: Option<u16>,
     },
     ExternalScalar {
-        selector: CrdtScalarSelector,
+        selector: MergeScalarSelector,
     },
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
 #[serde(rename_all = "camelCase")]
-enum CrdtAuthorSlotOutput {
+enum MergeAuthorSlotOutput {
     Container,
     Scalar,
     Position,
@@ -294,7 +294,7 @@ enum CrdtAuthorSlotOutput {
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum CrdtAuthorPlanValue {
+enum MergeAuthorPlanValue {
     Null,
     Boolean {
         value: bool,
@@ -314,19 +314,19 @@ enum CrdtAuthorPlanValue {
     Container {
         kind: ContainerKind,
         #[serde(rename = "ref")]
-        reference: CrdtAuthorReference,
+        reference: MergeAuthorReference,
     },
     Array {
         items: Vec<Self>,
     },
     Object {
-        entries: Vec<CrdtAuthorPlanObjectEntry>,
+        entries: Vec<MergeAuthorPlanObjectEntry>,
     },
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum CrdtAuthorProjection {
+enum MergeAuthorProjection {
     Null,
     Boolean {
         value: bool,
@@ -344,11 +344,11 @@ enum CrdtAuthorProjection {
         base64: String,
     },
     External {
-        token: CrdtToken,
+        token: MergeToken,
     },
     Slot {
         slot: u32,
-        output: CrdtAuthorSlotOutput,
+        output: MergeAuthorSlotOutput,
         #[serde(default, rename = "scalarOffset")]
         scalar_offset: Option<u16>,
     },
@@ -356,102 +356,102 @@ enum CrdtAuthorProjection {
         items: Vec<Self>,
     },
     Object {
-        entries: Vec<CrdtAuthorProjectionObjectEntry>,
+        entries: Vec<MergeAuthorProjectionObjectEntry>,
     },
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CrdtAuthorProjectionObjectEntry {
+struct MergeAuthorProjectionObjectEntry {
     key: String,
-    value: CrdtAuthorProjection,
+    value: MergeAuthorProjection,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CrdtAuthorPlanObjectEntry {
+struct MergeAuthorPlanObjectEntry {
     key: String,
-    value: CrdtAuthorPlanValue,
+    value: MergeAuthorPlanValue,
 }
 
-enum CrdtAuthorSlot {
-    Container(CrdtCreatedContainer),
-    Operation(CrdtToken),
-    Text(CrdtTextInsertion),
-    Sequence(CrdtSequenceInsertion),
-    Tree(CrdtTreeInsertion),
+enum MergeAuthorSlot {
+    Container(MergeCreatedContainer),
+    Operation(MergeToken),
+    Text(MergeTextInsertion),
+    Sequence(MergeSequenceInsertion),
+    Tree(MergeTreeInsertion),
 }
 
-pub struct CrdtAuthorExecution {
-    pub group_id: CrdtToken,
+pub struct MergeAuthorExecution {
+    pub group_id: MergeToken,
     pub result: serde_json::Value,
     pub update: Vec<u8>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CrdtScalarSelector {
-    pub operation_id: CrdtToken,
+pub struct MergeScalarSelector {
+    pub operation_id: MergeToken,
     pub scalar_offset: u16,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CrdtCreatedContainer {
-    pub id: CrdtToken,
-    pub operation_id: CrdtToken,
+pub struct MergeCreatedContainer {
+    pub id: MergeToken,
+    pub operation_id: MergeToken,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CrdtTreeInsertion {
-    pub id: CrdtToken,
-    pub operation_id: CrdtToken,
-    pub position_id: CrdtToken,
+pub struct MergeTreeInsertion {
+    pub id: MergeToken,
+    pub operation_id: MergeToken,
+    pub position_id: MergeToken,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CrdtSequenceInsertion {
-    pub id: CrdtToken,
-    pub operation_id: CrdtToken,
-    pub position_id: CrdtToken,
+pub struct MergeSequenceInsertion {
+    pub id: MergeToken,
+    pub operation_id: MergeToken,
+    pub position_id: MergeToken,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CrdtPositionWrite {
-    pub id: CrdtToken,
-    pub operation_id: CrdtToken,
+pub struct MergePositionWrite {
+    pub id: MergeToken,
+    pub operation_id: MergeToken,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CrdtTextInsertion {
-    pub operation_id: CrdtToken,
-    pub scalars: Vec<CrdtScalarSelector>,
+pub struct MergeTextInsertion {
+    pub operation_id: MergeToken,
+    pub scalars: Vec<MergeScalarSelector>,
 }
 
-pub struct CrdtFieldDraft {
+pub struct MergeFieldDraft {
     pub(crate) scope: CausalScope,
-    pub(crate) inner: CrdtGroupDraft,
+    pub(crate) inner: MergeGroupDraft,
     positions: HashMap<Vec<u8>, merge::GroupPosition>,
     capsule: Vec<u8>,
 }
 
-pub struct CrdtEncodedGroup {
-    pub group_id: CrdtToken,
+pub struct MergeEncodedGroup {
+    pub group_id: MergeToken,
     update: Vec<u8>,
 }
 
-pub struct CrdtVisibilityGroup {
-    pub group_id: CrdtToken,
-    pub operation_id: CrdtToken,
+pub struct MergeVisibilityGroup {
+    pub group_id: MergeToken,
+    pub operation_id: MergeToken,
     update: Vec<u8>,
 }
 
-impl CrdtVisibilityGroup {
-    pub(crate) fn new(group_id: CrdtToken, operation_id: CrdtToken, update: Vec<u8>) -> Self {
+impl MergeVisibilityGroup {
+    pub(crate) fn new(group_id: MergeToken, operation_id: MergeToken, update: Vec<u8>) -> Self {
         Self {
             group_id,
             operation_id,
@@ -471,14 +471,14 @@ impl CrdtVisibilityGroup {
     }
 }
 
-impl CrdtEncodedGroup {
+impl MergeEncodedGroup {
     #[doc(hidden)]
     #[must_use]
-    pub fn new(group_id: CrdtToken, update: Vec<u8>) -> Self {
+    pub fn new(group_id: MergeToken, update: Vec<u8>) -> Self {
         Self { group_id, update }
     }
 
-    pub(crate) fn into_parts(self) -> (CrdtToken, Vec<u8>) {
+    pub(crate) fn into_parts(self) -> (MergeToken, Vec<u8>) {
         (self.group_id, self.update)
     }
 
@@ -495,8 +495,8 @@ impl CrdtEncodedGroup {
     }
 }
 
-impl CrdtFieldDraft {
-    pub(crate) fn new(scope: CausalScope, inner: CrdtGroupDraft) -> Result<Self, StorageError> {
+impl MergeFieldDraft {
+    pub(crate) fn new(scope: CausalScope, inner: MergeGroupDraft) -> Result<Self, StorageError> {
         let capsule = encode_field_author_capsule(scope, &inner.capsule()?)?;
         Ok(Self {
             scope,
@@ -506,7 +506,7 @@ impl CrdtFieldDraft {
         })
     }
 
-    pub(crate) fn for_execution(scope: CausalScope, inner: CrdtGroupDraft) -> Self {
+    pub(crate) fn for_execution(scope: CausalScope, inner: MergeGroupDraft) -> Self {
         Self {
             scope,
             inner,
@@ -526,32 +526,32 @@ impl CrdtFieldDraft {
         let (scope, author) = decode_field_author_capsule(bytes)?;
         Ok(Self {
             scope,
-            inner: CrdtGroupDraft::from_capsule(author)?,
+            inner: MergeGroupDraft::from_capsule(author)?,
             positions: HashMap::new(),
             capsule: bytes.to_vec(),
         })
     }
 
     #[doc(hidden)]
-    pub fn encode_capsule(self) -> Result<CrdtEncodedGroup, StorageError> {
+    pub fn encode_capsule(self) -> Result<MergeEncodedGroup, StorageError> {
         let scope = self.scope;
         let authored = self.inner.encode_capsule()?;
-        Ok(CrdtEncodedGroup::new(
+        Ok(MergeEncodedGroup::new(
             group_token(scope, &authored.group_id)?,
             authored.frame().to_vec(),
         ))
     }
 
-    pub(crate) fn into_parts(self) -> (CausalScope, CrdtGroupDraft) {
+    pub(crate) fn into_parts(self) -> (CausalScope, MergeGroupDraft) {
         (self.scope, self.inner)
     }
 
     pub fn create_container(
         &mut self,
         kind: ContainerKind,
-    ) -> Result<CrdtCreatedContainer, StorageError> {
+    ) -> Result<MergeCreatedContainer, StorageError> {
         let container = self.inner.container_create(kind)?;
-        Ok(CrdtCreatedContainer {
+        Ok(MergeCreatedContainer {
             id: self.container_token(&container)?,
             operation_id: self.container_operation_token(&container)?,
         })
@@ -559,10 +559,10 @@ impl CrdtFieldDraft {
 
     pub fn map_assign(
         &mut self,
-        container: Option<&CrdtToken>,
+        container: Option<&MergeToken>,
         key: impl Into<String>,
-        value: CrdtAuthorValue,
-    ) -> Result<CrdtToken, StorageError> {
+        value: MergeAuthorValue,
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -573,9 +573,9 @@ impl CrdtFieldDraft {
 
     pub fn register_assign(
         &mut self,
-        container: Option<&CrdtToken>,
-        value: CrdtAuthorValue,
-    ) -> Result<CrdtToken, StorageError> {
+        container: Option<&MergeToken>,
+        value: MergeAuthorValue,
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -586,9 +586,9 @@ impl CrdtFieldDraft {
 
     pub fn count_add(
         &mut self,
-        container: Option<&CrdtToken>,
+        container: Option<&MergeToken>,
         delta: impl Into<String>,
-    ) -> Result<CrdtToken, StorageError> {
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -598,9 +598,9 @@ impl CrdtFieldDraft {
 
     pub fn set_add(
         &mut self,
-        container: Option<&CrdtToken>,
-        value: CrdtAuthorValue,
-    ) -> Result<CrdtToken, StorageError> {
+        container: Option<&MergeToken>,
+        value: MergeAuthorValue,
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -611,9 +611,9 @@ impl CrdtFieldDraft {
 
     pub fn set_retract(
         &mut self,
-        container: Option<&CrdtToken>,
-        value: CrdtAuthorValue,
-    ) -> Result<CrdtToken, StorageError> {
+        container: Option<&MergeToken>,
+        value: MergeAuthorValue,
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -624,9 +624,9 @@ impl CrdtFieldDraft {
 
     pub fn map_retract(
         &mut self,
-        container: Option<&CrdtToken>,
+        container: Option<&MergeToken>,
         key: impl Into<String>,
-    ) -> Result<CrdtToken, StorageError> {
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -636,11 +636,11 @@ impl CrdtFieldDraft {
 
     pub fn tree_insert(
         &mut self,
-        container: &CrdtToken,
-        parent: Option<&CrdtToken>,
-        after: Option<&CrdtToken>,
-        value: CrdtAuthorValue,
-    ) -> Result<CrdtTreeInsertion, StorageError> {
+        container: &MergeToken,
+        parent: Option<&MergeToken>,
+        after: Option<&MergeToken>,
+        value: MergeAuthorValue,
+    ) -> Result<MergeTreeInsertion, StorageError> {
         let container = self.container_id(container)?;
         let parent = parent.map(|token| self.node_id(token)).transpose()?;
         let after = after.map(|token| self.node_id(token)).transpose()?;
@@ -648,7 +648,7 @@ impl CrdtFieldDraft {
         let node = self
             .inner
             .tree_insert(&container, parent.as_ref(), after.as_ref(), value)?;
-        Ok(CrdtTreeInsertion {
+        Ok(MergeTreeInsertion {
             id: self.node_token(&node)?,
             operation_id: self.node_operation_token(&node)?,
             position_id: self.node_position_token(&node)?,
@@ -657,10 +657,10 @@ impl CrdtFieldDraft {
 
     pub fn text_insert(
         &mut self,
-        container: &CrdtToken,
-        after: Option<&CrdtScalarSelector>,
+        container: &MergeToken,
+        after: Option<&MergeScalarSelector>,
         text: impl Into<String>,
-    ) -> Result<CrdtTextInsertion, StorageError> {
+    ) -> Result<MergeTextInsertion, StorageError> {
         let container = self.container_id(container)?;
         let after = after.map(|selector| self.scalar(selector)).transpose()?;
         let insertion = self.inner.text_insert(&container, after.as_ref(), text)?;
@@ -668,12 +668,12 @@ impl CrdtFieldDraft {
         let scalars = insertion
             .scalars
             .into_iter()
-            .map(|scalar| CrdtScalarSelector {
+            .map(|scalar| MergeScalarSelector {
                 operation_id: operation_id.clone(),
                 scalar_offset: scalar.scalar_offset,
             })
             .collect();
-        Ok(CrdtTextInsertion {
+        Ok(MergeTextInsertion {
             operation_id,
             scalars,
         })
@@ -681,11 +681,11 @@ impl CrdtFieldDraft {
 
     pub fn position_capture(
         &mut self,
-        container: Option<&CrdtToken>,
-        parent: Option<&CrdtToken>,
+        container: Option<&MergeToken>,
+        parent: Option<&MergeToken>,
         index: u64,
         affinity: PositionAffinity,
-    ) -> Result<CrdtToken, StorageError> {
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -697,7 +697,7 @@ impl CrdtFieldDraft {
             .encode_token(self.scope.lineage_key, self.scope.epoch)
             .map_err(author_error)?;
         self.positions.insert(bytes.clone(), position);
-        Ok(CrdtToken {
+        Ok(MergeToken {
             key: position_token_key(&bytes),
             bytes,
         })
@@ -705,10 +705,10 @@ impl CrdtFieldDraft {
 
     fn position_end(
         &mut self,
-        container: Option<&CrdtToken>,
-        parent: Option<&CrdtToken>,
+        container: Option<&MergeToken>,
+        parent: Option<&MergeToken>,
         kind: PositionKind,
-    ) -> Result<CrdtToken, StorageError> {
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -720,7 +720,7 @@ impl CrdtFieldDraft {
             .encode_token(self.scope.lineage_key, self.scope.epoch)
             .map_err(author_error)?;
         self.positions.insert(bytes.clone(), position);
-        Ok(CrdtToken {
+        Ok(MergeToken {
             key: position_token_key(&bytes),
             bytes,
         })
@@ -728,12 +728,12 @@ impl CrdtFieldDraft {
 
     fn position_relative_id(
         &mut self,
-        container: Option<&CrdtToken>,
-        parent: Option<&CrdtToken>,
+        container: Option<&MergeToken>,
+        parent: Option<&MergeToken>,
         kind: PositionKind,
-        reference: &CrdtToken,
+        reference: &MergeToken,
         affinity: PositionAffinity,
-    ) -> Result<CrdtToken, StorageError> {
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -750,7 +750,7 @@ impl CrdtFieldDraft {
             .encode_token(self.scope.lineage_key, self.scope.epoch)
             .map_err(author_error)?;
         self.positions.insert(bytes.clone(), position);
-        Ok(CrdtToken {
+        Ok(MergeToken {
             key: position_token_key(&bytes),
             bytes,
         })
@@ -758,10 +758,10 @@ impl CrdtFieldDraft {
 
     fn position_relative_scalar(
         &mut self,
-        container: Option<&CrdtToken>,
-        selector: &CrdtScalarSelector,
+        container: Option<&MergeToken>,
+        selector: &MergeScalarSelector,
         affinity: PositionAffinity,
-    ) -> Result<CrdtToken, StorageError> {
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -773,7 +773,7 @@ impl CrdtFieldDraft {
             .encode_token(self.scope.lineage_key, self.scope.epoch)
             .map_err(author_error)?;
         self.positions.insert(bytes.clone(), position);
-        Ok(CrdtToken {
+        Ok(MergeToken {
             key: position_token_key(&bytes),
             bytes,
         })
@@ -781,10 +781,10 @@ impl CrdtFieldDraft {
 
     pub fn tree_insert_at(
         &mut self,
-        container: Option<&CrdtToken>,
-        position: &CrdtToken,
-        value: CrdtAuthorValue,
-    ) -> Result<CrdtTreeInsertion, StorageError> {
+        container: Option<&MergeToken>,
+        position: &MergeToken,
+        value: MergeAuthorValue,
+    ) -> Result<MergeTreeInsertion, StorageError> {
         let position_container = self.position_container(container)?;
         let container = container
             .map(|token| self.container_id(token))
@@ -794,7 +794,7 @@ impl CrdtFieldDraft {
         let node = self
             .inner
             .tree_insert_at(container.as_ref(), &position, value)?;
-        Ok(CrdtTreeInsertion {
+        Ok(MergeTreeInsertion {
             id: self.node_token(&node)?,
             operation_id: self.node_operation_token(&node)?,
             position_id: self.node_position_token(&node)?,
@@ -803,10 +803,10 @@ impl CrdtFieldDraft {
 
     pub fn sequence_insert_at(
         &mut self,
-        container: Option<&CrdtToken>,
-        position: &CrdtToken,
-        value: CrdtAuthorValue,
-    ) -> Result<CrdtSequenceInsertion, StorageError> {
+        container: Option<&MergeToken>,
+        position: &MergeToken,
+        value: MergeAuthorValue,
+    ) -> Result<MergeSequenceInsertion, StorageError> {
         let position_container = self.position_container(container)?;
         let container = container
             .map(|token| self.container_id(token))
@@ -817,7 +817,7 @@ impl CrdtFieldDraft {
         let element = self
             .inner
             .sequence_insert_at(container.as_ref(), &position, value)?;
-        Ok(CrdtSequenceInsertion {
+        Ok(MergeSequenceInsertion {
             id: self.element_token(&element)?,
             operation_id: self.element_operation_token(&element)?,
             position_id: self.element_position_token(&element)?,
@@ -826,10 +826,10 @@ impl CrdtFieldDraft {
 
     pub fn sequence_move_at(
         &mut self,
-        container: Option<&CrdtToken>,
-        element: &CrdtToken,
-        position: &CrdtToken,
-    ) -> Result<CrdtPositionWrite, StorageError> {
+        container: Option<&MergeToken>,
+        element: &MergeToken,
+        position: &MergeToken,
+    ) -> Result<MergePositionWrite, StorageError> {
         let position_container = self.position_container(container)?;
         let container = container
             .map(|token| self.container_id(token))
@@ -845,9 +845,9 @@ impl CrdtFieldDraft {
 
     pub fn sequence_retract(
         &mut self,
-        container: Option<&CrdtToken>,
-        element: &CrdtToken,
-    ) -> Result<CrdtToken, StorageError> {
+        container: Option<&MergeToken>,
+        element: &MergeToken,
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -858,10 +858,10 @@ impl CrdtFieldDraft {
 
     pub fn text_insert_at(
         &mut self,
-        container: Option<&CrdtToken>,
-        position: &CrdtToken,
+        container: Option<&MergeToken>,
+        position: &MergeToken,
         text: impl Into<String>,
-    ) -> Result<CrdtTextInsertion, StorageError> {
+    ) -> Result<MergeTextInsertion, StorageError> {
         let position_container = self.position_container(container)?;
         let container = container
             .map(|token| self.container_id(token))
@@ -874,12 +874,12 @@ impl CrdtFieldDraft {
         let scalars = insertion
             .scalars
             .into_iter()
-            .map(|scalar| CrdtScalarSelector {
+            .map(|scalar| MergeScalarSelector {
                 operation_id: operation_id.clone(),
                 scalar_offset: scalar.scalar_offset,
             })
             .collect();
-        Ok(CrdtTextInsertion {
+        Ok(MergeTextInsertion {
             operation_id,
             scalars,
         })
@@ -887,12 +887,12 @@ impl CrdtFieldDraft {
 
     pub fn text_mark_assign(
         &mut self,
-        container: Option<&CrdtToken>,
-        scalars: &[CrdtScalarSelector],
+        container: Option<&MergeToken>,
+        scalars: &[MergeScalarSelector],
         key: impl Into<String>,
-        value: CrdtAuthorValue,
+        value: MergeAuthorValue,
         affinity: TextMarkAffinity,
-    ) -> Result<CrdtToken, StorageError> {
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -909,10 +909,10 @@ impl CrdtFieldDraft {
 
     pub fn tree_move_at(
         &mut self,
-        container: Option<&CrdtToken>,
-        node: &CrdtToken,
-        position: &CrdtToken,
-    ) -> Result<CrdtPositionWrite, StorageError> {
+        container: Option<&MergeToken>,
+        node: &MergeToken,
+        position: &MergeToken,
+    ) -> Result<MergePositionWrite, StorageError> {
         let position_container = self.position_container(container)?;
         let container = container
             .map(|token| self.container_id(token))
@@ -927,9 +927,9 @@ impl CrdtFieldDraft {
 
     pub fn tree_retract(
         &mut self,
-        container: Option<&CrdtToken>,
-        node: &CrdtToken,
-    ) -> Result<CrdtToken, StorageError> {
+        container: Option<&MergeToken>,
+        node: &MergeToken,
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -940,11 +940,11 @@ impl CrdtFieldDraft {
 
     pub fn text_mark_retract(
         &mut self,
-        container: Option<&CrdtToken>,
-        scalars: &[CrdtScalarSelector],
+        container: Option<&MergeToken>,
+        scalars: &[MergeScalarSelector],
         key: impl Into<String>,
         affinity: TextMarkAffinity,
-    ) -> Result<CrdtToken, StorageError> {
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -960,9 +960,9 @@ impl CrdtFieldDraft {
 
     pub fn text_retract(
         &mut self,
-        container: Option<&CrdtToken>,
-        scalars: &[CrdtScalarSelector],
-    ) -> Result<CrdtToken, StorageError> {
+        container: Option<&MergeToken>,
+        scalars: &[MergeScalarSelector],
+    ) -> Result<MergeToken, StorageError> {
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
@@ -976,7 +976,7 @@ impl CrdtFieldDraft {
 
     pub(crate) fn execute_plan(
         &mut self,
-        plan: CrdtAuthorPlan,
+        plan: MergeAuthorPlan,
     ) -> Result<serde_json::Value, StorageError> {
         let mut slots = Vec::new();
         for command in plan.commands {
@@ -991,15 +991,15 @@ impl CrdtFieldDraft {
     )]
     fn execute_command(
         &mut self,
-        command: CrdtAuthorCommand,
-        slots: &mut Vec<CrdtAuthorSlot>,
+        command: MergeAuthorCommand,
+        slots: &mut Vec<MergeAuthorSlot>,
     ) -> Result<(), StorageError> {
         match command {
-            CrdtAuthorCommand::ContainerCreate { slot, kind } => {
-                let value = CrdtAuthorSlot::Container(self.create_container(kind)?);
+            MergeAuthorCommand::ContainerCreate { slot, kind } => {
+                let value = MergeAuthorSlot::Container(self.create_container(kind)?);
                 Self::insert_slot(slots, slot, value)
             }
-            CrdtAuthorCommand::RegisterAssign {
+            MergeAuthorCommand::RegisterAssign {
                 slot,
                 target,
                 value,
@@ -1009,7 +1009,7 @@ impl CrdtFieldDraft {
                     self.register_assign(target.as_ref(), Self::plan_value(slots, value)?)?;
                 Self::operation_slot(slots, slot, operation)
             }
-            CrdtAuthorCommand::CountAdd {
+            MergeAuthorCommand::CountAdd {
                 slot,
                 target,
                 delta,
@@ -1018,7 +1018,7 @@ impl CrdtFieldDraft {
                 let operation = self.count_add(target.as_ref(), delta)?;
                 Self::operation_slot(slots, slot, operation)
             }
-            CrdtAuthorCommand::SetAdd {
+            MergeAuthorCommand::SetAdd {
                 slot,
                 target,
                 value,
@@ -1027,7 +1027,7 @@ impl CrdtFieldDraft {
                 let operation = self.set_add(target.as_ref(), Self::plan_value(slots, value)?)?;
                 Self::operation_slot(slots, slot, operation)
             }
-            CrdtAuthorCommand::SetRetract {
+            MergeAuthorCommand::SetRetract {
                 slot,
                 target,
                 value,
@@ -1037,7 +1037,7 @@ impl CrdtFieldDraft {
                     self.set_retract(target.as_ref(), Self::plan_value(slots, value)?)?;
                 Self::operation_slot(slots, slot, operation)
             }
-            CrdtAuthorCommand::MapAssign {
+            MergeAuthorCommand::MapAssign {
                 slot,
                 target,
                 key,
@@ -1048,12 +1048,12 @@ impl CrdtFieldDraft {
                     self.map_assign(target.as_ref(), key, Self::plan_value(slots, value)?)?;
                 Self::operation_slot(slots, slot, operation)
             }
-            CrdtAuthorCommand::MapRetract { slot, target, key } => {
+            MergeAuthorCommand::MapRetract { slot, target, key } => {
                 let target = Self::target(slots, &target)?;
                 let operation = self.map_retract(target.as_ref(), key)?;
                 Self::operation_slot(slots, slot, operation)
             }
-            CrdtAuthorCommand::TextInsert {
+            MergeAuthorCommand::TextInsert {
                 slot,
                 target,
                 anchor,
@@ -1062,9 +1062,9 @@ impl CrdtFieldDraft {
                 let target = Self::target(slots, &target)?;
                 let position = self.plan_text_position(target.as_ref(), &anchor, slots)?;
                 let inserted = self.text_insert_at(target.as_ref(), &position, text)?;
-                Self::insert_slot(slots, slot, CrdtAuthorSlot::Text(inserted))
+                Self::insert_slot(slots, slot, MergeAuthorSlot::Text(inserted))
             }
-            CrdtAuthorCommand::SequenceInsert {
+            MergeAuthorCommand::SequenceInsert {
                 slot,
                 target,
                 anchor,
@@ -1083,9 +1083,9 @@ impl CrdtFieldDraft {
                     &position,
                     Self::plan_value(slots, value)?,
                 )?;
-                Self::insert_slot(slots, slot, CrdtAuthorSlot::Sequence(inserted))
+                Self::insert_slot(slots, slot, MergeAuthorSlot::Sequence(inserted))
             }
-            CrdtAuthorCommand::SequenceMove {
+            MergeAuthorCommand::SequenceMove {
                 slot,
                 target,
                 element,
@@ -1104,14 +1104,14 @@ impl CrdtFieldDraft {
                 Self::insert_slot(
                     slots,
                     slot,
-                    CrdtAuthorSlot::Sequence(CrdtSequenceInsertion {
+                    MergeAuthorSlot::Sequence(MergeSequenceInsertion {
                         id: element,
                         operation_id: moved.operation_id,
                         position_id: moved.id,
                     }),
                 )
             }
-            CrdtAuthorCommand::SequenceRetract {
+            MergeAuthorCommand::SequenceRetract {
                 slot,
                 target,
                 element,
@@ -1121,7 +1121,7 @@ impl CrdtFieldDraft {
                 let operation = self.sequence_retract(target.as_ref(), &element)?;
                 Self::operation_slot(slots, slot, operation)
             }
-            CrdtAuthorCommand::TreeInsert {
+            MergeAuthorCommand::TreeInsert {
                 slot,
                 target,
                 parent,
@@ -1145,9 +1145,9 @@ impl CrdtFieldDraft {
                     &position,
                     Self::plan_value(slots, value)?,
                 )?;
-                Self::insert_slot(slots, slot, CrdtAuthorSlot::Tree(inserted))
+                Self::insert_slot(slots, slot, MergeAuthorSlot::Tree(inserted))
             }
-            CrdtAuthorCommand::TreeMove {
+            MergeAuthorCommand::TreeMove {
                 slot,
                 target,
                 node,
@@ -1171,20 +1171,20 @@ impl CrdtFieldDraft {
                 Self::insert_slot(
                     slots,
                     slot,
-                    CrdtAuthorSlot::Tree(CrdtTreeInsertion {
+                    MergeAuthorSlot::Tree(MergeTreeInsertion {
                         id: node,
                         operation_id: moved.operation_id,
                         position_id: moved.id,
                     }),
                 )
             }
-            CrdtAuthorCommand::TreeRetract { slot, target, node } => {
+            MergeAuthorCommand::TreeRetract { slot, target, node } => {
                 let target = Self::target(slots, &target)?;
                 let node = Self::node_reference(slots, &node)?;
                 let operation = self.tree_retract(target.as_ref(), &node)?;
                 Self::operation_slot(slots, slot, operation)
             }
-            CrdtAuthorCommand::TextMarkAssign {
+            MergeAuthorCommand::TextMarkAssign {
                 slot,
                 target,
                 scalars,
@@ -1206,7 +1206,7 @@ impl CrdtFieldDraft {
                 )?;
                 Self::operation_slot(slots, slot, operation)
             }
-            CrdtAuthorCommand::TextRetract {
+            MergeAuthorCommand::TextRetract {
                 slot,
                 target,
                 scalars,
@@ -1219,7 +1219,7 @@ impl CrdtFieldDraft {
                 let operation = self.text_retract(target.as_ref(), &scalars)?;
                 Self::operation_slot(slots, slot, operation)
             }
-            CrdtAuthorCommand::TextMarkRetract {
+            MergeAuthorCommand::TextMarkRetract {
                 slot,
                 target,
                 scalars,
@@ -1238,9 +1238,9 @@ impl CrdtFieldDraft {
     }
 
     fn insert_slot(
-        slots: &mut Vec<CrdtAuthorSlot>,
+        slots: &mut Vec<MergeAuthorSlot>,
         slot: u32,
-        value: CrdtAuthorSlot,
+        value: MergeAuthorSlot,
     ) -> Result<(), StorageError> {
         if usize::try_from(slot).ok() != Some(slots.len()) {
             return Err(author_error("slots must be monotonic"));
@@ -1250,14 +1250,14 @@ impl CrdtFieldDraft {
     }
 
     fn operation_slot(
-        slots: &mut Vec<CrdtAuthorSlot>,
+        slots: &mut Vec<MergeAuthorSlot>,
         slot: u32,
-        operation: CrdtToken,
+        operation: MergeToken,
     ) -> Result<(), StorageError> {
-        Self::insert_slot(slots, slot, CrdtAuthorSlot::Operation(operation))
+        Self::insert_slot(slots, slot, MergeAuthorSlot::Operation(operation))
     }
 
-    fn slot(slots: &[CrdtAuthorSlot], slot: u32) -> Result<&CrdtAuthorSlot, StorageError> {
+    fn slot(slots: &[MergeAuthorSlot], slot: u32) -> Result<&MergeAuthorSlot, StorageError> {
         usize::try_from(slot)
             .ok()
             .and_then(|slot| slots.get(slot))
@@ -1265,39 +1265,39 @@ impl CrdtFieldDraft {
     }
 
     fn target(
-        slots: &[CrdtAuthorSlot],
-        target: &CrdtAuthorTarget,
-    ) -> Result<Option<CrdtToken>, StorageError> {
+        slots: &[MergeAuthorSlot],
+        target: &MergeAuthorTarget,
+    ) -> Result<Option<MergeToken>, StorageError> {
         match target {
-            CrdtAuthorTarget::Root => Ok(None),
-            CrdtAuthorTarget::Slot { slot } => Ok(Some(Self::container_slot(slots, *slot)?)),
-            CrdtAuthorTarget::External { token } => Ok(Some(token.clone())),
+            MergeAuthorTarget::Root => Ok(None),
+            MergeAuthorTarget::Slot { slot } => Ok(Some(Self::container_slot(slots, *slot)?)),
+            MergeAuthorTarget::External { token } => Ok(Some(token.clone())),
         }
     }
 
-    fn container_slot(slots: &[CrdtAuthorSlot], slot: u32) -> Result<CrdtToken, StorageError> {
+    fn container_slot(slots: &[MergeAuthorSlot], slot: u32) -> Result<MergeToken, StorageError> {
         match Self::slot(slots, slot)? {
-            CrdtAuthorSlot::Container(container) => Ok(container.id.clone()),
+            MergeAuthorSlot::Container(container) => Ok(container.id.clone()),
             _ => Err(author_error("slot is not a container")),
         }
     }
 
     fn scalar_reference(
         &self,
-        slots: &[CrdtAuthorSlot],
-        reference: &CrdtAuthorReference,
-    ) -> Result<CrdtScalarSelector, StorageError> {
+        slots: &[MergeAuthorSlot],
+        reference: &MergeAuthorReference,
+    ) -> Result<MergeScalarSelector, StorageError> {
         match reference {
-            CrdtAuthorReference::ExternalScalar { selector } => {
+            MergeAuthorReference::ExternalScalar { selector } => {
                 self.scalar(selector)?;
                 Ok(selector.clone())
             }
-            CrdtAuthorReference::Slot {
+            MergeAuthorReference::Slot {
                 slot,
                 output,
                 scalar_offset,
-            } if *output == Some(CrdtAuthorSlotOutput::Scalar) => match Self::slot(slots, *slot)? {
-                CrdtAuthorSlot::Text(insertion) => insertion
+            } if *output == Some(MergeAuthorSlotOutput::Scalar) => match Self::slot(slots, *slot)? {
+                MergeAuthorSlot::Text(insertion) => insertion
                     .scalars
                     .get(usize::from(scalar_offset.ok_or_else(|| {
                         author_error("scalar slot needs an offset")
@@ -1306,23 +1306,23 @@ impl CrdtFieldDraft {
                     .ok_or_else(|| author_error("scalar slot offset is unknown")),
                 _ => Err(author_error("slot is not text")),
             },
-            CrdtAuthorReference::External { .. } | CrdtAuthorReference::Slot { .. } => {
+            MergeAuthorReference::External { .. } | MergeAuthorReference::Slot { .. } => {
                 Err(author_error("reference is not a scalar"))
             }
         }
     }
 
     fn node_reference(
-        slots: &[CrdtAuthorSlot],
-        reference: &CrdtAuthorReference,
-    ) -> Result<CrdtToken, StorageError> {
+        slots: &[MergeAuthorSlot],
+        reference: &MergeAuthorReference,
+    ) -> Result<MergeToken, StorageError> {
         match reference {
-            CrdtAuthorReference::External { token } => Ok(token.clone()),
-            CrdtAuthorReference::Slot { slot, output, .. }
-                if *output == Some(CrdtAuthorSlotOutput::Node) =>
+            MergeAuthorReference::External { token } => Ok(token.clone()),
+            MergeAuthorReference::Slot { slot, output, .. }
+                if *output == Some(MergeAuthorSlotOutput::Node) =>
             {
                 match Self::slot(slots, *slot)? {
-                    CrdtAuthorSlot::Tree(insertion) => Ok(insertion.id.clone()),
+                    MergeAuthorSlot::Tree(insertion) => Ok(insertion.id.clone()),
                     _ => Err(author_error("slot is not a tree node")),
                 }
             }
@@ -1331,38 +1331,38 @@ impl CrdtFieldDraft {
     }
 
     fn element_reference(
-        slots: &[CrdtAuthorSlot],
-        reference: &CrdtAuthorReference,
-    ) -> Result<CrdtToken, StorageError> {
+        slots: &[MergeAuthorSlot],
+        reference: &MergeAuthorReference,
+    ) -> Result<MergeToken, StorageError> {
         match reference {
-            CrdtAuthorReference::External { token } => Ok(token.clone()),
-            CrdtAuthorReference::Slot { slot, output, .. }
-                if *output == Some(CrdtAuthorSlotOutput::Element) =>
+            MergeAuthorReference::External { token } => Ok(token.clone()),
+            MergeAuthorReference::Slot { slot, output, .. }
+                if *output == Some(MergeAuthorSlotOutput::Element) =>
             {
                 match Self::slot(slots, *slot)? {
-                    CrdtAuthorSlot::Sequence(insertion) => Ok(insertion.id.clone()),
+                    MergeAuthorSlot::Sequence(insertion) => Ok(insertion.id.clone()),
                     _ => Err(author_error("slot is not a sequence element")),
                 }
             }
-            CrdtAuthorReference::ExternalScalar { .. } => {
+            MergeAuthorReference::ExternalScalar { .. } => {
                 Err(author_error("reference is not an element"))
             }
-            CrdtAuthorReference::Slot { .. } => Err(author_error("reference is not an element")),
+            MergeAuthorReference::Slot { .. } => Err(author_error("reference is not an element")),
         }
     }
 
     fn position_reference(
-        slots: &[CrdtAuthorSlot],
-        reference: &CrdtAuthorReference,
-    ) -> Result<CrdtToken, StorageError> {
+        slots: &[MergeAuthorSlot],
+        reference: &MergeAuthorReference,
+    ) -> Result<MergeToken, StorageError> {
         match reference {
-            CrdtAuthorReference::External { token } => Ok(token.clone()),
-            CrdtAuthorReference::Slot { slot, output, .. }
-                if *output == Some(CrdtAuthorSlotOutput::Position) =>
+            MergeAuthorReference::External { token } => Ok(token.clone()),
+            MergeAuthorReference::Slot { slot, output, .. }
+                if *output == Some(MergeAuthorSlotOutput::Position) =>
             {
                 match Self::slot(slots, *slot)? {
-                    CrdtAuthorSlot::Sequence(insertion) => Ok(insertion.position_id.clone()),
-                    CrdtAuthorSlot::Tree(insertion) => Ok(insertion.position_id.clone()),
+                    MergeAuthorSlot::Sequence(insertion) => Ok(insertion.position_id.clone()),
+                    MergeAuthorSlot::Tree(insertion) => Ok(insertion.position_id.clone()),
                     _ => Err(author_error("slot is not a placement")),
                 }
             }
@@ -1372,21 +1372,21 @@ impl CrdtFieldDraft {
 
     fn plan_text_position(
         &mut self,
-        container: Option<&CrdtToken>,
-        anchor: &CrdtAuthorAnchor,
-        slots: &[CrdtAuthorSlot],
-    ) -> Result<CrdtToken, StorageError> {
+        container: Option<&MergeToken>,
+        anchor: &MergeAuthorAnchor,
+        slots: &[MergeAuthorSlot],
+    ) -> Result<MergeToken, StorageError> {
         match anchor {
-            CrdtAuthorAnchor::Start => {
+            MergeAuthorAnchor::Start => {
                 self.position_capture(container, None, 0, PositionAffinity::Left)
             }
-            CrdtAuthorAnchor::End => self.position_end(container, None, PositionKind::Text),
-            CrdtAuthorAnchor::Before { reference } => self.position_relative_scalar(
+            MergeAuthorAnchor::End => self.position_end(container, None, PositionKind::Text),
+            MergeAuthorAnchor::Before { reference } => self.position_relative_scalar(
                 container,
                 &self.scalar_reference(slots, reference)?,
                 PositionAffinity::Right,
             ),
-            CrdtAuthorAnchor::After { reference } => self.position_relative_scalar(
+            MergeAuthorAnchor::After { reference } => self.position_relative_scalar(
                 container,
                 &self.scalar_reference(slots, reference)?,
                 PositionAffinity::Left,
@@ -1396,25 +1396,25 @@ impl CrdtFieldDraft {
 
     fn plan_position(
         &mut self,
-        container: Option<&CrdtToken>,
-        parent: Option<&CrdtToken>,
-        anchor: &CrdtAuthorAnchor,
-        slots: &[CrdtAuthorSlot],
+        container: Option<&MergeToken>,
+        parent: Option<&MergeToken>,
+        anchor: &MergeAuthorAnchor,
+        slots: &[MergeAuthorSlot],
         kind: PositionKind,
-    ) -> Result<CrdtToken, StorageError> {
+    ) -> Result<MergeToken, StorageError> {
         match anchor {
-            CrdtAuthorAnchor::Start => {
+            MergeAuthorAnchor::Start => {
                 self.position_capture(container, parent, 0, PositionAffinity::Left)
             }
-            CrdtAuthorAnchor::End => self.position_end(container, parent, kind),
-            CrdtAuthorAnchor::Before { reference } => self.position_relative_id(
+            MergeAuthorAnchor::End => self.position_end(container, parent, kind),
+            MergeAuthorAnchor::Before { reference } => self.position_relative_id(
                 container,
                 parent,
                 kind,
                 &Self::position_reference(slots, reference)?,
                 PositionAffinity::Right,
             ),
-            CrdtAuthorAnchor::After { reference } => self.position_relative_id(
+            MergeAuthorAnchor::After { reference } => self.position_relative_id(
                 container,
                 parent,
                 kind,
@@ -1425,37 +1425,37 @@ impl CrdtFieldDraft {
     }
 
     fn plan_value(
-        slots: &[CrdtAuthorSlot],
-        value: CrdtAuthorPlanValue,
-    ) -> Result<CrdtAuthorValue, StorageError> {
+        slots: &[MergeAuthorSlot],
+        value: MergeAuthorPlanValue,
+    ) -> Result<MergeAuthorValue, StorageError> {
         Ok(match value {
-            CrdtAuthorPlanValue::Null => CrdtAuthorValue::Null,
-            CrdtAuthorPlanValue::Boolean { value } => CrdtAuthorValue::Boolean(value),
-            CrdtAuthorPlanValue::String { value } => CrdtAuthorValue::String(value),
-            CrdtAuthorPlanValue::Integer { value } => CrdtAuthorValue::Integer(value),
-            CrdtAuthorPlanValue::Float { bits } => CrdtAuthorValue::Float(bits),
-            CrdtAuthorPlanValue::Bytes { base64 } => CrdtAuthorValue::Bytes(base64),
-            CrdtAuthorPlanValue::Container { kind, reference } => match reference {
-                CrdtAuthorReference::Slot {
+            MergeAuthorPlanValue::Null => MergeAuthorValue::Null,
+            MergeAuthorPlanValue::Boolean { value } => MergeAuthorValue::Boolean(value),
+            MergeAuthorPlanValue::String { value } => MergeAuthorValue::String(value),
+            MergeAuthorPlanValue::Integer { value } => MergeAuthorValue::Integer(value),
+            MergeAuthorPlanValue::Float { bits } => MergeAuthorValue::Float(bits),
+            MergeAuthorPlanValue::Bytes { base64 } => MergeAuthorValue::Bytes(base64),
+            MergeAuthorPlanValue::Container { kind, reference } => match reference {
+                MergeAuthorReference::Slot {
                     slot,
-                    output: Some(CrdtAuthorSlotOutput::Container),
+                    output: Some(MergeAuthorSlotOutput::Container),
                     ..
-                } => CrdtAuthorValue::Container {
+                } => MergeAuthorValue::Container {
                     id: Self::container_slot(slots, slot)?,
                     kind,
                 },
-                CrdtAuthorReference::External { token } => {
-                    CrdtAuthorValue::Container { id: token, kind }
+                MergeAuthorReference::External { token } => {
+                    MergeAuthorValue::Container { id: token, kind }
                 }
                 _ => return Err(author_error("container value needs a container reference")),
             },
-            CrdtAuthorPlanValue::Array { items } => CrdtAuthorValue::Array(
+            MergeAuthorPlanValue::Array { items } => MergeAuthorValue::Array(
                 items
                     .into_iter()
                     .map(|item| Self::plan_value(slots, item))
                     .collect::<Result<_, _>>()?,
             ),
-            CrdtAuthorPlanValue::Object { entries } => CrdtAuthorValue::Object(
+            MergeAuthorPlanValue::Object { entries } => MergeAuthorValue::Object(
                 entries
                     .into_iter()
                     .map(|entry| Ok((entry.key, Self::plan_value(slots, entry.value)?)))
@@ -1465,44 +1465,44 @@ impl CrdtFieldDraft {
     }
 
     fn projection(
-        slots: &[CrdtAuthorSlot],
-        projection: CrdtAuthorProjection,
+        slots: &[MergeAuthorSlot],
+        projection: MergeAuthorProjection,
     ) -> Result<serde_json::Value, StorageError> {
         Ok(match projection {
-            CrdtAuthorProjection::Null => serde_json::Value::Null,
-            CrdtAuthorProjection::Boolean { value } => {
+            MergeAuthorProjection::Null => serde_json::Value::Null,
+            MergeAuthorProjection::Boolean { value } => {
                 serde_json::json!({"type": "boolean", "value": value})
             }
-            CrdtAuthorProjection::String { value } => {
+            MergeAuthorProjection::String { value } => {
                 serde_json::json!({"type": "string", "value": value})
             }
-            CrdtAuthorProjection::Integer { value } => {
+            MergeAuthorProjection::Integer { value } => {
                 serde_json::json!({"type": "integer", "value": value})
             }
-            CrdtAuthorProjection::Float { bits } => {
+            MergeAuthorProjection::Float { bits } => {
                 serde_json::json!({"type": "float", "bits": bits})
             }
-            CrdtAuthorProjection::Bytes { base64 } => {
+            MergeAuthorProjection::Bytes { base64 } => {
                 serde_json::json!({"type": "bytes", "base64": base64})
             }
-            CrdtAuthorProjection::External { token } => {
+            MergeAuthorProjection::External { token } => {
                 serde_json::to_value(token).map_err(author_error)?
             }
-            CrdtAuthorProjection::Slot {
+            MergeAuthorProjection::Slot {
                 slot,
                 output,
                 scalar_offset,
             } => match (Self::slot(slots, slot)?, output) {
-                (CrdtAuthorSlot::Container(value), CrdtAuthorSlotOutput::Container) => {
+                (MergeAuthorSlot::Container(value), MergeAuthorSlotOutput::Container) => {
                     serde_json::to_value(&value.id)
                 }
-                (CrdtAuthorSlot::Operation(value), CrdtAuthorSlotOutput::Operation) => {
+                (MergeAuthorSlot::Operation(value), MergeAuthorSlotOutput::Operation) => {
                     serde_json::to_value(value)
                 }
-                (CrdtAuthorSlot::Text(value), CrdtAuthorSlotOutput::Operation) => {
+                (MergeAuthorSlot::Text(value), MergeAuthorSlotOutput::Operation) => {
                     serde_json::to_value(&value.operation_id)
                 }
-                (CrdtAuthorSlot::Text(value), CrdtAuthorSlotOutput::Scalar) => {
+                (MergeAuthorSlot::Text(value), MergeAuthorSlotOutput::Scalar) => {
                     let scalar = value
                         .scalars
                         .get(usize::from(scalar_offset.ok_or_else(|| {
@@ -1511,28 +1511,28 @@ impl CrdtFieldDraft {
                         .ok_or_else(|| author_error("scalar projection offset is unknown"))?;
                     serde_json::to_value(scalar)
                 }
-                (CrdtAuthorSlot::Sequence(value), CrdtAuthorSlotOutput::Element) => {
+                (MergeAuthorSlot::Sequence(value), MergeAuthorSlotOutput::Element) => {
                     serde_json::to_value(&value.id)
                 }
-                (CrdtAuthorSlot::Sequence(value), CrdtAuthorSlotOutput::Position) => {
+                (MergeAuthorSlot::Sequence(value), MergeAuthorSlotOutput::Position) => {
                     serde_json::to_value(&value.position_id)
                 }
-                (CrdtAuthorSlot::Tree(value), CrdtAuthorSlotOutput::Node) => {
+                (MergeAuthorSlot::Tree(value), MergeAuthorSlotOutput::Node) => {
                     serde_json::to_value(&value.id)
                 }
-                (CrdtAuthorSlot::Tree(value), CrdtAuthorSlotOutput::Position) => {
+                (MergeAuthorSlot::Tree(value), MergeAuthorSlotOutput::Position) => {
                     serde_json::to_value(&value.position_id)
                 }
                 _ => return Err(author_error("projection output does not match its slot")),
             }
             .map_err(author_error)?,
-            CrdtAuthorProjection::Array { items } => serde_json::Value::Array(
+            MergeAuthorProjection::Array { items } => serde_json::Value::Array(
                 items
                     .into_iter()
                     .map(|item| Self::projection(slots, item))
                     .collect::<Result<_, _>>()?,
             ),
-            CrdtAuthorProjection::Object { entries } => serde_json::Value::Object(
+            MergeAuthorProjection::Object { entries } => serde_json::Value::Object(
                 entries
                     .into_iter()
                     .map(|entry| Ok((entry.key, Self::projection(slots, entry.value)?)))
@@ -1541,15 +1541,15 @@ impl CrdtFieldDraft {
         })
     }
 
-    fn value(&self, value: CrdtAuthorValue) -> Result<CanonicalValue, StorageError> {
+    fn value(&self, value: MergeAuthorValue) -> Result<CanonicalValue, StorageError> {
         Ok(match value {
-            CrdtAuthorValue::Null => CanonicalValue::Null,
-            CrdtAuthorValue::Boolean(value) => CanonicalValue::Boolean { value },
-            CrdtAuthorValue::String(value) => CanonicalValue::String { value },
-            CrdtAuthorValue::Integer(value) => CanonicalValue::Integer { value },
-            CrdtAuthorValue::Float(bits) => CanonicalValue::Float { bits },
-            CrdtAuthorValue::Bytes(base64) => CanonicalValue::Bytes { base64 },
-            CrdtAuthorValue::Container { id, kind } => {
+            MergeAuthorValue::Null => CanonicalValue::Null,
+            MergeAuthorValue::Boolean(value) => CanonicalValue::Boolean { value },
+            MergeAuthorValue::String(value) => CanonicalValue::String { value },
+            MergeAuthorValue::Integer(value) => CanonicalValue::Integer { value },
+            MergeAuthorValue::Float(bits) => CanonicalValue::Float { bits },
+            MergeAuthorValue::Bytes(base64) => CanonicalValue::Bytes { base64 },
+            MergeAuthorValue::Container { id, kind } => {
                 let container = self.container_id(&id)?;
                 let value = self.inner.container_value(&container)?;
                 let CanonicalValue::Container {
@@ -1563,13 +1563,13 @@ impl CrdtFieldDraft {
                 }
                 value
             }
-            CrdtAuthorValue::Array(items) => CanonicalValue::Array {
+            MergeAuthorValue::Array(items) => CanonicalValue::Array {
                 items: items
                     .into_iter()
                     .map(|item| self.value(item))
                     .collect::<Result<_, _>>()?,
             },
-            CrdtAuthorValue::Object(entries) => {
+            MergeAuthorValue::Object(entries) => {
                 let mut entries = entries
                     .into_iter()
                     .map(|(key, value)| {
@@ -1590,7 +1590,7 @@ impl CrdtFieldDraft {
 
     fn checked_identity(
         &self,
-        token: &CrdtToken,
+        token: &MergeToken,
         kind: IdentityKind,
     ) -> Result<merge::token::IdentityTokenValue, StorageError> {
         if identity_token_key(&token.bytes) != token.key {
@@ -1611,7 +1611,7 @@ impl CrdtFieldDraft {
 
     fn group_position(
         &self,
-        token: &CrdtToken,
+        token: &MergeToken,
         container: &PositionContainer,
         kind: PositionKind,
     ) -> Result<merge::GroupPosition, StorageError> {
@@ -1636,7 +1636,7 @@ impl CrdtFieldDraft {
 
     fn position_container(
         &self,
-        token: Option<&CrdtToken>,
+        token: Option<&MergeToken>,
     ) -> Result<PositionContainer, StorageError> {
         token.map_or(Ok(PositionContainer::Root), |token| {
             self.checked_identity(token, IdentityKind::Container)
@@ -1644,31 +1644,31 @@ impl CrdtFieldDraft {
         })
     }
 
-    fn container_id(&self, token: &CrdtToken) -> Result<merge::ContainerId, StorageError> {
+    fn container_id(&self, token: &MergeToken) -> Result<merge::ContainerId, StorageError> {
         self.checked_identity(token, IdentityKind::Container)?
             .container_id()
             .map_err(author_error)
     }
 
-    fn node_id(&self, token: &CrdtToken) -> Result<merge::NodeId, StorageError> {
+    fn node_id(&self, token: &MergeToken) -> Result<merge::NodeId, StorageError> {
         self.checked_identity(token, IdentityKind::Node)?
             .node_id()
             .map_err(author_error)
     }
 
-    fn element_id(&self, token: &CrdtToken) -> Result<merge::ElementId, StorageError> {
+    fn element_id(&self, token: &MergeToken) -> Result<merge::ElementId, StorageError> {
         self.checked_identity(token, IdentityKind::Element)?
             .element_id()
             .map_err(author_error)
     }
 
-    fn position_id(&self, token: &CrdtToken) -> Result<merge::PositionId, StorageError> {
+    fn position_id(&self, token: &MergeToken) -> Result<merge::PositionId, StorageError> {
         self.checked_identity(token, IdentityKind::Position)?
             .position_id()
             .map_err(author_error)
     }
 
-    fn scalar(&self, selector: &CrdtScalarSelector) -> Result<merge::ScalarId, StorageError> {
+    fn scalar(&self, selector: &MergeScalarSelector) -> Result<merge::ScalarId, StorageError> {
         let operation_id = self
             .checked_identity(&selector.operation_id, IdentityKind::Operation)?
             .operation_id()
@@ -1679,11 +1679,11 @@ impl CrdtFieldDraft {
         })
     }
 
-    fn operation_token(&self, operation: &merge::OperationId) -> Result<CrdtToken, StorageError> {
+    fn operation_token(&self, operation: &merge::OperationId) -> Result<MergeToken, StorageError> {
         operation_token(self.scope, operation)
     }
 
-    fn container_token(&self, container: &merge::ContainerId) -> Result<CrdtToken, StorageError> {
+    fn container_token(&self, container: &merge::ContainerId) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
             encode_container_id_token(self.scope.lineage_key, self.scope.epoch, container)
                 .map_err(author_error)?,
@@ -1693,21 +1693,21 @@ impl CrdtFieldDraft {
     fn container_operation_token(
         &self,
         container: &merge::ContainerId,
-    ) -> Result<CrdtToken, StorageError> {
+    ) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
             encode_container_operation_token(self.scope.lineage_key, self.scope.epoch, container)
                 .map_err(author_error)?,
         ))
     }
 
-    fn node_token(&self, node: &merge::NodeId) -> Result<CrdtToken, StorageError> {
+    fn node_token(&self, node: &merge::NodeId) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
             encode_node_id_token(self.scope.lineage_key, self.scope.epoch, node)
                 .map_err(author_error)?,
         ))
     }
 
-    fn element_token(&self, element: &merge::ElementId) -> Result<CrdtToken, StorageError> {
+    fn element_token(&self, element: &merge::ElementId) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
             encode_element_id_token(self.scope.lineage_key, self.scope.epoch, element)
                 .map_err(author_error)?,
@@ -1717,7 +1717,7 @@ impl CrdtFieldDraft {
     fn element_operation_token(
         &self,
         element: &merge::ElementId,
-    ) -> Result<CrdtToken, StorageError> {
+    ) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
             encode_element_operation_token(self.scope.lineage_key, self.scope.epoch, element)
                 .map_err(author_error)?,
@@ -1727,7 +1727,7 @@ impl CrdtFieldDraft {
     fn element_position_token(
         &self,
         element: &merge::ElementId,
-    ) -> Result<CrdtToken, StorageError> {
+    ) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
             encode_element_position_token(self.scope.lineage_key, self.scope.epoch, element)
                 .map_err(author_error)?,
@@ -1737,8 +1737,8 @@ impl CrdtFieldDraft {
     fn position_write(
         &self,
         operation: &merge::OperationId,
-    ) -> Result<CrdtPositionWrite, StorageError> {
-        Ok(CrdtPositionWrite {
+    ) -> Result<MergePositionWrite, StorageError> {
+        Ok(MergePositionWrite {
             id: identity_token(
                 encode_operation_id_token(
                     self.scope.lineage_key,
@@ -1752,14 +1752,14 @@ impl CrdtFieldDraft {
         })
     }
 
-    fn node_operation_token(&self, node: &merge::NodeId) -> Result<CrdtToken, StorageError> {
+    fn node_operation_token(&self, node: &merge::NodeId) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
             encode_node_operation_token(self.scope.lineage_key, self.scope.epoch, node)
                 .map_err(author_error)?,
         ))
     }
 
-    fn node_position_token(&self, node: &merge::NodeId) -> Result<CrdtToken, StorageError> {
+    fn node_position_token(&self, node: &merge::NodeId) -> Result<MergeToken, StorageError> {
         Ok(identity_token(
             encode_node_position_token(self.scope.lineage_key, self.scope.epoch, node)
                 .map_err(author_error)?,
@@ -1770,11 +1770,11 @@ impl CrdtFieldDraft {
 pub(crate) fn group_token(
     scope: CausalScope,
     group: &merge::GroupId,
-) -> Result<CrdtToken, StorageError> {
+) -> Result<MergeToken, StorageError> {
     let bytes = encode_group_id_token(scope.lineage_key, scope.epoch, group)
         .map_err(author_error)?
         .to_vec();
-    Ok(CrdtToken {
+    Ok(MergeToken {
         key: group_token_key(&bytes),
         bytes,
     })
@@ -1782,18 +1782,18 @@ pub(crate) fn group_token(
 
 pub(crate) fn decode_group_token(
     scope: CausalScope,
-    token: &CrdtToken,
+    token: &MergeToken,
 ) -> Result<merge::GroupId, StorageError> {
     if group_token_key(&token.bytes) != token.key {
         return Err(StorageError::Unsatisfiable(
-            "CRDT group token is forged".to_owned(),
+            "merge group token is forged".to_owned(),
         ));
     }
     let decoded =
         merge::token::decode_group_token(&token.bytes).map_err(StorageError::Unsatisfiable)?;
     if decoded.field_lineage_key != scope.lineage_key || decoded.epoch != scope.epoch {
         return Err(StorageError::Unsatisfiable(
-            "CRDT group token belongs to another field scope".to_owned(),
+            "merge group token belongs to another field scope".to_owned(),
         ));
     }
     decoded.group_id().map_err(StorageError::Unsatisfiable)
@@ -1802,7 +1802,7 @@ pub(crate) fn decode_group_token(
 pub(crate) fn operation_token(
     scope: CausalScope,
     operation: &merge::OperationId,
-) -> Result<CrdtToken, StorageError> {
+) -> Result<MergeToken, StorageError> {
     Ok(identity_token(
         encode_operation_id_token(
             scope.lineage_key,
@@ -1814,16 +1814,16 @@ pub(crate) fn operation_token(
     ))
 }
 
-fn identity_token(bytes: [u8; 66]) -> CrdtToken {
+fn identity_token(bytes: [u8; 66]) -> MergeToken {
     let bytes = bytes.to_vec();
-    CrdtToken {
+    MergeToken {
         key: identity_token_key(&bytes),
         bytes,
     }
 }
 
 fn author_error(error: impl std::fmt::Display) -> StorageError {
-    StorageError::Unsatisfiable(format!("CRDT field authoring refused: {error}"))
+    StorageError::Unsatisfiable(format!("merge field authoring refused: {error}"))
 }
 
 fn encode_field_author_capsule(scope: CausalScope, author: &[u8]) -> Result<Vec<u8>, StorageError> {

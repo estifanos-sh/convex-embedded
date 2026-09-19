@@ -263,7 +263,7 @@ pub struct RemoteTick {
     pub push_failed: usize,
     /// Push calls the server re-run reported as a conflict this tick (§2 `outcome=conflict`).
     pub push_conflicts: usize,
-    /// Push calls whose CRDT witness must be refreshed before replay can continue.
+    /// Push calls whose merge witness must be refreshed before replay can continue.
     pub push_rebases: usize,
     /// Local after-images retained because an authoritative row displaced them.
     pub retained_revisions: Vec<storage::RetainedRevision>,

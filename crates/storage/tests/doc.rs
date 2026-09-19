@@ -34,7 +34,7 @@ fn legacy_document_schema() -> StoreSchema {
                     field: Some("updatedAt".into()),
                 },
             ],
-            crdt_fields: vec![],
+            merge_fields: vec![],
             document: None,
             indexes: vec![
                 IndexDef {
@@ -139,8 +139,8 @@ fn commit_reports_row_changes_for_observability() {
     let result = commit(
         &store,
         WriteBatch {
-            crdt_ops: Vec::new(),
-            crdt_restores: vec![],
+            merge_ops: Vec::new(),
+            merge_restores: vec![],
             local_field_writes: vec![],
             local_field_deletes: vec![],
             doc_writes: vec![],
@@ -175,8 +175,8 @@ fn data_only_update_changes_body_without_rewriting_index_columns() {
     commit(
         &store,
         WriteBatch {
-            crdt_ops: Vec::new(),
-            crdt_restores: vec![],
+            merge_ops: Vec::new(),
+            merge_restores: vec![],
             local_field_writes: vec![],
             local_field_deletes: vec![],
             doc_writes: vec![DocWrite {
@@ -229,7 +229,7 @@ fn supports_camel_case_indexed_fields() {
                 name: "idx_updatedat".into(),
                 field: Some("updatedAt".into()),
             }],
-            crdt_fields: vec![],
+            merge_fields: vec![],
             document: None,
             indexes: vec![IndexDef {
                 name: "by_updatedAt".into(),
@@ -325,7 +325,7 @@ fn direct_setup_rejects_contract_changes_and_migration_rebuilds_derived_rows() {
         placement: TablePlacement::Replicated,
         local_fields: vec![],
         columns: vec![],
-        crdt_fields: vec![],
+        merge_fields: vec![],
         document: None,
         indexes: vec![],
     });
@@ -413,7 +413,7 @@ fn setup_detects_missing_index_columns_without_mutating_the_store() {
                 name: "idx_slug".into(),
                 field: Some("slug".into()),
             }],
-            crdt_fields: vec![],
+            merge_fields: vec![],
             document: None,
             indexes: vec![IndexDef {
                 name: "by_slug".into(),
@@ -521,7 +521,7 @@ fn setup_rejects_invalid_and_reserved_schema_names() {
                 placement: TablePlacement::Replicated,
                 local_fields: vec![],
                 columns: vec![],
-                crdt_fields: vec![],
+                merge_fields: vec![],
                 document: None,
                 indexes: vec![],
             }],
@@ -542,7 +542,7 @@ fn setup_rejects_invalid_and_reserved_schema_names() {
                 name: "data".into(),
                 field: None,
             }],
-            crdt_fields: vec![],
+            merge_fields: vec![],
             document: None,
             indexes: vec![],
         }],
@@ -567,8 +567,8 @@ fn commit_applies_mixed_batch_and_rolls_back_failed_writes() {
     commit(
         &store,
         WriteBatch {
-            crdt_ops: Vec::new(),
-            crdt_restores: vec![],
+            merge_ops: Vec::new(),
+            merge_restores: vec![],
             local_field_writes: vec![],
             local_field_deletes: vec![],
             doc_writes: vec![flag(&store, "new", ColValue::Bool(true))],
@@ -856,7 +856,7 @@ fn commits_report_when_the_wal_is_due_for_a_checkpoint() {
     );
 }
 
-fn crdt_note_schema(hash: char, optional: bool, kind: CrdtFieldKind) -> StoreSchema {
+fn merge_note_schema(hash: char, optional: bool, kind: MergeFieldKind) -> StoreSchema {
     StoreSchema {
         hash: hash.to_string().repeat(64),
         setup_hash: String::new(),
@@ -865,7 +865,7 @@ fn crdt_note_schema(hash: char, optional: bool, kind: CrdtFieldKind) -> StoreSch
             placement: TablePlacement::Replicated,
             local_fields: vec![],
             columns: vec![],
-            crdt_fields: vec![CrdtFieldDef {
+            merge_fields: vec![MergeFieldDef {
                 field: "body".into(),
                 kind,
                 optional,
@@ -877,8 +877,8 @@ fn crdt_note_schema(hash: char, optional: bool, kind: CrdtFieldKind) -> StoreSch
 }
 
 fn plain_note_schema(hash: char) -> StoreSchema {
-    let mut schema = crdt_note_schema(hash, false, CrdtFieldKind::Text);
-    schema.tables[0].crdt_fields.clear();
+    let mut schema = merge_note_schema(hash, false, MergeFieldKind::Text);
+    schema.tables[0].merge_fields.clear();
     schema
 }
 
@@ -893,15 +893,15 @@ fn note_write(store: &EmbeddedStore, data: &str) -> WriteBatch {
 }
 
 #[test]
-fn a_required_crdt_field_without_causal_state_materializes_its_empty_value() {
+fn a_required_merge_field_without_causal_state_materializes_its_empty_value() {
     for (kind, empty) in [
-        (CrdtFieldKind::Text, serde_json::json!("")),
-        (CrdtFieldKind::Count, serde_json::json!(0)),
-        (CrdtFieldKind::Set, serde_json::json!([])),
-        (CrdtFieldKind::Doc, serde_json::json!({})),
+        (MergeFieldKind::Text, serde_json::json!("")),
+        (MergeFieldKind::Count, serde_json::json!(0)),
+        (MergeFieldKind::Set, serde_json::json!([])),
+        (MergeFieldKind::Doc, serde_json::json!({})),
     ] {
-        let store = EmbeddedStore::open(tmp_path("rs_crdt_empty.db").to_str().unwrap()).unwrap();
-        store.setup(&crdt_note_schema('1', false, kind)).unwrap();
+        let store = EmbeddedStore::open(tmp_path("rs_merge_empty.db").to_str().unwrap()).unwrap();
+        store.setup(&merge_note_schema('1', false, kind)).unwrap();
         commit(&store, note_write(&store, r#"{"title":"draft"}"#));
 
         let row = read_doc(&store, "notes", "n1").expect("row");
@@ -910,11 +910,11 @@ fn a_required_crdt_field_without_causal_state_materializes_its_empty_value() {
 }
 
 #[test]
-fn reading_a_required_empty_crdt_field_establishes_its_final_lineage() {
+fn reading_a_required_empty_merge_field_establishes_its_final_lineage() {
     let store =
-        EmbeddedStore::open(tmp_path("rs_crdt_empty_lineage.db").to_str().unwrap()).unwrap();
+        EmbeddedStore::open(tmp_path("rs_merge_empty_lineage.db").to_str().unwrap()).unwrap();
     store
-        .setup(&crdt_note_schema('1', false, CrdtFieldKind::Doc))
+        .setup(&merge_note_schema('1', false, MergeFieldKind::Doc))
         .unwrap();
     commit(&store, note_write(&store, r#"{"title":"draft"}"#));
     store
@@ -929,38 +929,38 @@ fn reading_a_required_empty_crdt_field_establishes_its_final_lineage() {
         })
         .unwrap();
     assert!(store
-        .crdt_manifest_read("notes", "n1", "body")
+        .merge_manifest_read("notes", "n1", "body")
         .unwrap()
         .is_none());
 
-    let request = CrdtMaterializedReadRequest::from_json(
+    let request = MergeMaterializedReadRequest::from_json(
         r#"{"address":{"kind":"map","ref":null},"method":"get","args":{"key":"title"}}"#,
     )
     .unwrap();
     assert!(store
-        .crdt_materialized_read("notes", "n1", "body", request)
+        .merge_materialized_read("notes", "n1", "body", request)
         .unwrap()
         .is_some());
     let manifest = store
-        .crdt_manifest_read("notes", "n1", "body")
+        .merge_manifest_read("notes", "n1", "body")
         .unwrap()
         .expect("required empty field lineage");
-    assert_eq!(manifest.kind, CrdtFieldKind::Doc);
+    assert_eq!(manifest.kind, MergeFieldKind::Doc);
     assert_eq!(manifest.epoch, 0);
 }
 
 #[test]
-fn an_optional_crdt_field_without_causal_state_stays_absent() {
-    let store = EmbeddedStore::open(tmp_path("rs_crdt_optional.db").to_str().unwrap()).unwrap();
+fn an_optional_merge_field_without_causal_state_stays_absent() {
+    let store = EmbeddedStore::open(tmp_path("rs_merge_optional.db").to_str().unwrap()).unwrap();
     store
-        .setup(&crdt_note_schema('1', true, CrdtFieldKind::Text))
+        .setup(&merge_note_schema('1', true, MergeFieldKind::Text))
         .unwrap();
     commit(&store, note_write(&store, r#"{"title":"draft"}"#));
 
     let row = read_doc(&store, "notes", "n1").expect("row");
     assert!(row.get("body").is_none(), "optional field materialized");
     assert!(store
-        .crdt_manifest_read("notes", "n1", "body")
+        .merge_manifest_read("notes", "n1", "body")
         .unwrap()
         .is_none());
 }
@@ -970,7 +970,7 @@ fn an_optional_crdt_field_without_causal_state_stays_absent() {
 /// value, which would lose the value outright.
 #[test]
 fn a_retained_plain_seed_is_not_replaced_by_the_empty_value() {
-    let path = tmp_path("rs_crdt_seed_kept.db");
+    let path = tmp_path("rs_merge_seed_kept.db");
     let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
     store.setup(&plain_note_schema('1')).unwrap();
     store
@@ -998,7 +998,7 @@ fn a_retained_plain_seed_is_not_replaced_by_the_empty_value() {
                             "rowId": "n1",
                             "value": { "title": "draft", "body": "seed" },
                         }],
-                        "crdt": [],
+                        "merge": [],
                         "localInserts": ["n1"],
                         "localSchedules": [],
                     })
@@ -1013,7 +1013,7 @@ fn a_retained_plain_seed_is_not_replaced_by_the_empty_value() {
         )
         .unwrap();
 
-    let target = crdt_note_schema('2', false, CrdtFieldKind::Text);
+    let target = merge_note_schema('2', false, MergeFieldKind::Text);
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     complete_empty_queue_policy(&store, candidate.candidate_generation);
     storage::testkit::cutover_migration(&store, &target, candidate.candidate_generation).unwrap();
@@ -1021,7 +1021,7 @@ fn a_retained_plain_seed_is_not_replaced_by_the_empty_value() {
     let row = read_doc(&store, "notes", "n1").expect("row survives the conversion");
     assert_eq!(row["body"], "seed");
     assert!(store
-        .crdt_manifest_read("notes", "n1", "body")
+        .merge_manifest_read("notes", "n1", "body")
         .unwrap()
         .is_none());
 }

@@ -50,7 +50,7 @@ const MAX_CHECKPOINT_CHUNK_BYTES: usize = storage::WIRE_BLOB_CHUNK_BYTES;
 const MAX_CHECKPOINT_CHUNKS: usize = MAX_CHECKPOINT_BYTES.div_ceil(MAX_CHECKPOINT_CHUNK_BYTES);
 const MAX_CHECKPOINT_PAYLOADS: usize = 512;
 const _: () = assert!(MAX_CHECKPOINT_CHUNKS * MAX_CHECKPOINT_CHUNK_BYTES >= MAX_CHECKPOINT_BYTES);
-/// How many CRDT history pulls a single page may hold open at once. Serially a page costs one
+/// How many merge history pulls a single page may hold open at once. Serially a page costs one
 /// hosted round trip per field, so a fresh replica's first pull could not finish inside any tick.
 const MAX_CONCURRENT_HISTORY_REQUESTS: usize = 8;
 const RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(250);
@@ -279,9 +279,9 @@ pub struct RemoteDriver<
     /// Work an earlier turn completed but had no tick to report it on, held until the next tick
     /// leaves the driver. See [`RemoteDriver::carry_tick`].
     carried_tick: RemoteTick,
-    /// The CRDT history pulls the prefetch window currently holds open. Driver-owned rather than
+    /// The merge history pulls the prefetch window currently holds open. Driver-owned rather than
     /// local to the window so a close or a scope clear can retire a window whose page was abandoned.
-    prefetch_inflight: BTreeMap<convex::base_client::SubscriberId, CrdtRequestKey>,
+    prefetch_inflight: BTreeMap<convex::base_client::SubscriberId, MergeRequestKey>,
     #[cfg(test)]
     prefetch_window_trace: Vec<(usize, usize)>,
     table_names: Option<Vec<String>>,
@@ -295,8 +295,8 @@ pub struct RemoteDriver<
     /// not another retry.
     desync_reprocessing: BTreeSet<String>,
     replay_lane: ReplayLane,
-    /// The envelope that already consumed one rebase catch-up. Its CRDT witnesses are re-read from
-    /// the local manifest at dispatch (see [`RemoteDriver::refresh_crdt_witnesses`]), so the retry
+    /// The envelope that already consumed one rebase catch-up. Its merge witnesses are re-read from
+    /// the local manifest at dispatch (see [`RemoteDriver::refresh_merge_witnesses`]), so the retry
     /// after the releasing page write carries everything that write integrated. A second rebase
     /// verdict on the same envelope means the field keeps moving under it; that verdict rejects
     /// the envelope instead of arming the wait again. This outlives the wait it armed: an
@@ -479,33 +479,33 @@ struct PendingRemoteWrite {
 }
 
 #[derive(Clone)]
-struct PreparedCrdt {
-    change: Option<storage::RemoteCrdtChange>,
+struct PreparedMerge {
+    change: Option<storage::RemoteMergeChange>,
 }
 
-/// What the durable manifest read decided for one CRDT field, before any round trip.
-enum CrdtPlan {
+/// What the durable manifest read decided for one merge field, before any round trip.
+enum MergePlan {
     Converged,
     /// The tail this replica lacks arrived on the result itself; no round trip is needed.
-    Inline(PreparedCrdt),
-    Fetch(CrdtFetch),
+    Inline(PreparedMerge),
+    Fetch(MergeFetch),
 }
 
 /// One field's in-progress history transfer: the manifest it is installing, the continuation cursor
 /// its next request carries, and everything assembled so far.
-struct CrdtFetch {
+struct MergeFetch {
     accepted_matches_latest: bool,
     checkpoint: Option<pull::PullCheckpoint>,
     cursor: Option<String>,
     bytes: Vec<u8>,
     chunk_count: usize,
     ordinal: usize,
-    effects: Vec<storage::RemoteCrdtEffect>,
+    effects: Vec<storage::RemoteMergeEffect>,
 }
 
-/// The arguments that distinguish one CRDT history request from another within a page.
+/// The arguments that distinguish one merge history request from another within a page.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct CrdtRequestKey {
+struct MergeRequestKey {
     table: String,
     row_id: String,
     field: String,
@@ -839,7 +839,7 @@ where
     /// Hold work a turn completed on a call that has no tick to return it on.
     ///
     /// A turn waiting for one hosted result still pumps the socket, so a mutation response can
-    /// arrive and settle inside `wait_for_query_result` or the CRDT prefetch window. That
+    /// arrive and settle inside `wait_for_query_result` or the merge prefetch window. That
     /// settlement is durable before either of them returns, and its tick is the only carrier for
     /// the mutation settlements, changed tables, retained revisions, and counters it produced.
     /// Dropping it loses them permanently: nothing re-derives a settlement that already committed.
@@ -1659,7 +1659,7 @@ where
         // sent behind it, then prepare the unchanged durable mutation again under the persisted
         // replay id. Waiting for a changed pull result here can deadlock forever: a rejected
         // attempt has no hosted aftermath, so an unchanged live subscription emits no new
-        // snapshot. A genuinely stale CRDT retry still receives the ordinary `rebase` outcome,
+        // snapshot. A genuinely stale merge retry still receives the ordinary `rebase` outcome,
         // whose separate path waits for the authoritative page write.
         self.replay_lane = self.replay_lane.discard_window();
         Ok(true)
@@ -2422,7 +2422,7 @@ where
                     id,
                     version,
                     content_hash,
-                    crdt,
+                    merge,
                 } => {
                     let local_id = self.local_id_of(table, id)?;
                     if let Some(projection) = self.store.remote_doc_read(table, &local_id)? {
@@ -2433,7 +2433,7 @@ where
                             *version = projection.logical_clock;
                         }
                     }
-                    self.refresh_crdt_witnesses(table, &local_id, crdt)?;
+                    self.refresh_merge_witnesses(table, &local_id, merge)?;
                     if let Some(hosted) = self.hosted_id_of(&local_id)? {
                         *id = hosted;
                     }
@@ -2461,11 +2461,11 @@ where
                 }
             }
         }
-        self.prepare_crdt_effects(&mut envelope.crdt)?;
+        self.prepare_merge_effects(&mut envelope.merge)?;
         for checkpoint in &mut envelope.revision_checkpoints {
             let snapshots = self
                 .store
-                .crdt_materialize_read(&checkpoint.table, &checkpoint.row_id)?;
+                .merge_materialize_read(&checkpoint.table, &checkpoint.row_id)?;
             if !snapshots.is_empty() {
                 checkpoint.snapshots = snapshots;
             }
@@ -2483,7 +2483,7 @@ where
         Ok(true)
     }
 
-    /// Re-witness a point read's CRDT fields from the local manifest at dispatch.
+    /// Re-witness a point read's merge fields from the local manifest at dispatch.
     ///
     /// A witness states what this replica had integrated for the field when the group was
     /// authored; the hosted replay rebases when a foreign effect sits past it. The group itself
@@ -2491,16 +2491,16 @@ where
     /// effect here, and the manifest's accepted cursor now names it. Sending the authored cursor
     /// again could only rebase again, so the witness follows the manifest. The manifest only ever
     /// advances through applied pulls and settlements, so this never regresses a witness.
-    fn refresh_crdt_witnesses(
+    fn refresh_merge_witnesses(
         &self,
         table: &str,
         local_id: &str,
-        witnesses: &mut [storage::CrdtReadWitness],
+        witnesses: &mut [storage::MergeReadWitness],
     ) -> RemoteResult<()> {
         for witness in witnesses {
             let Some(manifest) = self
                 .store
-                .crdt_manifest_read(table, local_id, &witness.field)?
+                .merge_manifest_read(table, local_id, &witness.field)?
             else {
                 continue;
             };
@@ -2516,12 +2516,12 @@ where
         Ok(())
     }
 
-    fn prepare_crdt_effects(&self, effects: &mut [storage::CrdtEffect]) -> RemoteResult<()> {
+    fn prepare_merge_effects(&self, effects: &mut [storage::MergeEffect]) -> RemoteResult<()> {
         for effect in effects {
             let local_id = self.local_id_of(&effect.table, &effect.row_id)?;
             if sha256_hex(&effect.payload) != effect.hash {
                 return Err(RemoteError::Protocol(
-                    "queued CRDT effect payload hash does not match its reference".to_owned(),
+                    "queued merge effect payload hash does not match its reference".to_owned(),
                 ));
             }
             if let Some(hosted) = self.hosted_id_of(&local_id)? {
@@ -2671,7 +2671,7 @@ where
                 self.replay_rebase_retried = None;
                 let cause = RemoteMutationCause::new(
                     None,
-                    "Replay was rebased twice against a CRDT witness that kept moving, so it was retired without applying. Its local after-image is retained as a revision.",
+                    "Replay was rebased twice against a merge witness that kept moving, so it was retired without applying. Its local after-image is retained as a revision.",
                 );
                 let retired =
                     self.reject_remote_push(envelope, Some(&cause), result_tick, hosted_ms)?;
@@ -2704,19 +2704,19 @@ where
         .hosted_ms(hosted_ms);
         let projections =
             self.authoritative_projections(&queued, envelope, &response, now, committed_at)?;
-        let crdt = if response_outcome == PushOutcome::Applied {
-            if response.crdt.len() != envelope.crdt.len()
-                || envelope.crdt.len() != queued.crdt.len()
+        let merge = if response_outcome == PushOutcome::Applied {
+            if response.merge.len() != envelope.merge.len()
+                || envelope.merge.len() != queued.merge.len()
             {
                 return Err(RemoteError::Protocol(
-                    "applied settlement CRDT acknowledgements do not match the envelope".to_owned(),
+                    "applied settlement merge acknowledgements do not match the envelope".to_owned(),
                 ));
             }
             response
-                .crdt
+                .merge
                 .iter()
-                .zip(&envelope.crdt)
-                .zip(&queued.crdt)
+                .zip(&envelope.merge)
+                .zip(&queued.merge)
                 .map(|((settled, prepared), local)| {
                     if prepared.table != local.table
                         || prepared.field != local.field
@@ -2732,10 +2732,10 @@ where
                         || settled.hash != prepared.hash
                     {
                         return Err(RemoteError::Protocol(
-                            "applied settlement CRDT acknowledgement changed identity".to_owned(),
+                            "applied settlement merge acknowledgement changed identity".to_owned(),
                         ));
                     }
-                    Ok(storage::CrdtRemoteWrite {
+                    Ok(storage::MergeRemoteWrite {
                         table: local.table.clone(),
                         id: local.row_id.clone(),
                         field: local.field.clone(),
@@ -2747,9 +2747,9 @@ where
                 })
                 .collect::<RemoteResult<Vec<_>>>()?
         } else {
-            if !response.crdt.is_empty() {
+            if !response.merge.is_empty() {
                 return Err(RemoteError::Protocol(
-                    "non-applied settlement carried CRDT acknowledgements".to_owned(),
+                    "non-applied settlement carried merge acknowledgements".to_owned(),
                 ));
             }
             Vec::new()
@@ -2759,7 +2759,7 @@ where
                 ids,
                 schedules,
                 projections,
-                crdt,
+                merge,
             },
             PushOutcome::Conflict | PushOutcome::Rejected => {
                 storage::RemoteSettlementOutcome::Rejected {
@@ -2783,18 +2783,18 @@ where
                     })
                         .collect(),
                     projections,
-                    crdt: (!queued.crdt.is_empty()).then(|| storage::CrdtRejection {
+                    merge: (!queued.merge.is_empty()).then(|| storage::MergeRejection {
                         code: if response_outcome == PushOutcome::Conflict {
-                            storage::CrdtGroupRejectionCode::IdentityConflict
+                            storage::MergeGroupRejectionCode::IdentityConflict
                         } else {
-                            storage::CrdtGroupRejectionCode::BundleRejected
+                            storage::MergeGroupRejectionCode::BundleRejected
                         },
-                        cause: storage::CrdtRecoveryCause {
+                        cause: storage::MergeRecoveryCause {
                             code: None,
                             message: if response_outcome == PushOutcome::Conflict {
-                                "Hosted mutation rejected the authored CRDT group because its identity conflicted."
+                                "Hosted mutation rejected the authored merge group because its identity conflicted."
                             } else {
-                                "Hosted mutation rejected the authored CRDT group."
+                                "Hosted mutation rejected the authored merge group."
                             }
                             .to_owned(),
                         },
@@ -2894,13 +2894,13 @@ where
                         })
                         .collect(),
                     projections: Vec::new(),
-                    crdt: (!queued.crdt.is_empty()).then(|| storage::CrdtRejection {
-                        code: storage::CrdtGroupRejectionCode::BundleRejected,
-                        cause: storage::CrdtRecoveryCause {
+                    merge: (!queued.merge.is_empty()).then(|| storage::MergeRejection {
+                        code: storage::MergeGroupRejectionCode::BundleRejected,
+                        cause: storage::MergeRecoveryCause {
                             code: cause.and_then(|value| value.code().map(str::to_owned)),
                             message: cause.map_or_else(
                                 || {
-                                    "Authored CRDT group was rejected before hosted apply."
+                                    "Authored merge group was rejected before hosted apply."
                                         .to_owned()
                                 },
                                 |value| value.message().to_owned(),
@@ -3222,7 +3222,7 @@ where
         }));
         durable.extend(
             queued
-                .crdt
+                .merge
                 .iter()
                 .filter(|effect| effect.table == table)
                 .map(|effect| effect.row_id.clone()),
@@ -3288,10 +3288,10 @@ where
         subscription: &str,
         descriptor: &RemoteSubscription,
     ) -> RemoteResult<()> {
-        let (page, crdt, result) = self
+        let (page, merge, result) = self
             .prepare_pull_result(result, subscription, descriptor)
             .await?;
-        let prepared = self.prepare_remote_write(&page, crdt, result, subscription)?;
+        let prepared = self.prepare_remote_write(&page, merge, result, subscription)?;
         self.stage_remote_write(prepared);
         Ok(())
     }
@@ -3345,16 +3345,16 @@ where
         mut result: FunctionResult,
         subscription: &str,
         descriptor: &RemoteSubscription,
-    ) -> RemoteResult<(pull::PullPage, Vec<PreparedCrdt>, FunctionResult)> {
+    ) -> RemoteResult<(pull::PullPage, Vec<PreparedMerge>, FunctionResult)> {
         let mut stale_restarts = 0usize;
-        let mut carried: Option<(Vec<pull::PullCrdt>, Vec<PreparedCrdt>)> = None;
+        let mut carried: Option<(Vec<pull::PullMerge>, Vec<PreparedMerge>)> = None;
         'manifest: loop {
             let FunctionResult::Value(value) = result.clone() else {
                 return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
             };
             let page = pull::decode(value)?;
-            let prepared_crdt = match self
-                .prepare_page_crdt(descriptor, &page.crdt, carried.as_ref())
+            let prepared_merge = match self
+                .prepare_page_merge(descriptor, &page.merge, carried.as_ref())
                 .await
             {
                 Ok(prepared) => prepared,
@@ -3390,11 +3390,11 @@ where
                 // over: a field whose tail the fetch already read past is not fetched again, and
                 // under live typing that is nearly every restart, since the tail moves on every
                 // round trip while the rows rarely do.
-                carried = Some((page.crdt, prepared_crdt));
+                carried = Some((page.merge, prepared_merge));
                 result = latest;
                 continue;
             }
-            return Ok((page, prepared_crdt, result));
+            return Ok((page, prepared_merge, result));
         }
     }
 
@@ -3424,7 +3424,7 @@ where
     fn prepare_remote_write(
         &mut self,
         page: &pull::PullPage,
-        crdt: Vec<PreparedCrdt>,
+        merge: Vec<PreparedMerge>,
         result: FunctionResult,
         subscription: &str,
     ) -> RemoteResult<PendingRemoteWrite> {
@@ -3456,7 +3456,7 @@ where
                 pulled_at,
             ));
         }
-        let crdt_changes = crdt
+        let merge_changes = merge
             .into_iter()
             .filter_map(|prepared| prepared.change)
             .collect::<Vec<_>>();
@@ -3479,7 +3479,7 @@ where
                 subscription: subscription.to_owned(),
                 members: page_members,
                 projections,
-                crdt: crdt_changes,
+                merge: merge_changes,
                 blobs: Vec::new(),
                 cursor,
                 received_time: pulled_at,
@@ -3668,7 +3668,7 @@ where
             .remove(&active.pending.subscription);
         let mut tick = RemoteTick::default();
         tick.pull_snapshots += 1;
-        let crdt_rows = apply.crdt.clone();
+        let merge_rows = apply.merge.clone();
         tick.pull_changes_applied += active.pending.pull_changes;
         tick.rows_applied += apply.projection.committed.len();
         tick.retained_revisions.extend(apply.projection.reroots);
@@ -3679,7 +3679,7 @@ where
                 }
             }
         }
-        for change in &crdt_rows {
+        for change in &merge_rows {
             if !tick.changed_tables.contains(&change.table) {
                 tick.changed_tables.push(change.table.clone());
             }
@@ -3763,38 +3763,38 @@ where
         }
     }
 
-    /// Fetch the CRDT history a page needs, keeping at most
+    /// Fetch the merge history a page needs, keeping at most
     /// [`MAX_CONCURRENT_HISTORY_REQUESTS`] hosted requests outstanding.
-    async fn prepare_page_crdt(
+    async fn prepare_page_merge(
         &mut self,
         descriptor: &RemoteSubscription,
-        crdts: &[pull::PullCrdt],
-        carried: Option<&(Vec<pull::PullCrdt>, Vec<PreparedCrdt>)>,
-    ) -> RemoteResult<Vec<PreparedCrdt>> {
-        let mut prepared = (0..crdts.len()).map(|_| None).collect::<Vec<_>>();
+        merges: &[pull::PullMerge],
+        carried: Option<&(Vec<pull::PullMerge>, Vec<PreparedMerge>)>,
+    ) -> RemoteResult<Vec<PreparedMerge>> {
+        let mut prepared = (0..merges.len()).map(|_| None).collect::<Vec<_>>();
         let mut fetches = BTreeMap::new();
-        for (index, crdt) in crdts.iter().enumerate() {
+        for (index, merge) in merges.iter().enumerate() {
             if let Some(reused) = carried.and_then(|(planned, prepared)| {
                 planned
                     .iter()
                     .zip(prepared)
-                    .find(|(planned, prepared)| fetch_absorbs(planned, prepared, crdt))
+                    .find(|(planned, prepared)| fetch_absorbs(planned, prepared, merge))
                     .map(|(_, prepared)| prepared.clone())
             }) {
                 prepared[index] = Some(reused);
                 continue;
             }
-            match self.plan_crdt(crdt)? {
-                CrdtPlan::Converged => prepared[index] = Some(PreparedCrdt { change: None }),
-                CrdtPlan::Inline(inline) => prepared[index] = Some(inline),
-                CrdtPlan::Fetch(fetch) => {
+            match self.plan_merge(merge)? {
+                MergePlan::Converged => prepared[index] = Some(PreparedMerge { change: None }),
+                MergePlan::Inline(inline) => prepared[index] = Some(inline),
+                MergePlan::Fetch(fetch) => {
                     fetches.insert(index, fetch);
                 }
             }
         }
         if !fetches.is_empty() {
             let driven = self
-                .drive_crdt_window(descriptor, crdts, &mut fetches, &mut prepared)
+                .drive_merge_window(descriptor, merges, &mut fetches, &mut prepared)
                 .await;
             self.retire_prefetch_window();
             let flushed = self.flush_outbound().await;
@@ -3805,7 +3805,7 @@ where
             .into_iter()
             .map(|entry| {
                 entry.ok_or_else(|| {
-                    RemoteError::Protocol("CRDT prefetch left a field unresolved".to_owned())
+                    RemoteError::Protocol("merge prefetch left a field unresolved".to_owned())
                 })
             })
             .collect()
@@ -3813,31 +3813,31 @@ where
 
     /// The durable manifest read that settles convergence. It performs no I/O, so a field the local
     /// manifest has already accepted costs no hosted round trip.
-    fn plan_crdt(&self, crdt: &pull::PullCrdt) -> RemoteResult<CrdtPlan> {
+    fn plan_merge(&self, merge: &pull::PullMerge) -> RemoteResult<MergePlan> {
         let local = self
             .store
-            .id_local_read(&crdt.table, &crdt.id)?
+            .id_local_read(&merge.table, &merge.id)?
             .map(|local_id| {
                 self.store
-                    .crdt_manifest_read(&crdt.table, &local_id, &crdt.field)
+                    .merge_manifest_read(&merge.table, &local_id, &merge.field)
             })
             .transpose()?
             .flatten();
         if let Some(local) = &local {
-            if local.kind != crdt.kind {
+            if local.kind != merge.kind {
                 return Err(RemoteError::Protocol(
-                    "remote CRDT field changed kind".to_owned(),
+                    "remote merge field changed kind".to_owned(),
                 ));
             }
-            if local.epoch > crdt.epoch {
-                return Ok(CrdtPlan::Converged);
+            if local.epoch > merge.epoch {
+                return Ok(MergePlan::Converged);
             }
         }
         // A lazy manifest only lets a replica hold a field it has never seen; a field it holds is
         // left to the subscription that discloses it, including across an epoch it has not yet
         // followed, so a list of rows never fetches the history of every field on them.
-        if crdt.lazy {
-            return Ok(lazy_crdt_plan(crdt, local.is_some()));
+        if merge.lazy {
+            return Ok(lazy_merge_plan(merge, local.is_some()));
         }
         // A hosted checkpoint is history, not a better spelling of history this replica already
         // holds. A replica with any base at this epoch — a checkpoint or an observed tail — is
@@ -3847,9 +3847,9 @@ where
         // the whole history on every hosted fold, during exactly the bursts that fold most. A
         // causal fetch that turns out to run past one page switches to the fold instead, so a
         // replica far behind still pays for one checkpoint rather than the entire tail.
-        let install_checkpoint = crdt.checkpoint.as_ref().filter(|_| {
+        let install_checkpoint = merge.checkpoint.as_ref().filter(|_| {
             local.as_ref().is_none_or(|local| {
-                local.epoch != crdt.epoch
+                local.epoch != merge.epoch
                     || (local.checkpoint.is_none() && local.accepted_cursor.is_none())
             })
         });
@@ -3859,10 +3859,10 @@ where
         // and it settles convergence before any round trip.
         if install_checkpoint.is_none()
             && local.as_ref().is_some_and(|local| {
-                local.epoch == crdt.epoch && local.accepted_cursor == crdt.latest_cursor
+                local.epoch == merge.epoch && local.accepted_cursor == merge.latest_cursor
             })
         {
-            return Ok(CrdtPlan::Converged);
+            return Ok(MergePlan::Converged);
         }
         if let Some(checkpoint) = install_checkpoint {
             if checkpoint.bytes > MAX_CHECKPOINT_BYTES {
@@ -3876,8 +3876,8 @@ where
         // prepared from the result alone — the common case while two editors type, where every
         // round trip saved is a keystroke's worth of latency.
         if install_checkpoint.is_none() {
-            if let Some((local, recent)) = local.as_ref().zip(crdt.recent.as_ref()) {
-                if local.epoch == crdt.epoch && local.accepted_cursor >= recent.after {
+            if let Some((local, recent)) = local.as_ref().zip(merge.recent.as_ref()) {
+                if local.epoch == merge.epoch && local.accepted_cursor >= recent.after {
                     let mut effects = Vec::new();
                     append_causal_effects(
                         recent
@@ -3888,16 +3888,16 @@ where
                             .collect(),
                         &mut effects,
                     )?;
-                    return Ok(CrdtPlan::Inline(PreparedCrdt {
-                        change: Some(storage::RemoteCrdtChange {
-                            table: crdt.table.clone(),
-                            document_id: crdt.id.clone(),
-                            field: crdt.field.clone(),
-                            kind: crdt.kind,
-                            epoch: crdt.epoch,
+                    return Ok(MergePlan::Inline(PreparedMerge {
+                        change: Some(storage::RemoteMergeChange {
+                            table: merge.table.clone(),
+                            document_id: merge.id.clone(),
+                            field: merge.field.clone(),
+                            kind: merge.kind,
+                            epoch: merge.epoch,
                             checkpoint: None,
                             effects,
-                            accepted_cursor: crdt.latest_cursor.clone(),
+                            accepted_cursor: merge.latest_cursor.clone(),
                         }),
                     }));
                 }
@@ -3906,7 +3906,7 @@ where
         let start = if install_checkpoint.is_some()
             || local
                 .as_ref()
-                .is_some_and(|local| local.epoch != crdt.epoch)
+                .is_some_and(|local| local.epoch != merge.epoch)
         {
             None
         } else {
@@ -3914,10 +3914,10 @@ where
                 .as_ref()
                 .and_then(|local| local.accepted_cursor.as_deref())
         };
-        Ok(CrdtPlan::Fetch(CrdtFetch {
+        Ok(MergePlan::Fetch(MergeFetch {
             accepted_matches_latest: local
                 .as_ref()
-                .is_some_and(|local| local.accepted_cursor == crdt.latest_cursor),
+                .is_some_and(|local| local.accepted_cursor == merge.latest_cursor),
             bytes: install_checkpoint
                 .map_or_else(Vec::new, |checkpoint| Vec::with_capacity(checkpoint.bytes)),
             checkpoint: install_checkpoint.cloned(),
@@ -3928,12 +3928,12 @@ where
         }))
     }
 
-    async fn drive_crdt_window(
+    async fn drive_merge_window(
         &mut self,
         descriptor: &RemoteSubscription,
-        crdts: &[pull::PullCrdt],
-        fetches: &mut BTreeMap<usize, CrdtFetch>,
-        prepared: &mut [Option<PreparedCrdt>],
+        merges: &[pull::PullMerge],
+        fetches: &mut BTreeMap<usize, MergeFetch>,
+        prepared: &mut [Option<PreparedMerge>],
     ) -> RemoteResult<()> {
         let mut queue = fetches.keys().copied().collect::<VecDeque<_>>();
         let mut window = BTreeMap::new();
@@ -3945,9 +3945,9 @@ where
                     break;
                 };
                 let fetch = fetches.get(&index).ok_or_else(|| {
-                    RemoteError::Protocol("CRDT prefetch scheduled a settled field".to_owned())
+                    RemoteError::Protocol("merge prefetch scheduled a settled field".to_owned())
                 })?;
-                let key = crdt_request_key(&crdts[index], fetch);
+                let key = merge_request_key(&merges[index], fetch);
                 // The window is the only guard against two identical requests being outstanding at
                 // once. `base.subscribe` folds identical arguments onto one query id, so a shared
                 // result would be harvested and unsubscribed under two subscriber ids.
@@ -3955,7 +3955,7 @@ where
                     deferred.push(index);
                     continue;
                 }
-                let args = self.crdt_history_args(descriptor, &crdts[index], fetch)?;
+                let args = self.merge_history_args(descriptor, &merges[index], fetch)?;
                 let subscriber_id = self
                     .base
                     .subscribe(protocol::pull_function()?.into_udf_path(), args);
@@ -3997,13 +3997,13 @@ where
                 self.prefetch_inflight.remove(&subscriber_id);
                 self.base.unsubscribe(subscriber_id);
                 let fetch = fetches.get_mut(&index).ok_or_else(|| {
-                    RemoteError::Protocol("CRDT prefetch harvested a settled field".to_owned())
+                    RemoteError::Protocol("merge prefetch harvested a settled field".to_owned())
                 })?;
-                if apply_crdt_history_page(fetch, crdts[index].checkpoint.as_ref(), result)? {
+                if apply_merge_history_page(fetch, merges[index].checkpoint.as_ref(), result)? {
                     let fetch = fetches
                         .remove(&index)
                         .expect("the settled fetch was just borrowed");
-                    prepared[index] = Some(prepared_crdt(&crdts[index], fetch));
+                    prepared[index] = Some(prepared_merge(&merges[index], fetch));
                 } else {
                     queue.push_front(index);
                 }
@@ -4017,32 +4017,32 @@ where
         }
     }
 
-    fn crdt_history_args(
+    fn merge_history_args(
         &self,
         descriptor: &RemoteSubscription,
-        crdt: &pull::PullCrdt,
-        fetch: &CrdtFetch,
+        merge: &pull::PullMerge,
+        fetch: &MergeFetch,
     ) -> RemoteResult<ConvexArgs> {
         match &fetch.checkpoint {
             Some(checkpoint) => pull::checkpoint_args(
                 &self.config.runtime,
                 &descriptor.pull_fn,
                 &descriptor.pull_args,
-                &crdt.table,
-                &crdt.id,
-                &crdt.field,
+                &merge.table,
+                &merge.id,
+                &merge.field,
                 &checkpoint.id,
-                crdt.epoch,
+                merge.epoch,
                 fetch.cursor.as_deref(),
             ),
             None => pull::causal_args(
                 &self.config.runtime,
                 &descriptor.pull_fn,
                 &descriptor.pull_args,
-                &crdt.table,
-                &crdt.id,
-                &crdt.field,
-                crdt.epoch,
+                &merge.table,
+                &merge.id,
+                &merge.field,
+                merge.epoch,
                 fetch.cursor.as_deref(),
             ),
         }
@@ -4322,7 +4322,7 @@ fn is_local_id_table(table: &str) -> bool {
 }
 
 /// A `table|suffix` local id that has no hosted mapping yet — a doc whose create has not acked. A
-/// pure-CRDT (`fn:""`) push carrying such an id is buffered until the create maps it (§8 seam 3).
+/// pure-merge (`fn:""`) push carrying such an id is buffered until the create maps it (§8 seam 3).
 fn is_unresolved_local_id(text: &str) -> bool {
     match text.split_once('|') {
         Some((table, suffix)) => !suffix.is_empty() && is_local_id_table(table),
@@ -4446,12 +4446,12 @@ fn sha256_hex(bytes: &[u8]) -> String {
     codec::hex(&hash.finalize())
 }
 
-fn crdt_request_key(crdt: &pull::PullCrdt, fetch: &CrdtFetch) -> CrdtRequestKey {
-    CrdtRequestKey {
-        table: crdt.table.clone(),
-        row_id: crdt.id.clone(),
-        field: crdt.field.clone(),
-        epoch: crdt.epoch,
+fn merge_request_key(merge: &pull::PullMerge, fetch: &MergeFetch) -> MergeRequestKey {
+    MergeRequestKey {
+        table: merge.table.clone(),
+        row_id: merge.id.clone(),
+        field: merge.field.clone(),
+        epoch: merge.epoch,
         checkpoint_id: fetch
             .checkpoint
             .as_ref()
@@ -4461,15 +4461,15 @@ fn crdt_request_key(crdt: &pull::PullCrdt, fetch: &CrdtFetch) -> CrdtRequestKey 
 }
 
 /// Fold one history page into its fetch, reporting whether the field's transfer is complete.
-fn apply_crdt_history_page(
-    fetch: &mut CrdtFetch,
+fn apply_merge_history_page(
+    fetch: &mut MergeFetch,
     offered: Option<&pull::PullCheckpoint>,
     result: FunctionResult,
 ) -> RemoteResult<bool> {
     let FunctionResult::Value(value) = result else {
         return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
     };
-    let CrdtFetch {
+    let MergeFetch {
         checkpoint,
         cursor,
         bytes,
@@ -4550,9 +4550,9 @@ fn apply_crdt_history_page(
 /// Whether history fetched for `planned` already covers what `newer` describes for the same field:
 /// the same checkpoint, and a latest cursor no further than the tail actually read.
 fn fetch_absorbs(
-    planned: &pull::PullCrdt,
-    prepared: &PreparedCrdt,
-    newer: &pull::PullCrdt,
+    planned: &pull::PullMerge,
+    prepared: &PreparedMerge,
+    newer: &pull::PullMerge,
 ) -> bool {
     newer.table == planned.table
         && newer.id == planned.id
@@ -4565,17 +4565,17 @@ fn fetch_absorbs(
             .is_some_and(|change| newer.latest_cursor <= change.accepted_cursor)
 }
 
-fn lazy_crdt_plan(crdt: &pull::PullCrdt, held: bool) -> CrdtPlan {
+fn lazy_merge_plan(merge: &pull::PullMerge, held: bool) -> MergePlan {
     if held {
-        return CrdtPlan::Converged;
+        return MergePlan::Converged;
     }
-    CrdtPlan::Inline(PreparedCrdt {
-        change: Some(storage::RemoteCrdtChange {
-            table: crdt.table.clone(),
-            document_id: crdt.id.clone(),
-            field: crdt.field.clone(),
-            kind: crdt.kind,
-            epoch: crdt.epoch,
+    MergePlan::Inline(PreparedMerge {
+        change: Some(storage::RemoteMergeChange {
+            table: merge.table.clone(),
+            document_id: merge.id.clone(),
+            field: merge.field.clone(),
+            kind: merge.kind,
+            epoch: merge.epoch,
             checkpoint: None,
             effects: Vec::new(),
             accepted_cursor: None,
@@ -4583,38 +4583,38 @@ fn lazy_crdt_plan(crdt: &pull::PullCrdt, held: bool) -> CrdtPlan {
     })
 }
 
-fn prepared_crdt(crdt: &pull::PullCrdt, fetch: CrdtFetch) -> PreparedCrdt {
-    let CrdtFetch {
+fn prepared_merge(merge: &pull::PullMerge, fetch: MergeFetch) -> PreparedMerge {
+    let MergeFetch {
         accepted_matches_latest,
         checkpoint,
         bytes,
         effects,
         ..
     } = fetch;
-    let checkpoint = checkpoint.map(|checkpoint| storage::RemoteCrdtCheckpoint {
+    let checkpoint = checkpoint.map(|checkpoint| storage::RemoteMergeCheckpoint {
         bytes,
         hash: checkpoint.hash,
         through_cursor: checkpoint.through_cursor,
     });
     if checkpoint.is_none() && effects.is_empty() && accepted_matches_latest {
-        return PreparedCrdt { change: None };
+        return PreparedMerge { change: None };
     }
     // The history fetch reads the live tail, which may already run past the cursor the
     // subscription result named when the page was planned. Observation is what was actually
     // fetched, so the page says so; the result that names the longer tail then finds the field
     // converged instead of re-fetching it.
     let fetched_through = effects.last().map(|effect| effect.cursor.clone());
-    let accepted_cursor = match (crdt.latest_cursor.clone(), fetched_through) {
+    let accepted_cursor = match (merge.latest_cursor.clone(), fetched_through) {
         (Some(latest), Some(fetched)) => Some(latest.max(fetched)),
         (latest, fetched) => latest.or(fetched),
     };
-    PreparedCrdt {
-        change: Some(storage::RemoteCrdtChange {
-            table: crdt.table.clone(),
-            document_id: crdt.id.clone(),
-            field: crdt.field.clone(),
-            kind: crdt.kind,
-            epoch: crdt.epoch,
+    PreparedMerge {
+        change: Some(storage::RemoteMergeChange {
+            table: merge.table.clone(),
+            document_id: merge.id.clone(),
+            field: merge.field.clone(),
+            kind: merge.kind,
+            epoch: merge.epoch,
             checkpoint,
             effects,
             accepted_cursor,
@@ -4651,7 +4651,7 @@ fn append_checkpoint_chunks(
 
 fn append_causal_effects(
     incoming: Vec<pull::PullEffect>,
-    effects: &mut Vec<storage::RemoteCrdtEffect>,
+    effects: &mut Vec<storage::RemoteMergeEffect>,
 ) -> RemoteResult<()> {
     for effect in incoming {
         if effects.len() >= MAX_CHECKPOINT_PAYLOADS
@@ -4667,7 +4667,7 @@ fn append_causal_effects(
                 "causal effect failed cursor, bound, or hash verification".to_owned(),
             ));
         }
-        effects.push(storage::RemoteCrdtEffect {
+        effects.push(storage::RemoteMergeEffect {
             effect_id: effect.effect_id,
             cursor: effect.cursor,
             payload: effect.bytes,
@@ -4806,7 +4806,7 @@ fn rejected_write_targets(envelope: &PushEnvelope) -> BTreeSet<(String, String)>
         .map(|candidate| (candidate.table.clone(), candidate.row_id.clone()))
         .chain(
             envelope
-                .crdt
+                .merge
                 .iter()
                 .map(|effect| (effect.table.clone(), effect.row_id.clone())),
         )
@@ -4822,7 +4822,7 @@ fn rejected_target_should_retain(
     retain_rejected
         || revisions.contains_key(key)
         || envelope
-            .crdt
+            .merge
             .iter()
             .any(|effect| (&effect.table, &effect.row_id) == (&key.0, &key.1))
 }

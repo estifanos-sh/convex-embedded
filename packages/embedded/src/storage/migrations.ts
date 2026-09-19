@@ -225,7 +225,7 @@ function isQueuedEnvelopeCompatible(
       return false;
     }
   }
-  for (const effect of arrayObjects(envelope.crdt)) {
+  for (const effect of arrayObjects(envelope.merge)) {
     if (replicated(effect.table) === undefined) return false;
   }
   for (const checkpoint of arrayObjects(envelope.revisionCheckpoints)) {
@@ -243,7 +243,7 @@ function isQueuedEnvelopeCompatible(
 function wireDocumentValidator(table: TableDef): ValidatorJSON {
   const document = table.document as ValidatorJSON;
   const relaxed = [
-    ...(table.crdtFields ?? []).map(({ field }) => field),
+    ...(table.mergeFields ?? []).map(({ field }) => field),
     ...(table.localFields ?? []).map(({ field }) => field),
   ];
   if (relaxed.length === 0 || document.type !== "object") return document;
@@ -408,12 +408,12 @@ function targetDocError(
 }
 
 function targetDocRemedy(table: TableDef, detail: string): string {
-  const crdt =
+  const merge =
     table.placement === "replicated"
-      ? table.crdtFields?.find((field) => detailNamesField(detail, `${table.name}.${field.field}`))
+      ? table.mergeFields?.find((field) => detailNamesField(detail, `${table.name}.${field.field}`))
       : undefined;
-  if (crdt !== undefined) {
-    return `${table.name}.${crdt.field} is declared a collaborative ${crdt.kind} field by the target schema, and rows written before that declaration carry no value the candidate can hydrate into it. Declare it optional so those rows stay valid, or declare it as a plain field in this release and promote it to a collaborative field in a later release, once every row carries a value`;
+  if (merge !== undefined) {
+    return `${table.name}.${merge.field} is declared a collaborative ${merge.kind} field by the target schema, and rows written before that declaration carry no value the candidate can hydrate into it. Declare it optional so those rows stay valid, or declare it as a plain field in this release and promote it to a collaborative field in a later release, once every row carries a value`;
   }
   if (table.placement === "replicated") {
     return `Fix the mutation or migration that writes ${table.name} so every hydrated row satisfies the target schema`;

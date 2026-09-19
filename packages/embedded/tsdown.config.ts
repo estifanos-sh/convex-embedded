@@ -26,7 +26,7 @@ const main = defineConfig({
     "browser-embedded": "src/browser/embedded.ts",
     browser: "src/browser.ts",
     bun: "src/bun.ts",
-    "component/crdt": "src/component/crdt.ts",
+    "component/merge": "src/component/merge.ts",
     "component/merge/engine": "src/component/merge/engine.ts",
     "component/merge/field": "src/component/merge/field.ts",
     "component/merge/lineage": "src/component/merge/lineage.ts",
@@ -113,7 +113,7 @@ const main = defineConfig({
         unlinkSync(componentSchema);
       }
       const componentModules = [
-        "crdt",
+        "merge",
         "merge/engine",
         "merge/field",
         "merge/lineage",
@@ -145,7 +145,7 @@ const main = defineConfig({
         const source = readFileSync(path, "utf8");
         const rewritten = [
           "schema",
-          "crdt",
+          "merge",
           "merge/engine",
           "merge/field",
           "merge/lineage",

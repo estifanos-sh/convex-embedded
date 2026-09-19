@@ -1,7 +1,7 @@
 import { GROUP_PRELUDE_BYTES } from "./codec.js";
 import { compareBytes, concat } from "./identity.js";
 import { OPERATION_TYPES, readAuthored, type AuthoredOperation } from "./operation.js";
-import { ByteReader, refuse, type CrdtValue } from "./value.js";
+import { ByteReader, refuse, type MergeValue } from "./value.js";
 
 const encoder = new TextEncoder();
 
@@ -62,7 +62,7 @@ const bigintBody = (value: bigint): Uint8Array => {
 };
 
 /** The production value codec, written in the tag order the decoder reads. */
-export const encodeValue = (value: CrdtValue): Uint8Array => {
+export const encodeValue = (value: MergeValue): Uint8Array => {
   switch (value.kind) {
     case "null":
       return u8(0x00);
@@ -225,9 +225,6 @@ export const encodeGroup = (
     leaves,
   );
 };
-
-export const decodeGroupOperations = (bytes: Uint8Array, count: number): AuthoredOperation[] =>
-  decodeGroupBody(bytes, count).operations;
 
 /** The operations and, after them, the context leaves. */
 export const decodeGroupBody = (

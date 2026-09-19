@@ -52,9 +52,9 @@ test("document fields apply an authored group through the replicated mutation bo
     async (resolved, commit) =>
       await openNativeFieldBackend(
         {
-          crdtFieldAuthorExecute: execute,
-          crdtManifestRead: vi.fn(async () => ({ epoch: 1n })),
-          crdtMaterializedRead: vi.fn(),
+          mergeFieldAuthorExecute: execute,
+          mergeManifestRead: vi.fn(async () => ({ epoch: 1n })),
+          mergeMaterializedRead: vi.fn(),
         } as never,
         resolved,
         commit,
@@ -80,8 +80,8 @@ test("document fields apply an authored group through the replicated mutation bo
 test("an authorized field opens at epoch zero before its first causal operation", async () => {
   const backend = await openNativeFieldBackend(
     {
-      crdtManifestRead: vi.fn(async () => undefined),
-      crdtMaterializedRead: vi.fn(async () => JSON.stringify({ type: "null" })),
+      mergeManifestRead: vi.fn(async () => undefined),
+      mergeMaterializedRead: vi.fn(async () => JSON.stringify({ type: "null" })),
     } as never,
     address,
     async () => undefined,
@@ -103,9 +103,9 @@ test("native field status clears when an applied settlement arrives without tabl
   let settle!: (rejected: boolean) => void;
   const backend = await openNativeFieldBackend(
     {
-      crdtFieldHasPending: vi.fn(async () => pending),
-      crdtManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
-      crdtMaterializedRead: vi.fn(async () => "null"),
+      mergeFieldHasPending: vi.fn(async () => pending),
+      mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
+      mergeMaterializedRead: vi.fn(async () => "null"),
     } as never,
     address,
     async () => undefined,
@@ -128,9 +128,9 @@ test("native field applied settlement preserves dirty while durable work remains
   const hasPending = vi.fn(async () => pending);
   const backend = await openNativeFieldBackend(
     {
-      crdtFieldHasPending: hasPending,
-      crdtManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
-      crdtMaterializedRead: vi.fn(async () => "null"),
+      mergeFieldHasPending: hasPending,
+      mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
+      mergeMaterializedRead: vi.fn(async () => "null"),
     } as never,
     address,
     async () => undefined,
@@ -163,9 +163,9 @@ test("native field settlement refreshes again when pending status is in flight",
   });
   const backend = await openNativeFieldBackend(
     {
-      crdtFieldHasPending: hasPending,
-      crdtManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
-      crdtMaterializedRead: vi.fn(async () => "null"),
+      mergeFieldHasPending: hasPending,
+      mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
+      mergeMaterializedRead: vi.fn(async () => "null"),
     } as never,
     address,
     async () => undefined,
@@ -191,9 +191,9 @@ test("native field rejection still refreshes pending without refusal APIs", asyn
   const hasPending = vi.fn(async () => pending);
   const backend = await openNativeFieldBackend(
     {
-      crdtFieldHasPending: hasPending,
-      crdtManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
-      crdtMaterializedRead: vi.fn(async () => "null"),
+      mergeFieldHasPending: hasPending,
+      mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
+      mergeMaterializedRead: vi.fn(async () => "null"),
     } as never,
     address,
     async () => undefined,
@@ -218,10 +218,10 @@ test("native field settlement refreshes content and refusals on rejection", asyn
   const events: string[] = [];
   const backend = await openNativeFieldBackend(
     {
-      crdtFieldHasPending: vi.fn(async () => pending),
-      crdtRefusalCount: vi.fn(async () => refused),
-      crdtManifestRead: vi.fn(async () => ({ epoch: 1n, version })),
-      crdtMaterializedRead: vi.fn(async () => "null"),
+      mergeFieldHasPending: vi.fn(async () => pending),
+      mergeRefusalCount: vi.fn(async () => refused),
+      mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version })),
+      mergeMaterializedRead: vi.fn(async () => "null"),
     } as never,
     address,
     async () => undefined,
@@ -250,15 +250,15 @@ test("native field committed change does not emit after close begins", async () 
   let emitEvent!: (event: DiagnosticEvent) => void;
   const backend = await openNativeFieldBackend(
     {
-      crdtFieldHasPending: vi.fn(async () => false),
-      crdtManifestRead: vi.fn(async () => {
+      mergeFieldHasPending: vi.fn(async () => false),
+      mergeManifestRead: vi.fn(async () => {
         manifestReads++;
         if (manifestReads === 1) return { epoch: 1n, version: 1n };
         return await new Promise<{ epoch: bigint; version: bigint }>((resolve) => {
           resolveManifest = resolve;
         });
       }),
-      crdtMaterializedRead: vi.fn(async () => "null"),
+      mergeMaterializedRead: vi.fn(async () => "null"),
     } as never,
     address,
     async () => undefined,
@@ -295,7 +295,7 @@ test("a field close never reports ready again through a completed publication", 
   });
   const backend = await openNativeFieldBackend(
     {
-      crdtFieldAuthorExecute: async () => {
+      mergeFieldAuthorExecute: async () => {
         started += 1;
         if (started === 2) bothStarted();
         await new Promise<void>((resolve) => {
@@ -307,9 +307,9 @@ test("a field close never reports ready again through a completed publication", 
           update: Uint8Array.of(2),
         };
       },
-      crdtFieldHasPending: vi.fn(async () => false),
-      crdtManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
-      crdtMaterializedRead: vi.fn(async () => "null"),
+      mergeFieldHasPending: vi.fn(async () => false),
+      mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
+      mergeMaterializedRead: vi.fn(async () => "null"),
     } as never,
     address,
     async () => undefined,
@@ -343,7 +343,7 @@ test("native field settlement refresh is silent after close", async () => {
   let reads = 0;
   const backend = await openNativeFieldBackend(
     {
-      crdtFieldHasPending: vi.fn(async () => {
+      mergeFieldHasPending: vi.fn(async () => {
         reads++;
         if (reads === 2) {
           return await new Promise<boolean>((resolve) => {
@@ -352,8 +352,8 @@ test("native field settlement refresh is silent after close", async () => {
         }
         return pending;
       }),
-      crdtManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
-      crdtMaterializedRead: vi.fn(async () => "null"),
+      mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
+      mergeMaterializedRead: vi.fn(async () => "null"),
     } as never,
     address,
     async () => undefined,
@@ -385,13 +385,13 @@ test("native field settlement cannot clear an active publication", async () => {
   let settle!: (rejected: boolean) => void;
   const backend = await openNativeFieldBackend(
     {
-      crdtFieldAuthorExecute: () =>
+      mergeFieldAuthorExecute: () =>
         new Promise((resolve) => {
           resolveExecute = resolve;
         }),
-      crdtFieldHasPending: vi.fn(async () => false),
-      crdtManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
-      crdtMaterializedRead: vi.fn(async () => "null"),
+      mergeFieldHasPending: vi.fn(async () => false),
+      mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
+      mergeMaterializedRead: vi.fn(async () => "null"),
     } as never,
     address,
     async () => undefined,
@@ -434,11 +434,11 @@ test("native field close rejects new work while an existing publication drains",
   const read = vi.fn(async () => "null");
   const backend = await openNativeFieldBackend(
     {
-      crdtFieldAuthorExecute: execute,
-      crdtFieldHasPending: vi.fn(async () => false),
-      crdtManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
-      crdtMaterializedRead: read,
-      crdtFieldVisibilityEncode: vi.fn(async () => ({}) as never),
+      mergeFieldAuthorExecute: execute,
+      mergeFieldHasPending: vi.fn(async () => false),
+      mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
+      mergeMaterializedRead: read,
+      mergeFieldVisibilityEncode: vi.fn(async () => ({}) as never),
     } as never,
     address,
     async () => undefined,
@@ -478,15 +478,15 @@ test("native field status stays dirty until its durable group settles", async ()
   let pending = true;
   const backend = await openNativeFieldBackend(
     {
-      crdtFieldAuthorExecute: async () => ({
+      mergeFieldAuthorExecute: async () => ({
         groupId: { bytes: Uint8Array.of(1), key: "group" },
         result: null,
         update: Uint8Array.of(2),
       }),
-      crdtFieldHasPending: async () => pending,
-      crdtManifestRead: async () => ({ epoch: 1n, version: 1n }),
-      crdtMaterializedRead: async () => "null",
-      crdtFieldVisibilityEncode: async () => ({}) as never,
+      mergeFieldHasPending: async () => pending,
+      mergeManifestRead: async () => ({ epoch: 1n, version: 1n }),
+      mergeMaterializedRead: async () => "null",
+      mergeFieldVisibilityEncode: async () => ({}) as never,
     },
     address,
     async () => undefined,
@@ -507,8 +507,8 @@ test("native field reads use the registered materialized-read wire values", asyn
   expect(contract.bounds.maximumPageItems).toBe(64);
   const reads: string[] = [];
   const store = {
-    crdtManifestRead: vi.fn(async () => ({ epoch: 7n })),
-    crdtMaterializedRead: vi.fn(
+    mergeManifestRead: vi.fn(async () => ({ epoch: 7n })),
+    mergeMaterializedRead: vi.fn(
       async (_table: string, _rowId: string, _field: string, request: string) => {
         reads.push(request);
         return JSON.stringify({
@@ -571,8 +571,8 @@ test("native field input values and stable position indexes retain their exact t
   const requests: unknown[] = [];
   const responses = ["true", '"18446744073709551615"', '{"parentNodeId":null,"index":"9"}'];
   const store = {
-    crdtManifestRead: vi.fn(async () => ({ epoch: 1 })),
-    crdtMaterializedRead: vi.fn(async (...args: unknown[]) => {
+    mergeManifestRead: vi.fn(async () => ({ epoch: 1 })),
+    mergeMaterializedRead: vi.fn(async (...args: unknown[]) => {
       requests.push(JSON.parse(args[3] as string));
       return responses.shift()!;
     }),
@@ -627,8 +627,8 @@ test("native text mark reads send selectors without scalar-identity fields", asy
   expect(contract.selectorShapes.textMarkGetAndList).toEqual(["operationId", "scalarOffset"]);
   const requests: unknown[] = [];
   const store = {
-    crdtManifestRead: vi.fn(async () => ({ epoch: 1n })),
-    crdtMaterializedRead: vi.fn(async (...args: unknown[]) => {
+    mergeManifestRead: vi.fn(async () => ({ epoch: 1n })),
+    mergeMaterializedRead: vi.fn(async (...args: unknown[]) => {
       requests.push(JSON.parse(args[3] as string));
       return requests.length === 1 ? "null" : '{"page":[],"isDone":true,"continueCursor":""}';
     }),
@@ -682,8 +682,8 @@ test("native text mark reads send selectors without scalar-identity fields", asy
 
 test("native change pages keep change tags distinct from tagged field values", async () => {
   const store = {
-    crdtManifestRead: vi.fn(async () => ({ epoch: 7n })),
-    crdtChangeList: vi.fn(async () => ({
+    mergeManifestRead: vi.fn(async () => ({ epoch: 7n })),
+    mergeChangeList: vi.fn(async () => ({
       page: [
         {
           type: "map",
@@ -755,7 +755,7 @@ test("native change pages keep change tags distinct from tagged field values", a
     container: { ref: { id: { key: "ci_container" }, kind: "tree" } },
     state: "dormant",
   });
-  expect(store.crdtChangeList).toHaveBeenCalledWith({
+  expect(store.mergeChangeList).toHaveBeenCalledWith({
     table: "documents",
     rowId: "documents:1",
     field: "body",
@@ -765,8 +765,8 @@ test("native change pages keep change tags distinct from tagged field values", a
 
 test("native field container activity and close stay local to the authorized address", async () => {
   const store = {
-    crdtManifestRead: vi.fn(async () => ({ epoch: 3n })),
-    crdtMaterializedRead: vi
+    mergeManifestRead: vi.fn(async () => ({ epoch: 3n })),
+    mergeMaterializedRead: vi
       .fn()
       .mockResolvedValueOnce('"active"')
       .mockResolvedValueOnce('"dormant"')
@@ -776,7 +776,7 @@ test("native field container activity and close stay local to the authorized add
   await expect(backend.container({ id: token(1), kind: "tree" })).resolves.toBe("active");
   await expect(backend.container({ id: token(2), kind: "tree" })).resolves.toBe("dormant");
   await expect(backend.container({ id: token(3), kind: "tree" })).resolves.toBeNull();
-  expect(store.crdtMaterializedRead.mock.calls.map((call) => JSON.parse(call[3]))).toEqual([
+  expect(store.mergeMaterializedRead.mock.calls.map((call) => JSON.parse(call[3]))).toEqual([
     {
       address: { kind: "tree", ref: { id: { bytes: [1], key: "token-1" }, kind: "tree" } },
       method: "activity",
@@ -810,12 +810,12 @@ test("native field refusal recovery reads, removes, and publishes its durable co
   };
   const count = vi.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(0);
   const store = {
-    crdtManifestRead: vi.fn(async () => ({ epoch: 5n })),
-    crdtMaterializedRead: vi.fn(),
-    crdtRefusalCount: count,
-    crdtRefusalGet: vi.fn(async () => refusal),
-    crdtRefusalList: vi.fn(async () => ({ page: [refusal], isDone: true, continueCursor: "" })),
-    crdtRefusalRemove: vi.fn(async () => true),
+    mergeManifestRead: vi.fn(async () => ({ epoch: 5n })),
+    mergeMaterializedRead: vi.fn(),
+    mergeRefusalCount: count,
+    mergeRefusalGet: vi.fn(async () => refusal),
+    mergeRefusalList: vi.fn(async () => ({ page: [refusal], isDone: true, continueCursor: "" })),
+    mergeRefusalRemove: vi.fn(async () => true),
   };
   const backend = await openNativeFieldBackend(store as never, address, async () => undefined);
   const events: Array<{ type: string; value?: { dirty: boolean; refused: number } }> = [];
@@ -853,7 +853,7 @@ test("native field refusal recovery reads, removes, and publishes its durable co
 
   await backend.removeRefusal({ id: token(8, "cg_refused") });
 
-  expect(store.crdtRefusalRemove).toHaveBeenCalledWith({
+  expect(store.mergeRefusalRemove).toHaveBeenCalledWith({
     table: "documents",
     rowId: "documents:1",
     field: "body",
@@ -879,12 +879,12 @@ test("missing and dependent refusal removal do not publish a change", async () =
     cause: { code: "APPLICATION_REFUSED", message: "policy refused" },
   };
   const missing = {
-    crdtManifestRead: vi.fn(async () => ({ epoch: 5n })),
-    crdtMaterializedRead: vi.fn(),
-    crdtRefusalCount: vi.fn(async () => 0),
-    crdtRefusalGet: vi.fn(async () => null),
-    crdtRefusalList: vi.fn(),
-    crdtRefusalRemove: vi.fn(async () => false),
+    mergeManifestRead: vi.fn(async () => ({ epoch: 5n })),
+    mergeMaterializedRead: vi.fn(),
+    mergeRefusalCount: vi.fn(async () => 0),
+    mergeRefusalGet: vi.fn(async () => null),
+    mergeRefusalList: vi.fn(),
+    mergeRefusalRemove: vi.fn(async () => false),
   };
   const missingBackend = await openNativeFieldBackend(
     missing as never,
@@ -894,13 +894,13 @@ test("missing and dependent refusal removal do not publish a change", async () =
   const missingEvents: unknown[] = [];
   missingBackend.subscribe((event) => missingEvents.push(event));
   await missingBackend.removeRefusal({ id: token(8, "cg_refused") });
-  expect(missing.crdtRefusalRemove).not.toHaveBeenCalled();
+  expect(missing.mergeRefusalRemove).not.toHaveBeenCalled();
   expect(missingEvents).toEqual([]);
 
   const dependent = {
     ...missing,
-    crdtRefusalGet: vi.fn(async () => refusal),
-    crdtRefusalRemove: vi.fn(async () => {
+    mergeRefusalGet: vi.fn(async () => refusal),
+    mergeRefusalRemove: vi.fn(async () => {
       throw new Error("remove refusal descendants first");
     }),
   };
@@ -920,16 +920,16 @@ test("missing and dependent refusal removal do not publish a change", async () =
 
 test("storage exposes native primitives only when both are available", async () => {
   const capable = new StoreAdapter({
-    crdtFieldHasPending: vi.fn(async () => false),
-    crdtManifestRead: vi.fn(async () => ({ epoch: 2n })),
-    crdtMaterializedRead: vi.fn(async () => "null"),
-    crdtRefusalCount: vi.fn(async () => 0),
-    crdtRefusalGet: vi.fn(async () => null),
-    crdtRefusalList: vi.fn(async () => ({ page: [], isDone: true, continueCursor: "" })),
-    crdtRefusalRemove: vi.fn(async () => false),
-    crdtChangeList: vi.fn(async () => ({ page: [], isDone: true, continueCursor: "" })),
-    crdtFieldAuthorExecute: vi.fn(),
-    crdtFieldVisibilityEncode: vi.fn(),
+    mergeFieldHasPending: vi.fn(async () => false),
+    mergeManifestRead: vi.fn(async () => ({ epoch: 2n })),
+    mergeMaterializedRead: vi.fn(async () => "null"),
+    mergeRefusalCount: vi.fn(async () => 0),
+    mergeRefusalGet: vi.fn(async () => null),
+    mergeRefusalList: vi.fn(async () => ({ page: [], isDone: true, continueCursor: "" })),
+    mergeRefusalRemove: vi.fn(async () => false),
+    mergeChangeList: vi.fn(async () => ({ page: [], isDone: true, continueCursor: "" })),
+    mergeFieldAuthorExecute: vi.fn(),
+    mergeFieldVisibilityEncode: vi.fn(),
   } as never);
   expect(capable.nativeField).toBeDefined();
   const backend = await openNativeFieldBackend(
@@ -939,7 +939,7 @@ test("storage exposes native primitives only when both are available", async () 
   );
   expect(backend.epoch()).toBe(2n);
 
-  const incomplete = new StoreAdapter({ crdtManifestRead: vi.fn() } as never);
+  const incomplete = new StoreAdapter({ mergeManifestRead: vi.fn() } as never);
   expect(incomplete.nativeField).toBeUndefined();
 });
 
@@ -963,9 +963,9 @@ test("native field publication drives the local status, flush, and change bounda
   }));
   const backend = await openNativeFieldBackend(
     {
-      crdtManifestRead: vi.fn(async () => ({ epoch: 4n, version })),
-      crdtMaterializedRead: vi.fn(async () => materialized),
-      crdtFieldAuthorExecute: execute,
+      mergeManifestRead: vi.fn(async () => ({ epoch: 4n, version })),
+      mergeMaterializedRead: vi.fn(async () => materialized),
+      mergeFieldAuthorExecute: execute,
     } as never,
     address,
     apply,
@@ -1034,9 +1034,9 @@ test("native field fallback change callbacks begin after local publication settl
   }));
   const backend = await openNativeFieldBackend(
     {
-      crdtManifestRead: vi.fn(async () => ({ epoch: 4n, version: 1n })),
-      crdtMaterializedRead: vi.fn(async () => '"committed"'),
-      crdtFieldAuthorExecute: execute,
+      mergeManifestRead: vi.fn(async () => ({ epoch: 4n, version: 1n })),
+      mergeMaterializedRead: vi.fn(async () => '"committed"'),
+      mergeFieldAuthorExecute: execute,
     } as never,
     address,
     async () => undefined,
@@ -1067,8 +1067,8 @@ test("native fields publish committed remote imports and restores for their tabl
   let version = 1n;
   const backend = await openNativeFieldBackend(
     {
-      crdtManifestRead: vi.fn(async () => ({ epoch, version })),
-      crdtMaterializedRead: vi.fn(async () => materialized),
+      mergeManifestRead: vi.fn(async () => ({ epoch, version })),
+      mergeMaterializedRead: vi.fn(async () => materialized),
     } as never,
     address,
     async () => undefined,
@@ -1149,8 +1149,8 @@ test("native position capture sends canonical exact unsigned indexes", async () 
   const requests: Array<{ args: { index: string } }> = [];
   const backend = await openNativeFieldBackend(
     {
-      crdtManifestRead: vi.fn(async () => ({ epoch: 4n })),
-      crdtMaterializedRead: vi.fn(
+      mergeManifestRead: vi.fn(async () => ({ epoch: 4n })),
+      mergeMaterializedRead: vi.fn(
         async (_table: string, _rowId: string, _field: string, request: string) => {
           const parsed = JSON.parse(request) as { args: { index: string } };
           requests.push(parsed);
@@ -1181,8 +1181,8 @@ test("restore stales a text handle and a fresh handle uses the new epoch", async
   let epoch = 4n;
   const authorOpen = vi.fn();
   const native = {
-    crdtManifestRead: vi.fn(async () => ({ epoch, version: 1n })),
-    crdtMaterializedRead: vi.fn(
+    mergeManifestRead: vi.fn(async () => ({ epoch, version: 1n })),
+    mergeMaterializedRead: vi.fn(
       async (_table: string, _rowId: string, _field: string, request: string) => {
         const method = (JSON.parse(request) as { method: string }).method;
         if (method === "position.capture")
@@ -1191,7 +1191,7 @@ test("restore stales a text handle and a fresh handle uses the new epoch", async
         return JSON.stringify({ page: [], isDone: true, continueCursor: "" });
       },
     ),
-    crdtFieldAuthorOpen: authorOpen,
+    mergeFieldAuthorOpen: authorOpen,
   };
   const textAddress = { ...address, kind: "text" } as const;
   const backend = await openNativeFieldBackend(
@@ -1245,8 +1245,8 @@ test("native field subscriptions stop idempotently and close detaches committed 
     | undefined;
   const backend = await openNativeFieldBackend(
     {
-      crdtManifestRead: vi.fn(async () => ({ epoch: 4n })),
-      crdtMaterializedRead: vi.fn(async () => '"ready"'),
+      mergeManifestRead: vi.fn(async () => ({ epoch: 4n })),
+      mergeMaterializedRead: vi.fn(async () => '"ready"'),
     } as never,
     address,
     async () => undefined,
@@ -1313,7 +1313,7 @@ test("native field serializes manifest refreshes across consecutive remote trans
     .mockReturnValueOnce(first)
     .mockResolvedValueOnce({ epoch: 4n, version: 3n });
   const backend = await openNativeFieldBackend(
-    { crdtManifestRead: manifests, crdtMaterializedRead: vi.fn(async () => '"latest"') } as never,
+    { mergeManifestRead: manifests, mergeMaterializedRead: vi.fn(async () => '"latest"') } as never,
     address,
     async () => undefined,
     (listener) => {
@@ -1357,10 +1357,10 @@ test("visibility publication has an isolated authorized lifecycle", async () => 
   }));
   const backend = await openNativeFieldBackend(
     {
-      crdtManifestRead: vi.fn(async () => ({ epoch: 4n })),
-      crdtMaterializedRead: vi.fn(),
-      crdtFieldAuthorExecute: vi.fn(),
-      crdtFieldVisibilityEncode: encode,
+      mergeManifestRead: vi.fn(async () => ({ epoch: 4n })),
+      mergeMaterializedRead: vi.fn(),
+      mergeFieldAuthorExecute: vi.fn(),
+      mergeFieldVisibilityEncode: encode,
     },
     address,
     apply,

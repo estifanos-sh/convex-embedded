@@ -2,13 +2,13 @@
 
 use serde_json::{json, Value};
 use storage::{
-    CommitOptions, CommitPush, CrdtAuthorExecution, CrdtAuthorPlan, CrdtFieldAuthorRequest,
-    CrdtFieldDef, CrdtFieldKind, CrdtFieldManifest, CrdtMaterializedReadRequest, CrdtOp,
-    CrdtOperation, CrdtScalarSelector, CrdtToken, EmbeddedStore, IdMapping, IdMappingContent,
+    CommitOptions, CommitPush, MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest,
+    MergeFieldDef, MergeFieldKind, MergeFieldManifest, MergeMaterializedReadRequest, MergeOp,
+    MergeOperation, MergeScalarSelector, MergeToken, EmbeddedStore, IdMapping, IdMappingContent,
     MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
-fn store(name: &str, kind: CrdtFieldKind) -> EmbeddedStore {
+fn store(name: &str, kind: MergeFieldKind) -> EmbeddedStore {
     let path = storage::testkit::tmp_path(name);
     let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
         .expect("open plan test store");
@@ -20,7 +20,7 @@ fn store(name: &str, kind: CrdtFieldKind) -> EmbeddedStore {
                 name: "notes".to_owned(),
                 placement: TablePlacement::Replicated,
                 columns: Vec::new(),
-                crdt_fields: vec![CrdtFieldDef {
+                merge_fields: vec![MergeFieldDef {
                     field: "body".to_owned(),
                     kind,
                     optional: false,
@@ -32,7 +32,7 @@ fn store(name: &str, kind: CrdtFieldKind) -> EmbeddedStore {
         })
         .expect("setup plan test store");
     store
-        .crdt_manifest_write(&CrdtFieldManifest {
+        .merge_manifest_write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
@@ -59,8 +59,8 @@ fn store(name: &str, kind: CrdtFieldKind) -> EmbeddedStore {
     store
 }
 
-fn request(kind: CrdtFieldKind) -> CrdtFieldAuthorRequest {
-    CrdtFieldAuthorRequest {
+fn request(kind: MergeFieldKind) -> MergeFieldAuthorRequest {
+    MergeFieldAuthorRequest {
         table: "notes".to_owned(),
         row_id: "note-1".to_owned(),
         field: "body".to_owned(),
@@ -68,20 +68,20 @@ fn request(kind: CrdtFieldKind) -> CrdtFieldAuthorRequest {
     }
 }
 
-fn plan(mut value: Value) -> CrdtAuthorPlan {
+fn plan(mut value: Value) -> MergeAuthorPlan {
     if value.get("result").is_none() {
         value["result"] = json!({"type": "null"});
     }
-    CrdtAuthorPlan::from_json(&value.to_string()).expect("author plan JSON")
+    MergeAuthorPlan::from_json(&value.to_string()).expect("author plan JSON")
 }
 
-fn execute(store: &EmbeddedStore, kind: CrdtFieldKind, value: Value) -> CrdtAuthorExecution {
+fn execute(store: &EmbeddedStore, kind: MergeFieldKind, value: Value) -> MergeAuthorExecution {
     store
-        .crdt_field_author_execute(request(kind), plan(value))
+        .merge_field_author_execute(request(kind), plan(value))
         .expect("execute author plan")
 }
 
-fn operation_types(execution: &CrdtAuthorExecution) -> Vec<String> {
+fn operation_types(execution: &MergeAuthorExecution) -> Vec<String> {
     merge::decode_group(&execution.update)
         .expect("decode author plan frame")
         .operations
@@ -99,14 +99,14 @@ fn commit_update(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
     store
         .commit(
             WriteBatch {
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "notes".to_owned(),
                         document_id: "note-1".to_owned(),
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: CrdtOperation::MergeApply { update },
+                    operation: MergeOperation::MergeApply { update },
                 }],
                 ..WriteBatch::default()
             },
@@ -130,11 +130,11 @@ fn commit_update(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
 )]
 fn materialized(store: &EmbeddedStore, request: Value) -> Value {
     let result = store
-        .crdt_materialized_read(
+        .merge_materialized_read(
             "notes",
             "note-1",
             "body",
-            CrdtMaterializedReadRequest::from_json(&request.to_string())
+            MergeMaterializedReadRequest::from_json(&request.to_string())
                 .expect("materialized request"),
         )
         .expect("materialized read")
@@ -156,21 +156,21 @@ fn root_map_value(store: &EmbeddedStore, key: &str) -> Value {
 
 #[test]
 fn stateless_plan_requires_a_strict_commands_and_result_envelope() {
-    assert!(CrdtAuthorPlan::from_json(r#"{"commands":[]}"#).is_err());
+    assert!(MergeAuthorPlan::from_json(r#"{"commands":[]}"#).is_err());
     assert!(
-        CrdtAuthorPlan::from_json(r#"{"commands":[],"result":{"type":"null"},"extra":true}"#)
+        MergeAuthorPlan::from_json(r#"{"commands":[],"result":{"type":"null"},"extra":true}"#)
             .is_err()
     );
-    assert!(CrdtAuthorPlan::from_json(r#"{"commands":[],"result":{"type":"null"}}"#).is_ok());
+    assert!(MergeAuthorPlan::from_json(r#"{"commands":[],"result":{"type":"null"}}"#).is_ok());
 }
 
 #[test]
 fn stateless_plan_authors_each_declared_root_without_selecting_a_raw_kind() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x71; 16], [0x72; 16], [0x73; 16], [0x74; 16]]);
+    storage::testkit::set_merge_actor_draws(vec![[0x71; 16], [0x72; 16], [0x73; 16], [0x74; 16]]);
 
     let cases = [
         (
-            CrdtFieldKind::Doc,
+            MergeFieldKind::Doc,
             json!({"commands": [{
                 "type": "mapAssign",
                 "slot": 0,
@@ -181,7 +181,7 @@ fn stateless_plan_authors_each_declared_root_without_selecting_a_raw_kind() {
             "mapAssign",
         ),
         (
-            CrdtFieldKind::Text,
+            MergeFieldKind::Text,
             json!({"commands": [{
                 "type": "textInsert",
                 "slot": 0,
@@ -192,7 +192,7 @@ fn stateless_plan_authors_each_declared_root_without_selecting_a_raw_kind() {
             "textInsert",
         ),
         (
-            CrdtFieldKind::Count,
+            MergeFieldKind::Count,
             json!({"commands": [{
                 "type": "countAdd",
                 "slot": 0,
@@ -202,7 +202,7 @@ fn stateless_plan_authors_each_declared_root_without_selecting_a_raw_kind() {
             "countAdd",
         ),
         (
-            CrdtFieldKind::Set,
+            MergeFieldKind::Set,
             json!({"commands": [{
                 "type": "setAdd",
                 "slot": 0,
@@ -214,7 +214,7 @@ fn stateless_plan_authors_each_declared_root_without_selecting_a_raw_kind() {
     ];
 
     for (index, (kind, commands, expected)) in cases.into_iter().enumerate() {
-        let store = store(&format!("crdt-author-plan-root-{index}.db"), kind);
+        let store = store(&format!("merge-author-plan-root-{index}.db"), kind);
         let execution = execute(&store, kind, commands);
         assert_eq!(operation_types(&execution), [expected]);
     }
@@ -222,11 +222,11 @@ fn stateless_plan_authors_each_declared_root_without_selecting_a_raw_kind() {
 
 #[test]
 fn stateless_plan_stages_nothing_until_its_update_commits_through_the_mutation_queue() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x74; 16]]);
-    let store = store("crdt-author-plan-apply-queue.db", CrdtFieldKind::Doc);
+    storage::testkit::set_merge_actor_draws(vec![[0x74; 16]]);
+    let store = store("merge-author-plan-apply-queue.db", MergeFieldKind::Doc);
     let execution = execute(
         &store,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Doc,
         json!({"commands": [{
             "type": "mapAssign",
             "slot": 0,
@@ -238,7 +238,7 @@ fn stateless_plan_stages_nothing_until_its_update_commits_through_the_mutation_q
 
     assert_eq!(root_map_value(&store, "title"), Value::Null);
     assert!(store
-        .crdt_effect_page_read_after("notes", "note-1", "body", 7, None, 64)
+        .merge_effect_page_read_after("notes", "note-1", "body", 7, None, 64)
         .expect("read authored effects")
         .entries
         .is_empty());
@@ -251,14 +251,14 @@ fn stateless_plan_stages_nothing_until_its_update_commits_through_the_mutation_q
     store
         .commit(
             WriteBatch {
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "notes".to_owned(),
                         document_id: "note-1".to_owned(),
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: CrdtOperation::MergeApply {
+                    operation: MergeOperation::MergeApply {
                         update: execution.update.clone(),
                     },
                 }],
@@ -274,7 +274,7 @@ fn stateless_plan_stages_nothing_until_its_update_commits_through_the_mutation_q
                 true,
                 Some(CommitPush {
                     mutation_id: mutation_id.to_owned(),
-                    json: format!(r#"{{"mutationId":"{mutation_id}","commitSeq":0,"crdt":[]}}"#),
+                    json: format!(r#"{{"mutationId":"{mutation_id}","commitSeq":0,"merge":[]}}"#),
                     now_ms: 1,
                     after_images_commit_ts: false,
                 }),
@@ -284,7 +284,7 @@ fn stateless_plan_stages_nothing_until_its_update_commits_through_the_mutation_q
 
     assert_eq!(root_map_value(&store, "title")["value"], "durable");
     let effects = store
-        .crdt_effect_page_read_after("notes", "note-1", "body", 7, None, 64)
+        .merge_effect_page_read_after("notes", "note-1", "body", 7, None, 64)
         .expect("read committed effects")
         .entries;
     assert_eq!(effects.len(), 1);
@@ -302,11 +302,11 @@ fn stateless_plan_stages_nothing_until_its_update_commits_through_the_mutation_q
 
 #[test]
 fn stateless_plan_publishes_dynamic_text_and_marks_its_symbolic_scalar() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x75; 16]]);
-    let store = store("crdt-author-plan-symbolic-text.db", CrdtFieldKind::Doc);
+    storage::testkit::set_merge_actor_draws(vec![[0x75; 16]]);
+    let store = store("merge-author-plan-symbolic-text.db", MergeFieldKind::Doc);
     let execution = execute(
         &store,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Doc,
         json!({"commands": [
             {"type": "containerCreate", "slot": 0, "kind": "text"},
             {
@@ -362,11 +362,11 @@ fn stateless_plan_publishes_dynamic_text_and_marks_its_symbolic_scalar() {
 
 #[test]
 fn stateless_plan_resolves_sequence_and_tree_position_symbols_in_order() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x76; 16]]);
-    let store = store("crdt-author-plan-placement.db", CrdtFieldKind::Doc);
+    storage::testkit::set_merge_actor_draws(vec![[0x76; 16]]);
+    let store = store("merge-author-plan-placement.db", MergeFieldKind::Doc);
     let execution = execute(
         &store,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Doc,
         json!({"commands": [
             {"type": "containerCreate", "slot": 0, "kind": "sequence"},
             {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "sequence", "value": {"type": "container", "kind": "sequence", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
@@ -397,11 +397,11 @@ fn stateless_plan_resolves_sequence_and_tree_position_symbols_in_order() {
 
 #[test]
 fn stateless_plan_exposes_moved_sequence_and_tree_placements() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x7d; 16]]);
-    let store = store("crdt-author-plan-moved-placements.db", CrdtFieldKind::Doc);
+    storage::testkit::set_merge_actor_draws(vec![[0x7d; 16]]);
+    let store = store("merge-author-plan-moved-placements.db", MergeFieldKind::Doc);
     let execution = execute(
         &store,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Doc,
         json!({"commands": [
             {"type": "containerCreate", "slot": 0, "kind": "sequence"},
             {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "sequence", "value": {"type": "container", "kind": "sequence", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
@@ -478,12 +478,12 @@ fn stateless_plan_exposes_moved_sequence_and_tree_placements() {
 
 #[test]
 fn stateless_plan_rejects_wrong_root_container_parent_and_forward_symbols() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x77; 16], [0x78; 16], [0x79; 16], [0x7a; 16]]);
+    storage::testkit::set_merge_actor_draws(vec![[0x77; 16], [0x78; 16], [0x79; 16], [0x7a; 16]]);
 
-    let text = store("crdt-author-plan-wrong-root.db", CrdtFieldKind::Text);
+    let text = store("merge-author-plan-wrong-root.db", MergeFieldKind::Text);
     assert!(text
-        .crdt_field_author_execute(
-            request(CrdtFieldKind::Text),
+        .merge_field_author_execute(
+            request(MergeFieldKind::Text),
             plan(json!({"commands": [{
                 "type": "mapAssign",
                 "slot": 0,
@@ -494,10 +494,10 @@ fn stateless_plan_rejects_wrong_root_container_parent_and_forward_symbols() {
         )
         .is_err());
 
-    let container = store("crdt-author-plan-wrong-container.db", CrdtFieldKind::Doc);
+    let container = store("merge-author-plan-wrong-container.db", MergeFieldKind::Doc);
     assert!(container
-        .crdt_field_author_execute(
-            request(CrdtFieldKind::Doc),
+        .merge_field_author_execute(
+            request(MergeFieldKind::Doc),
             plan(json!({"commands": [
                 {"type": "containerCreate", "slot": 0, "kind": "text"},
                 {
@@ -512,10 +512,10 @@ fn stateless_plan_rejects_wrong_root_container_parent_and_forward_symbols() {
         )
         .is_err());
 
-    let parent = store("crdt-author-plan-wrong-parent.db", CrdtFieldKind::Doc);
+    let parent = store("merge-author-plan-wrong-parent.db", MergeFieldKind::Doc);
     assert!(parent
-        .crdt_field_author_execute(
-            request(CrdtFieldKind::Doc),
+        .merge_field_author_execute(
+            request(MergeFieldKind::Doc),
             plan(json!({"commands": [
                 {"type": "containerCreate", "slot": 0, "kind": "tree"},
                 {"type": "containerCreate", "slot": 1, "kind": "sequence"},
@@ -538,15 +538,15 @@ fn stateless_plan_rejects_wrong_root_container_parent_and_forward_symbols() {
         )
         .is_err());
 
-    let forward = store("crdt-author-plan-forward-symbol.db", CrdtFieldKind::Doc);
+    let forward = store("merge-author-plan-forward-symbol.db", MergeFieldKind::Doc);
     let unused = forward
-        .crdt_field_author_open(request(CrdtFieldKind::Doc))
+        .merge_field_author_open(request(MergeFieldKind::Doc))
         .expect("open lineage");
     drop(unused);
     let before = root_map_value(&forward, "title");
     assert!(forward
-        .crdt_field_author_execute(
-            request(CrdtFieldKind::Doc),
+        .merge_field_author_execute(
+            request(MergeFieldKind::Doc),
             plan(json!({"commands": [
                 {
                     "type": "mapAssign",
@@ -568,11 +568,11 @@ fn stateless_plan_rejects_wrong_root_container_parent_and_forward_symbols() {
     reason = "retained and invalid anchor proofs share one durable field lifecycle"
 )]
 fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_stale_ones() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x7b; 16], [0x7c; 16], [0x7d; 16]]);
-    let store = store("crdt-author-plan-retracted-anchor.db", CrdtFieldKind::Doc);
+    storage::testkit::set_merge_actor_draws(vec![[0x7b; 16], [0x7c; 16], [0x7d; 16]]);
+    let store = store("merge-author-plan-retracted-anchor.db", MergeFieldKind::Doc);
 
     let mut seed = store
-        .crdt_field_author_open(request(CrdtFieldKind::Doc))
+        .merge_field_author_open(request(MergeFieldKind::Doc))
         .expect("open seed author");
     let text = seed
         .create_container(merge::protocol::ContainerKind::Text)
@@ -580,30 +580,30 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
     seed.map_assign(
         None,
         "text",
-        storage::CrdtAuthorValue::Container {
+        storage::MergeAuthorValue::Container {
             id: text.id.clone(),
             kind: merge::protocol::ContainerKind::Text,
         },
     )
     .expect("publish text");
     let inserted = seed.text_insert(&text.id, None, "x").expect("insert text");
-    let encoded = store.crdt_field_author_encode(seed).expect("encode seed");
+    let encoded = store.merge_field_author_encode(seed).expect("encode seed");
     commit_update(&store, encoded.into_update(), "seed-text");
 
     let mut retract = store
-        .crdt_field_author_open(request(CrdtFieldKind::Doc))
+        .merge_field_author_open(request(MergeFieldKind::Doc))
         .expect("open retraction author");
     retract
         .text_retract(Some(&text.id), &inserted.scalars)
         .expect("retract text scalar");
     let encoded = store
-        .crdt_field_author_encode(retract)
+        .merge_field_author_encode(retract)
         .expect("encode scalar retraction");
     commit_update(&store, encoded.into_update(), "retract-text");
 
     let execution = execute(
         &store,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Doc,
         json!({"commands": [{
             "type": "textInsert",
             "slot": 0,
@@ -632,7 +632,7 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
 
     let before = execute(
         &store,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Doc,
         json!({"commands": [{
             "type": "textInsert",
             "slot": 0,
@@ -649,8 +649,8 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
 
     let mut unknown = inserted.scalars[0].clone();
     unknown.scalar_offset = 1;
-    let unknown_result = store.crdt_field_author_execute(
-        request(CrdtFieldKind::Doc),
+    let unknown_result = store.merge_field_author_execute(
+        request(MergeFieldKind::Doc),
         plan(json!({"commands": [{
             "type": "textInsert",
             "slot": 0,
@@ -671,15 +671,15 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
     let foreign_bytes = merge::token::encode_identity_token(&foreign_identity)
         .expect("foreign scalar operation token")
         .to_vec();
-    let foreign = CrdtScalarSelector {
-        operation_id: CrdtToken {
+    let foreign = MergeScalarSelector {
+        operation_id: MergeToken {
             key: merge::token::identity_token_key(&foreign_bytes),
             bytes: foreign_bytes,
         },
         scalar_offset: 0,
     };
-    let foreign_result = store.crdt_field_author_execute(
-        request(CrdtFieldKind::Doc),
+    let foreign_result = store.merge_field_author_execute(
+        request(MergeFieldKind::Doc),
         plan(json!({"commands": [{
             "type": "textInsert",
             "slot": 0,
@@ -700,15 +700,15 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
     let stale_bytes = merge::token::encode_identity_token(&stale_identity)
         .expect("stale scalar operation token")
         .to_vec();
-    let stale = CrdtScalarSelector {
-        operation_id: CrdtToken {
+    let stale = MergeScalarSelector {
+        operation_id: MergeToken {
             key: merge::token::identity_token_key(&stale_bytes),
             bytes: stale_bytes,
         },
         scalar_offset: 0,
     };
-    let stale_result = store.crdt_field_author_execute(
-        request(CrdtFieldKind::Doc),
+    let stale_result = store.merge_field_author_execute(
+        request(MergeFieldKind::Doc),
         plan(json!({"commands": [{
             "type": "textInsert",
             "slot": 0,
@@ -726,11 +726,11 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
 
 #[test]
 fn stateless_plan_executes_every_command_family_with_dense_slots() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x7e; 16]]);
-    let store = store("crdt-author-plan-families.db", CrdtFieldKind::Doc);
+    storage::testkit::set_merge_actor_draws(vec![[0x7e; 16]]);
+    let store = store("merge-author-plan-families.db", MergeFieldKind::Doc);
     let execution = execute(
         &store,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Doc,
         json!({"commands": [
             {"type":"containerCreate","slot":0,"kind":"register"},
             {"type":"mapAssign","slot":1,"target":{"type":"root"},"key":"register","value":{"type":"container","kind":"register","ref":{"type":"slot","slot":0,"output":"container"}}},
@@ -782,13 +782,13 @@ fn stateless_plan_executes_every_command_family_with_dense_slots() {
 
 #[test]
 fn stateless_plan_rolls_back_reservation_when_frame_finalization_fails() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x7f; 16], [0x80; 16]]);
+    storage::testkit::set_merge_actor_draws(vec![[0x7f; 16], [0x80; 16]]);
     let store = store(
-        "crdt-author-plan-atomic-finalization.db",
-        CrdtFieldKind::Doc,
+        "merge-author-plan-atomic-finalization.db",
+        MergeFieldKind::Doc,
     );
-    let failed = store.crdt_field_author_execute(
-        request(CrdtFieldKind::Doc),
+    let failed = store.merge_field_author_execute(
+        request(MergeFieldKind::Doc),
         plan(json!({"commands": [
             {"type":"containerCreate","slot":0,"kind":"text"}
         ]})),
@@ -796,7 +796,7 @@ fn stateless_plan_rolls_back_reservation_when_frame_finalization_fails() {
     assert!(failed.is_err());
     let execution = execute(
         &store,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Doc,
         json!({"commands": [
             {"type":"mapAssign","slot":0,"target":{"type":"root"},"key":"title","value":{"type":"string","value":"fresh"}}
         ]}),
@@ -815,14 +815,14 @@ fn stateless_plan_rolls_back_reservation_when_frame_finalization_fails() {
     reason = "the retained placement lifecycle needs one durable field"
 )]
 fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversable() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x81; 16], [0x82; 16], [0x83; 16], [0x84; 16]]);
+    storage::testkit::set_merge_actor_draws(vec![[0x81; 16], [0x82; 16], [0x83; 16], [0x84; 16]]);
     let store = store(
-        "crdt-author-plan-retained-placements.db",
-        CrdtFieldKind::Doc,
+        "merge-author-plan-retained-placements.db",
+        MergeFieldKind::Doc,
     );
 
     let mut seed = store
-        .crdt_field_author_open(request(CrdtFieldKind::Doc))
+        .merge_field_author_open(request(MergeFieldKind::Doc))
         .expect("open seed author");
     let sequence = seed
         .create_container(merge::protocol::ContainerKind::Sequence)
@@ -833,7 +833,7 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
     seed.map_assign(
         None,
         "sequence",
-        storage::CrdtAuthorValue::Container {
+        storage::MergeAuthorValue::Container {
             id: sequence.id.clone(),
             kind: merge::protocol::ContainerKind::Sequence,
         },
@@ -842,7 +842,7 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
     seed.map_assign(
         None,
         "tree",
-        storage::CrdtAuthorValue::Container {
+        storage::MergeAuthorValue::Container {
             id: tree.id.clone(),
             kind: merge::protocol::ContainerKind::Tree,
         },
@@ -860,7 +860,7 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
         .sequence_insert_at(
             Some(&sequence.id),
             &sequence_start,
-            storage::CrdtAuthorValue::String("old".to_owned()),
+            storage::MergeAuthorValue::String("old".to_owned()),
         )
         .expect("insert sequence element");
     let node = seed
@@ -868,7 +868,7 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
             &tree.id,
             None,
             None,
-            storage::CrdtAuthorValue::String("old".to_owned()),
+            storage::MergeAuthorValue::String("old".to_owned()),
         )
         .expect("insert tree node");
     let sibling = seed
@@ -876,15 +876,15 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
             &tree.id,
             None,
             Some(&node.id),
-            storage::CrdtAuthorValue::String("sibling".to_owned()),
+            storage::MergeAuthorValue::String("sibling".to_owned()),
         )
         .expect("insert tree sibling");
-    let seed = store.crdt_field_author_encode(seed).expect("encode seed");
+    let seed = store.merge_field_author_encode(seed).expect("encode seed");
     let seed_group = seed.group_id.clone();
     commit_update(&store, seed.into_update(), "retained-placement-seed");
 
     let mut retract = store
-        .crdt_field_author_open(request(CrdtFieldKind::Doc))
+        .merge_field_author_open(request(MergeFieldKind::Doc))
         .expect("open retraction author");
     retract
         .sequence_retract(Some(&sequence.id), &element.id)
@@ -893,18 +893,18 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
         .tree_retract(Some(&tree.id), &node.id)
         .expect("retract tree node");
     let retract = store
-        .crdt_field_author_encode(retract)
+        .merge_field_author_encode(retract)
         .expect("encode retractions");
     commit_update(&store, retract.into_update(), "retained-placement-retract");
 
     let hidden = store
-        .crdt_field_visibility_encode(request(CrdtFieldKind::Doc), &seed_group, false)
+        .merge_field_visibility_encode(request(MergeFieldKind::Doc), &seed_group, false)
         .expect("hide seed group");
     commit_update(&store, hidden.into_update(), "retained-placement-hide");
 
     let sequence_execution = execute(
         &store,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Doc,
         json!({"commands": [{
             "type": "sequenceInsert",
             "slot": 0,
@@ -917,7 +917,7 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
 
     let sequence_after = execute(
         &store,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Doc,
         json!({"commands": [{
             "type": "sequenceInsert",
             "slot": 0,
@@ -930,7 +930,7 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
 
     let tree_execution = execute(
         &store,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Doc,
         json!({"commands": [{
             "type": "treeInsert",
             "slot": 0,
@@ -944,7 +944,7 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
 
     let tree_before = execute(
         &store,
-        CrdtFieldKind::Doc,
+        MergeFieldKind::Doc,
         json!({"commands": [{
             "type": "treeInsert",
             "slot": 0,
@@ -956,8 +956,8 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
     );
     assert_eq!(operation_types(&tree_before), ["treeInsert"]);
 
-    let wrong_parent = store.crdt_field_author_execute(
-        request(CrdtFieldKind::Doc),
+    let wrong_parent = store.merge_field_author_execute(
+        request(MergeFieldKind::Doc),
         plan(json!({"commands": [{
             "type": "treeInsert",
             "slot": 0,

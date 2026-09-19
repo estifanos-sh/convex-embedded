@@ -7,10 +7,10 @@
         "deletes": []
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {
@@ -44,10 +44,10 @@
         "deletes": []
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [DocWrite { table: \"documents\", id: \"documents|1\", data: \"{\\\"title\\\":\\\"alpha\\\"}\", cols: [(\"slug\", Text(\"alpha\")), (\"rank\", Integer(7)), (\"absent\", Undefined), (\"empty\", Null)], creation_time: 1700000000000.5 }], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [DocWrite { table: \"documents\", id: \"documents|1\", data: \"{\\\"title\\\":\\\"alpha\\\"}\", cols: [(\"slug\", Text(\"alpha\")), (\"rank\", Integer(7)), (\"absent\", Undefined), (\"empty\", Null)], creation_time: 1700000000000.5 }], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [DocWrite { table: \"documents\", id: \"documents|1\", data: \"{\\\"title\\\":\\\"alpha\\\"}\", cols: [(\"slug\", Text(\"alpha\")), (\"rank\", Integer(7)), (\"absent\", Undefined), (\"empty\", Null)], creation_time: 1700000000000.5 }], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [DocWrite { table: \"documents\", id: \"documents|1\", data: \"{\\\"title\\\":\\\"alpha\\\"}\", cols: [(\"slug\", Text(\"alpha\")), (\"rank\", Integer(7)), (\"absent\", Undefined), (\"empty\", Null)], creation_time: 1700000000000.5 }], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {
@@ -78,10 +78,10 @@
         "deletes": []
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [DocWrite { table: \"documents\", id: \"documents|1\", data: \"{}\", cols: [], creation_time: 1.0 }, DocWrite { table: \"documents\", id: \"documents|2\", data: \"{}\", cols: [(\"at\", PendingCommitTs)], creation_time: 2.0 }], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [1], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [DocWrite { table: \"documents\", id: \"documents|1\", data: \"{}\", cols: [], creation_time: 1.0 }, DocWrite { table: \"documents\", id: \"documents|2\", data: \"{}\", cols: [(\"at\", PendingCommitTs)], creation_time: 2.0 }], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [1], commit_ts_local_field_writes: [] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [DocWrite { table: \"documents\", id: \"documents|1\", data: \"{}\", cols: [], creation_time: 1.0 }, DocWrite { table: \"documents\", id: \"documents|2\", data: \"{}\", cols: [(\"at\", PendingCommitTs)], creation_time: 2.0 }], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [1], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [DocWrite { table: \"documents\", id: \"documents|1\", data: \"{}\", cols: [], creation_time: 1.0 }, DocWrite { table: \"documents\", id: \"documents|2\", data: \"{}\", cols: [(\"at\", PendingCommitTs)], creation_time: 2.0 }], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [1], commit_ts_local_field_writes: [] }"
       }
     },
     {
@@ -155,10 +155,10 @@
         ]
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [], deletes: [DeleteIn { table: \"documents\", id: \"documents|1\" }], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [RowKey { table: \"documents\", document_id: \"documents|2\" }], data_only_ids: [RowKey { table: \"documents\", document_id: \"documents|3\" }], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [DeleteIn { table: \"documents\", id: \"documents|1\" }], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [RowKey { table: \"documents\", document_id: \"documents|2\" }], data_only_ids: [RowKey { table: \"documents\", document_id: \"documents|3\" }], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [DeleteIn { table: \"documents\", id: \"documents|1\" }], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [RowKey { table: \"documents\", document_id: \"documents|2\" }], data_only_ids: [RowKey { table: \"documents\", document_id: \"documents|3\" }], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [DeleteIn { table: \"documents\", id: \"documents|1\" }], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [RowKey { table: \"documents\", document_id: \"documents|2\" }], data_only_ids: [RowKey { table: \"documents\", document_id: \"documents|3\" }], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {
@@ -183,10 +183,10 @@
         ]
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [LocalFieldWrite { table: \"documents\", id: \"documents|1\", field: \"draft\", value: Object {\"body\": Array [Number(1), Null]} }, LocalFieldWrite { table: \"documents\", id: \"documents|2\", field: \"seenAt\", value: Number(0) }], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [1] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [LocalFieldWrite { table: \"documents\", id: \"documents|1\", field: \"draft\", value: Object {\"body\": Array [Number(1), Null]} }, LocalFieldWrite { table: \"documents\", id: \"documents|2\", field: \"seenAt\", value: Number(0) }], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [1] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [LocalFieldWrite { table: \"documents\", id: \"documents|1\", field: \"draft\", value: Object {\"body\": Array [Number(1), Null]} }, LocalFieldWrite { table: \"documents\", id: \"documents|2\", field: \"seenAt\", value: Number(0) }], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [1] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [LocalFieldWrite { table: \"documents\", id: \"documents|1\", field: \"draft\", value: Object {\"body\": Array [Number(1), Null]} }, LocalFieldWrite { table: \"documents\", id: \"documents|2\", field: \"seenAt\", value: Number(0) }], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [1] }"
       }
     },
     {
@@ -224,18 +224,18 @@
         ]
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [LocalFieldDelete { table: \"documents\", id: \"documents|1\", field: \"draft\" }], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [LocalFieldDelete { table: \"documents\", id: \"documents|1\", field: \"draft\" }], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [LocalFieldDelete { table: \"documents\", id: \"documents|1\", field: \"draft\" }], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [LocalFieldDelete { table: \"documents\", id: \"documents|1\", field: \"draft\" }], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {
-      "name": "every CRDT operation kind",
+      "name": "every merge operation kind",
       "batch": {
         "docWrites": [],
         "deletes": [],
-        "crdtOps": [
+        "mergeOps": [
           {
             "table": "documents",
             "id": "documents|1",
@@ -281,18 +281,18 @@
         ]
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"views\", seed: Some(Number(0)), operation: CountAdd { delta: 1.5 } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", seed: Some(Object {}), operation: MergeApply { update: [1, 2, 255] } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", seed: Some(Array []), operation: SetAdd { value_json: \"\\\"red\\\"\" } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", seed: Some(Array []), operation: SetDelete { value_json: \"\\\"blue\\\"\" } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", seed: Some(String(\"ab\")), operation: TextSplice { index: 2, delete: 1, insert: \"abc\" } }], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [MergeOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"views\", seed: Some(Number(0)), operation: CountAdd { delta: 1.5 } }, MergeOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", seed: Some(Object {}), operation: MergeApply { update: [1, 2, 255] } }, MergeOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", seed: Some(Array []), operation: SetAdd { value_json: \"\\\"red\\\"\" } }, MergeOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", seed: Some(Array []), operation: SetDelete { value_json: \"\\\"blue\\\"\" } }, MergeOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", seed: Some(String(\"ab\")), operation: TextSplice { index: 2, delete: 1, insert: \"abc\" } }], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"views\", seed: Some(Number(0)), operation: CountAdd { delta: 1.5 } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", seed: Some(Object {}), operation: MergeApply { update: [1, 2, 255] } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", seed: Some(Array []), operation: SetAdd { value_json: \"\\\"red\\\"\" } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", seed: Some(Array []), operation: SetDelete { value_json: \"\\\"blue\\\"\" } }, CrdtOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", seed: Some(String(\"ab\")), operation: TextSplice { index: 2, delete: 1, insert: \"abc\" } }], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [MergeOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"views\", seed: Some(Number(0)), operation: CountAdd { delta: 1.5 } }, MergeOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", seed: Some(Object {}), operation: MergeApply { update: [1, 2, 255] } }, MergeOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", seed: Some(Array []), operation: SetAdd { value_json: \"\\\"red\\\"\" } }, MergeOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"tags\", seed: Some(Array []), operation: SetDelete { value_json: \"\\\"blue\\\"\" } }, MergeOp { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", seed: Some(String(\"ab\")), operation: TextSplice { index: 2, delete: 1, insert: \"abc\" } }], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {
-      "name": "a CRDT operation missing its delta",
+      "name": "a merge operation missing its delta",
       "batch": {
         "docWrites": [],
         "deletes": [],
-        "crdtOps": [
+        "mergeOps": [
           {
             "table": "documents",
             "id": "documents|1",
@@ -305,15 +305,15 @@
         "error": "count.add missing delta"
       },
       "node": {
-        "error": "count.add CRDT op missing delta"
+        "error": "count.add merge op missing delta"
       }
     },
     {
-      "name": "a CRDT operation of an unknown kind",
+      "name": "a merge operation of an unknown kind",
       "batch": {
         "docWrites": [],
         "deletes": [],
-        "crdtOps": [
+        "mergeOps": [
           {
             "table": "documents",
             "id": "documents|1",
@@ -324,18 +324,18 @@
         ]
       },
       "mobile": {
-        "error": "invalid CRDT op kind count.subtract"
+        "error": "invalid merge op kind count.subtract"
       },
       "node": {
-        "error": "invalid CRDT op kind: count.subtract"
+        "error": "invalid merge op kind: count.subtract"
       }
     },
     {
-      "name": "a cleared CRDT restore",
+      "name": "a cleared merge restore",
       "batch": {
         "docWrites": [],
         "deletes": [],
-        "crdtRestores": [
+        "mergeRestores": [
           {
             "table": "documents",
             "id": "documents|1",
@@ -346,18 +346,18 @@
         ]
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [CrdtRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", kind: Text, clear: true, bytes: None, hash: None }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", kind: Text, clear: true, bytes: None, hash: None }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [CrdtRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", kind: Text, clear: true, bytes: None, hash: None }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", kind: Text, clear: true, bytes: None, hash: None }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {
-      "name": "a CRDT restore carrying checkpoint bytes",
+      "name": "a merge restore carrying checkpoint bytes",
       "batch": {
         "docWrites": [],
         "deletes": [],
-        "crdtRestores": [
+        "mergeRestores": [
           {
             "table": "documents",
             "id": "documents|1",
@@ -369,18 +369,18 @@
         ]
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [CrdtRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", kind: Doc, clear: false, bytes: Some([4, 5, 6]), hash: Some(\"sha256:checkpoint\") }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", kind: Doc, clear: false, bytes: Some([4, 5, 6]), hash: Some(\"sha256:checkpoint\") }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [CrdtRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", kind: Doc, clear: false, bytes: Some([4, 5, 6]), hash: Some(\"sha256:checkpoint\") }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"body\", kind: Doc, clear: false, bytes: Some([4, 5, 6]), hash: Some(\"sha256:checkpoint\") }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {
-      "name": "a cleared CRDT restore that also carries checkpoint bytes",
+      "name": "a cleared merge restore that also carries checkpoint bytes",
       "batch": {
         "docWrites": [],
         "deletes": [],
-        "crdtRestores": [
+        "mergeRestores": [
           {
             "table": "documents",
             "id": "documents|1",
@@ -393,18 +393,18 @@
         ]
       },
       "mobile": {
-        "error": "cleared CRDT restore cannot include checkpoint bytes"
+        "error": "cleared merge restore cannot include checkpoint bytes"
       },
       "node": {
-        "error": "cleared CRDT restore cannot include checkpoint bytes"
+        "error": "cleared merge restore cannot include checkpoint bytes"
       }
     },
     {
-      "name": "a CRDT restore missing its checkpoint bytes",
+      "name": "a merge restore missing its checkpoint bytes",
       "batch": {
         "docWrites": [],
         "deletes": [],
-        "crdtRestores": [
+        "mergeRestores": [
           {
             "table": "documents",
             "id": "documents|1",
@@ -415,18 +415,18 @@
         ]
       },
       "mobile": {
-        "error": "CRDT restore requires checkpoint bytes and hash"
+        "error": "merge restore requires checkpoint bytes and hash"
       },
       "node": {
-        "error": "CRDT restore requires checkpoint bytes and hash"
+        "error": "merge restore requires checkpoint bytes and hash"
       }
     },
     {
-      "name": "a CRDT restore of an unknown kind",
+      "name": "a merge restore of an unknown kind",
       "batch": {
         "docWrites": [],
         "deletes": [],
-        "crdtRestores": [
+        "mergeRestores": [
           {
             "table": "documents",
             "id": "documents|1",
@@ -440,15 +440,15 @@
         "error": "unknown variant `json`, expected one of `count`, `set`, `doc`, `text`"
       },
       "node": {
-        "error": "invalid CRDT restore kind: json"
+        "error": "invalid merge restore kind: json"
       }
     },
     {
-      "name": "a CRDT restore carrying a member neither binding declares",
+      "name": "a merge restore carrying a member neither binding declares",
       "batch": {
         "docWrites": [],
         "deletes": [],
-        "crdtRestores": [
+        "mergeRestores": [
           {
             "table": "documents",
             "id": "documents|1",
@@ -463,7 +463,7 @@
         "error": "unknown field `epoch`, expected one of `table`, `id`, `field`, `kind`, `clear`, `bytes`, `hash`"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [CrdtRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", kind: Text, clear: true, bytes: None, hash: None }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [MergeRestore { row: RowKey { table: \"documents\", document_id: \"documents|1\" }, field: \"title\", kind: Text, clear: true, bytes: None, hash: None }], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {
@@ -497,10 +497,10 @@
         ]
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [IdMapping { table: \"documents\", local_id: \"documents|1\", mapping: Local, created_time: 1, updated_time: 2 }, IdMapping { table: \"documents\", local_id: \"documents|2\", mapping: Mapped { convex_id: \"j5700000000000000000000000000000\" }, created_time: 3, updated_time: 4 }, IdMapping { table: \"documents\", local_id: \"documents|3\", mapping: Deleted { convex_id: None }, created_time: 5, updated_time: 6 }], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [IdMapping { table: \"documents\", local_id: \"documents|1\", mapping: Local, created_time: 1, updated_time: 2 }, IdMapping { table: \"documents\", local_id: \"documents|2\", mapping: Mapped { convex_id: \"j5700000000000000000000000000000\" }, created_time: 3, updated_time: 4 }, IdMapping { table: \"documents\", local_id: \"documents|3\", mapping: Deleted { convex_id: None }, created_time: 5, updated_time: 6 }], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [IdMapping { table: \"documents\", local_id: \"documents|1\", mapping: Local, created_time: 1, updated_time: 2 }, IdMapping { table: \"documents\", local_id: \"documents|2\", mapping: Mapped { convex_id: \"j5700000000000000000000000000000\" }, created_time: 3, updated_time: 4 }, IdMapping { table: \"documents\", local_id: \"documents|3\", mapping: Deleted { convex_id: None }, created_time: 5, updated_time: 6 }], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [IdMapping { table: \"documents\", local_id: \"documents|1\", mapping: Local, created_time: 1, updated_time: 2 }, IdMapping { table: \"documents\", local_id: \"documents|2\", mapping: Mapped { convex_id: \"j5700000000000000000000000000000\" }, created_time: 3, updated_time: 4 }, IdMapping { table: \"documents\", local_id: \"documents|3\", mapping: Deleted { convex_id: None }, created_time: 5, updated_time: 6 }], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {
@@ -555,10 +555,10 @@
         ]
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [ScheduledJob { job_id: \"job-1\", kind: Mutation, name: \"documents:write\", args: \"{}\", due_time: 10, state: Pending, created_time: 1, updated_time: 2 }, ScheduledJob { job_id: \"job-2\", kind: Action, name: \"documents:sync\", args: \"[]\", due_time: 20, state: Running { lease_until: 30 }, created_time: 3, updated_time: 4 }], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [ScheduledJob { job_id: \"job-1\", kind: Mutation, name: \"documents:write\", args: \"{}\", due_time: 10, state: Pending, created_time: 1, updated_time: 2 }, ScheduledJob { job_id: \"job-2\", kind: Action, name: \"documents:sync\", args: \"[]\", due_time: 20, state: Running { lease_until: 30 }, created_time: 3, updated_time: 4 }], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [ScheduledJob { job_id: \"job-1\", kind: Mutation, name: \"documents:write\", args: \"{}\", due_time: 10, state: Pending, created_time: 1, updated_time: 2 }, ScheduledJob { job_id: \"job-2\", kind: Action, name: \"documents:sync\", args: \"[]\", due_time: 20, state: Running { lease_until: 30 }, created_time: 3, updated_time: 4 }], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [ScheduledJob { job_id: \"job-1\", kind: Mutation, name: \"documents:write\", args: \"{}\", due_time: 10, state: Pending, created_time: 1, updated_time: 2 }, ScheduledJob { job_id: \"job-2\", kind: Action, name: \"documents:sync\", args: \"[]\", due_time: 20, state: Running { lease_until: 30 }, created_time: 3, updated_time: 4 }], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {
@@ -616,7 +616,7 @@
       "batch": {
         "docWrites": [],
         "deletes": [],
-        "crdtOnlyIds": [
+        "mergeOnlyIds": [
           {
             "table": "documents",
             "id": "documents|1"
@@ -625,10 +625,10 @@
         "pendingCommitTs": true
       },
       "mobile": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     },
     {
@@ -650,8 +650,8 @@
         "deletes": [],
         "localFieldWrites": null,
         "localFieldDeletes": null,
-        "crdtOps": null,
-        "crdtRestores": null,
+        "mergeOps": null,
+        "mergeRestores": null,
         "freshIds": null,
         "dataOnlyIds": null,
         "idMappings": null,
@@ -661,7 +661,7 @@
         "error": "invalid type: null, expected a sequence"
       },
       "node": {
-        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], crdt_ops: [], crdt_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
+        "value": "WriteBatch { doc_writes: [], deletes: [], local_field_writes: [], local_field_deletes: [], merge_ops: [], merge_restores: [], fresh_ids: [], data_only_ids: [], id_mappings: [], schedules: [], commit_ts_doc_writes: [], commit_ts_local_field_writes: [] }"
       }
     }
   ]

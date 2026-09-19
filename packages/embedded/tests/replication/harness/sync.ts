@@ -133,7 +133,7 @@ export async function runHostedDocumentsSync(
 
     const bodyMarker = `${createdTitle} body`;
     const bodyIndex = bodyBase.indexOf(bodyMarker) + bodyMarker.length;
-    if (bodyIndex < bodyMarker.length) throw new Error("Hosted CRDT body marker was not found.");
+    if (bodyIndex < bodyMarker.length) throw new Error("Hosted merge body marker was not found.");
     await hostedBodyWrite(pageA, (await hostedOne(pageA))._id, {
       index: bodyIndex,
       delete: 0,
@@ -143,7 +143,7 @@ export async function runHostedDocumentsSync(
     await waitForAllHostedBody(
       allPages,
       bodyA,
-      "device A CRDT body propagation",
+      "device A merge body propagation",
       timeoutMs,
       deviceNames,
     );
@@ -156,7 +156,7 @@ export async function runHostedDocumentsSync(
     await waitForAllHostedBody(
       allPages,
       bodyB,
-      "device B CRDT body propagation",
+      "device B merge body propagation",
       timeoutMs,
       deviceNames,
     );
@@ -340,7 +340,7 @@ function assertSnapshotRevision(
     entry.rev.deleted ||
     entry.rev.table !== "documents" ||
     entry.rev.rowId !== id ||
-    !entry.rev.crdt.some((field) => field.field === "body" && field.kind === "doc")
+    !entry.rev.merge.some((field) => field.field === "body" && field.kind === "doc")
   ) {
     throw new Error(`Snapshot revision has the wrong semantics: ${JSON.stringify(entry.rev)}`);
   }

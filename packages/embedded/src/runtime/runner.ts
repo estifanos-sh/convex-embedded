@@ -18,7 +18,7 @@ import { authService, createQueryExecutor, type RunOptions } from "./execute";
 import {
   openNativeFieldBackend,
   type FieldSettlementListener,
-  type OpenCrdtFieldBackend,
+  type OpenMergeFieldBackend,
 } from "./field";
 import { createStorageService } from "./file";
 import type { FunctionReference } from "./functions";
@@ -73,13 +73,13 @@ export type { RunOptions } from "./execute";
 export type RunnerOptions = CoreOptions;
 
 // fallow-ignore-next-line unused-type -- public runtime source surface
-export type { RunnerDevtoolsCrdtEffectRead } from "./devtools";
+export type { RunnerDevtoolsMergeEffectRead } from "./devtools";
 // fallow-ignore-next-line unused-type -- public runtime source surface
 export type { RunnerDevtoolsFunctionArg } from "./devtools";
 // fallow-ignore-next-line unused-type -- public runtime source surface
 export type { RunnerDevtoolsRuntime } from "./devtools";
 export type {
-  RunnerDevtoolsCrdtField,
+  RunnerDevtoolsMergeField,
   RunnerDevtoolsFunction,
   RunnerDevtoolsRequest,
   RunnerDevtoolsRows,
@@ -128,7 +128,7 @@ export interface Runner {
     read(table: string, id: string, field: string): Promise<ArrayBuffer | undefined>;
   };
   readonly field?: {
-    open: OpenCrdtFieldBackend;
+    open: OpenMergeFieldBackend;
     settled(rejected: boolean): void;
   };
   invalidate(changedTables: string[], source: "local" | "remote"): void;
@@ -310,10 +310,10 @@ export function createRunner(
           openNativeFieldBackend(
             {
               ...nativeField,
-              crdtFieldAuthorExecute: (request, plan) =>
+              mergeFieldAuthorExecute: (request, plan) =>
                 core.span(
                   "storage.author",
-                  async () => await nativeField.crdtFieldAuthorExecute(request, plan),
+                  async () => await nativeField.mergeFieldAuthorExecute(request, plan),
                 ),
             },
             address,
@@ -420,7 +420,7 @@ export function createRunner(
     },
     doc: {
       read: async (table, id, field) => {
-        const snapshot = (await store.crdt.materialize.read(table, id)).find(
+        const snapshot = (await store.merge.materialize.read(table, id)).find(
           (candidate) => candidate.field === field && candidate.kind === "doc",
         );
         return snapshot?.bytes;

@@ -1,9 +1,9 @@
 {
-  "contractId": "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229",
+  "contractId": "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd",
   "runtime": {
     "schemaHash": "schema-parity",
     "moduleGraphHash": "module-parity",
-    "contractId": "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229"
+    "contractId": "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd"
   },
   "requests": {
     "pull": [
@@ -13,7 +13,7 @@
           "request": {
             "kind": "identity",
             "contractIds": [
-              "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229"
+              "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd"
             ]
           }
         }
@@ -28,7 +28,7 @@
             "runtime": {
               "schemaHash": "schema-parity",
               "moduleGraphHash": "module-parity",
-              "contractId": "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229"
+              "contractId": "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd"
             }
           }
         }
@@ -43,7 +43,7 @@
             "runtime": {
               "schemaHash": "schema-parity",
               "moduleGraphHash": "module-parity",
-              "contractId": "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229"
+              "contractId": "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd"
             },
             "table": "documents",
             "rowId": "documents:1",
@@ -64,7 +64,7 @@
             "runtime": {
               "schemaHash": "schema-parity",
               "moduleGraphHash": "module-parity",
-              "contractId": "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229"
+              "contractId": "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd"
             },
             "table": "documents",
             "rowId": "documents:1",
@@ -84,7 +84,7 @@
             "runtime": {
               "schemaHash": "schema-parity",
               "moduleGraphHash": "module-parity",
-              "contractId": "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229"
+              "contractId": "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd"
             },
             "path": "/paginationOpts/cursor",
             "boundary": {
@@ -107,7 +107,7 @@
           "clientRuntime": {
             "schemaHash": "schema-parity",
             "moduleGraphHash": "module-parity",
-            "contractId": "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229"
+            "contractId": "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd"
           },
           "functionName": "documents:write",
           "args": { "title": "hello", "insertId": "local:1", "scheduleId": "local:schedule:1" },
@@ -124,7 +124,7 @@
               "table": "documents",
               "rowId": "documents:1",
               "plainHash": "plain:1",
-              "crdt": [{ "field": "body", "epoch": 2, "cursor": "cursor:1" }]
+              "merge": [{ "field": "body", "epoch": 2, "cursor": "cursor:1" }]
             },
             {
               "kind": "range",
@@ -152,7 +152,7 @@
             },
             { "content": "deleted", "table": "documents", "rowId": "documents:2" }
           ],
-          "crdt": [
+          "merge": [
             {
               "effectId": "effect:1",
               "actorId": "00000000000000000000000000000001",
@@ -197,7 +197,7 @@
             "runtime": {
               "schemaHash": "schema-parity",
               "moduleGraphHash": "module-parity",
-              "contractId": "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229"
+              "contractId": "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd"
             },
             "resultHash": "result:1",
             "inserts": [{ "mutationId": "mutation:1", "ordinal": 0, "table": "documents" }],
@@ -207,7 +207,7 @@
                 "table": "documents",
                 "rowId": "documents:1",
                 "plainHash": "plain:1",
-                "crdt": [{ "field": "body", "epoch": 2, "cursor": "cursor:1" }]
+                "merge": [{ "field": "body", "epoch": 2, "cursor": "cursor:1" }]
               },
               {
                 "kind": "range",
@@ -225,7 +225,7 @@
             "randomSeed": "seed:1",
             "schedules": [{ "mutationId": "mutation:1", "ordinal": 0 }],
             "uploads": [{ "mutationId": "mutation:1", "ordinal": 0 }],
-            "crdt": [
+            "merge": [
               {
                 "effectId": "effect:1",
                 "actorId": "00000000000000000000000000000001",
@@ -276,7 +276,7 @@
             "runtime": {
               "schemaHash": "schema-parity",
               "moduleGraphHash": "module-parity",
-              "contractId": "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229"
+              "contractId": "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd"
             }
           }
         }
@@ -293,7 +293,7 @@
           "runtime": {
             "schemaHash": "schema-parity",
             "moduleGraphHash": "module-parity",
-            "contractId": "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229"
+            "contractId": "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd"
           }
         }
       },
@@ -306,7 +306,7 @@
           "runtime": {
             "schemaHash": "schema-parity",
             "moduleGraphHash": "module-parity",
-            "contractId": "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229"
+            "contractId": "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd"
           }
         }
       }
@@ -315,7 +315,7 @@
   "responses": {
     "identity": {
       "identity": null,
-      "contractId": "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229"
+      "contractId": "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd"
     },
     "pull": {
       "live": {
@@ -329,7 +329,7 @@
             "fields": { "_id": "documents:1", "_creationTime": 1, "title": "hello", "count": 42 }
           }
         ],
-        "crdt": [
+        "merge": [
           {
             "table": "documents",
             "rowId": "documents:1",
@@ -393,7 +393,7 @@
         "schedules": [{ "ordinal": 0, "id": "schedule:1" }],
         "uploads": [{ "ordinal": 0, "url": "https://upload.example/1" }],
         "revisions": [{ "table": "documents", "rowId": "documents:1", "revId": "revision:1" }],
-        "crdt": [
+        "merge": [
           {
             "effectId": "effect:1",
             "table": "documents",
@@ -422,7 +422,7 @@
         "schedules": [],
         "uploads": [],
         "revisions": [],
-        "crdt": [],
+        "merge": [],
         "authoritative": []
       },
       {
@@ -433,7 +433,7 @@
         "schedules": [],
         "uploads": [],
         "revisions": [],
-        "crdt": [],
+        "merge": [],
         "authoritative": []
       },
       {
@@ -444,7 +444,7 @@
         "schedules": [],
         "uploads": [],
         "revisions": [],
-        "crdt": [],
+        "merge": [],
         "authoritative": []
       }
     ],
@@ -459,7 +459,7 @@
     {
       "name": "unknown-pull-field",
       "target": "pull",
-      "json": { "members": [], "changes": [], "crdt": [], "unexpected": true }
+      "json": { "members": [], "changes": [], "merge": [], "unexpected": true }
     },
     {
       "name": "unknown-checkpoint-field",
@@ -487,7 +487,7 @@
         "schedules": [],
         "uploads": [],
         "revisions": [],
-        "crdt": [],
+        "merge": [],
         "authoritative": [],
         "unexpected": true
       }
@@ -507,7 +507,7 @@
         "runtime": {
           "schemaHash": "schema-parity",
           "moduleGraphHash": "module-parity",
-          "contractId": "sha256:cd1ed920f306b6d6bdc8fb5e6a960d150ea4b9bff906b337ff982107f0d44229"
+          "contractId": "sha256:d21d904c0514db73dac5f9112763a8bfb048c0cd0d5f88cee6dfc930107414dd"
         }
       }
     },

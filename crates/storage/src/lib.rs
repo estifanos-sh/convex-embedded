@@ -15,7 +15,7 @@
 
 pub mod clock;
 pub mod contract;
-pub mod crdt;
+pub mod field;
 mod driver;
 pub mod error;
 /// The structural oracle: used by the in-flight `debug_assert` (debug builds) and by `testkit`
@@ -52,17 +52,17 @@ pub use contract::{
     CURRENT_WIRE_CONTRACT_ID, WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES, WIRE_ENDPOINT_PULL,
     WIRE_ENDPOINT_PUSH, WIRE_ENDPOINT_UPLOAD,
 };
-pub use crdt::{
-    CrdtAuthorExecution, CrdtAuthorPlan, CrdtAuthorValue, CrdtChangeAddress, CrdtChangeData,
-    CrdtChangeItem, CrdtChangeKind, CrdtChangeMapEntry, CrdtChangeOrigin, CrdtChangePage,
-    CrdtChangeScalar, CrdtChangeSequenceEntry, CrdtChangeTextRun, CrdtChangeTreeEntry,
-    CrdtChangeValueEntry, CrdtContainerKind, CrdtCreatedContainer, CrdtEncodedGroup,
-    CrdtFieldAuthorRequest, CrdtFieldDraft, CrdtGroupRejectionCode, CrdtMarkBoundaryAffinity,
-    CrdtMaterializedReadRequest, CrdtMaterializedReadResult, CrdtPositionAffinity,
-    CrdtPositionKind, CrdtPositionWrite, CrdtReadObjectEntry, CrdtReadValue, CrdtRecoveryCause,
-    CrdtRefusal, CrdtRefusalPage, CrdtRejection, CrdtScalarSelector, CrdtSequenceInsertion,
-    CrdtTextInsertion, CrdtTextMarkAffinity, CrdtToken, CrdtTokenizedChangePage, CrdtTreeInsertion,
-    CrdtVisibilityGroup,
+pub use field::{
+    MergeAuthorExecution, MergeAuthorPlan, MergeAuthorValue, MergeChangeAddress, MergeChangeData,
+    MergeChangeItem, MergeChangeKind, MergeChangeMapEntry, MergeChangeOrigin, MergeChangePage,
+    MergeChangeScalar, MergeChangeSequenceEntry, MergeChangeTextRun, MergeChangeTreeEntry,
+    MergeChangeValueEntry, MergeContainerKind, MergeCreatedContainer, MergeEncodedGroup,
+    MergeFieldAuthorRequest, MergeFieldDraft, MergeGroupRejectionCode, MergeMarkBoundaryAffinity,
+    MergeMaterializedReadRequest, MergeMaterializedReadResult, MergePositionAffinity,
+    MergePositionKind, MergePositionWrite, MergeReadObjectEntry, MergeReadValue, MergeRecoveryCause,
+    MergeRefusal, MergeRefusalPage, MergeRejection, MergeScalarSelector, MergeSequenceInsertion,
+    MergeTextInsertion, MergeTextMarkAffinity, MergeToken, MergeTokenizedChangePage, MergeTreeInsertion,
+    MergeVisibilityGroup,
 };
 pub use error::StorageError;
 
@@ -75,23 +75,23 @@ pub use store::EmbeddedStore;
 pub use types::{
     ArchivedRev, AuthoritativeApplyResult, AuthoritativeChange, AuthoritativeRow, BaseVersion,
     Bound, ColValue, ColumnDef, CommitChanges, CommitMutation, CommitOptions, CommitPush,
-    CommitResult, CommitSource, CountSpec, CrdtCheckpoint, CrdtCheckpointRef, CrdtEffect,
-    CrdtEffectCursor, CrdtEffectPage, CrdtEffectRecord, CrdtEffectStatus, CrdtFieldDef,
-    CrdtFieldKind, CrdtFieldManifest, CrdtMaterialization, CrdtObservation, CrdtOp, CrdtOperation,
-    CrdtProjectedValue, CrdtReadWitness, CrdtRemoteWrite, CrdtRepositoryIntent,
-    CrdtRepositoryIntentKind, CrdtRestore, CrdtWireOp, DeleteIn, DeleteResult, DirtyHeadDebug,
+    CommitResult, CommitSource, CountSpec, MergeCheckpoint, MergeCheckpointRef, MergeEffect,
+    MergeEffectCursor, MergeEffectPage, MergeEffectRecord, MergeEffectStatus, MergeFieldDef,
+    MergeFieldKind, MergeFieldManifest, MergeMaterialization, MergeObservation, MergeOp, MergeOperation,
+    MergeProjectedValue, MergeReadWitness, MergeRemoteWrite, MergeRepositoryIntent,
+    MergeRepositoryIntentKind, MergeRestore, MergeWireOp, DeleteIn, DeleteResult, DirtyHeadDebug,
     DocWrite, FileMetadata, FileStore, IdMapping, IdMappingContent, IndexDef, InsertRef,
     LocalFieldDef, LocalFieldDelete, LocalFieldWrite, MembershipRange, MigrationCandidate,
     MigrationStep, MutationCall, MutationRecord, MutationStatus, Order, OriginCursor, OriginKind,
     OriginPage, OriginRecord, Page, PendingUpload, PushEnvelope, PushOutcome, PushResponse,
     PushVerdict, RangeVersion, ReadBound, ReadEquality, ReadSpec, RejectionCode, RemoteBlob,
-    RemoteCrdtChange, RemoteCrdtCheckpoint, RemoteCrdtEffect, RemoteIdMapping, RemoteMember,
+    RemoteMergeChange, RemoteMergeCheckpoint, RemoteMergeEffect, RemoteIdMapping, RemoteMember,
     RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteRowTarget, RemoteScheduleMapping,
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
     RetainedRevision, RevFrontier, RevKey, RevLifecycle, RevState, RevisionCandidate,
     RevisionCheckpoint, RevisionCheckpointOperation, RevisionContent, RowChange, RowChangeOp,
     RowHead, RowKey, RuntimeWireIdentity, ScheduleRef, ScheduledFunctionKind, ScheduledJob,
-    ScheduledState, SettledCrdt, SettledInsert, SettledRevision, SettledSchedule, SettledUpload,
+    ScheduledState, SettledMerge, SettledInsert, SettledRevision, SettledSchedule, SettledUpload,
     StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease, UploadLeaseWrite, UploadRef,
     WriteBatch,
 };

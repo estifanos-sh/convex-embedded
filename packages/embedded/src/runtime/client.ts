@@ -99,7 +99,7 @@ import {
   type TextHandle,
   type TextOptions,
 } from "./field";
-import type { OpenCrdtFieldBackend } from "./field";
+import type { OpenMergeFieldBackend } from "./field";
 
 export type { ConvexEmbeddedSchema } from "../schema/define";
 export type {
@@ -784,7 +784,7 @@ export class EmbeddedClient {
     return this.closePromise;
   }
 
-  private field<T>(open: (backend: OpenCrdtFieldBackend) => Promise<T>): Promise<T> {
+  private field<T>(open: (backend: OpenMergeFieldBackend) => Promise<T>): Promise<T> {
     this.ensureOpen();
     return this.runner().then((runner) => {
       if (runner.field === undefined) {

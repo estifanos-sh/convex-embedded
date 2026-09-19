@@ -396,7 +396,7 @@ function seedFields(index: number): {
   title: string;
   updatedAt: number;
 } {
-  // `title` is the table's only CRDT text field, so the filler that makes the seeded store
+  // `title` is the table's only merge text field, so the filler that makes the seeded store
   // multi-megabyte has to ride there; `body` is a collaborative document and takes no string.
   const filler = "x".repeat(512);
   return {

@@ -2,31 +2,31 @@
 
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 
-import { crdtTailCell, crdtTailDepth } from "../../core/crdt";
-import type { EmbeddedDevtoolsCrdtField, EmbeddedDevtoolsSource } from "../../core/types";
+import { mergeTailCell, mergeTailDepth } from "../../core/merge";
+import type { EmbeddedDevtoolsMergeField, EmbeddedDevtoolsSource } from "../../core/types";
 import { copyButton } from "../components";
 import { badge, size, time } from "../dom";
 import { createViewSnapshot } from "../signal";
 
 const COLUMNS = ["Table", "Row", "Field", "Kind", "Tail", "Pending", "Rejected"];
 
-function key(field: EmbeddedDevtoolsCrdtField): string {
+function key(field: EmbeddedDevtoolsMergeField): string {
   return `${field.table}|${field.rowId}|${field.field}`;
 }
 
-function countText(field: EmbeddedDevtoolsCrdtField, value: number): string {
+function countText(field: EmbeddedDevtoolsMergeField, value: number): string {
   return field.effectRead.status === "unavailable" ? "?" : String(value);
 }
 
-function hasCounts(field: EmbeddedDevtoolsCrdtField): boolean {
+function hasCounts(field: EmbeddedDevtoolsMergeField): boolean {
   return field.effectRead.status !== "unavailable";
 }
 
-export function CrdtTab(props: { source: EmbeddedDevtoolsSource }) {
-  const snapshot = createViewSnapshot(props.source, "crdt");
+export function MergeTab(props: { source: EmbeddedDevtoolsSource }) {
+  const snapshot = createViewSnapshot(props.source, "merge");
   const [selected, setSelected] = createSignal("");
-  const crdt = createMemo(() => snapshot().crdt);
-  const fields = createMemo(() => crdt().fields);
+  const merge = createMemo(() => snapshot().merge);
+  const fields = createMemo(() => merge().fields);
   const field = createMemo(() => fields().find((entry) => key(entry) === selected()));
 
   createEffect(() => {
@@ -52,13 +52,13 @@ export function CrdtTab(props: { source: EmbeddedDevtoolsSource }) {
               when={fields().length > 0}
               fallback={<div class="ce-empty-state">No collaborative fields yet.</div>}
             >
-              <CrdtTable fields={fields()} selected={selected()} onSelect={setSelected} />
+              <MergeTable fields={fields()} selected={selected()} onSelect={setSelected} />
             </Show>
           </main>
           <Show when={field()}>
             {(entry) => (
               <aside class="ce-admin-detail">
-                <CrdtDetail field={entry()} />
+                <MergeDetail field={entry()} />
               </aside>
             )}
           </Show>
@@ -68,8 +68,8 @@ export function CrdtTab(props: { source: EmbeddedDevtoolsSource }) {
   );
 }
 
-function CrdtTable(props: {
-  fields: readonly EmbeddedDevtoolsCrdtField[];
+function MergeTable(props: {
+  fields: readonly EmbeddedDevtoolsMergeField[];
   onSelect: (id: string) => void;
   selected: string;
 }) {
@@ -93,7 +93,7 @@ function CrdtTable(props: {
               <td>{field.field}</td>
               <td>{badge(field.kind)}</td>
               <td class={hasCounts(field) && field.tail > 0 ? "ce-cell-warn" : "ce-cell-dim"}>
-                {crdtTailCell(field)}
+                {mergeTailCell(field)}
               </td>
               <td class={hasCounts(field) && field.pending > 0 ? "ce-cell-warn" : "ce-cell-dim"}>
                 {countText(field, field.pending)}
@@ -109,7 +109,7 @@ function CrdtTable(props: {
   );
 }
 
-function CrdtDetail(props: { field: EmbeddedDevtoolsCrdtField }) {
+function MergeDetail(props: { field: EmbeddedDevtoolsMergeField }) {
   return (
     <div>
       <div class="ce-detail-head">
@@ -135,7 +135,7 @@ function CrdtDetail(props: { field: EmbeddedDevtoolsCrdtField }) {
         <span>Checkpoint written</span>
         <span>{time(props.field.checkpoint?.createdTime)}</span>
         <span>Tail depth</span>
-        <span>{crdtTailDepth(props.field)}</span>
+        <span>{mergeTailDepth(props.field)}</span>
         <span>Tail bytes</span>
         <span>
           {props.field.effectRead.status === "unavailable" ? "?" : size(props.field.tailBytes)}

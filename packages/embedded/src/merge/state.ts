@@ -12,7 +12,7 @@ import {
   visibleOperationsFromGroups,
   type Container,
   type ContainerKind,
-  type CrdtScalar,
+  type MergeScalar,
   type Group,
   type Located,
   type Operation,
@@ -27,7 +27,7 @@ export type Scenario = {
 const field = <T>(operation: Operation, name: string): T => operation[name] as T;
 
 /** The diagnostic rendering used to compare scalars; equality is by these bytes, not by reference. */
-export const scalarKey = (value: CrdtScalar): string => {
+export const scalarKey = (value: MergeScalar): string => {
   switch (value.type) {
     case "null":
       return "null";
@@ -132,8 +132,8 @@ export const deriveCoverage = (scenario: Scenario): Coverage => {
         operation.type === "setAdd" &&
         field<string>(operation, "containerId") ===
           field<string>(source.operation, "containerId") &&
-        scalarKey(field<CrdtScalar>(operation, "value")) ===
-          scalarKey(field<CrdtScalar>(source.operation, "value"))
+        scalarKey(field<MergeScalar>(operation, "value")) ===
+          scalarKey(field<MergeScalar>(source.operation, "value"))
       ) {
         covered.push(operation.id);
       }
@@ -152,7 +152,7 @@ export const deriveCoverage = (scenario: Scenario): Coverage => {
   return coverage;
 };
 
-const valueReferencesAreActive = (value: CrdtScalar, active: ReadonlySet<string>): boolean => {
+const valueReferencesAreActive = (value: MergeScalar, active: ReadonlySet<string>): boolean => {
   if (value.type === "container") return active.has(value.containerId);
   if (value.type === "array") return value.items.every((i) => valueReferencesAreActive(i, active));
   if (value.type === "object") {
@@ -164,7 +164,7 @@ const valueReferencesAreActive = (value: CrdtScalar, active: ReadonlySet<string>
 const referencesAreActive = (operation: Operation, active: ReadonlySet<string>): boolean => {
   const containerId = field<string | undefined>(operation, "containerId");
   if (containerId !== undefined && !active.has(containerId)) return false;
-  const value = field<CrdtScalar | undefined>(operation, "value");
+  const value = field<MergeScalar | undefined>(operation, "value");
   return value === undefined ? true : valueReferencesAreActive(value, active);
 };
 

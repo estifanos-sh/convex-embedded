@@ -297,26 +297,26 @@ export async function readDisclosure(
   return { members, deletedMembers, unmapped, covered: coversSkeleton(entry, rows) };
 }
 
-export type CrdtFieldsByTable = ReadonlyMap<string, ReadonlySet<string>>;
+export type MergeFieldsByTable = ReadonlyMap<string, ReadonlySet<string>>;
 
 export async function outputAgrees(
   disclosure: Disclosure,
   outputIds: ReadonlySet<string>,
   store: RuntimeStorageReader,
-  crdtFields: CrdtFieldsByTable,
+  mergeFields: MergeFieldsByTable,
 ): Promise<boolean> {
   if (disclosure.unmapped > 0) return false;
   for (const member of disclosure.members) {
     if (
       !outputIds.has(member) &&
-      !(await optimistic(store, tableFromId(member) ?? "", member, crdtFields))
+      !(await optimistic(store, tableFromId(member) ?? "", member, mergeFields))
     ) {
       return false;
     }
   }
   for (const id of outputIds) {
     if (disclosure.members.has(id)) continue;
-    if (!(await optimistic(store, tableFromId(id) ?? "", id, crdtFields))) return false;
+    if (!(await optimistic(store, tableFromId(id) ?? "", id, mergeFields))) return false;
   }
   return true;
 }
@@ -325,11 +325,11 @@ export async function hasLocalOptimism(
   disclosure: Disclosure,
   outputIds: ReadonlySet<string>,
   store: RuntimeStorageReader,
-  crdtFields: CrdtFieldsByTable,
+  mergeFields: MergeFieldsByTable,
 ): Promise<boolean> {
   if (disclosure.deletedMembers.size > 0) return true;
   for (const id of outputIds) {
-    if (await optimistic(store, tableFromId(id) ?? "", id, crdtFields)) return true;
+    if (await optimistic(store, tableFromId(id) ?? "", id, mergeFields)) return true;
   }
   return false;
 }
@@ -338,14 +338,14 @@ async function optimistic(
   store: RuntimeStorageReader,
   table: string,
   id: string,
-  crdtFields: CrdtFieldsByTable,
+  mergeFields: MergeFieldsByTable,
 ): Promise<boolean> {
   const mapping = await store.id.read(table, id);
   if (mapping === undefined || mapping.mapping === "local") return true;
   const base = await store.doc.base?.read(table, id);
   if (base === undefined) return true;
   const current = await store.doc.read(table, id);
-  const omitted = crdtFields.get(table) ?? [];
+  const omitted = mergeFields.get(table) ?? [];
   return (await hashDocument(current ?? null, omitted)) !== (await hashDocument(base, omitted));
 }
 

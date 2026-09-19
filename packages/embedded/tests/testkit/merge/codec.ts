@@ -4,7 +4,7 @@ import {
   Refusal,
   refuse,
   readValue,
-  type CrdtValue,
+  type MergeValue,
   type ValueMeter,
 } from "../../../src/merge/value.js";
 import { readAuthored, type OperationType } from "../../../src/merge/operation.js";
@@ -18,7 +18,7 @@ export type ValueRejection =
   | "zeroActor";
 
 export type ValueResult =
-  | { readonly status: "valid"; readonly key: string; readonly value: CrdtValue }
+  | { readonly status: "valid"; readonly key: string; readonly value: MergeValue }
   | {
       readonly status: "rejected";
       readonly code: ValueRejection;
@@ -26,7 +26,7 @@ export type ValueResult =
     };
 
 /** The canonical spelling used for equality, map keys, and diagnostics. */
-export function canonicalKey(value: CrdtValue): string {
+export function canonicalKey(value: MergeValue): string {
   switch (value.kind) {
     case "null":
       return "null";

@@ -116,7 +116,7 @@ describe("mutation result normalization", () => {
     expect(local).toEqual({
       _id: { kind: "argument", table: "documents", path: "/id" },
       _creationTime: { kind: "argumentCreationTime", table: "documents", path: "/id" },
-      body: { kind: "crdt", table: "documents", field: "body" },
+      body: { kind: "merge", table: "documents", field: "body" },
       title: "kept",
     });
   });
@@ -161,7 +161,7 @@ describe("mutation result normalization", () => {
     ).toEqual({ url: { kind: "upload", mutationId: "mutation-1", ordinal: 0 } });
   });
 
-  test("normalizes declared CRDT materializations inside returned documents", () => {
+  test("normalizes declared merge materializations inside returned documents", () => {
     expect(
       normalizeMutationResult(
         { _id: "document-id", body: "merged text", title: "kept" },
@@ -175,7 +175,7 @@ describe("mutation result normalization", () => {
       ),
     ).toEqual({
       _id: { kind: "hosted", table: "documents", id: "document-id" },
-      body: { kind: "crdt", table: "documents", field: "body" },
+      body: { kind: "merge", table: "documents", field: "body" },
       title: "kept",
     });
   });

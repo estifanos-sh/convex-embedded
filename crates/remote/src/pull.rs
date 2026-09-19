@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use convex::Value;
-use storage::{CrdtFieldKind, RowChange, RowChangeOp, RuntimeWireIdentity};
+use storage::{MergeFieldKind, RowChange, RowChangeOp, RuntimeWireIdentity};
 
 use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
 
@@ -14,26 +14,26 @@ pub struct PullChange {
     pub plain_hash: String,
     /// The doc's current server revision token (the `revisions` head `revId`), stamped on each
     /// pulled `put` (§5 pull egress). The driver seeds the projection's `current_root_id` from it so
-    /// an imported row carries a rev base a conflict loser can adopt. Absent on a `del`/`crdt`.
+    /// an imported row carries a rev base a conflict loser can adopt. Absent on a `del`/`merge`.
     pub rev: Option<String>,
 }
 
-/// The app-row payload of a [`PullChange`]. CRDT bytes travel in the response's separate `crdt`
+/// The app-row payload of a [`PullChange`]. merge bytes travel in the response's separate `merge`
 /// collection so they can carry a checkpoint plus an ordered payload tail.
 #[derive(Debug, Clone, PartialEq)]
 pub enum PullChangeBody {
     Row(RowChange),
 }
 
-/// One carried CRDT op in the pull response (§1 `{ op:"crdt", table, id, field, kind, update }`). `update`
+/// One carried merge op in the pull response (§1 `{ op:"merge", table, id, field, kind, update }`). `update`
 /// is the raw canonical group bytes (Convex `$bytes` on the JSON wire) the client imports/merges into
 /// the field's local document — commutative, order-independent, never a conflict (§3).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct PullCrdt {
+pub struct PullMerge {
     pub table: String,
     pub id: String,
     pub field: String,
-    pub kind: CrdtFieldKind,
+    pub kind: MergeFieldKind,
     pub epoch: i64,
     /// The query did not disclose this field: the manifest names its epoch and kind so the
     /// replica can hold the field, and carries no checkpoint, cursor, or recent effects.
@@ -141,7 +141,7 @@ pub struct PullResultRow {
 pub struct PullPage {
     pub members: Vec<PullMember>,
     pub changes: Vec<PullChange>,
-    pub crdt: Vec<PullCrdt>,
+    pub merge: Vec<PullMerge>,
     pub result: Option<PullResult>,
 }
 
@@ -310,7 +310,7 @@ fn json_to_convex(value: &serde_json::Value) -> RemoteResult<Value> {
 /// ```json
 /// { "members": [...], "changes": [
 ///     { "op": "put", "table": "documents", "rowId": "..", "fields": { .. } }
-/// ], "crdt": [] }
+/// ], "merge": [] }
 /// ```
 pub fn decode(value: Value) -> RemoteResult<PullPage> {
     let Value::Object(fields) = value else {
@@ -320,7 +320,7 @@ pub fn decode(value: Value) -> RemoteResult<PullPage> {
     };
     if fields
         .keys()
-        .any(|key| !["members", "changes", "crdt", "result", "resultRows"].contains(&key.as_str()))
+        .any(|key| !["members", "changes", "merge", "result", "resultRows"].contains(&key.as_str()))
     {
         return Err(RemoteError::Protocol(
             "embedded:pull result contains unknown fields".to_owned(),
@@ -336,14 +336,14 @@ pub fn decode(value: Value) -> RemoteResult<PullPage> {
         .iter()
         .map(decode_change)
         .collect::<RemoteResult<Vec<_>>>()?;
-    let Some(Value::Array(crdt)) = fields.get("crdt") else {
+    let Some(Value::Array(merge)) = fields.get("merge") else {
         return Err(RemoteError::Protocol(
-            "embedded:pull crdt must be an array".to_owned(),
+            "embedded:pull merge must be an array".to_owned(),
         ));
     };
-    let crdt = crdt
+    let merge = merge
         .iter()
-        .map(decode_crdt)
+        .map(decode_merge)
         .collect::<RemoteResult<Vec<_>>>()?
         .into_iter()
         .flatten()
@@ -352,7 +352,7 @@ pub fn decode(value: Value) -> RemoteResult<PullPage> {
     Ok(PullPage {
         members,
         changes,
-        crdt,
+        merge,
         result,
     })
 }
@@ -471,35 +471,35 @@ fn decode_change(value: &Value) -> RemoteResult<PullChange> {
     })
 }
 
-fn decode_crdt(value: &Value) -> RemoteResult<Vec<PullCrdt>> {
+fn decode_merge(value: &Value) -> RemoteResult<Vec<PullMerge>> {
     let Value::Object(fields) = value else {
         return Err(RemoteError::Protocol(
-            "embedded:pull crdt entry must be an object".to_owned(),
+            "embedded:pull merge entry must be an object".to_owned(),
         ));
     };
     let string = |name: &'static str| {
         fields
             .get(name)
-            .ok_or_else(|| RemoteError::Protocol(format!("embedded:pull crdt missing {name}")))
+            .ok_or_else(|| RemoteError::Protocol(format!("embedded:pull merge missing {name}")))
             .and_then(|value| codec::expect_string(value, name))
     };
     let table = string("table")?;
     let id = string("rowId")?;
     let field = string("field")?;
     let kind_raw = string("kind")?;
-    let kind = CrdtFieldKind::parse_wire(&kind_raw).ok_or_else(|| {
-        RemoteError::Protocol(format!("embedded:pull crdt invalid kind {kind_raw}"))
+    let kind = MergeFieldKind::parse_wire(&kind_raw).ok_or_else(|| {
+        RemoteError::Protocol(format!("embedded:pull merge invalid kind {kind_raw}"))
     })?;
     let epoch = fields
         .get("epoch")
-        .ok_or_else(|| RemoteError::Protocol("embedded:pull crdt missing epoch".to_owned()))
+        .ok_or_else(|| RemoteError::Protocol("embedded:pull merge missing epoch".to_owned()))
         .and_then(|value| codec::expect_integral_number(value, "epoch"))?;
     let lazy = match fields.get("lazy") {
         None | Some(Value::Null) => false,
         Some(Value::Boolean(true)) => true,
         _ => {
             return Err(RemoteError::Protocol(
-                "embedded:pull crdt lazy is invalid".to_owned(),
+                "embedded:pull merge lazy is invalid".to_owned(),
             ));
         }
     };
@@ -512,17 +512,17 @@ fn decode_crdt(value: &Value) -> RemoteResult<Vec<PullCrdt>> {
         Some(Value::String(cursor)) if !cursor.is_empty() => Some(cursor.clone()),
         _ => {
             return Err(RemoteError::Protocol(
-                "embedded:pull crdt latestCursor is invalid".to_owned(),
+                "embedded:pull merge latestCursor is invalid".to_owned(),
             ));
         }
     };
     let recent = decode_recent(fields, latest_cursor.as_deref())?;
     if lazy && (checkpoint.is_some() || latest_cursor.is_some() || recent.is_some()) {
         return Err(RemoteError::Protocol(
-            "embedded:pull crdt lazy manifest carries history".to_owned(),
+            "embedded:pull merge lazy manifest carries history".to_owned(),
         ));
     }
-    Ok(vec![PullCrdt {
+    Ok(vec![PullMerge {
         table,
         id,
         field,
@@ -547,18 +547,18 @@ fn decode_recent(
                 Some(Value::String(cursor)) if !cursor.is_empty() => Some(cursor.clone()),
                 _ => {
                     return Err(RemoteError::Protocol(
-                        "embedded:pull crdt recent.after is invalid".to_owned(),
+                        "embedded:pull merge recent.after is invalid".to_owned(),
                     ));
                 }
             };
             let Some(Value::Array(entries)) = recent.get("effects") else {
                 return Err(RemoteError::Protocol(
-                    "embedded:pull crdt recent.effects must be an array".to_owned(),
+                    "embedded:pull merge recent.effects must be an array".to_owned(),
                 ));
             };
             let effects = entries
                 .iter()
-                .map(|entry| decode_effect(entry, "embedded:pull crdt recent effect"))
+                .map(|entry| decode_effect(entry, "embedded:pull merge recent effect"))
                 .collect::<RemoteResult<Vec<_>>>()?;
             if effects
                 .windows(2)
@@ -570,14 +570,14 @@ fn decode_recent(
                 || effects.last().map(|last| last.cursor.as_str()) != latest_cursor
             {
                 return Err(RemoteError::Protocol(
-                    "embedded:pull crdt recent window is not ordered up to the latest cursor"
+                    "embedded:pull merge recent window is not ordered up to the latest cursor"
                         .to_owned(),
                 ));
             }
             Ok(Some(PullRecent { after, effects }))
         }
         _ => Err(RemoteError::Protocol(
-            "embedded:pull crdt recent must be an object".to_owned(),
+            "embedded:pull merge recent must be an object".to_owned(),
         )),
     }
 }
@@ -912,7 +912,7 @@ mod tests {
                 { "plainHash": "h1", "op": "put", "table": "messages", "rowId": "m1", "fields": { "text": "hi" } },
                 { "plainHash": "h2", "op": "del", "table": "messages", "rowId": "m2" },
             ],
-            "crdt": [],
+            "merge": [],
         }))
         .unwrap();
         let page = decode(value).unwrap();
@@ -936,19 +936,19 @@ mod tests {
         let value = Value::try_from(serde_json::json!({
             "members": [{ "table": "documents", "rowId": "d1" }],
             "changes": [],
-            "crdt": [
+            "merge": [
                 { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
                   "epoch": 2, "lazy": true },
             ],
         }))
         .unwrap();
         let page = decode(value).unwrap();
-        assert!(page.crdt[0].lazy);
-        assert!(page.crdt[0].latest_cursor.is_none());
+        assert!(page.merge[0].lazy);
+        assert!(page.merge[0].latest_cursor.is_none());
 
         let carrying = Value::try_from(serde_json::json!({
             "members": [], "changes": [],
-            "crdt": [
+            "merge": [
                 { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
                   "epoch": 2, "lazy": true, "latestCursor": "cursor-9" },
             ],
@@ -962,7 +962,7 @@ mod tests {
         let value = Value::try_from(serde_json::json!({
             "members": [{ "table": "documents", "rowId": "d1" }],
             "changes": [],
-            "crdt": [
+            "merge": [
                 { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
                   "epoch": 2, "latestCursor": "cursor-9",
                   "recent": { "after": "cursor-7", "effects": [
@@ -973,7 +973,7 @@ mod tests {
         }))
         .unwrap();
         let page = decode(value).unwrap();
-        let recent = page.crdt[0].recent.as_ref().expect("recent window");
+        let recent = page.merge[0].recent.as_ref().expect("recent window");
         assert_eq!(recent.after.as_deref(), Some("cursor-7"));
         assert_eq!(
             recent
@@ -986,7 +986,7 @@ mod tests {
 
         let stale = Value::try_from(serde_json::json!({
             "members": [], "changes": [],
-            "crdt": [
+            "merge": [
                 { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
                   "epoch": 2, "latestCursor": "cursor-9",
                   "recent": { "after": null, "effects": [
@@ -1002,11 +1002,11 @@ mod tests {
     }
 
     #[test]
-    fn decode_reads_a_crdt_change() {
+    fn decode_reads_a_merge_change() {
         let value = Value::try_from(serde_json::json!({
             "members": [{ "table": "documents", "rowId": "d1" }],
             "changes": [],
-            "crdt": [
+            "merge": [
                 { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
                   "epoch": 2, "latestCursor": "cursor-9",
                   "checkpoint": { "id": "ready-1", "epoch": 2, "throughCursor": "cursor-8", "bytes": 2, "hash": "checkpoint-hash" } },
@@ -1015,20 +1015,20 @@ mod tests {
         .unwrap();
         let page = decode(value).unwrap();
         assert!(page.changes.is_empty());
-        assert_eq!(page.crdt.len(), 1);
-        let crdt = &page.crdt[0];
-        assert_eq!(crdt.table, "documents");
-        assert_eq!(crdt.id, "d1");
-        assert_eq!(crdt.field, "body");
-        assert_eq!(crdt.kind, CrdtFieldKind::Text);
-        assert_eq!(crdt.epoch, 2);
-        let checkpoint = crdt.checkpoint.as_ref().expect("checkpoint");
+        assert_eq!(page.merge.len(), 1);
+        let merge = &page.merge[0];
+        assert_eq!(merge.table, "documents");
+        assert_eq!(merge.id, "d1");
+        assert_eq!(merge.field, "body");
+        assert_eq!(merge.kind, MergeFieldKind::Text);
+        assert_eq!(merge.epoch, 2);
+        let checkpoint = merge.checkpoint.as_ref().expect("checkpoint");
         assert_eq!(checkpoint.id, "ready-1");
         assert_eq!(checkpoint.epoch, 2);
         assert_eq!(checkpoint.through_cursor.as_deref(), Some("cursor-8"));
         assert_eq!(checkpoint.bytes, 2);
         assert_eq!(checkpoint.hash, "checkpoint-hash");
-        assert_eq!(crdt.latest_cursor.as_deref(), Some("cursor-9"));
+        assert_eq!(merge.latest_cursor.as_deref(), Some("cursor-9"));
     }
 
     #[test]
@@ -1036,7 +1036,7 @@ mod tests {
         let value = Value::try_from(serde_json::json!({
             "members": [{ "table": "documents", "rowId": "d1" }],
             "changes": [],
-            "crdt": [
+            "merge": [
                 { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
                   "epoch": 2, "latestCursor": "cursor-9",
                   "checkpoint": { "id": "ready-1", "throughCursor": "cursor-8", "bytes": 2, "hash": "checkpoint-hash" } },
@@ -1123,7 +1123,7 @@ mod tests {
         let value = Value::try_from(serde_json::json!({
             "members": [{ "table": "documents", "rowId": "j57" }],
             "changes": [],
-            "crdt": [],
+            "merge": [],
             "result": { "latest": null, "total": 42 },
             "resultRows": [{ "path": "/latest", "table": "documents", "rowId": "j57" }],
         }))
@@ -1149,7 +1149,7 @@ mod tests {
         let value = Value::try_from(serde_json::json!({
             "members": [{ "table": "documents", "rowId": "j57" }],
             "changes": [],
-            "crdt": [],
+            "merge": [],
         }))
         .unwrap();
         assert_eq!(decode(value).unwrap().result, None);
@@ -1160,7 +1160,7 @@ mod tests {
         let value = Value::try_from(serde_json::json!({
             "members": [],
             "changes": [],
-            "crdt": [],
+            "merge": [],
             "result": 42,
         }))
         .unwrap();
@@ -1173,7 +1173,7 @@ mod tests {
     fn decode_rejects_a_result_without_membership() {
         let value = Value::try_from(serde_json::json!({
             "changes": [],
-            "crdt": [],
+            "merge": [],
         }))
         .unwrap();
         assert!(decode(value)
@@ -1183,18 +1183,18 @@ mod tests {
     }
 
     #[test]
-    fn decode_allows_a_crdt_cursor_without_a_checkpoint() {
+    fn decode_allows_a_merge_cursor_without_a_checkpoint() {
         let value = Value::try_from(serde_json::json!({
             "members": [{ "table": "documents", "rowId": "d1" }],
             "changes": [],
-            "crdt": [{
+            "merge": [{
                 "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
                 "epoch": 0, "latestCursor": "cursor-1",
             }],
         }))
         .unwrap();
         let page = decode(value).unwrap();
-        assert_eq!(page.crdt[0].latest_cursor.as_deref(), Some("cursor-1"));
-        assert!(page.crdt[0].checkpoint.is_none());
+        assert_eq!(page.merge[0].latest_cursor.as_deref(), Some("cursor-1"));
+        assert!(page.merge[0].checkpoint.is_none());
     }
 }

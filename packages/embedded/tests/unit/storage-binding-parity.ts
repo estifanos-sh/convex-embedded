@@ -57,7 +57,7 @@ describe("storage binding parity corpus", () => {
     );
   });
 
-  test("uses the production adapter for schema, commit values, and CRDT reads", async () => {
+  test("uses the production adapter for schema, commit values, and merge reads", async () => {
     let captured: Parameters<StoreBinding["commit"]>[0] | undefined;
     let setupSchema: Parameters<StoreBinding["setup"]>[0] | undefined;
     const binding = adapter({
@@ -71,14 +71,14 @@ describe("storage binding parity corpus", () => {
         captured = batch;
         return hydrate(corpus.commit.result);
       },
-      crdtManifestRead: async () => hydrate(corpus.crdt.manifest),
-      crdtEffectRead: async () => hydrate(corpus.crdt.effect),
-      crdtEffectPageRead: async () => ({
-        entries: [hydrate(corpus.crdt.effect)],
+      mergeManifestRead: async () => hydrate(corpus.merge.manifest),
+      mergeEffectRead: async () => hydrate(corpus.merge.effect),
+      mergeEffectPageRead: async () => ({
+        entries: [hydrate(corpus.merge.effect)],
         cursor: null,
         isDone: true,
       }),
-      crdtMaterializeRead: async () => hydrate(corpus.crdt.materialization),
+      mergeMaterializeRead: async () => hydrate(corpus.merge.materialization),
     });
     await binding.setup(corpus.schema);
     expect(setupSchema).toEqual(corpus.schema);
@@ -94,7 +94,7 @@ describe("storage binding parity corpus", () => {
         },
       ],
       deletes: [],
-      crdtOps: corpus.commit.batch.crdtOps.map((op: Record<string, unknown>) => {
+      mergeOps: corpus.commit.batch.mergeOps.map((op: Record<string, unknown>) => {
         const { seedJson, ...operation } = hydrate(op);
         return {
           ...operation,
@@ -102,7 +102,7 @@ describe("storage binding parity corpus", () => {
           update: hydrate(op.update),
         };
       }),
-      crdtRestores: corpus.commit.batch.crdtRestores.map((restore: unknown) => hydrate(restore)),
+      mergeRestores: corpus.commit.batch.mergeRestores.map((restore: unknown) => hydrate(restore)),
     } as Parameters<StoreAdapter["commit"]>[0]);
     expect(captured!.docWrites[0].cols).toMatchObject([
       { name: "rank", int: "9007199254740993" },
@@ -112,28 +112,28 @@ describe("storage binding parity corpus", () => {
     ]);
     expect(Object.is(captured!.docWrites[0].cols[1].real, -0)).toBe(true);
     expect(JSON.parse(captured!.docWrites[0].data)).toMatchObject(corpus.commit.encodedData);
-    expect(captured!.crdtOps![0]!).toMatchObject({ seedJson: '"before"' });
+    expect(captured!.mergeOps![0]!).toMatchObject({ seedJson: '"before"' });
     expect(commit).toMatchObject({ changedTables: ["documents"], commitSeq: 2, commitTs: 2n });
-    expect(commit.crdtOps?.[0]).toMatchObject({
+    expect(commit.mergeOps?.[0]).toMatchObject({
       actorId: "00000000000000000000000000000001",
       effectId: "effect:1",
       payload: "AQID",
     });
 
     await expect(
-      binding.crdt.manifest.read("documents", "documents:1", "body"),
+      binding.merge.manifest.read("documents", "documents:1", "body"),
     ).resolves.toMatchObject({
       epoch: 2,
       frontier: Uint8Array.from([1, 2]),
     });
     await expect(
-      binding.crdt.effect.read("documents", "documents:1", "body", "effect:1"),
+      binding.merge.effect.read("documents", "documents:1", "body", "effect:1"),
     ).resolves.toMatchObject({
       effectId: "effect:1",
       createdTime: 3,
       bytes: Uint8Array.from([1, 2, 3]),
     });
-    const [materialized] = await binding.crdt.materialize.read("documents", "documents:1");
+    const [materialized] = await binding.merge.materialize.read("documents", "documents:1");
     expect(materialized).toMatchObject({ field: "body", hash: "materialized:1" });
     expect(materialized.bytes).toBeInstanceOf(ArrayBuffer);
     expect(new Uint8Array(materialized.bytes)).toEqual(Uint8Array.from([1, 2]));
@@ -168,7 +168,7 @@ describe("storage binding parity corpus", () => {
     ],
   ])("rejects %s from a native binding", async (_name, mutate) => {
     const result = hydrate(corpus.commit.result);
-    mutate(result.crdtOps[0]);
+    mutate(result.mergeOps[0]);
     const binding = adapter({
       clear: async () => undefined,
       clockRead: () => 1,
@@ -177,14 +177,14 @@ describe("storage binding parity corpus", () => {
       commit: async () => result,
     });
     await expect(binding.commit({ deletes: [], docWrites: [] })).rejects.toThrow(
-      "CRDT wire operation actorId must be a nonzero lowercase 32-hex string",
+      "merge wire operation actorId must be a nonzero lowercase 32-hex string",
     );
   });
 
   test("preserves the native author, refusal, and change operations shared by Node and WASM", async () => {
     let authored: unknown;
     const execution = {
-      groupId: hydrate(corpus.crdt.refusal.id),
+      groupId: hydrate(corpus.merge.refusal.id),
       result: null,
       update: new Uint8Array(),
     };
@@ -193,51 +193,56 @@ describe("storage binding parity corpus", () => {
       clockRead: () => 1,
       close: async () => undefined,
       setup: async () => undefined,
-      crdtManifestRead: async () => undefined,
-      crdtMaterializeRead: async () => [],
-      crdtMaterializedRead: async () => undefined,
-      crdtFieldHasPending: async () => false,
-      crdtFieldAuthorExecute: (request, plan) => {
+      mergeManifestRead: async () => undefined,
+      mergeMaterializeRead: async () => [],
+      mergeMaterializedRead: async () => undefined,
+      mergeFieldHasPending: async () => false,
+      mergeFieldAuthorExecute: (request, plan) => {
         authored = request;
         expect(plan).toBe('{"commands":[],"result":{"type":"null"}}');
         return Promise.resolve(execution);
       },
-      crdtFieldVisibilityEncode: async () => ({}) as NativeVisibilityGroup,
-      crdtRefusalCount: async () => 1n,
-      crdtRefusalGet: async () => hydrate(corpus.crdt.refusal),
-      crdtRefusalList: async () => ({
-        page: [hydrate(corpus.crdt.refusal)],
+      mergeFieldVisibilityEncode: async () => ({}) as NativeVisibilityGroup,
+      mergeRefusalCount: async () => 1n,
+      mergeRefusalGet: async () => hydrate(corpus.merge.refusal),
+      mergeRefusalList: async () => ({
+        page: [hydrate(corpus.merge.refusal)],
         isDone: true,
         continueCursor: "cursor:1",
       }),
-      crdtRefusalRemove: async () => false,
-      crdtChangeList: async () => corpus.crdt.changePage,
+      mergeRefusalRemove: async () => false,
+      mergeChangeList: async () => corpus.merge.changePage,
     });
     const native = binding.nativeField!;
     await expect(
-      native.crdtFieldAuthorExecute!(
-        corpus.crdt.author,
+      native.mergeFieldAuthorExecute!(
+        corpus.merge.author,
         '{"commands":[],"result":{"type":"null"}}',
       ),
     ).resolves.toBe(execution);
-    expect(authored).toEqual(corpus.crdt.author);
+    expect(authored).toEqual(corpus.merge.author);
     await expect(
-      native.crdtRefusalGet!({
+      native.mergeRefusalGet!({
         table: "documents",
         rowId: "documents:1",
         field: "body",
-        id: hydrate(corpus.crdt.refusal.id),
+        id: hydrate(corpus.merge.refusal.id),
       }),
-    ).resolves.toMatchObject(hydrate(corpus.crdt.refusal));
+    ).resolves.toMatchObject(hydrate(corpus.merge.refusal));
     await expect(
-      native.crdtChangeList!({ table: "documents", rowId: "documents:1", field: "body", limit: 1 }),
-    ).resolves.toEqual(corpus.crdt.changePage);
-    await expect(
-      native.crdtRefusalRemove!({
+      native.mergeChangeList!({
         table: "documents",
         rowId: "documents:1",
         field: "body",
-        id: hydrate(corpus.crdt.refusal.id),
+        limit: 1,
+      }),
+    ).resolves.toEqual(corpus.merge.changePage);
+    await expect(
+      native.mergeRefusalRemove!({
+        table: "documents",
+        rowId: "documents:1",
+        field: "body",
+        id: hydrate(corpus.merge.refusal.id),
       }),
     ).resolves.toBe(false);
   });

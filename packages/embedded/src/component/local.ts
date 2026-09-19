@@ -1,8 +1,8 @@
 import type { ModuleMap } from "../runtime/runner";
 
 export const embeddedComponentModules: ModuleMap = {
-  crdt: async () => {
-    const { get, list, remove } = await import("./crdt");
+  merge: async () => {
+    const { get, list, remove } = await import("./merge");
     return { get, list, remove };
   },
   file: async () => {

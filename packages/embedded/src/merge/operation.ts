@@ -12,7 +12,7 @@ import {
   readBigint,
   readValue,
   refuse,
-  type CrdtValue,
+  type MergeValue,
   type ValueMeter,
 } from "./value.js";
 
@@ -66,14 +66,14 @@ export type AuthoredOperation =
       readonly visible: boolean;
     }
   | ({ readonly address: Uint8Array | null } & (
-      | { readonly type: "registerAssign" | "setAdd" | "setRetract"; readonly value: CrdtValue }
+      | { readonly type: "registerAssign" | "setAdd" | "setRetract"; readonly value: MergeValue }
       | { readonly type: "countAdd"; readonly delta: bigint }
-      | { readonly type: "mapAssign"; readonly key: Uint8Array; readonly value: CrdtValue }
+      | { readonly type: "mapAssign"; readonly key: Uint8Array; readonly value: MergeValue }
       | { readonly type: "mapRetract"; readonly key: Uint8Array }
       | {
           readonly type: "sequenceInsert";
           readonly after: Uint8Array | null;
-          readonly value: CrdtValue;
+          readonly value: MergeValue;
         }
       | {
           readonly type: "sequenceMove";
@@ -91,7 +91,7 @@ export type AuthoredOperation =
           readonly type: "textMarkAssign";
           readonly scalarIds: readonly Uint8Array[];
           readonly key: Uint8Array;
-          readonly value: CrdtValue;
+          readonly value: MergeValue;
           readonly affinity: number;
         }
       | {
@@ -104,7 +104,7 @@ export type AuthoredOperation =
           readonly type: "treeInsert";
           readonly parent: Uint8Array | null;
           readonly after: Uint8Array | null;
-          readonly value: CrdtValue;
+          readonly value: MergeValue;
         }
       | {
           readonly type: "treeMove";

@@ -15,7 +15,7 @@ interface QueryDefinition<DM extends GenericDataModel, Args extends PropertyVali
   args?: Args;
   returns?: Validator<Output, any, any>;
   visibility?: FunctionVisibility;
-  crdt?: Readonly<Record<string, readonly string[]>>;
+  merge?: Readonly<Record<string, readonly string[]>>;
   handler: (ctx: QueryCtx<DM>, args: ObjectType<Args>) => Output | Promise<Output>;
 }
 
@@ -23,7 +23,7 @@ interface MutationDefinition<DM extends GenericDataModel, Args extends PropertyV
   args?: Args;
   returns?: Validator<Output, any, any>;
   visibility?: FunctionVisibility;
-  crdt?: Readonly<Record<string, readonly string[]>>;
+  merge?: Readonly<Record<string, readonly string[]>>;
   handler: (ctx: MutationCtx<DM>, args: ObjectType<Args>) => Output | Promise<Output>;
 }
 
@@ -66,7 +66,7 @@ export function defineFunctions<DM extends GenericDataModel>(): Functions<DM> {
       args: def.args,
       returns: def.returns as GenericValidator | undefined,
       visibility: def.visibility,
-      crdt: def.crdt,
+      merge: def.merge,
       handler: def.handler as unknown as RegisteredQuery["handler"],
     });
   const mutation =
@@ -77,7 +77,7 @@ export function defineFunctions<DM extends GenericDataModel>(): Functions<DM> {
       args: def.args,
       returns: def.returns as GenericValidator | undefined,
       visibility: def.visibility,
-      crdt: def.crdt,
+      merge: def.merge,
       handler: def.handler as unknown as RegisteredMutation["handler"],
     });
   return {

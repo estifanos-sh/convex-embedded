@@ -111,7 +111,7 @@ impl EmbeddedStore {
         let Some(current) = self.read_rev_unlocked(&current_key)? else {
             return Ok(None);
         };
-        let archive_id = crate::crdt::archive_rev_id(&current.frontier);
+        let archive_id = crate::field::archive_rev_id(&current.frontier);
         self.rev_checkpoint_write_unlocked(
             &RevState {
                 key: RevKey {
@@ -306,7 +306,7 @@ impl EmbeddedStore {
         }
         let row = self.materialized_doc_row_unlocked(&key.row)?;
         let table = self.def(&key.row.table)?;
-        Ok(Some(crate::crdt::projection_to_state(
+        Ok(Some(crate::field::projection_to_state(
             &key.row,
             Some(table.as_ref()),
             row.as_deref(),

@@ -1,6 +1,6 @@
 import {
   committedBatch,
-  emptyCrdtStorage,
+  emptyMergeStorage,
   idStorage,
   mutationStorage,
 } from "../../testkit/storage";
@@ -406,7 +406,7 @@ export class BenchStorage implements RuntimeStorage {
     },
   };
 
-  readonly crdt = emptyCrdtStorage();
+  readonly merge = emptyMergeStorage();
 
   readonly key = {
     page: {

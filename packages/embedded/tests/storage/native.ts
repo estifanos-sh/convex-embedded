@@ -60,7 +60,7 @@ const rootSchema: StoreSchema = {
       placement: "replicated",
       columns: [],
       indexes: [],
-      crdtFields: [
+      mergeFields: [
         { field: "doc", kind: "doc", projection: { type: "object", value: {} } },
         { field: "text", kind: "text" },
         { field: "count", kind: "count" },
@@ -294,7 +294,7 @@ describe("native storage details", () => {
       },
       { changes: "omit", source: "remote" },
     );
-    await expect(store.crdt.manifest.read("roots", rowId, "doc")).resolves.toBeUndefined();
+    await expect(store.merge.manifest.read("roots", rowId, "doc")).resolves.toBeUndefined();
 
     const field = bindField(
       await openNativeFieldBackend(
@@ -305,7 +305,7 @@ describe("native storage details", () => {
       "map",
     );
     await expect(field.root.get({ key: "title" })).resolves.toBeNull();
-    await expect(store.crdt.manifest.read("roots", rowId, "doc")).resolves.toMatchObject({
+    await expect(store.merge.manifest.read("roots", rowId, "doc")).resolves.toMatchObject({
       epoch: 0,
       kind: "doc",
     });
@@ -331,7 +331,7 @@ describe("native storage details", () => {
           await writer.db.merge.apply("roots" as never, rowId as never, field, { update });
           const result = await store.commit(writer.toBatch());
           committed.push(
-            ...(result.crdtOps ?? []).map((operation) => ({
+            ...(result.mergeOps ?? []).map((operation) => ({
               kind: operation.kind,
               payload: operation.payload,
             })),
@@ -377,14 +377,14 @@ describe("native storage details", () => {
     ] as const) {
       expect(group.id.bytes.byteLength).toBeGreaterThan(0);
       expect(published).toHaveLength(1);
-      const manifest = await store.crdt.manifest.read("roots", rowId, field);
+      const manifest = await store.merge.manifest.read("roots", rowId, field);
       expect(manifest).toMatchObject({ kind });
       expect(committed).toHaveLength(1);
       expect(committed[0]).toMatchObject({ kind });
       expect(Uint8Array.from(Buffer.from(committed[0]!.payload, "base64"))).toEqual(
         new Uint8Array(published[0]!),
       );
-      expect(await store.crdt.value.read("roots", rowId, field)).toBeDefined();
+      expect(await store.merge.value.read("roots", rowId, field)).toBeDefined();
     }
     await docHandle.close();
     await textHandle.close();
@@ -446,7 +446,7 @@ describe("native storage details", () => {
       continueCursor: "",
     });
     await expect(
-      store.nativeField!.crdtRefusalRemove!({
+      store.nativeField!.mergeRefusalRemove!({
         table: "roots",
         rowId,
         field: "doc",
@@ -500,7 +500,7 @@ describe("native storage details", () => {
         const writer = createWriter(store, toSchema(rootSchema));
         await writer.db.merge.apply("roots" as never, rowId as never, "doc", { update });
         const result = await store.commit(writer.toBatch());
-        committed.push(...(result.crdtOps ?? []).map((operation) => operation.payload));
+        committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
       },
     );
     const doc = bindField(backend, "map");
@@ -587,7 +587,7 @@ describe("native storage details", () => {
       const writer = createWriter(store, toSchema(rootSchema));
       await writer.db.merge.apply("roots" as never, rowId as never, "doc", { update });
       const result = await store.commit(writer.toBatch());
-      committed.push(...(result.crdtOps ?? []).map((operation) => operation.payload));
+      committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
     };
     const doc = bindField(
       await openNativeFieldBackend(

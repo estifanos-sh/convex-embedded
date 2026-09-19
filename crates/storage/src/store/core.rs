@@ -111,7 +111,7 @@ impl EmbeddedStore {
             replica_id: Mutex::new(None),
             absent_mutations: Mutex::new(FxHashMap::default()),
             remote_state_cache: Mutex::new(FxHashMap::default()),
-            hydrated_field_cache: Mutex::new(crate::crdt::HydratedFieldCache::new(
+            hydrated_field_cache: Mutex::new(crate::field::HydratedFieldCache::new(
                 128,
                 8 * 1024 * 1024,
             )),
@@ -571,7 +571,7 @@ impl EmbeddedStore {
         generation: i64,
     ) -> Result<(), StorageError> {
         let prefix = format!("g{generation}__");
-        let repository = sql::bootstrap::crdt_repository_tables(generation);
+        let repository = sql::bootstrap::merge_repository_tables(generation);
         let replicas = sql::bootstrap::replica_table(generation);
         for table in self.read_tables()? {
             if table.starts_with(&prefix) && !repository.contains(&table) && table != replicas {
@@ -1010,11 +1010,11 @@ impl EmbeddedStore {
     /// of the transaction reads it from the cache; a rollback removes it again.
     pub(super) fn hydrated_field_stage_unlocked(
         &self,
-        manifest: &crate::types::CrdtFieldManifest,
-        doc: crate::crdt::CrdtField,
+        manifest: &crate::types::MergeFieldManifest,
+        doc: crate::field::MergeField,
         bytes: usize,
     ) {
-        let key = super::crdt_hydrated_field_key(manifest);
+        let key = super::merge_hydrated_field_key(manifest);
         lock(&self.hydrated_field_staged).push(key.clone());
         lock(&self.hydrated_field_cache).insert(key, doc, bytes);
     }
@@ -1071,12 +1071,12 @@ impl EmbeddedStore {
                 sql::ledger::clear_blobs(),
                 sql::revisions::clear_revs(),
                 sql::revisions::clear_dirty_heads(),
-                sql::crdt_state::clear_crdt_manifest(),
-                sql::crdt_state::clear_crdt_change_versions(),
-                sql::crdt_state::clear_crdt_refusals(),
-                sql::crdt_state::clear_crdt_effects(),
-                sql::crdt_state::clear_crdt_checkpoint(),
-                sql::crdt_state::clear_local_fields(),
+                sql::merge_state::clear_merge_manifest(),
+                sql::merge_state::clear_merge_change_versions(),
+                sql::merge_state::clear_merge_refusals(),
+                sql::merge_state::clear_merge_effects(),
+                sql::merge_state::clear_merge_checkpoint(),
+                sql::merge_state::clear_local_fields(),
                 sql::projections::clear_projections(),
                 sql::projections::clear_memberships(),
                 sql::projections::clear_results(),

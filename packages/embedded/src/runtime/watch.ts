@@ -384,7 +384,7 @@ export function createWatch(core: Core, query: QueryExecutor): Watch {
       disclosure.members.size > 0 && disclosure.covered ? entry.skeletonHash : undefined;
     const outputIds = visibleDocIds(value);
     const stands = disclosure.covered ? outputAgrees : hasLocalOptimism;
-    const defer = foreign || !(await stands(disclosure, outputIds, store, core.crdtFields));
+    const defer = foreign || !(await stands(disclosure, outputIds, store, core.mergeFields));
     if (!defer) return { value, cache: false };
     core.cache.entries.add(entry.key);
     core.cache.serves += 1;

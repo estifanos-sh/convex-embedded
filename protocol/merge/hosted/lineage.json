@@ -22,7 +22,7 @@
           "id": "row-1"
         }
       ],
-      "error": "CRDT settlement inserts must identify unique rows."
+      "error": "merge settlement inserts must identify unique rows."
     },
     {
       "name": "noncanonical insert ordinal",
@@ -33,7 +33,7 @@
           "id": "row-1"
         }
       ],
-      "error": "CRDT settlement insert ordinals must match their array positions."
+      "error": "merge settlement insert ordinals must match their array positions."
     }
   ],
   "expected": {

@@ -14,7 +14,7 @@ export type ReadWitness =
       table: string;
       rowId: string;
       plainHash: string;
-      crdt: Extract<BaseVersion, { id: string }>["crdt"];
+      merge: Extract<BaseVersion, { id: string }>["merge"];
     }
   | {
       kind: "range";
@@ -37,7 +37,7 @@ export function readWitness(base: BaseVersion): ReadWitness {
       table: base.table,
       rowId: base.id,
       plainHash: base.contentHash,
-      crdt: base.crdt,
+      merge: base.merge,
     };
   }
   return {
@@ -64,7 +64,7 @@ export async function resultHash(
   freshIds: Array<{ table: string; id: string }>,
   schedules: string[],
   uploads: string[],
-  crdtFields: ReadonlyMap<string, ReadonlySet<string>>,
+  mergeFields: ReadonlyMap<string, ReadonlySet<string>>,
 ): Promise<string> {
   const inserts = freshIds.map((fresh, ordinal) => ({ ...fresh, ordinal }));
   const inserted = new Set(freshIds.map((fresh) => fresh.id));
@@ -85,7 +85,7 @@ export async function resultHash(
       uploads,
       references,
       hostedIds,
-      crdtFields,
+      mergeFields,
       validatorIdValues(fn.args ?? fn.argsJson, args),
     ),
   );
@@ -98,7 +98,7 @@ function pointerRead(value: unknown, reference: ValidatorIdReference): string | 
 
 function wireAfterImage(table: TableDef | undefined, data: Record<string, unknown>): unknown {
   const omitted = [
-    ...(table?.crdtFields ?? []).map(({ field }) => field),
+    ...(table?.mergeFields ?? []).map(({ field }) => field),
     ...(table?.localFields ?? []).map(({ field }) => field),
   ];
   if (omitted.length === 0) return convexToJson(data as Value);
@@ -133,9 +133,9 @@ export function afterImages(
     | { content: "value"; table: string; rowId: string; value: unknown; creationTime: number }
     | { content: "deleted"; table: string; rowId: string }
   >();
-  const crdtOnly = new Set((batch.crdtOnlyIds ?? []).map((row) => `${row.table}\u0000${row.id}`));
+  const mergeOnly = new Set((batch.mergeOnlyIds ?? []).map((row) => `${row.table}\u0000${row.id}`));
   for (const docWrite of batch.docWrites) {
-    if (crdtOnly.has(`${docWrite.table}\u0000${docWrite.id}`)) continue;
+    if (mergeOnly.has(`${docWrite.table}\u0000${docWrite.id}`)) continue;
     candidates.set(`${docWrite.table}\u0000${docWrite.id}`, {
       content: "value",
       table: docWrite.table,
@@ -168,8 +168,8 @@ export function createReadSetCollector(): { tracker: ReadTracker; readSet(): Bas
           return;
         }
         if (base.version !== prior.version) return;
-        for (const witness of base.crdt) {
-          if (!prior.crdt.some(({ field }) => field === witness.field)) prior.crdt.push(witness);
+        for (const witness of base.merge) {
+          if (!prior.merge.some(({ field }) => field === witness.field)) prior.merge.push(witness);
         }
       },
       range: (range, members, memberHashes, membersHash, version) => {

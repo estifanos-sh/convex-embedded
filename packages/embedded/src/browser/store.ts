@@ -3,7 +3,7 @@ import type { RemoteTransportIngress } from "../storage/types";
 import { normalizeStorageError } from "../lib/error";
 
 interface WasmStoreBinding extends StoreBinding {
-  crdtFieldAuthorExecute(
+  mergeFieldAuthorExecute(
     request: BrowserFieldAuthorRequest,
     plan: string,
   ): BrowserNativeFieldExecution;
@@ -57,11 +57,11 @@ export class WasmStore extends StoreAdapter {
         : undefined;
   }
 
-  crdtFieldAuthorExecute(
+  mergeFieldAuthorExecute(
     request: BrowserFieldAuthorRequest,
     plan: string,
   ): BrowserNativeFieldExecution {
-    const executed = this.innerBinding.crdtFieldAuthorExecute(request, plan);
+    const executed = this.innerBinding.mergeFieldAuthorExecute(request, plan);
     return {
       groupId: {
         bytes: Uint8Array.from(executed.groupId.bytes),

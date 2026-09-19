@@ -17,7 +17,7 @@ export function normalizeMutationResult(
   uploads: readonly string[],
   idReferences: readonly ResultIdReference[],
   hostedIds: Readonly<Record<string, string>> = {},
-  crdtFields: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
+  mergeFields: ReadonlyMap<string, ReadonlySet<string>> = new Map(),
   argumentIds: readonly ResultArgumentId[] = [],
 ): unknown {
   const byId = new Map(inserts.map((insert) => [insert.id, insert]));
@@ -35,7 +35,7 @@ export function normalizeMutationResult(
     uploadOrdinals,
     new Map(idReferences.map((reference) => [reference.path, reference.table])),
     hostedIds,
-    crdtFields,
+    mergeFields,
     argumentIdsById,
     "",
     undefined,
@@ -52,15 +52,15 @@ function normalize(
   uploadOrdinals: ReadonlyMap<string, number>,
   idReferences: ReadonlyMap<string, string>,
   hostedIds: Readonly<Record<string, string>>,
-  crdtFields: ReadonlyMap<string, ReadonlySet<string>>,
+  mergeFields: ReadonlyMap<string, ReadonlySet<string>>,
   argumentIds: ReadonlyMap<string, ResultArgumentId>,
   path: string,
   document: ResultDocument | undefined,
 ): unknown {
   if (document !== undefined) {
     const field = documentField(document.path, path);
-    if (field !== undefined && crdtFields.get(document.table)?.has(field)) {
-      return { kind: "crdt", table: document.table, field };
+    if (field !== undefined && mergeFields.get(document.table)?.has(field)) {
+      return { kind: "merge", table: document.table, field };
     }
   }
   if (typeof value === "string") {
@@ -95,7 +95,7 @@ function normalize(
         uploadOrdinals,
         idReferences,
         hostedIds,
-        crdtFields,
+        mergeFields,
         argumentIds,
         `${path}/${index}`,
         document,
@@ -134,7 +134,7 @@ function normalize(
               uploadOrdinals,
               idReferences,
               hostedIds,
-              crdtFields,
+              mergeFields,
               argumentIds,
               `${path}/${pointerPart(key)}`,
               currentDocument,

@@ -3,7 +3,7 @@ import type { UserIdentity } from "convex/server";
 import { EmbeddedClosedError, EmbeddedError } from "../lib/error";
 import type { DiagnosticEventListener, EmbeddedRemoteEvent } from "../runtime/events";
 import type { FunctionReference } from "../runtime/functions";
-import type { OpenCrdtFieldBackend } from "../runtime/field";
+import type { OpenMergeFieldBackend } from "../runtime/field";
 import type {
   Runner,
   RunnerDevtoolsRequest,
@@ -91,7 +91,7 @@ export class BrowserLifecycleRunner implements Runner {
   };
 
   readonly field = {
-    open: async (...args: Parameters<OpenCrdtFieldBackend>) =>
+    open: async (...args: Parameters<OpenMergeFieldBackend>) =>
       await this.current().field.open(...args),
     settled: (rejected: boolean) => {
       if (this.closed || this.suspended) return;

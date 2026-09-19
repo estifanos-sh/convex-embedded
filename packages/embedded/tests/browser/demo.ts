@@ -226,7 +226,7 @@ describe("browser demo durability", () => {
     const context = JSON.stringify(diagnostics, null, 2);
     const failures = [...diagnostics.firstFailures, ...diagnostics.secondFailures];
     expect(
-      failures.filter((failure) => /group|CRDT|invalidated/i.test(failure)),
+      failures.filter((failure) => /group|merge|invalidated/i.test(failure)),
       context,
     ).toEqual([]);
     for (const line of [...firstLines, ...secondLines]) {
@@ -235,7 +235,7 @@ describe("browser demo durability", () => {
     }
     for (const page of [first, second]) {
       const probe = await readDemoProbe(page);
-      expect(probe.errors.filter((error) => /group|CRDT|invalidated/i.test(error))).toEqual([]);
+      expect(probe.errors.filter((error) => /group|merge|invalidated/i.test(error))).toEqual([]);
       expectSettled(probe);
     }
     await expectNoLoss(first, id);

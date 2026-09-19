@@ -571,8 +571,8 @@ fn seeded_vals(rows: usize) -> EmbeddedStore {
     store
         .commit(
             WriteBatch {
-                crdt_ops: Vec::new(),
-                crdt_restores: vec![],
+                merge_ops: Vec::new(),
+                merge_restores: vec![],
                 local_field_writes: vec![],
                 local_field_deletes: vec![],
                 doc_writes,
@@ -599,7 +599,7 @@ fn page_spec(page_size: usize) -> ReadSpec {
         page_size: Some(page_size),
         cursor: None,
         resume_after_key: None,
-        crdt: None,
+        merge: None,
     }
 }
 

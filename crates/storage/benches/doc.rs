@@ -19,7 +19,7 @@ fn schema() -> StoreSchema {
                 name: "v".into(),
                 field: None,
             }],
-            crdt_fields: vec![],
+            merge_fields: vec![],
             document: None,
             indexes: vec![IndexDef {
                 name: "by_v".into(),
@@ -56,8 +56,8 @@ fn batch_from(store: &EmbeddedStore, rows: usize, start: usize) -> WriteBatch {
         .map(|i| doc_write_from(store, start + i))
         .collect();
     WriteBatch {
-        crdt_ops: Vec::new(),
-        crdt_restores: vec![],
+        merge_ops: Vec::new(),
+        merge_restores: vec![],
         doc_writes,
         local_field_writes: vec![],
         local_field_deletes: vec![],
@@ -96,8 +96,8 @@ fn fresh_batch_from(store: &EmbeddedStore, rows: usize, start: usize) -> WriteBa
 
 fn rewrite_batch(store: &EmbeddedStore, value: usize, data_only: bool) -> WriteBatch {
     WriteBatch {
-        crdt_ops: Vec::new(),
-        crdt_restores: vec![],
+        merge_ops: Vec::new(),
+        merge_restores: vec![],
         doc_writes: vec![DocWrite {
             table: "vals".into(),
             id: "hot-row".into(),

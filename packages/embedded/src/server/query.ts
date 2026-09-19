@@ -25,7 +25,7 @@ import {
   type GenericId,
 } from "convex/values";
 
-import { pullChangeValidator, pullCrdtValidator, resultRowValidator } from "../component/model";
+import { pullChangeValidator, pullMergeValidator, resultRowValidator } from "../component/model";
 import { canonicalJson, hashDocument } from "../lib/hash";
 import {
   EMBEDDED_PROTOCOL_MISMATCH,
@@ -39,7 +39,7 @@ import {
   assertReplicatedTable,
   type EmbeddedSchemaPlacements,
 } from "../schema/define";
-import { withEmptyCrdtValues } from "../schema/field";
+import { withEmptyMergeValues } from "../schema/field";
 import { capability } from "../schema/document";
 import type { WireContractId } from "../contract/wire";
 import {
@@ -49,11 +49,11 @@ import {
   type HostedReader,
   type Projection,
 } from "./hosted";
-import { embeddedFieldMeta, type EmbeddedCrdtKind } from "../schema/meta";
+import { embeddedFieldMeta, type EmbeddedMergeKind } from "../schema/meta";
 import {
   disclosedFields,
   guardDisclosure,
-  hidesCrdtFields,
+  hidesMergeFields,
   normalizeDisclosure,
   type DisclosureMap,
 } from "../schema/disclosure";
@@ -75,7 +75,7 @@ export type FunctionManifest = Record<
       kind: "query" | "mutation" | "action";
       placement: "replicated" | "remote";
       visibility: "public" | "internal";
-      crdt?: QueryCrdtDisclosure;
+      merge?: QueryMergeDisclosure;
     }
   >
 >;
@@ -83,9 +83,9 @@ export type QueryRow = {
   table: string;
   rowId: string;
   fields: unknown;
-  crdtFields: string[];
+  mergeFields: string[];
   /**
-   * The CRDT fields the query disclosed, when narrower than `crdtFields`. A field outside it is
+   * The merge fields the query disclosed, when narrower than `mergeFields`. A field outside it is
    * replicated as a manifest only: its epoch and kind travel, its history and its live cursor do
    * not, so a keystroke in it never re-executes this query.
    */
@@ -124,7 +124,7 @@ type QueryTransportResult =
       reason: "foreign" | "hosted" | "internal" | "cycle";
     };
 
-export type QueryCrdtDisclosure = DisclosureMap;
+export type QueryMergeDisclosure = DisclosureMap;
 
 export type EmbeddedQueryBuilder<
   DataModel extends GenericDataModel,
@@ -138,14 +138,14 @@ export type EmbeddedQueryBuilder<
 >(func: {
   args?: ArgsValidator;
   returns?: ReturnsValidator;
-  crdt?: QueryCrdtDisclosure;
+  merge?: QueryMergeDisclosure;
   handler: (ctx: GenericQueryCtx<DataModel>, ...args: OneOrZeroArgs) => ReturnValue;
 }) => RegisteredQuery<Visibility, ArgsArrayToObject<OneOrZeroArgs>, ReturnValue>;
 
 type QueryDefinition = {
   args?: PropertyValidators | GenericValidator;
   returns?: PropertyValidators | GenericValidator;
-  crdt?: QueryCrdtDisclosure;
+  merge?: QueryMergeDisclosure;
   handler: (ctx: GenericQueryCtx<GenericDataModel>, args: Record<string, unknown>) => unknown;
 };
 
@@ -180,7 +180,7 @@ const trackedRowValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   fields: v.any(),
-  crdtFields: v.array(v.string()),
+  mergeFields: v.array(v.string()),
   disclosedFields: v.optional(v.array(v.string())),
 });
 
@@ -205,7 +205,7 @@ const transportResultValidator = v.union(
 const liveResultValidator = v.object({
   members: v.array(v.object({ table: v.string(), rowId: v.string() })),
   changes: v.array(pullChangeValidator),
-  crdt: v.array(pullCrdtValidator),
+  merge: v.array(pullMergeValidator),
   result: v.any(),
   resultRows: v.array(resultRowValidator),
 });
@@ -217,14 +217,14 @@ export function buildQueryBuilder<
   base: QueryBuilder<GenericDataModel, Visibility>,
   component: EmbeddedComponent,
   tableNames: string[],
-  crdtFields: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
-  requiredCrdtFields: ReadonlyMap<string, ReadonlyMap<string, EmbeddedCrdtKind>>,
+  mergeFields: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
+  requiredMergeFields: ReadonlyMap<string, ReadonlyMap<string, EmbeddedMergeKind>>,
   placements: EmbeddedSchemaPlacements,
   manifest?: FunctionManifest,
 ): EmbeddedQueryBuilder<DataModel, Visibility> {
   // The public builder types each definition by its validators; the wrapper only reads them.
   const build = (definition: QueryDefinition) => {
-    const disclosure = normalizeDisclosure(definition.crdt, crdtFields);
+    const disclosure = normalizeDisclosure(definition.merge, mergeFields);
     const args = asObjectValidator(definition.args ?? {}) as VObject<
       Record<string, unknown>,
       Record<string, GenericValidator>
@@ -252,8 +252,8 @@ export function buildQueryBuilder<
           const capture = new QueryCapture(
             ctx.db,
             tableNames,
-            crdtFields,
-            requiredCrdtFields,
+            mergeFields,
+            requiredMergeFields,
             placements,
             disclosure,
             materializer(ctx, component),
@@ -312,8 +312,8 @@ export function buildQueryBuilder<
         const capture = new QueryCapture(
           ctx.db,
           tableNames,
-          crdtFields,
-          requiredCrdtFields,
+          mergeFields,
+          requiredMergeFields,
           placements,
           disclosure,
           materializer(ctx, component),
@@ -390,7 +390,7 @@ export function buildQueryBuilder<
     return Object.assign(registered, {
       __embeddedHandler: definition.handler,
       __embeddedPlacement: "replicated" as const,
-      __embeddedCrdtDisclosure: disclosure,
+      __embeddedMergeDisclosure: disclosure,
     });
   };
   return build as unknown as EmbeddedQueryBuilder<DataModel, Visibility>;
@@ -583,10 +583,13 @@ class QueryCapture implements Projection {
   constructor(
     private readonly db: HostedReader,
     readonly tableNames: string[],
-    private readonly crdtFields: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
-    private readonly requiredCrdtFields: ReadonlyMap<string, ReadonlyMap<string, EmbeddedCrdtKind>>,
+    private readonly mergeFields: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
+    private readonly requiredMergeFields: ReadonlyMap<
+      string,
+      ReadonlyMap<string, EmbeddedMergeKind>
+    >,
     readonly placements: EmbeddedSchemaPlacements,
-    private readonly disclosure: QueryCrdtDisclosure | undefined,
+    private readonly disclosure: QueryMergeDisclosure | undefined,
     private readonly hydrate: (
       rows: Array<{ table: string; rowId: string; fields: string[] }>,
     ) => Promise<Array<{ table: string; rowId: string; values: GenericDocument }>>,
@@ -620,7 +623,7 @@ class QueryCapture implements Projection {
 
   async projectRows(table: string, values: GenericDocument[]): Promise<GenericDocument[]> {
     const rows = values.map((value) => projectWireDoc(this.placements, table, value));
-    const declared = [...(this.crdtFields.get(table)?.keys() ?? [])];
+    const declared = [...(this.mergeFields.get(table)?.keys() ?? [])];
     const fields = disclosedFields(this.disclosure, table, declared);
     const addresses = rows.flatMap((row) =>
       typeof row._id === "string" ? [{ table, rowId: row._id, fields }] : [],
@@ -633,27 +636,27 @@ class QueryCapture implements Projection {
       if (typeof record._id !== "string" || typeof record._creationTime !== "number") return row;
       const materialized = {
         ...record,
-        ...withEmptyCrdtValues(this.selectedRequiredFields(table), byId.get(record._id) ?? {}),
+        ...withEmptyMergeValues(this.selectedRequiredFields(table), byId.get(record._id) ?? {}),
       };
       const visible = guardDisclosure(table, materialized, declared, fields);
       this.rows.set(memberKey(table, record._id), {
         table,
         rowId: record._id,
         fields: visible,
-        // Replication scope: a client that subscribes to this table replicates every declared CRDT
+        // Replication scope: a client that subscribes to this table replicates every declared merge
         // field, so a second client holds the body manifest without any query asking for it. The
         // disclosed `fields` above govern what this query returns and materialises, and which
         // fields' history the pull carries.
-        crdtFields: declared,
-        ...(hidesCrdtFields(declared, fields) ? { disclosedFields: fields } : {}),
+        mergeFields: declared,
+        ...(hidesMergeFields(declared, fields) ? { disclosedFields: fields } : {}),
       });
       this.assertBound();
       return visible;
     });
   }
 
-  private selectedRequiredFields(table: string): ReadonlyMap<string, EmbeddedCrdtKind> {
-    const required = this.requiredCrdtFields.get(table);
+  private selectedRequiredFields(table: string): ReadonlyMap<string, EmbeddedMergeKind> {
+    const required = this.requiredMergeFields.get(table);
     if (required === undefined || this.disclosure === undefined) return required ?? new Map();
     const selected = new Set(this.disclosure[table] ?? []);
     return new Map([...required].filter(([field]) => selected.has(field)));
@@ -742,11 +745,11 @@ function discloseCapabilities(rows: QueryRow[], result: unknown): QueryRow[] {
     if (fields === undefined || row.disclosedFields === undefined) return row;
     const disclosed = [
       ...row.disclosedFields,
-      ...row.crdtFields.filter(
+      ...row.mergeFields.filter(
         (field) => fields.has(field) && !row.disclosedFields!.includes(field),
       ),
     ];
-    if (disclosed.length === row.crdtFields.length) {
+    if (disclosed.length === row.mergeFields.length) {
       const { disclosedFields: _all, ...whole } = row;
       return whole;
     }
@@ -765,7 +768,7 @@ export async function completeQueryRows(
 ) {
   const current = currentRuntime(runtime);
   const skeleton = matchResult(authored, rows);
-  const base = rows.every((row) => row.crdtFields.length === 0)
+  const base = rows.every((row) => row.mergeFields.length === 0)
     ? await plainLiveResult(rows)
     : await ctx.runQuery(component.protocol.pull, { runtime: current, rows });
   return { ...base, result: skeleton.result, resultRows: skeleton.resultRows };
@@ -822,10 +825,10 @@ async function plainLiveResult(rows: QueryRow[]) {
         table: row.table,
         rowId: row.rowId,
         fields: row.fields,
-        plainHash: await hashDocument(row.fields, row.crdtFields),
+        plainHash: await hashDocument(row.fields, row.mergeFields),
       })),
     ),
-    crdt: [],
+    merge: [],
   };
 }
 
@@ -845,43 +848,43 @@ function memberKey(table: string, rowId: string): string {
 }
 
 /** The captured row whose replicated field set covers this causal or checkpoint read. */
-export function replicatedCrdtRow(
+export function replicatedMergeRow(
   rows: QueryRow[],
   args: { table: string; rowId: string; field: string },
 ): QueryRow | undefined {
   const row = rows.find((member) => member.table === args.table && member.rowId === args.rowId);
-  return row?.crdtFields.includes(args.field) ? row : undefined;
+  return row?.mergeFields.includes(args.field) ? row : undefined;
 }
 
-export function schemaCrdtFields(
+export function schemaMergeFields(
   schema: SchemaDefinition<any, boolean>,
   requiredOnly = false,
-): Map<string, Map<string, EmbeddedCrdtKind>> {
-  const result = new Map<string, Map<string, EmbeddedCrdtKind>>();
+): Map<string, Map<string, EmbeddedMergeKind>> {
+  const result = new Map<string, Map<string, EmbeddedMergeKind>>();
   const tables = embeddedSourceTables(schema) as Record<string, { validator?: unknown }>;
   for (const [table, definition] of Object.entries(tables)) {
-    const fields = new Map<string, EmbeddedCrdtKind>();
-    collectCrdtFields(definition.validator, "", fields, requiredOnly);
+    const fields = new Map<string, EmbeddedMergeKind>();
+    collectMergeFields(definition.validator, "", fields, requiredOnly);
     if (fields.size > 0) result.set(table, fields);
   }
   return result;
 }
 
-function collectCrdtFields(
+function collectMergeFields(
   validator: unknown,
   prefix: string,
-  fields: Map<string, EmbeddedCrdtKind>,
+  fields: Map<string, EmbeddedMergeKind>,
   requiredOnly: boolean,
 ): void {
   const meta = embeddedFieldMeta(validator);
   if (meta?.placement === "replicated" && prefix !== "") {
     const optional = (validator as { isOptional?: unknown }).isOptional === "optional";
-    if (!requiredOnly || !optional) fields.set(prefix, meta.crdt.kind);
+    if (!requiredOnly || !optional) fields.set(prefix, meta.merge.kind);
     return;
   }
   const object = validator as { kind?: unknown; fields?: Record<string, unknown> };
   if (object?.kind !== "object") return;
   for (const [field, child] of Object.entries(object.fields ?? {})) {
-    collectCrdtFields(child, prefix === "" ? field : `${prefix}.${field}`, fields, requiredOnly);
+    collectMergeFields(child, prefix === "" ? field : `${prefix}.${field}`, fields, requiredOnly);
   }
 }

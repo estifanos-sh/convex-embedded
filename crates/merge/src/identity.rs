@@ -27,7 +27,7 @@ const ACTOR_MINT_ATTEMPTS: usize = 16;
     not(test),
     expect(dead_code, reason = "consumed by crate-internal identity validation")
 )]
-/// Closed validation categories for fixed-width CRDT identities.
+/// Closed validation categories for fixed-width merge identities.
 pub(crate) enum IdentityErrorCode {
     CounterExhausted,
     CounterOverflow,
@@ -258,7 +258,7 @@ impl ProvisionalFieldLineage {
 
 #[cfg_attr(
     not(test),
-    expect(dead_code, reason = "consumed by authenticated hosted CRDT writes")
+    expect(dead_code, reason = "consumed by authenticated hosted merge writes")
 )]
 impl IdentityKey {
     pub(crate) const fn from_bytes(bytes: [u8; IDENTITY_KEY_BYTES]) -> Self {

@@ -19,7 +19,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 export const CAUSAL_TIMER_CONTRACT = [
   "latencyMs starts immediately before ConvexEmbeddedClient.mutation() is called and stops when the",
   "terminal EmbeddedMutationSettlement for that mutation arrives on the same client. It therefore",
-  "includes local Convex handler execution, the Wasm CRDT intent, the local SQLite commit, the",
+  "includes local Convex handler execution, the Wasm merge intent, the local SQLite commit, the",
   "remote actor wake, the hosted embedded:push mutation (witnessAssert plus effectVerify plus effect",
   "append), every internal EMBEDDED_REBASE pull/re-run/re-push cycle, and the remote tick that",
   "publishes the settlement. localMs is the same start stopped when mutation() resolves, i.e. the",
@@ -129,7 +129,7 @@ interface Row {
 
 type Splice = { base?: string; delete: number; index: number; insert: string };
 
-/** Drive real ConvexEmbeddedClient fleets through the causal CRDT push path and score the result. */
+/** Drive real ConvexEmbeddedClient fleets through the causal merge push path and score the result. */
 export async function runCausalBench(
   remoteUrl: string,
   options: CausalBenchOptions,
@@ -182,7 +182,7 @@ export async function runCausalBench(
       );
       await convergeAssert(devices, hosted, watch, rows.length);
 
-      cases[`crdt.sequential.d${depth}`] = await caseRun(
+      cases[`merge.sequential.d${depth}`] = await caseRun(
         devices.slice(0, 1),
         1,
         depth,
@@ -197,7 +197,7 @@ export async function runCausalBench(
 
       for (const writers of options.writers) {
         const fleet = devices.slice(0, writers);
-        cases[`crdt.contention.same.w${writers}.d${depth}`] = await contentionRun(
+        cases[`merge.contention.same.w${writers}.d${depth}`] = await contentionRun(
           fleet,
           writers,
           depth,
@@ -206,7 +206,7 @@ export async function runCausalBench(
         );
         await convergeAssert(devices, hosted, watch, rows.length);
 
-        cases[`crdt.contention.different.w${writers}.d${depth}`] = await contentionRun(
+        cases[`merge.contention.different.w${writers}.d${depth}`] = await contentionRun(
           fleet,
           writers,
           depth,
@@ -248,12 +248,12 @@ export async function runCausalBench(
     generatedAt: new Date().toISOString(),
     measures: CAUSAL_TIMER_CONTRACT,
     notes: [
-      "Every writer is a real ConvexEmbeddedClient with its own SQLite store. A ConvexHttpClient cannot drive this path: hostedIntentCtx replaces every CRDT intent method with an EMBEDDED_UNSUPPORTED rejector, so only a client-authored effect reaches the component.",
+      "Every writer is a real ConvexEmbeddedClient with its own SQLite store. A ConvexHttpClient cannot drive this path: hostedIntentCtx replaces every merge intent method with an EMBEDDED_UNSUPPORTED rejector, so only a client-authored effect reaches the component.",
       "seededEdits counts splice effects appended before measurement. Hosted replay may automatically fold checkpoints, so this count does not measure the retained effect tail.",
       "rebases come from the remote diagnostic tick counter pushRebases summed per case. EmbeddedMutationSettlement deliberately omits rebases because a rebase is an internal retry, so this counter is the only rebase signal.",
       "Each device keeps at most one outstanding mutation, so settlements correlate to mutations by per-device FIFO order.",
-      "contention.different gives every writer its own row, so no two writers share a CRDT witness; it is the contention-free control for the same-field case.",
-      "Splices target documents.title, which became the schema's CRDT text field; runs before that change spliced documents.body and keyed rows by title. The splice shape is identical, but every row now also carries an empty structural document body field that the pull enumerates, so these numbers are a new series and are not continuous with earlier artifacts.",
+      "contention.different gives every writer its own row, so no two writers share a merge witness; it is the contention-free control for the same-field case.",
+      "Splices target documents.title, which became the schema's merge text field; runs before that change spliced documents.body and keyed rows by title. The splice shape is identical, but every row now also carries an empty structural document body field that the pull enumerates, so these numbers are a new series and are not continuous with earlier artifacts.",
     ],
     remoteErrors: [...new Set(devices.flatMap((device) => device.remoteErrors))].slice(0, 10),
     runId,
@@ -316,7 +316,7 @@ async function deviceOpen(remoteUrl: string, index: number): Promise<Device> {
 /**
  * Creates one benchmark row through a real client, then reads its authoritative identity back.
  *
- * The row is created by an embedded client rather than a ConvexHttpClient so that its CRDT field is
+ * The row is created by an embedded client rather than a ConvexHttpClient so that its merge field is
  * initialized by a client-authored effect, which is the only way this field is ever written.
  */
 async function rowCreate(

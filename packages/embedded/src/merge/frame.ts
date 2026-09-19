@@ -5,9 +5,9 @@ import { base64 } from "../lib/base64";
 
 import { decodeGroupPrelude } from "./codec.js";
 import { decodeGroupBody, type ContextLeaf } from "./author.js";
-import type { ContainerKind, CrdtScalar, Group, Operation } from "./engine.js";
+import type { ContainerKind, MergeScalar, Group, Operation } from "./engine.js";
 import { CONTAINER_KINDS, type AuthoredOperation } from "./operation.js";
-import type { CrdtValue } from "./value.js";
+import type { MergeValue } from "./value.js";
 
 const ACTOR_BYTES = 16;
 const GROUP_ID_BYTES = 24;
@@ -56,7 +56,7 @@ const float = (bits: bigint): number => {
  * and `+0` and `-0` are one number but two values. A container reference carries no kind on the
  * wire; `withDerivedContainers` resolves it after the complete group has been decoded.
  */
-export const scalarOf = (value: CrdtValue): CrdtScalar => {
+export const scalarOf = (value: MergeValue): MergeScalar => {
   switch (value.kind) {
     case "null":
       return { type: "null" };
@@ -117,7 +117,7 @@ const affinityOf = (bits: number) => ({
  * inactive either way. The mirror of `derive_container_owners` in `crates/merge/src/wire.rs`
  * — the two decoders have to agree, or a client and the component read one frame differently.
  */
-const withKind = (value: CrdtScalar, creates: ReadonlyMap<string, ContainerKind>): CrdtScalar => {
+const withKind = (value: MergeScalar, creates: ReadonlyMap<string, ContainerKind>): MergeScalar => {
   if (value.type === "container") {
     const kind = creates.get(value.containerId);
     return kind === undefined ? value : { ...value, kind };
@@ -146,7 +146,7 @@ const withDerivedContainers = (operations: readonly Operation[]): Operation[] =>
   }
   const derived = operations.map((operation) =>
     "value" in operation
-      ? ({ ...operation, value: withKind(operation.value as CrdtScalar, creates) } as Operation)
+      ? ({ ...operation, value: withKind(operation.value as MergeScalar, creates) } as Operation)
       : operation,
   );
   for (const [index, operation] of derived.entries()) {
@@ -185,9 +185,9 @@ const OWNING_OPERATIONS = new Set([
   "treeInsert",
 ]);
 
-const publishedValue = (operation: Operation): CrdtScalar | undefined =>
+const publishedValue = (operation: Operation): MergeScalar | undefined =>
   OWNING_OPERATIONS.has(operation.type) && "value" in operation
-    ? (operation.value as CrdtScalar)
+    ? (operation.value as MergeScalar)
     : undefined;
 
 /**
@@ -196,7 +196,7 @@ const publishedValue = (operation: Operation): CrdtScalar | undefined =>
  * Counted rather than short-circuited: two references inside one array would otherwise look like
  * one publication and take an owner the law refuses.
  */
-const publicationsIn = (value: CrdtScalar, container: string, path: ValuePath): number => {
+const publicationsIn = (value: MergeScalar, container: string, path: ValuePath): number => {
   if (value.type === "container") return value.containerId === container ? 1 : 0;
   if (value.type === "array") {
     return value.items.reduce((total, item, index) => {
@@ -378,7 +378,7 @@ export type DecodedFrame = {
 export const decodeFrame = (frame: Uint8Array): DecodedFrame => {
   const prelude = decodeGroupPrelude(frame, frame.length);
   if (prelude.status === "rejected") {
-    throw new Error(`CRDT group is not canonical: ${prelude.code}`);
+    throw new Error(`merge group is not canonical: ${prelude.code}`);
   }
   const { operations, context } = decodeGroupBody(frame, prelude.operationCount);
   const groupId = frame.subarray(4, 4 + GROUP_ID_BYTES);

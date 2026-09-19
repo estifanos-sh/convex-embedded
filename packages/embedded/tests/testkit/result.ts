@@ -1,4 +1,4 @@
-import { emptyCrdtStorage, orderedRows } from "./storage";
+import { emptyMergeStorage, orderedRows } from "./storage";
 import type {
   CountSpec,
   DocPage,
@@ -50,7 +50,7 @@ export class RetainedResultStore implements RuntimeStorage {
     },
   };
 
-  readonly crdt = emptyCrdtStorage();
+  readonly merge = emptyMergeStorage();
 
   readonly key = {
     page: {
@@ -133,7 +133,7 @@ export function resultReader(
       count: { read: () => Promise.resolve(null) },
       base: { read: (_table: string, id: string) => Promise.resolve(bases.get(id)) },
     },
-    crdt: emptyCrdtStorage(),
+    merge: emptyMergeStorage(),
     key: { page: { read: () => Promise.resolve({ cursor: null, ids: [], creationTimes: [] }) } },
     id: {
       write: () => Promise.resolve(),

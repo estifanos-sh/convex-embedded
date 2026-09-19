@@ -107,11 +107,11 @@ pub(super) fn validate_store_schema(schema: &StoreSchema) -> Result<(), StorageE
                 )));
             }
         }
-        let mut crdt_fields = FxHashSet::default();
-        for field in &table.crdt_fields {
-            if field.field.is_empty() || !crdt_fields.insert(field.field.as_str()) {
+        let mut merge_fields = FxHashSet::default();
+        for field in &table.merge_fields {
+            if field.field.is_empty() || !merge_fields.insert(field.field.as_str()) {
                 return Err(StorageError::Unsatisfiable(format!(
-                    "invalid or duplicate CRDT field definition {}.{}",
+                    "invalid or duplicate merge field definition {}.{}",
                     table.name, field.field
                 )));
             }
@@ -121,7 +121,7 @@ pub(super) fn validate_store_schema(schema: &StoreSchema) -> Result<(), StorageE
             if table.placement != TablePlacement::Replicated
                 || field.field.is_empty()
                 || !local_fields.insert(field.field.as_str())
-                || crdt_fields.contains(field.field.as_str())
+                || merge_fields.contains(field.field.as_str())
             {
                 return Err(StorageError::Unsatisfiable(format!(
                     "invalid, duplicate, or conflicting device field definition {}.{}",
@@ -130,10 +130,10 @@ pub(super) fn validate_store_schema(schema: &StoreSchema) -> Result<(), StorageE
             }
         }
         if table.placement == TablePlacement::Device
-            && (!table.crdt_fields.is_empty() || !table.local_fields.is_empty())
+            && (!table.merge_fields.is_empty() || !table.local_fields.is_empty())
         {
             return Err(StorageError::Unsatisfiable(format!(
-                "device table {} cannot declare replicated CRDT or overlay fields",
+                "device table {} cannot declare replicated merge or overlay fields",
                 table.name
             )));
         }
@@ -175,13 +175,13 @@ pub(super) fn validate_store_schema(schema: &StoreSchema) -> Result<(), StorageE
     Ok(())
 }
 
-pub(super) fn validate_crdt_manifest(
-    manifest: &crate::types::CrdtFieldManifest,
+pub(super) fn validate_merge_manifest(
+    manifest: &crate::types::MergeFieldManifest,
 ) -> Result<(), StorageError> {
-    validate_crdt_repository_key(&manifest.table, &manifest.row_id, &manifest.field)?;
+    validate_merge_repository_key(&manifest.table, &manifest.row_id, &manifest.field)?;
     if manifest.epoch < 0 || manifest.version < 1 {
         return Err(StorageError::Unsatisfiable(
-            "CRDT manifest epoch must be nonnegative and version must be positive".to_owned(),
+            "merge manifest epoch must be nonnegative and version must be positive".to_owned(),
         ));
     }
     if manifest
@@ -197,51 +197,51 @@ pub(super) fn validate_crdt_manifest(
         })
     {
         return Err(StorageError::Unsatisfiable(
-            "CRDT manifest has an invalid checkpoint or accepted cursor".to_owned(),
+            "merge manifest has an invalid checkpoint or accepted cursor".to_owned(),
         ));
     }
     Ok(())
 }
 
-pub(super) fn validate_crdt_repository_intent(
-    request: &crate::types::CrdtRepositoryIntent,
+pub(super) fn validate_merge_repository_intent(
+    request: &crate::types::MergeRepositoryIntent,
 ) -> Result<(), StorageError> {
-    validate_crdt_repository_key(&request.table, &request.row_id, &request.field)?;
+    validate_merge_repository_key(&request.table, &request.row_id, &request.field)?;
     if request.effect_id.is_empty() || request.created_time < 0 {
         return Err(StorageError::Unsatisfiable(
-            "CRDT repository effect id and creation time are invalid".to_owned(),
+            "merge repository effect id and creation time are invalid".to_owned(),
         ));
     }
     let actor_id = request.actor_id.as_str();
-    if crate::crdt::actor_id_bytes(actor_id).is_none() {
+    if crate::field::actor_id_bytes(actor_id).is_none() {
         return Err(StorageError::Unsatisfiable(
-            "CRDT actor ID must be a nonzero lowercase 32-hex string".to_owned(),
+            "merge actor ID must be a nonzero lowercase 32-hex string".to_owned(),
         ));
     }
     match &request.intent {
-        crate::types::CrdtRepositoryIntentKind::Initializer { .. }
-            if actor_id != crate::crdt::SEED_ACTOR_ID =>
+        crate::types::MergeRepositoryIntentKind::Initializer { .. }
+            if actor_id != crate::field::SEED_ACTOR_ID =>
         {
             Err(StorageError::Unsatisfiable(
-                "CRDT initializer must use the reserved seed actor".to_owned(),
+                "merge initializer must use the reserved seed actor".to_owned(),
             ))
         }
-        crate::types::CrdtRepositoryIntentKind::Operation(_)
-        | crate::types::CrdtRepositoryIntentKind::SeededOperation { .. }
-            if actor_id == crate::crdt::SEED_ACTOR_ID =>
+        crate::types::MergeRepositoryIntentKind::Operation(_)
+        | crate::types::MergeRepositoryIntentKind::SeededOperation { .. }
+            if actor_id == crate::field::SEED_ACTOR_ID =>
         {
             Err(StorageError::Unsatisfiable(
-                "CRDT operation cannot use the reserved seed actor".to_owned(),
+                "merge operation cannot use the reserved seed actor".to_owned(),
             ))
         }
         _ => Ok(()),
     }
 }
 
-pub(super) fn validate_crdt_checkpoint(
-    checkpoint: &crate::types::CrdtCheckpoint,
+pub(super) fn validate_merge_checkpoint(
+    checkpoint: &crate::types::MergeCheckpoint,
 ) -> Result<(), StorageError> {
-    validate_crdt_repository_key(&checkpoint.table, &checkpoint.row_id, &checkpoint.field)?;
+    validate_merge_repository_key(&checkpoint.table, &checkpoint.row_id, &checkpoint.field)?;
     if checkpoint.epoch < 0
         || checkpoint.created_time < 0
         || !is_sha256_hex(&checkpoint.hash)
@@ -252,16 +252,16 @@ pub(super) fn validate_crdt_checkpoint(
         || hex(&Sha256::digest(&checkpoint.bytes)) != checkpoint.hash
     {
         return Err(StorageError::Unsatisfiable(
-            "CRDT checkpoint identity, hash, or cursor is invalid".to_owned(),
+            "merge checkpoint identity, hash, or cursor is invalid".to_owned(),
         ));
     }
     Ok(())
 }
 
-pub(super) fn validate_crdt_effect(
-    effect: &crate::types::CrdtEffectRecord,
+pub(super) fn validate_merge_effect(
+    effect: &crate::types::MergeEffectRecord,
 ) -> Result<(), StorageError> {
-    validate_crdt_repository_key(&effect.table, &effect.row_id, &effect.field)?;
+    validate_merge_repository_key(&effect.table, &effect.row_id, &effect.field)?;
     if effect.epoch < 0
         || effect.effect_id.is_empty()
         || effect.created_time < 0
@@ -269,36 +269,36 @@ pub(super) fn validate_crdt_effect(
         || !is_sha256_hex(&effect.hash)
         || effect.append_cursor.as_deref().is_some_and(str::is_empty)
         || hex(&Sha256::digest(&effect.payload)) != effect.hash
-        || matches!(effect.status, crate::types::CrdtEffectStatus::Applied)
+        || matches!(effect.status, crate::types::MergeEffectStatus::Applied)
             != effect.append_cursor.is_some()
     {
         return Err(StorageError::Unsatisfiable(
-            "CRDT effect identity or causal payload hash is invalid".to_owned(),
+            "merge effect identity or causal payload hash is invalid".to_owned(),
         ));
     }
     let local_metadata = effect
         .actor_id
         .as_deref()
-        .is_some_and(|actor_id| crate::crdt::actor_id_bytes(actor_id).is_some())
+        .is_some_and(|actor_id| crate::field::actor_id_bytes(actor_id).is_some())
         && effect.intent.is_some();
     let missing_metadata = effect.actor_id.is_none() && effect.intent.is_none();
     let valid_metadata = match effect.status {
-        crate::types::CrdtEffectStatus::Pending
-        | crate::types::CrdtEffectStatus::Accepted
-        | crate::types::CrdtEffectStatus::Rejected => local_metadata,
-        crate::types::CrdtEffectStatus::Applied => local_metadata || missing_metadata,
+        crate::types::MergeEffectStatus::Pending
+        | crate::types::MergeEffectStatus::Accepted
+        | crate::types::MergeEffectStatus::Rejected => local_metadata,
+        crate::types::MergeEffectStatus::Applied => local_metadata || missing_metadata,
     };
     if !valid_metadata {
         return Err(StorageError::Unsatisfiable(
-            "CRDT effect metadata does not match its status".to_owned(),
+            "merge effect metadata does not match its status".to_owned(),
         ));
     }
     Ok(())
 }
 
-pub(super) fn crdt_checkpoint_content_matches(
-    existing: &crate::types::CrdtCheckpoint,
-    incoming: &crate::types::CrdtCheckpoint,
+pub(super) fn merge_checkpoint_content_matches(
+    existing: &crate::types::MergeCheckpoint,
+    incoming: &crate::types::MergeCheckpoint,
 ) -> bool {
     existing.kind == incoming.kind
         && existing.through_cursor == incoming.through_cursor
@@ -306,7 +306,7 @@ pub(super) fn crdt_checkpoint_content_matches(
         && existing.bytes == incoming.bytes
 }
 
-pub(super) fn crdt_checkpoint_fold_advances(
+pub(super) fn merge_checkpoint_fold_advances(
     existing: Option<&str>,
     incoming: Option<&str>,
 ) -> bool {
@@ -317,14 +317,14 @@ pub(super) fn crdt_checkpoint_fold_advances(
     }
 }
 
-pub(super) fn validate_crdt_repository_key(
+pub(super) fn validate_merge_repository_key(
     table: &str,
     row_id: &str,
     field: &str,
 ) -> Result<(), StorageError> {
     if table.is_empty() || row_id.is_empty() || field.is_empty() {
         return Err(StorageError::Unsatisfiable(
-            "CRDT repository key cannot contain an empty component".to_owned(),
+            "merge repository key cannot contain an empty component".to_owned(),
         ));
     }
     Ok(())

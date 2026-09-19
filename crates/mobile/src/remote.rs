@@ -604,25 +604,25 @@ impl RemoteStore for MobileRemoteStore {
         let value = value.clone();
         self.run(move |s| s.remote_settlement_write(&value))
     }
-    fn crdt_manifest_read(
+    fn merge_manifest_read(
         &self,
         table: &str,
         id: &str,
         field: &str,
-    ) -> Result<Option<storage::CrdtFieldManifest>, StorageError> {
+    ) -> Result<Option<storage::MergeFieldManifest>, StorageError> {
         let table = table.to_owned();
         let id = id.to_owned();
         let field = field.to_owned();
-        self.run(move |s| s.crdt_manifest_read(&table, &id, &field))
+        self.run(move |s| s.merge_manifest_read(&table, &id, &field))
     }
-    fn crdt_materialize_read(
+    fn merge_materialize_read(
         &self,
         table: &str,
         id: &str,
-    ) -> Result<Vec<storage::CrdtMaterialization>, StorageError> {
+    ) -> Result<Vec<storage::MergeMaterialization>, StorageError> {
         let table = table.to_owned();
         let id = id.to_owned();
-        self.run(move |s| s.crdt_materialize_read(&table, &id, &[]))
+        self.run(move |s| s.merge_materialize_read(&table, &id, &[]))
     }
     fn remote_page_write(
         &self,
@@ -700,8 +700,8 @@ mod tests {
     }
 
     #[test]
-    fn remote_store_reads_a_crdt_manifest_from_storage() {
-        let path = storage::testkit::tmp_path("mobile_remote_crdt_manifest.db");
+    fn remote_store_reads_a_merge_manifest_from_storage() {
+        let path = storage::testkit::tmp_path("mobile_remote_merge_manifest.db");
         let thread_path = path.clone();
         let (jobs, work) = mpsc::channel::<Job>();
         let thread = std::thread::spawn(move || {
@@ -718,14 +718,14 @@ mod tests {
         remote
             .run(|store| {
                 store.setup(&storage::testkit::schema())?;
-                let _ = store.crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
+                let _ = store.merge_repository_intent_apply(&storage::MergeRepositoryIntent {
                     effect_id: "seed".to_owned(),
-                    actor_id: storage::crdt::SEED_ACTOR_ID.to_owned(),
+                    actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
                     table: "issues".to_owned(),
                     row_id: "row-1".to_owned(),
                     field: "body".to_owned(),
-                    kind: storage::CrdtFieldKind::Text,
-                    intent: storage::CrdtRepositoryIntentKind::Initializer {
+                    kind: storage::MergeFieldKind::Text,
+                    intent: storage::MergeRepositoryIntentKind::Initializer {
                         value: serde_json::json!("hello"),
                     },
                     created_time: 1,
@@ -735,11 +735,11 @@ mod tests {
             .expect("test field repository should initialize");
 
         let manifest = remote
-            .crdt_manifest_read("issues", "row-1", "body")
-            .expect("mobile remote store should read CRDT manifests")
+            .merge_manifest_read("issues", "row-1", "body")
+            .expect("mobile remote store should read merge manifests")
             .expect("the seeded field has a manifest");
 
-        assert_eq!(manifest.kind, storage::CrdtFieldKind::Text);
+        assert_eq!(manifest.kind, storage::MergeFieldKind::Text);
 
         drop(remote);
         thread.join().expect("storage thread should stop");

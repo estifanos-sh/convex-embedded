@@ -42,7 +42,7 @@ fn pull(
         subscription: "issues:list:{}".into(),
         members,
         projections,
-        crdt: Vec::new(),
+        merge: Vec::new(),
         blobs: Vec::new(),
         cursor: cursor.map(str::to_owned),
         received_time,
@@ -76,7 +76,7 @@ fn push_envelope_queue_reads_in_ordinal_order_and_drains_on_complete() {
                     false,
                     Some(CommitPush {
                         mutation_id: op_id.into(),
-                        json: format!(r#"{{"mutationId":"{op_id}","commitSeq":0,"crdt":[]}}"#),
+                        json: format!(r#"{{"mutationId":"{op_id}","commitSeq":0,"merge":[]}}"#),
                         now_ms: 5,
                         after_images_commit_ts: false,
                     }),
@@ -106,7 +106,7 @@ fn push_envelope_queue_reads_in_ordinal_order_and_drains_on_complete() {
                 ids: Vec::new(),
                 schedules: Vec::new(),
                 projections: Vec::new(),
-                crdt: Vec::new(),
+                merge: Vec::new(),
             },
         })
         .unwrap();
@@ -123,7 +123,7 @@ fn push_envelope_queue_reads_in_ordinal_order_and_drains_on_complete() {
                 ids: Vec::new(),
                 schedules: Vec::new(),
                 projections: Vec::new(),
-                crdt: Vec::new(),
+                merge: Vec::new(),
             },
         })
         .unwrap();
@@ -144,7 +144,7 @@ fn reopen_seeds_commit_sequence_after_the_durable_push_tail() {
             .remote_push_envelope_write(
                 "retained",
                 50,
-                r#"{"mutationId":"retained","commitSeq":50,"crdt":[]}"#,
+                r#"{"mutationId":"retained","commitSeq":50,"merge":[]}"#,
                 5,
             )
             .unwrap();
@@ -165,7 +165,7 @@ fn reopen_seeds_commit_sequence_after_the_durable_push_tail() {
                 false,
                 Some(CommitPush {
                     mutation_id: "after-reopen".into(),
-                    json: r#"{"mutationId":"after-reopen","commitSeq":0,"crdt":[]}"#.into(),
+                    json: r#"{"mutationId":"after-reopen","commitSeq":0,"merge":[]}"#.into(),
                     now_ms: 6,
                     after_images_commit_ts: false,
                 }),
@@ -185,7 +185,7 @@ fn replay_id_rotation_rolls_back_on_commit_failure() {
     let store =
         EmbeddedStore::open(tmp_path("envelope_replay_rotation.db").to_str().unwrap()).unwrap();
     store.setup(&schema()).unwrap();
-    let original = r#"{"mutationId":"rotate","commitSeq":7,"replayId":"attempt-1","crdt":[]}"#;
+    let original = r#"{"mutationId":"rotate","commitSeq":7,"replayId":"attempt-1","merge":[]}"#;
     store
         .remote_push_envelope_write("rotate", 7, original, 1)
         .unwrap();
@@ -207,7 +207,7 @@ fn consumed_watermark_advances_across_gaps_and_an_empty_queue() {
         .remote_push_envelope_write(
             "gap",
             7,
-            r#"{"mutationId":"gap","commitSeq":7,"crdt":[]}"#,
+            r#"{"mutationId":"gap","commitSeq":7,"merge":[]}"#,
             1,
         )
         .unwrap();
@@ -223,7 +223,7 @@ fn consumed_watermark_advances_across_gaps_and_an_empty_queue() {
                 ids: Vec::new(),
                 schedules: Vec::new(),
                 projections: Vec::new(),
-                crdt: Vec::new(),
+                merge: Vec::new(),
             },
         })
         .unwrap();
@@ -245,7 +245,7 @@ fn local_commit_writes_its_push_envelope_atomically() {
         false,
         Some(CommitPush {
             mutation_id: "mutation-1".into(),
-            json: r#"{"mutationId":"mutation-1","commitSeq":0,"crdt":[]}"#.into(),
+            json: r#"{"mutationId":"mutation-1","commitSeq":0,"merge":[]}"#.into(),
             now_ms: 5,
             after_images_commit_ts: false,
         }),
@@ -294,7 +294,7 @@ fn push_only_commit_does_not_create_a_local_retry_record() {
         None,
         None,
         None,
-        Some(r#"{"mutationId":"mutation-push-only","commitSeq":0,"crdt":[]}"#.into()),
+        Some(r#"{"mutationId":"mutation-push-only","commitSeq":0,"merge":[]}"#.into()),
         Some(5),
         false,
         false,
@@ -444,7 +444,7 @@ fn accepted_older_local_write_advances_server_base_without_overwriting_newer_edi
                 ids: Vec::new(),
                 schedules: Vec::new(),
                 projections: vec![confirmed],
-                crdt: Vec::new(),
+                merge: Vec::new(),
             },
         })
         .unwrap();
@@ -629,7 +629,7 @@ fn rejected_equal_after_image_settles_without_archiving_a_conflict() {
                     retain: false,
                 }],
                 projections: vec![authoritative],
-                crdt: None,
+                merge: None,
             },
         })
         .unwrap();

@@ -1,15 +1,15 @@
 import { describe, expect, test } from "vitest";
 
 import {
-  crdtTailCell,
-  crdtTailDepth,
-  crdtView,
-  type EmbeddedDevtoolsCrdtField,
-} from "../../src/devtools/core/crdt";
+  mergeTailCell,
+  mergeTailDepth,
+  mergeView,
+  type EmbeddedDevtoolsMergeField,
+} from "../../src/devtools/core/merge";
 import { ReplicationLog } from "../../src/devtools/core/replication";
-import { crdtEffectCounts } from "../../src/runtime/devtools";
+import { mergeEffectCounts } from "../../src/runtime/devtools";
 import type { EmbeddedRemoteEvent } from "../../src/runtime/events";
-import type { CrdtEffectPage } from "../../src/storage/types";
+import type { MergeEffectPage } from "../../src/storage/types";
 
 type Tick = NonNullable<EmbeddedRemoteEvent["tick"]>;
 type Pending = NonNullable<Tick["pending"]>;
@@ -79,16 +79,16 @@ describe("a queued mutation backlog", () => {
 });
 
 function effectPageService(
-  read: () => Promise<CrdtEffectPage>,
-): Parameters<typeof crdtEffectCounts>[0] {
-  return { crdt: { effect: { page: { read } } } } as unknown as Parameters<
-    typeof crdtEffectCounts
+  read: () => Promise<MergeEffectPage>,
+): Parameters<typeof mergeEffectCounts>[0] {
+  return { merge: { effect: { page: { read } } } } as unknown as Parameters<
+    typeof mergeEffectCounts
   >[0];
 }
 
 describe("the devtools effect-page read", () => {
   test("names the failure instead of reporting a truncated page", async () => {
-    const counts = await crdtEffectCounts(
+    const counts = await mergeEffectCounts(
       effectPageService(() => Promise.reject(new Error("store closed"))),
       "documents",
       "row-1",
@@ -101,7 +101,7 @@ describe("the devtools effect-page read", () => {
   });
 
   test("flags truncation only when the page cap cut the read short", async () => {
-    const counts = await crdtEffectCounts(
+    const counts = await mergeEffectCounts(
       effectPageService(() => Promise.resolve({ entries: [], isDone: false })),
       "documents",
       "row-1",
@@ -114,7 +114,7 @@ describe("the devtools effect-page read", () => {
   });
 
   test("marks a full read complete", async () => {
-    const counts = await crdtEffectCounts(
+    const counts = await mergeEffectCounts(
       effectPageService(() => Promise.resolve({ entries: [], isDone: true })),
       "documents",
       "row-1",
@@ -127,7 +127,7 @@ describe("the devtools effect-page read", () => {
   });
 });
 
-function crdtField(overrides: Partial<EmbeddedDevtoolsCrdtField>): EmbeddedDevtoolsCrdtField {
+function mergeField(overrides: Partial<EmbeddedDevtoolsMergeField>): EmbeddedDevtoolsMergeField {
   return {
     table: "documents",
     rowId: "row-1",
@@ -145,27 +145,27 @@ function crdtField(overrides: Partial<EmbeddedDevtoolsCrdtField>): EmbeddedDevto
   };
 }
 
-describe("the CRDT tail readout", () => {
+describe("the merge tail readout", () => {
   test("renders a failed read as unavailable with its reason, not as a truncated count", () => {
-    const field = crdtField({ effectRead: { status: "unavailable", error: "store closed" } });
+    const field = mergeField({ effectRead: { status: "unavailable", error: "store closed" } });
 
-    expect(crdtTailCell(field)).toBe("unavailable");
-    expect(crdtTailDepth(field)).toBe("unavailable: store closed");
-    expect(crdtTailDepth(field)).not.toContain("page cap reached");
+    expect(mergeTailCell(field)).toBe("unavailable");
+    expect(mergeTailDepth(field)).toBe("unavailable: store closed");
+    expect(mergeTailDepth(field)).not.toContain("page cap reached");
   });
 
   test("marks a truncated read with the page-cap lower bound", () => {
-    const field = crdtField({ effectRead: { status: "truncated" } });
+    const field = mergeField({ effectRead: { status: "truncated" } });
 
-    expect(crdtTailCell(field)).toBe("3+");
-    expect(crdtTailDepth(field)).toBe("3+ (page cap reached)");
+    expect(mergeTailCell(field)).toBe("3+");
+    expect(mergeTailDepth(field)).toBe("3+ (page cap reached)");
   });
 
   test("renders a complete read as the exact count", () => {
-    const field = crdtField({});
+    const field = mergeField({});
 
-    expect(crdtTailCell(field)).toBe("3");
-    expect(crdtTailDepth(field)).toBe("3");
+    expect(mergeTailCell(field)).toBe("3");
+    expect(mergeTailDepth(field)).toBe("3");
   });
 });
 
@@ -173,8 +173,8 @@ describe("the CRDT tail readout", () => {
  * Fold history was inferred by diffing two sampled snapshots, which cannot represent durable fold
  * events. The only fold source is server-side compaction, so the view carries fields alone.
  */
-describe("the CRDT devtools view", () => {
+describe("the merge devtools view", () => {
   test("carries field diagnostics and unavailability, with no inferred fold history", () => {
-    expect(crdtView([])).toEqual({ fields: [], unavailable: expect.any(Array) });
+    expect(mergeView([])).toEqual({ fields: [], unavailable: expect.any(Array) });
   });
 });

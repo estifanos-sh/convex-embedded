@@ -321,7 +321,7 @@ fn remote_corpus_required_response_fields_are_mutation_sensitive() {
     let corpus = corpus();
     let responses = field(&corpus, "responses");
     let pull_live = field(field(responses, "pull"), "live");
-    for key in ["members", "changes", "crdt"] {
+    for key in ["members", "changes", "merge"] {
         let mut mutated = pull_live.clone();
         mutated
             .as_object_mut()
@@ -383,12 +383,12 @@ fn remote_corpus_mutation_envelope_rejects_required_and_unknown_fields() {
     for path in [
         &["inserts", "0", "table"][..],
         &["reads", "0", "plainHash"][..],
-        &["reads", "0", "crdt", "0", "field"][..],
+        &["reads", "0", "merge", "0", "field"][..],
         &["reads", "1", "membersHash"][..],
         &["schedules", "0", "ordinal"][..],
         &["uploads", "0", "mutationId"][..],
         &["afterImages", "0", "value"][..],
-        &["crdt", "0", "hash"][..],
+        &["merge", "0", "hash"][..],
         &["revisionCheckpoints", "0", "rowId"][..],
         &["revisionCheckpoints", "0", "snapshots", "0", "bytes"][..],
     ] {

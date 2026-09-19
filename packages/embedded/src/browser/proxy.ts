@@ -48,8 +48,8 @@ import {
 } from "./protocol";
 
 type FieldPageOperation =
-  | typeof WorkerCommand.CrdtFieldRefusalList
-  | typeof WorkerCommand.CrdtFieldChangeList;
+  | typeof WorkerCommand.MergeFieldRefusalList
+  | typeof WorkerCommand.MergeFieldChangeList;
 
 export interface WorkerRunnerInit {
   acceptedResultTimeoutMs?: number;
@@ -283,7 +283,7 @@ export class WorkerRunner implements Runner {
     },
   };
 
-  readonly crdtFieldAuthor = {
+  readonly mergeFieldAuthor = {
     execute: async (
       request: {
         table: string;
@@ -304,7 +304,7 @@ export class WorkerRunner implements Runner {
           field: request.field,
           id: this.allocateId(),
           kind: request.kind,
-          op: WorkerCommand.CrdtFieldAuthorExecute,
+          op: WorkerCommand.MergeFieldAuthorExecute,
           plan: structuredClone(plan),
           rowId: request.rowId,
           table: request.table,
@@ -342,42 +342,42 @@ export class WorkerRunner implements Runner {
 
   private browserFieldSurface(): NativeFieldSurface {
     return {
-      crdtFieldHasPending: async ({ table, rowId, field }) => {
+      mergeFieldHasPending: async ({ table, rowId, field }) => {
         await this.ready;
         return await this.request<boolean>(
           {
             runnerId: this.runnerId,
             field,
             id: this.allocateId(),
-            op: WorkerCommand.CrdtFieldHasPending,
+            op: WorkerCommand.MergeFieldHasPending,
             rowId,
             table,
           },
           { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
         );
       },
-      crdtManifestRead: async ({ table, rowId, field }) => {
+      mergeManifestRead: async ({ table, rowId, field }) => {
         await this.ready;
         return await this.request<{ epoch: number | bigint } | null | undefined>(
           {
             runnerId: this.runnerId,
             field,
             id: this.allocateId(),
-            op: WorkerCommand.CrdtFieldManifestRead,
+            op: WorkerCommand.MergeFieldManifestRead,
             rowId,
             table,
           },
           { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
         );
       },
-      crdtMaterializedRead: async (table, rowId, field, requestJson) => {
+      mergeMaterializedRead: async (table, rowId, field, requestJson) => {
         await this.ready;
         return await this.request<string | null | undefined>(
           {
             runnerId: this.runnerId,
             field,
             id: this.allocateId(),
-            op: WorkerCommand.CrdtFieldMaterializedRead,
+            op: WorkerCommand.MergeFieldMaterializedRead,
             requestJson,
             rowId,
             table,
@@ -385,28 +385,28 @@ export class WorkerRunner implements Runner {
           { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
         );
       },
-      crdtRefusalCount: async ({ table, rowId, field }) => {
+      mergeRefusalCount: async ({ table, rowId, field }) => {
         await this.ready;
         return await this.request<number | bigint>(
           {
             runnerId: this.runnerId,
             field,
             id: this.allocateId(),
-            op: WorkerCommand.CrdtFieldRefusalCount,
+            op: WorkerCommand.MergeFieldRefusalCount,
             rowId,
             table,
           },
           { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
         );
       },
-      crdtRefusalGet: async ({ table, rowId, field, id: targetGroupId }) => {
+      mergeRefusalGet: async ({ table, rowId, field, id: targetGroupId }) => {
         await this.ready;
         return await this.request<NativeFieldRefusal | null | undefined>(
           {
             runnerId: this.runnerId,
             field,
             id: this.allocateId(),
-            op: WorkerCommand.CrdtFieldRefusalGet,
+            op: WorkerCommand.MergeFieldRefusalGet,
             rowId,
             table,
             targetGroupId: {
@@ -417,14 +417,14 @@ export class WorkerRunner implements Runner {
           { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
         );
       },
-      crdtRefusalList: async ({ table, rowId, field, limit, cursor }) => {
+      mergeRefusalList: async ({ table, rowId, field, limit, cursor }) => {
         return await this.readFieldPage<NativeFieldRefusalPage>(
-          WorkerCommand.CrdtFieldRefusalList,
+          WorkerCommand.MergeFieldRefusalList,
           { table, rowId, field, limit, ...(cursor === undefined ? {} : { cursor }) },
         );
       },
-      crdtChangeList: async ({ table, rowId, field, limit, cursor }) => {
-        return await this.readFieldPage<NativeFieldChangePage>(WorkerCommand.CrdtFieldChangeList, {
+      mergeChangeList: async ({ table, rowId, field, limit, cursor }) => {
+        return await this.readFieldPage<NativeFieldChangePage>(WorkerCommand.MergeFieldChangeList, {
           table,
           rowId,
           field,
@@ -432,14 +432,14 @@ export class WorkerRunner implements Runner {
           ...(cursor === undefined ? {} : { cursor }),
         });
       },
-      crdtRefusalRemove: async ({ table, rowId, field, id: targetGroupId }) => {
+      mergeRefusalRemove: async ({ table, rowId, field, id: targetGroupId }) => {
         await this.ready;
         return await this.request<boolean>(
           {
             runnerId: this.runnerId,
             field,
             id: this.allocateId(),
-            op: WorkerCommand.CrdtFieldRefusalRemove,
+            op: WorkerCommand.MergeFieldRefusalRemove,
             rowId,
             table,
             targetGroupId: {
@@ -450,8 +450,8 @@ export class WorkerRunner implements Runner {
           { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
         );
       },
-      crdtFieldAuthorExecute: async (request, plan) => {
-        const executed = await this.crdtFieldAuthor.execute(request, plan);
+      mergeFieldAuthorExecute: async (request, plan) => {
+        const executed = await this.mergeFieldAuthor.execute(request, plan);
         return {
           groupId: {
             bytes: Uint8Array.from(executed.groupId.bytes),
@@ -461,7 +461,7 @@ export class WorkerRunner implements Runner {
           update: Uint8Array.from(executed.update),
         };
       },
-      crdtFieldVisibilityEncode: async (request, targetGroupId, visible) => {
+      mergeFieldVisibilityEncode: async (request, targetGroupId, visible) => {
         await this.ready;
         const encoded = await this.request<{
           groupId: { bytes: Uint8Array; key: string };
@@ -473,7 +473,7 @@ export class WorkerRunner implements Runner {
             field: request.field,
             id: this.allocateId(),
             kind: request.kind,
-            op: WorkerCommand.CrdtFieldVisibilityEncode,
+            op: WorkerCommand.MergeFieldVisibilityEncode,
             rowId: request.rowId,
             table: request.table,
             targetGroupId: {
@@ -1076,16 +1076,16 @@ const workerCommandNames = new Map<WorkerCommandCode, string>([
   [WorkerCommand.Query, "query"],
   [WorkerCommand.Action, "action"],
   [WorkerCommand.DocRead, "docRead"],
-  [WorkerCommand.CrdtFieldAuthorExecute, "crdtFieldAuthorExecute"],
-  [WorkerCommand.CrdtFieldHasPending, "crdtFieldHasPending"],
-  [WorkerCommand.CrdtFieldManifestRead, "crdtFieldManifestRead"],
-  [WorkerCommand.CrdtFieldMaterializedRead, "crdtFieldMaterializedRead"],
-  [WorkerCommand.CrdtFieldRefusalCount, "crdtFieldRefusalCount"],
-  [WorkerCommand.CrdtFieldRefusalGet, "crdtFieldRefusalGet"],
-  [WorkerCommand.CrdtFieldRefusalList, "crdtFieldRefusalList"],
-  [WorkerCommand.CrdtFieldChangeList, "crdtFieldChangeList"],
-  [WorkerCommand.CrdtFieldRefusalRemove, "crdtFieldRefusalRemove"],
-  [WorkerCommand.CrdtFieldVisibilityEncode, "crdtFieldVisibilityEncode"],
+  [WorkerCommand.MergeFieldAuthorExecute, "mergeFieldAuthorExecute"],
+  [WorkerCommand.MergeFieldHasPending, "mergeFieldHasPending"],
+  [WorkerCommand.MergeFieldManifestRead, "mergeFieldManifestRead"],
+  [WorkerCommand.MergeFieldMaterializedRead, "mergeFieldMaterializedRead"],
+  [WorkerCommand.MergeFieldRefusalCount, "mergeFieldRefusalCount"],
+  [WorkerCommand.MergeFieldRefusalGet, "mergeFieldRefusalGet"],
+  [WorkerCommand.MergeFieldRefusalList, "mergeFieldRefusalList"],
+  [WorkerCommand.MergeFieldChangeList, "mergeFieldChangeList"],
+  [WorkerCommand.MergeFieldRefusalRemove, "mergeFieldRefusalRemove"],
+  [WorkerCommand.MergeFieldVisibilityEncode, "mergeFieldVisibilityEncode"],
   [WorkerCommand.Mutation, "mutation"],
   [WorkerCommand.Upload, "upload"],
   [WorkerCommand.Devtools, "devtools"],

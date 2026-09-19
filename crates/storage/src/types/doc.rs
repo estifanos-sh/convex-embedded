@@ -233,7 +233,7 @@ pub struct TableDef {
     pub placement: TablePlacement,
     pub columns: Vec<ColumnDef>,
     #[serde(default)]
-    pub crdt_fields: Vec<CrdtFieldDef>,
+    pub merge_fields: Vec<MergeFieldDef>,
     #[serde(default)]
     pub local_fields: Vec<LocalFieldDef>,
     /// The table's document validator, as the `ValidatorJSON` the application declared. The store
@@ -264,9 +264,9 @@ pub struct LocalFieldDef {
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CrdtFieldDef {
+pub struct MergeFieldDef {
     pub field: String,
-    pub kind: CrdtFieldKind,
+    pub kind: MergeFieldKind,
     /// Whether the schema declares the field `v.optional(…)`. Only a required field materializes
     /// its kind's empty value when no causal state exists; an optional one stays absent so an
     /// application can still tell "never initialized" from "initialized and empty".
@@ -275,7 +275,7 @@ pub struct CrdtFieldDef {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
-pub enum CrdtFieldKind {
+pub enum MergeFieldKind {
     #[serde(rename = "count")]
     Count,
     #[serde(rename = "set")]
@@ -391,8 +391,8 @@ pub struct WriteBatch {
     pub deletes: Vec<DeleteIn>,
     pub local_field_writes: Vec<LocalFieldWrite>,
     pub local_field_deletes: Vec<LocalFieldDelete>,
-    pub crdt_ops: Vec<CrdtOp>,
-    pub crdt_restores: Vec<CrdtRestore>,
+    pub merge_ops: Vec<MergeOp>,
+    pub merge_restores: Vec<MergeRestore>,
     pub fresh_ids: Vec<RowKey>,
     pub data_only_ids: Vec<RowKey>,
     pub id_mappings: Vec<IdMapping>,
@@ -418,9 +418,9 @@ impl<'de> Deserialize<'de> for WriteBatch {
             #[serde(default)]
             local_field_deletes: Vec<LocalFieldDelete>,
             #[serde(default)]
-            crdt_ops: Vec<CrdtOp>,
+            merge_ops: Vec<MergeOp>,
             #[serde(default)]
-            crdt_restores: Vec<CrdtRestore>,
+            merge_restores: Vec<MergeRestore>,
             #[serde(default)]
             fresh_ids: Vec<RowKey>,
             #[serde(default)]
@@ -453,8 +453,8 @@ impl<'de> Deserialize<'de> for WriteBatch {
                 .map(|write| write.write)
                 .collect(),
             local_field_deletes: wire.local_field_deletes,
-            crdt_ops: wire.crdt_ops,
-            crdt_restores: wire.crdt_restores,
+            merge_ops: wire.merge_ops,
+            merge_restores: wire.merge_restores,
             fresh_ids: wire.fresh_ids,
             data_only_ids: wire.data_only_ids,
             id_mappings: wire.id_mappings,
@@ -524,16 +524,16 @@ pub struct LocalFieldDelete {
 }
 
 #[derive(Debug, Clone)]
-pub struct CrdtRestore {
+pub struct MergeRestore {
     pub row: RowKey,
     pub field: String,
-    pub kind: CrdtFieldKind,
+    pub kind: MergeFieldKind,
     pub clear: bool,
     pub bytes: Option<Vec<u8>>,
     pub hash: Option<String>,
 }
 
-impl<'de> Deserialize<'de> for CrdtRestore {
+impl<'de> Deserialize<'de> for MergeRestore {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
@@ -547,7 +547,7 @@ impl<'de> Deserialize<'de> for CrdtRestore {
             table: String,
             id: String,
             field: String,
-            kind: CrdtFieldKind,
+            kind: MergeFieldKind,
             #[serde(default)]
             clear: bool,
             bytes: Option<Vec<u8>>,
@@ -557,15 +557,15 @@ impl<'de> Deserialize<'de> for CrdtRestore {
         let wire = Wire::deserialize(deserializer)?;
         if wire.clear && (wire.bytes.is_some() || wire.hash.is_some()) {
             return Err(de::Error::custom(
-                "cleared CRDT restore cannot include checkpoint bytes",
+                "cleared merge restore cannot include checkpoint bytes",
             ));
         }
         if !wire.clear && (wire.bytes.is_none() || wire.hash.is_none()) {
             return Err(de::Error::custom(
-                "CRDT restore requires checkpoint bytes and hash",
+                "merge restore requires checkpoint bytes and hash",
             ));
         }
-        Ok(CrdtRestore {
+        Ok(MergeRestore {
             row: RowKey {
                 table: wire.table,
                 document_id: wire.id,
@@ -580,14 +580,14 @@ impl<'de> Deserialize<'de> for CrdtRestore {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct CrdtOp {
+pub struct MergeOp {
     pub row: RowKey,
     pub field: String,
     pub seed: Option<serde_json::Value>,
-    pub operation: CrdtOperation,
+    pub operation: MergeOperation,
 }
 
-impl<'de> Deserialize<'de> for CrdtOp {
+impl<'de> Deserialize<'de> for MergeOp {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
         D: Deserializer<'de>,
@@ -614,28 +614,28 @@ impl<'de> Deserialize<'de> for CrdtOp {
 
         let wire = Wire::deserialize(deserializer)?;
         let operation = match wire.kind.as_str() {
-            "count.add" => CrdtOperation::CountAdd {
+            "count.add" => MergeOperation::CountAdd {
                 delta: required(wire.delta, "count.add missing delta")?,
             },
-            "merge.apply" => CrdtOperation::MergeApply {
+            "merge.apply" => MergeOperation::MergeApply {
                 update: required(wire.update, "merge.apply missing update")?,
             },
-            "set.add" => CrdtOperation::SetAdd {
+            "set.add" => MergeOperation::SetAdd {
                 value_json: required(wire.value_json, "set.add missing valueJson")?,
             },
-            "set.delete" => CrdtOperation::SetDelete {
+            "set.delete" => MergeOperation::SetDelete {
                 value_json: required(wire.value_json, "set.delete missing valueJson")?,
             },
-            "text.splice" => CrdtOperation::TextSplice {
+            "text.splice" => MergeOperation::TextSplice {
                 index: required(wire.index, "text.splice missing index")?,
                 delete: required(wire.delete, "text.splice missing delete")?,
                 insert: required(wire.insert, "text.splice missing insert")?,
             },
             other => {
-                return Err(de::Error::custom(format!("invalid CRDT op kind {other}")));
+                return Err(de::Error::custom(format!("invalid merge op kind {other}")));
             }
         };
-        Ok(CrdtOp {
+        Ok(MergeOp {
             row: wire.row,
             field: wire.field,
             seed: wire
@@ -649,7 +649,7 @@ impl<'de> Deserialize<'de> for CrdtOp {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub enum CrdtOperation {
+pub enum MergeOperation {
     CountAdd {
         delta: f64,
     },
@@ -876,10 +876,10 @@ pub struct ReadSpec {
     /// Alternative to `cursor`: resume strictly after this explicit key tuple, one value per
     /// physical order column (`index columns…, creation_time_ms, id`).
     pub resume_after_key: Option<Vec<ColValue>>,
-    /// CRDT field paths the caller discloses. When present, a document read materialises only
-    /// these fields; when absent every declared CRDT field is materialised. Undisclosed fields are
+    /// merge field paths the caller discloses. When present, a document read materialises only
+    /// these fields; when absent every declared merge field is materialised. Undisclosed fields are
     /// still guarded out of results, so this only decides which values are computed.
-    pub crdt: Option<Vec<String>>,
+    pub merge: Option<Vec<String>>,
 }
 
 /// A count request. Mirrors the TS `CountSpec`.

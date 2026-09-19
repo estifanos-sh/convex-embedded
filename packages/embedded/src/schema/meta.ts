@@ -2,14 +2,14 @@ import type { GenericValidator, Validator, ValidatorJSON, VOptional } from "conv
 
 const EMBEDDED_FIELD = Symbol.for("convex-embedded:field");
 declare const EMBEDDED_FIELD_TYPE: unique symbol;
-declare const EMBEDDED_CRDT_TYPE: unique symbol;
+declare const EMBEDDED_MERGE_TYPE: unique symbol;
 
 export interface EmbeddedValidator<Placement extends EmbeddedFieldPlacement> {
   readonly [EMBEDDED_FIELD_TYPE]: Placement;
 }
 
-export interface EmbeddedCrdtValidator {
-  readonly [EMBEDDED_CRDT_TYPE]: true;
+export interface EmbeddedMergeValidator {
+  readonly [EMBEDDED_MERGE_TYPE]: true;
 }
 
 export type EmbeddedAnnotatedValidator<
@@ -23,16 +23,16 @@ export type EmbeddedAnnotatedValidator<
 
 export type EmbeddedFieldPlacement = "replicated" | "remote" | "local";
 
-export type EmbeddedCrdtMeta =
+export type EmbeddedMergeMeta =
   | { kind: "text" }
   | { kind: "count" }
   | { kind: "doc"; projection: ValidatorJSON }
   | { kind: "set"; member: ValidatorJSON };
 
-export type EmbeddedCrdtKind = EmbeddedCrdtMeta["kind"];
+export type EmbeddedMergeKind = EmbeddedMergeMeta["kind"];
 
 export type EmbeddedFieldMeta =
-  | { placement: "replicated"; crdt: EmbeddedCrdtMeta }
+  | { placement: "replicated"; merge: EmbeddedMergeMeta }
   | { placement: "remote" }
   | { placement: "local" };
 

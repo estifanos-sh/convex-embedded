@@ -13,7 +13,7 @@ import { projectContainer, type ObservationTable } from "../../merge/project.js"
 import { operationKind, type AuthoredOperation } from "../../merge/operation.js";
 import { materialize as materializeScenario } from "../../merge/materialize.js";
 import { type Scenario } from "../../merge/state.js";
-import { Refusal, valuesEqual, type CrdtValue } from "../../merge/value.js";
+import { Refusal, valuesEqual, type MergeValue } from "../../merge/value.js";
 import {
   ContextClock,
   leafGroupId,
@@ -22,7 +22,7 @@ import {
 } from "../../merge/context.js";
 import { decodeFrame, ROOT, scalarBytes, type DecodedFrame } from "../../merge/frame.js";
 
-export type CrdtKind = "text" | "count" | "doc" | "set";
+export type MergeKind = "text" | "count" | "doc" | "set";
 
 /** The clock a checkpoint was folded with, stored beside it as JSON bytes. */
 export function clockEncode(clock: ClockSnapshot): ArrayBuffer {
@@ -56,11 +56,11 @@ const checkpointFrames = (source: Uint8Array): Uint8Array[] => {
   const frames: Uint8Array[] = [];
   let at = 0;
   while (at < source.length) {
-    if (at + 4 > source.length) throw new Error("CRDT checkpoint is truncated.");
+    if (at + 4 > source.length) throw new Error("merge checkpoint is truncated.");
     const length =
       source[at]! * 0x100_0000 + (source[at + 1]! << 16) + (source[at + 2]! << 8) + source[at + 3]!;
     at += 4;
-    if (at + length > source.length) throw new Error("CRDT checkpoint frame runs past its end.");
+    if (at + length > source.length) throw new Error("merge checkpoint frame runs past its end.");
     const frame = source.subarray(at, at + length);
     decodeFrame(frame);
     frames.push(frame);
@@ -84,7 +84,7 @@ export const actorFromId = (actorId: string): Uint8Array | null => {
  * exact integer it reads as, and {@link valueAdmits} accepts the float spelling of the same
  * magnitude — the one place the component cannot re-derive the client's bytes exactly.
  */
-const valueOf = (json: unknown): CrdtValue => {
+const valueOf = (json: unknown): MergeValue => {
   if (json === null || json === undefined) return { kind: "null" };
   if (typeof json === "boolean") return { kind: "boolean", value: json };
   if (typeof json === "string") return { kind: "string", value: json };
@@ -106,7 +106,7 @@ const valueOf = (json: unknown): CrdtValue => {
   return { kind: "object", entries };
 };
 
-const integral = (value: CrdtValue): bigint | null => {
+const integral = (value: MergeValue): bigint | null => {
   if (value.kind === "bigint") return value.value;
   if (value.kind !== "number") return null;
   const view = new DataView(new ArrayBuffer(8));
@@ -123,7 +123,7 @@ const integral = (value: CrdtValue): bigint | null => {
  * author used. Everything else — a string, a float with a fraction, a nested shape — is compared
  * exactly, and the frame it came in was already checked to be the one canonical encoding of itself.
  */
-const valueAdmits = (derived: CrdtValue, candidate: CrdtValue): boolean => {
+const valueAdmits = (derived: MergeValue, candidate: MergeValue): boolean => {
   if (derived.kind !== candidate.kind) {
     const left = integral(derived);
     return left !== null && left === integral(candidate);
@@ -184,11 +184,11 @@ const operationAdmits = (derived: AuthoredOperation, candidate: AuthoredOperatio
   }
 };
 
-const rootKind = (kind: CrdtKind): ContainerKind =>
+const rootKind = (kind: MergeKind): ContainerKind =>
   kind === "doc" ? "map" : kind === "text" ? "text" : kind === "count" ? "count" : "set";
 
 /** The value a field of each kind reads as while it holds nothing. */
-const emptyValue = (kind: CrdtKind): unknown =>
+const emptyValue = (kind: MergeKind): unknown =>
   kind === "text" ? "" : kind === "count" ? 0 : kind === "set" ? [] : {};
 
 type Observed = Record<string, unknown>;
@@ -199,7 +199,7 @@ type Observed = Record<string, unknown>;
  * `null` is a seed the kind cannot carry; an empty list is a value that seeds nothing, which is not
  * a group — a group with an identity and nothing to say would spend a counter to record that.
  */
-const seedOperations = (kind: CrdtKind, seed: unknown): AuthoredOperation[] | null => {
+const seedOperations = (kind: MergeKind, seed: unknown): AuthoredOperation[] | null => {
   if (kind === "text") {
     if (typeof seed !== "string" || seed.length === 0) return [];
     return [{ type: "textInsert", address: null, after: null, text: encoder.encode(seed) }];
@@ -273,7 +273,7 @@ const textSplice = (scalars: readonly string[], intent: Intent): AuthoredOperati
 };
 
 /**
- * A CRDT field's causal state, as the component holds it while checking or reading one push.
+ * A merge field's causal state, as the component holds it while checking or reading one push.
  *
  * `import` takes either one group frame or a checkpoint — the frames it folds, each behind its own
  * length — because the component feeds both through the same door and a checkpoint is exactly the
@@ -308,7 +308,7 @@ export class FieldEngine {
 
   import(bytes: ArrayBuffer): void {
     const source = new Uint8Array(bytes);
-    if (source.length === 0) throw new Error("CRDT verification base is empty.");
+    if (source.length === 0) throw new Error("merge verification base is empty.");
     let direct: DecodedFrame | null = null;
     try {
       direct = decodeFrame(source);
@@ -340,13 +340,13 @@ export class FieldEngine {
       return;
     }
     const source = new Uint8Array(bytes);
-    if (source.length === 0) throw new Error("CRDT verification base is empty.");
+    if (source.length === 0) throw new Error("merge verification base is empty.");
     const frames = checkpointFrames(source);
     this.#preflight(frames);
     const decoded = frames.map((frame) => decodeFrame(frame));
     const epoch = decoded[0]?.group.epoch;
     if (epoch !== undefined && clock.epoch !== epoch) {
-      throw new Error("CRDT checkpoint clock belongs to another epoch.");
+      throw new Error("merge checkpoint clock belongs to another epoch.");
     }
     const restored = ContextClock.restore(
       clock,
@@ -354,7 +354,7 @@ export class FieldEngine {
     );
     for (const [index, frame] of frames.entries()) {
       const { group, context } = decoded[index]!;
-      if (group.epoch !== epoch) throw new Error("CRDT group wire epoch differs from this field.");
+      if (group.epoch !== epoch) throw new Error("merge group wire epoch differs from this field.");
       if (this.#delivery.has(group.id)) continue;
       const retained = frame.slice();
       if (clock.heights[index] !== null) {
@@ -405,7 +405,7 @@ export class FieldEngine {
    * A field holding no causal state reads as its kind's empty value rather than as absent: the
    * empty value is what the field holds, not a stand-in for what it does not.
    */
-  materialize(kind: CrdtKind): unknown {
+  materialize(kind: MergeKind): unknown {
     if (this.#groups.length === 0) return emptyValue(kind);
     const table = this.#observe(kind);
     return ROOT in table ? projectContainer(table, ROOT) : emptyValue(kind);
@@ -539,11 +539,11 @@ export class FieldEngine {
     const decoded = decodeFrame(frame);
     const epoch = this.#groups[0]?.epoch;
     if (epoch !== undefined && decoded.group.epoch !== epoch) {
-      throw new Error("CRDT group wire epoch differs from this field.");
+      throw new Error("merge group wire epoch differs from this field.");
     }
     const existing = this.#delivery.get(decoded.group.id);
     if (existing !== undefined) {
-      if (!sameBytes(existing, frame)) throw new Error("CRDT group ID names different bytes.");
+      if (!sameBytes(existing, frame)) throw new Error("merge group ID names different bytes.");
       return this.#clock.resolve(decoded.contextRootHex, decoded.context);
     }
     const retained = frame.slice();
@@ -568,17 +568,17 @@ export class FieldEngine {
       const decoded = decodeFrame(frame);
       if (epoch === undefined) epoch = decoded.group.epoch;
       else if (decoded.group.epoch !== epoch) {
-        throw new Error("CRDT group wire epoch differs from this field.");
+        throw new Error("merge group wire epoch differs from this field.");
       }
       const existing = delivered.get(decoded.group.id);
       if (existing !== undefined && !sameBytes(existing, frame)) {
-        throw new Error("CRDT group ID names different bytes.");
+        throw new Error("merge group ID names different bytes.");
       }
       delivered.set(decoded.group.id, frame);
     }
   }
 
-  #validateUpdate(kind: CrdtKind, frames: readonly UpdateFrame[]): void {
+  #validateUpdate(kind: MergeKind, frames: readonly UpdateFrame[]): void {
     this.#preflight(frames.map((frame) => frame.source));
     const root = rootKind(kind);
     if (
@@ -591,7 +591,7 @@ export class FieldEngine {
         ),
       )
     )
-      throw new Error("CRDT update root does not match the field kind.");
+      throw new Error("merge update root does not match the field kind.");
     const candidate = this.#fork();
     for (const { source, decoded } of frames) {
       if (candidate.#admit(source) === undefined && candidate.#clock.missing(decoded.context)) {
@@ -680,7 +680,7 @@ export class FieldEngine {
    * A `doc` field's nested containers sit beside the root in this table, so the projection needs
    * the whole of it to resolve the references the root's own entries carry.
    */
-  #observe(kind: CrdtKind): ObservationTable {
+  #observe(kind: MergeKind): ObservationTable {
     const scenario: Scenario = {
       epoch: this.#epoch(),
       containers: [{ id: ROOT, kind: rootKind(kind) }],
@@ -692,7 +692,7 @@ export class FieldEngine {
     );
   }
 
-  async #intentOperations(kind: CrdtKind, intent: Intent): Promise<AuthoredOperation[] | null> {
+  async #intentOperations(kind: MergeKind, intent: Intent): Promise<AuthoredOperation[] | null> {
     if (kind === "count" && intent.op === "add") {
       const delta = intent["delta"];
       if (typeof delta !== "number" || !Number.isFinite(delta) || !Number.isInteger(delta)) {
@@ -731,11 +731,11 @@ export const decodeUpdate = (bytes: Uint8Array): UpdateFrame[] => {
   const frames: UpdateFrame[] = [];
   let at = 0;
   while (at < bytes.length) {
-    if (at + 4 > bytes.length) throw new Error("CRDT update is truncated.");
+    if (at + 4 > bytes.length) throw new Error("merge update is truncated.");
     const length =
       bytes[at]! * 0x100_0000 + (bytes[at + 1]! << 16) + (bytes[at + 2]! << 8) + bytes[at + 3]!;
     at += 4;
-    if (at + length > bytes.length) throw new Error("CRDT update frame runs past its end.");
+    if (at + length > bytes.length) throw new Error("merge update frame runs past its end.");
     const source = bytes.subarray(at, at + length);
     frames.push({ decoded: decodeFrame(source), source });
     at += length;
@@ -750,5 +750,5 @@ const groupIdOf = (actor: Uint8Array, counter: bigint): Uint8Array => {
   return out;
 };
 
-const isKind = (value: unknown): value is CrdtKind =>
+const isKind = (value: unknown): value is MergeKind =>
   value === "text" || value === "count" || value === "set" || value === "doc";

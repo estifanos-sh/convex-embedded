@@ -1,7 +1,7 @@
 import type { UserIdentity } from "convex/server";
 import type { JSONValue, ValidatorJSON } from "convex/values";
 
-import type { EmbeddedCrdtMeta } from "../schema/meta";
+import type { EmbeddedMergeMeta } from "../schema/meta";
 
 export interface PendingCommitTs {
   readonly kind: "commitTs";
@@ -35,13 +35,13 @@ export interface IndexDef {
   columns?: string[];
 }
 
-export type CrdtFieldDef = EmbeddedCrdtMeta & { field: string; optional?: true };
+export type MergeFieldDef = EmbeddedMergeMeta & { field: string; optional?: true };
 
 export interface TableDef {
   name: string;
   placement: "replicated" | "device";
   columns: ColumnDef[];
-  crdtFields?: CrdtFieldDef[];
+  mergeFields?: MergeFieldDef[];
   localFields?: LocalFieldDef[];
   document?: ValidatorJSON;
   indexes: IndexDef[];
@@ -77,7 +77,7 @@ export interface DeleteIn {
   id: string;
 }
 
-export type CrdtOp =
+export type MergeOp =
   | { table: string; id: string; field: string; seed: unknown; kind: "count.add"; delta: number }
   | {
       table: string;
@@ -105,9 +105,9 @@ export interface WriteBatch {
   deletes: DeleteIn[];
   localFieldWrites?: LocalFieldWrite[];
   localFieldDeletes?: LocalFieldDelete[];
-  crdtOps?: CrdtOp[];
-  crdtOnlyIds?: DeleteIn[];
-  crdtRestores?: CrdtRestore[];
+  mergeOps?: MergeOp[];
+  mergeOnlyIds?: DeleteIn[];
+  mergeRestores?: MergeRestore[];
   freshIds?: DeleteIn[];
   dataOnlyIds?: DeleteIn[];
   idMappings?: IdMapping[];
@@ -129,8 +129,8 @@ export interface LocalFieldDelete {
   field: string;
 }
 
-export type CrdtRestore =
-  | ({ table: string; id: string } & CrdtRevisionSnapshot)
+export type MergeRestore =
+  | ({ table: string; id: string } & MergeRevisionSnapshot)
   | {
       table: string;
       id: string;
@@ -210,10 +210,10 @@ export interface CommitResult {
   changes: StorageRowChange[];
   commitSeq: number;
   commitTs?: bigint;
-  crdtOps?: CommitCrdtWireOp[];
+  mergeOps?: CommitMergeWireOp[];
 }
 
-export interface CommitCrdtWireOp {
+export interface CommitMergeWireOp {
   effectId: string;
   actorId: string;
   table: string;
@@ -222,10 +222,10 @@ export interface CommitCrdtWireOp {
   kind: "text" | "count" | "doc" | "set";
   payload: string;
   hash: string;
-  intent: CrdtWireIntent;
+  intent: MergeWireIntent;
 }
 
-export type CrdtWireIntent =
+export type MergeWireIntent =
   | { op: "splice"; index: number; delete: number; insert: string; seed?: unknown }
   | { op: "add"; delta: number; seed?: unknown }
   | { op: "add" | "delete"; value: unknown; seed?: unknown }
@@ -256,10 +256,10 @@ export interface ReadSpec {
   cursor?: string;
   resumeAfterKey?: ColValue[];
   /**
-   * The CRDT field paths the caller discloses. Storage materialises only these; omitting the list
+   * The merge field paths the caller discloses. Storage materialises only these; omitting the list
    * materialises every declared field. Hidden fields stay guarded out of results either way.
    */
-  crdt?: readonly string[];
+  merge?: readonly string[];
 }
 
 export interface DocPage {
@@ -375,21 +375,21 @@ export interface CountSpec {
 }
 
 export interface DocSurface {
-  read(table: string, id: string, crdt?: readonly string[]): Promise<StoredDoc | undefined>;
+  read(table: string, id: string, merge?: readonly string[]): Promise<StoredDoc | undefined>;
   version: { read(table: string, id: string): Promise<number | undefined> };
   page: { read(spec: ReadSpec): Promise<DocPage> };
   count: { read(spec: CountSpec): Promise<number | null> };
   base?: { read(table: string, id: string): Promise<StoredDoc | undefined> };
 }
 
-export interface CrdtRevisionSnapshot {
+export interface MergeRevisionSnapshot {
   field: string;
   kind: "text" | "count" | "doc" | "set";
   bytes: ArrayBuffer;
   hash: string;
 }
 
-export interface CrdtManifest {
+export interface MergeManifest {
   table: string;
   rowId: string;
   field: string;
@@ -402,14 +402,14 @@ export interface CrdtManifest {
   checkpoint?: { hash: string; throughCursor?: string };
 }
 
-export interface CrdtObservation {
+export interface MergeObservation {
   kind: "text" | "count" | "doc" | "set";
   epoch: number;
   version: number;
   observation: Readonly<Record<string, unknown>>;
 }
 
-export interface CrdtCheckpoint {
+export interface MergeCheckpoint {
   table: string;
   rowId: string;
   field: string;
@@ -421,7 +421,7 @@ export interface CrdtCheckpoint {
   bytes: Uint8Array;
 }
 
-export interface CrdtEffect {
+export interface MergeEffect {
   effectId: string;
   actorId?: string;
   table: string;
@@ -430,37 +430,37 @@ export interface CrdtEffect {
   kind: "text" | "count" | "doc" | "set";
   epoch: number;
   hash: string;
-  intent?: CrdtWireIntent;
+  intent?: MergeWireIntent;
   status: "pending" | "accepted" | "applied" | "rejected";
   cursor?: string;
   createdTime: number;
   bytes: Uint8Array;
 }
 
-export interface CrdtEffectCursor {
+export interface MergeEffectCursor {
   createdTime: number;
   effectId: string;
   cursor: string;
 }
 
-export interface CrdtEffectPageRead {
+export interface MergeEffectPageRead {
   table: string;
   rowId: string;
   field: string;
   epoch: number;
-  cursor?: CrdtEffectCursor;
+  cursor?: MergeEffectCursor;
   limit: number;
 }
 
-export interface CrdtEffectPage {
-  entries: CrdtEffect[];
-  cursor?: CrdtEffectCursor;
+export interface MergeEffectPage {
+  entries: MergeEffect[];
+  cursor?: MergeEffectCursor;
   isDone: boolean;
 }
 
-export interface CrdtSurface {
+export interface MergeSurface {
   manifest: {
-    read(table: string, rowId: string, field: string): Promise<CrdtManifest | undefined>;
+    read(table: string, rowId: string, field: string): Promise<MergeManifest | undefined>;
   };
   checkpoint: {
     read(
@@ -468,7 +468,7 @@ export interface CrdtSurface {
       rowId: string,
       field: string,
       epoch: number,
-    ): Promise<CrdtCheckpoint | undefined>;
+    ): Promise<MergeCheckpoint | undefined>;
   };
   effect: {
     read(
@@ -476,19 +476,19 @@ export interface CrdtSurface {
       rowId: string,
       field: string,
       effectId: string,
-    ): Promise<CrdtEffect | undefined>;
+    ): Promise<MergeEffect | undefined>;
     page: {
-      read(request: CrdtEffectPageRead): Promise<CrdtEffectPage>;
+      read(request: MergeEffectPageRead): Promise<MergeEffectPage>;
     };
   };
   materialize: {
-    read(table: string, rowId: string, ops?: CrdtOp[]): Promise<CrdtRevisionSnapshot[]>;
+    read(table: string, rowId: string, ops?: MergeOp[]): Promise<MergeRevisionSnapshot[]>;
   };
   observation: {
-    read(table: string, rowId: string, field: string): Promise<CrdtObservation | undefined>;
+    read(table: string, rowId: string, field: string): Promise<MergeObservation | undefined>;
   };
   value: {
-    read(table: string, rowId: string, field: string, ops?: CrdtOp[]): Promise<unknown>;
+    read(table: string, rowId: string, field: string, ops?: MergeOp[]): Promise<unknown>;
   };
 }
 
@@ -832,30 +832,30 @@ export type NativeFieldPageRequest = Omit<NativeFieldAuthorRequest, "kind"> & {
 };
 
 export interface NativeFieldSurface {
-  crdtFieldHasPending?(field: Omit<NativeFieldAuthorRequest, "kind">): Promise<boolean>;
-  crdtManifestRead(
+  mergeFieldHasPending?(field: Omit<NativeFieldAuthorRequest, "kind">): Promise<boolean>;
+  mergeManifestRead(
     field: Omit<NativeFieldAuthorRequest, "kind">,
   ): Promise<{ epoch: number | bigint; version?: number | bigint } | null | undefined>;
-  crdtMaterializedRead(
+  mergeMaterializedRead(
     table: string,
     rowId: string,
     field: string,
     requestJson: string,
   ): Promise<string | null | undefined>;
-  crdtChangeList?(field: NativeFieldPageRequest): Promise<NativeFieldChangePage>;
-  crdtRefusalCount?(field: Omit<NativeFieldAuthorRequest, "kind">): Promise<number | bigint>;
-  crdtRefusalGet?(
+  mergeChangeList?(field: NativeFieldPageRequest): Promise<NativeFieldChangePage>;
+  mergeRefusalCount?(field: Omit<NativeFieldAuthorRequest, "kind">): Promise<number | bigint>;
+  mergeRefusalGet?(
     field: Omit<NativeFieldAuthorRequest, "kind"> & { id: NativeFieldToken },
   ): Promise<NativeFieldRefusal | null | undefined>;
-  crdtRefusalList?(field: NativeFieldPageRequest): Promise<NativeFieldRefusalPage>;
-  crdtRefusalRemove?(
+  mergeRefusalList?(field: NativeFieldPageRequest): Promise<NativeFieldRefusalPage>;
+  mergeRefusalRemove?(
     field: Omit<NativeFieldAuthorRequest, "kind"> & { id: NativeFieldToken },
   ): Promise<boolean>;
-  crdtFieldAuthorExecute(
+  mergeFieldAuthorExecute(
     request: NativeFieldAuthorRequest,
     plan: NativeFieldAuthorPlan,
   ): NativeFieldAuthorExecution | Promise<NativeFieldAuthorExecution>;
-  crdtFieldVisibilityEncode(
+  mergeFieldVisibilityEncode(
     request: NativeFieldAuthorRequest,
     targetGroupId: NativeFieldToken,
     visible: boolean,
@@ -870,7 +870,7 @@ export interface RuntimeStorage {
     write(identityKey: string): Promise<void>;
   };
   readonly doc: DocSurface;
-  readonly crdt: CrdtSurface;
+  readonly merge: MergeSurface;
   readonly local?: LocalSurface;
   readonly key: KeySurface;
   readonly clock: ClockSurface;
@@ -884,7 +884,7 @@ export interface RuntimeStorage {
 
 export type RuntimeStorageReader = Pick<
   RuntimeStorage,
-  "capabilities" | "doc" | "crdt" | "local" | "key" | "id" | "result" | "remote"
+  "capabilities" | "doc" | "merge" | "local" | "key" | "id" | "result" | "remote"
 >;
 
 export type RuntimeStorageWriter = RuntimeStorage;

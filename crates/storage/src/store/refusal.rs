@@ -3,9 +3,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use turso_core::Value;
 
 use super::{blob_at, int_at, lock, optional_text_at, text_at, text_value, EmbeddedStore};
-use crate::crdt::{
-    self, CrdtGroupRejectionCode, CrdtRecoveryCause, CrdtRefusal, CrdtRefusalPage, CrdtRejection,
-    CrdtToken, REFUSAL_CAUSE_MESSAGE_MAX_SCALARS, REFUSAL_PAGE_MAX_ITEMS,
+use crate::field::{
+    self, MergeGroupRejectionCode, MergeRecoveryCause, MergeRefusal, MergeRefusalPage, MergeRejection,
+    MergeToken, REFUSAL_CAUSE_MESSAGE_MAX_SCALARS, REFUSAL_PAGE_MAX_ITEMS,
 };
 use crate::{StorageError, READ_CAP};
 
@@ -13,37 +13,37 @@ const REFUSAL_CURSOR_DOMAIN: &[u8] = b"convex-embedded/merge/refusal-cursor\0";
 const REFUSAL_CURSOR_MAX_BYTES: usize = 256;
 
 #[derive(Clone)]
-struct StoredCrdtRefusal {
-    token: CrdtToken,
+struct StoredMergeRefusal {
+    token: MergeToken,
     effect_id: String,
-    code: CrdtGroupRejectionCode,
-    cause: CrdtRecoveryCause,
+    code: MergeGroupRejectionCode,
+    cause: MergeRecoveryCause,
 }
 
 impl EmbeddedStore {
-    pub(super) fn crdt_refusal_retain_unlocked(
+    pub(super) fn merge_refusal_retain_unlocked(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
         root_effect_id: &str,
-        rejection: &CrdtRejection,
+        rejection: &MergeRejection,
     ) -> Result<(), StorageError> {
         let manifest = self
-            .crdt_manifest_read_unlocked(table, row_id, field)?
-            .ok_or_else(|| StorageError::Unsatisfiable("refused CRDT field is missing".into()))?;
+            .merge_manifest_read_unlocked(table, row_id, field)?
+            .ok_or_else(|| StorageError::Unsatisfiable("refused merge field is missing".into()))?;
         let scope = self
-            .crdt_lineage_scope_unlocked(table, row_id, field)?
-            .ok_or_else(|| StorageError::Unsatisfiable("refused CRDT lineage is missing".into()))?;
+            .merge_lineage_scope_unlocked(table, row_id, field)?
+            .ok_or_else(|| StorageError::Unsatisfiable("refused merge lineage is missing".into()))?;
         if scope.epoch != u64::try_from(manifest.epoch).unwrap_or(u64::MAX) {
             return Err(StorageError::Unsatisfiable(
-                "refused CRDT scope does not match its manifest".into(),
+                "refused merge scope does not match its manifest".into(),
             ));
         }
-        let (field_state, _) = self.crdt_repository_hydrate_refusal_unlocked(&manifest)?;
+        let (field_state, _) = self.merge_repository_hydrate_refusal_unlocked(&manifest)?;
         let root = self
-            .crdt_effect_read_unlocked(table, row_id, field, root_effect_id)?
-            .ok_or_else(|| StorageError::Unsatisfiable("refused CRDT effect is missing".into()))?;
+            .merge_effect_read_unlocked(table, row_id, field, root_effect_id)?
+            .ok_or_else(|| StorageError::Unsatisfiable("refused merge effect is missing".into()))?;
         let root_group =
             merge::decode_group_id(&root.payload).map_err(StorageError::Unsatisfiable)?;
         let descendants = field_state.with_materialized_engine(manifest.kind, |engine| {
@@ -54,12 +54,12 @@ impl EmbeddedStore {
         })?;
         if !descendants.contains(&root_group) {
             return Err(StorageError::Unsatisfiable(
-                "refused CRDT group is not materialized".into(),
+                "refused merge group is not materialized".into(),
             ));
         }
         let cause = bounded_cause(&rejection.cause);
-        for effect in self.crdt_effects_for_manifest_unlocked(&manifest)? {
-            if effect.status != crate::types::CrdtEffectStatus::Pending {
+        for effect in self.merge_effects_for_manifest_unlocked(&manifest)? {
+            if effect.status != crate::types::MergeEffectStatus::Pending {
                 continue;
             }
             let Ok(group) = merge::decode_group_id(&effect.payload) else {
@@ -68,14 +68,14 @@ impl EmbeddedStore {
             if !descendants.contains(&group) {
                 continue;
             }
-            let token = crdt::group_token(scope, &group)?;
+            let token = field::group_token(scope, &group)?;
             let code = if group == root_group {
                 rejection.code
             } else {
-                CrdtGroupRejectionCode::DependencyRejected
+                MergeGroupRejectionCode::DependencyRejected
             };
             self.driver.execute(
-                crate::sql::crdt_state::write_crdt_refusal(),
+                crate::sql::merge_state::write_merge_refusal(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -93,7 +93,7 @@ impl EmbeddedStore {
                 ],
             )?;
             self.driver.execute(
-                crate::sql::crdt_state::reject_crdt_effect(),
+                crate::sql::merge_state::reject_merge_effect(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -107,19 +107,19 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    pub fn crdt_refusal_count(
+    pub fn merge_refusal_count(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
     ) -> Result<usize, StorageError> {
         let _guard = lock(&self.operation_lock);
-        let Some((_, epoch, _)) = self.crdt_refusal_scope_unlocked(table, row_id, field)? else {
+        let Some((_, epoch, _)) = self.merge_refusal_scope_unlocked(table, row_id, field)? else {
             return Ok(0);
         };
         self.driver
             .run_row(
-                crate::sql::crdt_state::count_crdt_refusals(),
+                crate::sql::merge_state::count_merge_refusals(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -131,59 +131,59 @@ impl EmbeddedStore {
             )?
             .map_or(Ok(0), |count| {
                 usize::try_from(count).map_err(|_| {
-                    StorageError::Unsatisfiable("CRDT refusal count is invalid".into())
+                    StorageError::Unsatisfiable("merge refusal count is invalid".into())
                 })
             })
     }
 
-    pub fn crdt_refusal_get(
+    pub fn merge_refusal_get(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
-        id: &CrdtToken,
-    ) -> Result<Option<CrdtRefusal>, StorageError> {
+        id: &MergeToken,
+    ) -> Result<Option<MergeRefusal>, StorageError> {
         let _guard = lock(&self.operation_lock);
-        let Some((scope, epoch, _)) = self.crdt_refusal_scope_unlocked(table, row_id, field)?
+        let Some((scope, epoch, _)) = self.merge_refusal_scope_unlocked(table, row_id, field)?
         else {
             return Ok(None);
         };
-        crdt::decode_group_token(scope, id)?;
+        field::decode_group_token(scope, id)?;
         Ok(self
-            .crdt_refusals_unlocked(table, row_id, field, epoch, scope)?
+            .merge_refusals_unlocked(table, row_id, field, epoch, scope)?
             .into_iter()
             .find(|item| item.token.bytes == id.bytes)
             .map(public_refusal))
     }
 
-    pub fn crdt_refusal_page_read(
+    pub fn merge_refusal_page_read(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
         limit: usize,
         cursor: Option<&str>,
-    ) -> Result<CrdtRefusalPage, StorageError> {
+    ) -> Result<MergeRefusalPage, StorageError> {
         if limit == 0 || limit > REFUSAL_PAGE_MAX_ITEMS {
             return Err(StorageError::Unsatisfiable(format!(
-                "CRDT refusal page size {limit} outside 1..={REFUSAL_PAGE_MAX_ITEMS}"
+                "merge refusal page size {limit} outside 1..={REFUSAL_PAGE_MAX_ITEMS}"
             )));
         }
         let _guard = lock(&self.operation_lock);
         let Some((scope, epoch, version)) =
-            self.crdt_refusal_scope_unlocked(table, row_id, field)?
+            self.merge_refusal_scope_unlocked(table, row_id, field)?
         else {
-            return Ok(CrdtRefusalPage {
+            return Ok(MergeRefusalPage {
                 page: Vec::new(),
                 is_done: true,
                 continue_cursor: String::new(),
             });
         };
-        let ordered = self.crdt_refusals_ordered_unlocked(table, row_id, field, epoch, scope)?;
+        let ordered = self.merge_refusals_ordered_unlocked(table, row_id, field, epoch, scope)?;
         let selector = refusal_selector(table, row_id, field, &ordered);
-        let cursor_codec = crdt::ScopedCursor {
+        let cursor_codec = field::ScopedCursor {
             domain: REFUSAL_CURSOR_DOMAIN,
-            key: self.crdt_materialized_cursor_key_unlocked()?,
+            key: self.merge_materialized_cursor_key_unlocked()?,
             scope: &scope,
             version,
             max_encoded_bytes: REFUSAL_CURSOR_MAX_BYTES,
@@ -193,17 +193,17 @@ impl EmbeddedStore {
             .map_err(StorageError::Unsatisfiable)
             .and_then(|value| {
                 usize::try_from(value).map_err(|_| {
-                    StorageError::Unsatisfiable("CRDT refusal cursor offset is invalid".into())
+                    StorageError::Unsatisfiable("merge refusal cursor offset is invalid".into())
                 })
             })?;
         if offset > ordered.len() {
             return Err(StorageError::Unsatisfiable(
-                "CRDT refusal cursor is outside its retained page".into(),
+                "merge refusal cursor is outside its retained page".into(),
             ));
         }
         let end = offset.saturating_add(limit).min(ordered.len());
         let is_done = end == ordered.len();
-        Ok(CrdtRefusalPage {
+        Ok(MergeRefusalPage {
             page: ordered[offset..end]
                 .iter()
                 .cloned()
@@ -220,33 +220,33 @@ impl EmbeddedStore {
         })
     }
 
-    pub fn crdt_refusal_remove(
+    pub fn merge_refusal_remove(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
-        id: &CrdtToken,
+        id: &MergeToken,
     ) -> Result<bool, StorageError> {
         let _guard = lock(&self.operation_lock);
         self.transaction_unlocked(|| {
-            let Some((scope, epoch, _)) = self.crdt_refusal_scope_unlocked(table, row_id, field)?
+            let Some((scope, epoch, _)) = self.merge_refusal_scope_unlocked(table, row_id, field)?
             else {
                 return Ok(false);
             };
-            crdt::decode_group_token(scope, id)?;
+            field::decode_group_token(scope, id)?;
             let ordered =
-                self.crdt_refusals_ordered_unlocked(table, row_id, field, epoch, scope)?;
+                self.merge_refusals_ordered_unlocked(table, row_id, field, epoch, scope)?;
             let Some(index) = ordered.iter().position(|item| item.token.bytes == id.bytes) else {
                 return Ok(false);
             };
             if index != 0 {
                 return Err(StorageError::Unsatisfiable(
-                    "CRDT refusal still has retained descendants".into(),
+                    "merge refusal still has retained descendants".into(),
                 ));
             }
             let refusal = &ordered[index];
             self.driver.execute(
-                crate::sql::crdt_state::delete_crdt_effect(),
+                crate::sql::merge_state::delete_merge_effect(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -257,7 +257,7 @@ impl EmbeddedStore {
                 ],
             )?;
             self.driver.execute(
-                crate::sql::crdt_state::delete_crdt_refusal(),
+                crate::sql::merge_state::delete_merge_refusal(),
                 vec![
                     text_value(self.identity_key.clone()),
                     text_value(table.to_owned()),
@@ -271,37 +271,37 @@ impl EmbeddedStore {
         })
     }
 
-    fn crdt_refusal_scope_unlocked(
+    fn merge_refusal_scope_unlocked(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
     ) -> Result<Option<(merge::checkpoint::CausalScope, i64, i64)>, StorageError> {
-        let Some(manifest) = self.crdt_manifest_read_unlocked(table, row_id, field)? else {
+        let Some(manifest) = self.merge_manifest_read_unlocked(table, row_id, field)? else {
             return Ok(None);
         };
-        let Some(scope) = self.crdt_lineage_scope_unlocked(table, row_id, field)? else {
+        let Some(scope) = self.merge_lineage_scope_unlocked(table, row_id, field)? else {
             return Ok(None);
         };
         if scope.epoch != u64::try_from(manifest.epoch).unwrap_or(u64::MAX) {
             return Err(StorageError::Unsatisfiable(
-                "CRDT refusal scope does not match its manifest".into(),
+                "merge refusal scope does not match its manifest".into(),
             ));
         }
         Ok(Some((scope, manifest.epoch, manifest.version)))
     }
 
-    fn crdt_refusals_unlocked(
+    fn merge_refusals_unlocked(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
         epoch: i64,
         scope: merge::checkpoint::CausalScope,
-    ) -> Result<Vec<StoredCrdtRefusal>, StorageError> {
+    ) -> Result<Vec<StoredMergeRefusal>, StorageError> {
         let mut refusals = Vec::new();
         self.driver.run_rows(
-            crate::sql::crdt_state::read_crdt_refusals(),
+            crate::sql::merge_state::read_merge_refusals(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),
@@ -312,24 +312,24 @@ impl EmbeddedStore {
             |row| {
                 if refusals.len() == READ_CAP {
                     return Err(StorageError::Unsatisfiable(
-                        "CRDT refusal recovery exceeds its retained bound".into(),
+                        "merge refusal recovery exceeds its retained bound".into(),
                     ));
                 }
                 let bytes = blob_at(row, 0)?;
-                let token = CrdtToken {
+                let token = MergeToken {
                     key: merge::token::group_token_key(&bytes),
                     bytes,
                 };
-                crdt::decode_group_token(scope, &token)?;
+                field::decode_group_token(scope, &token)?;
                 let code =
-                    CrdtGroupRejectionCode::parse_wire(&text_at(row, 2)?).ok_or_else(|| {
-                        StorageError::Unsatisfiable("invalid CRDT refusal code".into())
+                    MergeGroupRejectionCode::parse_wire(&text_at(row, 2)?).ok_or_else(|| {
+                        StorageError::Unsatisfiable("invalid merge refusal code".into())
                     })?;
-                refusals.push(StoredCrdtRefusal {
+                refusals.push(StoredMergeRefusal {
                     token,
                     effect_id: text_at(row, 1)?,
                     code,
-                    cause: CrdtRecoveryCause {
+                    cause: MergeRecoveryCause {
                         code: optional_text_at(row, 3)?,
                         message: text_at(row, 4)?,
                     },
@@ -340,31 +340,31 @@ impl EmbeddedStore {
         Ok(refusals)
     }
 
-    fn crdt_refusals_ordered_unlocked(
+    fn merge_refusals_ordered_unlocked(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
         epoch: i64,
         scope: merge::checkpoint::CausalScope,
-    ) -> Result<Vec<StoredCrdtRefusal>, StorageError> {
-        let refusals = self.crdt_refusals_unlocked(table, row_id, field, epoch, scope)?;
+    ) -> Result<Vec<StoredMergeRefusal>, StorageError> {
+        let refusals = self.merge_refusals_unlocked(table, row_id, field, epoch, scope)?;
         let manifest = self
-            .crdt_manifest_read_unlocked(table, row_id, field)?
-            .ok_or_else(|| StorageError::Unsatisfiable("refused CRDT field is missing".into()))?;
-        let mut state = crate::crdt::CrdtField::default();
-        if let Some(checkpoint) = self.crdt_checkpoint_read_unlocked(table, row_id, field, epoch)? {
+            .merge_manifest_read_unlocked(table, row_id, field)?
+            .ok_or_else(|| StorageError::Unsatisfiable("refused merge field is missing".into()))?;
+        let mut state = crate::field::MergeField::default();
+        if let Some(checkpoint) = self.merge_checkpoint_read_unlocked(table, row_id, field, epoch)? {
             state.admit_checkpoint(&checkpoint.bytes)?;
         }
-        for effect in self.crdt_effects_for_manifest_unlocked(&manifest)? {
+        for effect in self.merge_effects_for_manifest_unlocked(&manifest)? {
             state.admit(&effect.payload)?;
         }
         let mut groups = BTreeMap::new();
         for refusal in refusals {
             let effect = self
-                .crdt_effect_row_read_unlocked(table, row_id, field, epoch, &refusal.effect_id)?
+                .merge_effect_row_read_unlocked(table, row_id, field, epoch, &refusal.effect_id)?
                 .ok_or_else(|| {
-                    StorageError::Unsatisfiable("refused CRDT effect is missing".into())
+                    StorageError::Unsatisfiable("refused merge effect is missing".into())
                 })?;
             let group =
                 merge::decode_group_id(&effect.payload).map_err(StorageError::Unsatisfiable)?;
@@ -396,15 +396,15 @@ impl EmbeddedStore {
                 })
                 .max_by(|left, right| left.1.token.bytes.cmp(&right.1.token.bytes))
                 .map(|(group, _)| *group)
-                .ok_or_else(|| StorageError::Unsatisfiable("cyclic CRDT refusal graph".into()))?;
+                .ok_or_else(|| StorageError::Unsatisfiable("cyclic merge refusal graph".into()))?;
             ordered.push(groups.remove(&next).expect("selected retained refusal"));
         }
         Ok(ordered)
     }
 }
 
-fn bounded_cause(cause: &CrdtRecoveryCause) -> CrdtRecoveryCause {
-    CrdtRecoveryCause {
+fn bounded_cause(cause: &MergeRecoveryCause) -> MergeRecoveryCause {
+    MergeRecoveryCause {
         code: cause.code.clone(),
         message: cause
             .message
@@ -414,8 +414,8 @@ fn bounded_cause(cause: &CrdtRecoveryCause) -> CrdtRecoveryCause {
     }
 }
 
-fn public_refusal(value: StoredCrdtRefusal) -> CrdtRefusal {
-    CrdtRefusal {
+fn public_refusal(value: StoredMergeRefusal) -> MergeRefusal {
+    MergeRefusal {
         id: value.token,
         code: value.code,
         cause: value.cause,
@@ -426,7 +426,7 @@ fn refusal_selector(
     table: &str,
     row_id: &str,
     field: &str,
-    ordered: &[StoredCrdtRefusal],
+    ordered: &[StoredMergeRefusal],
 ) -> Vec<u8> {
     let mut selector = Vec::with_capacity(
         table.len()

@@ -60,7 +60,7 @@ export function createQueryExecutor(core: Core): QueryExecutor {
             resolved.scope.schema,
             scopedTracker(resolved.scope, tracker),
             fn.placement === "local" ? "device" : "replicated",
-            fn.crdtDisclosure,
+            fn.mergeDisclosure,
           ));
     const checked = await admitArgs(scopeStore, fn, args);
     let storage: StorageReaderService | undefined;

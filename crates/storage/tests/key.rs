@@ -109,8 +109,8 @@ fn seed(rows: &[(&str, ColValue)]) -> EmbeddedStore {
     store
         .commit(
             WriteBatch {
-                crdt_ops: Vec::new(),
-                crdt_restores: vec![],
+                merge_ops: Vec::new(),
+                merge_restores: vec![],
                 local_field_writes: vec![],
                 local_field_deletes: vec![],
                 doc_writes,
@@ -146,7 +146,7 @@ fn descending_paging_across_value_types_keeps_every_row() {
         page_size: None,
         cursor: None,
         resume_after_key: None,
-        crdt: None,
+        merge: None,
     };
     let unpaged = doc_ids(
         &store
@@ -194,8 +194,8 @@ proptest! {
         store
             .commit(
                 WriteBatch {
-                    crdt_ops: Vec::new(),
-                    crdt_restores: vec![],
+                    merge_ops: Vec::new(),
+                    merge_restores: vec![],
                     local_field_writes: vec![],
                     local_field_deletes: vec![],
                     doc_writes,
@@ -220,7 +220,7 @@ proptest! {
             page_size: None,
             cursor: None,
             resume_after_key: None,
-            crdt: None,
+            merge: None,
         };
 
         let unpaged = doc_ids(
@@ -261,8 +261,8 @@ proptest! {
         store
             .commit(
                 WriteBatch {
-                    crdt_ops: Vec::new(),
-                    crdt_restores: vec![],
+                    merge_ops: Vec::new(),
+                    merge_restores: vec![],
                     local_field_writes: vec![],
                     local_field_deletes: vec![],
                     doc_writes: rows,
@@ -286,7 +286,7 @@ proptest! {
             page_size: None,
             cursor: None,
             resume_after_key: None,
-            crdt: None,
+            merge: None,
         };
 
         let total = store

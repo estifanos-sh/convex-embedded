@@ -23,7 +23,7 @@ fn schema(indexed_value: bool) -> StoreSchema {
             } else {
                 vec![]
             },
-            crdt_fields: vec![],
+            merge_fields: vec![],
             local_fields: vec![],
             document: None,
             indexes: vec![],
@@ -39,7 +39,7 @@ fn result_schema() -> StoreSchema {
             name: "issues".to_owned(),
             placement: TablePlacement::Replicated,
             columns: vec![],
-            crdt_fields: vec![],
+            merge_fields: vec![],
             local_fields: vec![],
             document: None,
             indexes: vec![],
@@ -197,7 +197,7 @@ fn result_path_paths(rows: usize) -> Vec<u8> {
 #[test]
 #[ignore = "release-only 1k/10k candidate throughput gate"]
 fn candidate_cold_and_warm_stress_preserves_every_row() {
-    const CRDT_COPY_PHASE_TRANSITIONS: usize = 3;
+    const MERGE_COPY_PHASE_TRANSITIONS: usize = 3;
     let mut measurements = Vec::new();
     for rows in [1_000_usize, 10_000] {
         let store = seed_candidate_stress_store(rows);
@@ -245,7 +245,7 @@ fn candidate_cold_and_warm_stress_preserves_every_row() {
         );
         assert_eq!(
             timing.copy_steps,
-            timing.copied_records.div_ceil(512) + 1 + CRDT_COPY_PHASE_TRANSITIONS
+            timing.copied_records.div_ceil(512) + 1 + MERGE_COPY_PHASE_TRANSITIONS
         );
         assert_eq!(
             timing.materialize_steps,
@@ -304,7 +304,7 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
                     })
                     .collect(),
                 projections,
-                crdt: vec![],
+                merge: vec![],
                 blobs: vec![],
                 cursor: Some("cursor:seed".to_owned()),
                 received_time: 1,
@@ -320,7 +320,7 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
                 subscription: "issues:result-only".to_owned(),
                 members: vec![],
                 projections: vec![],
-                crdt: vec![],
+                merge: vec![],
                 blobs: vec![],
                 cursor: Some("cursor:result-only".to_owned()),
                 received_time: 2,
@@ -339,7 +339,7 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
                     subscription: "issues:result-only".to_owned(),
                     members: vec![],
                     projections: vec![],
-                    crdt: vec![],
+                    merge: vec![],
                     blobs: vec![],
                     cursor: Some(format!("cursor:{revision}")),
                     received_time: revision as i64 + 1,

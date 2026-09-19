@@ -8,10 +8,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use storage::testkit::{
-    crdt_lineage_ensure, crdt_lineage_read, crdt_lineage_rekey, install_crdt_insert_provenance,
+    merge_lineage_ensure, merge_lineage_read, merge_lineage_rekey, install_merge_insert_provenance,
 };
 use storage::{
-    CommitOptions, CrdtFieldDef, CrdtFieldKind, CrdtFieldManifest, CrdtRestore, EmbeddedStore,
+    CommitOptions, MergeFieldDef, MergeFieldKind, MergeFieldManifest, MergeRestore, EmbeddedStore,
     IdMapping, IdMappingContent, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
@@ -146,11 +146,11 @@ fn schema() -> StoreSchema {
             name: "notes".to_owned(),
             placement: TablePlacement::Replicated,
             columns: Vec::new(),
-            crdt_fields: ["body", "other"]
+            merge_fields: ["body", "other"]
                 .into_iter()
-                .map(|field| CrdtFieldDef {
+                .map(|field| MergeFieldDef {
                     field: field.to_owned(),
-                    kind: CrdtFieldKind::Doc,
+                    kind: MergeFieldKind::Doc,
                     optional: false,
                 })
                 .collect(),
@@ -168,23 +168,23 @@ fn open(path: &Path, schema: &StoreSchema) -> EmbeddedStore {
 }
 
 fn read(store: &EmbeddedStore, row: &str) -> CausalScope {
-    crdt_lineage_read(store, "notes", row, "body")
+    merge_lineage_read(store, "notes", row, "body")
         .unwrap()
         .unwrap()
 }
 
 fn restore(store: &EmbeddedStore, row: &str, clear: bool) {
-    let bytes = storage::crdt::CrdtField::default().checkpoint_bytes();
+    let bytes = storage::field::MergeField::default().checkpoint_bytes();
     store
         .commit(
             WriteBatch {
-                crdt_restores: vec![CrdtRestore {
+                merge_restores: vec![MergeRestore {
                     row: RowKey {
                         table: "notes".to_owned(),
                         document_id: row.to_owned(),
                     },
                     field: "body".to_owned(),
-                    kind: CrdtFieldKind::Doc,
+                    kind: MergeFieldKind::Doc,
                     clear,
                     hash: (!clear).then(|| merge::bytes::hex(&Sha256::digest(&bytes))),
                     bytes: (!clear).then_some(bytes),
@@ -310,25 +310,25 @@ fn final_lineage_uses_hosted_identity_and_distinguishes_fields() {
             updated_time: 1,
         })
         .unwrap();
-    let scope = crdt_lineage_ensure(&store, "notes", "local-row", "body").unwrap();
+    let scope = merge_lineage_ensure(&store, "notes", "local-row", "body").unwrap();
     assert_eq!(scope.lineage_key, final_lineage.key());
     let other = FieldLineage::Final {
         table: "notes".to_owned(),
         hosted_row_id: "row-1".to_owned(),
         field: "other".to_owned(),
     };
-    let foreign = crdt_lineage_ensure(&store, "notes", "local-row", "other").unwrap();
+    let foreign = merge_lineage_ensure(&store, "notes", "local-row", "other").unwrap();
     assert_ne!(scope.lineage_key, foreign.lineage_key);
     assert_eq!(foreign.lineage_key, other.key());
     drop(store);
     assert_eq!(read(&open(&path, &schema), "local-row"), scope);
 }
 
-fn remote_doc_checkpoint() -> storage::RemoteCrdtCheckpoint {
-    let mut field = storage::crdt::CrdtField::default();
+fn remote_doc_checkpoint() -> storage::RemoteMergeCheckpoint {
+    let mut field = storage::field::MergeField::default();
     field
         .author(
-            CrdtFieldKind::Doc,
+            MergeFieldKind::Doc,
             [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 7],
             0,
             &[merge::AuthoredOperation::MapAssign {
@@ -341,7 +341,7 @@ fn remote_doc_checkpoint() -> storage::RemoteCrdtCheckpoint {
         )
         .unwrap();
     let bytes = field.checkpoint_bytes();
-    storage::RemoteCrdtCheckpoint {
+    storage::RemoteMergeCheckpoint {
         hash: merge::bytes::hex(&Sha256::digest(&bytes)),
         bytes,
         through_cursor: None,
@@ -351,7 +351,7 @@ fn remote_doc_checkpoint() -> storage::RemoteCrdtCheckpoint {
 fn remote_doc_page(
     local_id: &str,
     epoch: i64,
-    checkpoint: Option<storage::RemoteCrdtCheckpoint>,
+    checkpoint: Option<storage::RemoteMergeCheckpoint>,
 ) -> storage::RemotePageWrite {
     storage::RemotePageWrite {
         subscription: "notes:read".to_owned(),
@@ -371,11 +371,11 @@ fn remote_doc_page(
             logical_clock: None,
             received_time: epoch + 1,
         }],
-        crdt: vec![storage::RemoteCrdtChange {
+        merge: vec![storage::RemoteMergeChange {
             table: "notes".to_owned(),
             document_id: "hosted-note".to_owned(),
             field: "body".to_owned(),
-            kind: CrdtFieldKind::Doc,
+            kind: MergeFieldKind::Doc,
             epoch,
             checkpoint,
             effects: Vec::new(),
@@ -389,10 +389,10 @@ fn remote_doc_page(
 }
 
 #[test]
-fn remote_crdt_import_rebuilds_final_lineage_for_each_receiver_local_id() {
+fn remote_merge_import_rebuilds_final_lineage_for_each_receiver_local_id() {
     let schema = schema();
     let checkpoint = remote_doc_checkpoint();
-    let request = storage::CrdtMaterializedReadRequest::from_json(
+    let request = storage::MergeMaterializedReadRequest::from_json(
         r#"{"address":{"kind":"map","ref":null},"method":"get","args":{"key":"title"}}"#,
     )
     .unwrap();
@@ -412,9 +412,9 @@ fn remote_crdt_import_rebuilds_final_lineage_for_each_receiver_local_id() {
             .remote_page_write(&remote_doc_page(local_id, 0, Some(checkpoint.clone())))
             .unwrap();
         let materialized = store
-            .crdt_materialized_read("notes", local_id, "body", request.clone())
-            .expect("remote CRDT import must retain durable lineage")
-            .expect("remote CRDT import must retain the field");
+            .merge_materialized_read("notes", local_id, "body", request.clone())
+            .expect("remote merge import must retain durable lineage")
+            .expect("remote merge import must retain the field");
         let materialized: Value = serde_json::from_str(&materialized.into_json()).unwrap();
         assert_eq!(
             materialized["value"],
@@ -435,14 +435,14 @@ fn remote_crdt_import_rebuilds_final_lineage_for_each_receiver_local_id() {
             .remote_page_write(&remote_doc_page(local_id, 2, Some(checkpoint.clone())))
             .unwrap();
         let execution = store
-            .crdt_field_author_execute(
-                storage::CrdtFieldAuthorRequest {
+            .merge_field_author_execute(
+                storage::MergeFieldAuthorRequest {
                     table: "notes".to_owned(),
                     row_id: local_id.to_owned(),
                     field: "body".to_owned(),
-                    kind: CrdtFieldKind::Doc,
+                    kind: MergeFieldKind::Doc,
                 },
-                storage::CrdtAuthorPlan::from_json(
+                storage::MergeAuthorPlan::from_json(
                     r#"{"commands":[{"type":"mapAssign","slot":0,"target":{"type":"root"},"key":"local","value":{"type":"string","value":"author"}}],"result":{"type":"null"}}"#,
                 )
                 .unwrap(),
@@ -453,9 +453,9 @@ fn remote_crdt_import_rebuilds_final_lineage_for_each_receiver_local_id() {
             2
         );
         let materialized = store
-            .crdt_materialized_read("notes", local_id, "body", request.clone())
-            .expect("remote CRDT epoch change must retain durable lineage")
-            .expect("remote CRDT epoch change must retain the field");
+            .merge_materialized_read("notes", local_id, "body", request.clone())
+            .expect("remote merge epoch change must retain durable lineage")
+            .expect("remote merge epoch change must retain the field");
         let materialized: Value = serde_json::from_str(&materialized.into_json()).unwrap();
         assert_eq!(
             materialized["value"],
@@ -474,18 +474,18 @@ fn remote_crdt_import_rebuilds_final_lineage_for_each_receiver_local_id() {
 }
 
 #[test]
-fn remote_crdt_epoch_change_rejects_an_existing_manifest_without_lineage() {
+fn remote_merge_epoch_change_rejects_an_existing_manifest_without_lineage() {
     let local_id = "notes|0000000000000000000000000000000c";
     let store = open(
         &storage::testkit::tmp_path("lineage-remote-missing.db"),
         &schema(),
     );
     store
-        .crdt_manifest_write(&CrdtFieldManifest {
+        .merge_manifest_write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: local_id.to_owned(),
             field: "body".to_owned(),
-            kind: CrdtFieldKind::Doc,
+            kind: MergeFieldKind::Doc,
             epoch: 0,
             version: 1,
             frontier: Vec::new(),
@@ -497,7 +497,7 @@ fn remote_crdt_epoch_change_rejects_an_existing_manifest_without_lineage() {
     assert!(matches!(
         store.remote_page_write(&remote_doc_page(local_id, 1, Some(remote_doc_checkpoint()))),
         Err(storage::StorageError::Unsatisfiable(message))
-            if message == "remote CRDT epoch change requires durable lineage"
+            if message == "remote merge epoch change requires durable lineage"
     ));
 }
 
@@ -526,7 +526,7 @@ fn provisional_lineage_survives_authoritative_id_reconciliation_and_reopen() {
         .unwrap()
         .try_into()
         .unwrap();
-    install_crdt_insert_provenance(
+    install_merge_insert_provenance(
         &store,
         &vector.table,
         "offline-row",
@@ -536,7 +536,7 @@ fn provisional_lineage_survives_authoritative_id_reconciliation_and_reopen() {
         vector.insert_ordinal,
     )
     .unwrap();
-    let scope = crdt_lineage_ensure(&store, "notes", "offline-row", "body").unwrap();
+    let scope = merge_lineage_ensure(&store, "notes", "offline-row", "body").unwrap();
     assert_eq!(scope.lineage_key, provisional.key());
     store
         .id_write(&IdMapping {
@@ -568,7 +568,7 @@ fn provisional_lineage_survives_authoritative_id_reconciliation_and_reopen() {
                 logical_clock: None,
                 received_time: 2,
             }],
-            crdt: Vec::new(),
+            merge: Vec::new(),
             blobs: Vec::new(),
             cursor: None,
             received_time: 2,
@@ -602,7 +602,7 @@ fn restore_clear_and_generation_migration_never_revive_an_old_scope() {
             updated_time: 1,
         })
         .unwrap();
-    let original = crdt_lineage_ensure(&store, "notes", "local-row", "body").unwrap();
+    let original = merge_lineage_ensure(&store, "notes", "local-row", "body").unwrap();
     assert_eq!(original.lineage_key, final_lineage.key());
     restore(&store, "local-row", false);
     let restored = read(&store, "local-row");
@@ -632,7 +632,7 @@ fn restore_clear_and_generation_migration_never_revive_an_old_scope() {
     let current = store.migration_prepare(&target).unwrap();
     assert!(!current.required);
     assert_eq!(current.active_generation, generation);
-    let recreated = crdt_lineage_ensure(&store, "notes", "local-row", "body").unwrap();
+    let recreated = merge_lineage_ensure(&store, "notes", "local-row", "body").unwrap();
     assert_eq!(recreated.lineage_key, original.lineage_key);
     assert!(recreated.epoch > restored.epoch);
     assert_eq!(read(&store, "local-row"), recreated);
@@ -657,11 +657,11 @@ fn clearing_manifest_before_lineage_is_initialized_preserves_its_epoch_floor() {
         })
         .unwrap();
     store
-        .crdt_manifest_write(&CrdtFieldManifest {
+        .merge_manifest_write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: "manifest-first-row".to_owned(),
             field: "body".to_owned(),
-            kind: CrdtFieldKind::Doc,
+            kind: MergeFieldKind::Doc,
             epoch: 7,
             version: 1,
             frontier: Vec::new(),
@@ -673,11 +673,11 @@ fn clearing_manifest_before_lineage_is_initialized_preserves_its_epoch_floor() {
 
     restore(&store, "manifest-first-row", true);
     assert!(
-        crdt_lineage_read(&store, "notes", "manifest-first-row", "body")
+        merge_lineage_read(&store, "notes", "manifest-first-row", "body")
             .unwrap()
             .is_none()
     );
-    let recreated = crdt_lineage_ensure(&store, "notes", "manifest-first-row", "body").unwrap();
+    let recreated = merge_lineage_ensure(&store, "notes", "manifest-first-row", "body").unwrap();
     assert_eq!(recreated.epoch, 8);
 }
 
@@ -691,7 +691,7 @@ fn alias_conflict_rolls_back_a_partially_copied_lineage() {
         .unwrap()
         .try_into()
         .unwrap();
-    install_crdt_insert_provenance(
+    install_merge_insert_provenance(
         &store,
         "notes",
         "source",
@@ -701,8 +701,8 @@ fn alias_conflict_rolls_back_a_partially_copied_lineage() {
         0,
     )
     .unwrap();
-    let source = crdt_lineage_ensure(&store, "notes", "source", "body").unwrap();
-    install_crdt_insert_provenance(
+    let source = merge_lineage_ensure(&store, "notes", "source", "body").unwrap();
+    install_merge_insert_provenance(
         &store,
         "notes",
         "target",
@@ -713,9 +713,9 @@ fn alias_conflict_rolls_back_a_partially_copied_lineage() {
     )
     .unwrap();
 
-    assert!(crdt_lineage_rekey(&store, "notes", "source", "target").is_err());
+    assert!(merge_lineage_rekey(&store, "notes", "source", "target").is_err());
     assert_eq!(read(&store, "source"), source);
-    assert!(crdt_lineage_read(&store, "notes", "target", "body")
+    assert!(merge_lineage_read(&store, "notes", "target", "body")
         .unwrap()
         .is_none());
 }

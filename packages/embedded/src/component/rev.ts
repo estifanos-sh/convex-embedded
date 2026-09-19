@@ -22,11 +22,11 @@ import { fieldStateFold } from "./merge/field";
 import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../contract/generated";
 import { lineageEnsure, lineageRead } from "./merge/lineage";
 import {
-  crdtKindValidator,
+  mergeKindValidator,
   deleteResult,
   deleteResultValidator,
-  publicCrdtKind,
-  publicCrdtKindValidator,
+  publicMergeKind,
+  publicMergeKindValidator,
   revisionKey,
 } from "./model";
 import schema from "./schema";
@@ -40,7 +40,7 @@ const query = queryGeneric as QueryBuilder<DataModel, "public">;
 const mutation = mutationGeneric as MutationBuilder<DataModel, "public">;
 const internalQuery = internalQueryGeneric as QueryBuilder<DataModel, "internal">;
 const internalMutation = internalMutationGeneric as MutationBuilder<DataModel, "internal">;
-const MAX_CRDT_FIELDS = 64;
+const MAX_MERGE_FIELDS = 64;
 /** A revision folds a field's whole tail; the bound matches what one push may verify. */
 const MAX_SNAPSHOT_EFFECTS = 8_191;
 const MAX_DELETE = 1024;
@@ -56,7 +56,7 @@ const origin = v.union(
 const status = v.union(v.literal("active"), v.literal("retained"));
 const snapshot = v.object({
   field: v.string(),
-  kind: crdtKindValidator,
+  kind: mergeKindValidator,
   bytes: v.bytes(),
   hash: v.string(),
 });
@@ -71,7 +71,7 @@ const revisionValidator = v.object({
   createdAt: v.number(),
   deleted: v.boolean(),
   value: v.optional(v.any()),
-  crdt: v.array(v.object({ field: v.string(), kind: publicCrdtKindValidator, hash: v.string() })),
+  merge: v.array(v.object({ field: v.string(), kind: publicMergeKindValidator, hash: v.string() })),
 });
 
 export const create = mutation({
@@ -146,18 +146,18 @@ export const restoreRead = internalQuery({
     const links = await ctx.db
       .query("snapshots")
       .withIndex("by_revid", (q) => q.eq("revId", row.revId))
-      .take(MAX_CRDT_FIELDS + 1);
-    if (links.length > MAX_CRDT_FIELDS) throw new Error("Revision has too many CRDT fields.");
+      .take(MAX_MERGE_FIELDS + 1);
+    if (links.length > MAX_MERGE_FIELDS) throw new Error("Revision has too many merge fields.");
     return await Promise.all(
       links.map(async (link) => {
         if (link.blobId) {
           const bytes = await blobBytes(ctx, link.blobId);
           return { field: link.field, kind: link.kind, bytes, hash: await bytesHash(bytes) };
         }
-        if (!link.checkpointId) throw new Error("Revision CRDT link is incomplete.");
+        if (!link.checkpointId) throw new Error("Revision merge link is incomplete.");
         const checkpoint = await ctx.db.get("checkpoints", link.checkpointId);
         if (!checkpoint?.blobId || checkpoint.state !== "ready")
-          throw new Error("Revision CRDT checkpoint is unavailable.");
+          throw new Error("Revision merge checkpoint is unavailable.");
         const bytes = await blobBytes(ctx, checkpoint.blobId);
         return { field: link.field, kind: link.kind, bytes, hash: await bytesHash(bytes) };
       }),
@@ -318,14 +318,14 @@ export const restore = mutation({
     const links = await ctx.db
       .query("snapshots")
       .withIndex("by_revid", (q) => q.eq("revId", target.revId))
-      .take(MAX_CRDT_FIELDS + 1);
+      .take(MAX_MERGE_FIELDS + 1);
     for (const link of links) {
       const bytes = link.blobId
         ? await blobBytes(ctx, link.blobId)
         : link.checkpointId
           ? await checkpointBytes(ctx, link.checkpointId)
           : undefined;
-      if (!bytes) throw new Error("Revision CRDT state is unavailable.");
+      if (!bytes) throw new Error("Revision merge state is unavailable.");
       const hash = await bytesHash(bytes);
       let field = await fieldRead(ctx, args.table, args.rowId, link.field);
       const address = { table: args.table, rowId: args.rowId, field: link.field };
@@ -351,7 +351,7 @@ export const restore = mutation({
           detached: false,
           updatedAt: readTime(),
         });
-      if (!field) throw new Error("CRDT revision field is unavailable.");
+      if (!field) throw new Error("merge revision field is unavailable.");
       const epoch = nextEpoch;
       const blobId = await inlineBlob(ctx, bytes, hash);
       const engine = new FieldEngine();
@@ -492,12 +492,12 @@ async function insert(
   },
 ) {
   const snapshots = args.snapshots ?? (await liveSnapshots(ctx, args.table, args.rowId));
-  if (snapshots.length > MAX_CRDT_FIELDS) throw new Error("Revision has too many CRDT fields.");
+  if (snapshots.length > MAX_MERGE_FIELDS) throw new Error("Revision has too many merge fields.");
   for (const item of snapshots) await assertSnapshot(item);
   const fingerprint = await hashValue({
     deleted: args.deleted,
     value: args.deleted ? null : args.value,
-    crdt: snapshots.map(({ field, kind, hash }) => ({ field, kind, hash })),
+    merge: snapshots.map(({ field, kind, hash }) => ({ field, kind, hash })),
   });
   if (args.retryIdempotent) {
     const existing = await ctx.db
@@ -536,8 +536,8 @@ async function liveSnapshots(ctx: MutationCtx, table: string, rowId: string) {
   const fields = await ctx.db
     .query("fields")
     .withIndex("by_table_and_rowid_and_field", (q) => q.eq("table", table).eq("rowId", rowId))
-    .take(MAX_CRDT_FIELDS + 1);
-  if (fields.length > MAX_CRDT_FIELDS) throw new Error("Revision has too many CRDT fields.");
+    .take(MAX_MERGE_FIELDS + 1);
+  if (fields.length > MAX_MERGE_FIELDS) throw new Error("Revision has too many merge fields.");
   return await Promise.all(
     fields
       .filter((field) => !field.detached)
@@ -553,10 +553,10 @@ async function liveSnapshots(ctx: MutationCtx, table: string, rowId: string) {
   );
 }
 async function value(ctx: QueryCtx, row: any) {
-  const crdt = await ctx.db
+  const merge = await ctx.db
     .query("snapshots")
     .withIndex("by_revid", (q) => q.eq("revId", row.revId))
-    .take(MAX_CRDT_FIELDS + 1);
+    .take(MAX_MERGE_FIELDS + 1);
   return {
     revId: row.revId,
     groupId: row.groupId,
@@ -568,10 +568,10 @@ async function value(ctx: QueryCtx, row: any) {
     createdAt: row.createdAt,
     deleted: row.deleted,
     value: row.value,
-    crdt: await Promise.all(
-      crdt.map(async (link) => ({
+    merge: await Promise.all(
+      merge.map(async (link) => ({
         field: link.field,
-        kind: publicCrdtKind(link.kind),
+        kind: publicMergeKind(link.kind),
         hash: link.blobId
           ? await blobHash(ctx, link.blobId)
           : await checkpointHash(ctx, link.checkpointId),
@@ -616,7 +616,7 @@ async function fieldRead(ctx: QueryCtx | MutationCtx, table: string, rowId: stri
 }
 async function assertSnapshot(item: { bytes: ArrayBuffer; hash: string }) {
   if ((await bytesHash(item.bytes)) !== item.hash)
-    throw new Error("CRDT revision snapshot hash does not match its bytes.");
+    throw new Error("merge revision snapshot hash does not match its bytes.");
 }
 async function inlineBlob(ctx: MutationCtx, bytes: ArrayBuffer, hash: string) {
   const existing = await ctx.db

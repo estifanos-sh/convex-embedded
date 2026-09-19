@@ -65,7 +65,7 @@ export function setBrowserLocalModules(modules: LocalModuleMap | undefined): voi
  *
  * @extends EmbeddedClient
  * @remarks The page realm coordinates lifecycle and exposes the client API while the worker owns
- * durable storage and CRDT execution.
+ * durable storage and merge execution.
  * @public
  */
 export class ConvexEmbeddedClient extends EmbeddedClient {

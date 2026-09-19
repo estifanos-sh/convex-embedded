@@ -1,13 +1,13 @@
 use super::{
-    blob_at, cols_are_in_table_order, combine_rollback, crdt_effect_reference_encode,
-    crdt_hydrated_field_key, durable_doc_data, hex, int_at, is_local_document_id_for_table,
+    blob_at, cols_are_in_table_order, combine_rollback, merge_effect_reference_encode,
+    merge_hydrated_field_key, durable_doc_data, hex, int_at, is_local_document_id_for_table,
     is_sha256_hex, json_array_values_mut, json_bytes, json_decode, json_map_str, json_str, lock,
     optional_text_at, origin_key, projection_logical_clock, real_at, record_order,
     remote_cursor_key_encode, remote_doc_encode, remote_doc_id_encode,
     remote_member_projection_hash, result_disclosed_rows, result_disclosed_rows_from_paths,
     result_paths_encode, revision_checkpoint_blob_keys, row_to_id_mapping, sql, text_at,
     text_value, validate_ident, ArchiveServerIds, AuthoritativeApplyResult, AuthoritativeRow,
-    BTreeMap, ColValue, CommitOptions, CommitResult, CommitSource, ControlFlow, CrdtChangeField,
+    BTreeMap, ColValue, CommitOptions, CommitResult, CommitSource, ControlFlow, MergeChangeField,
     DeleteIn, Digest, EmbeddedStore, FxHashSet, IdMapping, IdMappingContent, MembershipRange,
     OriginKind, ProjectionRemoteIdMapping, RecordOrder, RemoteMember, RemotePageWrite,
     RemotePageWriteResult, RemotePending, RemoteSeedRecord, RemoteSettlementOutcome,
@@ -51,16 +51,16 @@ impl EmbeddedStore {
             "commitSeq".to_owned(),
             serde_json::Value::from(result.commit_seq),
         );
-        if !object.get("crdt").is_some_and(serde_json::Value::is_array) {
+        if !object.get("merge").is_some_and(serde_json::Value::is_array) {
             return Err(StorageError::Decode {
-                expected: "push envelope crdt array",
+                expected: "push envelope merge array",
                 index: 0,
-                got: "missing crdt".to_owned(),
+                got: "missing merge".to_owned(),
             });
         }
         object.insert(
-            "crdt".to_owned(),
-            crdt_effect_reference_encode(&result.crdt_ops),
+            "merge".to_owned(),
+            merge_effect_reference_encode(&result.merge_ops),
         );
         for checkpoint in json_array_values_mut(&mut envelope, "revisionCheckpoints")? {
             self.revision_checkpoint_blob_write_unlocked(mutation_id, checkpoint)?;
@@ -328,13 +328,13 @@ impl EmbeddedStore {
                     got: error.to_string(),
                 }
             })?;
-        for effect in json_array_values_mut(&mut envelope, "crdt")? {
+        for effect in json_array_values_mut(&mut envelope, "merge")? {
             let effect = effect.as_object_mut().ok_or_else(|| StorageError::Decode {
-                expected: "queued push CRDT effect",
+                expected: "queued push merge effect",
                 index: 0,
                 got: "non-object effect".to_owned(),
             })?;
-            let payload = self.crdt_effect_payload_read_unlocked(effect)?;
+            let payload = self.merge_effect_payload_read_unlocked(effect)?;
             effect.insert(
                 "payload".to_owned(),
                 serde_json::json!({ "$bytes": base64::encode(payload) }),
@@ -573,27 +573,27 @@ impl EmbeddedStore {
                 ids,
                 schedules,
                 projections,
-                crdt,
+                merge,
             } => self.remote_push_apply_unlocked(
                 settlement,
                 commit_seq,
                 ids,
                 schedules,
                 projections,
-                crdt,
+                merge,
             )?,
             RemoteSettlementOutcome::Rejected {
                 schedules,
                 targets,
                 projections,
-                crdt,
+                merge,
             } => self.remote_push_reject_unlocked(
                 settlement,
                 commit_seq,
                 schedules,
                 targets,
                 projections,
-                crdt.as_ref(),
+                merge.as_ref(),
             )?,
         };
         Ok(RemoteSettlementWriteResult { projection })
@@ -633,7 +633,7 @@ impl EmbeddedStore {
         ids: &[crate::types::RemoteIdMapping],
         schedules: &[crate::types::RemoteScheduleMapping],
         projections: &[AuthoritativeRow],
-        crdt: &[crate::types::CrdtRemoteWrite],
+        merge: &[crate::types::MergeRemoteWrite],
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         self.schedule_remote_complete_unlocked(schedules, settlement.now_ms)?;
         for mapping in ids {
@@ -662,7 +662,7 @@ impl EmbeddedStore {
                 });
             if confirmed_own_delete {
                 self.driver.execute(
-                    sql::crdt_state::delete_local_fields_row(),
+                    sql::merge_state::delete_local_fields_row(),
                     vec![
                         text_value(self.identity_key.clone()),
                         text_value(projection.table.clone()),
@@ -673,7 +673,7 @@ impl EmbeddedStore {
         }
         let projection =
             self.remote_settle_applied_unlocked(projections, settlement.expected_commit_seq)?;
-        self.remote_push_complete_unlocked(&settlement.mutation_id, crdt, commit_seq)?;
+        self.remote_push_complete_unlocked(&settlement.mutation_id, merge, commit_seq)?;
         Ok(projection)
     }
 
@@ -684,7 +684,7 @@ impl EmbeddedStore {
         schedules: &[String],
         targets: &[crate::types::RemoteRowTarget],
         projections: &[AuthoritativeRow],
-        crdt: Option<&crate::crdt::CrdtRejection>,
+        merge: Option<&crate::field::MergeRejection>,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         for job_id in schedules {
             self.schedule_fail_unlocked(job_id, settlement.now_ms)?;
@@ -703,7 +703,7 @@ impl EmbeddedStore {
             reroots.extend(reroot);
             committed.extend(commit);
         }
-        self.crdt_reject_envelope_unlocked(&settlement.mutation_id, settlement.now_ms, crdt)?;
+        self.merge_reject_envelope_unlocked(&settlement.mutation_id, settlement.now_ms, merge)?;
         let authoritative =
             self.remote_settle_applied_unlocked(projections, settlement.expected_commit_seq)?;
         committed.extend(authoritative.committed);
@@ -716,7 +716,7 @@ impl EmbeddedStore {
     pub(super) fn remote_push_complete_unlocked(
         &self,
         op_id: &str,
-        crdt: &[crate::types::CrdtRemoteWrite],
+        merge: &[crate::types::MergeRemoteWrite],
         commit_seq: i64,
     ) -> Result<(), StorageError> {
         let push_watermark = format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}");
@@ -733,21 +733,21 @@ impl EmbeddedStore {
             .flatten()
             .map(|json| revision_checkpoint_blob_keys(&json))
             .transpose()?;
-        for write in crdt {
+        for write in merge {
             let mut manifest = self
-                .crdt_manifest_read_unlocked(&write.table, &write.id, &write.field)?
+                .merge_manifest_read_unlocked(&write.table, &write.id, &write.field)?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable(format!(
-                        "settled CRDT field is missing: {}.{}:{}",
+                        "settled merge field is missing: {}.{}:{}",
                         write.table, write.field, write.id
                     ))
                 })?;
             if manifest.kind != write.kind {
                 return Err(StorageError::Unsatisfiable(
-                    "settled CRDT effect changed its field kind".to_owned(),
+                    "settled merge effect changed its field kind".to_owned(),
                 ));
             }
-            self.crdt_effect_accept_unlocked(
+            self.merge_effect_accept_unlocked(
                 &write.table,
                 &write.id,
                 &write.field,
@@ -760,14 +760,14 @@ impl EmbeddedStore {
             // is learned from a pull. Acceptance changes no held group, only which of them are
             // still pending, so the field carries over from the version before and only the
             // frontiers are recomputed.
-            let (hydrated, bytes) = self.crdt_field_current_unlocked(&manifest)?;
+            let (hydrated, bytes) = self.merge_field_current_unlocked(&manifest)?;
             manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
-                StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
+                StorageError::Unsatisfiable("merge manifest version overflow".to_owned())
             })?;
             manifest.accepted_frontier =
-                hydrated.frontier_without(&self.crdt_pending_group_ids_unlocked(&manifest)?);
+                hydrated.frontier_without(&self.merge_pending_group_ids_unlocked(&manifest)?);
             manifest.frontier = hydrated.frontier();
-            self.crdt_manifest_write_unlocked(&manifest)?;
+            self.merge_manifest_write_unlocked(&manifest)?;
             self.hydrated_field_stage_unlocked(&manifest, hydrated, bytes);
         }
         self.driver.execute(
@@ -785,9 +785,9 @@ impl EmbeddedStore {
         }
         self.origin_delete_unlocked(OriginKind::PushEnvelope, op_id.as_bytes())?;
         self.origin_delete_unlocked(OriginKind::Mutation, op_id.as_bytes())?;
-        for write in crdt {
+        for write in merge {
             self.origin_delete_unlocked(
-                OriginKind::CrdtEffect,
+                OriginKind::MergeEffect,
                 &origin_key(&[
                     commit_seq.to_be_bytes().as_slice(),
                     write.table.as_bytes(),
@@ -957,11 +957,11 @@ impl EmbeddedStore {
         Ok((reroot, Some(restored)))
     }
 
-    pub(super) fn crdt_reject_envelope_unlocked(
+    pub(super) fn merge_reject_envelope_unlocked(
         &self,
         mutation_id: &str,
         now_ms: i64,
-        rejection: Option<&crate::crdt::CrdtRejection>,
+        rejection: Option<&crate::field::MergeRejection>,
     ) -> Result<(), StorageError> {
         let payload = self
             .driver
@@ -981,7 +981,7 @@ impl EmbeddedStore {
             .map_err(|error| json_decode(&error.to_string()))?;
         let mut changed = FxHashSet::default();
         for reference in envelope
-            .get("crdt")
+            .get("merge")
             .and_then(serde_json::Value::as_array)
             .into_iter()
             .flatten()
@@ -992,28 +992,28 @@ impl EmbeddedStore {
             let effect_id = json_str(reference, "effectId")?;
             let hash = json_str(reference, "hash")?;
             let manifest = self
-                .crdt_manifest_read_unlocked(table, row_id, field)?
+                .merge_manifest_read_unlocked(table, row_id, field)?
                 .ok_or_else(|| {
-                    StorageError::Unsatisfiable("rejected CRDT field is missing".to_owned())
+                    StorageError::Unsatisfiable("rejected merge field is missing".to_owned())
                 })?;
             let effect = self
-                .crdt_effect_read_unlocked(table, row_id, field, effect_id)?
+                .merge_effect_read_unlocked(table, row_id, field, effect_id)?
                 .ok_or_else(|| {
-                    StorageError::Unsatisfiable("rejected CRDT effect is missing".to_owned())
+                    StorageError::Unsatisfiable("rejected merge effect is missing".to_owned())
                 })?;
             if effect.hash != hash {
                 return Err(StorageError::Unsatisfiable(
-                    "rejected CRDT effect hash does not match its queued reference".to_owned(),
+                    "rejected merge effect hash does not match its queued reference".to_owned(),
                 ));
             }
             if let Some(rejection) = rejection {
-                self.crdt_refusal_retain_unlocked(table, row_id, field, effect_id, rejection)?;
+                self.merge_refusal_retain_unlocked(table, row_id, field, effect_id, rejection)?;
                 changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
             }
             match effect.status {
-                crate::types::CrdtEffectStatus::Pending => {
+                crate::types::MergeEffectStatus::Pending => {
                     self.driver.execute(
-                        sql::crdt_state::reject_crdt_effect(),
+                        sql::merge_state::reject_merge_effect(),
                         vec![
                             text_value(self.identity_key.clone()),
                             text_value(table.to_owned()),
@@ -1025,31 +1025,31 @@ impl EmbeddedStore {
                     )?;
                     changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
                 }
-                crate::types::CrdtEffectStatus::Rejected => {}
-                crate::types::CrdtEffectStatus::Accepted
-                | crate::types::CrdtEffectStatus::Applied => {
+                crate::types::MergeEffectStatus::Rejected => {}
+                crate::types::MergeEffectStatus::Accepted
+                | crate::types::MergeEffectStatus::Applied => {
                     return Err(StorageError::Unsatisfiable(
-                        "rejected CRDT effect was already accepted".to_owned(),
+                        "rejected merge effect was already accepted".to_owned(),
                     ));
                 }
             }
         }
         for (table, row_id, field) in changed {
             let mut manifest = self
-                .crdt_manifest_read_unlocked(&table, &row_id, &field)?
+                .merge_manifest_read_unlocked(&table, &row_id, &field)?
                 .ok_or_else(|| {
-                    StorageError::Unsatisfiable("rejected CRDT manifest is missing".to_owned())
+                    StorageError::Unsatisfiable("rejected merge manifest is missing".to_owned())
                 })?;
             manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
-                StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
+                StorageError::Unsatisfiable("merge manifest version overflow".to_owned())
             })?;
-            let (accepted, _) = self.crdt_repository_hydrate_accepted_unlocked(&manifest)?;
-            let (hydrated, bytes) = self.crdt_repository_hydrate_unlocked(&manifest)?;
+            let (accepted, _) = self.merge_repository_hydrate_accepted_unlocked(&manifest)?;
+            let (hydrated, bytes) = self.merge_repository_hydrate_unlocked(&manifest)?;
             manifest.accepted_frontier = accepted.frontier();
             manifest.frontier = hydrated.frontier();
-            self.crdt_manifest_write_unlocked(&manifest)?;
+            self.merge_manifest_write_unlocked(&manifest)?;
             lock(&self.hydrated_field_cache).insert(
-                crdt_hydrated_field_key(&manifest),
+                merge_hydrated_field_key(&manifest),
                 hydrated,
                 bytes,
             );
@@ -1157,8 +1157,8 @@ impl EmbeddedStore {
                     )?],
                     local_field_writes: vec![],
                     local_field_deletes: vec![],
-                    crdt_ops: vec![],
-                    crdt_restores: vec![],
+                    merge_ops: vec![],
+                    merge_restores: vec![],
                     fresh_ids: vec![],
                     data_only_ids: vec![],
                     commit_ts_doc_writes: vec![],
@@ -1185,8 +1185,8 @@ impl EmbeddedStore {
                     doc_writes: Vec::new(),
                     local_field_writes: vec![],
                     local_field_deletes: vec![],
-                    crdt_ops: vec![],
-                    crdt_restores: vec![],
+                    merge_ops: vec![],
+                    merge_restores: vec![],
                     fresh_ids: vec![],
                     data_only_ids: vec![],
                     commit_ts_doc_writes: vec![],
@@ -2025,17 +2025,17 @@ impl EmbeddedStore {
             ));
         }
 
-        let mut crdt_fields = FxHashSet::default();
-        for change in &pull.crdt {
+        let mut merge_fields = FxHashSet::default();
+        for change in &pull.merge {
             if !members.contains(&(change.table.clone(), change.document_id.clone())) {
                 return Err(StorageError::Unsatisfiable(format!(
-                    "remote pull CRDT field {}:{} is outside complete membership",
+                    "remote pull merge field {}:{} is outside complete membership",
                     change.table, change.document_id
                 )));
             }
             if change.epoch < 0 {
                 return Err(StorageError::Unsatisfiable(
-                    "remote pull CRDT epoch must be nonnegative".to_owned(),
+                    "remote pull merge epoch must be nonnegative".to_owned(),
                 ));
             }
             if let Some(checkpoint) = &change.checkpoint {
@@ -2079,13 +2079,13 @@ impl EmbeddedStore {
                     "remote pull accepted cursor does not cover its causal page".to_owned(),
                 ));
             }
-            if !crdt_fields.insert((
+            if !merge_fields.insert((
                 change.table.clone(),
                 change.document_id.clone(),
                 change.field.clone(),
             )) {
                 return Err(StorageError::Unsatisfiable(
-                    "remote pull contains a duplicate CRDT field".to_owned(),
+                    "remote pull contains a duplicate merge field".to_owned(),
                 ));
             }
         }
@@ -2114,8 +2114,8 @@ impl EmbeddedStore {
                 ids,
                 schedules,
                 projections,
-                crdt,
-            } => self.validate_remote_push_applied(ids, schedules, projections, crdt)?,
+                merge,
+            } => self.validate_remote_push_applied(ids, schedules, projections, merge)?,
             RemoteSettlementOutcome::Rejected {
                 schedules,
                 targets,
@@ -2131,7 +2131,7 @@ impl EmbeddedStore {
         ids: &[crate::types::RemoteIdMapping],
         schedules: &[crate::types::RemoteScheduleMapping],
         projections: &[AuthoritativeRow],
-        crdt: &[crate::types::CrdtRemoteWrite],
+        merge: &[crate::types::MergeRemoteWrite],
     ) -> Result<(), StorageError> {
         let mut local_ids = FxHashSet::default();
         let mut server_ids = FxHashSet::default();
@@ -2152,7 +2152,7 @@ impl EmbeddedStore {
             self.replicated_def(&projection.table)?;
         }
         let mut effect_ids: FxHashSet<(&str, &str, &str, &str)> = FxHashSet::default();
-        for write in crdt {
+        for write in merge {
             self.replicated_def(&write.table)?;
             if write.id.is_empty()
                 || write.field.is_empty()
@@ -2168,7 +2168,7 @@ impl EmbeddedStore {
                 ))
             {
                 return Err(StorageError::Unsatisfiable(
-                    "remote push settlement contains an invalid or duplicate CRDT effect"
+                    "remote push settlement contains an invalid or duplicate merge effect"
                         .to_owned(),
                 ));
             }
@@ -2324,7 +2324,7 @@ impl EmbeddedStore {
             &mut projection,
         )?;
         self.remote_page_disclosure_verify_unlocked(pull)?;
-        let crdt = self.remote_pull_crdt_unlocked(&pull.crdt, pull.received_time)?;
+        let merge = self.remote_pull_merge_unlocked(&pull.merge, pull.received_time)?;
 
         for blob in &pull.blobs {
             self.driver.execute(
@@ -2361,7 +2361,7 @@ impl EmbeddedStore {
         Ok(RemotePageWriteResult {
             projection,
             projection_deleted,
-            crdt,
+            merge,
             result_changed,
         })
     }
@@ -2435,7 +2435,7 @@ impl EmbeddedStore {
             Ok(RemotePageWriteResult {
                 projection,
                 projection_deleted,
-                crdt: Vec::new(),
+                merge: Vec::new(),
                 result_changed: None,
             })
         })();
@@ -2522,14 +2522,14 @@ impl EmbeddedStore {
         self.origin_remote_projection_write_unlocked(&head)
     }
 
-    pub(super) fn remote_pull_crdt_unlocked(
+    pub(super) fn remote_pull_merge_unlocked(
         &self,
-        changes: &[crate::types::RemoteCrdtChange],
+        changes: &[crate::types::RemoteMergeChange],
         now_ms: i64,
     ) -> Result<Vec<RowChange>, StorageError> {
         let mut out = Vec::new();
         for change in changes {
-            if let Some(row) = self.remote_pull_crdt_change_unlocked(change, now_ms)? {
+            if let Some(row) = self.remote_pull_merge_change_unlocked(change, now_ms)? {
                 out.push(row);
             }
         }
@@ -2537,14 +2537,14 @@ impl EmbeddedStore {
     }
 
     #[allow(clippy::too_many_lines)]
-    pub(super) fn remote_pull_crdt_change_unlocked(
+    pub(super) fn remote_pull_merge_change_unlocked(
         &self,
-        change: &crate::types::RemoteCrdtChange,
+        change: &crate::types::RemoteMergeChange,
         now_ms: i64,
     ) -> Result<Option<RowChange>, StorageError> {
         let definition = self.def(&change.table)?;
         let Some(field) = definition
-            .crdt_fields
+            .merge_fields
             .iter()
             .find(|field| field.field == change.field)
         else {
@@ -2552,7 +2552,7 @@ impl EmbeddedStore {
         };
         if field.kind != change.kind {
             return Err(StorageError::Unsatisfiable(format!(
-                "remote pull changed CRDT kind for {}.{}",
+                "remote pull changed merge kind for {}.{}",
                 change.table, change.field
             )));
         }
@@ -2563,7 +2563,7 @@ impl EmbeddedStore {
             .remote_doc_read_unlocked(&change.table, &local_id)?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(format!(
-                    "remote pull CRDT field {}.{} has no authoritative projection",
+                    "remote pull merge field {}.{} has no authoritative projection",
                     change.table, change.document_id
                 ))
             })?;
@@ -2574,22 +2574,22 @@ impl EmbeddedStore {
                 .is_some_and(|head| head.change.op == RowChangeOp::Delete);
         if local_row.is_none() && !pending_delete {
             return Err(StorageError::Unsatisfiable(format!(
-                "remote pull CRDT field {}.{} has no authoritative projection",
+                "remote pull merge field {}.{} has no authoritative projection",
                 change.table, change.document_id
             )));
         }
-        let existing = self.crdt_manifest_read_unlocked(&change.table, &local_id, &change.field)?;
+        let existing = self.merge_manifest_read_unlocked(&change.table, &local_id, &change.field)?;
         if let Some(existing) = &existing {
             if existing.kind != change.kind {
                 return Err(StorageError::Unsatisfiable(
-                    "remote pull changed CRDT manifest kind".to_owned(),
+                    "remote pull changed merge manifest kind".to_owned(),
                 ));
             }
             if existing.epoch > change.epoch {
                 return Ok(None);
             }
             if existing.epoch < change.epoch
-                && self.crdt_repository_has_pending_unlocked(existing)?
+                && self.merge_repository_has_pending_unlocked(existing)?
             {
                 return Err(StorageError::Unsatisfiable(
                     "remote pull cannot replace an epoch with pending local effects".to_owned(),
@@ -2602,12 +2602,12 @@ impl EmbeddedStore {
             .as_ref()
             .filter(|value| value.epoch == change.epoch)
             .map(|value| {
-                self.crdt_field_current_unlocked(value)
+                self.merge_field_current_unlocked(value)
                     .map(|(field, _)| field)
             })
             .transpose()?
             .unwrap_or_default();
-        let mut manifest = existing.clone().unwrap_or(crate::types::CrdtFieldManifest {
+        let mut manifest = existing.clone().unwrap_or(crate::types::MergeFieldManifest {
             table: change.table.clone(),
             row_id: local_id.clone(),
             field: change.field.clone(),
@@ -2629,7 +2629,7 @@ impl EmbeddedStore {
         }
         let mut checkpoint_wrote_manifest = false;
         if let Some(checkpoint) = &change.checkpoint {
-            let checkpoint = crate::types::CrdtCheckpoint {
+            let checkpoint = crate::types::MergeCheckpoint {
                 table: change.table.clone(),
                 row_id: local_id.clone(),
                 field: change.field.clone(),
@@ -2640,8 +2640,8 @@ impl EmbeddedStore {
                 bytes: checkpoint.bytes.clone(),
                 created_time: now_ms,
             };
-            self.crdt_checkpoint_write_unlocked(&checkpoint)?;
-            let reference = crate::types::CrdtCheckpointRef {
+            self.merge_checkpoint_write_unlocked(&checkpoint)?;
+            let reference = crate::types::MergeCheckpointRef {
                 hash: checkpoint.hash.clone(),
                 through_cursor: checkpoint.through_cursor.clone(),
             };
@@ -2651,13 +2651,13 @@ impl EmbeddedStore {
                 manifest.checkpoint = Some(reference);
                 if !is_new_manifest {
                     manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
-                        StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
+                        StorageError::Unsatisfiable("merge manifest version overflow".to_owned())
                     })?;
                 }
                 manifest.frontier = materialized.frontier();
                 manifest.accepted_frontier = materialized
-                    .frontier_without(&self.crdt_pending_group_ids_unlocked(&manifest)?);
-                self.crdt_manifest_write_unlocked(&manifest)?;
+                    .frontier_without(&self.merge_pending_group_ids_unlocked(&manifest)?);
+                self.merge_manifest_write_unlocked(&manifest)?;
                 let origin = if is_new_manifest {
                     merge::change::ChangeOrigin::Baseline(merge::change::BaselineOrigin {
                         tag: merge::change::BaselineTag::Baseline,
@@ -2669,7 +2669,7 @@ impl EmbeddedStore {
                         epoch: change.epoch.to_string(),
                     })
                 };
-                let journal = crate::crdt::CrdtChangeVersion::derive(
+                let journal = crate::field::MergeChangeVersion::derive(
                     &before,
                     &materialized,
                     change.kind,
@@ -2678,7 +2678,7 @@ impl EmbeddedStore {
                     origin,
                 )?;
                 if !journal.items.is_empty() {
-                    self.crdt_change_version_write_unlocked(
+                    self.merge_change_version_write_unlocked(
                         &change.table,
                         &local_id,
                         &change.field,
@@ -2699,10 +2699,10 @@ impl EmbeddedStore {
         {
             if replaces_epoch && !is_new_manifest {
                 manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
-                    StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
+                    StorageError::Unsatisfiable("merge manifest version overflow".to_owned())
                 })?;
             }
-            self.crdt_manifest_write_unlocked(&manifest)?;
+            self.merge_manifest_write_unlocked(&manifest)?;
         }
         let mut admit_effect = Vec::with_capacity(change.effects.len());
         for effect in &change.effects {
@@ -2710,18 +2710,18 @@ impl EmbeddedStore {
                 || previous_cursor.is_some_and(|previous| effect.cursor.as_str() <= previous)
             {
                 return Err(StorageError::Unsatisfiable(
-                    "remote CRDT effects are not strictly ordered by append cursor".to_owned(),
+                    "remote merge effects are not strictly ordered by append cursor".to_owned(),
                 ));
             }
             let already_applied = self
-                .crdt_effect_read_unlocked(
+                .merge_effect_read_unlocked(
                     &change.table,
                     &local_id,
                     &change.field,
                     &effect.effect_id,
                 )?
-                .is_some_and(|value| value.status == crate::types::CrdtEffectStatus::Applied);
-            self.crdt_remote_effect_write_unlocked(
+                .is_some_and(|value| value.status == crate::types::MergeEffectStatus::Applied);
+            self.merge_remote_effect_write_unlocked(
                 &change.table,
                 &local_id,
                 &change.field,
@@ -2741,7 +2741,7 @@ impl EmbeddedStore {
                 || previous_cursor.is_some_and(|previous| previous > cursor.as_str())
             {
                 return Err(StorageError::Unsatisfiable(
-                    "remote CRDT accepted cursor does not cover its checkpoint and effects"
+                    "remote merge accepted cursor does not cover its checkpoint and effects"
                         .to_owned(),
                 ));
             }
@@ -2756,14 +2756,14 @@ impl EmbeddedStore {
         let accepted_cursor_changed = manifest.accepted_cursor != prior_accepted_cursor;
         // Every own effect this page settled has been marked above, so the pending set is final
         // for the imports that follow.
-        let pending = self.crdt_pending_group_ids_unlocked(&manifest)?;
+        let pending = self.merge_pending_group_ids_unlocked(&manifest)?;
         let mut wrote_import_group = false;
         for (effect, admit) in change.effects.iter().zip(admit_effect) {
             if !admit {
                 continue;
             }
-            wrote_import_group |= self.crdt_import_update_changes_unlocked(
-                CrdtChangeField {
+            wrote_import_group |= self.merge_import_update_changes_unlocked(
+                MergeChangeField {
                     table: &change.table,
                     row_id: &local_id,
                     field: &change.field,
@@ -2782,25 +2782,25 @@ impl EmbeddedStore {
         {
             if !is_new_manifest || checkpoint_wrote_manifest {
                 manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
-                    StorageError::Unsatisfiable("CRDT manifest version overflow".to_owned())
+                    StorageError::Unsatisfiable("merge manifest version overflow".to_owned())
                 })?;
             }
             manifest.accepted_frontier = materialized.frontier_without(&pending);
             manifest.frontier = materialized.frontier();
-            self.crdt_manifest_write_unlocked(&manifest)?;
+            self.merge_manifest_write_unlocked(&manifest)?;
         }
         if is_new_manifest
             && change.checkpoint.is_none()
             && change.effects.is_empty()
             && change.accepted_cursor.is_none()
         {
-            self.crdt_manifest_write_unlocked(&manifest)?;
+            self.merge_manifest_write_unlocked(&manifest)?;
         }
         if is_new_manifest || replaces_epoch {
             let scope = if is_new_manifest {
-                self.crdt_lineage_ensure_unlocked(&change.table, &local_id, &change.field)?
+                self.merge_lineage_ensure_unlocked(&change.table, &local_id, &change.field)?
             } else {
-                self.crdt_lineage_transition_unlocked(
+                self.merge_lineage_transition_unlocked(
                     &change.table,
                     &local_id,
                     &change.field,
@@ -2810,7 +2810,7 @@ impl EmbeddedStore {
             };
             if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
                 return Err(StorageError::Unsatisfiable(
-                    "remote CRDT lineage epoch does not match its manifest".to_owned(),
+                    "remote merge lineage epoch does not match its manifest".to_owned(),
                 ));
             }
         }
@@ -3031,7 +3031,7 @@ impl EmbeddedStore {
             }
         }
         for stale_document_id in &stale_document_ids {
-            self.crdt_lineage_rekey_unlocked(table, stale_document_id, &local_id)?;
+            self.merge_lineage_rekey_unlocked(table, stale_document_id, &local_id)?;
             self.rekey_local_fields_unlocked(table, stale_document_id, &local_id)?;
             self.driver.execute(
                 sql::replication::delete_id_mapping(),
@@ -3073,7 +3073,7 @@ impl EmbeddedStore {
             return Ok(());
         }
         self.driver.execute(
-            sql::crdt_state::rekey_local_fields(),
+            sql::merge_state::rekey_local_fields(),
             vec![
                 text_value(to_id.to_owned()),
                 text_value(self.identity_key.clone()),
@@ -3082,7 +3082,7 @@ impl EmbeddedStore {
             ],
         )?;
         self.driver.execute(
-            sql::crdt_state::delete_local_fields_row(),
+            sql::merge_state::delete_local_fields_row(),
             vec![
                 text_value(self.identity_key.clone()),
                 text_value(table.to_owned()),

@@ -12,7 +12,7 @@ import { packageRoot } from "../config/paths.js";
 const options = causalBench();
 
 test.skipIf(process.env.EMBEDDED_BENCH_CAUSAL !== "1")(
-  "causal benchmark measures CRDT settlement latency, rebases, and seeded edit history cost",
+  "causal benchmark measures merge settlement latency, rebases, and seeded edit history cost",
   async () => {
     const remoteUrl = hostedRemoteUrl();
     if (!remoteUrl) {

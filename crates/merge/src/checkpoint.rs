@@ -83,7 +83,7 @@ impl FieldLineage {
             table,
             field,
         )
-        .map_err(|_| CheckpointError("invalid CRDT insert provenance"))?;
+        .map_err(|_| CheckpointError("invalid merge insert provenance"))?;
         Ok(Self::Provisional {
             digest: lineage.digest(),
         })

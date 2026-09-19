@@ -159,7 +159,7 @@ describe("remote parity corpus", () => {
       ).toBe(true);
     }
     const mutation = variants(push, "mutation");
-    expect(JSON.stringify(mutation.crdt.fieldType)).toContain("payload");
+    expect(JSON.stringify(mutation.merge.fieldType)).toContain("payload");
     expect(JSON.stringify(mutation.reads.fieldType)).toContain("membersHash");
     expect(JSON.stringify(mutation.revisionCheckpoints.fieldType)).toContain("snapshots");
     expect(JSON.stringify(mutation.afterImages.fieldType)).toContain("deleted");
@@ -243,7 +243,7 @@ describe("remote parity corpus", () => {
           table: "documents",
           rowId: "documents:1",
           fields: { _id: "documents:1", _creationTime: 1, title: "hello", count: 42 },
-          crdtFields: ["body"],
+          mergeFields: ["body"],
         },
       ],
     };
@@ -254,7 +254,7 @@ describe("remote parity corpus", () => {
           return {
             members: live.members,
             changes: live.changes,
-            crdt: live.crdt,
+            merge: live.merge,
           };
         }
         if (reference === component.protocol.checkpointRead) return responses.pull.checkpoint;
@@ -279,7 +279,7 @@ describe("remote parity corpus", () => {
             embeddedResult: "eligible",
             installation: "components/embedded/protocol:pull",
             result: { page: [{ _id: "documents:1" }], continueCursor: "cursor:2", isDone: false },
-            rows: [{ table: "documents", rowId: "documents:1", fields: {}, crdtFields: [] }],
+            rows: [{ table: "documents", rowId: "documents:1", fields: {}, mergeFields: [] }],
           }),
         },
         requests.pull[4]!.json,

@@ -5,9 +5,11 @@ import {
 import { openEditorBinding as openPublishedEditorBinding } from "../../src/lib/editor-binding";
 import { readEditor as readPublishedEditor, type EditorProjection } from "../../src/lib/editor";
 import { bindField } from "../../../../../packages/embedded/src/merge/binding";
-import type { CrdtDocScope } from "../../../../../packages/embedded/src/runtime/field";
+import type { MergeDocScope } from "../../../../../packages/embedded/src/runtime/field";
 
-export type SourceEditorField = ReturnType<typeof bindField<CrdtDocScope<EditorProjection>, "map">>;
+export type SourceEditorField = ReturnType<
+  typeof bindField<MergeDocScope<EditorProjection>, "map">
+>;
 
 type EditorPort = Parameters<typeof openPublishedEditorBinding>[1];
 type EditorInitialDocument = Parameters<typeof openPublishedEditorBinding>[2];

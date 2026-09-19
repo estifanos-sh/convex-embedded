@@ -131,36 +131,36 @@ const NATIVE_FIELD_METHODS = (memberList(serverClosure, "NativeFieldSurface") ??
 const BROWSER_PROXY_SOURCE = readFileSync(join(packageRoot, "src/browser/proxy.ts"), "utf8");
 
 const NATIVE_FIELD_OPERATIONS = [
-  "crdtChangeList",
-  "crdtFieldAuthorExecute",
-  "crdtFieldHasPending",
-  "crdtFieldVisibilityEncode",
-  "crdtManifestRead",
-  "crdtMaterializedRead",
-  "crdtRefusalCount",
-  "crdtRefusalGet",
-  "crdtRefusalList",
-  "crdtRefusalRemove",
+  "mergeChangeList",
+  "mergeFieldAuthorExecute",
+  "mergeFieldHasPending",
+  "mergeFieldVisibilityEncode",
+  "mergeManifestRead",
+  "mergeMaterializedRead",
+  "mergeRefusalCount",
+  "mergeRefusalGet",
+  "mergeRefusalList",
+  "mergeRefusalRemove",
 ] as const;
 
 const BROWSER_NATIVE_FIELD_COMMANDS = [
-  "crdtFieldAuthorExecute",
-  "crdtFieldChangeList",
-  "crdtFieldHasPending",
-  "crdtFieldManifestRead",
-  "crdtFieldMaterializedRead",
-  "crdtFieldRefusalCount",
-  "crdtFieldRefusalGet",
-  "crdtFieldRefusalList",
-  "crdtFieldRefusalRemove",
-  "crdtFieldVisibilityEncode",
+  "mergeFieldAuthorExecute",
+  "mergeFieldChangeList",
+  "mergeFieldHasPending",
+  "mergeFieldManifestRead",
+  "mergeFieldMaterializedRead",
+  "mergeFieldRefusalCount",
+  "mergeFieldRefusalGet",
+  "mergeFieldRefusalList",
+  "mergeFieldRefusalRemove",
+  "mergeFieldVisibilityEncode",
 ] as const;
 
 const DOCUMENTED_TABS = [
   "activity",
-  "crdt",
   "data",
   "functions",
+  "merge",
   "replication",
   "scheduler",
   "storage",
@@ -286,7 +286,7 @@ describe("devtools tab identifiers", () => {
 });
 
 describe("the tabs that read the device only", () => {
-  test("neither the crdt nor the replication tab issues a network round trip", async () => {
+  test("neither the merge nor the replication tab issues a network round trip", async () => {
     await withClient(async (client) => {
       const id = await client.mutation(add, { body: "", title: "one" });
       await client.mutation(typeInto, { id, text: "hello" });
@@ -306,10 +306,10 @@ describe("the tabs that read the device only", () => {
       } as unknown as typeof WebSocket;
       try {
         await source.refresh();
-        const crdt = source.getSnapshot("crdt").crdt;
+        const merge = source.getSnapshot("merge").merge;
         const replication = source.getSnapshot("replication").replication;
         expect(reached).toBe(0);
-        expect(crdt.fields.map((field) => `${field.field}:${field.kind}`)).toEqual(["body:text"]);
+        expect(merge.fields.map((field) => `${field.field}:${field.kind}`)).toEqual(["body:text"]);
         expect(replication.totals.ticks).toBe(0);
       } finally {
         globalThis.fetch = installedFetch;
@@ -319,14 +319,14 @@ describe("the tabs that read the device only", () => {
     });
   });
 
-  test("the crdt tab names detached and compaction unavailable", async () => {
+  test("the merge tab names detached and compaction unavailable", async () => {
     await withClient(async (client) => {
       const id = await client.mutation(add, { body: "", title: "one" });
       await client.mutation(typeInto, { id, text: "hello" });
       const source = createEmbeddedDevtoolsSource(client);
       try {
         await source.refresh();
-        const unavailable = source.getSnapshot("crdt").crdt.unavailable.join(" ");
+        const unavailable = source.getSnapshot("merge").merge.unavailable.join(" ");
         expect(unavailable).toContain("detached");
         expect(unavailable).toContain("compaction");
       } finally {

@@ -1,5 +1,5 @@
-use super::{CrdtField, CrdtScalarSelector, CrdtToken, ScopedCursor};
-use crate::{CrdtFieldKind, StorageError};
+use super::{MergeField, MergeScalarSelector, MergeToken, ScopedCursor};
+use crate::{MergeFieldKind, StorageError};
 use merge::{
     checkpoint::CausalScope,
     engine::{ContainerActivity, Engine},
@@ -23,96 +23,96 @@ const CURSOR_DOMAIN: &[u8] = b"convex-embedded/merge/materialized-read-cursor\0"
 
 #[derive(Clone, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) enum CrdtReadContainer {
+pub(crate) enum MergeReadContainer {
     Root { kind: ContainerKind },
-    Dynamic { id: CrdtToken, kind: ContainerKind },
+    Dynamic { id: MergeToken, kind: ContainerKind },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
-pub enum CrdtReadValue {
+pub enum MergeReadValue {
     Null,
     Boolean { value: bool },
     String { value: String },
     Integer { value: String },
     Float { bits: String },
     Bytes { base64: String },
-    Container { id: CrdtToken, kind: ContainerKind },
+    Container { id: MergeToken, kind: ContainerKind },
     Array { items: Vec<Self> },
-    Object { entries: Vec<CrdtReadObjectEntry> },
+    Object { entries: Vec<MergeReadObjectEntry> },
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct CrdtReadObjectEntry {
+pub struct MergeReadObjectEntry {
     pub key: String,
-    pub value: CrdtReadValue,
+    pub value: MergeReadValue,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CrdtReadMapEntry {
+pub(crate) struct MergeReadMapEntry {
     key: String,
-    operation_id: CrdtToken,
-    value: CrdtReadValue,
+    operation_id: MergeToken,
+    value: MergeReadValue,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CrdtReadSequenceEntry {
-    id: CrdtToken,
-    position_id: CrdtToken,
-    value: CrdtReadValue,
+pub(crate) struct MergeReadSequenceEntry {
+    id: MergeToken,
+    position_id: MergeToken,
+    value: MergeReadValue,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CrdtReadTreeEntry {
-    id: CrdtToken,
-    parent_node_id: Option<CrdtToken>,
-    position_id: CrdtToken,
-    value: CrdtReadValue,
+pub(crate) struct MergeReadTreeEntry {
+    id: MergeToken,
+    parent_node_id: Option<MergeToken>,
+    position_id: MergeToken,
+    value: MergeReadValue,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CrdtReadScalarId {
+pub(crate) struct MergeReadScalarId {
     pub(crate) bytes: Vec<u8>,
     pub(crate) key: String,
-    pub(crate) operation_id: CrdtToken,
+    pub(crate) operation_id: MergeToken,
     pub(crate) scalar_offset: u16,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
-pub(crate) struct CrdtReadTextScalar {
-    id: CrdtReadScalarId,
+pub(crate) struct MergeReadTextScalar {
+    id: MergeReadScalarId,
     value: String,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CrdtReadTextRun {
+pub(crate) struct MergeReadTextRun {
     text: String,
-    scalar_ids: Vec<CrdtReadScalarId>,
+    scalar_ids: Vec<MergeReadScalarId>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CrdtReadTextMark {
+pub(crate) struct MergeReadTextMark {
     key: String,
-    operation_id: CrdtToken,
-    value: CrdtReadValue,
+    operation_id: MergeToken,
+    value: MergeReadValue,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct CrdtReadPagination {
+pub(crate) struct MergeReadPagination {
     pub num_items: usize,
     pub cursor: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct CrdtReadPage<T> {
+pub(crate) struct MergeReadPage<T> {
     pub page: Vec<T>,
     pub is_done: bool,
     pub continue_cursor: String,
@@ -120,24 +120,24 @@ pub(crate) struct CrdtReadPage<T> {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CrdtMaterializedReadRequest {
-    address: CrdtReadAddress,
+pub struct MergeMaterializedReadRequest {
+    address: MergeReadAddress,
     method: String,
     args: serde_json::Value,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct CrdtReadAddress {
+struct MergeReadAddress {
     kind: ContainerKind,
     #[serde(rename = "ref")]
-    reference: Option<CrdtReadReference>,
+    reference: Option<MergeReadReference>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct CrdtReadReference {
-    id: CrdtToken,
+struct MergeReadReference {
+    id: MergeToken,
     kind: ContainerKind,
 }
 
@@ -154,27 +154,27 @@ struct KeyArgs {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ValueArgs {
-    value: CrdtReadValue,
+    value: MergeReadValue,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct ListArgs {
-    pagination_opts: CrdtReadPagination,
+    pagination_opts: MergeReadPagination,
     #[serde(default)]
-    position: Option<CrdtToken>,
+    position: Option<MergeToken>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct IdentityArgs {
-    id: CrdtToken,
+    id: MergeToken,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PositionArgs {
-    position: CrdtToken,
+    position: MergeToken,
 }
 
 #[derive(Deserialize)]
@@ -183,83 +183,83 @@ struct PositionCaptureArgs {
     index: String,
     affinity: String,
     #[serde(default)]
-    parent_node_id: Option<CrdtToken>,
+    parent_node_id: Option<MergeToken>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TextIdentityArgs {
-    id: CrdtReadScalarId,
+    id: MergeReadScalarId,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TreeListArgs {
-    parent_node_id: Option<CrdtToken>,
-    pagination_opts: CrdtReadPagination,
+    parent_node_id: Option<MergeToken>,
+    pagination_opts: MergeReadPagination,
     #[serde(default)]
-    position: Option<CrdtToken>,
+    position: Option<MergeToken>,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TextMarkArgs {
-    scalar_id: CrdtScalarSelector,
+    scalar_id: MergeScalarSelector,
     key: String,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TextMarkListArgs {
-    scalar_id: CrdtScalarSelector,
-    pagination_opts: CrdtReadPagination,
+    scalar_id: MergeScalarSelector,
+    pagination_opts: MergeReadPagination,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct VisibilityArgs {
-    id: CrdtToken,
+    id: MergeToken,
 }
 
-enum CrdtMaterializedReadOutput {
+enum MergeMaterializedReadOutput {
     Activity(Option<String>),
-    Register(Option<(CrdtToken, CrdtReadValue)>),
+    Register(Option<(MergeToken, MergeReadValue)>),
     Count(String),
     Present(bool),
-    SetPage(CrdtReadPage<CrdtReadValue>),
-    Map(Option<CrdtReadMapEntry>),
-    MapPage(CrdtReadPage<CrdtReadMapEntry>),
-    Sequence(Option<CrdtReadSequenceEntry>),
-    SequencePage(CrdtReadPage<CrdtReadSequenceEntry>),
-    Tree(Option<CrdtReadTreeEntry>),
-    TreePage(CrdtReadPage<CrdtReadTreeEntry>),
-    Text(Option<CrdtReadTextScalar>),
-    TextPage(CrdtReadPage<CrdtReadTextRun>),
-    TextMark(Option<CrdtReadTextMark>),
-    TextMarkPage(CrdtReadPage<CrdtReadTextMark>),
-    Visibility(Option<CrdtReadVisibility>),
-    PositionCapture(CrdtToken),
+    SetPage(MergeReadPage<MergeReadValue>),
+    Map(Option<MergeReadMapEntry>),
+    MapPage(MergeReadPage<MergeReadMapEntry>),
+    Sequence(Option<MergeReadSequenceEntry>),
+    SequencePage(MergeReadPage<MergeReadSequenceEntry>),
+    Tree(Option<MergeReadTreeEntry>),
+    TreePage(MergeReadPage<MergeReadTreeEntry>),
+    Text(Option<MergeReadTextScalar>),
+    TextPage(MergeReadPage<MergeReadTextRun>),
+    TextMark(Option<MergeReadTextMark>),
+    TextMarkPage(MergeReadPage<MergeReadTextMark>),
+    Visibility(Option<MergeReadVisibility>),
+    PositionCapture(MergeToken),
     PositionIndex(String),
-    TreePosition(CrdtReadTreePosition),
+    TreePosition(MergeReadTreePosition),
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct CrdtReadTreePosition {
-    parent_node_id: Option<CrdtToken>,
+struct MergeReadTreePosition {
+    parent_node_id: Option<MergeToken>,
     index: String,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct CrdtReadVisibility {
-    id: CrdtToken,
+struct MergeReadVisibility {
+    id: MergeToken,
     visible: bool,
 }
 
-pub struct CrdtMaterializedReadResult(String);
+pub struct MergeMaterializedReadResult(String);
 
-impl CrdtMaterializedReadRequest {
+impl MergeMaterializedReadRequest {
     pub fn from_json(value: &str) -> Result<Self, StorageError> {
         serde_json::from_str(value)
             .map_err(|error| read_error(format!("invalid read request: {error}")))
@@ -267,11 +267,11 @@ impl CrdtMaterializedReadRequest {
 
     fn into_parts(
         self,
-    ) -> Result<(ContainerKind, CrdtReadContainer, String, serde_json::Value), StorageError> {
+    ) -> Result<(ContainerKind, MergeReadContainer, String, serde_json::Value), StorageError> {
         let kind = self.address.kind;
         let address = match self.address.reference {
-            None => CrdtReadContainer::Root { kind },
-            Some(reference) if reference.kind == kind => CrdtReadContainer::Dynamic {
+            None => MergeReadContainer::Root { kind },
+            Some(reference) if reference.kind == kind => MergeReadContainer::Dynamic {
                 id: reference.id,
                 kind,
             },
@@ -281,15 +281,15 @@ impl CrdtMaterializedReadRequest {
     }
 }
 
-impl CrdtMaterializedReadResult {
+impl MergeMaterializedReadResult {
     #[must_use]
     pub fn into_json(self) -> String {
         self.0
     }
 }
 
-impl CrdtMaterializedReadOutput {
-    fn encode(self) -> Result<CrdtMaterializedReadResult, StorageError> {
+impl MergeMaterializedReadOutput {
+    fn encode(self) -> Result<MergeMaterializedReadResult, StorageError> {
         let json = match self {
             Self::Activity(value) => serde_json::to_string(&value),
             Self::Count(value) | Self::PositionIndex(value) => serde_json::to_string(&value),
@@ -317,22 +317,22 @@ impl CrdtMaterializedReadOutput {
             Self::TreePosition(value) => serde_json::to_string(&value),
         }
         .map_err(read_error)?;
-        Ok(CrdtMaterializedReadResult(json))
+        Ok(MergeMaterializedReadResult(json))
     }
 }
 
-pub(crate) struct CrdtMaterializedReader<'a> {
-    field: &'a CrdtField,
-    root_kind: CrdtFieldKind,
+pub(crate) struct MergeMaterializedReader<'a> {
+    field: &'a MergeField,
+    root_kind: MergeFieldKind,
     scope: CausalScope,
     version: i64,
     cursor_key: [u8; 32],
 }
 
-impl<'a> CrdtMaterializedReader<'a> {
+impl<'a> MergeMaterializedReader<'a> {
     pub(crate) fn new(
-        field: &'a CrdtField,
-        root_kind: CrdtFieldKind,
+        field: &'a MergeField,
+        root_kind: MergeFieldKind,
         scope: CausalScope,
         version: i64,
         cursor_key: [u8; 32],
@@ -349,8 +349,8 @@ impl<'a> CrdtMaterializedReader<'a> {
     #[allow(clippy::too_many_lines)]
     pub(crate) fn execute(
         &self,
-        request: CrdtMaterializedReadRequest,
-    ) -> Result<CrdtMaterializedReadResult, StorageError> {
+        request: MergeMaterializedReadRequest,
+    ) -> Result<MergeMaterializedReadResult, StorageError> {
         let (kind, address, method, args) = request.into_parts()?;
         let output = match (kind, method.as_str()) {
             (_, "activity") => {
@@ -359,40 +359,40 @@ impl<'a> CrdtMaterializedReader<'a> {
                     ContainerActivity::Active => "active".to_owned(),
                     ContainerActivity::Dormant => "dormant".to_owned(),
                 });
-                CrdtMaterializedReadOutput::Activity(activity)
+                MergeMaterializedReadOutput::Activity(activity)
             }
             (ContainerKind::Register, "get") => {
                 decode_args::<EmptyArgs>(args)?;
-                CrdtMaterializedReadOutput::Register(self.register_get(&address)?)
+                MergeMaterializedReadOutput::Register(self.register_get(&address)?)
             }
             (ContainerKind::Count, "get") => {
                 decode_args::<EmptyArgs>(args)?;
-                CrdtMaterializedReadOutput::Count(self.count_get(&address)?)
+                MergeMaterializedReadOutput::Count(self.count_get(&address)?)
             }
             (ContainerKind::Set, "has") => {
                 let args = decode_args::<ValueArgs>(args)?;
                 let value = self.with_engine(|engine| self.input_value(engine, args.value, 0))?;
-                CrdtMaterializedReadOutput::Present(self.set_has(&address, &value)?)
+                MergeMaterializedReadOutput::Present(self.set_has(&address, &value)?)
             }
             (ContainerKind::Set, "list") => {
                 let args = decode_list_args(args)?;
-                CrdtMaterializedReadOutput::SetPage(self.set_list(&address, args.pagination_opts)?)
+                MergeMaterializedReadOutput::SetPage(self.set_list(&address, args.pagination_opts)?)
             }
             (ContainerKind::Map, "get") => {
                 let args = decode_args::<KeyArgs>(args)?;
-                CrdtMaterializedReadOutput::Map(self.map_get(&address, &args.key)?)
+                MergeMaterializedReadOutput::Map(self.map_get(&address, &args.key)?)
             }
             (ContainerKind::Map, "list") => {
                 let args = decode_list_args(args)?;
-                CrdtMaterializedReadOutput::MapPage(self.map_list(&address, args.pagination_opts)?)
+                MergeMaterializedReadOutput::MapPage(self.map_list(&address, args.pagination_opts)?)
             }
             (ContainerKind::Sequence, "get") => {
                 let args = decode_args::<IdentityArgs>(args)?;
-                CrdtMaterializedReadOutput::Sequence(self.sequence_get(&address, &args.id)?)
+                MergeMaterializedReadOutput::Sequence(self.sequence_get(&address, &args.id)?)
             }
             (ContainerKind::Sequence, "list") => {
                 let args = decode_list_args(args)?;
-                CrdtMaterializedReadOutput::SequencePage(self.sequence_list(
+                MergeMaterializedReadOutput::SequencePage(self.sequence_list(
                     &address,
                     args.position.as_ref(),
                     args.pagination_opts,
@@ -400,11 +400,11 @@ impl<'a> CrdtMaterializedReader<'a> {
             }
             (ContainerKind::Tree, "get") => {
                 let args = decode_args::<IdentityArgs>(args)?;
-                CrdtMaterializedReadOutput::Tree(self.tree_get(&address, &args.id)?)
+                MergeMaterializedReadOutput::Tree(self.tree_get(&address, &args.id)?)
             }
             (ContainerKind::Tree, "list") => {
                 let args = decode_args::<TreeListArgs>(args)?;
-                CrdtMaterializedReadOutput::TreePage(self.tree_list(
+                MergeMaterializedReadOutput::TreePage(self.tree_list(
                     &address,
                     args.parent_node_id.as_ref(),
                     args.position.as_ref(),
@@ -413,11 +413,11 @@ impl<'a> CrdtMaterializedReader<'a> {
             }
             (ContainerKind::Text, "get") => {
                 let args = decode_args::<TextIdentityArgs>(args)?;
-                CrdtMaterializedReadOutput::Text(self.text_get(&address, &args.id)?)
+                MergeMaterializedReadOutput::Text(self.text_get(&address, &args.id)?)
             }
             (ContainerKind::Text, "list") => {
                 let args = decode_list_args(args)?;
-                CrdtMaterializedReadOutput::TextPage(self.text_list(
+                MergeMaterializedReadOutput::TextPage(self.text_list(
                     &address,
                     args.position.as_ref(),
                     args.pagination_opts,
@@ -425,7 +425,7 @@ impl<'a> CrdtMaterializedReader<'a> {
             }
             (ContainerKind::Text, "mark.get") => {
                 let args = decode_args::<TextMarkArgs>(args)?;
-                CrdtMaterializedReadOutput::TextMark(self.text_mark_get(
+                MergeMaterializedReadOutput::TextMark(self.text_mark_get(
                     &address,
                     &args.scalar_id,
                     &args.key,
@@ -433,7 +433,7 @@ impl<'a> CrdtMaterializedReader<'a> {
             }
             (ContainerKind::Text, "mark.list") => {
                 let args = decode_args::<TextMarkListArgs>(args)?;
-                CrdtMaterializedReadOutput::TextMarkPage(self.text_mark_list(
+                MergeMaterializedReadOutput::TextMarkPage(self.text_mark_list(
                     &address,
                     &args.scalar_id,
                     args.pagination_opts,
@@ -441,12 +441,12 @@ impl<'a> CrdtMaterializedReader<'a> {
             }
             (_, "visibility.get") => {
                 let args = decode_args::<VisibilityArgs>(args)?;
-                CrdtMaterializedReadOutput::Visibility(self.group_visibility(&args.id)?)
+                MergeMaterializedReadOutput::Visibility(self.group_visibility(&args.id)?)
             }
             (
                 kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
                 "position.capture",
-            ) => CrdtMaterializedReadOutput::PositionCapture(
+            ) => MergeMaterializedReadOutput::PositionCapture(
                 self.position_capture(&address, args, kind)?,
             ),
             (
@@ -460,10 +460,10 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     fn position_output(
         &self,
-        address: &CrdtReadContainer,
+        address: &MergeReadContainer,
         args: serde_json::Value,
         kind: ContainerKind,
-    ) -> Result<CrdtMaterializedReadOutput, StorageError> {
+    ) -> Result<MergeMaterializedReadOutput, StorageError> {
         let args = decode_args::<PositionArgs>(args)?;
         let kind = match kind {
             ContainerKind::Sequence => PositionKind::Sequence,
@@ -473,27 +473,27 @@ impl<'a> CrdtMaterializedReader<'a> {
         };
         let (parent_node_id, index) = self.position_locate(address, &args.position, kind)?;
         Ok(if kind == PositionKind::Tree {
-            CrdtMaterializedReadOutput::TreePosition(CrdtReadTreePosition {
+            MergeMaterializedReadOutput::TreePosition(MergeReadTreePosition {
                 parent_node_id,
                 index: index.to_string(),
             })
         } else {
-            CrdtMaterializedReadOutput::PositionIndex(index.to_string())
+            MergeMaterializedReadOutput::PositionIndex(index.to_string())
         })
     }
 
     pub(crate) fn activity(
         &self,
-        address: &CrdtReadContainer,
+        address: &MergeReadContainer,
     ) -> Result<Option<ContainerActivity>, StorageError> {
         self.with_engine(|engine| match address {
-            CrdtReadContainer::Root { kind } => {
+            MergeReadContainer::Root { kind } => {
                 if engine.container_kind("") != Some(*kind) {
                     return Err(read_error("container kind mismatch"));
                 }
                 Ok(engine.container_activity(""))
             }
-            CrdtReadContainer::Dynamic { id, kind } => {
+            MergeReadContainer::Dynamic { id, kind } => {
                 let identity = self.checked_identity(id, IdentityKind::Container)?;
                 let container = identity.container_id().map_err(read_error)?;
                 let Some(name) = engine.production_container_name(&container) else {
@@ -509,8 +509,8 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     pub(crate) fn register_get(
         &self,
-        address: &CrdtReadContainer,
-    ) -> Result<Option<(CrdtToken, CrdtReadValue)>, StorageError> {
+        address: &MergeReadContainer,
+    ) -> Result<Option<(MergeToken, MergeReadValue)>, StorageError> {
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Register)?;
             engine
@@ -533,7 +533,7 @@ impl<'a> CrdtMaterializedReader<'a> {
         })
     }
 
-    pub(crate) fn count_get(&self, address: &CrdtReadContainer) -> Result<String, StorageError> {
+    pub(crate) fn count_get(&self, address: &MergeReadContainer) -> Result<String, StorageError> {
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Count)?;
             let value = engine
@@ -545,7 +545,7 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     pub(crate) fn set_has(
         &self,
-        address: &CrdtReadContainer,
+        address: &MergeReadContainer,
         value: &CanonicalValue,
     ) -> Result<bool, StorageError> {
         self.with_engine(|engine| {
@@ -559,9 +559,9 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     pub(crate) fn set_list(
         &self,
-        address: &CrdtReadContainer,
-        pagination: CrdtReadPagination,
-    ) -> Result<CrdtReadPage<CrdtReadValue>, StorageError> {
+        address: &MergeReadContainer,
+        pagination: MergeReadPagination,
+    ) -> Result<MergeReadPage<MergeReadValue>, StorageError> {
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Set)?;
             let values = engine
@@ -576,9 +576,9 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     pub(crate) fn map_get(
         &self,
-        address: &CrdtReadContainer,
+        address: &MergeReadContainer,
         key: &str,
-    ) -> Result<Option<CrdtReadMapEntry>, StorageError> {
+    ) -> Result<Option<MergeReadMapEntry>, StorageError> {
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Map)?;
             engine
@@ -593,9 +593,9 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     pub(crate) fn map_list(
         &self,
-        address: &CrdtReadContainer,
-        pagination: CrdtReadPagination,
-    ) -> Result<CrdtReadPage<CrdtReadMapEntry>, StorageError> {
+        address: &MergeReadContainer,
+        pagination: MergeReadPagination,
+    ) -> Result<MergeReadPage<MergeReadMapEntry>, StorageError> {
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Map)?;
             let entries = engine
@@ -610,9 +610,9 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     pub(crate) fn sequence_get(
         &self,
-        address: &CrdtReadContainer,
-        id: &CrdtToken,
-    ) -> Result<Option<CrdtReadSequenceEntry>, StorageError> {
+        address: &MergeReadContainer,
+        id: &MergeToken,
+    ) -> Result<Option<MergeReadSequenceEntry>, StorageError> {
         let wanted = self
             .checked_identity(id, IdentityKind::Element)?
             .element_id();
@@ -631,10 +631,10 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     pub(crate) fn sequence_list(
         &self,
-        address: &CrdtReadContainer,
-        position: Option<&CrdtToken>,
-        pagination: CrdtReadPagination,
-    ) -> Result<CrdtReadPage<CrdtReadSequenceEntry>, StorageError> {
+        address: &MergeReadContainer,
+        position: Option<&MergeToken>,
+        pagination: MergeReadPagination,
+    ) -> Result<MergeReadPage<MergeReadSequenceEntry>, StorageError> {
         self.with_engine(|engine| {
             let (container, selector) =
                 self.resolve_kind(engine, address, ContainerKind::Sequence)?;
@@ -664,9 +664,9 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     pub(crate) fn tree_get(
         &self,
-        address: &CrdtReadContainer,
-        id: &CrdtToken,
-    ) -> Result<Option<CrdtReadTreeEntry>, StorageError> {
+        address: &MergeReadContainer,
+        id: &MergeToken,
+    ) -> Result<Option<MergeReadTreeEntry>, StorageError> {
         let wanted = self.checked_identity(id, IdentityKind::Node)?.node_id();
         let wanted = wanted.map_err(read_error)?;
         self.with_engine(|engine| {
@@ -684,11 +684,11 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     pub(crate) fn tree_list(
         &self,
-        address: &CrdtReadContainer,
-        parent: Option<&CrdtToken>,
-        position: Option<&CrdtToken>,
-        pagination: CrdtReadPagination,
-    ) -> Result<CrdtReadPage<CrdtReadTreeEntry>, StorageError> {
+        address: &MergeReadContainer,
+        parent: Option<&MergeToken>,
+        position: Option<&MergeToken>,
+        pagination: MergeReadPagination,
+    ) -> Result<MergeReadPage<MergeReadTreeEntry>, StorageError> {
         let parent_selector = parent.map_or_else(|| "root".to_owned(), |value| value.key.clone());
         let (parent, parent_raw) = parent
             .map(|value| {
@@ -739,9 +739,9 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     pub(crate) fn text_get(
         &self,
-        address: &CrdtReadContainer,
-        id: &CrdtReadScalarId,
-    ) -> Result<Option<CrdtReadTextScalar>, StorageError> {
+        address: &MergeReadContainer,
+        id: &MergeReadScalarId,
+    ) -> Result<Option<MergeReadTextScalar>, StorageError> {
         let id = self.checked_scalar_id(id)?;
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
@@ -757,10 +757,10 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     pub(crate) fn text_list(
         &self,
-        address: &CrdtReadContainer,
-        position: Option<&CrdtToken>,
-        pagination: CrdtReadPagination,
-    ) -> Result<CrdtReadPage<CrdtReadTextRun>, StorageError> {
+        address: &MergeReadContainer,
+        position: Option<&MergeToken>,
+        pagination: MergeReadPagination,
+    ) -> Result<MergeReadPage<MergeReadTextRun>, StorageError> {
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Text)?;
             let position_selector = position.map_or("start", |value| value.key.as_str());
@@ -784,7 +784,7 @@ impl<'a> CrdtMaterializedReader<'a> {
             let selector = format!("{selector}:text.list:{position_selector}");
             let length = scalars.len();
             let offset = self.page_offset(&selector, pagination.cursor, length)?;
-            let mut run = CrdtReadTextRun {
+            let mut run = MergeReadTextRun {
                 text: String::new(),
                 scalar_ids: Vec::new(),
             };
@@ -804,7 +804,7 @@ impl<'a> CrdtMaterializedReader<'a> {
             if !is_done && run.scalar_ids.is_empty() {
                 return Err(read_error("one text scalar exceeds the page byte bound"));
             }
-            Ok(CrdtReadPage {
+            Ok(MergeReadPage {
                 page: (!run.scalar_ids.is_empty())
                     .then_some(run)
                     .into_iter()
@@ -822,10 +822,10 @@ impl<'a> CrdtMaterializedReader<'a> {
     #[allow(clippy::too_many_lines)]
     fn position_capture(
         &self,
-        address: &CrdtReadContainer,
+        address: &MergeReadContainer,
         args: serde_json::Value,
         container_kind: ContainerKind,
-    ) -> Result<CrdtToken, StorageError> {
+    ) -> Result<MergeToken, StorageError> {
         let parent_supplied = args
             .as_object()
             .is_some_and(|object| object.contains_key("parentNodeId"));
@@ -905,8 +905,8 @@ impl<'a> CrdtMaterializedReader<'a> {
             }
         })?;
         let container = match address {
-            CrdtReadContainer::Root { .. } => PositionContainer::Root,
-            CrdtReadContainer::Dynamic { id, .. } => PositionContainer::Dynamic(
+            MergeReadContainer::Root { .. } => PositionContainer::Root,
+            MergeReadContainer::Dynamic { id, .. } => PositionContainer::Dynamic(
                 self.checked_identity(id, IdentityKind::Container)?
                     .raw_identity,
             ),
@@ -921,7 +921,7 @@ impl<'a> CrdtMaterializedReader<'a> {
             anchor,
         })
         .map_err(read_error)?;
-        Ok(CrdtToken {
+        Ok(MergeToken {
             key: position_token_key(&bytes),
             bytes,
         })
@@ -947,11 +947,11 @@ impl<'a> CrdtMaterializedReader<'a> {
     fn position_start(
         &self,
         engine: &Engine,
-        address: &CrdtReadContainer,
+        address: &MergeReadContainer,
         container: &str,
         parent: (Option<&str>, Option<[u8; 25]>),
         kind: PositionKind,
-        token: Option<&CrdtToken>,
+        token: Option<&MergeToken>,
     ) -> Result<usize, StorageError> {
         let Some(token) = token else {
             return Ok(0);
@@ -961,8 +961,8 @@ impl<'a> CrdtMaterializedReader<'a> {
         }
         let value = decode_position_token(&token.bytes).map_err(read_error)?;
         let expected_container = match address {
-            CrdtReadContainer::Root { .. } => PositionContainer::Root,
-            CrdtReadContainer::Dynamic { id, .. } => PositionContainer::Dynamic(
+            MergeReadContainer::Root { .. } => PositionContainer::Root,
+            MergeReadContainer::Dynamic { id, .. } => PositionContainer::Dynamic(
                 self.checked_identity(id, IdentityKind::Container)?
                     .raw_identity,
             ),
@@ -984,17 +984,17 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     fn position_locate(
         &self,
-        address: &CrdtReadContainer,
-        token: &CrdtToken,
+        address: &MergeReadContainer,
+        token: &MergeToken,
         kind: PositionKind,
-    ) -> Result<(Option<CrdtToken>, u64), StorageError> {
+    ) -> Result<(Option<MergeToken>, u64), StorageError> {
         if position_token_key(&token.bytes) != token.key {
             return Err(read_error("forged position token"));
         }
         let value = decode_position_token(&token.bytes).map_err(read_error)?;
         let expected_container = match address {
-            CrdtReadContainer::Root { .. } => PositionContainer::Root,
-            CrdtReadContainer::Dynamic { id, .. } => PositionContainer::Dynamic(
+            MergeReadContainer::Root { .. } => PositionContainer::Root,
+            MergeReadContainer::Dynamic { id, .. } => PositionContainer::Dynamic(
                 self.checked_identity(id, IdentityKind::Container)?
                     .raw_identity,
             ),
@@ -1040,10 +1040,10 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     pub(crate) fn text_mark_list(
         &self,
-        address: &CrdtReadContainer,
-        scalar: &CrdtScalarSelector,
-        pagination: CrdtReadPagination,
-    ) -> Result<CrdtReadPage<CrdtReadTextMark>, StorageError> {
+        address: &MergeReadContainer,
+        scalar: &MergeScalarSelector,
+        pagination: MergeReadPagination,
+    ) -> Result<MergeReadPage<MergeReadTextMark>, StorageError> {
         let scalar = self.checked_scalar_selector(scalar)?;
         self.with_engine(|engine| {
             let (container, selector) = self.resolve_kind(engine, address, ContainerKind::Text)?;
@@ -1055,7 +1055,7 @@ impl<'a> CrdtMaterializedReader<'a> {
                 .map_or_else(Vec::new, |entry| entry.marks)
                 .into_iter()
                 .map(|mark| {
-                    Ok(CrdtReadTextMark {
+                    Ok(MergeReadTextMark {
                         key: mark.key,
                         operation_id: self.operation_token(&required(
                             mark.production_operation_id,
@@ -1071,10 +1071,10 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     pub(crate) fn text_mark_get(
         &self,
-        address: &CrdtReadContainer,
-        scalar: &CrdtScalarSelector,
+        address: &MergeReadContainer,
+        scalar: &MergeScalarSelector,
         key: &str,
-    ) -> Result<Option<CrdtReadTextMark>, StorageError> {
+    ) -> Result<Option<MergeReadTextMark>, StorageError> {
         let scalar = self.checked_scalar_selector(scalar)?;
         self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
@@ -1085,7 +1085,7 @@ impl<'a> CrdtMaterializedReader<'a> {
                 .find(|entry| entry.production_scalar_id.as_ref() == Some(&scalar))
                 .and_then(|entry| entry.marks.into_iter().find(|mark| mark.key == key))
                 .map(|mark| {
-                    checked_result(CrdtReadTextMark {
+                    checked_result(MergeReadTextMark {
                         key: mark.key,
                         operation_id: self.operation_token(&required(
                             mark.production_operation_id,
@@ -1107,14 +1107,14 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     fn group_visibility(
         &self,
-        token: &CrdtToken,
-    ) -> Result<Option<CrdtReadVisibility>, StorageError> {
+        token: &MergeToken,
+    ) -> Result<Option<MergeReadVisibility>, StorageError> {
         let group = super::decode_group_token(self.scope, token)?;
         self.with_engine(|engine| {
             engine
                 .ordinary_group_visibility(&group)
                 .map(|visible| {
-                    Ok(CrdtReadVisibility {
+                    Ok(MergeReadVisibility {
                         id: super::group_token(self.scope, &group)?,
                         visible,
                     })
@@ -1126,16 +1126,16 @@ impl<'a> CrdtMaterializedReader<'a> {
     fn resolve<'engine>(
         &self,
         engine: &'engine Engine,
-        address: &CrdtReadContainer,
+        address: &MergeReadContainer,
     ) -> Result<(&'engine str, String), StorageError> {
         match address {
-            CrdtReadContainer::Root { kind } => {
+            MergeReadContainer::Root { kind } => {
                 if engine.container_kind("") != Some(*kind) {
                     return Err(read_error("container kind mismatch"));
                 }
                 Ok(("", "root".to_owned()))
             }
-            CrdtReadContainer::Dynamic { id, kind } => {
+            MergeReadContainer::Dynamic { id, kind } => {
                 let identity = self.checked_identity(id, IdentityKind::Container)?;
                 let container = identity.container_id().map_err(read_error)?;
                 let name = engine
@@ -1152,7 +1152,7 @@ impl<'a> CrdtMaterializedReader<'a> {
     fn resolve_kind<'engine>(
         &self,
         engine: &'engine Engine,
-        address: &CrdtReadContainer,
+        address: &MergeReadContainer,
         expected: ContainerKind,
     ) -> Result<(&'engine str, String), StorageError> {
         let (container, selector) = self.resolve(engine, address)?;
@@ -1164,7 +1164,7 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     fn checked_identity(
         &self,
-        token: &CrdtToken,
+        token: &MergeToken,
         kind: IdentityKind,
     ) -> Result<merge::token::IdentityTokenValue, StorageError> {
         if identity_token_key(&token.bytes) != token.key {
@@ -1183,8 +1183,8 @@ impl<'a> CrdtMaterializedReader<'a> {
         Ok(value)
     }
 
-    fn checked_scalar_id(&self, scalar: &CrdtReadScalarId) -> Result<ScalarId, StorageError> {
-        let result = self.checked_scalar_selector(&CrdtScalarSelector {
+    fn checked_scalar_id(&self, scalar: &MergeReadScalarId) -> Result<ScalarId, StorageError> {
+        let result = self.checked_scalar_selector(&MergeScalarSelector {
             operation_id: scalar.operation_id.clone(),
             scalar_offset: scalar.scalar_offset,
         })?;
@@ -1201,7 +1201,7 @@ impl<'a> CrdtMaterializedReader<'a> {
 
     fn checked_scalar_selector(
         &self,
-        scalar: &CrdtScalarSelector,
+        scalar: &MergeScalarSelector,
     ) -> Result<ScalarId, StorageError> {
         let operation = self.checked_identity(&scalar.operation_id, IdentityKind::Operation)?;
         Ok(ScalarId {
@@ -1210,34 +1210,34 @@ impl<'a> CrdtMaterializedReader<'a> {
         })
     }
 
-    fn value(&self, engine: &Engine, value: CanonicalValue) -> Result<CrdtReadValue, StorageError> {
+    fn value(&self, engine: &Engine, value: CanonicalValue) -> Result<MergeReadValue, StorageError> {
         let value = match value {
-            CanonicalValue::Null => CrdtReadValue::Null,
-            CanonicalValue::Boolean { value } => CrdtReadValue::Boolean { value },
-            CanonicalValue::String { value } => CrdtReadValue::String { value },
-            CanonicalValue::Integer { value } => CrdtReadValue::Integer { value },
-            CanonicalValue::Float { bits } => CrdtReadValue::Float { bits },
-            CanonicalValue::Bytes { base64 } => CrdtReadValue::Bytes { base64 },
+            CanonicalValue::Null => MergeReadValue::Null,
+            CanonicalValue::Boolean { value } => MergeReadValue::Boolean { value },
+            CanonicalValue::String { value } => MergeReadValue::String { value },
+            CanonicalValue::Integer { value } => MergeReadValue::Integer { value },
+            CanonicalValue::Float { bits } => MergeReadValue::Float { bits },
+            CanonicalValue::Bytes { base64 } => MergeReadValue::Bytes { base64 },
             CanonicalValue::Container { container_id, kind } => {
                 let id = engine
                     .production_container_id(&container_id)
                     .map_err(engine_error)?;
-                CrdtReadValue::Container {
+                MergeReadValue::Container {
                     id: self.container_token(&id)?,
                     kind,
                 }
             }
-            CanonicalValue::Array { items } => CrdtReadValue::Array {
+            CanonicalValue::Array { items } => MergeReadValue::Array {
                 items: items
                     .into_iter()
                     .map(|item| self.value(engine, item))
                     .collect::<Result<_, _>>()?,
             },
-            CanonicalValue::Object { entries } => CrdtReadValue::Object {
+            CanonicalValue::Object { entries } => MergeReadValue::Object {
                 entries: entries
                     .into_iter()
                     .map(|entry| {
-                        Ok(CrdtReadObjectEntry {
+                        Ok(MergeReadObjectEntry {
                             key: entry.key,
                             value: self.value(engine, entry.value)?,
                         })
@@ -1254,21 +1254,21 @@ impl<'a> CrdtMaterializedReader<'a> {
     fn input_value(
         &self,
         engine: &Engine,
-        value: CrdtReadValue,
+        value: MergeReadValue,
         depth: usize,
     ) -> Result<CanonicalValue, StorageError> {
         if depth > 16 {
             return Err(read_error("value nesting exceeds limit"));
         }
         Ok(match value {
-            CrdtReadValue::Null => CanonicalValue::Null,
-            CrdtReadValue::Boolean { value } => CanonicalValue::Boolean { value },
-            CrdtReadValue::String { value } => CanonicalValue::String { value },
-            CrdtReadValue::Integer { value } if canonical_integer(&value) => {
+            MergeReadValue::Null => CanonicalValue::Null,
+            MergeReadValue::Boolean { value } => CanonicalValue::Boolean { value },
+            MergeReadValue::String { value } => CanonicalValue::String { value },
+            MergeReadValue::Integer { value } if canonical_integer(&value) => {
                 CanonicalValue::Integer { value }
             }
-            CrdtReadValue::Integer { .. } => return Err(read_error("integer is not canonical")),
-            CrdtReadValue::Float { bits } => {
+            MergeReadValue::Integer { .. } => return Err(read_error("integer is not canonical")),
+            MergeReadValue::Float { bits } => {
                 let raw = canonical_float(&bits)?;
                 let nan = raw & 0x7ff0_0000_0000_0000 == 0x7ff0_0000_0000_0000
                     && raw & 0x000f_ffff_ffff_ffff != 0;
@@ -1277,14 +1277,14 @@ impl<'a> CrdtMaterializedReader<'a> {
                 }
                 CanonicalValue::Float { bits }
             }
-            CrdtReadValue::Bytes { base64 } => {
+            MergeReadValue::Bytes { base64 } => {
                 let decoded = base64::decode(&base64).map_err(read_error)?;
                 if base64::encode(decoded) != base64 {
                     return Err(read_error("bytes are not canonical base64"));
                 }
                 CanonicalValue::Bytes { base64 }
             }
-            CrdtReadValue::Container { id, kind } => {
+            MergeReadValue::Container { id, kind } => {
                 let identity = self.checked_identity(&id, IdentityKind::Container)?;
                 let container = identity.container_id().map_err(read_error)?;
                 let container_id = engine
@@ -1298,13 +1298,13 @@ impl<'a> CrdtMaterializedReader<'a> {
                     kind,
                 }
             }
-            CrdtReadValue::Array { items } => CanonicalValue::Array {
+            MergeReadValue::Array { items } => CanonicalValue::Array {
                 items: items
                     .into_iter()
                     .map(|item| self.input_value(engine, item, depth + 1))
                     .collect::<Result<_, _>>()?,
             },
-            CrdtReadValue::Object { entries } => {
+            MergeReadValue::Object { entries } => {
                 for pair in entries.windows(2) {
                     if pair[0].key.as_bytes() >= pair[1].key.as_bytes() {
                         return Err(read_error("object keys are not in canonical order"));
@@ -1329,8 +1329,8 @@ impl<'a> CrdtMaterializedReader<'a> {
         &self,
         engine: &Engine,
         entry: merge::engine::MaterializedMapEntry,
-    ) -> Result<CrdtReadMapEntry, StorageError> {
-        Ok(CrdtReadMapEntry {
+    ) -> Result<MergeReadMapEntry, StorageError> {
+        Ok(MergeReadMapEntry {
             key: entry.key,
             operation_id: self.operation_token(&required(
                 entry.production_operation_id,
@@ -1344,8 +1344,8 @@ impl<'a> CrdtMaterializedReader<'a> {
         &self,
         engine: &Engine,
         entry: merge::engine::MaterializedSequenceEntry,
-    ) -> Result<CrdtReadSequenceEntry, StorageError> {
-        Ok(CrdtReadSequenceEntry {
+    ) -> Result<MergeReadSequenceEntry, StorageError> {
+        Ok(MergeReadSequenceEntry {
             id: self.element_token(&required(entry.production_element_id, &entry.element_id)?)?,
             position_id: self
                 .position_token(&required(entry.production_position_id, &entry.position_id)?)?,
@@ -1357,13 +1357,13 @@ impl<'a> CrdtMaterializedReader<'a> {
         &self,
         engine: &Engine,
         entry: merge::engine::MaterializedTreeEntry,
-    ) -> Result<CrdtReadTreeEntry, StorageError> {
+    ) -> Result<MergeReadTreeEntry, StorageError> {
         let parent_node_id = match (entry.parent_node_id, entry.production_parent_node_id) {
             (None, None) => None,
             (Some(_), Some(parent)) => Some(self.node_token(&parent)?),
             (raw, _) => return Err(read_error(format!("missing production identity {raw:?}"))),
         };
-        Ok(CrdtReadTreeEntry {
+        Ok(MergeReadTreeEntry {
             id: self.node_token(&required(entry.production_node_id, &entry.node_id)?)?,
             parent_node_id,
             position_id: self
@@ -1375,8 +1375,8 @@ impl<'a> CrdtMaterializedReader<'a> {
     fn text_scalar(
         &self,
         scalar: merge::engine::MaterializedTextScalar,
-    ) -> Result<CrdtReadTextScalar, StorageError> {
-        Ok(CrdtReadTextScalar {
+    ) -> Result<MergeReadTextScalar, StorageError> {
+        Ok(MergeReadTextScalar {
             id: self.scalar_id(required(scalar.production_scalar_id, &scalar.scalar_id)?)?,
             value: scalar.value.to_string(),
         })
@@ -1386,8 +1386,8 @@ impl<'a> CrdtMaterializedReader<'a> {
         &self,
         selector: &str,
         values: Vec<T>,
-        pagination: CrdtReadPagination,
-    ) -> Result<CrdtReadPage<T>, StorageError> {
+        pagination: MergeReadPagination,
+    ) -> Result<MergeReadPage<T>, StorageError> {
         if pagination.num_items == 0 || pagination.num_items > MAX_PAGE_ITEMS {
             return Err(read_error("page item bound is invalid"));
         }
@@ -1411,7 +1411,7 @@ impl<'a> CrdtMaterializedReader<'a> {
                 "one materialized item exceeds the page byte bound",
             ));
         }
-        Ok(CrdtReadPage {
+        Ok(MergeReadPage {
             page,
             is_done,
             continue_cursor: if is_done {
@@ -1466,7 +1466,7 @@ impl<'a> CrdtMaterializedReader<'a> {
         }
     }
 
-    fn operation_token(&self, id: &OperationId) -> Result<CrdtToken, StorageError> {
+    fn operation_token(&self, id: &OperationId) -> Result<MergeToken, StorageError> {
         Self::token(encode_operation_id_token(
             self.scope.lineage_key,
             self.scope.epoch,
@@ -1475,7 +1475,7 @@ impl<'a> CrdtMaterializedReader<'a> {
         ))
     }
 
-    fn container_token(&self, id: &ContainerId) -> Result<CrdtToken, StorageError> {
+    fn container_token(&self, id: &ContainerId) -> Result<MergeToken, StorageError> {
         Self::token(encode_container_id_token(
             self.scope.lineage_key,
             self.scope.epoch,
@@ -1483,7 +1483,7 @@ impl<'a> CrdtMaterializedReader<'a> {
         ))
     }
 
-    fn element_token(&self, id: &ElementId) -> Result<CrdtToken, StorageError> {
+    fn element_token(&self, id: &ElementId) -> Result<MergeToken, StorageError> {
         Self::token(encode_element_id_token(
             self.scope.lineage_key,
             self.scope.epoch,
@@ -1491,7 +1491,7 @@ impl<'a> CrdtMaterializedReader<'a> {
         ))
     }
 
-    fn node_token(&self, id: &NodeId) -> Result<CrdtToken, StorageError> {
+    fn node_token(&self, id: &NodeId) -> Result<MergeToken, StorageError> {
         Self::token(encode_node_id_token(
             self.scope.lineage_key,
             self.scope.epoch,
@@ -1499,7 +1499,7 @@ impl<'a> CrdtMaterializedReader<'a> {
         ))
     }
 
-    fn position_token(&self, id: &PositionId) -> Result<CrdtToken, StorageError> {
+    fn position_token(&self, id: &PositionId) -> Result<MergeToken, StorageError> {
         Self::token(encode_position_id_token(
             self.scope.lineage_key,
             self.scope.epoch,
@@ -1507,13 +1507,13 @@ impl<'a> CrdtMaterializedReader<'a> {
         ))
     }
 
-    fn scalar_id(&self, id: ScalarId) -> Result<CrdtReadScalarId, StorageError> {
+    fn scalar_id(&self, id: ScalarId) -> Result<MergeReadScalarId, StorageError> {
         let ScalarId {
             operation_id,
             scalar_offset,
         } = id;
         let operation_id = self.operation_token(&operation_id)?;
-        Ok(CrdtReadScalarId {
+        Ok(MergeReadScalarId {
             bytes: scalar_identity_bytes(&operation_id.bytes, scalar_offset).map_err(read_error)?,
             key: scalar_identity_key(&operation_id.bytes, scalar_offset).map_err(read_error)?,
             operation_id,
@@ -1521,9 +1521,9 @@ impl<'a> CrdtMaterializedReader<'a> {
         })
     }
 
-    fn token(bytes: Result<[u8; 66], String>) -> Result<CrdtToken, StorageError> {
+    fn token(bytes: Result<[u8; 66], String>) -> Result<MergeToken, StorageError> {
         let bytes = bytes.map_err(read_error)?.to_vec();
-        Ok(CrdtToken {
+        Ok(MergeToken {
             key: identity_token_key(&bytes),
             bytes,
         })
@@ -1540,7 +1540,7 @@ trait BindingResult {
     }
 }
 
-impl BindingResult for CrdtReadValue {
+impl BindingResult for MergeReadValue {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
         match self {
             Self::Null => output.push(0),
@@ -1587,7 +1587,7 @@ impl BindingResult for CrdtReadValue {
     }
 }
 
-impl BindingResult for CrdtReadMapEntry {
+impl BindingResult for MergeReadMapEntry {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
         push_string(output, &self.key)?;
         push_identity(output, &self.operation_id, 25)?;
@@ -1595,7 +1595,7 @@ impl BindingResult for CrdtReadMapEntry {
     }
 }
 
-impl BindingResult for CrdtReadSequenceEntry {
+impl BindingResult for MergeReadSequenceEntry {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
         push_identity(output, &self.id, 25)?;
         push_identity(output, &self.position_id, 25)?;
@@ -1603,7 +1603,7 @@ impl BindingResult for CrdtReadSequenceEntry {
     }
 }
 
-impl BindingResult for CrdtReadTreeEntry {
+impl BindingResult for MergeReadTreeEntry {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
         push_identity(output, &self.id, 25)?;
         match &self.parent_node_id {
@@ -1618,14 +1618,14 @@ impl BindingResult for CrdtReadTreeEntry {
     }
 }
 
-impl BindingResult for CrdtReadTextScalar {
+impl BindingResult for MergeReadTextScalar {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
         push_scalar_identity(output, &self.id)?;
         push_string(output, &self.value)
     }
 }
 
-impl BindingResult for CrdtReadTextRun {
+impl BindingResult for MergeReadTextRun {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
         push_string(output, &self.text)?;
         push_vu32(output, self.scalar_ids.len())?;
@@ -1636,7 +1636,7 @@ impl BindingResult for CrdtReadTextRun {
     }
 }
 
-impl BindingResult for CrdtReadTextMark {
+impl BindingResult for MergeReadTextMark {
     fn encode_binding(&self, output: &mut Vec<u8>) -> Result<(), StorageError> {
         push_string(output, &self.key)?;
         push_identity(output, &self.operation_id, 25)?;
@@ -1675,7 +1675,7 @@ fn push_string(output: &mut Vec<u8>, value: &str) -> Result<(), StorageError> {
 
 fn push_identity(
     output: &mut Vec<u8>,
-    value: &CrdtToken,
+    value: &MergeToken,
     width: usize,
 ) -> Result<(), StorageError> {
     let bytes = value
@@ -1689,7 +1689,7 @@ fn push_identity(
 
 fn push_scalar_identity(
     output: &mut Vec<u8>,
-    scalar: &CrdtReadScalarId,
+    scalar: &MergeReadScalarId,
 ) -> Result<(), StorageError> {
     if scalar.bytes.len() < 27 {
         return Err(read_error("scalar identity has an invalid width"));
@@ -1830,7 +1830,7 @@ fn capture_anchor<T>(
 }
 
 fn read_error(error: impl std::fmt::Display) -> StorageError {
-    StorageError::Unsatisfiable(format!("CRDT materialized read refused: {error}"))
+    StorageError::Unsatisfiable(format!("merge materialized read refused: {error}"))
 }
 
 fn engine_error(error: merge::EngineError) -> StorageError {
@@ -1866,7 +1866,7 @@ mod tests {
         format!("{}:{counter}:{ordinal}", merge::bytes::hex(&actor))
     }
 
-    fn bytes_value(encoded_length: usize) -> CrdtReadValue {
+    fn bytes_value(encoded_length: usize) -> MergeReadValue {
         let payload_length = (0..encoded_length)
             .find(|payload| {
                 let mut prefix = Vec::new();
@@ -1874,14 +1874,14 @@ mod tests {
                 1 + prefix.len() + payload == encoded_length
             })
             .expect("fixture length has a bytes-value spelling");
-        CrdtReadValue::Bytes {
+        MergeReadValue::Bytes {
             base64: base64::encode(vec![0x61; payload_length]),
         }
     }
 
-    fn scoped_position(value: &PositionTokenValue) -> CrdtToken {
+    fn scoped_position(value: &PositionTokenValue) -> MergeToken {
         let bytes = encode_position_token(value).expect("position token encodes");
-        CrdtToken {
+        MergeToken {
             key: position_token_key(&bytes),
             bytes,
         }
@@ -1896,9 +1896,9 @@ mod tests {
         let cases = behavior["pageEncoding"]["cases"]
             .as_array()
             .expect("page encoding cases");
-        let field = CrdtField::default();
+        let field = MergeField::default();
         let reader =
-            CrdtMaterializedReader::new(&field, CrdtFieldKind::Doc, scope(), 9, [0x55; 32]);
+            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 9, [0x55; 32]);
         for case in cases {
             let item_count = case["itemCount"].as_u64().unwrap() as usize;
             let item_bytes = case["itemBytes"].as_u64().unwrap() as usize;
@@ -1918,7 +1918,7 @@ mod tests {
                 .page(
                     case["name"].as_str().unwrap(),
                     values,
-                    CrdtReadPagination {
+                    MergeReadPagination {
                         num_items: MAX_PAGE_ITEMS,
                         cursor: None,
                     },
@@ -1950,10 +1950,10 @@ mod tests {
 
     #[test]
     fn materialized_position_capture_uses_canonical_u64_indexes_and_round_trips() {
-        let mut field = CrdtField::default();
+        let mut field = MergeField::default();
         field
             .author(
-                CrdtFieldKind::Text,
+                MergeFieldKind::Text,
                 [1; 16],
                 7,
                 &[AuthoredOperation::TextInsert {
@@ -1964,9 +1964,9 @@ mod tests {
             )
             .expect("author root text");
         let reader =
-            CrdtMaterializedReader::new(&field, CrdtFieldKind::Text, scope(), 9, [0x55; 32]);
+            MergeMaterializedReader::new(&field, MergeFieldKind::Text, scope(), 9, [0x55; 32]);
         let capture = |index: &str, affinity: &str| {
-            CrdtMaterializedReadRequest::from_json(
+            MergeMaterializedReadRequest::from_json(
                 &serde_json::json!({
                     "address": { "kind": "text", "ref": null },
                     "method": "position.capture",
@@ -1977,14 +1977,14 @@ mod tests {
             .expect("capture request")
         };
         for (index, affinity) in [("0", "left"), ("1", "right"), ("2", "right")] {
-            let token: CrdtToken = serde_json::from_str(
+            let token: MergeToken = serde_json::from_str(
                 &reader
                     .execute(capture(index, affinity))
                     .expect("capture position")
                     .into_json(),
             )
             .expect("captured token");
-            let locate = CrdtMaterializedReadRequest::from_json(
+            let locate = MergeMaterializedReadRequest::from_json(
                 &serde_json::json!({
                     "address": { "kind": "text", "ref": null },
                     "method": "position.locate",
@@ -2016,10 +2016,10 @@ mod tests {
         insertion[..25].copy_from_slice(&operation(actor, 0, 0));
         let mut retracted = insertion;
         retracted[25..].copy_from_slice(&1_u16.to_be_bytes());
-        let mut field = CrdtField::default();
+        let mut field = MergeField::default();
         field
             .author(
-                CrdtFieldKind::Text,
+                MergeFieldKind::Text,
                 actor,
                 7,
                 &[
@@ -2053,13 +2053,13 @@ mod tests {
                 ],
             )
             .expect("author marked text");
-        let address = CrdtReadContainer::Root {
+        let address = MergeReadContainer::Root {
             kind: ContainerKind::Text,
         };
-        let captured_hidden_position: CrdtToken = serde_json::from_str(
-            &CrdtMaterializedReader::new(&field, CrdtFieldKind::Text, scope(), 9, [0x55; 32])
+        let captured_hidden_position: MergeToken = serde_json::from_str(
+            &MergeMaterializedReader::new(&field, MergeFieldKind::Text, scope(), 9, [0x55; 32])
                 .execute(
-                    CrdtMaterializedReadRequest::from_json(
+                    MergeMaterializedReadRequest::from_json(
                         &serde_json::json!({
                             "address": { "kind": "text", "ref": null },
                             "method": "position.capture",
@@ -2075,7 +2075,7 @@ mod tests {
         .expect("captured token");
         field
             .author(
-                CrdtFieldKind::Text,
+                MergeFieldKind::Text,
                 actor,
                 7,
                 &[AuthoredOperation::TextRetract {
@@ -2085,12 +2085,12 @@ mod tests {
             )
             .expect("author text retraction");
         let reader =
-            CrdtMaterializedReader::new(&field, CrdtFieldKind::Text, scope(), 9, [0x55; 32]);
+            MergeMaterializedReader::new(&field, MergeFieldKind::Text, scope(), 9, [0x55; 32]);
         let first = reader
             .text_list(
                 &address,
                 None,
-                CrdtReadPagination {
+                MergeReadPagination {
                     num_items: 1,
                     cursor: None,
                 },
@@ -2102,7 +2102,7 @@ mod tests {
             .text_list(
                 &address,
                 None,
-                CrdtReadPagination {
+                MergeReadPagination {
                     num_items: 1,
                     cursor: Some(first.continue_cursor.clone()),
                 },
@@ -2119,7 +2119,7 @@ mod tests {
             .text_get(&address, &hidden)
             .expect("read hidden scalar")
             .is_none());
-        let hidden_selector = CrdtScalarSelector {
+        let hidden_selector = MergeScalarSelector {
             operation_id: hidden.operation_id.clone(),
             scalar_offset: 1,
         };
@@ -2127,7 +2127,7 @@ mod tests {
             .text_mark_get(&address, &hidden_selector, "bold")
             .expect("read hidden mark")
             .is_none());
-        let visible_selector = CrdtScalarSelector {
+        let visible_selector = MergeScalarSelector {
             operation_id: second.page[0].scalar_ids[0].operation_id.clone(),
             scalar_offset: 2,
         };
@@ -2150,7 +2150,7 @@ mod tests {
             .text_list(
                 &address,
                 Some(&captured_hidden_position),
-                CrdtReadPagination {
+                MergeReadPagination {
                     num_items: 1,
                     cursor: None,
                 },
@@ -2161,10 +2161,10 @@ mod tests {
 
     #[test]
     fn text_list_preserves_scalar_id_pages_and_continuations() {
-        let mut field = CrdtField::default();
+        let mut field = MergeField::default();
         field
             .author(
-                CrdtFieldKind::Text,
+                MergeFieldKind::Text,
                 [4; 16],
                 7,
                 &[AuthoredOperation::TextInsert {
@@ -2175,15 +2175,15 @@ mod tests {
             )
             .expect("author text");
         let reader =
-            CrdtMaterializedReader::new(&field, CrdtFieldKind::Text, scope(), 9, [0x55; 32]);
-        let address = CrdtReadContainer::Root {
+            MergeMaterializedReader::new(&field, MergeFieldKind::Text, scope(), 9, [0x55; 32]);
+        let address = MergeReadContainer::Root {
             kind: ContainerKind::Text,
         };
         let first = reader
             .text_list(
                 &address,
                 None,
-                CrdtReadPagination {
+                MergeReadPagination {
                     num_items: 64,
                     cursor: None,
                 },
@@ -2193,7 +2193,7 @@ mod tests {
             .text_list(
                 &address,
                 None,
-                CrdtReadPagination {
+                MergeReadPagination {
                     num_items: 64,
                     cursor: Some(first.continue_cursor.clone()),
                 },
@@ -2203,7 +2203,7 @@ mod tests {
             .text_list(
                 &address,
                 None,
-                CrdtReadPagination {
+                MergeReadPagination {
                     num_items: 64,
                     cursor: Some(second.continue_cursor.clone()),
                 },
@@ -2238,10 +2238,10 @@ mod tests {
         let tree = operation(actor, 0, 0);
         let text = operation(actor, 0, 2);
         let text_name = operation_name(actor, 0, 2);
-        let mut field = CrdtField::default();
+        let mut field = MergeField::default();
         field
             .author(
-                CrdtFieldKind::Doc,
+                MergeFieldKind::Doc,
                 actor,
                 7,
                 &[
@@ -2293,7 +2293,7 @@ mod tests {
             .expect("producer authors editor group");
         field
             .author(
-                CrdtFieldKind::Doc,
+                MergeFieldKind::Doc,
                 actor,
                 7,
                 &[
@@ -2314,24 +2314,24 @@ mod tests {
             )
             .expect("producer authors dormant container group");
         let reader =
-            CrdtMaterializedReader::new(&field, CrdtFieldKind::Doc, scope(), 11, [0x55; 32]);
+            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 11, [0x55; 32]);
         let map = reader
             .map_get(
-                &CrdtReadContainer::Root {
+                &MergeReadContainer::Root {
                     kind: ContainerKind::Map,
                 },
                 "outline",
             )
             .expect("root map read")
             .expect("outline entry");
-        let CrdtReadValue::Container {
+        let MergeReadValue::Container {
             id: tree_id,
             kind: ContainerKind::Tree,
         } = map.value
         else {
             panic!("outline is a tree reference")
         };
-        let tree_address = CrdtReadContainer::Dynamic {
+        let tree_address = MergeReadContainer::Dynamic {
             id: tree_id,
             kind: ContainerKind::Tree,
         };
@@ -2339,7 +2339,7 @@ mod tests {
             reader.activity(&tree_address).expect("tree activity"),
             Some(ContainerActivity::Active)
         );
-        let dormant_address = CrdtReadContainer::Dynamic {
+        let dormant_address = MergeReadContainer::Dynamic {
             id: reader
                 .container_token(
                     &reader
@@ -2358,12 +2358,12 @@ mod tests {
             Some(ContainerActivity::Dormant)
         );
         let mut unknown_id = match &dormant_address {
-            CrdtReadContainer::Dynamic { id, .. } => id.clone(),
-            CrdtReadContainer::Root { .. } => unreachable!(),
+            MergeReadContainer::Dynamic { id, .. } => id.clone(),
+            MergeReadContainer::Root { .. } => unreachable!(),
         };
         *unknown_id.bytes.last_mut().expect("identity ordinal") ^= 0x40;
         unknown_id.key = identity_token_key(&unknown_id.bytes);
-        let unknown_address = CrdtReadContainer::Dynamic {
+        let unknown_address = MergeReadContainer::Dynamic {
             id: unknown_id,
             kind: ContainerKind::Text,
         };
@@ -2373,24 +2373,24 @@ mod tests {
                 &tree_address,
                 None,
                 None,
-                CrdtReadPagination {
+                MergeReadPagination {
                     num_items: 64,
                     cursor: None,
                 },
             )
             .expect("tree list");
         assert!(tree_page.is_done);
-        let CrdtReadValue::Object { entries } = &tree_page.page[0].value else {
+        let MergeReadValue::Object { entries } = &tree_page.page[0].value else {
             panic!("tree value is an object")
         };
-        let CrdtReadValue::Container {
+        let MergeReadValue::Container {
             id: text_id,
             kind: ContainerKind::Text,
         } = &entries[0].value
         else {
             panic!("title is a text reference")
         };
-        let text_address = CrdtReadContainer::Dynamic {
+        let text_address = MergeReadContainer::Dynamic {
             id: text_id.clone(),
             kind: ContainerKind::Text,
         };
@@ -2398,7 +2398,7 @@ mod tests {
             .text_list(
                 &text_address,
                 None,
-                CrdtReadPagination {
+                MergeReadPagination {
                     num_items: 2,
                     cursor: None,
                 },
@@ -2425,7 +2425,7 @@ mod tests {
             .text_list(
                 &text_address,
                 Some(&position),
-                CrdtReadPagination {
+                MergeReadPagination {
                     num_items: 2,
                     cursor: None,
                 },
@@ -2438,7 +2438,7 @@ mod tests {
                 .expect("visible text position locates"),
             (None, 1)
         );
-        let scalar_selector = CrdtScalarSelector {
+        let scalar_selector = MergeScalarSelector {
             operation_id: first.page[0].scalar_ids[0].operation_id.clone(),
             scalar_offset: 0,
         };
@@ -2559,7 +2559,7 @@ mod tests {
             .text_list(
                 &text_address,
                 Some(&wrong_scope_position),
-                CrdtReadPagination {
+                MergeReadPagination {
                     num_items: 2,
                     cursor: None,
                 },
@@ -2570,7 +2570,7 @@ mod tests {
             .text_list(
                 &text_address,
                 None,
-                CrdtReadPagination {
+                MergeReadPagination {
                     num_items: 2,
                     cursor: Some(sealed_cursor.clone()),
                 },
@@ -2598,19 +2598,19 @@ mod tests {
             .text_list(
                 &text_address,
                 None,
-                CrdtReadPagination {
+                MergeReadPagination {
                     num_items: 2,
                     cursor: Some(forged_cursor),
                 },
             )
             .is_err());
         let public_lineage_reader =
-            CrdtMaterializedReader::new(&field, CrdtFieldKind::Doc, scope(), 11, [0xed; 32]);
+            MergeMaterializedReader::new(&field, MergeFieldKind::Doc, scope(), 11, [0xed; 32]);
         assert!(public_lineage_reader
             .text_list(
                 &text_address,
                 None,
-                CrdtReadPagination {
+                MergeReadPagination {
                     num_items: 2,
                     cursor: Some(sealed_cursor),
                 },

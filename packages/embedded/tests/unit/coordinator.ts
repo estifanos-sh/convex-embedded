@@ -202,7 +202,7 @@ describe("browser deployment coordination", () => {
   test("routes native field pending reads through the local coordinator", async () => {
     setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
-    const crdtFieldHasPending = vi.fn(async () => false);
+    const mergeFieldHasPending = vi.fn(async () => false);
     const worker = withRemote({
       opfs: { closeAll: () => undefined },
       runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
@@ -210,7 +210,7 @@ describe("browser deployment coordination", () => {
       store: {
         close: async () => undefined,
         leader: { fence: { write: async () => String(++nextLeaderFence) } },
-        nativeField: { crdtFieldHasPending },
+        nativeField: { mergeFieldHasPending },
       },
     });
     const runtime = ownerCoordinatorRuntime(responses, async () => worker);
@@ -220,13 +220,13 @@ describe("browser deployment coordination", () => {
       runnerId: "owner",
       field: "body",
       id: 2,
-      op: WorkerCommand.CrdtFieldHasPending,
+      op: WorkerCommand.MergeFieldHasPending,
       rowId: "documents:1",
       table: "documents",
     });
 
     await waitUntil(() => result(responses, 2) !== undefined);
-    expect(crdtFieldHasPending).toHaveBeenCalledWith({
+    expect(mergeFieldHasPending).toHaveBeenCalledWith({
       field: "body",
       rowId: "documents:1",
       table: "documents",
@@ -1127,7 +1127,7 @@ describe("browser deployment coordination", () => {
 
   test("routes change journal pages through the browser leader", async () => {
     const responses: WorkerResponse[] = [];
-    const crdtChangeList = vi.fn(async () => ({
+    const mergeChangeList = vi.fn(async () => ({
       page: [{ type: "reset", version: "9" }],
       isDone: true,
       continueCursor: "",
@@ -1138,7 +1138,7 @@ describe("browser deployment coordination", () => {
       stops: new Map(),
       store: {
         close: async () => undefined,
-        nativeField: { crdtChangeList },
+        nativeField: { mergeChangeList },
       },
     });
     const leader = new LeaderRuntime({
@@ -1165,12 +1165,12 @@ describe("browser deployment coordination", () => {
       field: "body",
       id: 1,
       limit: 2,
-      op: WorkerCommand.CrdtFieldChangeList,
+      op: WorkerCommand.MergeFieldChangeList,
       rowId: "documents:1",
       table: "documents",
     });
 
-    expect(crdtChangeList).toHaveBeenCalledWith({
+    expect(mergeChangeList).toHaveBeenCalledWith({
       cursor: "sealed-change",
       field: "body",
       limit: 2,
@@ -1205,7 +1205,7 @@ describe("browser deployment coordination", () => {
       opfs: { closeAll: () => undefined },
       runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
       stops: new Map(),
-      store: { close: async () => undefined, crdtFieldAuthorExecute: execute },
+      store: { close: async () => undefined, mergeFieldAuthorExecute: execute },
     });
     const leader = testLeader(runtime);
     const runner = testClient(responses);
@@ -1215,7 +1215,7 @@ describe("browser deployment coordination", () => {
       field: "body",
       id: 1,
       kind: "doc",
-      op: WorkerCommand.CrdtFieldAuthorExecute,
+      op: WorkerCommand.MergeFieldAuthorExecute,
       plan,
       rowId: "documents:1",
       runnerId: "runner",

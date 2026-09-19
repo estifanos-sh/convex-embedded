@@ -13,14 +13,14 @@ import type {
   RunnerDevtoolsStorage,
   RunnerDevtoolsTable,
 } from "../../runtime/runner";
-import { crdtView, type EmbeddedDevtoolsCrdt } from "./crdt";
+import { mergeView, type EmbeddedDevtoolsMerge } from "./merge";
 import { emptyReplication, type EmbeddedDevtoolsReplication } from "./replication";
 import { emptyPerformance, type EmbeddedDevtoolsPerformance } from "./performance";
 
 /** A devtools panel whose snapshot updates may be observed independently. */
 export type EmbeddedDevtoolsView =
   | "activity"
-  | "crdt"
+  | "merge"
   | "data"
   | "functions"
   | "replication"
@@ -36,7 +36,7 @@ export type EmbeddedDevtoolsQuery = DevtoolsQuery;
 /** A locally handled file-upload operation. */
 export type EmbeddedDevtoolsUpload = DevtoolsUpload;
 
-export type { EmbeddedDevtoolsCrdt, EmbeddedDevtoolsCrdtField } from "./crdt";
+export type { EmbeddedDevtoolsMerge, EmbeddedDevtoolsMergeField } from "./merge";
 export type {
   EmbeddedDevtoolsReplication,
   EmbeddedDevtoolsReplicationAlert,
@@ -80,7 +80,7 @@ export interface EmbeddedDevtoolsSnapshot {
     queries: EmbeddedDevtoolsQuery[];
     uploads: EmbeddedDevtoolsUpload[];
   };
-  crdt: EmbeddedDevtoolsCrdt;
+  merge: EmbeddedDevtoolsMerge;
   data: EmbeddedDevtoolsTable[];
   functions: EmbeddedDevtoolsFunction[];
   performance: EmbeddedDevtoolsPerformance;
@@ -104,7 +104,7 @@ export interface EmbeddedDevtoolsRunFunctionInput {
  * synchronous; operations that alter or fetch runtime state resolve asynchronously.
  */
 export interface EmbeddedDevtoolsSource {
-  /** Removes accumulated activity, replication, and CRDT records from this source. */
+  /** Removes accumulated activity, replication, and merge records from this source. */
   clearActivity(): void;
   /** Whether a failed local runtime can be safely reset. */
   canResetFailedLocalStore(): boolean;
@@ -138,7 +138,7 @@ export function emptySnapshot(): EmbeddedDevtoolsSnapshot {
   return mergeSnapshots(
     emptyClientSnapshot(),
     emptyRuntimeSnapshot(),
-    emptyCrdt(),
+    emptyMerge(),
     emptyReplication(),
     "loading",
   );
@@ -148,7 +148,7 @@ export function emptySnapshot(): EmbeddedDevtoolsSnapshot {
 export function mergeSnapshots(
   client: DevtoolsClientSnapshot,
   runtime: RunnerDevtoolsSnapshot = emptyRuntimeSnapshot(),
-  crdt: EmbeddedDevtoolsCrdt,
+  merge: EmbeddedDevtoolsMerge,
   replication: EmbeddedDevtoolsReplication,
   status: EmbeddedDevtoolsRuntime["status"] = "ready",
   error: string | null = null,
@@ -160,7 +160,7 @@ export function mergeSnapshots(
       queries: client.queries,
       uploads: client.uploads,
     },
-    crdt,
+    merge,
     data: runtime.data,
     functions: runtime.functions,
     performance,
@@ -180,8 +180,8 @@ export function mergeSnapshots(
 }
 
 /** @internal */
-export function emptyCrdt(): EmbeddedDevtoolsCrdt {
-  return crdtView([]);
+export function emptyMerge(): EmbeddedDevtoolsMerge {
+  return mergeView([]);
 }
 
 function emptyClientSnapshot(): DevtoolsClientSnapshot {
@@ -196,7 +196,7 @@ function emptyClientSnapshot(): DevtoolsClientSnapshot {
 
 function emptyRuntimeSnapshot(): RunnerDevtoolsSnapshot {
   return {
-    crdt: [],
+    merge: [],
     data: [],
     functions: [],
     runtime: { role: "unknown", tableCount: 0 },

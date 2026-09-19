@@ -15,7 +15,7 @@
                 "field": "slug"
               }
             ],
-            "crdtFields": [],
+            "mergeFields": [],
             "localFields": [],
             "indexes": [
               {
@@ -28,14 +28,14 @@
         ]
       },
       "mobile": {
-        "value": "StoreSchema { hash: \"schema-hash\", setup_hash: \"setup-hash\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [ColumnDef { name: \"by_slug_slug\", field: Some(\"slug\") }], crdt_fields: [], local_fields: [], document: None, indexes: [IndexDef { name: \"by_slug\", fields: [\"slug\"], columns: None }] }] }"
+        "value": "StoreSchema { hash: \"schema-hash\", setup_hash: \"setup-hash\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [ColumnDef { name: \"by_slug_slug\", field: Some(\"slug\") }], merge_fields: [], local_fields: [], document: None, indexes: [IndexDef { name: \"by_slug\", fields: [\"slug\"], columns: None }] }] }"
       },
       "node": {
-        "value": "StoreSchema { hash: \"schema-hash\", setup_hash: \"setup-hash\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [ColumnDef { name: \"by_slug_slug\", field: Some(\"slug\") }], crdt_fields: [], local_fields: [], document: None, indexes: [IndexDef { name: \"by_slug\", fields: [\"slug\"], columns: None }] }] }"
+        "value": "StoreSchema { hash: \"schema-hash\", setup_hash: \"setup-hash\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [ColumnDef { name: \"by_slug_slug\", field: Some(\"slug\") }], merge_fields: [], local_fields: [], document: None, indexes: [IndexDef { name: \"by_slug\", fields: [\"slug\"], columns: None }] }] }"
       }
     },
     {
-      "name": "a device table carrying every CRDT kind, a device field, and a backed index",
+      "name": "a device table carrying every merge kind, a device field, and a backed index",
       "schema": {
         "hash": "device-hash",
         "setupHash": "",
@@ -53,7 +53,7 @@
                 "field": "owner"
               }
             ],
-            "crdtFields": [
+            "mergeFields": [
               {
                 "field": "title",
                 "kind": "text",
@@ -89,10 +89,10 @@
         ]
       },
       "mobile": {
-        "value": "StoreSchema { hash: \"device-hash\", setup_hash: \"\", tables: [TableDef { name: \"drafts\", placement: Device, columns: [ColumnDef { name: \"c0\", field: None }, ColumnDef { name: \"c1\", field: Some(\"owner\") }], crdt_fields: [CrdtFieldDef { field: \"title\", kind: Text, optional: true }, CrdtFieldDef { field: \"body\", kind: Doc, optional: false }, CrdtFieldDef { field: \"views\", kind: Count, optional: false }, CrdtFieldDef { field: \"tags\", kind: Set, optional: false }], local_fields: [LocalFieldDef { field: \"cursor\", validator: None }], document: None, indexes: [IndexDef { name: \"by_owner\", fields: [\"owner\"], columns: Some([\"c1\"]) }] }] }"
+        "value": "StoreSchema { hash: \"device-hash\", setup_hash: \"\", tables: [TableDef { name: \"drafts\", placement: Device, columns: [ColumnDef { name: \"c0\", field: None }, ColumnDef { name: \"c1\", field: Some(\"owner\") }], merge_fields: [MergeFieldDef { field: \"title\", kind: Text, optional: true }, MergeFieldDef { field: \"body\", kind: Doc, optional: false }, MergeFieldDef { field: \"views\", kind: Count, optional: false }, MergeFieldDef { field: \"tags\", kind: Set, optional: false }], local_fields: [LocalFieldDef { field: \"cursor\", validator: None }], document: None, indexes: [IndexDef { name: \"by_owner\", fields: [\"owner\"], columns: Some([\"c1\"]) }] }] }"
       },
       "node": {
-        "value": "StoreSchema { hash: \"device-hash\", setup_hash: \"\", tables: [TableDef { name: \"drafts\", placement: Device, columns: [ColumnDef { name: \"c0\", field: None }, ColumnDef { name: \"c1\", field: Some(\"owner\") }], crdt_fields: [CrdtFieldDef { field: \"title\", kind: Text, optional: true }, CrdtFieldDef { field: \"body\", kind: Doc, optional: false }, CrdtFieldDef { field: \"views\", kind: Count, optional: false }, CrdtFieldDef { field: \"tags\", kind: Set, optional: false }], local_fields: [LocalFieldDef { field: \"cursor\", validator: None }], document: None, indexes: [IndexDef { name: \"by_owner\", fields: [\"owner\"], columns: Some([\"c1\"]) }] }] }"
+        "value": "StoreSchema { hash: \"device-hash\", setup_hash: \"\", tables: [TableDef { name: \"drafts\", placement: Device, columns: [ColumnDef { name: \"c0\", field: None }, ColumnDef { name: \"c1\", field: Some(\"owner\") }], merge_fields: [MergeFieldDef { field: \"title\", kind: Text, optional: true }, MergeFieldDef { field: \"body\", kind: Doc, optional: false }, MergeFieldDef { field: \"views\", kind: Count, optional: false }, MergeFieldDef { field: \"tags\", kind: Set, optional: false }], local_fields: [LocalFieldDef { field: \"cursor\", validator: None }], document: None, indexes: [IndexDef { name: \"by_owner\", fields: [\"owner\"], columns: Some([\"c1\"]) }] }] }"
       }
     },
     {
@@ -105,7 +105,7 @@
             "name": "documents",
             "placement": "replicated",
             "columns": [],
-            "crdtFields": [],
+            "mergeFields": [],
             "localFields": [
               {
                 "field": "draft",
@@ -137,7 +137,7 @@
             "name": "settings",
             "placement": "device",
             "columns": [],
-            "crdtFields": [],
+            "mergeFields": [],
             "localFields": [],
             "document": null,
             "indexes": []
@@ -145,10 +145,10 @@
         ]
       },
       "mobile": {
-        "value": "StoreSchema { hash: \"validator-hash\", setup_hash: \"\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [], crdt_fields: [], local_fields: [LocalFieldDef { field: \"draft\", validator: Some(Object {\"type\": String(\"string\")}) }], document: Some(Object {\"type\": String(\"object\"), \"value\": Object {\"title\": Object {\"fieldType\": Object {\"type\": String(\"string\")}, \"optional\": Bool(false)}, \"draft\": Object {\"fieldType\": Object {\"type\": String(\"string\")}, \"optional\": Bool(true)}}}), indexes: [] }, TableDef { name: \"settings\", placement: Device, columns: [], crdt_fields: [], local_fields: [], document: None, indexes: [] }] }"
+        "value": "StoreSchema { hash: \"validator-hash\", setup_hash: \"\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [], merge_fields: [], local_fields: [LocalFieldDef { field: \"draft\", validator: Some(Object {\"type\": String(\"string\")}) }], document: Some(Object {\"type\": String(\"object\"), \"value\": Object {\"title\": Object {\"fieldType\": Object {\"type\": String(\"string\")}, \"optional\": Bool(false)}, \"draft\": Object {\"fieldType\": Object {\"type\": String(\"string\")}, \"optional\": Bool(true)}}}), indexes: [] }, TableDef { name: \"settings\", placement: Device, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }] }"
       },
       "node": {
-        "value": "StoreSchema { hash: \"validator-hash\", setup_hash: \"\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [], crdt_fields: [], local_fields: [LocalFieldDef { field: \"draft\", validator: Some(Object {\"type\": String(\"string\")}) }], document: Some(Object {\"type\": String(\"object\"), \"value\": Object {\"title\": Object {\"fieldType\": Object {\"type\": String(\"string\")}, \"optional\": Bool(false)}, \"draft\": Object {\"fieldType\": Object {\"type\": String(\"string\")}, \"optional\": Bool(true)}}}), indexes: [] }, TableDef { name: \"settings\", placement: Device, columns: [], crdt_fields: [], local_fields: [], document: None, indexes: [] }] }"
+        "value": "StoreSchema { hash: \"validator-hash\", setup_hash: \"\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [], merge_fields: [], local_fields: [LocalFieldDef { field: \"draft\", validator: Some(Object {\"type\": String(\"string\")}) }], document: Some(Object {\"type\": String(\"object\"), \"value\": Object {\"title\": Object {\"fieldType\": Object {\"type\": String(\"string\")}, \"optional\": Bool(false)}, \"draft\": Object {\"fieldType\": Object {\"type\": String(\"string\")}, \"optional\": Bool(true)}}}), indexes: [] }, TableDef { name: \"settings\", placement: Device, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }] }"
       }
     },
     {
@@ -166,7 +166,7 @@
       }
     },
     {
-      "name": "a table omitting setupHash, crdtFields, and localFields entirely",
+      "name": "a table omitting setupHash, mergeFields, and localFields entirely",
       "schema": {
         "hash": "sparse-hash",
         "tables": [
@@ -179,14 +179,14 @@
         ]
       },
       "mobile": {
-        "value": "StoreSchema { hash: \"sparse-hash\", setup_hash: \"\", tables: [TableDef { name: \"notes\", placement: Replicated, columns: [], crdt_fields: [], local_fields: [], document: None, indexes: [] }] }"
+        "value": "StoreSchema { hash: \"sparse-hash\", setup_hash: \"\", tables: [TableDef { name: \"notes\", placement: Replicated, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }] }"
       },
       "node": {
-        "value": "StoreSchema { hash: \"sparse-hash\", setup_hash: \"\", tables: [TableDef { name: \"notes\", placement: Replicated, columns: [], crdt_fields: [], local_fields: [], document: None, indexes: [] }] }"
+        "value": "StoreSchema { hash: \"sparse-hash\", setup_hash: \"\", tables: [TableDef { name: \"notes\", placement: Replicated, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }] }"
       }
     },
     {
-      "name": "two tables where the second declares the CRDT field",
+      "name": "two tables where the second declares the merge field",
       "schema": {
         "hash": "pair-hash",
         "setupHash": "pair-setup",
@@ -195,7 +195,7 @@
             "name": "first",
             "placement": "replicated",
             "columns": [],
-            "crdtFields": [],
+            "mergeFields": [],
             "localFields": [],
             "indexes": []
           },
@@ -203,7 +203,7 @@
             "name": "second",
             "placement": "replicated",
             "columns": [],
-            "crdtFields": [
+            "mergeFields": [
               {
                 "field": "body",
                 "kind": "text",
@@ -216,10 +216,10 @@
         ]
       },
       "mobile": {
-        "value": "StoreSchema { hash: \"pair-hash\", setup_hash: \"pair-setup\", tables: [TableDef { name: \"first\", placement: Replicated, columns: [], crdt_fields: [], local_fields: [], document: None, indexes: [] }, TableDef { name: \"second\", placement: Replicated, columns: [], crdt_fields: [CrdtFieldDef { field: \"body\", kind: Text, optional: false }], local_fields: [], document: None, indexes: [] }] }"
+        "value": "StoreSchema { hash: \"pair-hash\", setup_hash: \"pair-setup\", tables: [TableDef { name: \"first\", placement: Replicated, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }, TableDef { name: \"second\", placement: Replicated, columns: [], merge_fields: [MergeFieldDef { field: \"body\", kind: Text, optional: false }], local_fields: [], document: None, indexes: [] }] }"
       },
       "node": {
-        "value": "StoreSchema { hash: \"pair-hash\", setup_hash: \"pair-setup\", tables: [TableDef { name: \"first\", placement: Replicated, columns: [], crdt_fields: [], local_fields: [], document: None, indexes: [] }, TableDef { name: \"second\", placement: Replicated, columns: [], crdt_fields: [CrdtFieldDef { field: \"body\", kind: Text, optional: false }], local_fields: [], document: None, indexes: [] }] }"
+        "value": "StoreSchema { hash: \"pair-hash\", setup_hash: \"pair-setup\", tables: [TableDef { name: \"first\", placement: Replicated, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }, TableDef { name: \"second\", placement: Replicated, columns: [], merge_fields: [MergeFieldDef { field: \"body\", kind: Text, optional: false }], local_fields: [], document: None, indexes: [] }] }"
       }
     },
     {
@@ -232,7 +232,7 @@
             "name": "documents",
             "placement": "shared",
             "columns": [],
-            "crdtFields": [],
+            "mergeFields": [],
             "localFields": [],
             "indexes": []
           }
@@ -246,7 +246,7 @@
       }
     },
     {
-      "name": "an unknown CRDT field kind",
+      "name": "an unknown merge field kind",
       "schema": {
         "hash": "bad-kind",
         "setupHash": "",
@@ -255,7 +255,7 @@
             "name": "documents",
             "placement": "replicated",
             "columns": [],
-            "crdtFields": [
+            "mergeFields": [
               {
                 "field": "body",
                 "kind": "rope",
@@ -271,11 +271,11 @@
         "error": "unknown variant `rope`, expected one of `count`, `set`, `doc`, `text`"
       },
       "node": {
-        "error": "unknown CRDT field kind"
+        "error": "unknown merge field kind"
       }
     },
     {
-      "name": "a CRDT field kind spelled as the Rust variant rather than the wire token",
+      "name": "a merge field kind spelled as the Rust variant rather than the wire token",
       "schema": {
         "hash": "variant-kind",
         "setupHash": "",
@@ -284,7 +284,7 @@
             "name": "documents",
             "placement": "replicated",
             "columns": [],
-            "crdtFields": [
+            "mergeFields": [
               {
                 "field": "body",
                 "kind": "Text",
@@ -300,7 +300,7 @@
         "error": "unknown variant `Text`, expected one of `count`, `set`, `doc`, `text`"
       },
       "node": {
-        "error": "unknown CRDT field kind"
+        "error": "unknown merge field kind"
       }
     },
     {
@@ -318,7 +318,7 @@
                 "field": "owner"
               }
             ],
-            "crdtFields": [],
+            "mergeFields": [],
             "localFields": [],
             "indexes": [
               {
@@ -347,7 +347,7 @@
             "name": "documents",
             "placement": "replicated",
             "columns": [],
-            "crdtFields": [],
+            "mergeFields": [],
             "localFields": [],
             "indexes": [
               {
@@ -376,7 +376,7 @@
             "name": "documents",
             "placement": "replicated",
             "columns": [],
-            "crdtFields": [],
+            "mergeFields": [],
             "localFields": [],
             "indexes": [
               {
@@ -396,7 +396,7 @@
       }
     },
     {
-      "name": "a table that is both misplaced and declares an unknown CRDT field kind",
+      "name": "a table that is both misplaced and declares an unknown merge field kind",
       "schema": {
         "hash": "both-bad",
         "setupHash": "",
@@ -405,7 +405,7 @@
             "name": "documents",
             "placement": "shared",
             "columns": [],
-            "crdtFields": [
+            "mergeFields": [
               {
                 "field": "body",
                 "kind": "rope",
@@ -434,7 +434,7 @@
             "name": "first",
             "placement": "replicated",
             "columns": [],
-            "crdtFields": [],
+            "mergeFields": [],
             "localFields": [],
             "indexes": []
           },
@@ -442,7 +442,7 @@
             "name": "second",
             "placement": "shared",
             "columns": [],
-            "crdtFields": [],
+            "mergeFields": [],
             "localFields": [],
             "indexes": []
           }
@@ -465,7 +465,7 @@
             "name": "documents",
             "placement": "Replicated",
             "columns": [],
-            "crdtFields": [],
+            "mergeFields": [],
             "localFields": [],
             "indexes": []
           }
@@ -479,7 +479,7 @@
       }
     },
     {
-      "name": "a table naming its CRDT and device fields in snake_case",
+      "name": "a table naming its merge and device fields in snake_case",
       "schema": {
         "hash": "snake-fields",
         "setupHash": "",
@@ -489,7 +489,7 @@
             "placement": "replicated",
             "columns": [],
             "indexes": [],
-            "crdt_fields": [
+            "merge_fields": [
               {
                 "field": "body",
                 "kind": "text",
@@ -505,10 +505,10 @@
         ]
       },
       "mobile": {
-        "value": "StoreSchema { hash: \"snake-fields\", setup_hash: \"\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [], crdt_fields: [], local_fields: [], document: None, indexes: [] }] }"
+        "value": "StoreSchema { hash: \"snake-fields\", setup_hash: \"\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }] }"
       },
       "node": {
-        "value": "StoreSchema { hash: \"snake-fields\", setup_hash: \"\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [], crdt_fields: [], local_fields: [], document: None, indexes: [] }] }"
+        "value": "StoreSchema { hash: \"snake-fields\", setup_hash: \"\", tables: [TableDef { name: \"documents\", placement: Replicated, columns: [], merge_fields: [], local_fields: [], document: None, indexes: [] }] }"
       }
     },
     {
@@ -520,7 +520,7 @@
             "name": "documents",
             "placement": "replicated",
             "columns": [],
-            "crdtFields": [],
+            "mergeFields": [],
             "localFields": [],
             "indexes": []
           }

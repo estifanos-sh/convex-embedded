@@ -20,7 +20,7 @@
     }
   ],
   "precedence": [
-    "rawPushCrdtBytes",
+    "rawPushMergeBytes",
     "groupsPerPush",
     "operationsPerPush",
     "distinctFieldsPerPush",
@@ -235,7 +235,7 @@
           "groupsPerPush": 5,
           "mergeWorkUnitsPerPush": 22,
           "operationsPerPush": 9,
-          "rawPushCrdtBytes": 1048552,
+          "rawPushMergeBytes": 1048552,
           "referencedIdsPerPush": 0,
           "textScalarsPerPush": 0
         }
@@ -11199,7 +11199,7 @@
       "expected": {
         "status": "valid",
         "metrics": {
-          "rawPushCrdtBytes": 1760,
+          "rawPushMergeBytes": 1760,
           "groupsPerPush": 2,
           "operationsPerPush": 2,
           "distinctFieldsPerPush": 2,
@@ -11987,7 +11987,7 @@
       "expected": {
         "status": "valid",
         "metrics": {
-          "rawPushCrdtBytes": 130,
+          "rawPushMergeBytes": 130,
           "groupsPerPush": 1,
           "operationsPerPush": 1,
           "distinctFieldsPerPush": 1,

@@ -1,7 +1,7 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
-import { crdtEffectValidator, crdtKindValidator, settlementValidator } from "./model";
+import { mergeEffectValidator, mergeKindValidator, settlementValidator } from "./model";
 
 export const storedRuntimeValidator = v.object({
   schemaHash: v.string(),
@@ -60,7 +60,7 @@ export default defineSchema({
     table: v.string(),
     rowId: v.string(),
     field: v.string(),
-    kind: crdtKindValidator,
+    kind: mergeKindValidator,
     epoch: v.number(),
     detached: v.boolean(),
     createdAt: v.number(),
@@ -80,9 +80,9 @@ export default defineSchema({
     table: v.string(),
     rowId: v.string(),
     field: v.string(),
-    kind: crdtKindValidator,
+    kind: mergeKindValidator,
     actorId: v.string(),
-    intent: crdtEffectValidator.fields.intent,
+    intent: mergeEffectValidator.fields.intent,
     /**
      * The effect's place in the field's log: the commit timestamp of the mutation that applied
      * it. Assigned by the deployment at commit, so two pushes appending to one field never read
@@ -211,7 +211,7 @@ export default defineSchema({
   snapshots: defineTable({
     revId: v.string(),
     field: v.string(),
-    kind: crdtKindValidator,
+    kind: mergeKindValidator,
     checkpointId: v.optional(v.id("checkpoints")),
     blobId: v.optional(v.id("blobs")),
   })

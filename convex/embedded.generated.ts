@@ -13,7 +13,7 @@ export const embeddedManifest = {
       visibility: "public",
     },
   },
-  crdt: {
+  merge: {
     get: {
       kind: "query",
       placement: "remote",
@@ -35,7 +35,7 @@ export const embeddedManifest = {
       kind: "query",
       placement: "replicated",
       visibility: "public",
-      crdt: {
+      merge: {
         documents: ["title"],
       },
     },
@@ -43,7 +43,7 @@ export const embeddedManifest = {
       kind: "mutation",
       placement: "replicated",
       visibility: "public",
-      crdt: {
+      merge: {
         documents: ["title"],
       },
     },
@@ -51,7 +51,7 @@ export const embeddedManifest = {
       kind: "query",
       placement: "replicated",
       visibility: "public",
-      crdt: {
+      merge: {
         documents: [],
       },
     },
@@ -59,7 +59,7 @@ export const embeddedManifest = {
       kind: "mutation",
       placement: "replicated",
       visibility: "public",
-      crdt: {
+      merge: {
         documents: [],
       },
     },

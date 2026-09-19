@@ -21,12 +21,12 @@ import {
   appliedSettlementInputValidator,
   authoritativeChange,
   changeInputValidator,
-  crdtCheckpointManifestValidator,
-  crdtEffectValidator,
+  mergeCheckpointManifestValidator,
+  mergeEffectValidator,
   failureSettlementInputValidator,
   fileInputValidator,
   pullChangeValidator,
-  pullCrdtValidator,
+  pullMergeValidator,
   revisionInputValidator,
   revisionKey,
   rowInputValidator,
@@ -51,8 +51,8 @@ import { assertReplicaId, MAX_SETTLEMENT_PRUNE, settlementsPrune } from "./settl
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 type MutationCtx = GenericMutationCtx<DataModel>;
 type QueryCtx = GenericQueryCtx<DataModel>;
-type CrdtField = DataModel["fields"]["document"];
-type CrdtPayload = DataModel["effects"]["document"];
+type MergeField = DataModel["fields"]["document"];
+type MergePayload = DataModel["effects"]["document"];
 
 type PriorMutationIdentity = {
   fingerprint: string;
@@ -68,7 +68,7 @@ type CurrentMutationIdentity = {
   replayId: string;
 };
 
-type ReplayCrdtIdentity = {
+type ReplayMergeIdentity = {
   effectId: string;
   table: string;
   rowId: string;
@@ -77,7 +77,7 @@ type ReplayCrdtIdentity = {
   hash: string;
 };
 
-type SettledCrdtIdentity = {
+type SettledMergeIdentity = {
   effectId: string;
   table: string;
   rowId: string;
@@ -100,7 +100,7 @@ const internalAction = internalActionGeneric as ActionBuilder<DataModel, "intern
 const CURSOR_DIGITS = 20;
 const cursorWire = (cursor: bigint): string => cursor.toString().padStart(CURSOR_DIGITS, "0");
 const cursorParse = (cursor: string): bigint => {
-  if (!/^[0-9]{20}$/.test(cursor)) throw new Error("CRDT cursor is not a commit timestamp.");
+  if (!/^[0-9]{20}$/.test(cursor)) throw new Error("merge cursor is not a commit timestamp.");
   return BigInt(cursor);
 };
 /** Every group placed at a multiple of this height asks the deployment to fold the field. */
@@ -109,23 +109,23 @@ const MAX_WITNESS_TAIL = 256;
 const MAX_CHANGES = 1_024;
 const MAX_FILES = 1_024;
 const MAX_ROWS = 1_024;
-const MAX_CRDT_PAYLOAD_BYTES = 1_048_576;
-const MAX_PULL_CRDT_PAYLOADS = 512;
+const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
+const MAX_PULL_MERGE_PAYLOADS = 512;
 const MAX_PULL_CHECKPOINT_CHUNKS = 16;
-const MAX_CRDT_FIELDS_PER_ROW = 64;
+const MAX_MERGE_FIELDS_PER_ROW = 64;
 const SEED_ACTOR = "73656564000000000000000000000001";
 const MAX_MATERIALIZE_ROWS = 128;
 const MAX_MATERIALIZE_FIELDS = 128; // Counted per row: N declared fields cap a table at 128/N rows.
 const CONVEX_TRANSACTION_BYTES = 16 * 1024 * 1024;
-const CRDT_SOURCE_BYTES = (CONVEX_TRANSACTION_BYTES * 3) / 4;
-const CRDT_EFFECT_ACCOUNTING_BYTES = 1024;
+const MERGE_SOURCE_BYTES = (CONVEX_TRANSACTION_BYTES * 3) / 4;
+const MERGE_EFFECT_ACCOUNTING_BYTES = 1024;
 const CONVEX_ARRAY_ELEMENTS = 8192;
-const MAX_CRDT_WITNESSES = CONVEX_ARRAY_ELEMENTS;
+const MAX_MERGE_WITNESSES = CONVEX_ARRAY_ELEMENTS;
 const MAX_MATERIALIZE_EFFECTS = Math.min(
-  CRDT_SOURCE_BYTES / CRDT_EFFECT_ACCOUNTING_BYTES,
+  MERGE_SOURCE_BYTES / MERGE_EFFECT_ACCOUNTING_BYTES,
   CONVEX_ARRAY_ELEMENTS - 1,
 );
-const MAX_MATERIALIZE_BYTES = CRDT_SOURCE_BYTES;
+const MAX_MATERIALIZE_BYTES = MERGE_SOURCE_BYTES;
 function mutationIdentityMatches(
   prior: PriorMutationIdentity,
   current: CurrentMutationIdentity,
@@ -141,13 +141,13 @@ function mutationReplayMatches(
   return prior.fingerprint === current.fingerprint || prior.outcome === "applied";
 }
 
-function mutationReplaySettlement<Settlement extends { outcome: string; crdt: unknown[] }>(
+function mutationReplaySettlement<Settlement extends { outcome: string; merge: unknown[] }>(
   settlement: Settlement,
   current: readonly unknown[],
 ): Settlement {
-  const acknowledgements = settlement.crdt as SettledCrdtIdentity[];
-  const effects = current as ReplayCrdtIdentity[];
-  const sameEffect = (acknowledgement: SettledCrdtIdentity, effect: ReplayCrdtIdentity) => {
+  const acknowledgements = settlement.merge as SettledMergeIdentity[];
+  const effects = current as ReplayMergeIdentity[];
+  const sameEffect = (acknowledgement: SettledMergeIdentity, effect: ReplayMergeIdentity) => {
     if (
       typeof effect.effectId === "string" &&
       typeof effect.hash === "string" &&
@@ -176,7 +176,7 @@ function mutationReplaySettlement<Settlement extends { outcome: string; crdt: un
   }
   return {
     ...settlement,
-    crdt: acknowledgements.map((acknowledgement, index) => ({
+    merge: acknowledgements.map((acknowledgement, index) => ({
       ...acknowledgement,
       rowId: effects[index]!.rowId,
     })),
@@ -225,7 +225,7 @@ const commitRequestValidator = v.union(
     verification: verificationValidator,
     settlement: appliedSettlementInputValidator,
     changes: v.array(changeInputValidator),
-    crdt: v.array(crdtEffectValidator),
+    merge: v.array(mergeEffectValidator),
     files: v.array(fileInputValidator),
   }),
   v.object({
@@ -248,26 +248,26 @@ export const commit = mutation({
       throw new Error(`Embedded commit accepts at most ${MAX_FILES} file changes.`);
     }
     if (request.kind === "apply") {
-      if (request.crdt.length > MAX_VERIFY_EFFECTS)
-        throw new Error("Embedded commit carries too many CRDT effects.");
+      if (request.merge.length > MAX_VERIFY_EFFECTS)
+        throw new Error("Embedded commit carries too many merge effects.");
       let bytes = 0;
       const ids = new Set<string>();
       const fields = new Set<string>();
       const actors = new Set<string>();
-      for (const effect of request.crdt) {
+      for (const effect of request.merge) {
         if (ids.has(effect.effectId))
-          throw new Error("Embedded commit carries a duplicate CRDT effect ID.");
+          throw new Error("Embedded commit carries a duplicate merge effect ID.");
         ids.add(effect.effectId);
         fields.add(`${effect.table}\u0000${effect.rowId}\u0000${effect.field}`);
         actors.add(effect.actorId);
         bytes += effect.payload.byteLength;
       }
       if (
-        bytes > MAX_CRDT_PAYLOAD_BYTES ||
+        bytes > MAX_MERGE_PAYLOAD_BYTES ||
         fields.size > MAX_MATERIALIZE_FIELDS ||
         actors.size > MAX_MATERIALIZE_FIELDS
       ) {
-        throw new Error("Embedded commit exceeds its CRDT payload, field, or actor bounds.");
+        throw new Error("Embedded commit exceeds its merge payload, field, or actor bounds.");
       }
     }
 
@@ -313,7 +313,7 @@ export const commit = mutation({
       }
       const settlement =
         request.kind === "apply"
-          ? mutationReplaySettlement(replayPrior.settlement, request.crdt)
+          ? mutationReplaySettlement(replayPrior.settlement, request.merge)
           : replayPrior.settlement;
       throw new ConvexError({
         code: "EMBEDDED_DUPLICATE",
@@ -344,7 +344,7 @@ export const commit = mutation({
       if (logicalPrior.settlement.outcome === "applied") {
         const settlement =
           request.kind === "apply"
-            ? mutationReplaySettlement(logicalPrior.settlement, request.crdt)
+            ? mutationReplaySettlement(logicalPrior.settlement, request.merge)
             : logicalPrior.settlement;
         throw new ConvexError({
           code: "EMBEDDED_DUPLICATE",
@@ -373,25 +373,25 @@ export const commit = mutation({
       }
       await witnessAssert(
         ctx,
-        new Set(request.kind === "apply" ? request.crdt.map((effect) => effect.actorId) : []),
+        new Set(request.kind === "apply" ? request.merge.map((effect) => effect.actorId) : []),
         request.verification.witnesses,
         request.changes.map(({ table, rowId }) => ({ table, rowId })),
       );
     }
 
     if (request.kind === "apply") {
-      await crdtDetach(ctx, request.changes);
+      await mergeDetach(ctx, request.changes);
       const engines = engineCache();
       const folds = new Map<
         string,
         { fieldId: DataModel["fields"]["document"]["_id"]; epoch: number }
       >();
       const ordinals = new Map<string, number>();
-      for (const effect of request.crdt) {
+      for (const effect of request.merge) {
         const fieldKey = `${effect.table}\u0000${effect.rowId}\u0000${effect.field}`;
         const ordinal = ordinals.get(fieldKey) ?? 0;
         ordinals.set(fieldKey, ordinal + 1);
-        const written = await crdtWrite(
+        const written = await mergeWrite(
           ctx,
           effect,
           ordinal,
@@ -414,9 +414,9 @@ export const commit = mutation({
     const settlement = {
       ...request.settlement,
       revisions: [...request.settlement.revisions, ...revisions],
-      crdt:
+      merge:
         request.kind === "apply"
-          ? request.crdt.map(({ effectId, table, rowId, field, kind, hash }) => ({
+          ? request.merge.map(({ effectId, table, rowId, field, kind, hash }) => ({
               effectId,
               table,
               rowId,
@@ -464,9 +464,9 @@ async function witnessAssert(
   }>,
   correctionTargets: Array<{ table: string; rowId: string }>,
 ): Promise<void> {
-  if (witnesses.length > MAX_CRDT_WITNESSES) {
+  if (witnesses.length > MAX_MERGE_WITNESSES) {
     throw new Error(
-      `Embedded commit accepts at most ${MAX_CRDT_WITNESSES} CRDT witnesses; this mutation read ` +
+      `Embedded commit accepts at most ${MAX_MERGE_WITNESSES} merge witnesses; this mutation read ` +
         `${witnesses.length} collaborative fields, so read fewer per mutation or split it.`,
     );
   }
@@ -474,7 +474,7 @@ async function witnessAssert(
   const targets = new Map<string, { table: string; rowId: string }>();
   for (const witness of witnesses) {
     const key = `${witness.table}\u0000${witness.rowId}\u0000${witness.field}`;
-    if (seen.has(key)) throw new Error("Embedded commit carries a duplicate CRDT witness.");
+    if (seen.has(key)) throw new Error("Embedded commit carries a duplicate merge witness.");
     seen.add(key);
     const current = await ctx.db
       .query("fields")
@@ -496,7 +496,7 @@ async function witnessAssert(
   if (targets.size > 0) {
     throw new ConvexError({
       code: "EMBEDDED_REBASE",
-      message: "An authoritative CRDT dependency advanced after the local mutation ran.",
+      message: "An authoritative merge dependency advanced after the local mutation ran.",
       targets: correctionTargets,
     });
   }
@@ -504,7 +504,7 @@ async function witnessAssert(
 
 async function witnessHolds(
   ctx: MutationCtx,
-  field: CrdtField,
+  field: MergeField,
   cursor: string | undefined,
   authors: Set<string>,
 ): Promise<boolean> {
@@ -580,7 +580,7 @@ async function revisionWrite(
     const fingerprint = await hashValue({
       deleted,
       value: revision.content === "value" ? revision.value : null,
-      crdt: [],
+      merge: [],
     });
     const existing = (
       await ctx.db
@@ -635,7 +635,7 @@ export const pull = query({
   returns: v.object({
     members: v.array(v.object({ table: v.string(), rowId: v.string() })),
     changes: v.array(pullChangeValidator),
-    crdt: v.array(pullCrdtValidator),
+    merge: v.array(pullMergeValidator),
   }),
   handler: async (ctx, args) => {
     if (args.rows.length > MAX_ROWS) {
@@ -655,7 +655,7 @@ export const pull = query({
     const changes = await Promise.all(
       [...current.values()].map(async (row) => ({
         op: "put" as const,
-        plainHash: await hashDocument(row.fields, row.crdtFields),
+        plainHash: await hashDocument(row.fields, row.mergeFields),
         table: row.table,
         rowId: row.rowId,
         fields: row.fields,
@@ -664,7 +664,7 @@ export const pull = query({
     return {
       members,
       changes,
-      crdt: await crdtRead(ctx, args.rows),
+      merge: await mergeRead(ctx, args.rows),
     };
   },
 });
@@ -699,7 +699,7 @@ export const causalRead = query({
       ctx,
       field,
       args.cursor === null ? undefined : cursorParse(args.cursor),
-      MAX_PULL_CRDT_PAYLOADS,
+      MAX_PULL_MERGE_PAYLOADS,
     );
     return {
       effects: page.effects.map(appliedEffectWire),
@@ -721,7 +721,7 @@ export const checkpointRead = query({
   returns: v.union(
     v.object({ kind: v.literal("stale") }),
     v.object({
-      checkpoint: crdtCheckpointManifestValidator,
+      checkpoint: mergeCheckpointManifestValidator,
       chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.string() })),
       effects: v.array(
         v.object({ effectId: v.string(), cursor: v.string(), bytes: v.bytes(), hash: v.string() }),
@@ -778,7 +778,7 @@ export const checkpointRead = query({
       };
     }
     const floor = phase.cursor === undefined ? checkpoint.throughCursor : cursorParse(phase.cursor);
-    const page = await effectPageRead(ctx, field, floor, MAX_PULL_CRDT_PAYLOADS);
+    const page = await effectPageRead(ctx, field, floor, MAX_PULL_MERGE_PAYLOADS);
     return {
       checkpoint: manifest,
       chunks: [],
@@ -796,7 +796,7 @@ function checkpointPullPhase(
   if (cursor.startsWith("chunks:")) {
     const ordinal = Number(cursor.slice("chunks:".length));
     if (!Number.isSafeInteger(ordinal) || ordinal < 0)
-      throw new Error("CRDT checkpoint chunk cursor is invalid.");
+      throw new Error("merge checkpoint chunk cursor is invalid.");
     return { kind: "chunks", ordinal };
   }
   if (cursor.startsWith("effects:")) {
@@ -824,11 +824,11 @@ export const materialize = query({
       requests.set(key, request);
     }
     if (requests.size > MAX_MATERIALIZE_ROWS)
-      throw new Error("CRDT materialization exceeds its row bound.");
+      throw new Error("merge materialization exceeds its row bound.");
     let requestedFields = 0;
     for (const request of requests.values()) requestedFields += request.fields.size;
     if (requestedFields > MAX_MATERIALIZE_FIELDS)
-      throw new Error("CRDT materialization exceeds its field bound; fields count per row.");
+      throw new Error("merge materialization exceeds its field bound; fields count per row.");
     const orderedRequests = [...requests.values()];
     const fieldRows = await Promise.allSettled(
       orderedRequests.map((request) =>
@@ -837,13 +837,13 @@ export const materialize = query({
           .withIndex("by_table_and_rowid_and_field", (q) =>
             q.eq("table", request.table).eq("rowId", request.rowId),
           )
-          .take(MAX_CRDT_FIELDS_PER_ROW + 1),
+          .take(MAX_MERGE_FIELDS_PER_ROW + 1),
       ),
     );
     const resolvedFieldRows = fieldRows.map((fieldRow) => {
       if (fieldRow.status === "rejected") throw fieldRow.reason;
-      if (fieldRow.value.length > MAX_CRDT_FIELDS_PER_ROW)
-        throw new Error("CRDT materialization row has too many fields.");
+      if (fieldRow.value.length > MAX_MERGE_FIELDS_PER_ROW)
+        throw new Error("merge materialization row has too many fields.");
       return fieldRow.value;
     });
     // Every field is read at once and the row budget is settled afterwards: a list result
@@ -876,11 +876,11 @@ export const materialize = query({
         remainingReadBytes -= entry.readBytes;
         if (remainingEffects < 0)
           throw new Error(
-            "CRDT materialization exhausted its row effect budget across the requested fields; materialize fewer fields per read.",
+            "merge materialization exhausted its row effect budget across the requested fields; materialize fewer fields per read.",
           );
         if (remainingBytes < 0 || remainingReadBytes < 0)
           throw new Error(
-            "CRDT materialization exhausted its row byte budget across the requested fields; materialize fewer fields per read.",
+            "merge materialization exhausted its row byte budget across the requested fields; materialize fewer fields per read.",
           );
         values[field.field] = entry.value;
       }
@@ -995,9 +995,9 @@ function mutationIdReuse(priorOutcome: "applied" | "conflict" | "rejected" | "re
   });
 }
 
-async function crdtRead(
+async function mergeRead(
   ctx: QueryCtx,
-  rows: Array<{ table: string; rowId: string; crdtFields: string[]; disclosedFields?: string[] }>,
+  rows: Array<{ table: string; rowId: string; mergeFields: string[]; disclosedFields?: string[] }>,
 ) {
   const result: Array<{
     table: string;
@@ -1014,15 +1014,15 @@ async function crdtRead(
     };
   }> = [];
   for (const row of rows) {
-    if (row.crdtFields.length > MAX_CRDT_FIELDS_PER_ROW) {
+    if (row.mergeFields.length > MAX_MERGE_FIELDS_PER_ROW) {
       throw new Error(
-        `Embedded pull accepts at most ${MAX_CRDT_FIELDS_PER_ROW} CRDT fields per row.`,
+        `Embedded pull accepts at most ${MAX_MERGE_FIELDS_PER_ROW} merge fields per row.`,
       );
     }
   }
   const fields = await Promise.all(
     rows.flatMap((row) =>
-      row.crdtFields.map(async (fieldName) => {
+      row.mergeFields.map(async (fieldName) => {
         const field = await ctx.db
           .query("fields")
           .withIndex("by_table_and_rowid_and_field", (q) =>
@@ -1082,16 +1082,16 @@ function checkpointWire(checkpoint: DataModel["checkpoints"]["document"]) {
 }
 
 /** The cursor of an applied effect; the log holds nothing else past a page's start. */
-function appliedCursor(effect: CrdtPayload): bigint {
+function appliedCursor(effect: MergePayload): bigint {
   // A read never sees the placeholder: it resolves when the appending mutation commits, and a
   // read runs in another transaction.
   if (effect.state !== "applied" || typeof effect.appendCursor !== "bigint") {
-    throw new Error("CRDT causal log contains an uncommitted effect.");
+    throw new Error("merge causal log contains an uncommitted effect.");
   }
   return effect.appendCursor;
 }
 
-function appliedEffectWire(effect: CrdtPayload) {
+function appliedEffectWire(effect: MergePayload) {
   return {
     effectId: effect.effectId,
     cursor: cursorWire(appliedCursor(effect)),
@@ -1108,10 +1108,10 @@ function appliedEffectWire(effect: CrdtPayload) {
  */
 async function effectPageRead(
   ctx: QueryCtx,
-  field: CrdtField,
+  field: MergeField,
   after: bigint | undefined,
   limit: number,
-): Promise<{ effects: CrdtPayload[]; continueCursor: bigint | undefined }> {
+): Promise<{ effects: MergePayload[]; continueCursor: bigint | undefined }> {
   const page = await ctx.db
     .query("effects")
     .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) => {
@@ -1171,7 +1171,7 @@ type RecentTail = {
  */
 async function recentTailRead(
   ctx: QueryCtx | MutationCtx,
-  field: CrdtField,
+  field: MergeField,
 ): Promise<{ latestCursor?: string; recent?: RecentTail }> {
   const tail = () =>
     ctx.db
@@ -1185,7 +1185,7 @@ async function recentTailRead(
   const latestCursor = cursorWire(appliedCursor(latest));
   if (readTime() - latest._creationTime > RECENT_TAIL_ACTIVE_MS) return { latestCursor };
   const newest = await tail().take(RECENT_TAIL_EFFECTS + 1);
-  let window: CrdtPayload[] = [];
+  let window: MergePayload[] = [];
   let bytes = 0;
   let after: string | null = null;
   for (const [index, effect] of newest.entries()) {
@@ -1207,7 +1207,7 @@ async function recentTailRead(
 
 function effectTailRead(
   ctx: QueryCtx | MutationCtx,
-  field: CrdtField,
+  field: MergeField,
   throughCursor: bigint | undefined,
   limit: number,
 ) {
@@ -1223,13 +1223,13 @@ function effectTailRead(
 
 async function materializeEffectTailRead(
   ctx: QueryCtx,
-  field: CrdtField,
+  field: MergeField,
   throughCursor: bigint | undefined,
   effectBudget: number,
   byteBudget: number,
   readBudget: number,
   byteError: string,
-): Promise<{ effects: CrdtPayload[]; readBytes: number }> {
+): Promise<{ effects: MergePayload[]; readBytes: number }> {
   const page = await paginator(ctx.db, schema)
     .query("effects")
     .withIndex("by_fieldid_and_epoch_and_appendcursor", (q) =>
@@ -1259,7 +1259,7 @@ async function materializeEffectTailRead(
 
 async function latestCursorRead(
   ctx: QueryCtx | MutationCtx,
-  field: CrdtField,
+  field: MergeField,
 ): Promise<bigint | undefined> {
   const latest = await ctx.db
     .query("effects")
@@ -1279,7 +1279,7 @@ export const witnessRead = query({
     v.object({
       table: v.string(),
       rowId: v.string(),
-      crdt: v.array(
+      merge: v.array(
         v.object({
           field: v.string(),
           epoch: v.number(),
@@ -1294,22 +1294,22 @@ export const witnessRead = query({
     }
     return await Promise.all(
       args.rows.map(async (address) => {
-        const crdt = await ctx.db
+        const merge = await ctx.db
           .query("fields")
           .withIndex("by_table_and_rowid_and_field", (q) =>
             q.eq("table", address.table).eq("rowId", address.rowId),
           )
-          .take(MAX_CRDT_FIELDS_PER_ROW + 1);
-        if (crdt.length > MAX_CRDT_FIELDS_PER_ROW) {
+          .take(MAX_MERGE_FIELDS_PER_ROW + 1);
+        if (merge.length > MAX_MERGE_FIELDS_PER_ROW) {
           throw new Error(
-            `Embedded witness read accepts at most ${MAX_CRDT_FIELDS_PER_ROW} CRDT fields per row.`,
+            `Embedded witness read accepts at most ${MAX_MERGE_FIELDS_PER_ROW} merge fields per row.`,
           );
         }
         return {
           table: address.table,
           rowId: address.rowId,
-          crdt: await Promise.all(
-            crdt
+          merge: await Promise.all(
+            merge
               .filter((field) => !field.detached)
               .map(async (field) => {
                 const latest = await latestCursorRead(ctx, field);
@@ -1326,24 +1326,24 @@ export const witnessRead = query({
   },
 });
 
-async function crdtDetach(
+async function mergeDetach(
   ctx: MutationCtx,
   changes: Array<{ op: "put" | "del"; table: string; rowId: string }>,
 ): Promise<void> {
   for (const change of changes) {
     if (change.op !== "del") continue;
-    const crdtFields = await ctx.db
+    const mergeFields = await ctx.db
       .query("fields")
       .withIndex("by_table_and_rowid_and_field", (q) =>
         q.eq("table", change.table).eq("rowId", change.rowId),
       )
-      .take(MAX_CRDT_FIELDS_PER_ROW + 1);
-    if (crdtFields.length > MAX_CRDT_FIELDS_PER_ROW) {
+      .take(MAX_MERGE_FIELDS_PER_ROW + 1);
+    if (mergeFields.length > MAX_MERGE_FIELDS_PER_ROW) {
       throw new Error(
-        `Embedded delete accepts at most ${MAX_CRDT_FIELDS_PER_ROW} CRDT fields per row.`,
+        `Embedded delete accepts at most ${MAX_MERGE_FIELDS_PER_ROW} merge fields per row.`,
       );
     }
-    for (const field of crdtFields) {
+    for (const field of mergeFields) {
       if (!field.detached) {
         await ctx.db.patch("fields", field._id, {
           detached: true,
@@ -1354,9 +1354,9 @@ async function crdtDetach(
   }
 }
 
-async function crdtWrite(
+async function mergeWrite(
   ctx: MutationCtx,
-  effect: Infer<typeof crdtEffectValidator>,
+  effect: Infer<typeof mergeEffectValidator>,
   ordinal: number,
   engine: () => FieldEngine,
   settlement?: {
@@ -1364,29 +1364,29 @@ async function crdtWrite(
     inserts: readonly { ordinal: number; table: string; id: string }[];
   },
   targets: readonly { table: string; rowId: string }[] = [],
-): Promise<{ fieldId: CrdtField["_id"]; epoch: number; fold: boolean }> {
+): Promise<{ fieldId: MergeField["_id"]; epoch: number; fold: boolean }> {
   if (
     effect.effectId.length === 0 ||
     effect.payload.byteLength === 0 ||
-    effect.payload.byteLength > MAX_CRDT_PAYLOAD_BYTES
+    effect.payload.byteLength > MAX_MERGE_PAYLOAD_BYTES
   ) {
-    throw new Error(`CRDT payload must contain 1-${MAX_CRDT_PAYLOAD_BYTES} bytes.`);
+    throw new Error(`merge payload must contain 1-${MAX_MERGE_PAYLOAD_BYTES} bytes.`);
   }
   if (effect.hash !== (await bytesHash(effect.payload))) {
-    throw new Error("CRDT effect hash does not match its causal bytes.");
+    throw new Error("merge effect hash does not match its causal bytes.");
   }
   if (
     !/^[0-9a-f]{32}$/.test(effect.actorId) ||
     effect.actorId === "00000000000000000000000000000000"
   ) {
-    throw new Error("CRDT actor ID must be a nonzero lowercase 32-hex string.");
+    throw new Error("merge actor ID must be a nonzero lowercase 32-hex string.");
   }
   const intent = (
     typeof effect.intent === "object" && effect.intent !== null ? effect.intent : {}
   ) as { op?: unknown; updateHash?: unknown };
   const initialize = intent.op === "initialize";
   if (initialize && effect.actorId !== SEED_ACTOR) {
-    throw new Error("CRDT initialization must use the reserved seed actor.");
+    throw new Error("merge initialization must use the reserved seed actor.");
   }
   const found = await ctx.db
     .query("fields")
@@ -1396,7 +1396,7 @@ async function crdtWrite(
     .unique();
   let field = found;
   if (field && (field.kind !== effect.kind || field.detached)) {
-    throw new Error("CRDT field kind or epoch does not match the active field.");
+    throw new Error("merge field kind or epoch does not match the active field.");
   }
   if (!field) {
     const lineage = await lineageRead(ctx, effect);
@@ -1412,7 +1412,7 @@ async function crdtWrite(
       updatedAt: readTime(),
     });
     field = await ctx.db.get("fields", fieldId);
-    if (!field) throw new Error("Created CRDT field was not readable.");
+    if (!field) throw new Error("Created merge field was not readable.");
   }
   // The lineage, the prior effect, and the placement are independent reads of one field. A
   // replayed effect is settled from `prior` alone: its placement against a clock that already
@@ -1437,7 +1437,7 @@ async function crdtWrite(
       prior.rowId !== effect.rowId ||
       !effectMatches(prior, effect)
     ) {
-      throw new Error("CRDT effect ID was reused with different causal bytes.");
+      throw new Error("merge effect ID was reused with different causal bytes.");
     }
     return { fieldId: field._id, epoch: field.epoch, fold: false };
   }
@@ -1478,35 +1478,35 @@ async function crdtWrite(
  */
 async function effectPlace(
   ctx: MutationCtx,
-  field: CrdtField,
-  effect: Infer<typeof crdtEffectValidator>,
+  field: MergeField,
+  effect: Infer<typeof mergeEffectValidator>,
   intent: { op?: unknown; updateHash?: unknown },
   engine: () => FieldEngine,
   targets: readonly { table: string; rowId: string }[],
 ): Promise<Array<{ groupId: string; height: bigint }>> {
   if (intent.op === "apply") {
     if (intent.updateHash !== effect.hash) {
-      throw new Error("CRDT causal bytes do not match the application-authorized intent.");
+      throw new Error("merge causal bytes do not match the application-authorized intent.");
     }
     if (effect.actorId === SEED_ACTOR) {
-      throw new Error("CRDT structural update cannot be authored by the seed actor.");
+      throw new Error("merge structural update cannot be authored by the seed actor.");
     }
     let frames;
     try {
       frames = decodeUpdate(new Uint8Array(effect.payload));
     } catch {
-      throw new Error("CRDT causal bytes do not match the application-authorized intent.");
+      throw new Error("merge causal bytes do not match the application-authorized intent.");
     }
     if (
       frames.length === 0 ||
       frames.some((frame) => frame.decoded.group.actorId !== effect.actorId)
     ) {
-      throw new Error("CRDT causal bytes do not match the application-authorized intent.");
+      throw new Error("merge causal bytes do not match the application-authorized intent.");
     }
     const placement = await placeUpdate(ctx, field, frames);
     if (placement.kind === "deferred") throw deferredContext(targets);
     if (placement.kind === "refused") {
-      throw new Error(`CRDT causal bytes do not stand on this field: ${placement.reason}.`);
+      throw new Error(`merge causal bytes do not stand on this field: ${placement.reason}.`);
     }
     return placement.frames.map(({ groupId, height }) => ({ groupId, height }));
   }
@@ -1514,7 +1514,7 @@ async function effectPlace(
   await effectVerify(ctx, field, effect, verifier, targets);
   const placed = verifier.placed();
   if (placed === undefined) {
-    throw new Error("CRDT intent-derived group was admitted without a placement.");
+    throw new Error("merge intent-derived group was admitted without a placement.");
   }
   return [placed];
 }
@@ -1524,12 +1524,12 @@ function deferredContext(targets: readonly { table: string; rowId: string }[]): 
   // That push is retained at the replica's queue front, so this one is retried behind it.
   return new ConvexError({
     code: "EMBEDDED_REBASE",
-    message: "A CRDT group stands on causal history the deployment has not applied yet.",
+    message: "A merge group stands on causal history the deployment has not applied yet.",
     targets: targets.map(({ table, rowId }) => ({ table, rowId })),
   });
 }
 
-function effectColumns(effect: Parameters<typeof crdtWrite>[1]) {
+function effectColumns(effect: Parameters<typeof mergeWrite>[1]) {
   return {
     effectId: effect.effectId,
     table: effect.table,
@@ -1551,7 +1551,7 @@ function bytesEqual(left: ArrayBuffer, right: ArrayBuffer): boolean {
   return a.every((byte, index) => byte === b[index]);
 }
 
-function effectMatches(row: CrdtPayload, effect: Parameters<typeof crdtWrite>[1]): boolean {
+function effectMatches(row: MergePayload, effect: Parameters<typeof mergeWrite>[1]): boolean {
   return (
     row.hash === effect.hash &&
     row.actorId === effect.actorId &&
@@ -1569,7 +1569,7 @@ const MAX_VERIFY_CHECKPOINT_CHUNKS = WIRE_CHECKPOINT_MAX_BYTES / WIRE_BLOB_CHUNK
 
 async function effectVerify(
   ctx: MutationCtx,
-  field: CrdtField,
+  field: MergeField,
   effect: {
     actorId: string;
     kind: "text" | "count" | "doc" | "set";
@@ -1595,16 +1595,16 @@ async function effectVerify(
     effectTailRead(ctx, field, checkpoint?.throughCursor, MAX_VERIFY_EFFECTS + 1),
   ]);
   if (chunks.length > MAX_VERIFY_CHECKPOINT_CHUNKS)
-    throw new Error("CRDT verification checkpoint exceeds its bounded source.");
+    throw new Error("merge verification checkpoint exceeds its bounded source.");
   if (chunks.length > 0) sources.push(checkpointJoin(chunks));
   const checkpointBytes = sources.reduce((total, source) => total + source.byteLength, 0);
   const checkpointClock =
     checkpoint?.clock === undefined ? undefined : clockDecode(checkpoint.clock);
   if (effects.length > MAX_VERIFY_EFFECTS) {
-    throw new Error("CRDT verification history exceeds its bounded source.");
+    throw new Error("merge verification history exceeds its bounded source.");
   }
   if (initialize && (checkpoint !== undefined || effects.length !== 0)) {
-    throw new Error("CRDT initialization requires an empty causal base.");
+    throw new Error("merge initialization requires an empty causal base.");
   }
   sources.push(...effects.map((entry) => entry.bytes));
   const bytes = sources.reduce(
@@ -1612,7 +1612,7 @@ async function effectVerify(
     effect.payload.byteLength,
   );
   if (bytes > MAX_VERIFY_BYTES) {
-    throw new Error("CRDT verification bytes exceed the bounded source.");
+    throw new Error("merge verification bytes exceed the bounded source.");
   }
   engine.reset();
   sources.forEach((source, index) =>
@@ -1631,13 +1631,13 @@ async function effectVerify(
     case "admitted":
       break;
     case "refused":
-      throw new Error("CRDT causal bytes do not match the application-authorized intent.");
+      throw new Error("merge causal bytes do not match the application-authorized intent.");
     case "deferred":
       // The group stands on an earlier push of its own author that this deployment held back.
       // That push is retained at the replica's queue front, so this one is retried behind it.
       throw new ConvexError({
         code: "EMBEDDED_REBASE",
-        message: "A CRDT group stands on causal history the deployment has not applied yet.",
+        message: "A merge group stands on causal history the deployment has not applied yet.",
         targets: targets.map(({ table, rowId }) => ({ table, rowId })),
       });
   }
@@ -1821,7 +1821,7 @@ export const replaySweep = internalMutation({
 
 function checkpointJoin(chunks: Array<{ ordinal: number; bytes: ArrayBuffer }>): ArrayBuffer {
   if (chunks.some((chunk, index) => chunk.ordinal !== index))
-    throw new Error("CRDT checkpoint blob is incomplete.");
+    throw new Error("merge checkpoint blob is incomplete.");
   const total = chunks.reduce((bytes, chunk) => bytes + chunk.bytes.byteLength, 0);
   const joined = new Uint8Array(total);
   let at = 0;
@@ -1834,7 +1834,7 @@ function checkpointJoin(chunks: Array<{ ordinal: number; bytes: ArrayBuffer }>):
 
 async function fieldMaterialize(
   ctx: QueryCtx,
-  field: CrdtField,
+  field: MergeField,
   engine: FieldEngine,
   effectBudget = MAX_VERIFY_EFFECTS,
   byteBudget = MAX_VERIFY_BYTES,
@@ -1854,8 +1854,8 @@ async function fieldMaterialize(
     if (chunks.length > chunkBudget)
       throw new Error(
         chunkBudget === MAX_VERIFY_CHECKPOINT_CHUNKS
-          ? "CRDT materialization checkpoint exceeds its byte bound; a checkpoint cannot shrink, so read this field alone or reduce the stored value."
-          : "CRDT materialization exhausted its row byte budget before this field's checkpoint; materialize fewer fields per read.",
+          ? "merge materialization checkpoint exceeds its byte bound; a checkpoint cannot shrink, so read this field alone or reduce the stored value."
+          : "merge materialization exhausted its row byte budget before this field's checkpoint; materialize fewer fields per read.",
       );
     sources.push(checkpointJoin(chunks));
   }
@@ -1864,10 +1864,10 @@ async function fieldMaterialize(
     checkpoint?.clock === undefined ? undefined : clockDecode(checkpoint.clock);
   const byteError =
     checkpointBytes > byteBudget
-      ? "CRDT materialization checkpoint bytes exceed their bound; a checkpoint cannot shrink, so read this field alone or reduce the stored value."
+      ? "merge materialization checkpoint bytes exceed their bound; a checkpoint cannot shrink, so read this field alone or reduce the stored value."
       : byteBudget === MAX_VERIFY_BYTES && readBudget === MAX_VERIFY_BYTES
-        ? "CRDT materialization bytes exceed their bound for one field."
-        : "CRDT materialization exhausted its row byte budget across the requested fields; materialize fewer fields per read.";
+        ? "merge materialization bytes exceed their bound for one field."
+        : "merge materialization exhausted its row byte budget across the requested fields; materialize fewer fields per read.";
   if (checkpointBytes > byteBudget || checkpointBytes > readBudget) throw new Error(byteError);
   const tailRead = await materializeEffectTailRead(
     ctx,
@@ -1881,8 +1881,8 @@ async function fieldMaterialize(
   if (tailRead.effects.length > effectBudget)
     throw new Error(
       effectBudget === MAX_VERIFY_EFFECTS
-        ? "CRDT materialization exceeds its effect bound for one field."
-        : "CRDT materialization exhausted its row effect budget across the requested fields; materialize fewer fields per read.",
+        ? "merge materialization exceeds its effect bound for one field."
+        : "merge materialization exhausted its row effect budget across the requested fields; materialize fewer fields per read.",
     );
   const tail = tailRead.effects.filter(
     (effect) => effect.state === "applied" && effect.appendCursor !== undefined,
@@ -1892,10 +1892,10 @@ async function fieldMaterialize(
   if (bytes > byteBudget) {
     throw new Error(
       checkpointBytes > byteBudget
-        ? "CRDT materialization checkpoint bytes exceed their bound; a checkpoint cannot shrink, so read this field alone or reduce the stored value."
+        ? "merge materialization checkpoint bytes exceed their bound; a checkpoint cannot shrink, so read this field alone or reduce the stored value."
         : byteBudget === MAX_VERIFY_BYTES
-          ? "CRDT materialization bytes exceed their bound for one field."
-          : "CRDT materialization exhausted its row byte budget across the requested fields; materialize fewer fields per read.",
+          ? "merge materialization bytes exceed their bound for one field."
+          : "merge materialization exhausted its row byte budget across the requested fields; materialize fewer fields per read.",
     );
   }
   engine.reset();

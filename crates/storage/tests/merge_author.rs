@@ -9,9 +9,9 @@ use merge::{GroupId, NodeId, OperationId, ScalarId};
 use serde::Deserialize;
 use serde_json::Value;
 use storage::{
-    CommitOptions, CommitPush, CrdtAuthorValue, CrdtFieldAuthorRequest, CrdtFieldDef,
-    CrdtFieldKind, CrdtFieldManifest, CrdtGroupRejectionCode, CrdtMaterializedReadRequest, CrdtOp,
-    CrdtOperation, CrdtRecoveryCause, CrdtRejection, CrdtRemoteWrite, CrdtToken, EmbeddedStore,
+    CommitOptions, CommitPush, MergeAuthorValue, MergeFieldAuthorRequest, MergeFieldDef,
+    MergeFieldKind, MergeFieldManifest, MergeGroupRejectionCode, MergeMaterializedReadRequest, MergeOp,
+    MergeOperation, MergeRecoveryCause, MergeRejection, MergeRemoteWrite, MergeToken, EmbeddedStore,
     IdMapping, IdMappingContent, MutationCall, RemoteSettlementOutcome, RemoteSettlementWrite,
     RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
@@ -121,7 +121,7 @@ fn assert_operation_id(_: &OperationId) {}
 fn assert_node_id(_: &NodeId) {}
 fn assert_scalar_ids(_: &[ScalarId]) {}
 
-fn test_store(name: &str, kind: CrdtFieldKind, epoch: i64) -> EmbeddedStore {
+fn test_store(name: &str, kind: MergeFieldKind, epoch: i64) -> EmbeddedStore {
     let path = storage::testkit::tmp_path(name);
     let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
         .expect("open test store");
@@ -133,7 +133,7 @@ fn test_store(name: &str, kind: CrdtFieldKind, epoch: i64) -> EmbeddedStore {
                 name: "notes".to_owned(),
                 placement: TablePlacement::Replicated,
                 columns: Vec::new(),
-                crdt_fields: vec![CrdtFieldDef {
+                merge_fields: vec![MergeFieldDef {
                     field: "body".to_owned(),
                     kind,
                     optional: false,
@@ -145,7 +145,7 @@ fn test_store(name: &str, kind: CrdtFieldKind, epoch: i64) -> EmbeddedStore {
         })
         .expect("setup test store");
     store
-        .crdt_manifest_write(&CrdtFieldManifest {
+        .merge_manifest_write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
@@ -163,10 +163,10 @@ fn test_store(name: &str, kind: CrdtFieldKind, epoch: i64) -> EmbeddedStore {
 
 fn group_request(
     effect_id: &str,
-    kind: CrdtFieldKind,
+    kind: MergeFieldKind,
     created_time: i64,
-) -> storage::testkit::CrdtGroupRequest {
-    storage::testkit::CrdtGroupRequest {
+) -> storage::testkit::MergeGroupRequest {
+    storage::testkit::MergeGroupRequest {
         effect_id: effect_id.to_owned(),
         actor_id: "00000000000000000000000000000003".to_owned(),
         table: "notes".to_owned(),
@@ -177,41 +177,41 @@ fn group_request(
     }
 }
 
-fn field_author_request() -> CrdtFieldAuthorRequest {
-    CrdtFieldAuthorRequest {
+fn field_author_request() -> MergeFieldAuthorRequest {
+    MergeFieldAuthorRequest {
         table: "notes".to_owned(),
         row_id: "note-1".to_owned(),
         field: "body".to_owned(),
-        kind: CrdtFieldKind::Doc,
+        kind: MergeFieldKind::Doc,
     }
 }
 
 struct CommittedFieldAuthor {
-    group_id: CrdtToken,
-    observation: storage::CrdtObservation,
+    group_id: MergeToken,
+    observation: storage::MergeObservation,
     commit_seq: i64,
 }
 
 fn commit_field_author(
     store: &EmbeddedStore,
-    draft: storage::CrdtFieldDraft,
+    draft: storage::MergeFieldDraft,
     mutation_id: &str,
 ) -> CommittedFieldAuthor {
     let encoded = store
-        .crdt_field_author_encode(draft)
+        .merge_field_author_encode(draft)
         .expect("encode field author");
     let group_id = encoded.group_id.clone();
     let committed = store
         .commit(
             WriteBatch {
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "notes".to_owned(),
                         document_id: "note-1".to_owned(),
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: CrdtOperation::MergeApply {
+                    operation: MergeOperation::MergeApply {
                         update: encoded.into_update(),
                     },
                 }],
@@ -230,7 +230,7 @@ fn commit_field_author(
                     json: serde_json::json!({
                         "mutationId": mutation_id,
                         "commitSeq": 0,
-                        "crdt": [],
+                        "merge": [],
                         "revisionCheckpoints": [],
                     })
                     .to_string(),
@@ -240,12 +240,12 @@ fn commit_field_author(
             ),
         )
         .expect("commit field author");
-    assert_eq!(committed.crdt_ops.len(), 1);
+    assert_eq!(committed.merge_ops.len(), 1);
     CommittedFieldAuthor {
         group_id,
         commit_seq: committed.commit_seq,
         observation: store
-            .crdt_observation_read("notes", "note-1", "body")
+            .merge_observation_read("notes", "note-1", "body")
             .expect("read author observation")
             .expect("authored field observation"),
     }
@@ -264,15 +264,15 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
         recovery["refusalOrder"],
         serde_json::json!(["local:3", "local:2", "local:1"])
     );
-    let code = serde_json::from_value::<CrdtGroupRejectionCode>(
+    let code = serde_json::from_value::<MergeGroupRejectionCode>(
         recovery["terminalCodeSamples"][0].clone(),
     )
     .expect("closed rejection code");
-    let cause = serde_json::from_value::<CrdtRecoveryCause>(recovery["terminalCause"].clone())
+    let cause = serde_json::from_value::<MergeRecoveryCause>(recovery["terminalCause"].clone())
         .expect("bounded recovery cause");
 
-    storage::testkit::set_crdt_actor_draws(vec![[0x64; 16]]);
-    let path = storage::testkit::tmp_path("crdt-refusal-recovery.db");
+    storage::testkit::set_merge_actor_draws(vec![[0x64; 16]]);
+    let path = storage::testkit::tmp_path("merge-refusal-recovery.db");
     let store = EmbeddedStore::open(path.to_str().expect("UTF-8 path")).expect("open store");
     store
         .setup(&StoreSchema {
@@ -282,9 +282,9 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
                 name: "notes".to_owned(),
                 placement: TablePlacement::Replicated,
                 columns: Vec::new(),
-                crdt_fields: vec![CrdtFieldDef {
+                merge_fields: vec![MergeFieldDef {
                     field: "body".to_owned(),
-                    kind: CrdtFieldKind::Doc,
+                    kind: MergeFieldKind::Doc,
                     optional: false,
                 }],
                 local_fields: Vec::new(),
@@ -294,11 +294,11 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
         })
         .expect("setup store");
     store
-        .crdt_manifest_write(&CrdtFieldManifest {
+        .merge_manifest_write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
-            kind: CrdtFieldKind::Doc,
+            kind: MergeFieldKind::Doc,
             epoch: 7,
             version: 1,
             frontier: Vec::new(),
@@ -312,10 +312,10 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
     let mut committed = Vec::new();
     for (index, key) in ["one", "two", "three"].into_iter().enumerate() {
         let mut draft = store
-            .crdt_field_author_open(field_author_request())
+            .merge_field_author_open(field_author_request())
             .expect("open author");
         draft
-            .map_assign(None, key, CrdtAuthorValue::String(key.to_owned()))
+            .map_assign(None, key, MergeAuthorValue::String(key.to_owned()))
             .expect("stage assignment");
         committed.push(commit_field_author(
             &store,
@@ -333,7 +333,7 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
                 schedules: Vec::new(),
                 targets: Vec::new(),
                 projections: Vec::new(),
-                crdt: Some(CrdtRejection {
+                merge: Some(MergeRejection {
                     code,
                     cause: cause.clone(),
                 }),
@@ -348,7 +348,7 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
     assert!(queued.iter().all(|envelope| {
         serde_json::from_str::<serde_json::Value>(envelope)
             .expect("decode hydrated suffix")
-            .get("crdt")
+            .get("merge")
             .and_then(serde_json::Value::as_array)
             .is_some_and(|effects| effects[0].get("payload").is_some())
     }));
@@ -361,7 +361,7 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
                 schedules: Vec::new(),
                 targets: Vec::new(),
                 projections: Vec::new(),
-                crdt: Some(CrdtRejection {
+                merge: Some(MergeRejection {
                     code,
                     cause: cause.clone(),
                 }),
@@ -370,25 +370,25 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
         .expect("retain a rejection whose causal root was already rejected");
 
     assert_eq!(
-        store.crdt_refusal_count("notes", "note-1", "body").unwrap(),
+        store.merge_refusal_count("notes", "note-1", "body").unwrap(),
         3
     );
     assert_eq!(
         store
-            .crdt_observation_read("notes", "note-1", "body")
+            .merge_observation_read("notes", "note-1", "body")
             .unwrap()
             .unwrap()
             .observation,
         serde_json::json!({"": {"kind": "map", "entries": []}})
     );
     let first = store
-        .crdt_refusal_page_read("notes", "note-1", "body", 1, None)
+        .merge_refusal_page_read("notes", "note-1", "body", 1, None)
         .expect("first refusal page");
     let second = store
-        .crdt_refusal_page_read("notes", "note-1", "body", 1, Some(&first.continue_cursor))
+        .merge_refusal_page_read("notes", "note-1", "body", 1, Some(&first.continue_cursor))
         .expect("second refusal page");
     let third = store
-        .crdt_refusal_page_read("notes", "note-1", "body", 1, Some(&second.continue_cursor))
+        .merge_refusal_page_read("notes", "note-1", "body", 1, Some(&second.continue_cursor))
         .expect("third refusal page");
     assert_eq!(
         [
@@ -405,45 +405,45 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
     assert_eq!(third.page[0].code, code);
     assert_eq!(
         first.page[0].code,
-        CrdtGroupRejectionCode::DependencyRejected
+        MergeGroupRejectionCode::DependencyRejected
     );
     assert_eq!(first.page[0].cause, cause);
     assert_eq!(
         store
-            .crdt_refusal_get("notes", "note-1", "body", &first.page[0].id)
+            .merge_refusal_get("notes", "note-1", "body", &first.page[0].id)
             .expect("get scoped refusal"),
         Some(first.page[0].clone())
     );
     let mut wrong_scope = first.page[0].id.clone();
     wrong_scope.bytes[0] ^= 1;
     assert!(store
-        .crdt_refusal_get("notes", "note-1", "body", &wrong_scope)
+        .merge_refusal_get("notes", "note-1", "body", &wrong_scope)
         .is_err());
     assert!(third.is_done);
     assert!(store
-        .crdt_refusal_remove("notes", "note-1", "body", &committed[0].group_id)
+        .merge_refusal_remove("notes", "note-1", "body", &committed[0].group_id)
         .is_err());
 
     drop(store);
     let store = EmbeddedStore::open(path.to_str().expect("UTF-8 path")).expect("reopen store");
     assert_eq!(
-        store.crdt_refusal_count("notes", "note-1", "body").unwrap(),
+        store.merge_refusal_count("notes", "note-1", "body").unwrap(),
         3
     );
     for item in committed.iter().rev() {
         assert!(store
-            .crdt_refusal_remove("notes", "note-1", "body", &item.group_id)
+            .merge_refusal_remove("notes", "note-1", "body", &item.group_id)
             .expect("remove next refusal"));
     }
     assert!(!store
-        .crdt_refusal_remove("notes", "note-1", "body", &committed[0].group_id)
+        .merge_refusal_remove("notes", "note-1", "body", &committed[0].group_id)
         .expect("removal is idempotent"));
     assert_eq!(
-        store.crdt_refusal_count("notes", "note-1", "body").unwrap(),
+        store.merge_refusal_count("notes", "note-1", "body").unwrap(),
         0
     );
     assert!(store
-        .crdt_refusal_page_read("notes", "note-1", "body", 0, None)
+        .merge_refusal_page_read("notes", "note-1", "body", 0, None)
         .is_err());
 }
 
@@ -453,7 +453,7 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
     reason = "the authorized commit boundary is exercised through its complete replication lifecycle"
 )]
 fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
-    let store = test_store("crdt_author_authorized_push.db", CrdtFieldKind::Doc, 7);
+    let store = test_store("merge_author_authorized_push.db", MergeFieldKind::Doc, 7);
     store
         .id_write(&IdMapping {
             table: "notes".to_owned(),
@@ -467,31 +467,31 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
         .expect("install durable row provenance");
     let request = field_author_request();
     let mut draft = store
-        .crdt_field_author_open(request)
+        .merge_field_author_open(request)
         .expect("reserve authoring group");
     draft
-        .map_assign(None, "title", CrdtAuthorValue::String("native".to_owned()))
+        .map_assign(None, "title", MergeAuthorValue::String("native".to_owned()))
         .expect("stage map assignment");
     let prepared = store
-        .crdt_field_author_encode(draft)
+        .merge_field_author_encode(draft)
         .expect("prepare canonical group");
 
     assert!(store.remote_push_envelope_read(1).unwrap().is_empty());
     assert!(store
-        .crdt_effect_read("notes", "note-1", "body", "caller-effect-is-not-authority")
+        .merge_effect_read("notes", "note-1", "body", "caller-effect-is-not-authority")
         .unwrap()
         .is_none());
 
     let mutation_id = "authorized-editor-mutation";
     let batch = WriteBatch {
-        crdt_ops: vec![CrdtOp {
+        merge_ops: vec![MergeOp {
             row: RowKey {
                 table: "notes".to_owned(),
                 document_id: "note-1".to_owned(),
             },
             field: "body".to_owned(),
             seed: None,
-            operation: CrdtOperation::MergeApply {
+            operation: MergeOperation::MergeApply {
                 update: prepared.update_for_testkit().to_vec(),
             },
         }],
@@ -510,7 +510,7 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
             json: serde_json::json!({
                 "mutationId": mutation_id,
                 "commitSeq": 0,
-                "crdt": [],
+                "merge": [],
                 "revisionCheckpoints": [],
             })
             .to_string(),
@@ -521,8 +521,8 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
     let committed = store
         .commit(batch.clone(), &options)
         .expect("authorized commit");
-    assert_eq!(committed.crdt_ops.len(), 1);
-    let effect = &committed.crdt_ops[0];
+    assert_eq!(committed.merge_ops.len(), 1);
+    let effect = &committed.merge_ops[0];
     assert_eq!(effect.payload, prepared.update_for_testkit());
 
     let queued = store.remote_push_envelope_read(1).unwrap();
@@ -530,23 +530,23 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
     let envelope: Value = serde_json::from_str(&queued[0]).expect("queued envelope");
     assert_eq!(envelope["mutationId"], mutation_id);
     assert_eq!(envelope["commitSeq"], committed.commit_seq);
-    assert_eq!(envelope["crdt"].as_array().unwrap().len(), 1);
-    assert_eq!(envelope["crdt"][0]["effectId"], effect.effect_id);
-    assert_eq!(envelope["crdt"][0]["hash"], effect.hash);
+    assert_eq!(envelope["merge"].as_array().unwrap().len(), 1);
+    assert_eq!(envelope["merge"][0]["effectId"], effect.effect_id);
+    assert_eq!(envelope["merge"][0]["hash"], effect.hash);
     assert_ne!(
-        envelope["crdt"][0]["effectId"],
+        envelope["merge"][0]["effectId"],
         "caller-effect-is-not-authority"
     );
 
     assert!(store.commit(batch, &options).is_err());
     let epoch = store
-        .crdt_manifest_read("notes", "note-1", "body")
+        .merge_manifest_read("notes", "note-1", "body")
         .unwrap()
         .unwrap()
         .epoch;
     assert_eq!(
         store
-            .crdt_effect_page_read_after("notes", "note-1", "body", epoch, None, 8)
+            .merge_effect_page_read_after("notes", "note-1", "body", epoch, None, 8)
             .unwrap()
             .entries
             .len(),
@@ -562,7 +562,7 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
                 ids: Vec::new(),
                 schedules: Vec::new(),
                 projections: Vec::new(),
-                crdt: vec![CrdtRemoteWrite {
+                merge: vec![MergeRemoteWrite {
                     table: effect.table.clone(),
                     id: effect.row_id.clone(),
                     field: effect.field.clone(),
@@ -579,7 +579,7 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
 
 #[test]
 fn field_author_open_request_cannot_carry_replication_authority() {
-    let accepted = serde_json::from_value::<CrdtFieldAuthorRequest>(serde_json::json!({
+    let accepted = serde_json::from_value::<MergeFieldAuthorRequest>(serde_json::json!({
         "table": "notes",
         "rowId": "note-1",
         "field": "body",
@@ -595,7 +595,7 @@ fn field_author_open_request_cannot_carry_replication_authority() {
         });
         value[field] = Value::String("caller-selected".to_owned());
         assert!(
-            serde_json::from_value::<CrdtFieldAuthorRequest>(value).is_err(),
+            serde_json::from_value::<MergeFieldAuthorRequest>(value).is_err(),
             "accepted replication authority field {field}"
         );
     }
@@ -618,14 +618,14 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
     assert_eq!(requirement["groupKind"], "visibility");
     assert_eq!(requirement["visible"], false);
 
-    storage::testkit::set_crdt_actor_draws(vec![[0x61; 16]]);
-    let store = test_store("crdt-author-visibility.db", CrdtFieldKind::Doc, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x61; 16]]);
+    let store = test_store("merge-author-visibility.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let mut ordinary = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("open ordinary author");
     ordinary
-        .map_assign(None, "title", CrdtAuthorValue::String("visible".to_owned()))
+        .map_assign(None, "title", MergeAuthorValue::String("visible".to_owned()))
         .expect("stage ordinary group");
     let ordinary = commit_field_author(&store, ordinary, "ordinary");
     let materialized: Value = serde_json::from_slice(&read("binding/materialized-read.json"))
@@ -644,13 +644,13 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
             "crossScope": "refused"
         })
     );
-    let read_visibility = |id: &CrdtToken| {
+    let read_visibility = |id: &MergeToken| {
         store
-            .crdt_materialized_read(
+            .merge_materialized_read(
                 "notes",
                 "note-1",
                 "body",
-                CrdtMaterializedReadRequest::from_json(
+                MergeMaterializedReadRequest::from_json(
                     &serde_json::json!({
                         "address": {"kind": "map", "ref": null},
                         "method": "visibility.get",
@@ -670,7 +670,7 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
     );
 
     let visibility = store
-        .crdt_field_visibility_encode(field_author_request(), &ordinary.group_id, false)
+        .merge_field_visibility_encode(field_author_request(), &ordinary.group_id, false)
         .expect("encode visibility control");
     assert_ne!(visibility.group_id, ordinary.group_id);
     assert_ne!(visibility.operation_id, visibility.group_id);
@@ -692,14 +692,14 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
     let committed = store
         .commit(
             WriteBatch {
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "notes".to_owned(),
                         document_id: "note-1".to_owned(),
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: CrdtOperation::MergeApply {
+                    operation: MergeOperation::MergeApply {
                         update: visibility.update_for_testkit().to_vec(),
                     },
                 }],
@@ -715,7 +715,7 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
                 true,
                 Some(CommitPush {
                     mutation_id: "visibility".to_owned(),
-                    json: r#"{"mutationId":"visibility","commitSeq":0,"crdt":[],"revisionCheckpoints":[]}"#
+                    json: r#"{"mutationId":"visibility","commitSeq":0,"merge":[],"revisionCheckpoints":[]}"#
                         .to_owned(),
                     now_ms: 2,
                     after_images_commit_ts: false,
@@ -723,7 +723,7 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
             ),
     )
     .expect("commit visibility group");
-    assert_eq!(committed.crdt_ops.len(), 1);
+    assert_eq!(committed.merge_ops.len(), 1);
     assert_eq!(
         serde_json::from_str::<Value>(&read_visibility(&ordinary.group_id).into_json())
             .expect("hidden visibility"),
@@ -731,23 +731,23 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
     );
     assert_eq!(read_visibility(&visibility.group_id).into_json(), "null");
     assert!(store
-        .crdt_field_visibility_encode(field_author_request(), &visibility.group_id, true)
+        .merge_field_visibility_encode(field_author_request(), &visibility.group_id, true)
         .is_err());
 
     let restored = store
-        .crdt_field_visibility_encode(field_author_request(), &ordinary.group_id, true)
+        .merge_field_visibility_encode(field_author_request(), &ordinary.group_id, true)
         .expect("encode winning visibility control");
     store
         .commit(
             WriteBatch {
-                crdt_ops: vec![CrdtOp {
+                merge_ops: vec![MergeOp {
                     row: RowKey {
                         table: "notes".to_owned(),
                         document_id: "note-1".to_owned(),
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: CrdtOperation::MergeApply {
+                    operation: MergeOperation::MergeApply {
                         update: restored.update_for_testkit().to_vec(),
                     },
                 }],
@@ -763,7 +763,7 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
                 true,
                 Some(CommitPush {
                     mutation_id: "visibility-restored".to_owned(),
-                    json: r#"{"mutationId":"visibility-restored","commitSeq":0,"crdt":[],"revisionCheckpoints":[]}"#
+                    json: r#"{"mutationId":"visibility-restored","commitSeq":0,"merge":[],"revisionCheckpoints":[]}"#
                         .to_owned(),
                     now_ms: 3,
                     after_images_commit_ts: false,
@@ -780,49 +780,49 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
 
 #[test]
 fn copied_capsule_stages_without_storage_and_worker_validates_the_exact_frame() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x3c; 16]]);
-    let store = test_store("crdt-author-capsule.db", CrdtFieldKind::Doc, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x3c; 16]]);
+    let store = test_store("merge-author-capsule.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let retained = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("open retained author");
     let capsule = retained.capsule();
     let copied = capsule.clone();
     let mut caller =
-        storage::CrdtFieldDraft::from_capsule(&copied).expect("rehydrate copied author capsule");
+        storage::MergeFieldDraft::from_capsule(&copied).expect("rehydrate copied author capsule");
     caller
-        .map_assign(None, "title", CrdtAuthorValue::String("capsule".to_owned()))
+        .map_assign(None, "title", MergeAuthorValue::String("capsule".to_owned()))
         .expect("stage without store access");
     let encoded = caller.encode_capsule().expect("encode caller plan");
     let validated = store
-        .crdt_field_author_validate(retained, encoded)
+        .merge_field_author_validate(retained, encoded)
         .expect("validate caller frame against retained reservation");
 
     assert_eq!(copied, capsule);
     assert!(!validated.update_for_testkit().is_empty());
     assert!(store.remote_push_envelope_read(1).unwrap().is_empty());
     assert!(store
-        .crdt_effect_read("notes", "note-1", "body", "capsule")
+        .merge_effect_read("notes", "note-1", "body", "capsule")
         .unwrap()
         .is_none());
 }
 
 #[test]
 fn capsule_stage_and_encode_do_not_call_storage() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x3d; 16]]);
-    let store = test_store("crdt-author-capsule-offline.db", CrdtFieldKind::Doc, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x3d; 16]]);
+    let store = test_store("merge-author-capsule-offline.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let draft = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("open retained author");
     let capsule = draft.capsule();
     drop(draft);
     drop(store);
 
     let mut caller =
-        storage::CrdtFieldDraft::from_capsule(&capsule).expect("rehydrate copied author capsule");
+        storage::MergeFieldDraft::from_capsule(&capsule).expect("rehydrate copied author capsule");
     caller
-        .map_assign(None, "title", CrdtAuthorValue::String("offline".to_owned()))
+        .map_assign(None, "title", MergeAuthorValue::String("offline".to_owned()))
         .expect("stage after store close");
     assert!(!caller
         .encode_capsule()
@@ -833,48 +833,48 @@ fn capsule_stage_and_encode_do_not_call_storage() {
 
 #[test]
 fn worker_refuses_forged_capsules_frames_and_mismatched_reservations() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x3e; 16]]);
-    let store = test_store("crdt-author-capsule-refusal.db", CrdtFieldKind::Doc, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x3e; 16]]);
+    let store = test_store("merge-author-capsule-refusal.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
 
     let retained = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("open retained author");
     let mut forged_capsule = retained.capsule();
     forged_capsule[0] ^= 1;
-    assert!(storage::CrdtFieldDraft::from_capsule(&forged_capsule).is_err());
+    assert!(storage::MergeFieldDraft::from_capsule(&forged_capsule).is_err());
 
-    let mut caller = storage::CrdtFieldDraft::from_capsule(&retained.capsule())
+    let mut caller = storage::MergeFieldDraft::from_capsule(&retained.capsule())
         .expect("rehydrate caller author");
     caller
-        .map_assign(None, "title", CrdtAuthorValue::String("frame".to_owned()))
+        .map_assign(None, "title", MergeAuthorValue::String("frame".to_owned()))
         .expect("stage frame");
     let encoded = caller.encode_capsule().expect("encode frame");
     let mut frame = encoded.update_for_testkit().to_vec();
     frame[0] ^= 1;
-    let forged = storage::testkit::crdt_encoded_group(encoded.group_id.clone(), frame);
-    assert!(store.crdt_field_author_validate(retained, forged).is_err());
+    let forged = storage::testkit::merge_encoded_group(encoded.group_id.clone(), frame);
+    assert!(store.merge_field_author_validate(retained, forged).is_err());
 
     let retained = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("open next retained author");
     let mut wrong_scope = retained.capsule();
     wrong_scope[5] ^= 1;
-    assert!(storage::CrdtFieldDraft::from_capsule(&wrong_scope).is_err());
+    assert!(storage::MergeFieldDraft::from_capsule(&wrong_scope).is_err());
 
     let retained = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("open third retained author");
     let other = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("open mismatched reservation");
-    let mut caller = storage::CrdtFieldDraft::from_capsule(&other.capsule())
+    let mut caller = storage::MergeFieldDraft::from_capsule(&other.capsule())
         .expect("rehydrate mismatched reservation");
     caller
-        .map_assign(None, "title", CrdtAuthorValue::String("other".to_owned()))
+        .map_assign(None, "title", MergeAuthorValue::String("other".to_owned()))
         .expect("stage mismatched frame");
     assert!(store
-        .crdt_field_author_validate(retained, caller.encode_capsule().expect("encode mismatch"))
+        .merge_field_author_validate(retained, caller.encode_capsule().expect("encode mismatch"))
         .is_err());
 }
 
@@ -892,7 +892,7 @@ fn install_row_mapping(store: &EmbeddedStore) {
         .expect("install durable row provenance");
 }
 
-fn assign_root(draft: &mut storage::testkit::CrdtGroupDraft, key: &str) -> OperationId {
+fn assign_root(draft: &mut storage::testkit::MergeGroupDraft, key: &str) -> OperationId {
     draft
         .map_assign(None, key, CanonicalValue::Boolean { value: true })
         .expect("assign root")
@@ -923,7 +923,7 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
         .try_into()
         .expect("16-byte actor");
 
-    let path = storage::testkit::tmp_path("crdt-author-editor.db");
+    let path = storage::testkit::tmp_path("merge-author-editor.db");
     let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
         .expect("open authoring store");
     let schema = StoreSchema {
@@ -933,9 +933,9 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
             name: "notes".to_owned(),
             placement: TablePlacement::Replicated,
             columns: Vec::new(),
-            crdt_fields: vec![CrdtFieldDef {
+            merge_fields: vec![MergeFieldDef {
                 field: "body".to_owned(),
-                kind: CrdtFieldKind::Doc,
+                kind: MergeFieldKind::Doc,
                 optional: false,
             }],
             local_fields: Vec::new(),
@@ -945,11 +945,11 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
     };
     store.setup(&schema).expect("setup authoring store");
     store
-        .crdt_manifest_write(&CrdtFieldManifest {
+        .merge_manifest_write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
-            kind: CrdtFieldKind::Doc,
+            kind: MergeFieldKind::Doc,
             epoch: vector.epoch,
             version: 1,
             frontier: Vec::new(),
@@ -958,17 +958,17 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
             checkpoint: None,
         })
         .expect("install manifest");
-    storage::testkit::set_crdt_actor_draws(vec![[0; 16], actor]);
+    storage::testkit::set_merge_actor_draws(vec![[0; 16], actor]);
 
-    let abandoned = storage::testkit::crdt_group_begin(
+    let abandoned = storage::testkit::merge_group_begin(
         &store,
-        storage::testkit::CrdtGroupRequest {
+        storage::testkit::MergeGroupRequest {
             effect_id: "abandoned".to_owned(),
             actor_id: "00000000000000000000000000000003".to_owned(),
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
-            kind: CrdtFieldKind::Doc,
+            kind: MergeFieldKind::Doc,
             created_time: 1,
         },
     )
@@ -976,15 +976,15 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
     let abandoned_id = *abandoned.group_id();
     drop(abandoned);
 
-    let mut draft = storage::testkit::crdt_group_begin(
+    let mut draft = storage::testkit::merge_group_begin(
         &store,
-        storage::testkit::CrdtGroupRequest {
+        storage::testkit::MergeGroupRequest {
             effect_id: "editor-transaction".to_owned(),
             actor_id: "00000000000000000000000000000003".to_owned(),
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
-            kind: CrdtFieldKind::Doc,
+            kind: MergeFieldKind::Doc,
             created_time: 2,
         },
     )
@@ -1040,14 +1040,14 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
     assert_scalar_ids(&insertion.scalars);
     assert_eq!(insertion.scalars.len(), 5);
 
-    let published = storage::testkit::crdt_group_publish(&store, draft).expect("publish group");
+    let published = storage::testkit::merge_group_publish(&store, draft).expect("publish group");
     assert_eq!(published.group_id, group_id);
     assert_eq!(published.operation_ids.len(), 6);
     assert_eq!(published.operation_ids[1], map_assign);
     assert_eq!(published.operation_ids[4], insertion.operation_id);
     assert_eq!(published.operation_ids[5], mark);
     let effect = store
-        .crdt_effect_read("notes", "note-1", "body", "editor-transaction")
+        .merge_effect_read("notes", "note-1", "body", "editor-transaction")
         .expect("read authored effect")
         .expect("authored effect");
     assert_eq!(
@@ -1064,7 +1064,7 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
         .expect("reopen authoring store");
     reopened.setup(&schema).expect("setup reopened store");
     let observed = reopened
-        .crdt_observation_read("notes", "note-1", "body")
+        .merge_observation_read("notes", "note-1", "body")
         .expect("read observation")
         .expect("authored field");
     assert_eq!(
@@ -1079,8 +1079,8 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
     reason = "the native author surface is verified as one scoped token and observation lifecycle"
 )]
 fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x24; 16]]);
-    let store = test_store("crdt-field-author-editor.db", CrdtFieldKind::Doc, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x24; 16]]);
+    let store = test_store("merge-field-author-editor.db", MergeFieldKind::Doc, 7);
     store
         .id_write(&IdMapping {
             table: "notes".to_owned(),
@@ -1093,20 +1093,20 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         })
         .expect("install durable row provenance");
     let abandoned = store
-        .crdt_field_author_open(CrdtFieldAuthorRequest {
+        .merge_field_author_open(MergeFieldAuthorRequest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
-            kind: CrdtFieldKind::Doc,
+            kind: MergeFieldKind::Doc,
         })
         .expect("reserve abandoned scoped field author");
     drop(abandoned);
     let mut draft = store
-        .crdt_field_author_open(CrdtFieldAuthorRequest {
+        .merge_field_author_open(MergeFieldAuthorRequest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
-            kind: CrdtFieldKind::Doc,
+            kind: MergeFieldKind::Doc,
         })
         .expect("begin scoped field author");
     let tree = draft
@@ -1116,7 +1116,7 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         .map_assign(
             None,
             "outline",
-            CrdtAuthorValue::Container {
+            MergeAuthorValue::Container {
                 id: tree.id.clone(),
                 kind: ContainerKind::Tree,
             },
@@ -1137,9 +1137,9 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         .tree_insert_at(
             Some(&tree.id),
             &tree_start,
-            CrdtAuthorValue::Object(vec![(
+            MergeAuthorValue::Object(vec![(
                 "title".to_owned(),
-                CrdtAuthorValue::Container {
+                MergeAuthorValue::Container {
                     id: text.id.clone(),
                     kind: ContainerKind::Text,
                 },
@@ -1178,7 +1178,7 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
             Some(&text.id),
             &insertion.scalars,
             "bold",
-            CrdtAuthorValue::Boolean(true),
+            MergeAuthorValue::Boolean(true),
             TextMarkAffinity {
                 start: MarkBoundaryAffinity::Fixed,
                 end: MarkBoundaryAffinity::Fixed,
@@ -1232,11 +1232,11 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         "args": {"key": "outline"},
     });
     let root = store
-        .crdt_materialized_read(
+        .merge_materialized_read(
             "notes",
             "note-1",
             "body",
-            CrdtMaterializedReadRequest::from_json(&root.to_string()).expect("root read request"),
+            MergeMaterializedReadRequest::from_json(&root.to_string()).expect("root read request"),
         )
         .expect("root materialized read")
         .expect("root field exists");
@@ -1254,11 +1254,11 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         },
     });
     let tree_list = store
-        .crdt_materialized_read(
+        .merge_materialized_read(
             "notes",
             "note-1",
             "body",
-            CrdtMaterializedReadRequest::from_json(&tree_list.to_string())
+            MergeMaterializedReadRequest::from_json(&tree_list.to_string())
                 .expect("tree list request"),
         )
         .expect("tree materialized read")
@@ -1278,11 +1278,11 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         },
     });
     let text_list = store
-        .crdt_materialized_read(
+        .merge_materialized_read(
             "notes",
             "note-1",
             "body",
-            CrdtMaterializedReadRequest::from_json(&text_list.to_string())
+            MergeMaterializedReadRequest::from_json(&text_list.to_string())
                 .expect("text list request"),
         )
         .expect("text materialized read")
@@ -1296,11 +1296,11 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         "args": {"position": text_middle.clone()},
     });
     let text_locate = store
-        .crdt_materialized_read(
+        .merge_materialized_read(
             "notes",
             "note-1",
             "body",
-            CrdtMaterializedReadRequest::from_json(&text_locate.to_string())
+            MergeMaterializedReadRequest::from_json(&text_locate.to_string())
                 .expect("text locate request"),
         )
         .expect("text locate")
@@ -1313,11 +1313,11 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         "args": {"position": tree_end.clone()},
     });
     let tree_locate = store
-        .crdt_materialized_read(
+        .merge_materialized_read(
             "notes",
             "note-1",
             "body",
-            CrdtMaterializedReadRequest::from_json(&tree_locate.to_string())
+            MergeMaterializedReadRequest::from_json(&tree_locate.to_string())
                 .expect("tree locate request"),
         )
         .expect("tree locate")
@@ -1333,11 +1333,11 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
         "args": {"scalarId": insertion.scalars[0].clone(), "key": "bold"},
     });
     let mark_get = store
-        .crdt_materialized_read(
+        .merge_materialized_read(
             "notes",
             "note-1",
             "body",
-            CrdtMaterializedReadRequest::from_json(&mark_get.to_string())
+            MergeMaterializedReadRequest::from_json(&mark_get.to_string())
                 .expect("mark get request"),
         )
         .expect("mark get")
@@ -1352,15 +1352,15 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
 
 #[test]
 fn materialized_text_cache_miss_and_hit_preserve_exact_response_bytes() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x2c; 16]]);
-    let store = test_store("crdt-materialized-cache-parity.db", CrdtFieldKind::Text, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x2c; 16]]);
+    let store = test_store("merge-materialized-cache-parity.db", MergeFieldKind::Text, 7);
     install_row_mapping(&store);
     let mut draft = store
-        .crdt_field_author_open(CrdtFieldAuthorRequest {
+        .merge_field_author_open(MergeFieldAuthorRequest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
-            kind: CrdtFieldKind::Text,
+            kind: MergeFieldKind::Text,
         })
         .expect("open text author");
     let start = draft
@@ -1377,34 +1377,34 @@ fn materialized_text_cache_miss_and_hit_preserve_exact_response_bytes() {
     });
     let read = || {
         store
-            .crdt_materialized_read(
+            .merge_materialized_read(
                 "notes",
                 "note-1",
                 "body",
-                CrdtMaterializedReadRequest::from_json(&request.to_string())
+                MergeMaterializedReadRequest::from_json(&request.to_string())
                     .expect("text read request"),
             )
             .expect("text materialized read")
             .expect("text materialized field")
             .into_json()
     };
-    storage::testkit::crdt_hydrated_cache_clear(&store);
-    assert_eq!(storage::testkit::crdt_hydrated_cache_len(&store), 0);
+    storage::testkit::merge_hydrated_cache_clear(&store);
+    assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 0);
     let cold = read();
-    assert_eq!(storage::testkit::crdt_hydrated_cache_len(&store), 1);
+    assert_eq!(storage::testkit::merge_hydrated_cache_len(&store), 1);
     let warm = read();
-    storage::testkit::crdt_hydrated_cache_clear(&store);
+    storage::testkit::merge_hydrated_cache_clear(&store);
     assert_eq!(cold, warm);
     assert_eq!(cold, read());
 }
 
 #[test]
 fn materialized_activity_distinguishes_active_dormant_and_unknown_containers() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x2d; 16]]);
-    let store = test_store("crdt-materialized-activity.db", CrdtFieldKind::Doc, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x2d; 16]]);
+    let store = test_store("merge-materialized-activity.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let mut draft = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("open activity author");
     let active = draft
         .create_container(ContainerKind::Text)
@@ -1413,7 +1413,7 @@ fn materialized_activity_distinguishes_active_dormant_and_unknown_containers() {
         .map_assign(
             None,
             "active",
-            CrdtAuthorValue::Container {
+            MergeAuthorValue::Container {
                 id: active.id.clone(),
                 kind: ContainerKind::Text,
             },
@@ -1426,7 +1426,7 @@ fn materialized_activity_distinguishes_active_dormant_and_unknown_containers() {
         .map_assign(
             None,
             "discarded",
-            CrdtAuthorValue::Container {
+            MergeAuthorValue::Container {
                 id: dormant.id.clone(),
                 kind: ContainerKind::Text,
             },
@@ -1434,7 +1434,7 @@ fn materialized_activity_distinguishes_active_dormant_and_unknown_containers() {
         .expect("publish dormant text");
     commit_field_author(&store, draft, "materialized-activity");
     let mut replacement = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("open activity replacement");
     let current = replacement
         .create_container(ContainerKind::Text)
@@ -1443,7 +1443,7 @@ fn materialized_activity_distinguishes_active_dormant_and_unknown_containers() {
         .map_assign(
             None,
             "discarded",
-            CrdtAuthorValue::Container {
+            MergeAuthorValue::Container {
                 id: current.id,
                 kind: ContainerKind::Text,
             },
@@ -1475,11 +1475,11 @@ fn materialized_activity_distinguishes_active_dormant_and_unknown_containers() {
             "args": {},
         });
         let result = store
-            .crdt_materialized_read(
+            .merge_materialized_read(
                 "notes",
                 "note-1",
                 "body",
-                CrdtMaterializedReadRequest::from_json(&request.to_string())
+                MergeMaterializedReadRequest::from_json(&request.to_string())
                     .expect("activity request"),
             )
             .expect("activity read")
@@ -1497,8 +1497,8 @@ fn materialized_activity_distinguishes_active_dormant_and_unknown_containers() {
     reason = "the scope validation fixture keeps every independent token rejection in one public boundary"
 )]
 fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x25; 16]]);
-    let store = test_store("crdt-field-author-tokens.db", CrdtFieldKind::Doc, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x25; 16]]);
+    let store = test_store("merge-field-author-tokens.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let behavior: Value = serde_json::from_slice(&read("binding/behavior.json"))
         .expect("binding behavior fixture decodes");
@@ -1506,7 +1506,7 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
     let expected = &token_fixture["expected"];
 
     let mut source = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("begin token source");
     let tree = source
         .create_container(ContainerKind::Tree)
@@ -1515,12 +1515,12 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
     let mut forged = tree.id.clone();
     forged.key.push('x');
     let error = source
-        .tree_insert(&forged, None, None, CrdtAuthorValue::Null)
+        .tree_insert(&forged, None, None, MergeAuthorValue::Null)
         .expect_err("forged token key is refused");
     assert!(error.to_string().contains("forged"));
 
     let error = source
-        .tree_insert(&tree.operation_id, None, None, CrdtAuthorValue::Null)
+        .tree_insert(&tree.operation_id, None, None, MergeAuthorValue::Null)
         .expect_err("operation token cannot select a container");
     assert!(error
         .to_string()
@@ -1533,12 +1533,12 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
     let stale_bytes = merge::token::encode_identity_token(&stale_value)
         .expect("stale identity token encodes")
         .to_vec();
-    let stale = CrdtToken {
+    let stale = MergeToken {
         key: merge::token::identity_token_key(&stale_bytes),
         bytes: stale_bytes,
     };
     let error = source
-        .tree_insert(&stale, None, None, CrdtAuthorValue::Null)
+        .tree_insert(&stale, None, None, MergeAuthorValue::Null)
         .expect_err("stale token is refused");
     assert!(error.to_string().contains(
         expected["staleAfterRestore"]
@@ -1556,12 +1556,12 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
     let cross_scope_bytes = merge::token::encode_identity_token(&cross_scope_value)
         .expect("cross-scope identity token encodes")
         .to_vec();
-    let cross_scope = CrdtToken {
+    let cross_scope = MergeToken {
         key: merge::token::identity_token_key(&cross_scope_bytes),
         bytes: cross_scope_bytes,
     };
     let error = source
-        .tree_insert(&cross_scope, None, None, CrdtAuthorValue::Null)
+        .tree_insert(&cross_scope, None, None, MergeAuthorValue::Null)
         .expect_err("cross-scope token is refused");
     assert!(error.to_string().contains(
         expected["crossScope"]
@@ -1570,13 +1570,13 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
     ));
 
     let mut unpublished = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("begin unpublished draft");
     let unpublished_tree = unpublished
         .create_container(ContainerKind::Tree)
         .expect("create unpublished tree");
     assert!(source
-        .tree_insert(&unpublished_tree.id, None, None, CrdtAuthorValue::Null)
+        .tree_insert(&unpublished_tree.id, None, None, MergeAuthorValue::Null)
         .is_err());
     drop(unpublished);
 
@@ -1584,7 +1584,7 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
         .map_assign(
             None,
             "outline",
-            CrdtAuthorValue::Container {
+            MergeAuthorValue::Container {
                 id: tree.id.clone(),
                 kind: ContainerKind::Tree,
             },
@@ -1593,16 +1593,16 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
     commit_field_author(&store, source, "token-source");
 
     let mut consumer = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("begin token consumer");
     consumer
-        .tree_insert(&tree.id, None, None, CrdtAuthorValue::Null)
+        .tree_insert(&tree.id, None, None, MergeAuthorValue::Null)
         .expect("materialized container token remains a selector");
     assert!(consumer
         .map_assign(
             None,
             "republish",
-            CrdtAuthorValue::Container {
+            MergeAuthorValue::Container {
                 id: tree.id,
                 kind: ContainerKind::Tree,
             },
@@ -1613,11 +1613,11 @@ fn scoped_tokens_reparse_and_validate_key_scope_epoch_kind_and_membership() {
 
 #[test]
 fn group_positions_are_draft_local_scoped_and_fail_without_consuming_an_ordinal() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x26; 16]]);
-    let store = test_store("crdt-field-author-positions.db", CrdtFieldKind::Doc, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x26; 16]]);
+    let store = test_store("merge-field-author-positions.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let mut source = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("begin position source");
     let tree = source
         .create_container(ContainerKind::Tree)
@@ -1640,25 +1640,25 @@ fn group_positions_are_draft_local_scoped_and_fail_without_consuming_an_ordinal(
     let mut forged = position.clone();
     forged.key.push('x');
     assert!(source
-        .tree_insert_at(Some(&tree.id), &forged, CrdtAuthorValue::Null)
+        .tree_insert_at(Some(&tree.id), &forged, MergeAuthorValue::Null)
         .is_err());
     assert!(source
-        .tree_insert_at(Some(&other_tree.id), &position, CrdtAuthorValue::Null)
+        .tree_insert_at(Some(&other_tree.id), &position, MergeAuthorValue::Null)
         .is_err());
     assert!(source
         .text_insert_at(Some(&text.id), &position, "wrong kind")
         .is_err());
 
     let mut other = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("begin other draft");
     assert!(other
-        .tree_insert_at(Some(&tree.id), &position, CrdtAuthorValue::Null)
+        .tree_insert_at(Some(&tree.id), &position, MergeAuthorValue::Null)
         .is_err());
     drop(other);
 
     let node = source
-        .tree_insert_at(Some(&tree.id), &position, CrdtAuthorValue::Null)
+        .tree_insert_at(Some(&tree.id), &position, MergeAuthorValue::Null)
         .expect("valid insert after refusals");
     let node_identity = merge::token::decode_identity_token(&node.operation_id.bytes)
         .expect("node operation token");
@@ -1680,7 +1680,7 @@ fn group_positions_are_draft_local_scoped_and_fail_without_consuming_an_ordinal(
         )
         .expect("capture other tree start");
     let after_parent_refusal = source
-        .tree_insert_at(Some(&other_tree.id), &other_start, CrdtAuthorValue::Null)
+        .tree_insert_at(Some(&other_tree.id), &other_start, MergeAuthorValue::Null)
         .expect("valid insert after wrong-parent refusal");
     let identity = merge::token::decode_identity_token(&after_parent_refusal.operation_id.bytes)
         .expect("node operation token");
@@ -1689,22 +1689,22 @@ fn group_positions_are_draft_local_scoped_and_fail_without_consuming_an_ordinal(
 
 #[test]
 fn malformed_canonical_values_are_refused_without_consuming_an_ordinal() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x27; 16]]);
-    let store = test_store("crdt-field-author-values.db", CrdtFieldKind::Doc, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x27; 16]]);
+    let store = test_store("merge-field-author-values.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let mut draft = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("begin value draft");
     for value in [
-        CrdtAuthorValue::Integer("01".to_owned()),
-        CrdtAuthorValue::Float("7FF8000000000000".to_owned()),
-        CrdtAuthorValue::Float("7ff0000000000001".to_owned()),
-        CrdtAuthorValue::Bytes("!".to_owned()),
+        MergeAuthorValue::Integer("01".to_owned()),
+        MergeAuthorValue::Float("7FF8000000000000".to_owned()),
+        MergeAuthorValue::Float("7ff0000000000001".to_owned()),
+        MergeAuthorValue::Bytes("!".to_owned()),
     ] {
         assert!(draft.map_assign(None, "invalid", value).is_err());
     }
     let operation = draft
-        .map_assign(None, "valid", CrdtAuthorValue::Integer("1".to_owned()))
+        .map_assign(None, "valid", MergeAuthorValue::Integer("1".to_owned()))
         .expect("valid canonical value after refusals");
     let identity =
         merge::token::decode_identity_token(&operation.bytes).expect("operation identity token");
@@ -1713,19 +1713,19 @@ fn malformed_canonical_values_are_refused_without_consuming_an_ordinal() {
 
 #[test]
 fn a_draft_cannot_publish_through_another_store() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x11; 16]]);
-    let source = test_store("crdt-author-source.db", CrdtFieldKind::Doc, 7);
-    let destination = test_store("crdt-author-destination.db", CrdtFieldKind::Doc, 7);
-    let mut draft = storage::testkit::crdt_group_begin(
+    storage::testkit::set_merge_actor_draws(vec![[0x11; 16]]);
+    let source = test_store("merge-author-source.db", MergeFieldKind::Doc, 7);
+    let destination = test_store("merge-author-destination.db", MergeFieldKind::Doc, 7);
+    let mut draft = storage::testkit::merge_group_begin(
         &source,
-        group_request("cross-store", CrdtFieldKind::Doc, 1),
+        group_request("cross-store", MergeFieldKind::Doc, 1),
     )
     .expect("begin source draft");
     assign_root(&mut draft, "source");
 
-    assert!(storage::testkit::crdt_group_publish(&destination, draft).is_err());
+    assert!(storage::testkit::merge_group_publish(&destination, draft).is_err());
     assert!(destination
-        .crdt_effect_read("notes", "note-1", "body", "cross-store")
+        .merge_effect_read("notes", "note-1", "body", "cross-store")
         .expect("read destination effect")
         .is_none());
 }
@@ -1736,22 +1736,22 @@ fn a_draft_cannot_publish_through_another_store() {
     reason = "the draft rejection matrix covers every invalid membership and publication transition together"
 )]
 fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x12; 16]]);
-    let count = test_store("crdt-author-count-kind.db", CrdtFieldKind::Count, 7);
-    let mut wrong_root = storage::testkit::crdt_group_begin(
+    storage::testkit::set_merge_actor_draws(vec![[0x12; 16]]);
+    let count = test_store("merge-author-count-kind.db", MergeFieldKind::Count, 7);
+    let mut wrong_root = storage::testkit::merge_group_begin(
         &count,
-        group_request("wrong-root", CrdtFieldKind::Count, 1),
+        group_request("wrong-root", MergeFieldKind::Count, 1),
     )
     .expect("begin count draft");
     assert!(wrong_root
         .map_assign(None, "wrong", CanonicalValue::Boolean { value: true })
         .is_err());
 
-    storage::testkit::set_crdt_actor_draws(vec![[0x13; 16]]);
-    let store = test_store("crdt-author-members.db", CrdtFieldKind::Doc, 7);
-    let mut duplicate = storage::testkit::crdt_group_begin(
+    storage::testkit::set_merge_actor_draws(vec![[0x13; 16]]);
+    let store = test_store("merge-author-members.db", MergeFieldKind::Doc, 7);
+    let mut duplicate = storage::testkit::merge_group_begin(
         &store,
-        group_request("duplicate-owner", CrdtFieldKind::Doc, 1),
+        group_request("duplicate-owner", MergeFieldKind::Doc, 1),
     )
     .expect("begin duplicate draft");
     let tree = duplicate
@@ -1768,11 +1768,11 @@ fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
             },
         )
         .expect("stage duplicate publication");
-    assert!(storage::testkit::crdt_group_publish(&store, duplicate).is_err());
+    assert!(storage::testkit::merge_group_publish(&store, duplicate).is_err());
 
-    let mut source = storage::testkit::crdt_group_begin(
+    let mut source = storage::testkit::merge_group_begin(
         &store,
-        group_request("member-source", CrdtFieldKind::Doc, 2),
+        group_request("member-source", MergeFieldKind::Doc, 2),
     )
     .expect("begin member source");
     let source_tree = source
@@ -1806,9 +1806,9 @@ fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
         .expect("insert foreign scalar")
         .scalars;
 
-    let mut target = storage::testkit::crdt_group_begin(
+    let mut target = storage::testkit::merge_group_begin(
         &store,
-        group_request("member-target", CrdtFieldKind::Doc, 3),
+        group_request("member-target", MergeFieldKind::Doc, 3),
     )
     .expect("begin member target");
     let target_tree = target
@@ -1838,9 +1838,9 @@ fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
         )
         .is_err());
 
-    let mut cross_container = storage::testkit::crdt_group_begin(
+    let mut cross_container = storage::testkit::merge_group_begin(
         &store,
-        group_request("cross-container", CrdtFieldKind::Doc, 4),
+        group_request("cross-container", MergeFieldKind::Doc, 4),
     )
     .expect("begin cross-container draft");
     let first_tree = cross_container
@@ -1888,20 +1888,20 @@ fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
         )
         .is_err());
 
-    let mut unrooted = storage::testkit::crdt_group_begin(
+    let mut unrooted = storage::testkit::merge_group_begin(
         &store,
-        group_request("unrooted", CrdtFieldKind::Doc, 5),
+        group_request("unrooted", MergeFieldKind::Doc, 5),
     )
     .expect("begin unrooted draft");
     unrooted
         .container_create(ContainerKind::Tree)
         .expect("create unrooted tree");
     assign_root(&mut unrooted, "primitive");
-    assert!(storage::testkit::crdt_group_publish(&store, unrooted).is_err());
+    assert!(storage::testkit::merge_group_publish(&store, unrooted).is_err());
 
-    let mut self_owned = storage::testkit::crdt_group_begin(
+    let mut self_owned = storage::testkit::merge_group_begin(
         &store,
-        group_request("self-owned", CrdtFieldKind::Doc, 6),
+        group_request("self-owned", MergeFieldKind::Doc, 6),
     )
     .expect("begin self-owned draft");
     let map = self_owned
@@ -1911,10 +1911,10 @@ fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
     self_owned
         .map_assign(Some(&map), "self", map_value)
         .expect("stage self ownership");
-    assert!(storage::testkit::crdt_group_publish(&store, self_owned).is_err());
+    assert!(storage::testkit::merge_group_publish(&store, self_owned).is_err());
 
     let mut cycle =
-        storage::testkit::crdt_group_begin(&store, group_request("cycle", CrdtFieldKind::Doc, 7))
+        storage::testkit::merge_group_begin(&store, group_request("cycle", MergeFieldKind::Doc, 7))
             .expect("begin cyclic draft");
     let first = cycle
         .container_create(ContainerKind::Map)
@@ -1930,16 +1930,16 @@ fn draft_rejects_wrong_kinds_duplicate_publication_and_foreign_members() {
     cycle
         .map_assign(Some(&second), "first", first_value)
         .expect("stage second ownership edge");
-    assert!(storage::testkit::crdt_group_publish(&store, cycle).is_err());
+    assert!(storage::testkit::merge_group_publish(&store, cycle).is_err());
 }
 
 #[test]
 fn frozen_view_admits_prior_container_node_and_scalar_membership() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x17; 16]]);
-    let store = test_store("crdt-author-prior-members.db", CrdtFieldKind::Doc, 7);
-    let mut source = storage::testkit::crdt_group_begin(
+    storage::testkit::set_merge_actor_draws(vec![[0x17; 16]]);
+    let store = test_store("merge-author-prior-members.db", MergeFieldKind::Doc, 7);
+    let mut source = storage::testkit::merge_group_begin(
         &store,
-        group_request("prior-source", CrdtFieldKind::Doc, 1),
+        group_request("prior-source", MergeFieldKind::Doc, 1),
     )
     .expect("begin prior source");
     let tree = source
@@ -1963,10 +1963,10 @@ fn frozen_view_admits_prior_container_node_and_scalar_membership() {
         .text_insert(&text, None, "x")
         .expect("insert prior scalar")
         .scalars;
-    storage::testkit::crdt_group_publish(&store, source).expect("publish prior source");
-    let mut next = storage::testkit::crdt_group_begin(
+    storage::testkit::merge_group_publish(&store, source).expect("publish prior source");
+    let mut next = storage::testkit::merge_group_begin(
         &store,
-        group_request("prior-next", CrdtFieldKind::Doc, 2),
+        group_request("prior-next", MergeFieldKind::Doc, 2),
     )
     .expect("begin prior consumer");
     assert!(next.map_assign(None, "republish", tree_value).is_err());
@@ -1988,16 +1988,16 @@ fn frozen_view_admits_prior_container_node_and_scalar_membership() {
         },
     )
     .expect("mark prior scalar");
-    storage::testkit::crdt_group_publish(&store, next).expect("publish prior consumer");
+    storage::testkit::merge_group_publish(&store, next).expect("publish prior consumer");
 }
 
 #[test]
 fn text_marks_require_a_nonempty_contiguous_unique_scalar_range() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x19; 16]]);
-    let store = test_store("crdt-author-mark-range.db", CrdtFieldKind::Doc, 7);
-    let mut draft = storage::testkit::crdt_group_begin(
+    storage::testkit::set_merge_actor_draws(vec![[0x19; 16]]);
+    let store = test_store("merge-author-mark-range.db", MergeFieldKind::Doc, 7);
+    let mut draft = storage::testkit::merge_group_begin(
         &store,
-        group_request("mark-range", CrdtFieldKind::Doc, 1),
+        group_request("mark-range", MergeFieldKind::Doc, 1),
     )
     .expect("begin mark range draft");
     let text = draft
@@ -2051,31 +2051,31 @@ fn text_marks_require_a_nonempty_contiguous_unique_scalar_range() {
             affinity,
         )
         .expect("contiguous mark range");
-    storage::testkit::crdt_group_publish(&store, draft).expect("publish mark range draft");
+    storage::testkit::merge_group_publish(&store, draft).expect("publish mark range draft");
 }
 
 #[test]
 fn failed_publish_rolls_back_and_keeps_the_reserved_gap() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x14; 16]]);
-    let store = test_store("crdt-author-publish-fault.db", CrdtFieldKind::Doc, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x14; 16]]);
+    let store = test_store("merge-author-publish-fault.db", MergeFieldKind::Doc, 7);
     let mut failed =
-        storage::testkit::crdt_group_begin(&store, group_request("failed", CrdtFieldKind::Doc, 1))
+        storage::testkit::merge_group_begin(&store, group_request("failed", MergeFieldKind::Doc, 1))
             .expect("begin failed draft");
     assign_root(&mut failed, "failed");
-    storage::testkit::fail_next_crdt_publish();
-    assert!(storage::testkit::crdt_group_publish(&store, failed).is_err());
+    storage::testkit::fail_next_merge_publish();
+    assert!(storage::testkit::merge_group_publish(&store, failed).is_err());
     assert!(store
-        .crdt_effect_read("notes", "note-1", "body", "failed")
+        .merge_effect_read("notes", "note-1", "body", "failed")
         .expect("read failed effect")
         .is_none());
 
     let mut next =
-        storage::testkit::crdt_group_begin(&store, group_request("next", CrdtFieldKind::Doc, 2))
+        storage::testkit::merge_group_begin(&store, group_request("next", MergeFieldKind::Doc, 2))
             .expect("begin next draft");
     assign_root(&mut next, "next");
-    storage::testkit::crdt_group_publish(&store, next).expect("publish next draft");
+    storage::testkit::merge_group_publish(&store, next).expect("publish next draft");
     let effect = store
-        .crdt_effect_read("notes", "note-1", "body", "next")
+        .merge_effect_read("notes", "note-1", "body", "next")
         .expect("read next effect")
         .expect("next effect");
     assert_eq!(
@@ -2088,18 +2088,18 @@ fn failed_publish_rolls_back_and_keeps_the_reserved_gap() {
 
 #[test]
 fn stale_epoch_draft_is_refused_without_an_effect() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x15; 16]]);
-    let store = test_store("crdt-author-stale.db", CrdtFieldKind::Doc, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x15; 16]]);
+    let store = test_store("merge-author-stale.db", MergeFieldKind::Doc, 7);
     let mut draft =
-        storage::testkit::crdt_group_begin(&store, group_request("stale", CrdtFieldKind::Doc, 1))
+        storage::testkit::merge_group_begin(&store, group_request("stale", MergeFieldKind::Doc, 1))
             .expect("begin stale draft");
     assign_root(&mut draft, "stale");
     store
-        .crdt_manifest_write(&CrdtFieldManifest {
+        .merge_manifest_write(&MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
-            kind: CrdtFieldKind::Doc,
+            kind: MergeFieldKind::Doc,
             epoch: 8,
             version: 2,
             frontier: Vec::new(),
@@ -2109,35 +2109,35 @@ fn stale_epoch_draft_is_refused_without_an_effect() {
         })
         .expect("advance epoch");
 
-    assert!(storage::testkit::crdt_group_publish(&store, draft).is_err());
+    assert!(storage::testkit::merge_group_publish(&store, draft).is_err());
     assert!(store
-        .crdt_effect_read("notes", "note-1", "body", "stale")
+        .merge_effect_read("notes", "note-1", "body", "stale")
         .expect("read stale effect")
         .is_none());
 }
 
 #[test]
 fn intervening_write_does_not_change_a_drafts_frozen_context() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x16; 16]]);
-    let store = test_store("crdt-author-frozen-context.db", CrdtFieldKind::Doc, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x16; 16]]);
+    let store = test_store("merge-author-frozen-context.db", MergeFieldKind::Doc, 7);
     let mut early =
-        storage::testkit::crdt_group_begin(&store, group_request("early", CrdtFieldKind::Doc, 1))
+        storage::testkit::merge_group_begin(&store, group_request("early", MergeFieldKind::Doc, 1))
             .expect("begin early draft");
     assign_root(&mut early, "early");
-    let mut intervening = storage::testkit::crdt_group_begin(
+    let mut intervening = storage::testkit::merge_group_begin(
         &store,
-        group_request("intervening", CrdtFieldKind::Doc, 2),
+        group_request("intervening", MergeFieldKind::Doc, 2),
     )
     .expect("begin intervening draft");
     assign_root(&mut intervening, "intervening");
-    storage::testkit::crdt_group_publish(&store, intervening).expect("publish intervening draft");
-    storage::testkit::crdt_group_publish(&store, early).expect("publish early draft");
+    storage::testkit::merge_group_publish(&store, intervening).expect("publish intervening draft");
+    storage::testkit::merge_group_publish(&store, early).expect("publish early draft");
 
     // Both drafts were begun on the empty field, so both stand on the empty clock — the one
     // published second included, whatever landed in between.
     for effect_id in ["early", "intervening"] {
         let effect = store
-            .crdt_effect_read("notes", "note-1", "body", effect_id)
+            .merge_effect_read("notes", "note-1", "body", effect_id)
             .expect("read frozen effect")
             .expect("frozen effect");
         assert_eq!(
@@ -2148,12 +2148,12 @@ fn intervening_write_does_not_change_a_drafts_frozen_context() {
         );
     }
     let mut later =
-        storage::testkit::crdt_group_begin(&store, group_request("later", CrdtFieldKind::Doc, 3))
+        storage::testkit::merge_group_begin(&store, group_request("later", MergeFieldKind::Doc, 3))
             .expect("begin later draft");
     assign_root(&mut later, "later");
-    storage::testkit::crdt_group_publish(&store, later).expect("publish later draft");
+    storage::testkit::merge_group_publish(&store, later).expect("publish later draft");
     let effect = store
-        .crdt_effect_read("notes", "note-1", "body", "later")
+        .merge_effect_read("notes", "note-1", "body", "later")
         .expect("read later effect")
         .expect("later effect");
     assert_ne!(
@@ -2166,11 +2166,11 @@ fn intervening_write_does_not_change_a_drafts_frozen_context() {
 
 #[test]
 fn migration_cutover_invalidates_a_draft_before_publication() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x18; 16]]);
-    let store = test_store("crdt-author-cutover.db", CrdtFieldKind::Doc, 7);
-    let mut draft = storage::testkit::crdt_group_begin(
+    storage::testkit::set_merge_actor_draws(vec![[0x18; 16]]);
+    let store = test_store("merge-author-cutover.db", MergeFieldKind::Doc, 7);
+    let mut draft = storage::testkit::merge_group_begin(
         &store,
-        group_request("pre-cutover", CrdtFieldKind::Doc, 1),
+        group_request("pre-cutover", MergeFieldKind::Doc, 1),
     )
     .expect("begin pre-cutover draft");
     assign_root(&mut draft, "pre-cutover");
@@ -2182,9 +2182,9 @@ fn migration_cutover_invalidates_a_draft_before_publication() {
             name: "notes".to_owned(),
             placement: TablePlacement::Replicated,
             columns: Vec::new(),
-            crdt_fields: vec![CrdtFieldDef {
+            merge_fields: vec![MergeFieldDef {
                 field: "body".to_owned(),
-                kind: CrdtFieldKind::Doc,
+                kind: MergeFieldKind::Doc,
                 optional: false,
             }],
             local_fields: Vec::new(),
@@ -2202,9 +2202,9 @@ fn migration_cutover_invalidates_a_draft_before_publication() {
     storage::testkit::cutover_migration(&store, &target, candidate.candidate_generation)
         .expect("commit migration");
 
-    assert!(storage::testkit::crdt_group_publish(&store, draft).is_err());
+    assert!(storage::testkit::merge_group_publish(&store, draft).is_err());
     assert!(store
-        .crdt_effect_read("notes", "note-1", "body", "pre-cutover")
+        .merge_effect_read("notes", "note-1", "body", "pre-cutover")
         .expect("read pre-cutover effect")
         .is_none());
 }
@@ -2225,11 +2225,11 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .filter_map(|case| case["expected"]["type"].as_str())
         .collect::<std::collections::BTreeSet<_>>();
 
-    storage::testkit::set_crdt_actor_draws(vec![[0x2a; 16]]);
-    let store = test_store("crdt-author-operations.db", CrdtFieldKind::Doc, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x2a; 16]]);
+    let store = test_store("merge-author-operations.db", MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
     let mut draft = store
-        .crdt_field_author_open(field_author_request())
+        .merge_field_author_open(field_author_request())
         .expect("open field author");
 
     let mut create = |key: &str, kind| {
@@ -2238,7 +2238,7 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
             .map_assign(
                 None,
                 key,
-                CrdtAuthorValue::Container {
+                MergeAuthorValue::Container {
                     id: created.id.clone(),
                     kind,
                 },
@@ -2254,14 +2254,14 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
     let text = create("text", ContainerKind::Text);
 
     draft
-        .register_assign(Some(&register), CrdtAuthorValue::Null)
+        .register_assign(Some(&register), MergeAuthorValue::Null)
         .expect("register assign");
     draft.count_add(Some(&count), "1").expect("count add");
     draft
-        .set_add(Some(&set), CrdtAuthorValue::String("member".to_owned()))
+        .set_add(Some(&set), MergeAuthorValue::String("member".to_owned()))
         .expect("set add");
     draft
-        .set_retract(Some(&set), CrdtAuthorValue::String("member".to_owned()))
+        .set_retract(Some(&set), MergeAuthorValue::String("member".to_owned()))
         .expect("set retract");
     draft.map_retract(None, "obsolete").expect("map retract");
 
@@ -2277,7 +2277,7 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .sequence_insert_at(
             Some(&sequence),
             &start,
-            CrdtAuthorValue::String("first".to_owned()),
+            MergeAuthorValue::String("first".to_owned()),
         )
         .expect("first element");
     let end = draft
@@ -2292,7 +2292,7 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .sequence_insert_at(
             Some(&sequence),
             &end,
-            CrdtAuthorValue::String("second".to_owned()),
+            MergeAuthorValue::String("second".to_owned()),
         )
         .expect("second element");
     assert_eq!(
@@ -2327,7 +2327,7 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .tree_insert_at(
             Some(&tree),
             &tree_start,
-            CrdtAuthorValue::String("first node".to_owned()),
+            MergeAuthorValue::String("first node".to_owned()),
         )
         .expect("first node");
     let tree_end = draft
@@ -2337,7 +2337,7 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .tree_insert_at(
             Some(&tree),
             &tree_end,
-            CrdtAuthorValue::String("second node".to_owned()),
+            MergeAuthorValue::String("second node".to_owned()),
         )
         .expect("second node");
     let moved = draft
@@ -2374,7 +2374,7 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
             Some(&text),
             &insertion.scalars[..2],
             "bold",
-            CrdtAuthorValue::Boolean(true),
+            MergeAuthorValue::Boolean(true),
             affinity,
         )
         .expect("mark assign");
@@ -2386,7 +2386,7 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .expect("text retract");
 
     let encoded = store
-        .crdt_field_author_encode(draft)
+        .merge_field_author_encode(draft)
         .expect("encode authored operations");
     let decoded = merge::decode_group(encoded.update_for_testkit()).expect("decode group");
     let authored_types = decoded
@@ -2411,15 +2411,15 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
 
 #[test]
 fn text_root_marks_and_u64_position_indices_use_one_cross_platform_surface() {
-    storage::testkit::set_crdt_actor_draws(vec![[0x2b; 16]]);
-    let store = test_store("crdt-author-text-root.db", CrdtFieldKind::Text, 7);
+    storage::testkit::set_merge_actor_draws(vec![[0x2b; 16]]);
+    let store = test_store("merge-author-text-root.db", MergeFieldKind::Text, 7);
     install_row_mapping(&store);
     let mut draft = store
-        .crdt_field_author_open(CrdtFieldAuthorRequest {
+        .merge_field_author_open(MergeFieldAuthorRequest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
-            kind: CrdtFieldKind::Text,
+            kind: MergeFieldKind::Text,
         })
         .expect("open text root author");
     assert!(draft
@@ -2436,7 +2436,7 @@ fn text_root_marks_and_u64_position_indices_use_one_cross_platform_surface() {
             None,
             &insertion.scalars,
             "bold",
-            CrdtAuthorValue::Boolean(true),
+            MergeAuthorValue::Boolean(true),
             TextMarkAffinity {
                 start: MarkBoundaryAffinity::Fixed,
                 end: MarkBoundaryAffinity::Fixed,
@@ -2444,7 +2444,7 @@ fn text_root_marks_and_u64_position_indices_use_one_cross_platform_surface() {
         )
         .expect("mark root text");
     let encoded = store
-        .crdt_field_author_encode(draft)
+        .merge_field_author_encode(draft)
         .expect("encode text root author");
     let decoded = merge::decode_group(encoded.update_for_testkit()).expect("decode text root");
     assert_eq!(decoded.operations.len(), 2);

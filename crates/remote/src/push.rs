@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use convex::Value;
 use storage::{
-    AuthoritativeChange, BaseVersion, CrdtEffect, CrdtFieldKind, CrdtReadWitness, InsertRef, Order,
+    AuthoritativeChange, BaseVersion, MergeEffect, MergeFieldKind, MergeReadWitness, InsertRef, Order,
     PushEnvelope, PushOutcome, PushResponse, PushVerdict, RangeVersion, ReadBound, ReadEquality,
     RejectionCode, RevisionCandidate, RevisionCheckpoint, RevisionCheckpointOperation,
     RevisionContent, RuntimeWireIdentity, ScheduleRef, SettledInsert, SettledSchedule,
@@ -89,12 +89,12 @@ pub fn mutation_args(
             Value::Array(envelope.uploads.iter().map(encode_upload_ref).collect()),
         ),
         (
-            "crdt".to_owned(),
+            "merge".to_owned(),
             Value::Array(
                 envelope
-                    .crdt
+                    .merge
                     .iter()
-                    .map(encode_crdt_effect)
+                    .map(encode_merge_effect)
                     .collect::<RemoteResult<Vec<_>>>()?,
             ),
         ),
@@ -220,10 +220,10 @@ fn encode_revision_checkpoint(checkpoint: &RevisionCheckpoint) -> Value {
                                 "kind".to_owned(),
                                 Value::String(
                                     match snapshot.kind {
-                                        CrdtFieldKind::Text => "text",
-                                        CrdtFieldKind::Count => "count",
-                                        CrdtFieldKind::Doc => "doc",
-                                        CrdtFieldKind::Set => "set",
+                                        MergeFieldKind::Text => "text",
+                                        MergeFieldKind::Count => "count",
+                                        MergeFieldKind::Doc => "doc",
+                                        MergeFieldKind::Set => "set",
                                     }
                                     .to_owned(),
                                 ),
@@ -299,15 +299,15 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
             id,
             version: _,
             content_hash,
-            crdt,
+            merge,
         } => BTreeMap::from([
             ("kind".to_owned(), Value::String("point".to_owned())),
             ("table".to_owned(), Value::String(table.clone())),
             ("rowId".to_owned(), Value::String(id.clone())),
             ("plainHash".to_owned(), Value::String(content_hash.clone())),
             (
-                "crdt".to_owned(),
-                Value::Array(crdt.iter().map(encode_crdt_read_witness).collect()),
+                "merge".to_owned(),
+                Value::Array(merge.iter().map(encode_merge_read_witness).collect()),
             ),
         ]),
         BaseVersion::Range(range) => {
@@ -357,7 +357,7 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
 
 /// The hosted point witness validator accepts exactly `{ field, epoch }` or
 /// `{ field, epoch, cursor }`; an explicit null `cursor` is rejected.
-fn encode_crdt_read_witness(witness: &CrdtReadWitness) -> Value {
+fn encode_merge_read_witness(witness: &MergeReadWitness) -> Value {
     let mut fields = BTreeMap::from([
         ("field".to_owned(), Value::String(witness.field.clone())),
         ("epoch".to_owned(), Value::Float64(witness.epoch as f64)),
@@ -391,7 +391,7 @@ fn encode_bound(bound: &ReadBound) -> RemoteResult<Value> {
     Ok(Value::Object(fields))
 }
 
-fn encode_crdt_effect(effect: &CrdtEffect) -> RemoteResult<Value> {
+fn encode_merge_effect(effect: &MergeEffect) -> RemoteResult<Value> {
     let fields = BTreeMap::from([
         (
             "effectId".to_owned(),
@@ -405,10 +405,10 @@ fn encode_crdt_effect(effect: &CrdtEffect) -> RemoteResult<Value> {
             "kind".to_owned(),
             Value::String(
                 match effect.kind {
-                    CrdtFieldKind::Text => "text",
-                    CrdtFieldKind::Count => "count",
-                    CrdtFieldKind::Doc => "doc",
-                    CrdtFieldKind::Set => "set",
+                    MergeFieldKind::Text => "text",
+                    MergeFieldKind::Count => "count",
+                    MergeFieldKind::Doc => "doc",
+                    MergeFieldKind::Set => "set",
                 }
                 .to_owned(),
             ),
@@ -449,7 +449,7 @@ pub fn decode_envelope(json: &str) -> RemoteResult<PushEnvelope> {
             "schedules",
             "uploads",
             "afterImages",
-            "crdt",
+            "merge",
             "revisionCheckpoints",
         ],
         &["args", "replayId", "logicalFingerprint"],
@@ -508,9 +508,9 @@ pub fn decode_envelope(json: &str) -> RemoteResult<PushEnvelope> {
             .iter()
             .map(decode_revision_candidate)
             .collect::<RemoteResult<Vec<_>>>()?,
-        crdt: json_array(fields, "crdt")?
+        merge: json_array(fields, "merge")?
             .iter()
-            .map(decode_crdt_effect)
+            .map(decode_merge_effect)
             .collect::<RemoteResult<Vec<_>>>()?,
         revision_checkpoints: json_array(fields, "revisionCheckpoints")?
             .iter()
@@ -558,17 +558,17 @@ fn decode_revision_checkpoint(value: &serde_json::Value) -> RemoteResult<Revisio
         snapshots: json_array(fields, "snapshots")?
             .iter()
             .map(|value| {
-                let snapshot = json_object(value, "revision CRDT snapshot")?;
+                let snapshot = json_object(value, "revision merge snapshot")?;
                 exact_json_fields(
                     snapshot,
                     &["field", "kind", "bytes", "hash"],
                     &[],
-                    "revision CRDT snapshot",
+                    "revision merge snapshot",
                 )?;
-                let kind = CrdtFieldKind::parse_wire(&json_string(snapshot, "kind")?).ok_or_else(
-                    || RemoteError::Protocol("invalid revision CRDT snapshot kind".to_owned()),
+                let kind = MergeFieldKind::parse_wire(&json_string(snapshot, "kind")?).ok_or_else(
+                    || RemoteError::Protocol("invalid revision merge snapshot kind".to_owned()),
                 )?;
-                Ok(storage::CrdtMaterialization {
+                Ok(storage::MergeMaterialization {
                     field: json_string(snapshot, "field")?,
                     kind,
                     bytes: json_bytes(snapshot.get("bytes"), "bytes")?,
@@ -688,7 +688,7 @@ fn decode_read_witness(value: &serde_json::Value) -> RemoteResult<BaseVersion> {
         "point" => {
             exact_json_fields(
                 fields,
-                &["kind", "table", "rowId", "plainHash", "crdt"],
+                &["kind", "table", "rowId", "plainHash", "merge"],
                 &[],
                 "point read witness",
             )?;
@@ -697,9 +697,9 @@ fn decode_read_witness(value: &serde_json::Value) -> RemoteResult<BaseVersion> {
                 id: json_string(fields, "rowId")?,
                 version: 0.0,
                 content_hash: json_string(fields, "plainHash")?,
-                crdt: json_array(fields, "crdt")?
+                merge: json_array(fields, "merge")?
                     .iter()
-                    .map(decode_crdt_read_witness)
+                    .map(decode_merge_read_witness)
                     .collect::<RemoteResult<Vec<_>>>()?,
             })
         }
@@ -752,15 +752,15 @@ fn decode_read_witness(value: &serde_json::Value) -> RemoteResult<BaseVersion> {
     }
 }
 
-fn decode_crdt_read_witness(value: &serde_json::Value) -> RemoteResult<CrdtReadWitness> {
-    let fields = json_object(value, "CRDT read witness")?;
+fn decode_merge_read_witness(value: &serde_json::Value) -> RemoteResult<MergeReadWitness> {
+    let fields = json_object(value, "merge read witness")?;
     exact_json_fields(
         fields,
         &["field", "epoch"],
         &["cursor"],
-        "CRDT read witness",
+        "merge read witness",
     )?;
-    Ok(CrdtReadWitness {
+    Ok(MergeReadWitness {
         field: json_string(fields, "field")?,
         epoch: json_i64(fields, "epoch")?,
         cursor: fields
@@ -820,19 +820,19 @@ fn optional_true(
     }
 }
 
-fn decode_crdt_effect(value: &serde_json::Value) -> RemoteResult<CrdtEffect> {
-    let fields = json_object(value, "CRDT effect")?;
-    let kind = CrdtFieldKind::parse_wire(&json_string(fields, "kind")?)
-        .ok_or_else(|| RemoteError::Protocol("invalid CRDT effect kind".to_owned()))?;
+fn decode_merge_effect(value: &serde_json::Value) -> RemoteResult<MergeEffect> {
+    let fields = json_object(value, "merge effect")?;
+    let kind = MergeFieldKind::parse_wire(&json_string(fields, "kind")?)
+        .ok_or_else(|| RemoteError::Protocol("invalid merge effect kind".to_owned()))?;
     let payload = json_bytes(fields.get("payload"), "payload")?;
     let hash = json_string(fields, "hash")?;
     let actual = sha256_hex(&payload);
     if hash != actual {
         return Err(RemoteError::Protocol(
-            "CRDT effect payload hash does not match its causal bytes".to_owned(),
+            "merge effect payload hash does not match its causal bytes".to_owned(),
         ));
     }
-    Ok(CrdtEffect {
+    Ok(MergeEffect {
         effect_id: json_string(fields, "effectId")?,
         actor_id: exact_actor_id(json_string(fields, "actorId")?)?,
         table: json_string(fields, "table")?,
@@ -844,7 +844,7 @@ fn decode_crdt_effect(value: &serde_json::Value) -> RemoteResult<CrdtEffect> {
         intent: fields
             .get("intent")
             .cloned()
-            .ok_or_else(|| RemoteError::Protocol("CRDT effect missing intent".to_owned()))?,
+            .ok_or_else(|| RemoteError::Protocol("merge effect missing intent".to_owned()))?,
         base_seq: 0,
         projection: serde_json::Value::Null,
         projection_hash: String::new(),
@@ -859,7 +859,7 @@ fn exact_actor_id(value: String) -> RemoteResult<String> {
         && value.bytes().any(|byte| byte != b'0');
     if !actor {
         return Err(RemoteError::Protocol(
-            "CRDT effect actorId must be a nonzero lowercase 32-hex actor".to_owned(),
+            "merge effect actorId must be a nonzero lowercase 32-hex actor".to_owned(),
         ));
     }
     Ok(value)
@@ -893,7 +893,7 @@ pub fn decode_push_response(value: &Value) -> RemoteResult<PushResponse> {
     }
     let allowed = [
         "authoritative",
-        "crdt",
+        "merge",
         "error",
         "inserts",
         "mutationId",
@@ -912,7 +912,7 @@ pub fn decode_push_response(value: &Value) -> RemoteResult<PushResponse> {
     let schedules = decode_push_array(fields, "schedules", decode_settled_schedule)?;
     let uploads = decode_push_array(fields, "uploads", decode_settled_upload)?;
     let revisions = decode_push_array(fields, "revisions", decode_settled_revision)?;
-    let crdt = decode_push_array(fields, "crdt", decode_settled_crdt)?;
+    let merge = decode_push_array(fields, "merge", decode_settled_merge)?;
     let authoritative = decode_push_array(fields, "authoritative", decode_authoritative_change)?;
     let (verdict, reason) = match outcome {
         PushOutcome::Applied => (PushVerdict::Applied, None),
@@ -928,7 +928,7 @@ pub fn decode_push_response(value: &Value) -> RemoteResult<PushResponse> {
         schedules,
         uploads,
         revisions,
-        crdt,
+        merge,
         authoritative,
     })
 }
@@ -1013,26 +1013,26 @@ fn decode_settled_revision(value: &Value) -> RemoteResult<storage::SettledRevisi
     })
 }
 
-fn decode_settled_crdt(value: &Value) -> RemoteResult<storage::SettledCrdt> {
+fn decode_settled_merge(value: &Value) -> RemoteResult<storage::SettledMerge> {
     let Value::Object(fields) = value else {
         return Err(RemoteError::Protocol(
-            "embedded:push crdt settlement must be an object".to_owned(),
+            "embedded:push merge settlement must be an object".to_owned(),
         ));
     };
     let field = |name: &'static str| {
         fields.get(name).ok_or_else(|| {
-            RemoteError::Protocol(format!("embedded:push crdt settlement missing {name}"))
+            RemoteError::Protocol(format!("embedded:push merge settlement missing {name}"))
         })
     };
     let kind = codec::expect_string(field("kind")?, "kind")?;
-    Ok(storage::SettledCrdt {
+    Ok(storage::SettledMerge {
         effect_id: codec::expect_string(field("effectId")?, "effectId")?,
         table: codec::expect_string(field("table")?, "table")?,
         row_id: codec::expect_string(field("rowId")?, "rowId")?,
         field: codec::expect_string(field("field")?, "field")?,
-        kind: storage::CrdtFieldKind::parse_wire(&kind).ok_or_else(|| {
+        kind: storage::MergeFieldKind::parse_wire(&kind).ok_or_else(|| {
             RemoteError::Protocol(format!(
-                "embedded:push crdt settlement has invalid kind {kind}"
+                "embedded:push merge settlement has invalid kind {kind}"
             ))
         })?,
         hash: codec::expect_string(field("hash")?, "hash")?,
@@ -1289,7 +1289,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use convex::Value;
-    use storage::{BaseVersion, CrdtReadWitness, PushVerdict, RejectionCode, RuntimeWireIdentity};
+    use storage::{BaseVersion, MergeReadWitness, PushVerdict, RejectionCode, RuntimeWireIdentity};
 
     use super::{decode_envelope, decode_push_response, mutation_args, progress_args, RemoteError};
 
@@ -1315,18 +1315,18 @@ mod tests {
             "schedules": [],
             "uploads": [],
             "afterImages": after_images,
-            "crdt": [],
+            "merge": [],
             "revisionCheckpoints": [],
         })
         .to_string()
     }
 
-    fn envelope_with_crdt(actor_id: &str) -> String {
+    fn envelope_with_merge(actor_id: &str) -> String {
         // Empty payload bytes, so the hash is the SHA-256 of nothing and the fixture needs no
         // crypto of its own; the peer id is the only thing under test here.
         let base = envelope_with_after_images(&serde_json::json!([]));
         let mut value: serde_json::Value = serde_json::from_str(&base).expect("parse envelope");
-        value["crdt"] = serde_json::json!([{
+        value["merge"] = serde_json::json!([{
             "effectId": "e1",
             "actorId": actor_id,
             "table": "documents",
@@ -1343,33 +1343,33 @@ mod tests {
 
     #[test]
     fn canonical_actor_id_survives_a_push_envelope() {
-        decode_envelope(&envelope_with_crdt(storage::crdt::SEED_ACTOR_ID))
+        decode_envelope(&envelope_with_merge(storage::field::SEED_ACTOR_ID))
             .expect("the reserved seed actor decodes");
     }
 
     #[test]
     fn numeric_actor_id_is_rejected() {
-        assert!(decode_envelope(&envelope_with_crdt("7")).is_err());
+        assert!(decode_envelope(&envelope_with_merge("7")).is_err());
     }
 
     #[test]
     fn uppercase_actor_id_is_rejected() {
-        assert!(decode_envelope(&envelope_with_crdt("AABBCCDDEEFF00112233445566778899")).is_err());
+        assert!(decode_envelope(&envelope_with_merge("AABBCCDDEEFF00112233445566778899")).is_err());
     }
 
     #[test]
     fn zero_actor_id_is_rejected() {
-        assert!(decode_envelope(&envelope_with_crdt("00000000000000000000000000000000")).is_err());
+        assert!(decode_envelope(&envelope_with_merge("00000000000000000000000000000000")).is_err());
     }
 
     #[test]
     fn retired_peer_id_field_is_rejected() {
         let mut envelope: serde_json::Value =
-            serde_json::from_str(&envelope_with_crdt("00000000000000000000000000000001"))
+            serde_json::from_str(&envelope_with_merge("00000000000000000000000000000001"))
                 .expect("parse envelope");
-        let effect = envelope["crdt"][0]
+        let effect = envelope["merge"][0]
             .as_object_mut()
-            .expect("CRDT effect object");
+            .expect("merge effect object");
         let actor = effect.remove("actorId").expect("actor id");
         effect.insert("peerId".to_owned(), actor);
         assert!(decode_envelope(&envelope.to_string()).is_err());
@@ -1556,7 +1556,7 @@ mod tests {
     }
 
     #[test]
-    fn point_witness_carries_declared_crdt_fields_and_omits_an_unknown_cursor() {
+    fn point_witness_carries_declared_merge_fields_and_omits_an_unknown_cursor() {
         let mut value: serde_json::Value =
             serde_json::from_str(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
         value["reads"] = serde_json::json!([
@@ -1565,7 +1565,7 @@ mod tests {
                 "table": "documents",
                 "rowId": "documents|1",
                 "plainHash": "plain:documents",
-                "crdt": [
+                "merge": [
                     { "field": "body", "epoch": 3, "cursor": "cursor:9" },
                     { "field": "votes", "epoch": 0 },
                 ],
@@ -1575,23 +1575,23 @@ mod tests {
                 "table": "plain",
                 "rowId": "plain|1",
                 "plainHash": "plain:plain",
-                "crdt": [],
+                "merge": [],
             },
         ]);
 
         let envelope = decode_envelope(&value.to_string()).unwrap();
-        let BaseVersion::Point { crdt, .. } = &envelope.read_set[0] else {
+        let BaseVersion::Point { merge, .. } = &envelope.read_set[0] else {
             panic!("expected point witness");
         };
         assert_eq!(
-            crdt,
+            merge,
             &[
-                CrdtReadWitness {
+                MergeReadWitness {
                     field: "body".to_owned(),
                     epoch: 3,
                     cursor: Some("cursor:9".to_owned()),
                 },
-                CrdtReadWitness {
+                MergeReadWitness {
                     field: "votes".to_owned(),
                     epoch: 0,
                     cursor: None,
@@ -1610,7 +1610,7 @@ mod tests {
             panic!("point witness must be an object");
         };
         assert_eq!(
-            document["crdt"],
+            document["merge"],
             Value::Array(vec![
                 Value::Object(BTreeMap::from([
                     ("field".to_owned(), Value::String("body".to_owned())),
@@ -1626,11 +1626,11 @@ mod tests {
         let Value::Object(plain) = &reads[1] else {
             panic!("point witness must be an object");
         };
-        assert_eq!(plain["crdt"], Value::Array(Vec::new()));
+        assert_eq!(plain["merge"], Value::Array(Vec::new()));
     }
 
     #[test]
-    fn point_witness_rejects_a_null_crdt_cursor() {
+    fn point_witness_rejects_a_null_merge_cursor() {
         let mut value: serde_json::Value =
             serde_json::from_str(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
         value["reads"] = serde_json::json!([{
@@ -1638,7 +1638,7 @@ mod tests {
             "table": "documents",
             "rowId": "documents|1",
             "plainHash": "plain:documents",
-            "crdt": [{ "field": "body", "epoch": 1, "cursor": null }],
+            "merge": [{ "field": "body", "epoch": 1, "cursor": null }],
         }]);
         let error = decode_envelope(&value.to_string()).unwrap_err();
         assert!(matches!(error, RemoteError::Protocol(_)), "{error:?}");
@@ -1653,7 +1653,7 @@ mod tests {
             "schedules": [],
             "uploads": [],
             "revisions": [],
-            "crdt": [],
+            "merge": [],
             "authoritative": [],
         }))
         .expect("test response is a Convex value")

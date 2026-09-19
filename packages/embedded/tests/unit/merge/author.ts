@@ -5,7 +5,7 @@ import { bytesFromHex } from "../../testkit/bytes.js";
 import { describe, expect, it } from "vitest";
 
 import {
-  decodeGroupOperations,
+  decodeGroupBody,
   encodeGroup,
   encodeOperation,
   encodeValue,
@@ -231,7 +231,7 @@ describe("stateful native-compatible authoring", () => {
       author.sequenceInsertAt(container, position, { kind: "string", value: "Y" });
       if (source === "earlierOrdinals") publish(author, container, "items");
       const result = author.finish();
-      const decoded = decodeGroupOperations(result.bytes, result.operationIds.length);
+      const decoded = decodeGroupBody(result.bytes, result.operationIds.length).operations;
       const inserts = decoded.flatMap((operation, index) =>
         operation.type === "sequenceInsert" ? [{ operation, id: result.operationIds[index]! }] : [],
       );
@@ -397,7 +397,7 @@ describe("authoring one atomic group", () => {
 
     // Decoding the group and re-encoding it reproduces the frame exactly, so every verb wrote
     // something the decoder reads back as the same operation.
-    const decoded = decodeGroupOperations(frame, count);
+    const decoded = decodeGroupBody(frame, count).operations;
     expect(decoded).toHaveLength(count);
     expect(hex(encodeGroup(header, decoded))).toBe(hex(frame));
   });
@@ -422,7 +422,7 @@ describe("authoring a visibility control", () => {
     const prelude = decodeGroupPrelude(frame, frame.length);
     expect(prelude).toMatchObject({ status: "valid", operationCount: 1 });
 
-    const [operation] = decodeGroupOperations(frame, 1);
+    const [operation] = decodeGroupBody(frame, 1).operations;
     // Hiding a group is never an incidental side effect of an edit about something else.
     expect(operation).toMatchObject({ type: "groupVisibilityAssign", visible: false });
     expect(hex((operation as { groupId: Uint8Array }).groupId)).toBe(hex(target));

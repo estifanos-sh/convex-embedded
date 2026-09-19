@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use storage::{
-    ColumnDef, CrdtCheckpoint, CrdtCheckpointRef, CrdtFieldDef, CrdtFieldKind, CrdtFieldManifest,
+    ColumnDef, MergeCheckpoint, MergeCheckpointRef, MergeFieldDef, MergeFieldKind, MergeFieldManifest,
     EmbeddedStore, StoreSchema, TableDef, TablePlacement,
 };
 
@@ -140,7 +140,7 @@ fn storage_observes_canonical_editor_identity_with_one_manifest_revision() {
         let checkpoint_hash = hash(&checkpoint_bytes);
 
         let store = EmbeddedStore::open(
-            storage::testkit::tmp_path(&format!("crdt-observation-{index}.db"))
+            storage::testkit::tmp_path(&format!("merge-observation-{index}.db"))
                 .to_str()
                 .expect("temporary path is UTF-8"),
         )
@@ -156,9 +156,9 @@ fn storage_observes_canonical_editor_identity_with_one_manifest_revision() {
                         name: "title".to_owned(),
                         field: None,
                     }],
-                    crdt_fields: vec![CrdtFieldDef {
+                    merge_fields: vec![MergeFieldDef {
                         field: "body".to_owned(),
-                        kind: CrdtFieldKind::Doc,
+                        kind: MergeFieldKind::Doc,
                         optional: false,
                     }],
                     local_fields: Vec::new(),
@@ -167,11 +167,11 @@ fn storage_observes_canonical_editor_identity_with_one_manifest_revision() {
                 }],
             })
             .expect("setup store");
-        let manifest = |version, checkpoint| CrdtFieldManifest {
+        let manifest = |version, checkpoint| MergeFieldManifest {
             table: "notes".to_owned(),
             row_id: "note-1".to_owned(),
             field: "body".to_owned(),
-            kind: CrdtFieldKind::Doc,
+            kind: MergeFieldKind::Doc,
             epoch: vector.epoch,
             version,
             frontier: Vec::new(),
@@ -180,14 +180,14 @@ fn storage_observes_canonical_editor_identity_with_one_manifest_revision() {
             checkpoint,
         };
         store
-            .crdt_manifest_write(&manifest(vector.version - 1, None))
+            .merge_manifest_write(&manifest(vector.version - 1, None))
             .expect("install manifest");
         store
-            .crdt_checkpoint_write(&CrdtCheckpoint {
+            .merge_checkpoint_write(&MergeCheckpoint {
                 table: "notes".to_owned(),
                 row_id: "note-1".to_owned(),
                 field: "body".to_owned(),
-                kind: CrdtFieldKind::Doc,
+                kind: MergeFieldKind::Doc,
                 epoch: vector.epoch,
                 hash: checkpoint_hash.clone(),
                 through_cursor: None,
@@ -196,9 +196,9 @@ fn storage_observes_canonical_editor_identity_with_one_manifest_revision() {
             })
             .expect("install checkpoint");
         store
-            .crdt_manifest_write(&manifest(
+            .merge_manifest_write(&manifest(
                 vector.version,
-                Some(CrdtCheckpointRef {
+                Some(MergeCheckpointRef {
                     hash: checkpoint_hash,
                     through_cursor: None,
                 }),
@@ -206,10 +206,10 @@ fn storage_observes_canonical_editor_identity_with_one_manifest_revision() {
             .expect("advance manifest");
 
         let observed = store
-            .crdt_observation_read("notes", "note-1", "body")
+            .merge_observation_read("notes", "note-1", "body")
             .expect("read observation")
             .expect("field exists");
-        assert_eq!(observed.kind, CrdtFieldKind::Doc);
+        assert_eq!(observed.kind, MergeFieldKind::Doc);
         assert_eq!(observed.epoch, vector.epoch);
         assert_eq!(observed.version, vector.version);
         assert_eq!(

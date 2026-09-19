@@ -3,7 +3,7 @@ import {
   type FieldBackend,
   type FieldStatus,
 } from "../../../../packages/embedded/src/merge/binding";
-import type { CrdtDocScope } from "../../../../packages/embedded/src/runtime/field";
+import type { MergeDocScope } from "../../../../packages/embedded/src/runtime/field";
 import type { EditorProjection } from "../src/lib/editor";
 import type { SourceEditorField } from "./testkit/editor";
 
@@ -412,7 +412,7 @@ export function createEditorField(): EditorFieldFixture {
   });
   return {
     ...model,
-    bind: () => bindField<CrdtDocScope<EditorProjection>, "map">(backend(), "map"),
+    bind: () => bindField<MergeDocScope<EditorProjection>, "map">(backend(), "map"),
     deferNextTextList: () => {
       let resolveRelease!: () => void;
       let resolveStarted!: () => void;

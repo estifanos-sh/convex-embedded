@@ -16,7 +16,7 @@ pub enum OriginKind {
     Upload = 8,
     Blob = 9,
     Revision = 10,
-    CrdtEffect = 11,
+    MergeEffect = 11,
     IdMapping = 12,
     /// Temporary, candidate-only queue-policy indexes. These are deleted before materialization
     /// and never become part of an active generation.
@@ -47,7 +47,7 @@ impl TryFrom<i64> for OriginKind {
             8 => Ok(Self::Upload),
             9 => Ok(Self::Blob),
             10 => Ok(Self::Revision),
-            11 => Ok(Self::CrdtEffect),
+            11 => Ok(Self::MergeEffect),
             12 => Ok(Self::IdMapping),
             13 => Ok(Self::CandidatePolicy),
             14 => Ok(Self::RemoteProjection),
@@ -192,7 +192,7 @@ pub(crate) fn origin_decode(
         | OriginKind::Upload
         | OriginKind::Blob
         | OriginKind::Revision
-        | OriginKind::CrdtEffect
+        | OriginKind::MergeEffect
         | OriginKind::IdMapping
         | OriginKind::CandidatePolicy
         | OriginKind::RemoteProjection
@@ -217,7 +217,7 @@ pub(crate) fn origin_encode(
         | OriginKind::Upload
         | OriginKind::Blob
         | OriginKind::Revision
-        | OriginKind::CrdtEffect
+        | OriginKind::MergeEffect
         | OriginKind::IdMapping
         | OriginKind::CandidatePolicy
         | OriginKind::RemoteProjection
@@ -238,7 +238,7 @@ fn origin_structural_encoding(kind: OriginKind) -> &'static str {
         OriginKind::Upload => "upload-json",
         OriginKind::Blob => "blob-json+payload-sha256",
         OriginKind::Revision => "revision-json+payload-sha256",
-        OriginKind::CrdtEffect => "crdt-effect-json",
+        OriginKind::MergeEffect => "merge-effect-json",
         OriginKind::IdMapping => "id-mapping-json",
         OriginKind::CandidatePolicy => "candidate-policy-json",
         OriginKind::RemoteProjection => "remote-projection-json",
@@ -259,7 +259,7 @@ fn origin_writer_manifest() -> Vec<(i64, &'static str)> {
         OriginKind::Upload,
         OriginKind::Blob,
         OriginKind::Revision,
-        OriginKind::CrdtEffect,
+        OriginKind::MergeEffect,
         OriginKind::IdMapping,
         OriginKind::CandidatePolicy,
         OriginKind::RemoteProjection,

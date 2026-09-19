@@ -9,7 +9,7 @@ import { compareBytes } from "./identity.js";
  * check, and it is why nothing in this module reads a clock, a delivery index, or an arrival order.
  */
 
-export type CrdtScalar =
+export type MergeScalar =
   | { readonly type: "null" }
   | { readonly type: "boolean"; readonly value: boolean }
   | { readonly type: "string"; readonly value: string }
@@ -23,10 +23,10 @@ export type CrdtScalar =
   | { readonly type: "number"; readonly value: number; readonly bits?: string }
   | { readonly type: "bytes"; readonly base64: string }
   | { readonly type: "container"; readonly containerId: string; readonly kind: ContainerKind }
-  | { readonly type: "array"; readonly items: readonly CrdtScalar[] }
+  | { readonly type: "array"; readonly items: readonly MergeScalar[] }
   | {
       readonly type: "object";
-      readonly entries: readonly { readonly key: string; readonly value: CrdtScalar }[];
+      readonly entries: readonly { readonly key: string; readonly value: MergeScalar }[];
     };
 
 export type { ContainerKind } from "./operation.js";

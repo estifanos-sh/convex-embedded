@@ -28,6 +28,7 @@ import type {
   QueryBuilder,
   RegisteredAction,
   RegisteredMutation,
+  RegisteredQuery,
   ReturnValueForOptionalValidator,
   Scheduler,
 } from "convex/server";
@@ -54,13 +55,13 @@ import {
   assertFiniteDelta,
   assertIntentField,
   assertTextBase,
-  emptyCrdtValue,
+  emptyMergeValue,
   fieldValue,
   textSpliceIntent,
   validateCountAdd,
   validateSetField,
   validateTextSplice,
-  withEmptyCrdtValues,
+  withEmptyMergeValues,
 } from "../schema/field";
 import { bytesHash, canonicalJson, hashDocument, hashValue } from "../lib/hash";
 import { validatorIdReferences, validatorIdValues } from "../schema/id";
@@ -75,13 +76,13 @@ import {
 import { withEntropy } from "../lib/entropy";
 import {
   authoritativeChange,
-  crdtCheckpointManifestValidator,
-  crdtEffectValidator,
+  mergeCheckpointManifestValidator,
+  mergeEffectValidator,
   insertRefValidator,
   pointReadWitnessValidator,
   readBoundValidator,
   pullChangeValidator,
-  pullCrdtValidator,
+  pullMergeValidator,
   resultRowValidator,
   revisionCheckpointValidator,
   settlementFields,
@@ -104,14 +105,14 @@ import {
   assertReplicatedTarget,
   buildQueryBuilder,
   completeQueryRows,
-  replicatedCrdtRow,
-  schemaCrdtFields,
+  replicatedMergeRow,
+  schemaMergeFields,
   invokeQueryCapture,
   isEmbeddedComponentReference,
   projectComponentQueryResult,
   projectRevision,
   type FunctionManifest,
-  type QueryCrdtDisclosure,
+  type QueryMergeDisclosure,
 } from "./query";
 import {
   compileStorageIdPaths,
@@ -123,7 +124,7 @@ import {
 const MAX_TRACKED_ROWS = 1_024;
 const MAX_TRACKED_RANGES = 1_024;
 const MAX_TRACKED_SCAN = 8_192;
-const MAX_CRDT_WITNESSES = 8_192;
+const MAX_MERGE_WITNESSES = 8_192;
 /** The argument a replicated mutation's replay envelope travels under; reserved from applications. */
 const REPLAY_FIELD = "embeddedReplay";
 const SEED_ACTOR = "73656564000000000000000000000001";
@@ -131,13 +132,13 @@ const SEED_ACTOR = "73656564000000000000000000000001";
 type EmbeddedRegisteredFunction = {
   __embeddedHandler?: (ctx: unknown, args: Record<string, unknown>) => unknown;
   __embeddedPlacement?: "replicated" | "remote";
-  __embeddedCrdtDisclosure?: QueryCrdtDisclosure;
+  __embeddedMergeDisclosure?: QueryMergeDisclosure;
 };
 
 type EmbeddedComponent = ComponentApi<string | undefined>;
-type CrdtKind = "text" | "count" | "doc" | "set";
+type MergeKind = "text" | "count" | "doc" | "set";
 
-type CrdtEffect = Infer<typeof crdtEffectValidator>;
+type MergeEffect = Infer<typeof mergeEffectValidator>;
 
 type RevisionCheckpoint = {
   ordinal: number;
@@ -146,7 +147,7 @@ type RevisionCheckpoint = {
   rowId: string;
   snapshots: Array<{
     field: string;
-    kind: CrdtKind;
+    kind: MergeKind;
     bytes: ArrayBuffer;
     hash: string;
   }>;
@@ -169,7 +170,7 @@ type ReplayEnvelope = {
   inserts: InsertRef[];
   schedules: ScheduleRef[];
   uploads: UploadRef[];
-  crdt: CrdtEffect[];
+  merge: MergeEffect[];
   revisionCheckpoints: RevisionCheckpoint[];
 };
 
@@ -188,7 +189,7 @@ type ReadWitness =
       table: string;
       rowId: string;
       plainHash: string;
-      crdt: Array<{
+      merge: Array<{
         field: string;
         epoch: number;
         cursor?: string;
@@ -235,12 +236,12 @@ type SettlementInput = SettlementBase &
 type FailureSettlementInput = Exclude<SettlementInput, { outcome: "applied" }>;
 
 type Settlement = SettlementInput & {
-  crdt: Array<{
+  merge: Array<{
     effectId: string;
     table: string;
     rowId: string;
     field: string;
-    kind: CrdtKind;
+    kind: MergeKind;
     hash: string;
     cursor: string;
   }>;
@@ -258,7 +259,7 @@ type Settlement = SettlementInput & {
 
 type WireSettlement = Settlement;
 
-type CrdtIntentWriter = {
+type MergeIntentWriter = {
   merge: {
     apply(table: string, id: string, field: string, change: { update: ArrayBuffer }): Promise<void>;
   };
@@ -283,7 +284,7 @@ type EmbeddedMutationCtx<DataModel extends GenericDataModel> = Omit<
   GenericMutationCtx<DataModel>,
   "db"
 > & {
-  db: GenericDatabaseWriter<DataModel> & CrdtIntentWriter;
+  db: GenericDatabaseWriter<DataModel> & MergeIntentWriter;
 };
 
 type EmbeddedMutationBuilder<
@@ -299,12 +300,12 @@ type EmbeddedMutationBuilder<
   args?: ArgsValidator;
   returns?: ReturnsValidator;
   /**
-   * The CRDT fields this mutation reads, per table. A field left out is neither materialized on
+   * The merge fields this mutation reads, per table. A field left out is neither materialized on
    * the deployment nor readable by the handler, and its read witness is not verified on push:
    * the handler could not have depended on it. Every declared field still replicates. Omit it to
    * read every declared field.
    */
-  crdt?: QueryCrdtDisclosure;
+  merge?: QueryMergeDisclosure;
   handler: (ctx: EmbeddedMutationCtx<DataModel>, ...args: OneOrZeroArgs) => ReturnValue;
 }) => RegisteredMutation<Visibility, ArgsArrayToObject<OneOrZeroArgs>, ReturnValue>) &
   MutationBuilder<DataModel, Visibility>;
@@ -401,8 +402,8 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
   type Server = ServerDataModel<Schema>;
   const placements = embeddedSchemaMeta(options.schema as ConvexEmbeddedSchema);
   const tableNames = placements.replicatedTables;
-  const crdtFields = schemaCrdtFields(options.schema);
-  const requiredCrdtFields = schemaCrdtFields(options.schema, true);
+  const mergeFields = schemaMergeFields(options.schema);
+  const requiredMergeFields = schemaMergeFields(options.schema, true);
   const analysis = analyzeEmbeddedSchema(options.schema as ConvexEmbeddedSchema);
   const storageIdPaths = new Map(
     Object.entries(analysis.storageIdPaths).map(([table, paths]) => [
@@ -417,8 +418,8 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         queryGeneric,
         options.component,
         tableNames,
-        crdtFields,
-        requiredCrdtFields,
+        mergeFields,
+        requiredMergeFields,
         placements,
         options.manifest,
       ) as EmbeddedQueryBuilder<Replicated, "public">,
@@ -426,8 +427,8 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         mutationGeneric,
         options.component,
         tableNames,
-        crdtFields,
-        requiredCrdtFields,
+        mergeFields,
+        requiredMergeFields,
         storageIdPaths,
         placements,
         options.manifest,
@@ -436,8 +437,8 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         internalQueryGeneric,
         options.component,
         tableNames,
-        crdtFields,
-        requiredCrdtFields,
+        mergeFields,
+        requiredMergeFields,
         placements,
         options.manifest,
       ) as EmbeddedQueryBuilder<Replicated, "internal">,
@@ -445,8 +446,8 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         internalMutationGeneric,
         options.component,
         tableNames,
-        crdtFields,
-        requiredCrdtFields,
+        mergeFields,
+        requiredMergeFields,
         storageIdPaths,
         placements,
         options.manifest,
@@ -470,7 +471,7 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
       >,
     },
     pull: buildPull(options.component, options.manifest),
-    push: buildPush(options.component, tableNames, crdtFields, placements, options.manifest),
+    push: buildPush(options.component, tableNames, mergeFields, placements, options.manifest),
     upload: buildUpload(),
   };
 }
@@ -500,8 +501,8 @@ function buildMutationBuilder<
   base: MutationBuilder<GenericDataModel, Visibility>,
   component: EmbeddedComponent,
   tableNames: string[],
-  crdtFields: Map<string, Map<string, CrdtKind>>,
-  requiredCrdtFields: Map<string, Map<string, CrdtKind>>,
+  mergeFields: Map<string, Map<string, MergeKind>>,
+  requiredMergeFields: Map<string, Map<string, MergeKind>>,
   storageIdPaths: Map<string, CompiledStorageIdPaths>,
   placements: EmbeddedSchemaPlacements,
   manifest?: FunctionManifest,
@@ -510,14 +511,14 @@ function buildMutationBuilder<
   const build = (definition: {
     args?: PropertyValidators | GenericValidator;
     returns?: PropertyValidators | GenericValidator;
-    crdt?: QueryCrdtDisclosure;
+    merge?: QueryMergeDisclosure;
     handler: (ctx: EmbeddedMutationCtx<GenericDataModel>, args: Record<string, unknown>) => unknown;
   }) => {
     const args = asObjectValidator(definition.args ?? {}) as VObject<
       Record<string, unknown>,
       Record<string, GenericValidator>
     >;
-    const disclosure = normalizeDisclosure(definition.crdt, crdtFields);
+    const disclosure = normalizeDisclosure(definition.merge, mergeFields);
     if (Object.hasOwn(args.fields, REPLAY_FIELD)) {
       throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
     }
@@ -531,8 +532,8 @@ function buildMutationBuilder<
         const capture = new WriteCapture(
           ctx.db,
           tableNames,
-          crdtFields,
-          requiredCrdtFields,
+          mergeFields,
+          requiredMergeFields,
           storageIdPaths,
           placements,
           async (rows) => await ctx.runQuery(component.protocol.materialize, { rows }),
@@ -541,7 +542,7 @@ function buildMutationBuilder<
         const metadata = await ctx.meta.getFunctionMetadata();
         const functionName = metadata.name;
         if (metadata.visibility !== "public") {
-          capture.rejectHostedCrdt();
+          capture.rejectHostedMerge();
           return await definition.handler(
             hostedIntentCtx(ctx, capture.db, tableNames, placements, manifest),
             received,
@@ -550,7 +551,7 @@ function buildMutationBuilder<
         const identity = await identityAttributeOf(ctx);
         const replay = received[REPLAY_FIELD] as ReplayEnvelope | undefined;
         if (replay === undefined) {
-          capture.rejectHostedCrdt();
+          capture.rejectHostedMerge();
           return await definition.handler(
             hostedIntentCtx(ctx, capture.db, tableNames, placements, manifest),
             received,
@@ -568,13 +569,13 @@ function buildMutationBuilder<
         const witnessState = await inspectWitnesses(
           ctx,
           tableNames,
-          crdtFields,
+          mergeFields,
           replay.reads,
           placements,
           disclosure,
         );
         const mutationId = replay.mutationId;
-        const effects = new EffectCursor(capture, replay.crdt, crdtFields);
+        const effects = new EffectCursor(capture, replay.merge, mergeFields);
         const schedules = new ScheduleCapture(ctx.scheduler, mutationId, replay.schedules);
         const uploads = new UploadCapture(ctx.storage, mutationId, replay.uploads);
         const db = effects.writer();
@@ -616,9 +617,9 @@ function buildMutationBuilder<
         await revisions.finish();
         const changes = await capture.changes();
         const changedTargets = changes.map(({ table, rowId }) => ({ table, rowId }));
-        const crdtOnlyRows = capture.crdtOnlyRows();
+        const mergeOnlyRows = capture.mergeOnlyRows();
         const authoritative = changes.filter(
-          (change) => !crdtOnlyRows.has(`${change.table}\u0000${change.rowId}`),
+          (change) => !mergeOnlyRows.has(`${change.table}\u0000${change.rowId}`),
         );
         if (replay) {
           const normalizedResult = normalizeMutationResult(
@@ -629,7 +630,7 @@ function buildMutationBuilder<
             uploads.urls(),
             validatorIdReferences(definition.returns, result),
             {},
-            new Map(Array.from(crdtFields, ([table, fields]) => [table, new Set(fields.keys())])),
+            new Map(Array.from(mergeFields, ([table, fields]) => [table, new Set(fields.keys())])),
             validatorIdValues(definition.args, authoredArgs),
           );
           const authoritativeResultHash = await hashValue(normalizedResult);
@@ -674,13 +675,13 @@ function buildMutationBuilder<
                     }
                   : {
                       kind: "ready",
-                      witnesses: witnessState.crdt.filter(
+                      witnesses: witnessState.merge.filter(
                         ({ table, rowId }) => !revisions.hasRestore(table, rowId),
                       ),
                     },
               settlement,
               changes: authoritative,
-              crdt: effects.all(),
+              merge: effects.all(),
               files: await capture.files(),
             },
           })
@@ -695,7 +696,7 @@ function buildMutationBuilder<
     return Object.assign(registered, {
       __embeddedHandler: definition.handler as EmbeddedRegisteredFunction["__embeddedHandler"],
       __embeddedPlacement: "replicated" as const,
-      __embeddedCrdtDisclosure: disclosure,
+      __embeddedMergeDisclosure: disclosure,
     });
   };
   return build as unknown as EmbeddedMutationBuilder<DataModel, Visibility>;
@@ -742,7 +743,7 @@ const replayValidator = v.object({
   reads: v.array(readWitnessValidator),
   schedules: v.array(scheduleRefValidator),
   uploads: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
-  crdt: v.array(crdtEffectValidator),
+  merge: v.array(mergeEffectValidator),
   revisionCheckpoints: v.array(revisionCheckpointValidator),
 });
 
@@ -976,7 +977,7 @@ class RevisionCapture {
         });
   }
 
-  /** The CRDT snapshots the replay carried for its next revision checkpoint, in order. */
+  /** The merge snapshots the replay carried for its next revision checkpoint, in order. */
   private captured(
     operation: RevisionCheckpoint["operation"],
     revision: RevisionExpectation,
@@ -997,10 +998,10 @@ class RevisionCapture {
       throw new Error(`Revision checkpoint ${ordinal} targets the wrong row.`);
     }
     if (revision.deleted && checkpoint.snapshots.length > 0) {
-      throw new Error("A deleted revision cannot carry CRDT checkpoints.");
+      throw new Error("A deleted revision cannot carry merge checkpoints.");
     }
     if (checkpoint.snapshots.length > 1_024) {
-      throw new Error("Revision has too many CRDT fields.");
+      throw new Error("Revision has too many merge fields.");
     }
     const fields = new Set<string>();
     for (const snapshot of checkpoint.snapshots) {
@@ -1203,55 +1204,64 @@ function assertUploadRequest(args: { localStorageId: string; sha256: string; siz
   }
 }
 
-function buildPull(component: EmbeddedComponent, manifest?: FunctionManifest) {
-  return queryGeneric({
-    args: { request: pullRequestValidator },
-    returns: v.union(
+const pullReturnsValidator = v.union(
+  v.object({
+    identity: v.any(),
+    identityKey: v.optional(v.string()),
+    contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
+  }),
+  v.object({
+    members: v.array(v.object({ table: v.string(), rowId: v.string() })),
+    changes: v.array(pullChangeValidator),
+    merge: v.array(pullMergeValidator),
+    result: v.any(),
+    resultRows: v.array(resultRowValidator),
+  }),
+  v.object({
+    checkpoint: mergeCheckpointManifestValidator,
+    chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.string() })),
+    effects: v.array(
       v.object({
-        identity: v.any(),
-        identityKey: v.optional(v.string()),
-        contractId: v.literal(CURRENT_WIRE_CONTRACT_ID),
-      }),
-      v.object({
-        members: v.array(v.object({ table: v.string(), rowId: v.string() })),
-        changes: v.array(pullChangeValidator),
-        crdt: v.array(pullCrdtValidator),
-        result: v.any(),
-        resultRows: v.array(resultRowValidator),
-      }),
-      v.object({
-        checkpoint: crdtCheckpointManifestValidator,
-        chunks: v.array(v.object({ ordinal: v.number(), bytes: v.bytes(), hash: v.string() })),
-        effects: v.array(
-          v.object({
-            effectId: v.string(),
-            cursor: v.string(),
-            bytes: v.bytes(),
-            hash: v.string(),
-          }),
-        ),
-        continueCursor: v.union(v.string(), v.null()),
-        isDone: v.boolean(),
-      }),
-      v.object({
-        effects: v.array(
-          v.object({
-            effectId: v.string(),
-            cursor: v.string(),
-            bytes: v.bytes(),
-            hash: v.string(),
-          }),
-        ),
-        continueCursor: v.union(v.string(), v.null()),
-        isDone: v.boolean(),
-      }),
-      v.object({ kind: v.literal("stale") }),
-      v.object({
-        found: v.boolean(),
-        cursor: v.union(v.string(), v.null()),
-        isDone: v.boolean(),
+        effectId: v.string(),
+        cursor: v.string(),
+        bytes: v.bytes(),
+        hash: v.string(),
       }),
     ),
+    continueCursor: v.union(v.string(), v.null()),
+    isDone: v.boolean(),
+  }),
+  v.object({
+    effects: v.array(
+      v.object({
+        effectId: v.string(),
+        cursor: v.string(),
+        bytes: v.bytes(),
+        hash: v.string(),
+      }),
+    ),
+    continueCursor: v.union(v.string(), v.null()),
+    isDone: v.boolean(),
+  }),
+  v.object({ kind: v.literal("stale") }),
+  v.object({
+    found: v.boolean(),
+    cursor: v.union(v.string(), v.null()),
+    isDone: v.boolean(),
+  }),
+);
+
+function buildPull(
+  component: EmbeddedComponent,
+  manifest?: FunctionManifest,
+): RegisteredQuery<
+  "public",
+  { request: Infer<typeof pullRequestValidator> },
+  Infer<typeof pullReturnsValidator>
+> {
+  return queryGeneric({
+    args: { request: pullRequestValidator },
+    returns: pullReturnsValidator,
     handler: async (ctx, { request: args }) => {
       if (args.kind === "identity") {
         const contractId = selectWireContractId(args.contractIds);
@@ -1298,7 +1308,7 @@ function buildPull(component: EmbeddedComponent, manifest?: FunctionManifest) {
         args.args,
       );
       if (args.kind === "checkpoint") {
-        if (!replicatedCrdtRow(rows, args)) return { kind: "stale" as const };
+        if (!replicatedMergeRow(rows, args)) return { kind: "stale" as const };
         return await ctx.runQuery(component.protocol.checkpointRead, {
           table: args.table,
           rowId: args.rowId,
@@ -1309,7 +1319,7 @@ function buildPull(component: EmbeddedComponent, manifest?: FunctionManifest) {
         });
       }
       if (args.kind === "causal") {
-        if (!replicatedCrdtRow(rows, args)) return { kind: "stale" as const };
+        if (!replicatedMergeRow(rows, args)) return { kind: "stale" as const };
         return await ctx.runQuery(component.protocol.causalRead, {
           table: args.table,
           rowId: args.rowId,
@@ -1402,7 +1412,7 @@ function jsonPointerSegments(pointer: string): string[] {
 function buildPush(
   component: EmbeddedComponent,
   tableNames: string[],
-  crdtFields: Map<string, Map<string, CrdtKind>>,
+  mergeFields: Map<string, Map<string, MergeKind>>,
   placements: EmbeddedSchemaPlacements,
   manifest?: FunctionManifest,
 ) {
@@ -1436,7 +1446,7 @@ function buildPush(
           randomSeed: args.randomSeed,
           schedules: args.schedules,
           uploads: args.uploads,
-          crdt: args.crdt,
+          merge: args.merge,
           revisionCheckpoints: args.revisionCheckpoints,
           afterImages: args.afterImages,
         });
@@ -1465,7 +1475,7 @@ function buildPush(
           inserts: args.inserts,
           schedules: args.schedules,
           uploads: args.uploads,
-          crdt: args.crdt,
+          merge: args.merge,
           revisionCheckpoints: args.revisionCheckpoints,
         };
 
@@ -1489,20 +1499,20 @@ function buildPush(
             });
           }
           return encodeSettlement(
-            withCarriedEffectRows(args.crdt, normalizeSettlement(result.settlement)),
+            withCarriedEffectRows(args.merge, normalizeSettlement(result.settlement)),
           );
         } catch (error) {
           const duplicate = duplicateSettlement(error);
           if (duplicate !== null) {
             return encodeSettlement(
               withCarriedEffectRows(
-                args.crdt,
+                args.merge,
                 normalizeSettlement(
                   await refreshAppliedSettlement(
                     ctx,
                     duplicate,
                     tableNames,
-                    crdtFields,
+                    mergeFields,
                     placements,
                   ),
                 ),
@@ -1530,7 +1540,7 @@ function buildPush(
             ctx,
             targets,
             tableNames,
-            crdtFields,
+            mergeFields,
             placements,
           );
           const targetKeys = new Set(targets.map(({ table, rowId }) => `${table}\u0000${rowId}`));
@@ -1542,7 +1552,7 @@ function buildPush(
                     targetKeys.has(`${candidate.table}\u0000${candidate.rowId}`),
                   ),
                   changes,
-                  crdtFields,
+                  mergeFields,
                 );
           const settlement = failureSettlement(args.mutationId, failure.code, failure.reason);
           return encodeSettlement(
@@ -1599,11 +1609,11 @@ function withCarriedEffectRows(
   carried: Array<{ effectId: string; rowId: string }>,
   settlement: Settlement,
 ): Settlement {
-  if (carried.length === 0 || (settlement.crdt?.length ?? 0) === 0) return settlement;
+  if (carried.length === 0 || (settlement.merge?.length ?? 0) === 0) return settlement;
   const rows = new Map(carried.map((effect) => [effect.effectId, effect.rowId]));
   return {
     ...settlement,
-    crdt: settlement.crdt.map((effect) => ({
+    merge: settlement.merge.map((effect) => ({
       ...effect,
       rowId: rows.get(effect.effectId) ?? effect.rowId,
     })),
@@ -1718,7 +1728,7 @@ class WriteCapture implements Projection {
     }
   >();
   private readonly insertOrder: Array<{ table: string; id: string }> = [];
-  private readonly initialCrdt = new Map<string, Map<string, unknown>>();
+  private readonly initialMerge = new Map<string, Map<string, unknown>>();
   private readonly materialized = new Map<string, GenericDocument>();
   private readonly restoreGrants = new Map<string, RevisionExpectation>();
   private hostedOnly = false;
@@ -1727,14 +1737,14 @@ class WriteCapture implements Projection {
   constructor(
     private readonly real: HostedWriter,
     private readonly tableNames: string[],
-    private readonly crdtFields: Map<string, Map<string, CrdtKind>>,
-    private readonly requiredCrdtFields: Map<string, Map<string, CrdtKind>>,
+    private readonly mergeFields: Map<string, Map<string, MergeKind>>,
+    private readonly requiredMergeFields: Map<string, Map<string, MergeKind>>,
     private readonly storageIdPaths: Map<string, CompiledStorageIdPaths>,
     readonly placements: EmbeddedSchemaPlacements,
     private readonly hydrate: (
       rows: Array<{ table: string; rowId: string; fields: string[] }>,
     ) => Promise<Array<{ table: string; rowId: string; values: GenericDocument }>>,
-    private readonly disclosure?: QueryCrdtDisclosure,
+    private readonly disclosure?: QueryMergeDisclosure,
   ) {
     this.db = new CapturedWriter(this, real);
   }
@@ -1747,22 +1757,22 @@ class WriteCapture implements Projection {
     return this.insertOrder.some((insert) => insert.table === table && insert.id === id);
   }
 
-  withInitialCrdt<T extends Record<string, unknown>>(table: string, id: string, row: T): T {
-    const initial = this.initialCrdt.get(`${table}\u0000${id}`);
+  withInitialMerge<T extends Record<string, unknown>>(table: string, id: string, row: T): T {
+    const initial = this.initialMerge.get(`${table}\u0000${id}`);
     if (!initial) return row;
     const merged: T = { ...row };
     for (const [field, value] of initial) assignFieldPath(merged, field, value);
     return merged;
   }
 
-  rejectHostedCrdt(): void {
+  rejectHostedMerge(): void {
     this.hostedOnly = true;
   }
 
-  private assertHostedCrdtInsert(table: string, value: unknown): void {
+  private assertHostedMergeInsert(table: string, value: unknown): void {
     if (!this.hostedOnly) return;
     if (value === null || typeof value !== "object" || Array.isArray(value)) return;
-    const declared = this.crdtFields.get(table);
+    const declared = this.mergeFields.get(table);
     if (!declared) return;
     for (const field of declared.keys()) {
       if (readField(value, field) === undefined) continue;
@@ -1803,14 +1813,14 @@ class WriteCapture implements Projection {
           table: touched.table,
           rowId: touched.id,
           fields: wire,
-          contentHash: await hashDocument(wire, this.crdtFields.get(touched.table)?.keys()),
+          contentHash: await hashDocument(wire, this.mergeFields.get(touched.table)?.keys()),
         });
       }
     }
     return changes;
   }
 
-  crdtOnlyRows(): Set<string> {
+  mergeOnlyRows(): Set<string> {
     const keys = new Set<string>();
     for (const touched of this.touched.values()) {
       if (!touched.plain) keys.add(`${touched.table}\u0000${touched.id}`);
@@ -1820,7 +1830,7 @@ class WriteCapture implements Projection {
 
   initializers(): Array<{ table: string; rowId: string; field: string; value: unknown }> {
     const result: Array<{ table: string; rowId: string; field: string; value: unknown }> = [];
-    for (const [row, fields] of this.initialCrdt) {
+    for (const [row, fields] of this.initialMerge) {
       const [table, rowId] = row.split("\u0000");
       for (const [field, value] of fields)
         result.push({ table: table!, rowId: rowId!, field, value });
@@ -1828,7 +1838,7 @@ class WriteCapture implements Projection {
     return result;
   }
 
-  async writeCrdt(effect: CrdtEffect): Promise<void> {
+  async writeMerge(effect: MergeEffect): Promise<void> {
     await this.track(effect.table, effect.rowId, false);
   }
 
@@ -1857,9 +1867,9 @@ class WriteCapture implements Projection {
   async insert(table: string, value: GenericDocument): Promise<GenericId<string>> {
     assertReplicatedTable(this.tableNames, table);
     this.assertReplicatedWrite(table, value);
-    this.assertHostedCrdtInsert(table, value);
+    this.assertHostedMergeInsert(table, value);
     const id = await this.real.insert(table, this.plainValue(table, value));
-    this.recordInitialCrdt(table, id, value);
+    this.recordInitialMerge(table, id, value);
     this.trackInserted(table, id);
     this.insertOrder.push({ table, id });
     return id;
@@ -1885,7 +1895,7 @@ class WriteCapture implements Projection {
     await this.track(table, id, true);
     const replaced = restore
       ? value
-      : this.withPreservedRemoteCrdt(table, value, await this.real.get(table, id));
+      : this.withPreservedRemoteMerge(table, value, await this.real.get(table, id));
     await this.real.replace(table, id, this.plainValue(table, replaced));
     if (restore) this.restoreGrants.delete(`${table}\u0000${id}`);
   }
@@ -1932,12 +1942,12 @@ class WriteCapture implements Projection {
   }
 
   private assertPlain(table: string, value: PatchValue<GenericDocument>): void {
-    const declared = this.crdtFields.get(table);
+    const declared = this.mergeFields.get(table);
     if (!declared) return;
     for (const field of Object.keys(value)) {
       if (declared.has(field)) {
         throw new ConvexError({
-          code: "EMBEDDED_CRDT_WRITE",
+          code: "EMBEDDED_MERGE_WRITE",
           message: `Use ctx.db.${declared.get(field)} intent methods for ${table}.${field}.`,
         });
       }
@@ -1945,14 +1955,14 @@ class WriteCapture implements Projection {
   }
 
   private plainValue<T extends PatchValue<GenericDocument>>(table: string, value: T): T {
-    const fields = this.crdtFields.get(table);
+    const fields = this.mergeFields.get(table);
     if (!fields || fields.size === 0) return value;
     const plain: T = { ...value };
     for (const field of fields.keys()) assignFieldPath(plain, field, DELETE_FIELD);
     return plain;
   }
 
-  private withPreservedRemoteCrdt(
+  private withPreservedRemoteMerge(
     table: string,
     value: GenericDocument,
     current: GenericDocument | null,
@@ -1965,20 +1975,20 @@ class WriteCapture implements Projection {
     return { ...value, ...preserved };
   }
 
-  private recordInitialCrdt(table: string, id: string, value: GenericDocument): void {
-    const declared = this.crdtFields.get(table);
+  private recordInitialMerge(table: string, id: string, value: GenericDocument): void {
+    const declared = this.mergeFields.get(table);
     if (!declared) return;
     const initial = new Map<string, unknown>();
     for (const [field, kind] of declared) {
       const initialValue = readField(value, field);
       if (
         initialValue !== undefined &&
-        canonicalJson(initialValue) !== canonicalJson(emptyCrdtValue(kind))
+        canonicalJson(initialValue) !== canonicalJson(emptyMergeValue(kind))
       ) {
         initial.set(field, initialValue);
       }
     }
-    if (initial.size > 0) this.initialCrdt.set(`${table}\u0000${id}`, initial);
+    if (initial.size > 0) this.initialMerge.set(`${table}\u0000${id}`, initial);
   }
 
   private assertReplicatedWrite(table: string, value: PatchValue<GenericDocument>): void {
@@ -1995,7 +2005,7 @@ class WriteCapture implements Projection {
   async project(table: string, value: GenericDocument | null): Promise<GenericDocument | null> {
     if (value === null) return null;
     const projected = projectWireDoc(this.placements, table, value);
-    const fields = this.crdtFields.get(table);
+    const fields = this.mergeFields.get(table);
     if (!fields || fields.size === 0) return projected;
     const id = projected._id;
     if (typeof id !== "string") return projected;
@@ -2004,7 +2014,7 @@ class WriteCapture implements Projection {
     const overlay = disclosed.length === 0 ? {} : await this.overlay(table, id, disclosed);
     return guardDisclosure(
       table,
-      this.withInitialCrdt(table, id, { ...projected, ...overlay }),
+      this.withInitialMerge(table, id, { ...projected, ...overlay }),
       declared,
       disclosed,
     );
@@ -2015,7 +2025,10 @@ class WriteCapture implements Projection {
     const memo = this.materialized.get(key);
     if (memo !== undefined) return memo;
     const [hydrated] = await this.hydrate([{ table, rowId: id, fields }]);
-    const values = withEmptyCrdtValues(this.requiredCrdtFields.get(table), hydrated?.values ?? {});
+    const values = withEmptyMergeValues(
+      this.requiredMergeFields.get(table),
+      hydrated?.values ?? {},
+    );
     this.materialized.set(key, values);
     return values;
   }
@@ -2300,7 +2313,7 @@ function hostedIntentCtx<DataModel extends GenericDataModel>(
     throw new ConvexError({
       code: "EMBEDDED_UNSUPPORTED",
       message:
-        "A direct hosted call to a mutation that executes a CRDT intent method fails unless it carries an Embedded-generated effect.",
+        "A direct hosted call to a mutation that executes a merge intent method fails unless it carries an Embedded-generated effect.",
     });
   };
   const db = Object.assign(projectedDb, {
@@ -2308,7 +2321,7 @@ function hostedIntentCtx<DataModel extends GenericDataModel>(
     merge: { apply: reject },
     set: { add: reject, delete: reject },
     text: { splice: reject },
-  }) as GenericDatabaseWriter<DataModel> & CrdtIntentWriter;
+  }) as GenericDatabaseWriter<DataModel> & MergeIntentWriter;
   return {
     ...ctx,
     db,
@@ -2389,16 +2402,16 @@ function projectRevisionExpectation(
 class EffectCursor {
   private index = 0;
   private initialized = 0;
-  private readonly initializerEffects: CrdtEffect[];
-  private readonly intentEffects: CrdtEffect[];
+  private readonly initializerEffects: MergeEffect[];
+  private readonly intentEffects: MergeEffect[];
   private readonly rowBindings = new Map<string, string>();
   private readonly boundRows = new Set<string>();
   private readonly operated = new Set<string>();
 
   constructor(
     private readonly capture: WriteCapture,
-    private readonly effects: CrdtEffect[],
-    private readonly crdtFields: Map<string, Map<string, CrdtKind>>,
+    private readonly effects: MergeEffect[],
+    private readonly mergeFields: Map<string, Map<string, MergeKind>>,
   ) {
     const boundary = effects.findIndex((effect) => !isInitializeEffect(effect));
     const split = boundary === -1 ? effects.length : boundary;
@@ -2406,13 +2419,13 @@ class EffectCursor {
     this.intentEffects = effects.slice(split);
     if (this.intentEffects.some(isInitializeEffect)) {
       throw new ConvexError({
-        code: "EMBEDDED_CRDT_EFFECT",
-        message: "CRDT seed initializers must precede every operation effect.",
+        code: "EMBEDDED_MERGE_EFFECT",
+        message: "merge seed initializers must precede every operation effect.",
       });
     }
   }
 
-  all(): CrdtEffect[] {
+  all(): MergeEffect[] {
     return this.effects.map((effect) => this.hosted(effect));
   }
 
@@ -2435,7 +2448,7 @@ class EffectCursor {
       const rows = pending.get(effect.table) ?? [];
       const bound = this.rowBindings.get(effect.rowId);
       const row = bound === undefined ? rows[0] : rows.find((entry) => entry.rowId === bound);
-      const kind = this.crdtFields.get(effect.table)?.get(effect.field);
+      const kind = this.mergeFields.get(effect.table)?.get(effect.field);
       if (
         !row ||
         !kind ||
@@ -2447,20 +2460,20 @@ class EffectCursor {
         !this.bindRow(effect, effect.table, row.rowId)
       ) {
         throw new ConvexError({
-          code: "EMBEDDED_CRDT_EFFECT",
-          message: "CRDT initializer does not match its logical insert value.",
+          code: "EMBEDDED_MERGE_EFFECT",
+          message: "merge initializer does not match its logical insert value.",
         });
       }
       row.fields.delete(effect.field);
       if (row.fields.size === 0) rows.splice(rows.indexOf(row), 1);
       this.initialized += 1;
-      await this.capture.writeCrdt(this.hosted(effect));
+      await this.capture.writeMerge(this.hosted(effect));
     }
     for (const rows of pending.values()) {
       if (rows.length > 0) {
         throw new ConvexError({
-          code: "EMBEDDED_CRDT_EFFECT",
-          message: "A collaborative insert carried no CRDT initializer for one of its fields.",
+          code: "EMBEDDED_MERGE_EFFECT",
+          message: "A collaborative insert carried no merge initializer for one of its fields.",
         });
       }
     }
@@ -2472,18 +2485,18 @@ class EffectCursor {
       this.initialized !== this.initializerEffects.length
     ) {
       throw new ConvexError({
-        code: "EMBEDDED_CRDT_EFFECT",
-        message: "Mutation did not consume every carried CRDT effect.",
+        code: "EMBEDDED_MERGE_EFFECT",
+        message: "Mutation did not consume every carried merge effect.",
       });
     }
   }
 
-  private hosted(effect: CrdtEffect): CrdtEffect {
+  private hosted(effect: MergeEffect): MergeEffect {
     const rowId = this.rowBindings.get(effect.rowId);
     return rowId === undefined ? effect : { ...effect, rowId };
   }
 
-  private bindRow(effect: CrdtEffect, table: string, hostedRowId: string): boolean {
+  private bindRow(effect: MergeEffect, table: string, hostedRowId: string): boolean {
     if (effect.rowId === hostedRowId) return true;
     const bound = this.rowBindings.get(effect.rowId);
     if (bound !== undefined) return bound === hostedRowId;
@@ -2496,11 +2509,11 @@ class EffectCursor {
   }
 
   private async consume(
-    kind: CrdtKind,
+    kind: MergeKind,
     table: string,
     id: string,
     field: string,
-    intent: CrdtEffect["intent"],
+    intent: MergeEffect["intent"],
     seed?: unknown,
   ): Promise<void> {
     const effect = this.intentEffects[this.index++];
@@ -2512,8 +2525,8 @@ class EffectCursor {
       !this.bindRow(effect, table, id)
     ) {
       throw new ConvexError({
-        code: "EMBEDDED_CRDT_EFFECT",
-        message: "Missing, reordered, or mismatched CRDT effect.",
+        code: "EMBEDDED_MERGE_EFFECT",
+        message: "Missing, reordered, or mismatched merge effect.",
       });
     }
     const carried = effect.intent as { seed?: unknown };
@@ -2521,8 +2534,8 @@ class EffectCursor {
       carried.seed === undefined || seed === undefined ? intent : { ...intent, seed };
     if (canonicalJson(effect.intent) !== canonicalJson(authorized)) {
       throw new ConvexError({
-        code: "EMBEDDED_CRDT_EFFECT",
-        message: "CRDT effect intent does not match the application-authorized operation.",
+        code: "EMBEDDED_MERGE_EFFECT",
+        message: "merge effect intent does not match the application-authorized operation.",
       });
     }
     if (
@@ -2531,23 +2544,23 @@ class EffectCursor {
       effect.hash !== (await bytesHash(effect.payload))
     ) {
       throw new ConvexError({
-        code: "EMBEDDED_CRDT_EFFECT",
-        message: "CRDT effect identity or causal bytes are invalid.",
+        code: "EMBEDDED_MERGE_EFFECT",
+        message: "merge effect identity or causal bytes are invalid.",
       });
     }
     this.operated.add(`${table}\u0000${id}\u0000${field}`);
-    await this.capture.writeCrdt(this.hosted(effect));
+    await this.capture.writeMerge(this.hosted(effect));
   }
 
   private async current(table: string, id: string): Promise<Record<string, unknown> | null> {
     return rowById(this.capture.db, table, id);
   }
 
-  writer(): GenericDatabaseWriter<GenericDataModel> & CrdtIntentWriter {
+  writer(): GenericDatabaseWriter<GenericDataModel> & MergeIntentWriter {
     return Object.assign(this.capture.db, {
       count: {
         add: async (table: string, id: string, field: string, delta: number) => {
-          assertIntentField(table, field, "count", this.crdtFields.get(table)?.get(field));
+          assertIntentField(table, field, "count", this.mergeFields.get(table)?.get(field));
           assertFiniteDelta(table, field, delta);
           const row = await this.current(table, id);
           const decision = validateCountAdd(table, id, field, row, delta);
@@ -2569,17 +2582,17 @@ class EffectCursor {
           field: string,
           change: { update: ArrayBuffer },
         ) => {
-          const kind = this.crdtFields.get(table)?.get(field);
+          const kind = this.mergeFields.get(table)?.get(field);
           if (kind === undefined)
-            throw new Error(`${table}.${field} is not an embedded CRDT field`);
+            throw new Error(`${table}.${field} is not an embedded merge field`);
           if (!(await this.current(table, id))) {
             throw new Error(`merge.apply: document not found: ${id}`);
           }
           const effect = this.intentEffects[this.index];
           if (effect === undefined || !bytesEqual(effect.payload, change.update)) {
             throw new ConvexError({
-              code: "EMBEDDED_CRDT_EFFECT",
-              message: "Update bytes do not match the carried CRDT effect.",
+              code: "EMBEDDED_MERGE_EFFECT",
+              message: "Update bytes do not match the carried merge effect.",
             });
           }
           await this.consume(kind, table, id, field, {
@@ -2590,7 +2603,7 @@ class EffectCursor {
       },
       set: {
         add: async (table: string, id: string, field: string, value: unknown) => {
-          assertIntentField(table, field, "set", this.crdtFields.get(table)?.get(field));
+          assertIntentField(table, field, "set", this.mergeFields.get(table)?.get(field));
           const members = validateSetField(
             "set.add",
             table,
@@ -2601,7 +2614,7 @@ class EffectCursor {
           await this.consume("set", table, id, field, { op: "add", value }, members);
         },
         delete: async (table: string, id: string, field: string, value: unknown) => {
-          assertIntentField(table, field, "set", this.crdtFields.get(table)?.get(field));
+          assertIntentField(table, field, "set", this.mergeFields.get(table)?.get(field));
           const members = validateSetField(
             "set.delete",
             table,
@@ -2619,7 +2632,7 @@ class EffectCursor {
           field: string,
           change: { delete: number; index: number; insert: string; base?: string },
         ) => {
-          assertIntentField(table, field, "text", this.crdtFields.get(table)?.get(field));
+          assertIntentField(table, field, "text", this.mergeFields.get(table)?.get(field));
           const source = validateTextSplice(
             table,
             id,
@@ -2642,7 +2655,7 @@ class EffectCursor {
   }
 }
 
-function isInitializeEffect(effect: CrdtEffect): boolean {
+function isInitializeEffect(effect: MergeEffect): boolean {
   return effect.intent.op === "initialize";
 }
 
@@ -2659,16 +2672,16 @@ function bytesEqual(left: ArrayBuffer, right: ArrayBuffer): boolean {
 async function inspectWitnesses(
   ctx: GenericMutationCtx<GenericDataModel>,
   tableNames: string[],
-  crdtFields: Map<string, Map<string, CrdtKind>>,
+  mergeFields: Map<string, Map<string, MergeKind>>,
   witnesses: ReadWitness[],
   placements: EmbeddedSchemaPlacements,
-  disclosure?: QueryCrdtDisclosure,
+  disclosure?: QueryMergeDisclosure,
 ): Promise<{
   conflict: boolean;
   conflicts: Array<{ table: string; rowId: string }>;
   /** What the first conflicting witness saw against what the deployment holds, for the settlement. */
   reason?: string;
-  crdt: Array<{
+  merge: Array<{
     table: string;
     rowId: string;
     field: string;
@@ -2691,7 +2704,7 @@ async function inspectWitnesses(
   const conflicts: Array<{ table: string; rowId: string }> = [];
   let conflict = false;
   let reason: string | undefined;
-  const crdt: Array<{
+  const merge: Array<{
     table: string;
     rowId: string;
     field: string;
@@ -2713,7 +2726,7 @@ async function inspectWitnesses(
     const serverCurrent = await rowById(ctx.db, witness.table, witness.rowId);
     const current =
       serverCurrent === null ? null : projectWireDoc(placements, witness.table, serverCurrent);
-    const currentHash = await hashDocument(current, crdtFields.get(witness.table)?.keys());
+    const currentHash = await hashDocument(current, mergeFields.get(witness.table)?.keys());
     if (witness.plainHash !== currentHash) {
       conflict = true;
       conflicts.push({ table: witness.table, rowId: witness.rowId });
@@ -2728,18 +2741,18 @@ async function inspectWitnesses(
     // every concurrent write to that field.
     const disclosed = new Set(
       disclosedFields(disclosure, witness.table, [
-        ...(crdtFields.get(witness.table)?.keys() ?? []),
+        ...(mergeFields.get(witness.table)?.keys() ?? []),
       ]),
     );
-    for (const field of witness.crdt) {
-      if (crdtFields.get(witness.table)?.has(field.field) !== true) {
+    for (const field of witness.merge) {
+      if (mergeFields.get(witness.table)?.has(field.field) !== true) {
         throw new ConvexError({
           code: "EMBEDDED_READ_WITNESS",
-          message: "Point witness addresses an undeclared CRDT field.",
+          message: "Point witness addresses an undeclared merge field.",
         });
       }
       if (!disclosed.has(field.field)) continue;
-      crdt.push({
+      merge.push({
         table: witness.table,
         rowId: witness.rowId,
         ...field,
@@ -2747,10 +2760,10 @@ async function inspectWitnesses(
       });
     }
   }
-  if (crdt.length > MAX_CRDT_WITNESSES) {
+  if (merge.length > MAX_MERGE_WITNESSES) {
     throw new ConvexError({
       code: "EMBEDDED_READ_WITNESS",
-      message: `A mutation may carry at most ${MAX_CRDT_WITNESSES} CRDT read witnesses; this one carries ${crdt.length}. Read fewer collaborative fields per mutation, or split it into several mutations.`,
+      message: `A mutation may carry at most ${MAX_MERGE_WITNESSES} merge read witnesses; this one carries ${merge.length}. Read fewer collaborative fields per mutation, or split it into several mutations.`,
     });
   }
   const ranges = witnesses.filter(
@@ -2797,7 +2810,7 @@ async function inspectWitnesses(
             const wire = projectWireDoc(placements, witness.table, row);
             return {
               id: wire._id,
-              hash: await hashDocument(wire, crdtFields.get(witness.table)?.keys()),
+              hash: await hashDocument(wire, mergeFields.get(witness.table)?.keys()),
             };
           }),
         );
@@ -2818,7 +2831,7 @@ async function inspectWitnesses(
     conflict,
     conflicts,
     ...(reason === undefined ? {} : { reason }),
-    crdt,
+    merge,
     unsupported,
     verifiedPoints,
   };
@@ -3005,7 +3018,7 @@ async function authoritativeChanges(
   ctx: GenericMutationCtx<GenericDataModel>,
   targets: Array<{ table: string; rowId: string }>,
   tableNames: string[],
-  crdtFields: Map<string, Map<string, CrdtKind>>,
+  mergeFields: Map<string, Map<string, MergeKind>>,
   placements: EmbeddedSchemaPlacements,
 ) {
   if (targets.length > MAX_TRACKED_ROWS) {
@@ -3030,7 +3043,7 @@ async function authoritativeChanges(
         table,
         rowId,
         fields: wire,
-        contentHash: await hashDocument(wire, crdtFields.get(table)?.keys()),
+        contentHash: await hashDocument(wire, mergeFields.get(table)?.keys()),
       });
     }
   }
@@ -3053,7 +3066,7 @@ async function refreshAppliedSettlement(
   ctx: GenericMutationCtx<GenericDataModel>,
   settlement: Settlement,
   tableNames: string[],
-  crdtFields: Map<string, Map<string, CrdtKind>>,
+  mergeFields: Map<string, Map<string, MergeKind>>,
   placements: EmbeddedSchemaPlacements,
 ): Promise<Settlement> {
   if (settlement.outcome !== "applied") {
@@ -3063,10 +3076,13 @@ async function refreshAppliedSettlement(
     settlement.authoritative.map(({ table, rowId }) => `${table}\u0000${rowId}`),
   );
   const targets = uniqueTargets(
-    [...settlement.authoritative, ...settlement.crdt].map(({ table, rowId }) => ({ table, rowId })),
+    [...settlement.authoritative, ...settlement.merge].map(({ table, rowId }) => ({
+      table,
+      rowId,
+    })),
   );
   if (targets.length === 0) return settlement;
-  const current = await authoritativeChanges(ctx, targets, tableNames, crdtFields, placements);
+  const current = await authoritativeChanges(ctx, targets, tableNames, mergeFields, placements);
   return {
     ...settlement,
     authoritative: current
@@ -3081,7 +3097,7 @@ async function refreshAppliedSettlement(
 async function divergentRevisionCandidates(
   candidates: RevisionCandidate[],
   authoritative: Awaited<ReturnType<typeof authoritativeChanges>>,
-  crdtFields: Map<string, Map<string, CrdtKind>>,
+  mergeFields: Map<string, Map<string, MergeKind>>,
 ): Promise<RevisionCandidate[]> {
   const current = new Map(
     authoritative.map((change) => [`${change.table}\u0000${change.rowId}`, change]),
@@ -3095,7 +3111,7 @@ async function divergentRevisionCandidates(
     }
     if (
       change?.op !== "put" ||
-      (await hashDocument(candidate.value, crdtFields.get(candidate.table)?.keys())) !==
+      (await hashDocument(candidate.value, mergeFields.get(candidate.table)?.keys())) !==
         change.contentHash
     ) {
       divergent.push(candidate);
@@ -3111,7 +3127,7 @@ function replayFailureMessage(
     return "An authoritative plain read changed after the local mutation ran.";
   }
   if (code === "EMBEDDED_REBASE") {
-    return "An authoritative CRDT dependency advanced after the local mutation ran.";
+    return "An authoritative merge dependency advanced after the local mutation ran.";
   }
   if (code === "EMBEDDED_DIVERGENCE") {
     return "The authoritative mutation result diverged from the local mutation result.";

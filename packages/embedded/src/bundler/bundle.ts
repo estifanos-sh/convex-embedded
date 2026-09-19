@@ -199,7 +199,7 @@ export interface EmbeddedFunctionManifestEntry {
   kind: EmbeddedFunctionKind;
   placement: FunctionPlacement;
   visibility: EmbeddedFunctionVisibility;
-  crdt?: DisclosureMap;
+  merge?: DisclosureMap;
 }
 
 /** Canonical device-callable function registrations, keyed by module and export name. */
@@ -858,7 +858,7 @@ function findCallEnd(code: string, start: number): number {
 }
 
 function readCanonicalDisclosure(args: string): DisclosureMap | undefined {
-  const object = /(?:^|[,\s])crdt\s*:\s*\{([^{}]*)\}/s.exec(args)?.[1];
+  const object = /(?:^|[,\s])merge\s*:\s*\{([^{}]*)\}/s.exec(args)?.[1];
   if (object === undefined) return undefined;
   const disclosure: Record<string, readonly string[]> = {};
   for (const table of object.matchAll(/([$A-Z_a-z][$\w]*)\s*:\s*\[([^\]]*)\]/g)) {
@@ -889,7 +889,7 @@ function readCanonicalEntries(source: string): Record<string, EmbeddedFunctionMa
             : "mutation",
       placement: placement as FunctionPlacement,
       visibility: builder.startsWith("internal") ? "internal" : "public",
-      ...(disclosure === undefined ? {} : { crdt: disclosure }),
+      ...(disclosure === undefined ? {} : { merge: disclosure }),
     };
   }
   return entries;

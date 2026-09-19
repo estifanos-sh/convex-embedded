@@ -85,17 +85,17 @@ pub trait RemoteStore {
         &self,
         settlement: &RemoteSettlementWrite,
     ) -> Result<RemoteSettlementWriteResult, StorageError>;
-    fn crdt_manifest_read(
+    fn merge_manifest_read(
         &self,
         table: &str,
         id: &str,
         field: &str,
-    ) -> Result<Option<storage::CrdtFieldManifest>, StorageError>;
-    fn crdt_materialize_read(
+    ) -> Result<Option<storage::MergeFieldManifest>, StorageError>;
+    fn merge_materialize_read(
         &self,
         table: &str,
         id: &str,
-    ) -> Result<Vec<storage::CrdtMaterialization>, StorageError>;
+    ) -> Result<Vec<storage::MergeMaterialization>, StorageError>;
     fn remote_page_write(&self, pull: RemotePageWrite) -> RemoteStoreFuture<RemotePageWriteResult>;
     fn remote_subscription_delete_queue(
         &self,
@@ -270,20 +270,20 @@ impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
         storage::EmbeddedStore::remote_settlement_write(self, settlement)
     }
-    fn crdt_manifest_read(
+    fn merge_manifest_read(
         &self,
         table: &str,
         id: &str,
         field: &str,
-    ) -> Result<Option<storage::CrdtFieldManifest>, StorageError> {
-        storage::EmbeddedStore::crdt_manifest_read(self, table, id, field)
+    ) -> Result<Option<storage::MergeFieldManifest>, StorageError> {
+        storage::EmbeddedStore::merge_manifest_read(self, table, id, field)
     }
-    fn crdt_materialize_read(
+    fn merge_materialize_read(
         &self,
         table: &str,
         id: &str,
-    ) -> Result<Vec<storage::CrdtMaterialization>, StorageError> {
-        storage::EmbeddedStore::crdt_materialize_read(self, table, id, &[])
+    ) -> Result<Vec<storage::MergeMaterialization>, StorageError> {
+        storage::EmbeddedStore::merge_materialize_read(self, table, id, &[])
     }
     #[cfg(not(target_arch = "wasm32"))]
     fn remote_page_write(&self, pull: RemotePageWrite) -> RemoteStoreFuture<RemotePageWriteResult> {
@@ -432,20 +432,20 @@ impl<S: RemoteStore + ?Sized> RemoteStore for Box<S> {
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
         self.as_ref().remote_settlement_write(settlement)
     }
-    fn crdt_manifest_read(
+    fn merge_manifest_read(
         &self,
         table: &str,
         id: &str,
         field: &str,
-    ) -> Result<Option<storage::CrdtFieldManifest>, StorageError> {
-        self.as_ref().crdt_manifest_read(table, id, field)
+    ) -> Result<Option<storage::MergeFieldManifest>, StorageError> {
+        self.as_ref().merge_manifest_read(table, id, field)
     }
-    fn crdt_materialize_read(
+    fn merge_materialize_read(
         &self,
         table: &str,
         id: &str,
-    ) -> Result<Vec<storage::CrdtMaterialization>, StorageError> {
-        self.as_ref().crdt_materialize_read(table, id)
+    ) -> Result<Vec<storage::MergeMaterialization>, StorageError> {
+        self.as_ref().merge_materialize_read(table, id)
     }
     fn remote_page_write(&self, pull: RemotePageWrite) -> RemoteStoreFuture<RemotePageWriteResult> {
         self.as_ref().remote_page_write(pull)
@@ -619,21 +619,21 @@ mod tests {
             self.record("remote_settlement_write");
             Err(Self::unsatisfiable())
         }
-        fn crdt_manifest_read(
+        fn merge_manifest_read(
             &self,
             _table: &str,
             _id: &str,
             _field: &str,
-        ) -> Result<Option<storage::CrdtFieldManifest>, StorageError> {
-            self.record("crdt_manifest_read");
+        ) -> Result<Option<storage::MergeFieldManifest>, StorageError> {
+            self.record("merge_manifest_read");
             Ok(None)
         }
-        fn crdt_materialize_read(
+        fn merge_materialize_read(
             &self,
             _table: &str,
             _id: &str,
-        ) -> Result<Vec<storage::CrdtMaterialization>, StorageError> {
-            self.record("crdt_materialize_read");
+        ) -> Result<Vec<storage::MergeMaterialization>, StorageError> {
+            self.record("merge_materialize_read");
             Ok(Vec::new())
         }
         fn remote_page_write(
@@ -676,8 +676,8 @@ mod tests {
         "remote_push_envelope_read",
         "remote_push_replay_write",
         "remote_settlement_write",
-        "crdt_manifest_read",
-        "crdt_materialize_read",
+        "merge_manifest_read",
+        "merge_materialize_read",
         "remote_page_write",
         "remote_subscription_delete_queue",
     ];
@@ -727,17 +727,17 @@ mod tests {
                 schedules: Vec::new(),
                 targets: Vec::new(),
                 projections: Vec::new(),
-                crdt: None,
+                merge: None,
             },
         });
-        let _ = boxed.crdt_manifest_read("t", "i", "f");
-        let _ = boxed.crdt_materialize_read("t", "i");
+        let _ = boxed.merge_manifest_read("t", "i", "f");
+        let _ = boxed.merge_materialize_read("t", "i");
         let _ = boxed
             .remote_page_write(RemotePageWrite {
                 subscription: String::new(),
                 members: Vec::new(),
                 projections: Vec::new(),
-                crdt: Vec::new(),
+                merge: Vec::new(),
                 blobs: Vec::new(),
                 cursor: None,
                 received_time: 0,
@@ -763,14 +763,14 @@ mod tests {
 
     fn seed_text_field(store: &storage::EmbeddedStore) {
         let _ = store
-            .crdt_repository_intent_apply(&storage::CrdtRepositoryIntent {
+            .merge_repository_intent_apply(&storage::MergeRepositoryIntent {
                 effect_id: "seed".to_owned(),
-                actor_id: storage::crdt::SEED_ACTOR_ID.to_owned(),
+                actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
                 table: "issues".to_owned(),
                 row_id: "row-1".to_owned(),
                 field: "body".to_owned(),
-                kind: storage::CrdtFieldKind::Text,
-                intent: storage::CrdtRepositoryIntentKind::Initializer {
+                kind: storage::MergeFieldKind::Text,
+                intent: storage::MergeRepositoryIntentKind::Initializer {
                     value: serde_json::json!("hello"),
                 },
                 created_time: 1,
@@ -779,8 +779,8 @@ mod tests {
     }
 
     #[test]
-    fn embedded_store_reads_a_real_crdt_manifest() {
-        let path = storage::testkit::tmp_path("remote_store_crdt_manifest.db");
+    fn embedded_store_reads_a_real_merge_manifest() {
+        let path = storage::testkit::tmp_path("remote_store_merge_manifest.db");
         let store = Arc::new(
             storage::EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
                 .expect("test store should open"),
@@ -790,11 +790,11 @@ mod tests {
             .expect("test schema should install");
         seed_text_field(&store);
 
-        let manifest = RemoteStore::crdt_manifest_read(&store, "issues", "row-1", "body")
-            .expect("remote store should read CRDT manifests")
+        let manifest = RemoteStore::merge_manifest_read(&store, "issues", "row-1", "body")
+            .expect("remote store should read merge manifests")
             .expect("the seeded field has a manifest");
 
-        assert_eq!(manifest.kind, storage::CrdtFieldKind::Text);
+        assert_eq!(manifest.kind, storage::MergeFieldKind::Text);
         drop(store);
         std::fs::remove_file(path).ok();
     }

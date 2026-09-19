@@ -92,7 +92,7 @@ describe("observation projection", () => {
 
 test("the storage adapter decodes projected document float tags", async () => {
   const binding = {
-    crdtValueRead: async () =>
+    mergeValueRead: async () =>
       JSON.stringify({
         nan: { $float: "AAAAAAAA+H8=" },
         negativeInfinity: { $float: "AAAAAAAA8P8=" },
@@ -100,7 +100,7 @@ test("the storage adapter decodes projected document float tags", async () => {
         positiveInfinity: { $float: "AAAAAAAA8H8=" },
       }),
   } as unknown as StoreBinding;
-  const value = (await new StoreAdapter(binding).crdt.value.read("notes", "note-1", "body")) as
+  const value = (await new StoreAdapter(binding).merge.value.read("notes", "note-1", "body")) as
     | Record<string, number>
     | undefined;
   expect(Number.isNaN(value?.nan)).toBe(true);

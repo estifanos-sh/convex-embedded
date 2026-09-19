@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct CrdtFieldRequest {
+pub(crate) struct MergeFieldRequest {
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -12,7 +12,7 @@ pub(crate) struct CrdtFieldRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct CrdtCheckpointRequest {
+pub(crate) struct MergeCheckpointRequest {
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -21,7 +21,7 @@ pub(crate) struct CrdtCheckpointRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct CrdtEffectRequest {
+pub(crate) struct MergeEffectRequest {
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -30,27 +30,27 @@ pub(crate) struct CrdtEffectRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct CrdtEffectPageRequest {
+pub(crate) struct MergeEffectPageRequest {
     pub table: String,
     pub row_id: String,
     pub field: String,
     pub epoch: i64,
-    pub cursor: Option<CrdtEffectCursor>,
+    pub cursor: Option<MergeEffectCursor>,
     pub limit: usize,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct CrdtRefusalRequest {
+pub(crate) struct MergeRefusalRequest {
     pub table: String,
     pub row_id: String,
     pub field: String,
-    pub id: storage::CrdtToken,
+    pub id: storage::MergeToken,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct CrdtFieldPageRequest {
+pub(crate) struct MergeFieldPageRequest {
     pub table: String,
     pub row_id: String,
     pub field: String,
@@ -60,7 +60,7 @@ pub(crate) struct CrdtFieldPageRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub(crate) struct CrdtEffectCursor {
+pub(crate) struct MergeEffectCursor {
     pub created_time: i64,
     pub effect_id: String,
     pub cursor: String,

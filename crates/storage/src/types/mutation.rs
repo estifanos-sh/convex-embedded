@@ -1,6 +1,6 @@
 use serde_json::Value as JsonValue;
 
-use super::doc::{CrdtFieldKind, CrdtOperation, Order, RowChange};
+use super::doc::{MergeFieldKind, MergeOperation, Order, RowChange};
 
 /// A read-set bound: a Convex value plus its inclusivity. Mirrors the wire `Bound`
 /// (`{ value, inclusive }`) shared by the push read-set and pull read-range scope.
@@ -24,9 +24,9 @@ pub struct ReadEquality {
 /// An ephemeral export of a causal field. It is produced from the repository for a retained
 /// revision or local Doc binding and is never persisted as an active document projection.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrdtMaterialization {
+pub struct MergeMaterialization {
     pub field: String,
-    pub kind: CrdtFieldKind,
+    pub kind: MergeFieldKind,
     pub bytes: Vec<u8>,
     pub hash: String,
 }
@@ -37,7 +37,7 @@ pub struct RevisionCheckpoint {
     pub operation: RevisionCheckpointOperation,
     pub row_id: String,
     pub table: String,
-    pub snapshots: Vec<CrdtMaterialization>,
+    pub snapshots: Vec<MergeMaterialization>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,12 +46,12 @@ pub enum RevisionCheckpointOperation {
     Retain,
 }
 
-/// What one declared CRDT field of a point-read row looked like to the optimistic run: the field
+/// What one declared merge field of a point-read row looked like to the optimistic run: the field
 /// epoch it observed and the settled cursor the device had accepted at that moment. `cursor` is
 /// `None` until the device accepts its first settled effect for the field; the wire object omits
 /// the key entirely in that case (`{ field, epoch, cursor? }`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrdtReadWitness {
+pub struct MergeReadWitness {
     pub field: String,
     pub epoch: i64,
     pub cursor: Option<String>,
@@ -68,12 +68,12 @@ pub enum BaseVersion {
         id: String,
         version: f64,
         content_hash: String,
-        /// One entry per declared CRDT field of the row, empty when the row declares none. The
+        /// One entry per declared merge field of the row, empty when the row declares none. The
         /// hosted replay raises `EMBEDDED_REBASE` when a foreign effect sits past this witness. The
         /// durable value is what the optimistic run read; the remote driver re-reads it from the
         /// local manifest at dispatch so a retry after the releasing pull carries what that pull
         /// integrated.
-        crdt: Vec<CrdtReadWitness>,
+        merge: Vec<MergeReadWitness>,
     },
     /// An index-range read; `members` are the ids the range held at `version`.
     Range(Box<RangeVersion>),
@@ -113,16 +113,16 @@ pub enum RevisionContent {
     Deleted,
 }
 
-/// One immutable CRDT effect. Its payload is opaque Doc causal bytes; no materialized value,
+/// One immutable merge effect. Its payload is opaque Doc causal bytes; no materialized value,
 /// sequence-derived base, or projection hash crosses this boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrdtWireOp {
+pub struct MergeWireOp {
     pub effect_id: String,
     pub actor_id: String,
     pub table: String,
     pub row_id: String,
     pub field: String,
-    pub kind: CrdtFieldKind,
+    pub kind: MergeFieldKind,
     pub payload: Vec<u8>,
     pub hash: String,
     pub intent: JsonValue,
@@ -131,7 +131,7 @@ pub struct CrdtWireOp {
 /// Immutable local causal-log entry. Its `payload` is owned only by the effect repository; field
 /// manifests, origins, and queued envelopes retain this entry's identity and metadata.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrdtEffectRecord {
+pub struct MergeEffectRecord {
     pub effect_id: String,
     /// Present only for effects originated locally. Remote applied effects are opaque causal
     /// bytes and do not disclose their author.
@@ -139,51 +139,51 @@ pub struct CrdtEffectRecord {
     pub table: String,
     pub row_id: String,
     pub field: String,
-    pub kind: CrdtFieldKind,
+    pub kind: MergeFieldKind,
     pub epoch: i64,
     pub payload: Vec<u8>,
     pub hash: String,
     /// Local outbound metadata. It is not invented for an effect pulled from the server.
     pub intent: Option<JsonValue>,
-    pub status: CrdtEffectStatus,
+    pub status: MergeEffectStatus,
     pub append_cursor: Option<String>,
     pub created_time: i64,
 }
 
 /// A byte-free reference from a field manifest to its immutable checkpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrdtCheckpointRef {
+pub struct MergeCheckpointRef {
     pub hash: String,
     pub through_cursor: Option<String>,
 }
 
-/// Durable metadata for one hydrated CRDT field. Causal payload bytes live only in the checkpoint
+/// Durable metadata for one hydrated merge field. Causal payload bytes live only in the checkpoint
 /// and effect repositories.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrdtFieldManifest {
+pub struct MergeFieldManifest {
     pub table: String,
     pub row_id: String,
     pub field: String,
-    pub kind: CrdtFieldKind,
+    pub kind: MergeFieldKind,
     pub epoch: i64,
     pub version: i64,
     pub frontier: Vec<u8>,
     pub accepted_frontier: Vec<u8>,
     pub accepted_cursor: Option<String>,
-    pub checkpoint: Option<CrdtCheckpointRef>,
+    pub checkpoint: Option<MergeCheckpointRef>,
 }
 
-pub struct CrdtObservation {
-    pub kind: CrdtFieldKind,
+pub struct MergeObservation {
+    pub kind: MergeFieldKind,
     pub epoch: i64,
     pub version: i64,
     pub observation: JsonValue,
 }
 
-impl std::fmt::Debug for CrdtObservation {
+impl std::fmt::Debug for MergeObservation {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
-            .debug_struct("CrdtObservation")
+            .debug_struct("MergeObservation")
             .field("kind", &self.kind)
             .field("epoch", &self.epoch)
             .field("version", &self.version)
@@ -191,16 +191,16 @@ impl std::fmt::Debug for CrdtObservation {
     }
 }
 
-impl PartialEq for CrdtObservation {
+impl PartialEq for MergeObservation {
     fn eq(&self, other: &Self) -> bool {
         self.kind == other.kind
             && self.epoch == other.epoch
             && self.version == other.version
-            && crate::crdt::json_equal_iteratively(&self.observation, &other.observation)
+            && crate::field::json_equal_iteratively(&self.observation, &other.observation)
     }
 }
 
-impl CrdtObservation {
+impl MergeObservation {
     #[must_use]
     pub fn into_json(mut self) -> String {
         let mut envelope = serde_json::Map::new();
@@ -214,27 +214,27 @@ impl CrdtObservation {
             "observation".to_owned(),
             std::mem::take(&mut self.observation),
         );
-        crate::crdt::encode_json_iteratively(JsonValue::Object(envelope))
+        crate::field::encode_json_iteratively(JsonValue::Object(envelope))
     }
 }
 
-impl Drop for CrdtObservation {
+impl Drop for MergeObservation {
     fn drop(&mut self) {
-        crate::crdt::drop_json_iteratively(std::mem::take(&mut self.observation));
+        crate::field::drop_json_iteratively(std::mem::take(&mut self.observation));
     }
 }
 
-pub struct CrdtProjectedValue {
+pub struct MergeProjectedValue {
     value: JsonValue,
 }
 
-impl std::fmt::Debug for CrdtProjectedValue {
+impl std::fmt::Debug for MergeProjectedValue {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_tuple("CrdtProjectedValue").finish()
+        formatter.debug_tuple("MergeProjectedValue").finish()
     }
 }
 
-impl CrdtProjectedValue {
+impl MergeProjectedValue {
     #[must_use]
     pub fn from_json(value: JsonValue) -> Self {
         Self { value }
@@ -251,35 +251,35 @@ impl CrdtProjectedValue {
 
     #[must_use]
     pub fn into_json(mut self) -> String {
-        crate::crdt::encode_json_iteratively(std::mem::take(&mut self.value))
+        crate::field::encode_json_iteratively(std::mem::take(&mut self.value))
     }
 }
 
-impl PartialEq for CrdtProjectedValue {
+impl PartialEq for MergeProjectedValue {
     fn eq(&self, other: &Self) -> bool {
-        crate::crdt::json_equal_iteratively(&self.value, &other.value)
+        crate::field::json_equal_iteratively(&self.value, &other.value)
     }
 }
 
-impl PartialEq<JsonValue> for CrdtProjectedValue {
+impl PartialEq<JsonValue> for MergeProjectedValue {
     fn eq(&self, other: &JsonValue) -> bool {
-        crate::crdt::json_equal_iteratively(&self.value, other)
+        crate::field::json_equal_iteratively(&self.value, other)
     }
 }
 
-impl Drop for CrdtProjectedValue {
+impl Drop for MergeProjectedValue {
     fn drop(&mut self) {
-        crate::crdt::drop_json_iteratively(std::mem::take(&mut self.value));
+        crate::field::drop_json_iteratively(std::mem::take(&mut self.value));
     }
 }
 
 /// One immutable checkpoint payload belonging to a manifest epoch.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrdtCheckpoint {
+pub struct MergeCheckpoint {
     pub table: String,
     pub row_id: String,
     pub field: String,
-    pub kind: CrdtFieldKind,
+    pub kind: MergeFieldKind,
     pub epoch: i64,
     pub hash: String,
     pub through_cursor: Option<String>,
@@ -289,48 +289,48 @@ pub struct CrdtCheckpoint {
 
 /// One bounded page of causal entries after a stable append-order cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrdtEffectPage {
-    pub entries: Vec<CrdtEffectRecord>,
-    pub cursor: Option<CrdtEffectCursor>,
+pub struct MergeEffectPage {
+    pub entries: Vec<MergeEffectRecord>,
+    pub cursor: Option<MergeEffectCursor>,
     pub is_done: bool,
 }
 
-/// Resumption position for [`CrdtEffectPage`].
+/// Resumption position for [`MergeEffectPage`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrdtEffectCursor {
+pub struct MergeEffectCursor {
     pub created_time: i64,
     pub effect_id: String,
     pub cursor: String,
 }
 
-/// One canonical write request for the immutable CRDT repository.
+/// One canonical write request for the immutable merge repository.
 #[derive(Debug, Clone, PartialEq)]
-pub struct CrdtRepositoryIntent {
+pub struct MergeRepositoryIntent {
     pub effect_id: String,
     pub actor_id: String,
     pub table: String,
     pub row_id: String,
     pub field: String,
-    pub kind: CrdtFieldKind,
-    pub intent: CrdtRepositoryIntentKind,
+    pub kind: MergeFieldKind,
+    pub intent: MergeRepositoryIntentKind,
     pub created_time: i64,
 }
 
 /// The semantic operations the repository may encode.
 #[derive(Debug, Clone, PartialEq)]
-pub enum CrdtRepositoryIntentKind {
+pub enum MergeRepositoryIntentKind {
     Initializer {
         value: JsonValue,
     },
-    Operation(CrdtOperation),
+    Operation(MergeOperation),
     SeededOperation {
-        operation: CrdtOperation,
+        operation: MergeOperation,
         seed: JsonValue,
     },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CrdtEffectStatus {
+pub enum MergeEffectStatus {
     /// Authored here; the deployment has not answered its push.
     Pending,
     /// The deployment applied it; where it sits in the field's log is learned from a pull, so
@@ -341,7 +341,7 @@ pub enum CrdtEffectStatus {
     Rejected,
 }
 
-impl CrdtEffectStatus {
+impl MergeEffectStatus {
     #[must_use]
     pub const fn as_wire(self) -> &'static str {
         match self {
@@ -365,18 +365,18 @@ impl CrdtEffectStatus {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub struct CrdtEffect {
+pub struct MergeEffect {
     pub effect_id: String,
     pub actor_id: String,
     pub table: String,
     pub row_id: String,
     pub field: String,
-    pub kind: CrdtFieldKind,
+    pub kind: MergeFieldKind,
     pub payload: Vec<u8>,
     pub hash: String,
     pub intent: JsonValue,
     /// Ephemeral transport preparation state. It is never serialized into a durable envelope or
-    /// sent on the effect wire; causal payload bytes remain the only durable CRDT value.
+    /// sent on the effect wire; causal payload bytes remain the only durable merge value.
     pub base_seq: i64,
     pub projection: JsonValue,
     pub projection_hash: String,
@@ -384,7 +384,7 @@ pub struct CrdtEffect {
 
 /// One immutable effect received from the authenticated causal pull endpoint.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteCrdtEffect {
+pub struct RemoteMergeEffect {
     pub effect_id: String,
     pub cursor: String,
     pub payload: Vec<u8>,
@@ -392,7 +392,7 @@ pub struct RemoteCrdtEffect {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteCrdtCheckpoint {
+pub struct RemoteMergeCheckpoint {
     pub bytes: Vec<u8>,
     pub hash: String,
     pub through_cursor: Option<String>,
@@ -401,47 +401,47 @@ pub struct RemoteCrdtCheckpoint {
 /// One pulled causal field. `document_id` is the server document id; storage maps it to the local
 /// id before installing its immutable checkpoint and applied tail.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RemoteCrdtChange {
+pub struct RemoteMergeChange {
     pub table: String,
     pub document_id: String,
     pub field: String,
-    pub kind: CrdtFieldKind,
+    pub kind: MergeFieldKind,
     pub epoch: i64,
-    pub checkpoint: Option<RemoteCrdtCheckpoint>,
-    pub effects: Vec<RemoteCrdtEffect>,
+    pub checkpoint: Option<RemoteMergeCheckpoint>,
+    pub effects: Vec<RemoteMergeEffect>,
     pub accepted_cursor: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CrdtRemoteWrite {
+pub struct MergeRemoteWrite {
     pub table: String,
     pub id: String,
     pub field: String,
-    pub kind: CrdtFieldKind,
+    pub kind: MergeFieldKind,
     pub effect_id: String,
     pub payload: Vec<u8>,
     pub hash: String,
 }
 
-impl CrdtFieldKind {
-    /// The `crdt` `RowChange` / `crdtOps` wire spelling.
+impl MergeFieldKind {
+    /// The `merge` `RowChange` / `mergeOps` wire spelling.
     #[must_use]
     pub fn as_wire(self) -> &'static str {
         match self {
-            CrdtFieldKind::Text => "text",
-            CrdtFieldKind::Count => "count",
-            CrdtFieldKind::Doc => "doc",
-            CrdtFieldKind::Set => "set",
+            MergeFieldKind::Text => "text",
+            MergeFieldKind::Count => "count",
+            MergeFieldKind::Doc => "doc",
+            MergeFieldKind::Set => "set",
         }
     }
 
     #[must_use]
-    pub fn parse_wire(value: &str) -> Option<CrdtFieldKind> {
+    pub fn parse_wire(value: &str) -> Option<MergeFieldKind> {
         match value {
-            "text" => Some(CrdtFieldKind::Text),
-            "count" => Some(CrdtFieldKind::Count),
-            "doc" => Some(CrdtFieldKind::Doc),
-            "set" => Some(CrdtFieldKind::Set),
+            "text" => Some(MergeFieldKind::Text),
+            "count" => Some(MergeFieldKind::Count),
+            "doc" => Some(MergeFieldKind::Doc),
+            "set" => Some(MergeFieldKind::Set),
             _ => None,
         }
     }
@@ -462,7 +462,7 @@ pub struct PushEnvelope {
     /// stable across a safe retry after the server rejects a stale prepared form.
     pub replay_id: String,
     /// Hash of the durable, unprepared mutation envelope. Unlike the hosted replay fingerprint,
-    /// this does not change when CRDT bases and projections are prepared again.
+    /// this does not change when merge bases and projections are prepared again.
     pub logical_fingerprint: String,
     pub commit_seq: i64,
     pub runtime: RuntimeWireIdentity,
@@ -479,7 +479,7 @@ pub struct PushEnvelope {
     pub schedules: Vec<ScheduleRef>,
     pub uploads: Vec<UploadRef>,
     pub after_images: Vec<RevisionCandidate>,
-    pub crdt: Vec<CrdtEffect>,
+    pub merge: Vec<MergeEffect>,
     pub revision_checkpoints: Vec<RevisionCheckpoint>,
 }
 
@@ -608,12 +608,12 @@ pub struct SettledRevision {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SettledCrdt {
+pub struct SettledMerge {
     pub effect_id: String,
     pub table: String,
     pub row_id: String,
     pub field: String,
-    pub kind: CrdtFieldKind,
+    pub kind: MergeFieldKind,
     pub hash: String,
 }
 
@@ -643,7 +643,7 @@ pub struct PushResponse {
     pub schedules: Vec<SettledSchedule>,
     pub uploads: Vec<SettledUpload>,
     pub revisions: Vec<SettledRevision>,
-    pub crdt: Vec<SettledCrdt>,
+    pub merge: Vec<SettledMerge>,
     pub authoritative: Vec<AuthoritativeChange>,
 }
 
@@ -895,10 +895,10 @@ pub struct CommitResult {
     pub commit_ts: Option<i64>,
     pub changed_tables: Vec<String>,
     pub changes: Vec<RowChange>,
-    /// CRDT-field edits this local commit produced, each carrying the Doc update delta the driver
-    /// carries verbatim on the one push (`PushCall.crdt_ops`). Empty for remote-sourced
+    /// merge-field edits this local commit produced, each carrying the Doc update delta the driver
+    /// carries verbatim on the one push (`PushCall.merge_ops`). Empty for remote-sourced
     /// commits and for commits with no collaborative-field edits.
-    pub crdt_ops: Vec<CrdtWireOp>,
+    pub merge_ops: Vec<MergeWireOp>,
     /// The WAL has grown past [`crate::WAL_CHECKPOINT_FRAMES`] and the host should run
     /// [`crate::EmbeddedStore::wal_write`] as its next store job. The store never checkpoints on
     /// the commit path itself, so bounding the WAL under sustained writes is the host's turn to

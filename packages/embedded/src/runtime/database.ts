@@ -6,8 +6,8 @@ import type {
 } from "convex/server";
 import type {
   ColEntries,
-  CrdtOp,
-  CrdtRestore,
+  MergeOp,
+  MergeRestore,
   FileSurface,
   DeleteIn,
   IdMapping,
@@ -31,7 +31,7 @@ import {
   assertFiniteDelta,
   assertIntentField,
   assertTextBase,
-  emptyCrdtValue,
+  emptyMergeValue,
   fieldValue,
   hasUnpairedSurrogate,
   textSpliceIntent,
@@ -200,31 +200,31 @@ function colsEqual(
   return true;
 }
 
-function explicitCrdtField(
+function explicitMergeField(
   def: TableDef,
   field: string,
-): NonNullable<TableDef["crdtFields"]>[number] | undefined {
-  return def.crdtFields?.find((candidate) => candidate.field === field);
+): NonNullable<TableDef["mergeFields"]>[number] | undefined {
+  return def.mergeFields?.find((candidate) => candidate.field === field);
 }
 
-function assertCrdtField(
+function assertMergeField(
   def: TableDef,
   field: string,
   kind: "count" | "doc" | "set" | "text",
 ): void {
-  assertIntentField(def.name, field, kind, explicitCrdtField(def, field)?.kind);
+  assertIntentField(def.name, field, kind, explicitMergeField(def, field)?.kind);
 }
 
-function assertNoExplicitCrdtWrite(
+function assertNoExplicitMergeWrite(
   def: TableDef,
   operation: "patch" | "replace",
   value: Record<string, unknown>,
 ): void {
-  const fields = def.crdtFields ?? [];
+  const fields = def.mergeFields ?? [];
   if (!fields.length) return;
   if (operation === "replace") {
     throw new Error(
-      `replace cannot write embedded CRDT fields on ${def.name}; use ctx.db.count/set/text intent APIs`,
+      `replace cannot write embedded merge fields on ${def.name}; use ctx.db.count/set/text intent APIs`,
     );
   }
   const patched = new Set(Object.keys(value));
@@ -242,7 +242,7 @@ function patchTouchesIndexedColumn(def: TableDef, partial: Record<string, unknow
   return def.columns.some((column) => patched.has((column.field ?? column.name).split(".")[0]!));
 }
 
-async function crdtReadWitnesses(
+async function mergeReadWitnesses(
   store: RuntimeStorageReader,
   def: TableDef,
   document: Record<string, unknown> | undefined,
@@ -250,10 +250,10 @@ async function crdtReadWitnesses(
 ) {
   if (document === undefined) return [];
   return await Promise.all(
-    (def.crdtFields ?? [])
+    (def.mergeFields ?? [])
       .filter(({ field }) => fields === undefined || fields.includes(field))
       .map(async ({ field }) => {
-        const manifest = await store.crdt.manifest.read(def.name, String(document._id), field);
+        const manifest = await store.merge.manifest.read(def.name, String(document._id), field);
         return {
           field,
           epoch: manifest?.epoch ?? 0,
@@ -263,10 +263,10 @@ async function crdtReadWitnesses(
   );
 }
 
-type CrdtReadWitness = Awaited<ReturnType<typeof crdtReadWitnesses>>[number];
+type MergeReadWitness = Awaited<ReturnType<typeof mergeReadWitnesses>>[number];
 
 /**
- * What one read commits the mutation to on the document's CRDT fields.
+ * What one read commits the mutation to on the document's merge fields.
  *
  * A witness is the hosted replay's proof that the mutation's outcome was computed against the
  * same field state, so a read records one exactly when the outcome depends on it: the handler's
@@ -274,21 +274,21 @@ type CrdtReadWitness = Awaited<ReturnType<typeof crdtReadWitnesses>>[number];
  * against, and an already-authored update records nothing because it merges wherever the field
  * has moved.
  */
-type CrdtWitnessing =
+type MergeWitnessing =
   | { readonly kind: "observed" }
   | { readonly kind: "base"; readonly field: string }
   | { readonly kind: "none" };
 
-const OBSERVED: CrdtWitnessing = { kind: "observed" };
-const NONE: CrdtWitnessing = { kind: "none" };
-const derivedAgainst = (field: string): CrdtWitnessing => ({ kind: "base", field });
+const OBSERVED: MergeWitnessing = { kind: "observed" };
+const NONE: MergeWitnessing = { kind: "none" };
+const derivedAgainst = (field: string): MergeWitnessing => ({ kind: "base", field });
 
-function observeCrdtReads(
+function observeMergeReads(
   document: RawDoc,
-  available: CrdtReadWitness[],
-  observed: CrdtReadWitness[],
+  available: MergeReadWitness[],
+  observed: MergeReadWitness[],
 ): RawDoc {
-  const roots = new Map<string, CrdtReadWitness[]>();
+  const roots = new Map<string, MergeReadWitness[]>();
   const observedFields = new Set(observed.map(({ field }) => field));
   for (const witness of available) {
     const root = witness.field.split(".")[0]!;
@@ -337,10 +337,10 @@ async function completePointRead(
     version,
     // Causality metadata for the push envelope, not query output: witnesses cover every declared
     // field regardless of disclosure, or a push for an undisclosed field has no base to rebase on.
-    crdt: await crdtReadWitnesses(store, def, stored),
+    merge: await mergeReadWitnesses(store, def, stored),
     contentHash: await hashDocument(
       stored ?? null,
-      (def.crdtFields ?? []).map(({ field }) => field),
+      (def.mergeFields ?? []).map(({ field }) => field),
     ),
   });
   if (!stored) return null;
@@ -348,7 +348,7 @@ async function completePointRead(
     view === "device" && def.placement === "replicated"
       ? await store.local?.fields.read(table, id)
       : undefined;
-  const allFields = (def.crdtFields ?? []).map(({ field }) => field);
+  const allFields = (def.mergeFields ?? []).map(({ field }) => field);
   const disclosed = disclosedFields(disclosure, def.name, allFields);
   return guardDisclosure(
     table,
@@ -387,7 +387,7 @@ export function createReader<DM extends GenericDataModel>(
             : disclosedFields(
                 disclosure,
                 def.name,
-                (def.crdtFields ?? []).map(({ field }) => field),
+                (def.mergeFields ?? []).map(({ field }) => field),
               ),
         );
         tracker?.authority?.readPoint(stored !== undefined && stored !== null, localId);
@@ -445,7 +445,7 @@ export function createWriter<DM extends GenericDataModel>(
     patch(table: string, id: string, partial: Record<string, unknown>): Promise<void>;
     delete(table: string, id: string): Promise<void>;
   };
-  crdtRestore(restore: CrdtRestore): void;
+  mergeRestore(restore: MergeRestore): void;
   revisionRestore(expectation: {
     table: string;
     rowId: string;
@@ -466,11 +466,11 @@ export function createWriter<DM extends GenericDataModel>(
 } {
   const docWritesByTable = new Map<
     string,
-    Map<string, { crdtOnly: boolean; dataOnly: boolean; input: DocWrite; doc: StagedDoc }>
+    Map<string, { mergeOnly: boolean; dataOnly: boolean; input: DocWrite; doc: StagedDoc }>
   >();
   const deletesByTable = new Map<string, Set<string>>();
-  const crdtOps: CrdtOp[] = [];
-  const crdtRestores: CrdtRestore[] = [];
+  const mergeOps: MergeOp[] = [];
+  const mergeRestores: MergeRestore[] = [];
   const freshIds: DeleteIn[] = [];
   const idMappings: IdMapping[] = [];
   const localFieldWrites = new Map<
@@ -493,7 +493,7 @@ export function createWriter<DM extends GenericDataModel>(
 
   const tableUpserts = (
     table: string,
-  ): Map<string, { crdtOnly: boolean; dataOnly: boolean; input: DocWrite; doc: StagedDoc }> => {
+  ): Map<string, { mergeOnly: boolean; dataOnly: boolean; input: DocWrite; doc: StagedDoc }> => {
     let map = docWritesByTable.get(table);
     if (!map) {
       map = new Map();
@@ -516,7 +516,7 @@ export function createWriter<DM extends GenericDataModel>(
     id: string,
     data: Record<string, unknown>,
     creationTime: number,
-    options: { cols?: ColEntries; crdtOnly?: boolean; dataOnly?: boolean } = {},
+    options: { cols?: ColEntries; mergeOnly?: boolean; dataOnly?: boolean } = {},
   ): void => {
     assertNoLocalFields(def, data);
     if (def.document) validateJson(data, def.document, def.name);
@@ -527,7 +527,7 @@ export function createWriter<DM extends GenericDataModel>(
     if (previous?.input.pendingCommitTs === true) pendingCommitTsCount -= 1;
     if (pendingCommitTs) pendingCommitTsCount += 1;
     docWrites.set(id, {
-      crdtOnly: options.crdtOnly === true && previous?.crdtOnly !== false,
+      mergeOnly: options.mergeOnly === true && previous?.mergeOnly !== false,
       dataOnly: options.dataOnly === true,
       input: {
         table: def.name,
@@ -560,18 +560,18 @@ export function createWriter<DM extends GenericDataModel>(
         version: stored ? ((await store.doc.version.read(table, id)) ?? 0) : 0,
         contentHash: await hashDocument(
           stored ?? null,
-          (def.crdtFields ?? []).map((field) => field.field),
+          (def.mergeFields ?? []).map((field) => field.field),
         ),
       };
     })();
     pointBases.set(key, pending);
     return pending;
   };
-  // `disclosed` is the handler's view: the writer's own patch, replace, and CRDT paths read the
+  // `disclosed` is the handler's view: the writer's own patch, replace, and merge paths read the
   // whole document, only `db.get` hides what the function did not disclose.
   const read = async (
     id: string,
-    witness: CrdtWitnessing = OBSERVED,
+    witness: MergeWitnessing = OBSERVED,
     disclosed = false,
   ): Promise<RawDoc | null> => {
     const table = tableFromId(id) ?? "";
@@ -588,7 +588,7 @@ export function createWriter<DM extends GenericDataModel>(
     const available =
       witness.kind === "none"
         ? []
-        : await crdtReadWitnesses(
+        : await mergeReadWitnesses(
             store,
             def,
             base.stored,
@@ -600,7 +600,7 @@ export function createWriter<DM extends GenericDataModel>(
       id,
       version: base.version,
       contentHash: base.contentHash,
-      crdt: observed,
+      merge: observed,
     });
     if (staged) return cloneTree(materialize(staged.doc));
     if (!base.stored) return null;
@@ -613,7 +613,7 @@ export function createWriter<DM extends GenericDataModel>(
       : { ...base.stored, ...fields };
     return tracker === undefined || witness.kind !== "observed"
       ? document
-      : observeCrdtReads(document, available, observed);
+      : observeMergeReads(document, available, observed);
   };
 
   const guardedView = (
@@ -622,7 +622,7 @@ export function createWriter<DM extends GenericDataModel>(
     stored: RawDoc,
     fields: Record<string, unknown> | undefined,
   ): RawDoc => {
-    const allFields = (def.crdtFields ?? []).map(({ field }) => field);
+    const allFields = (def.mergeFields ?? []).map(({ field }) => field);
     const selected = disclosedFields(disclosure, def.name, allFields);
     return guardDisclosure(
       table,
@@ -642,27 +642,27 @@ export function createWriter<DM extends GenericDataModel>(
     deleted: deletesByTable.get(table) ?? EMPTY_DELETES,
   });
 
-  const writableCrdtField = (
+  const writableMergeField = (
     operation: string,
     table: TableNamesInDataModel<DM>,
     id: Id<TableNamesInDataModel<DM>>,
     field: string,
     kind: "count" | "doc" | "set" | "text",
   ): TableDef => {
-    if (view === "device") throw new Error("Local functions cannot write replicated CRDT fields.");
+    if (view === "device") throw new Error("Local functions cannot write replicated merge fields.");
     if (tableFromId(id) !== table) throw new Error(`${operation}: id is not in ${table}`);
     const def = tableDef(schema, table);
-    assertCrdtField(def, field, kind);
+    assertMergeField(def, field, kind);
     return def;
   };
 
-  const crdtSeed = (
+  const mergeSeed = (
     document: Record<string, unknown>,
     field: string,
     kind: "count" | "doc" | "set" | "text",
   ) => {
     const value = fieldValue(document, field);
-    return cloneTree(value === undefined ? emptyCrdtValue(kind) : value);
+    return cloneTree(value === undefined ? emptyMergeValue(kind) : value);
   };
 
   const applyOpaqueUpdate = async (
@@ -672,12 +672,12 @@ export function createWriter<DM extends GenericDataModel>(
     field: string,
     change: { update: ArrayBuffer },
   ): Promise<void> => {
-    if (view === "device") throw new Error("Local functions cannot write replicated CRDT fields.");
+    if (view === "device") throw new Error("Local functions cannot write replicated merge fields.");
     if (tableFromId(id) !== table) throw new Error(`${operation}: id is not in ${table}`);
     const def = tableDef(schema, table);
-    const declared = explicitCrdtField(def, field);
-    if (!declared) throw new Error(`${table}.${field} is not an embedded CRDT field`);
-    assertCrdtField(def, field, declared.kind);
+    const declared = explicitMergeField(def, field);
+    if (!declared) throw new Error(`${table}.${field} is not an embedded merge field`);
+    assertMergeField(def, field, declared.kind);
     // The update is already-authored causal history: it merges wherever the field has moved, so
     // nothing about this mutation's outcome depends on the base the field is read at here.
     const current = await read(id, NONE);
@@ -688,15 +688,15 @@ export function createWriter<DM extends GenericDataModel>(
       table,
       id,
       field,
-      seed: crdtSeed(current, field, declared.kind),
+      seed: mergeSeed(current, field, declared.kind),
       kind: "merge.apply" as const,
       update: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
     };
-    const projection = await store.crdt.value.read(table, id, field, [...crdtOps, op]);
+    const projection = await store.merge.value.read(table, id, field, [...mergeOps, op]);
     stage(def, id, dataOf(withValueAtPath(current, field, projection)), current._creationTime, {
-      crdtOnly: true,
+      mergeOnly: true,
     });
-    crdtOps.push(op);
+    mergeOps.push(op);
   };
 
   async function updateSet(
@@ -706,8 +706,8 @@ export function createWriter<DM extends GenericDataModel>(
     field: string,
     value: unknown,
   ): Promise<void> {
-    const def = writableCrdtField(kind, table, id, field, "set");
-    assertNoPendingCommitTs(value, "CRDT set values");
+    const def = writableMergeField(kind, table, id, field, "set");
+    assertNoPendingCommitTs(value, "merge set values");
     const current = await read(id, derivedAgainst(field));
     const members = validateSetField(kind, table, id, field, current);
     let next: unknown[];
@@ -718,13 +718,13 @@ export function createWriter<DM extends GenericDataModel>(
       if (!next.some((member) => equals(member, value))) next.push(cloneTree(value));
     }
     stage(def, id, dataOf(withValueAtPath(current!, field, next)), current!._creationTime, {
-      crdtOnly: true,
+      mergeOnly: true,
     });
-    crdtOps.push({
+    mergeOps.push({
       table,
       id,
       field,
-      seed: crdtSeed(current!, field, "set"),
+      seed: mergeSeed(current!, field, "set"),
       kind,
       value: cloneTree(value),
     });
@@ -774,7 +774,7 @@ export function createWriter<DM extends GenericDataModel>(
       views.set(id, next);
       return;
     }
-    assertNoExplicitCrdtWrite(def, "patch", partial);
+    assertNoExplicitMergeWrite(def, "patch", partial);
     const merged = { ...current, ...partial };
     const mergedData = dataOf(merged);
     const previous = docWritesByTable.get(table)?.get(id);
@@ -816,9 +816,9 @@ export function createWriter<DM extends GenericDataModel>(
     if (deletedWrite?.input.pendingCommitTs === true) pendingCommitTsCount -= 1;
     docWritesByTable.get(table)?.delete(id);
     tableDeletes(table).add(id);
-    for (let index = crdtOps.length - 1; index >= 0; index -= 1) {
-      const op = crdtOps[index]!;
-      if (op.table === table && op.id === id) crdtOps.splice(index, 1);
+    for (let index = mergeOps.length - 1; index >= 0; index -= 1) {
+      const op = mergeOps[index]!;
+      if (op.table === table && op.id === id) mergeOps.splice(index, 1);
     }
     if (view === "replicated") {
       idMappings.push({
@@ -842,7 +842,7 @@ export function createWriter<DM extends GenericDataModel>(
         field: string,
         delta: number,
       ): Promise<void> {
-        const def = writableCrdtField("count.add", table, id, field, "count");
+        const def = writableMergeField("count.add", table, id, field, "count");
         assertFiniteDelta(table, field, delta);
         const current = await read(id, derivedAgainst(field));
         const decision = validateCountAdd(table, id, field, current, delta);
@@ -853,14 +853,14 @@ export function createWriter<DM extends GenericDataModel>(
           dataOf(withValueAtPath(current!, field, decision.next)),
           current!._creationTime,
           {
-            crdtOnly: true,
+            mergeOnly: true,
           },
         );
-        crdtOps.push({
+        mergeOps.push({
           table,
           id,
           field,
-          seed: crdtSeed(current!, field, "count"),
+          seed: mergeSeed(current!, field, "count"),
           kind: "count.add",
           delta,
         });
@@ -933,7 +933,7 @@ export function createWriter<DM extends GenericDataModel>(
       if (view === "device" && def.placement !== "device") {
         throw new Error(`Local functions cannot insert replicated table ${String(table)}.`);
       }
-      assertCrdtInitialValues(def, value as Record<string, unknown>);
+      assertMergeInitialValues(def, value as Record<string, unknown>);
       const creationTime = store.clock.read();
       if (view === "replicated") {
         freshIds.push({ table, id });
@@ -977,7 +977,7 @@ export function createWriter<DM extends GenericDataModel>(
         restore !== undefined &&
         !restore.deleted &&
         equals(dataOf(value), restore.value as Record<string, unknown>);
-      if (!allowedRestore) assertNoExplicitCrdtWrite(def, "replace", value);
+      if (!allowedRestore) assertNoExplicitMergeWrite(def, "replace", value);
       stage(def, id, dataOf(value), current._creationTime);
       if (allowedRestore) revisionRestores.delete(`${table}\u0000${id}`);
     },
@@ -992,16 +992,16 @@ export function createWriter<DM extends GenericDataModel>(
         field: string,
         change: { delete: number; index: number; insert: string; base?: string },
       ): Promise<void> {
-        const def = writableCrdtField("text.splice", table, id, field, "text");
+        const def = writableMergeField("text.splice", table, id, field, "text");
         const current = await read(id, derivedAgainst(field));
         const source = validateTextSplice(table, id, field, current, change);
         await assertTextBase(table, field, source, change.base);
         const end = change.index + change.delete;
         const next = source.slice(0, change.index) + change.insert + source.slice(end);
         stage(def, id, dataOf(withValueAtPath(current!, field, next)), current!._creationTime, {
-          crdtOnly: true,
+          mergeOnly: true,
         });
-        crdtOps.push({
+        mergeOps.push({
           table,
           id,
           field,
@@ -1046,13 +1046,13 @@ export function createWriter<DM extends GenericDataModel>(
 
   const toBatch = (): WriteBatch => {
     const docWrites: DocWrite[] = [];
-    const crdtOnlyIds: DeleteIn[] = [];
+    const mergeOnlyIds: DeleteIn[] = [];
     const dataOnlyIds: DeleteIn[] = [];
     for (const map of docWritesByTable.values()) {
       for (const entry of map.values()) {
         docWrites.push(entry.input);
-        if (entry.crdtOnly) {
-          crdtOnlyIds.push({ table: entry.input.table, id: entry.input.id });
+        if (entry.mergeOnly) {
+          mergeOnlyIds.push({ table: entry.input.table, id: entry.input.id });
         }
         if (entry.dataOnly) {
           dataOnlyIds.push({ table: entry.input.table, id: entry.input.id });
@@ -1064,9 +1064,9 @@ export function createWriter<DM extends GenericDataModel>(
       for (const id of ids) deletes.push({ table, id });
     }
     return {
-      crdtOps: [...crdtOps],
-      crdtOnlyIds,
-      crdtRestores: [...crdtRestores],
+      mergeOps: [...mergeOps],
+      mergeOnlyIds,
+      mergeRestores: [...mergeRestores],
       dataOnlyIds,
       deletes,
       freshIds: [...freshIds],
@@ -1080,8 +1080,8 @@ export function createWriter<DM extends GenericDataModel>(
 
   const oneDocWrite = (): OneDocWriteCommit | undefined => {
     if (
-      crdtOps.length > 0 ||
-      crdtRestores.length > 0 ||
+      mergeOps.length > 0 ||
+      mergeRestores.length > 0 ||
       idMappings.length > 0 ||
       localFieldWrites.size > 0 ||
       localFieldDeletes.size > 0 ||
@@ -1114,8 +1114,8 @@ export function createWriter<DM extends GenericDataModel>(
   const snapshot = (): WriterSnapshot => ({
     deletes: new Map([...deletesByTable].map(([table, ids]) => [table, new Set(ids)])),
     freshIds: [...freshIds],
-    crdtOps: [...crdtOps],
-    crdtRestores: [...crdtRestores],
+    mergeOps: [...mergeOps],
+    mergeRestores: [...mergeRestores],
     idMappings: [...idMappings],
     localFieldDeletes: new Map(localFieldDeletes),
     localFieldWrites: new Map(localFieldWrites),
@@ -1132,10 +1132,10 @@ export function createWriter<DM extends GenericDataModel>(
     for (const [table, ids] of snapshot.deletes) deletesByTable.set(table, new Set(ids));
     freshIds.length = 0;
     freshIds.push(...snapshot.freshIds);
-    crdtOps.length = 0;
-    crdtOps.push(...snapshot.crdtOps);
-    crdtRestores.length = 0;
-    crdtRestores.push(...snapshot.crdtRestores);
+    mergeOps.length = 0;
+    mergeOps.push(...snapshot.mergeOps);
+    mergeRestores.length = 0;
+    mergeRestores.push(...snapshot.mergeRestores);
     idMappings.length = 0;
     idMappings.push(...snapshot.idMappings);
     localFieldWrites.clear();
@@ -1165,7 +1165,7 @@ export function createWriter<DM extends GenericDataModel>(
   return {
     db,
     rows: { get: (id) => read(id), patch: patchRow, delete: deleteRow },
-    crdtRestore: (crdtRestore) => crdtRestores.push(crdtRestore),
+    mergeRestore: (mergeRestore) => mergeRestores.push(mergeRestore),
     revisionRestore,
     restoreDocument,
     restore,
@@ -1177,8 +1177,8 @@ export function createWriter<DM extends GenericDataModel>(
 
 const EMPTY_DELETES: ReadonlySet<string> = new Set();
 
-function assertCrdtInitialValues(def: TableDef, value: Record<string, unknown>): void {
-  for (const meta of def.crdtFields ?? []) {
+function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>): void {
+  for (const meta of def.mergeFields ?? []) {
     const initial = valueAtPath(value, meta.field);
     if (initial === undefined) continue;
     if (meta.kind === "count" && (typeof initial !== "number" || !Number.isFinite(initial))) {
@@ -1231,8 +1231,8 @@ function withValueAtPath(
 }
 
 export interface WriterSnapshot {
-  crdtOps: CrdtOp[];
-  crdtRestores: CrdtRestore[];
+  mergeOps: MergeOp[];
+  mergeRestores: MergeRestore[];
   deletes: Map<string, Set<string>>;
   freshIds: DeleteIn[];
   idMappings: IdMapping[];
@@ -1255,7 +1255,7 @@ export interface WriterSnapshot {
   >;
   docWrites: Map<
     string,
-    Map<string, { crdtOnly: boolean; dataOnly: boolean; input: DocWrite; doc: StagedDoc }>
+    Map<string, { mergeOnly: boolean; dataOnly: boolean; input: DocWrite; doc: StagedDoc }>
   >;
 }
 

@@ -2,7 +2,7 @@ import { deferred } from "../../src/lib/promise";
 import { nextUpdate, temporaryPath as tmp } from "../testkit/runtime";
 import {
   committedBatch,
-  emptyCrdtStorage,
+  emptyMergeStorage,
   idStorage,
   mutationStorage,
   orderedRows,
@@ -925,10 +925,10 @@ class FakeStorage implements RuntimeStorage {
   mutationWriteCalls = 0;
   readonly pushEnvelopes: Array<{
     afterImages: unknown[];
-    crdt: unknown[];
+    merge: unknown[];
     reads?: Array<{
       kind: string;
-      crdt?: Array<{ field: string; cursor?: string }>;
+      merge?: Array<{ field: string; cursor?: string }>;
       equality?: Array<{ field: string; value: unknown; commitTs?: true }>;
       members?: string[];
     }>;
@@ -967,12 +967,12 @@ class FakeStorage implements RuntimeStorage {
     },
   };
 
-  private readonly acceptedCrdtCursors = new Map<string, string>();
-  readonly crdt = {
-    ...emptyCrdtStorage(),
+  private readonly acceptedMergeCursors = new Map<string, string>();
+  readonly merge = {
+    ...emptyMergeStorage(),
     manifest: {
       read: (table: string, rowId: string, field: string) => {
-        const acceptedCursor = this.acceptedCrdtCursors.get(`${table}\0${rowId}\0${field}`);
+        const acceptedCursor = this.acceptedMergeCursors.get(`${table}\0${rowId}\0${field}`);
         return Promise.resolve(
           acceptedCursor === undefined
             ? undefined
@@ -992,8 +992,8 @@ class FakeStorage implements RuntimeStorage {
     },
   };
 
-  setCrdtCursor(table: string, rowId: string, field: string, cursor: string): void {
-    this.acceptedCrdtCursors.set(`${table}\0${rowId}\0${field}`, cursor);
+  setMergeCursor(table: string, rowId: string, field: string, cursor: string): void {
+    this.acceptedMergeCursors.set(`${table}\0${rowId}\0${field}`, cursor);
   }
 
   readonly key = {
@@ -1090,9 +1090,12 @@ class FakeStorage implements RuntimeStorage {
       }
     }
     if (options?.source === "local" && "push" in options && options.push !== undefined) {
-      // The real store rewrites `crdt` with the effects this commit produced; mirror that here.
-      const envelope = JSON.parse(options.push.json) as { afterImages: unknown[]; crdt: unknown[] };
-      envelope.crdt = (batch.crdtOps ?? []).map((op) => ({
+      // The real store rewrites `merge` with the effects this commit produced; mirror that here.
+      const envelope = JSON.parse(options.push.json) as {
+        afterImages: unknown[];
+        merge: unknown[];
+      };
+      envelope.merge = (batch.mergeOps ?? []).map((op) => ({
         table: op.table,
         rowId: op.id,
         field: op.field,
@@ -1316,21 +1319,21 @@ describe("runtime", () => {
     await nativeStore.close();
   });
 
-  test("separates plain after-images from CRDT effects", async () => {
-    const crdtSchema = defineSchema({
+  test("separates plain after-images from merge effects", async () => {
+    const mergeSchema = defineSchema({
       docs: defineTable({
         body: e.text(),
         title: v.string(),
       }),
     });
-    type CrdtDataModel = DataModelFromSchemaDefinition<typeof crdtSchema>;
-    const { mutation: crdtMutation } = defineFunctions<CrdtDataModel>().replicated;
+    type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+    const { mutation: mergeMutation } = defineFunctions<MergeDataModel>().replicated;
     const docs = {
-      seed: crdtMutation({
+      seed: mergeMutation({
         args: {},
         handler: (ctx) => ctx.db.insert("docs", { body: "seed", title: "first" }),
       }),
-      body: crdtMutation({
+      body: mergeMutation({
         args: { id: v.id("docs") },
         handler: (ctx, args) =>
           ctx.db.text.splice("docs", args.id, "body", {
@@ -1339,11 +1342,11 @@ describe("runtime", () => {
             insert: " body",
           }),
       }),
-      title: crdtMutation({
+      title: mergeMutation({
         args: { id: v.id("docs") },
         handler: (ctx, args) => ctx.db.patch(args.id, { title: "plain" }),
       }),
-      mixed: crdtMutation({
+      mixed: mergeMutation({
         args: { id: v.id("docs") },
         handler: async (ctx, args) => {
           await ctx.db.text.splice("docs", args.id, "body", {
@@ -1356,10 +1359,10 @@ describe("runtime", () => {
       }),
     };
     const store = new FakeStorage();
-    const runner = createRunner({ docs }, store, toStoreSchema(crdtSchema));
+    const runner = createRunner({ docs }, store, toStoreSchema(mergeSchema));
     const id = (await runner.mutation("docs:seed", {})) as string;
     const push = async (name: "body" | "title" | "mixed", ordinal: number) => {
-      const mutationId = `mutation:crdt-contract:${ordinal}`;
+      const mutationId = `mutation:merge-contract:${ordinal}`;
       await store.mutation.write({ args: "test", mutationId, name: `docs:${name}` });
       await runner.mutation(
         `docs:${name}`,
@@ -1375,15 +1378,15 @@ describe("runtime", () => {
 
     expect(await push("body", 1)).toMatchObject({
       afterImages: [],
-      crdt: [{ field: "body", kind: "text" }],
+      merge: [{ field: "body", kind: "text" }],
     });
     expect(await push("title", 2)).toMatchObject({
       afterImages: [{ content: "value", rowId: id, table: "docs" }],
-      crdt: [],
+      merge: [],
     });
     expect(await push("mixed", 3)).toMatchObject({
       afterImages: [{ content: "value", rowId: id, table: "docs" }],
-      crdt: [{ field: "body", kind: "text" }],
+      merge: [{ field: "body", kind: "text" }],
     });
 
     // The hosted replay validates every wire after-image against the row's wire projection, so a
@@ -1394,18 +1397,18 @@ describe("runtime", () => {
     expect(mixed.value).toEqual({ title: "mixed" });
   });
 
-  test("CRDT write witnesses include the fields the mutation reads or authors", async () => {
-    const crdtSchema = defineSchema({
+  test("merge write witnesses include the fields the mutation reads or authors", async () => {
+    const mergeSchema = defineSchema({
       docs: defineTable({ body: e.text(), title: e.text() }),
     });
-    type CrdtDataModel = DataModelFromSchemaDefinition<typeof crdtSchema>;
-    const { mutation: crdtMutation } = defineFunctions<CrdtDataModel>().replicated;
+    type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+    const { mutation: mergeMutation } = defineFunctions<MergeDataModel>().replicated;
     const docs = {
-      seed: crdtMutation({
+      seed: mergeMutation({
         args: {},
         handler: (ctx) => ctx.db.insert("docs", { body: "body", title: "title" }),
       }),
-      body: crdtMutation({
+      body: mergeMutation({
         args: { id: v.id("docs") },
         handler: (ctx, args) =>
           ctx.db.text.splice("docs", args.id, "body", {
@@ -1414,7 +1417,7 @@ describe("runtime", () => {
             insert: "!",
           }),
       }),
-      both: crdtMutation({
+      both: mergeMutation({
         args: { id: v.id("docs") },
         handler: async (ctx, args) => {
           await ctx.db.text.splice("docs", args.id, "body", {
@@ -1429,7 +1432,7 @@ describe("runtime", () => {
           });
         },
       }),
-      observed: crdtMutation({
+      observed: mergeMutation({
         args: { id: v.id("docs") },
         handler: async (ctx, args) => {
           const document = await ctx.db.get(args.id);
@@ -1443,12 +1446,12 @@ describe("runtime", () => {
       }),
     };
     const store = new FakeStorage();
-    const runner = createRunner({ docs }, store, toStoreSchema(crdtSchema));
+    const runner = createRunner({ docs }, store, toStoreSchema(mergeSchema));
     const id = (await runner.mutation("docs:seed", {})) as string;
-    store.setCrdtCursor("docs", id, "body", "body:1");
-    store.setCrdtCursor("docs", id, "title", "title:1");
+    store.setMergeCursor("docs", id, "body", "body:1");
+    store.setMergeCursor("docs", id, "title", "title:1");
     const push = async (name: "body" | "both" | "observed", ordinal: number) => {
-      const mutationId = `mutation:crdt-witness:${ordinal}`;
+      const mutationId = `mutation:merge-witness:${ordinal}`;
       await store.mutation.write({ args: "test", mutationId, name: `docs:${name}` });
       await runner.mutation(
         `docs:${name}`,
@@ -1459,7 +1462,7 @@ describe("runtime", () => {
           pushCall: { fn: `documents:${name}`, rngSeed: mutationId },
         },
       );
-      return store.pushEnvelopes.at(-1)!.reads?.find((read) => read.kind === "point")?.crdt;
+      return store.pushEnvelopes.at(-1)!.reads?.find((read) => read.kind === "point")?.merge;
     };
 
     expect(await push("body", 1)).toEqual([{ field: "body", epoch: 0, cursor: "body:1" }]);
@@ -1711,8 +1714,8 @@ describe("runtime", () => {
     expect(drawn).toBe(reference.random());
   });
 
-  test("embedded CRDT fields use intent APIs after insert", { timeout: 30_000 }, async () => {
-    const crdtSchema = defineSchema({
+  test("embedded merge fields use intent APIs after insert", { timeout: 30_000 }, async () => {
+    const mergeSchema = defineSchema({
       docs: defineTable({
         title: v.string(),
         body: e.text(),
@@ -1720,21 +1723,21 @@ describe("runtime", () => {
         tags: e.set(v.string()),
       }),
     });
-    type CrdtDataModel = DataModelFromSchemaDefinition<typeof crdtSchema>;
-    const { mutation: crdtMutation, query: crdtQuery } =
-      defineFunctions<CrdtDataModel>().replicated;
+    type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+    const { mutation: mergeMutation, query: mergeQuery } =
+      defineFunctions<MergeDataModel>().replicated;
     const docs = {
-      seed: crdtMutation({
+      seed: mergeMutation({
         args: {},
         handler: (ctx) =>
           ctx.db.insert("docs", { body: "", tags: ["draft"], title: "first", votes: 0 }),
       }),
-      seedUnicode: crdtMutation({
+      seedUnicode: mergeMutation({
         args: {},
         handler: (ctx) =>
           ctx.db.insert("docs", { body: "a🙂b", tags: [], title: "unicode", votes: 0 }),
       }),
-      applyIntents: crdtMutation({
+      applyIntents: mergeMutation({
         args: { id: v.id("docs") },
         handler: async (ctx, args) => {
           await ctx.db.count.add("docs", args.id, "votes", 3);
@@ -1747,26 +1750,26 @@ describe("runtime", () => {
           });
         },
       }),
-      patchBody: crdtMutation({
+      patchBody: mergeMutation({
         args: { id: v.id("docs") },
         handler: (ctx, args) => ctx.db.patch(args.id, { body: "direct" }),
       }),
-      spliceUnicode: crdtMutation({
+      spliceUnicode: mergeMutation({
         args: { id: v.id("docs") },
         handler: (ctx, args) =>
           ctx.db.text.splice("docs", args.id, "body", { delete: 1, index: 3, insert: "c" }),
       }),
-      replaceDoc: crdtMutation({
+      replaceDoc: mergeMutation({
         args: { id: v.id("docs") },
         handler: (ctx, args) =>
           ctx.db.replace(args.id, { body: "direct", tags: [], title: "replaced", votes: 1 }),
       }),
-      get: crdtQuery({
+      get: mergeQuery({
         args: { id: v.id("docs") },
         handler: (ctx, args) => ctx.db.get(args.id),
       }),
     };
-    const { r } = await nativeFixture("rt_crdt_fields.db", { docs }, toStoreSchema(crdtSchema));
+    const { r } = await nativeFixture("rt_merge_fields.db", { docs }, toStoreSchema(mergeSchema));
 
     const id = (await r.mutation("docs:seed", {})) as string;
     await r.mutation("docs:applyIntents", { id });
@@ -1783,23 +1786,23 @@ describe("runtime", () => {
       "patch cannot write embedded text field docs.body",
     );
     await expect(r.mutation("docs:replaceDoc", { id })).rejects.toThrow(
-      "replace cannot write embedded CRDT fields on docs",
+      "replace cannot write embedded merge fields on docs",
     );
   });
 
   test("text.splice enforces an optional whole-base fingerprint", { timeout: 30_000 }, async () => {
-    const crdtSchema = defineSchema({
+    const mergeSchema = defineSchema({
       docs: defineTable({ body: e.text(), title: v.string() }),
     });
-    type CrdtDataModel = DataModelFromSchemaDefinition<typeof crdtSchema>;
-    const { mutation: crdtMutation, query: crdtQuery } =
-      defineFunctions<CrdtDataModel>().replicated;
+    type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+    const { mutation: mergeMutation, query: mergeQuery } =
+      defineFunctions<MergeDataModel>().replicated;
     const docs = {
-      seed: crdtMutation({
+      seed: mergeMutation({
         args: {},
         handler: (ctx) => ctx.db.insert("docs", { body: "hello", title: "t" }),
       }),
-      splice: crdtMutation({
+      splice: mergeMutation({
         args: { id: v.id("docs"), base: v.optional(v.string()) },
         handler: (ctx, args) =>
           ctx.db.text.splice("docs", args.id, "body", {
@@ -1809,9 +1812,9 @@ describe("runtime", () => {
             base: args.base,
           }),
       }),
-      get: crdtQuery({ args: { id: v.id("docs") }, handler: (ctx, args) => ctx.db.get(args.id) }),
+      get: mergeQuery({ args: { id: v.id("docs") }, handler: (ctx, args) => ctx.db.get(args.id) }),
     };
-    const storeSchema = toStoreSchema(crdtSchema);
+    const storeSchema = toStoreSchema(mergeSchema);
     const store = await openNativeStore(nativeModule().Store, tmp("rt_text_base.db"));
     await store.setup(storeSchema);
     const r = createRunner({ docs }, store, storeSchema);
@@ -1925,34 +1928,34 @@ describe("runtime", () => {
     "count.add enforces finite deltas, results, and a zero no-op",
     { timeout: 30_000 },
     async () => {
-      const crdtSchema = defineSchema({
+      const mergeSchema = defineSchema({
         docs: defineTable({ title: v.string(), votes: e.count() }),
       });
-      type CrdtDataModel = DataModelFromSchemaDefinition<typeof crdtSchema>;
-      const { mutation: crdtMutation, query: crdtQuery } =
-        defineFunctions<CrdtDataModel>().replicated;
+      type MergeDataModel = DataModelFromSchemaDefinition<typeof mergeSchema>;
+      const { mutation: mergeMutation, query: mergeQuery } =
+        defineFunctions<MergeDataModel>().replicated;
       const docs = {
-        seed: crdtMutation({
+        seed: mergeMutation({
           args: { votes: v.number() },
           handler: (ctx, args) => ctx.db.insert("docs", { title: "first", votes: args.votes }),
         }),
-        seedBad: crdtMutation({
+        seedBad: mergeMutation({
           args: {},
           handler: (ctx) => ctx.db.insert("docs", { title: "bad", votes: Number.NaN }),
         }),
-        add: crdtMutation({
+        add: mergeMutation({
           args: { id: v.id("docs"), delta: v.number() },
           handler: (ctx, args) => ctx.db.count.add("docs", args.id, "votes", args.delta),
         }),
-        get: crdtQuery({
+        get: mergeQuery({
           args: { id: v.id("docs") },
           handler: (ctx, args) => ctx.db.get(args.id),
         }),
       };
       const { store, r } = await nativeFixture(
-        "rt_crdt_count.db",
+        "rt_merge_count.db",
         { docs },
-        toStoreSchema(crdtSchema),
+        toStoreSchema(mergeSchema),
       );
 
       const id = (await r.mutation("docs:seed", { votes: 0 })) as string;
@@ -1999,14 +2002,14 @@ describe("runtime", () => {
     "text.splice uses UTF-16 offsets and guards scalar boundaries",
     { timeout: 30_000 },
     async () => {
-      const { schema: crdtSchema, mutation: crdtMutation, docs: textDocs } = textFixture();
+      const { schema: mergeSchema, mutation: mergeMutation, docs: textDocs } = textFixture();
       const docs = {
         ...textDocs,
-        seedBad: crdtMutation({
+        seedBad: mergeMutation({
           args: {},
           handler: (ctx) => ctx.db.insert("docs", { title: "bad", body: "x\uDC00" }),
         }),
-        appendAtLength: crdtMutation({
+        appendAtLength: mergeMutation({
           args: { id: v.id("docs"), insert: v.string() },
           handler: async (ctx, args) => {
             const document = await ctx.db.get(args.id);
@@ -2020,9 +2023,9 @@ describe("runtime", () => {
         }),
       };
       const { store, r } = await nativeFixture(
-        "rt_crdt_splice.db",
+        "rt_merge_splice.db",
         { docs },
-        toStoreSchema(crdtSchema),
+        toStoreSchema(mergeSchema),
       );
 
       const astral = (await r.mutation("docs:seed", { body: "a🙂b" })) as string;
@@ -2058,13 +2061,13 @@ describe("runtime", () => {
     },
   );
 
-  test("a mutation that discloses no CRDT field can still write one and cannot read it", async () => {
-    const { schema: crdtSchema, mutation: crdtMutation, docs: textDocs } = textFixture();
+  test("a mutation that discloses no merge field can still write one and cannot read it", async () => {
+    const { schema: mergeSchema, mutation: mergeMutation, docs: textDocs } = textFixture();
     const docs = {
       ...textDocs,
-      appendBlind: crdtMutation({
+      appendBlind: mergeMutation({
         args: { id: v.id("docs"), insert: v.string() },
-        crdt: { docs: [] },
+        merge: { docs: [] },
         handler: async (ctx, args) => {
           const before = await ctx.db.get(args.id);
           if (!before) throw new Error("document not found");
@@ -2081,9 +2084,9 @@ describe("runtime", () => {
       }),
     };
     const { r } = await nativeFixture(
-      "rt_crdt_blind_write.db",
+      "rt_merge_blind_write.db",
       { docs },
-      toStoreSchema(crdtSchema),
+      toStoreSchema(mergeSchema),
     );
 
     const id = (await r.mutation("docs:seed", { body: "ab" })) as string;
@@ -2097,10 +2100,10 @@ describe("runtime", () => {
   });
 
   test("applies multiple splices in one mutation using progressive indices and replays idempotently", async () => {
-    const { schema: crdtSchema, mutation: crdtMutation, docs: textDocs } = textFixture();
+    const { schema: mergeSchema, mutation: mergeMutation, docs: textDocs } = textFixture();
     const docs = {
       ...textDocs,
-      writeSplices: crdtMutation({
+      writeSplices: mergeMutation({
         args: {
           id: v.id("docs"),
           splices: v.array(v.object({ index: v.number(), delete: v.number(), insert: v.string() })),
@@ -2113,9 +2116,9 @@ describe("runtime", () => {
       }),
     };
     const { store, r } = await nativeFixture(
-      "rt_crdt_multisplice.db",
+      "rt_merge_multisplice.db",
       { docs },
-      toStoreSchema(crdtSchema),
+      toStoreSchema(mergeSchema),
     );
 
     const id = (await r.mutation("docs:seed", { body: "ab" })) as string;
@@ -2150,23 +2153,23 @@ describe("runtime", () => {
     await store.close();
   });
 
-  test("reads a required CRDT field with no causal state as empty and takes its first edit", async () => {
-    const { schema: crdtSchema, query: crdtQuery, docs: textDocs } = textFixture();
+  test("reads a required merge field with no causal state as empty and takes its first edit", async () => {
+    const { schema: mergeSchema, query: mergeQuery, docs: textDocs } = textFixture();
     const docs = {
       ...textDocs,
-      list: crdtQuery({
+      list: mergeQuery({
         args: {},
         handler: (ctx) => ctx.db.query("docs").collect(),
       }),
     };
     const { store, r } = await nativeFixture(
-      "rt_crdt_required.db",
+      "rt_merge_required.db",
       { docs },
-      toStoreSchema(crdtSchema),
+      toStoreSchema(mergeSchema),
     );
 
     // A pull page, not an insert: a staged write is validated against the table's own document
-    // validator, so only the remote path can land a row whose required CRDT field is absent.
+    // validator, so only the remote path can land a row whose required merge field is absent.
     const id = "docs|0123456789abcdef0123456789abcdef";
     await store.commit(
       {
@@ -2182,7 +2185,7 @@ describe("runtime", () => {
     await store.close();
   });
 
-  test("initializes a new optional CRDT field through an ordinary migration mutation", async () => {
+  test("initializes a new optional merge field through an ordinary migration mutation", async () => {
     const conversionSchema = defineSchema({
       docs: defineTable({
         legacyBody: v.string(),
@@ -2217,8 +2220,8 @@ describe("runtime", () => {
       }),
     };
     const storeSchema = toStoreSchema(conversionSchema);
-    expect(storeSchema.tables[0]?.crdtFields).toMatchObject([{ field: "body", kind: "text" }]);
-    const store = await openNativeStore(nativeModule().Store, tmp("rt_crdt_conversion.db"));
+    expect(storeSchema.tables[0]?.mergeFields).toMatchObject([{ field: "body", kind: "text" }]);
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_merge_conversion.db"));
     await store.setup(storeSchema);
     const r = createRunner({ docs }, store, storeSchema);
     const id = (await r.mutation("docs:seed", { legacyBody: "converted" })) as string;
@@ -2429,7 +2432,7 @@ describe("runtime", () => {
     expect(restoredHistory.page).toHaveLength(2);
   });
 
-  test("revision restore replaces the opaque CRDT head atomically", async () => {
+  test("revision restore replaces the opaque merge head atomically", async () => {
     const revisionSchema = defineSchema({
       docs: defineTable({ body: e.text(), title: v.string() }),
     });
@@ -2502,7 +2505,7 @@ describe("runtime", () => {
       }),
     };
     const revisionStoreSchema = toRuntimeStoreSchema(revisionSchema);
-    const store = await openNativeStore(nativeModule().Store, tmp("rt_component_crdt_rev.db"));
+    const store = await openNativeStore(nativeModule().Store, tmp("rt_component_merge_rev.db"));
     await store.setup(revisionStoreSchema);
     const r = createRunner({ docs }, store, revisionStoreSchema);
 

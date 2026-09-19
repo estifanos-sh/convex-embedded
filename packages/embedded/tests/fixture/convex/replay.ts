@@ -4,7 +4,7 @@ import { replicated } from "./embedded";
 
 /**
  * Moves plain columns on two rows in one mutation. `slug` rather than `title` carries the string
- * edit: `title` is a CRDT field, and the settlement compares after-images by their plain hash, so a
+ * edit: `title` is a merge field, and the settlement compares after-images by their plain hash, so a
  * title-only move would leave both after-images equal to the server's and retain no revision.
  */
 export const updatePair = replicated.mutation({

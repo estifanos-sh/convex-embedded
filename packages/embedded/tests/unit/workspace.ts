@@ -11,7 +11,7 @@ const source: StoreSchema = {
       name: "docs",
       placement: "device",
       columns: [{ name: "status", field: "state" }],
-      crdtFields: [{ field: "body", kind: "text" }],
+      mergeFields: [{ field: "body", kind: "text" }],
       document: { type: "string" } as never,
       indexes: [{ name: "by_status", fields: ["state"], columns: ["status"] }],
     },
@@ -25,7 +25,7 @@ const target: StoreSchema = {
       name: "docs",
       placement: "device",
       columns: [{ name: "status", field: "phase" }],
-      crdtFields: [{ field: "body", kind: "count" }],
+      mergeFields: [{ field: "body", kind: "count" }],
       document: { type: "number" } as never,
       indexes: [{ name: "by_status", fields: ["phase"], columns: ["status"] }],
     },
@@ -70,7 +70,7 @@ describe("candidate setup workspace", () => {
       fields: ["phase"],
       columns: ["status"],
     });
-    expect(table.crdtFields).toEqual([{ field: "body", kind: "count" }]);
+    expect(table.mergeFields).toEqual([{ field: "body", kind: "count" }]);
   });
 
   test("allocates collision-safe bounded aliases across three skipped shapes", () => {
@@ -297,7 +297,7 @@ describe("candidate setup workspace", () => {
           name: "docs",
           placement: "replicated",
           columns: [],
-          crdtFields: [
+          mergeFields: [
             {
               field: "body",
               kind: "doc",
@@ -317,7 +317,7 @@ describe("candidate setup workspace", () => {
         payload: btoa(
           JSON.stringify({
             commitSeq: 3,
-            crdt: [
+            merge: [
               {
                 field: "body",
                 kind: "doc",

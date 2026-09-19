@@ -54,16 +54,16 @@ export const WorkerCommand = {
   StorageOwnerWrite: 17,
   Action: 18,
   DocRead: 19,
-  CrdtFieldAuthorExecute: 20,
-  CrdtFieldManifestRead: 23,
-  CrdtFieldMaterializedRead: 24,
-  CrdtFieldVisibilityEncode: 25,
-  CrdtFieldRefusalCount: 26,
-  CrdtFieldRefusalGet: 27,
-  CrdtFieldRefusalList: 28,
-  CrdtFieldRefusalRemove: 29,
-  CrdtFieldChangeList: 30,
-  CrdtFieldHasPending: 31,
+  MergeFieldAuthorExecute: 20,
+  MergeFieldManifestRead: 23,
+  MergeFieldMaterializedRead: 24,
+  MergeFieldVisibilityEncode: 25,
+  MergeFieldRefusalCount: 26,
+  MergeFieldRefusalGet: 27,
+  MergeFieldRefusalList: 28,
+  MergeFieldRefusalRemove: 29,
+  MergeFieldChangeList: 30,
+  MergeFieldHasPending: 31,
 } as const;
 
 export type WorkerCommandCode = (typeof WorkerCommand)[keyof typeof WorkerCommand];
@@ -85,7 +85,7 @@ export type WorkerRequest =
       runnerId: string;
       field: string;
       id: number;
-      op: typeof WorkerCommand.CrdtFieldHasPending;
+      op: typeof WorkerCommand.MergeFieldHasPending;
       rowId: string;
       table: string;
     }
@@ -191,7 +191,7 @@ export type WorkerRequest =
       runnerId: string;
       field: string;
       id: number;
-      op: typeof WorkerCommand.CrdtFieldRefusalCount;
+      op: typeof WorkerCommand.MergeFieldRefusalCount;
       rowId: string;
       table: string;
     }
@@ -199,7 +199,7 @@ export type WorkerRequest =
       runnerId: string;
       field: string;
       id: number;
-      op: typeof WorkerCommand.CrdtFieldRefusalGet;
+      op: typeof WorkerCommand.MergeFieldRefusalGet;
       rowId: string;
       table: string;
       targetGroupId: { bytes: Uint8Array; key: string };
@@ -210,7 +210,7 @@ export type WorkerRequest =
       field: string;
       id: number;
       limit: number;
-      op: typeof WorkerCommand.CrdtFieldRefusalList;
+      op: typeof WorkerCommand.MergeFieldRefusalList;
       rowId: string;
       table: string;
     }
@@ -220,7 +220,7 @@ export type WorkerRequest =
       field: string;
       id: number;
       limit: number;
-      op: typeof WorkerCommand.CrdtFieldChangeList;
+      op: typeof WorkerCommand.MergeFieldChangeList;
       rowId: string;
       table: string;
     }
@@ -228,7 +228,7 @@ export type WorkerRequest =
       runnerId: string;
       field: string;
       id: number;
-      op: typeof WorkerCommand.CrdtFieldRefusalRemove;
+      op: typeof WorkerCommand.MergeFieldRefusalRemove;
       rowId: string;
       table: string;
       targetGroupId: { bytes: Uint8Array; key: string };
@@ -238,7 +238,7 @@ export type WorkerRequest =
       field: string;
       id: number;
       kind: "count" | "doc" | "set" | "text";
-      op: typeof WorkerCommand.CrdtFieldAuthorExecute;
+      op: typeof WorkerCommand.MergeFieldAuthorExecute;
       plan: string;
       rowId: string;
       table: string;
@@ -247,7 +247,7 @@ export type WorkerRequest =
       runnerId: string;
       field: string;
       id: number;
-      op: typeof WorkerCommand.CrdtFieldManifestRead;
+      op: typeof WorkerCommand.MergeFieldManifestRead;
       rowId: string;
       table: string;
     }
@@ -255,7 +255,7 @@ export type WorkerRequest =
       runnerId: string;
       field: string;
       id: number;
-      op: typeof WorkerCommand.CrdtFieldMaterializedRead;
+      op: typeof WorkerCommand.MergeFieldMaterializedRead;
       requestJson: string;
       rowId: string;
       table: string;
@@ -265,7 +265,7 @@ export type WorkerRequest =
       field: string;
       id: number;
       kind: "count" | "doc" | "set" | "text";
-      op: typeof WorkerCommand.CrdtFieldVisibilityEncode;
+      op: typeof WorkerCommand.MergeFieldVisibilityEncode;
       rowId: string;
       table: string;
       targetGroupId: { bytes: Uint8Array; key: string };

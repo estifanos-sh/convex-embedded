@@ -324,7 +324,7 @@ fn commit_timestamp_resolves_flagged_results_and_push_after_images_only() {
         true,
         Some(CommitPush {
             mutation_id: mutation_id.into(),
-            json: r#"{"mutationId":"timestamp-push","afterImages":[{"content":"value","table":"issues","rowId":"i1","value":{"stamp":{"$commitTs":null}}}],"crdt":[],"logical":{"$commitTs":null}}"#.into(),
+            json: r#"{"mutationId":"timestamp-push","afterImages":[{"content":"value","table":"issues","rowId":"i1","value":{"stamp":{"$commitTs":null}}}],"merge":[],"logical":{"$commitTs":null}}"#.into(),
             now_ms: 1,
             after_images_commit_ts: true,
         }),

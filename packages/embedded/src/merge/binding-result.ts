@@ -1,5 +1,5 @@
 import { encodeValue } from "./author";
-import type { CrdtValue } from "./value";
+import type { MergeValue } from "./value";
 import { CONTAINER_KINDS, type ContainerKind } from "./operation";
 import type { FieldValue, Identity, MaterializedChange, Refusal } from "./binding";
 
@@ -72,7 +72,7 @@ function applicationValue(
   value: FieldValue<unknown>,
   depth = 0,
   budget = { remaining: 196608 },
-): CrdtValue {
+): MergeValue {
   const charge = (bytes: number) => {
     budget.remaining -= bytes;
     if (budget.remaining < 0) throw new Error("Value exceeds encoded-result limit");
@@ -93,7 +93,7 @@ function applicationValue(
       charge(
         1 + (value === 0n ? 0 : Math.ceil((value < 0n ? -value : value).toString(16).length / 2)),
       );
-    return { kind: typeof value, value } as CrdtValue;
+    return { kind: typeof value, value } as MergeValue;
   }
   if (typeof value === "number") {
     charge(8);

@@ -6,7 +6,7 @@ use sha2::{Digest, Sha256};
 
 use super::{hex, origin_key, EmbeddedStore, IDENTITY_STATE_META};
 #[cfg(any(test, feature = "testkit"))]
-use super::{lock, validate_crdt_repository_key};
+use super::{lock, validate_merge_repository_key};
 use crate::{CommitOptions, StorageError, WriteBatch};
 
 const LINEAGE_ALIAS_DEPTH_LIMIT: usize = 256;
@@ -36,7 +36,7 @@ impl LineageRecord {
     fn decode(bytes: &[u8]) -> Result<Self, StorageError> {
         if bytes.len() != 41 || bytes[40] > 1 {
             return Err(StorageError::Unsatisfiable(
-                "invalid durable CRDT lineage record".into(),
+                "invalid durable merge lineage record".into(),
             ));
         }
         let mut lineage_key = [0; 32];
@@ -66,15 +66,15 @@ impl EmbeddedStore {
         loop {
             if !seen.insert(row.clone()) {
                 return Err(StorageError::IncompatibleStore(
-                    "cyclic CRDT lineage alias".into(),
+                    "cyclic merge lineage alias".into(),
                 ));
             }
             let Some(bytes) =
-                self.bootstrap_read_unlocked(&self.lineage_key("crdt_alias:", table, &row, field))?
+                self.bootstrap_read_unlocked(&self.lineage_key("merge_alias:", table, &row, field))?
             else {
                 for alias in path {
                     self.write_bootstrap_unlocked(
-                        &self.lineage_key("crdt_alias:", table, &alias, field),
+                        &self.lineage_key("merge_alias:", table, &alias, field),
                         row.as_bytes(),
                     )?;
                 }
@@ -82,12 +82,12 @@ impl EmbeddedStore {
             };
             if path.len() == LINEAGE_ALIAS_DEPTH_LIMIT {
                 return Err(StorageError::IncompatibleStore(
-                    "CRDT lineage alias depth exceeds limit".into(),
+                    "merge lineage alias depth exceeds limit".into(),
                 ));
             }
             path.push(row);
             row = String::from_utf8(bytes).map_err(|_| {
-                StorageError::IncompatibleStore("invalid CRDT lineage alias".into())
+                StorageError::IncompatibleStore("invalid merge lineage alias".into())
             })?;
         }
     }
@@ -103,7 +103,7 @@ impl EmbeddedStore {
         Ok(self.lineage_key(prefix, table, &row, field))
     }
 
-    pub(super) fn crdt_lineage_rekey_unlocked(
+    pub(super) fn merge_lineage_rekey_unlocked(
         &self,
         table: &str,
         from: &str,
@@ -112,8 +112,8 @@ impl EmbeddedStore {
         if from == to {
             return Ok(());
         }
-        for field in &self.def(table)?.crdt_fields {
-            for prefix in ["crdt_lineage:", "crdt_insert:"] {
+        for field in &self.def(table)?.merge_fields {
+            for prefix in ["merge_lineage:", "merge_insert:"] {
                 let source = self.lineage_resolved_key(prefix, table, from, &field.field)?;
                 let target = self.lineage_resolved_key(prefix, table, to, &field.field)?;
                 if source == target {
@@ -123,7 +123,7 @@ impl EmbeddedStore {
                     if let Some(existing) = self.bootstrap_read_unlocked(&target)? {
                         if existing != bytes {
                             return Err(StorageError::Unsatisfiable(
-                                "CRDT lineage reconciliation conflicts with existing field".into(),
+                                "merge lineage reconciliation conflicts with existing field".into(),
                             ));
                         }
                     } else {
@@ -134,7 +134,7 @@ impl EmbeddedStore {
             let target = self.lineage_resolved_row(table, to, &field.field)?;
             if from != target {
                 self.write_bootstrap_unlocked(
-                    &self.lineage_key("crdt_alias:", table, from, &field.field),
+                    &self.lineage_key("merge_alias:", table, from, &field.field),
                     target.as_bytes(),
                 )?;
             }
@@ -142,51 +142,51 @@ impl EmbeddedStore {
         Ok(())
     }
     #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn crdt_lineage_read(
+    pub(crate) fn merge_lineage_read(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
     ) -> Result<Option<CausalScope>, StorageError> {
-        validate_crdt_repository_key(table, row_id, field)?;
+        validate_merge_repository_key(table, row_id, field)?;
         let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| self.crdt_lineage_scope_unlocked(table, row_id, field))
+        self.transaction_unlocked(|| self.merge_lineage_scope_unlocked(table, row_id, field))
     }
 
     #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn crdt_lineage_rekey_for_testkit(
+    pub(crate) fn merge_lineage_rekey_for_testkit(
         &self,
         table: &str,
         from: &str,
         to: &str,
     ) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| self.crdt_lineage_rekey_unlocked(table, from, to))
+        self.transaction_unlocked(|| self.merge_lineage_rekey_unlocked(table, from, to))
     }
 
     #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn crdt_lineage_ensure(
+    pub(crate) fn merge_lineage_ensure(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
     ) -> Result<CausalScope, StorageError> {
-        validate_crdt_repository_key(table, row_id, field)?;
+        validate_merge_repository_key(table, row_id, field)?;
         let _guard = lock(&self.operation_lock);
         if !self
             .def(table)?
-            .crdt_fields
+            .merge_fields
             .iter()
             .any(|entry| entry.field == field)
         {
             return Err(StorageError::Unsatisfiable(
-                "CRDT lineage targets undeclared field".into(),
+                "merge lineage targets undeclared field".into(),
             ));
         }
-        self.transaction_unlocked(|| self.crdt_lineage_ensure_unlocked(table, row_id, field))
+        self.transaction_unlocked(|| self.merge_lineage_ensure_unlocked(table, row_id, field))
     }
 
-    pub(super) fn crdt_capture_insert_provenance_unlocked(
+    pub(super) fn merge_capture_insert_provenance_unlocked(
         &self,
         batch: &WriteBatch,
         options: &CommitOptions,
@@ -203,7 +203,7 @@ impl EmbeddedStore {
             .map(|row| self.def(&row.table))
             .collect::<Result<Vec<_>, _>>()?
             .iter()
-            .all(|table| table.crdt_fields.is_empty())
+            .all(|table| table.merge_fields.is_empty())
         {
             return Ok(());
         }
@@ -245,25 +245,25 @@ impl EmbeddedStore {
         for (ordinal, row) in batch.fresh_ids.iter().enumerate() {
             let insert_ordinal = u32::try_from(ordinal)
                 .map_err(|_| StorageError::Unsatisfiable("insert ordinal overflow".into()))?;
-            for field in &self.def(&row.table)?.crdt_fields {
+            for field in &self.def(&row.table)?.merge_fields {
                 let provenance = InsertProvenance {
                     identity_key,
                     mutation_id: mutation_id.to_owned(),
                     insert_ordinal,
                 };
-                self.crdt_insert_provenance_write_unlocked(
+                self.merge_insert_provenance_write_unlocked(
                     &row.table,
                     &row.document_id,
                     &field.field,
                     &provenance,
                 )?;
-                self.crdt_lineage_ensure_unlocked(&row.table, &row.document_id, &field.field)?;
+                self.merge_lineage_ensure_unlocked(&row.table, &row.document_id, &field.field)?;
             }
         }
         Ok(())
     }
 
-    pub(super) fn crdt_lineage_epoch_unlocked(
+    pub(super) fn merge_lineage_epoch_unlocked(
         &self,
         table: &str,
         row_id: &str,
@@ -272,7 +272,7 @@ impl EmbeddedStore {
         self.lineage_record_read_unlocked(table, row_id, field)?
             .map(|record| {
                 i64::try_from(record.scope.epoch).map_err(|_| {
-                    StorageError::Unsatisfiable("CRDT lineage epoch exceeds storage range".into())
+                    StorageError::Unsatisfiable("merge lineage epoch exceeds storage range".into())
                 })
             })
             .transpose()
@@ -296,7 +296,7 @@ impl EmbeddedStore {
         field: &str,
     ) -> Result<Option<LineageRecord>, StorageError> {
         self.bootstrap_read_unlocked(&self.lineage_resolved_key(
-            "crdt_lineage:",
+            "merge_lineage:",
             table,
             row_id,
             field,
@@ -313,12 +313,12 @@ impl EmbeddedStore {
         record: &LineageRecord,
     ) -> Result<(), StorageError> {
         self.write_bootstrap_unlocked(
-            &self.lineage_resolved_key("crdt_lineage:", table, row_id, field)?,
+            &self.lineage_resolved_key("merge_lineage:", table, row_id, field)?,
             &record.encode(),
         )
     }
 
-    pub(super) fn crdt_lineage_scope_unlocked(
+    pub(super) fn merge_lineage_scope_unlocked(
         &self,
         table: &str,
         row_id: &str,
@@ -330,7 +330,7 @@ impl EmbeddedStore {
             .map(|record| record.scope))
     }
 
-    pub(super) fn crdt_lineage_ensure_unlocked(
+    pub(super) fn merge_lineage_ensure_unlocked(
         &self,
         table: &str,
         row_id: &str,
@@ -344,10 +344,10 @@ impl EmbeddedStore {
             return Ok(record.scope);
         }
         let lineage = if let Some(bytes) =
-            self.bootstrap_read_unlocked(&self.lineage_key("crdt_insert:", table, row_id, field))?
+            self.bootstrap_read_unlocked(&self.lineage_key("merge_insert:", table, row_id, field))?
         {
             let provenance: InsertProvenance = serde_json::from_slice(&bytes).map_err(|error| {
-                StorageError::Unsatisfiable(format!("invalid CRDT insert provenance: {error}"))
+                StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
             })?;
             FieldLineage::from_insert_provenance(
                 &provenance.identity_key,
@@ -357,15 +357,15 @@ impl EmbeddedStore {
                 field,
             )
             .map_err(|error| {
-                StorageError::Unsatisfiable(format!("invalid CRDT insert provenance: {error}"))
+                StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
             })?
         } else {
             let mapping = self.id_read_unlocked(table, row_id)?.ok_or_else(|| {
-                StorageError::Unsatisfiable("CRDT lineage requires durable row provenance".into())
+                StorageError::Unsatisfiable("merge lineage requires durable row provenance".into())
             })?;
             let hosted_row_id = mapping.convex_id().ok_or_else(|| {
                 StorageError::Unsatisfiable(
-                    "CRDT lineage requires durable insert provenance for a local row".into(),
+                    "merge lineage requires durable insert provenance for a local row".into(),
                 )
             })?;
             FieldLineage::Final {
@@ -375,10 +375,10 @@ impl EmbeddedStore {
             }
         };
         let epoch = self
-            .crdt_manifest_read_unlocked(table, row_id, field)?
+            .merge_manifest_read_unlocked(table, row_id, field)?
             .map_or(Ok(0), |manifest| {
                 u64::try_from(manifest.epoch)
-                    .map_err(|_| StorageError::Unsatisfiable("invalid CRDT lineage epoch".into()))
+                    .map_err(|_| StorageError::Unsatisfiable("invalid merge lineage epoch".into()))
             })?;
         let record = LineageRecord {
             scope: CausalScope::new(&lineage, epoch),
@@ -388,7 +388,7 @@ impl EmbeddedStore {
         Ok(record.scope)
     }
 
-    pub(super) fn crdt_lineage_transition_unlocked(
+    pub(super) fn merge_lineage_transition_unlocked(
         &self,
         table: &str,
         row_id: &str,
@@ -397,19 +397,19 @@ impl EmbeddedStore {
         epoch: i64,
     ) -> Result<CausalScope, StorageError> {
         let previous_epoch = u64::try_from(previous_epoch)
-            .map_err(|_| StorageError::Unsatisfiable("invalid CRDT lineage epoch".into()))?;
+            .map_err(|_| StorageError::Unsatisfiable("invalid merge lineage epoch".into()))?;
         let epoch = u64::try_from(epoch)
-            .map_err(|_| StorageError::Unsatisfiable("invalid CRDT lineage epoch".into()))?;
+            .map_err(|_| StorageError::Unsatisfiable("invalid merge lineage epoch".into()))?;
         let mut record = self
             .lineage_record_read_unlocked(table, row_id, field)?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(
-                    "remote CRDT epoch change requires durable lineage".into(),
+                    "remote merge epoch change requires durable lineage".into(),
                 )
             })?;
         if record.scope.epoch != previous_epoch {
             return Err(StorageError::Unsatisfiable(
-                "remote CRDT lineage epoch does not match its manifest".into(),
+                "remote merge lineage epoch does not match its manifest".into(),
             ));
         }
         record.scope.epoch = epoch;
@@ -418,7 +418,7 @@ impl EmbeddedStore {
         Ok(record.scope)
     }
 
-    pub(super) fn crdt_lineage_advance_unlocked(
+    pub(super) fn merge_lineage_advance_unlocked(
         &self,
         table: &str,
         row_id: &str,
@@ -428,34 +428,34 @@ impl EmbeddedStore {
         let mut record = match self.lineage_record_read_unlocked(table, row_id, field)? {
             Some(record) => record,
             None => LineageRecord {
-                scope: self.crdt_lineage_ensure_unlocked(table, row_id, field)?,
+                scope: self.merge_lineage_ensure_unlocked(table, row_id, field)?,
                 cleared: false,
             },
         };
         record.scope.epoch =
             record.scope.epoch.checked_add(1).ok_or_else(|| {
-                StorageError::Unsatisfiable("CRDT lineage epoch exhausted".into())
+                StorageError::Unsatisfiable("merge lineage epoch exhausted".into())
             })?;
         record.cleared = cleared;
         self.lineage_record_write_unlocked(table, row_id, field, &record)?;
         Ok(Some(record.scope))
     }
 
-    fn crdt_insert_provenance_write_unlocked(
+    fn merge_insert_provenance_write_unlocked(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
         provenance: &InsertProvenance,
     ) -> Result<(), StorageError> {
-        let key = self.lineage_key("crdt_insert:", table, row_id, field);
+        let key = self.lineage_key("merge_insert:", table, row_id, field);
         let bytes = serde_json::to_vec(provenance).map_err(|error| {
-            StorageError::Unsatisfiable(format!("invalid CRDT insert provenance: {error}"))
+            StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
         })?;
         if let Some(existing) = self.bootstrap_read_unlocked(&key)? {
             if existing != bytes {
                 return Err(StorageError::Unsatisfiable(
-                    "CRDT insert provenance cannot change".into(),
+                    "merge insert provenance cannot change".into(),
                 ));
             }
             return Ok(());
@@ -464,7 +464,7 @@ impl EmbeddedStore {
     }
 
     #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn install_crdt_insert_provenance_for_testkit(
+    pub(crate) fn install_merge_insert_provenance_for_testkit(
         &self,
         table: &str,
         row_id: &str,
@@ -473,10 +473,10 @@ impl EmbeddedStore {
         mutation_id: &str,
         insert_ordinal: u32,
     ) -> Result<(), StorageError> {
-        validate_crdt_repository_key(table, row_id, field)?;
+        validate_merge_repository_key(table, row_id, field)?;
         let _guard = lock(&self.operation_lock);
         self.transaction_unlocked(|| {
-            self.crdt_insert_provenance_write_unlocked(
+            self.merge_insert_provenance_write_unlocked(
                 table,
                 row_id,
                 field,

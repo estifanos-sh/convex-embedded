@@ -51,8 +51,8 @@ vi.mock("../../src/component/merge/engine", async (importOriginal) => ({
   FieldEngine: engines.FieldEngine,
 }));
 
-import { remove } from "../../src/component/crdt";
-import { crdtValue } from "../../src/component/merge/field";
+import { remove } from "../../src/component/merge";
+import { mergeValue } from "../../src/component/merge/field";
 import { lineageEnsure } from "../../src/component/merge/lineage";
 import {
   create as revisionCreate,
@@ -400,9 +400,9 @@ const args = {
   numItems: 10,
 };
 
-describe("CRDT maintenance", () => {
-  test("keeps replication cursors out of public CRDT metadata", async () => {
-    const result = await crdtValue(
+describe("merge maintenance", () => {
+  test("keeps replication cursors out of public merge metadata", async () => {
+    const result = await mergeValue(
       {
         db: {
           query: () => ({
@@ -443,7 +443,7 @@ describe("CRDT maintenance", () => {
     });
   });
 
-  test("revision capture stores a revision-only blob reference without touching live CRDT tables", async () => {
+  test("revision capture stores a revision-only blob reference without touching live merge tables", async () => {
     const store = database({});
     const bytes = new Uint8Array([1, 2, 3]).buffer;
     await handler(revisionCreateReplay)(
@@ -553,7 +553,7 @@ describe("CRDT maintenance", () => {
           status: "retained",
         },
       ],
-      snapshots: [{ _id: "revisionCrdt:1", revId: "revision:1", blobId: "blob:1" }],
+      snapshots: [{ _id: "revisionMerge:1", revId: "revision:1", blobId: "blob:1" }],
       blobs: [blobRow("blob:1")],
       chunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0 }],
     });
@@ -572,7 +572,7 @@ describe("CRDT maintenance", () => {
       { table: "revisions", id: "revisions:1" },
       { table: "blobs", id: "blob:1" },
       { table: "chunks", id: "blobChunks:1" },
-      { table: "snapshots", id: "revisionCrdt:1" },
+      { table: "snapshots", id: "revisionMerge:1" },
     ]);
   });
 
@@ -594,7 +594,7 @@ describe("CRDT maintenance", () => {
       ],
       snapshots: [
         {
-          _id: "revisionCrdt:1",
+          _id: "revisionMerge:1",
           revId: "revision:1",
           field: "body",
           kind: "doc",
@@ -643,7 +643,7 @@ describe("CRDT maintenance", () => {
           status: "retained",
         },
       ],
-      snapshots: [{ _id: "revisionCrdt:1", revId: "revision:1", blobId: "blob:1" }],
+      snapshots: [{ _id: "revisionMerge:1", revId: "revision:1", blobId: "blob:1" }],
     });
     await expect(
       handler(revisionRemove)(
@@ -714,7 +714,7 @@ describe("CRDT maintenance", () => {
     });
   });
 
-  test("document delete detaches CRDT state without removing its storage", async () => {
+  test("document delete detaches merge state without removing its storage", async () => {
     const field = {
       _id: "field:1",
       _creationTime: 1,
@@ -796,7 +796,7 @@ describe("CRDT maintenance", () => {
               contentHash: "deleted:1",
             },
           ],
-          crdt: [],
+          merge: [],
           files: [],
         },
       },
@@ -815,15 +815,15 @@ describe("CRDT maintenance", () => {
   });
 
   test("exposes no compaction entry point to applications", async () => {
-    const entry = embeddedComponentModules.crdt;
-    const crdt = typeof entry === "function" ? await entry() : entry;
-    expect(Object.keys(crdt ?? {}).sort()).toEqual(["get", "list", "remove"]);
-    expect(embeddedComponentModules["crdt/compaction"]).toBeUndefined();
+    const entry = embeddedComponentModules.merge;
+    const merge = typeof entry === "function" ? await entry() : entry;
+    expect(Object.keys(merge ?? {}).sort()).toEqual(["get", "list", "remove"]);
+    expect(embeddedComponentModules["merge/compaction"]).toBeUndefined();
   });
 
   test("rejects active state and removes a detached field", async () => {
     const active = context({ field: { _id: "field:1", detached: false, epoch: 1 } });
-    await expect(handler(remove)(active.ctx, args)).rejects.toThrow("detached CRDT epoch");
+    await expect(handler(remove)(active.ctx, args)).rejects.toThrow("detached merge epoch");
     expect(active.deleted).toEqual([]);
 
     const detached = context({ field: { _id: "field:1", detached: true, epoch: 1 } });
@@ -970,7 +970,7 @@ describe("CRDT maintenance", () => {
       fields: [field],
       snapshots: [
         {
-          _id: "revisionCrdt:1",
+          _id: "revisionMerge:1",
           revId: "revision:1",
           field: "body",
           kind: "doc",
@@ -1092,7 +1092,7 @@ describe("CRDT maintenance", () => {
       isDone: true,
     });
 
-    expect(await crdtValue(state.ctx as never, field as never)).toEqual({
+    expect(await mergeValue(state.ctx as never, field as never)).toEqual({
       table: "documents",
       rowId: "documents:1",
       field: "body",
@@ -1136,13 +1136,13 @@ describe("CRDT maintenance", () => {
       checkpoints: [{ _id: "checkpoint:2", fieldId: "field:1", epoch: 2 }],
     });
     await expect(handler(remove)(active.ctx, { ...args, expectedEpoch: 2 })).rejects.toThrow(
-      "detached CRDT epoch",
+      "detached merge epoch",
     );
     expect(active.deleted).toEqual([]);
 
     const ahead = context({ field: { _id: "field:1", detached: true, epoch: 2 } });
     await expect(handler(remove)(ahead.ctx, { ...args, expectedEpoch: 3 })).rejects.toThrow(
-      "detached CRDT epoch",
+      "detached merge epoch",
     );
     expect(ahead.deleted).toEqual([]);
   });
@@ -1454,7 +1454,7 @@ describe("CRDT maintenance", () => {
         { table: "documents", rowId: "documents:1", fields: ["body"] },
         { table: "documents", rowId: "documents:2", fields: ["body"] },
       ]),
-    ).rejects.toThrow("CRDT materialization row has too many fields.");
+    ).rejects.toThrow("merge materialization row has too many fields.");
   });
 
   test("rejects materialization row and field bounds before reading fields", async () => {
@@ -1467,7 +1467,7 @@ describe("CRDT maintenance", () => {
           fields: ["body"],
         })),
       ),
-    ).rejects.toThrow("CRDT materialization exceeds its row bound.");
+    ).rejects.toThrow("merge materialization exceeds its row bound.");
     await expect(
       materializeRows(database({}), [
         {
@@ -1476,7 +1476,7 @@ describe("CRDT maintenance", () => {
           fields: Array.from({ length: 129 }, (_, i) => `field${i}`),
         },
       ]),
-    ).rejects.toThrow("CRDT materialization exceeds its field bound; fields count per row.");
+    ).rejects.toThrow("merge materialization exceeds its field bound; fields count per row.");
   });
 
   test("serializes bigint and nested bytes safely while enforcing read bytes", async () => {
@@ -1521,7 +1521,7 @@ describe("CRDT maintenance", () => {
         database({ fields: [field], effects }, { transactionBytes: 16 * 1024 * 1024 }),
         [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
       ),
-    ).rejects.toThrow("CRDT materialization bytes exceed their bound for one field.");
+    ).rejects.toThrow("merge materialization bytes exceed their bound for one field.");
   });
 
   test("rejects effect and byte bounds without changing their errors", async () => {
@@ -1571,7 +1571,7 @@ describe("CRDT maintenance", () => {
         }),
         [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
       ),
-    ).rejects.toThrow("CRDT materialization exceeds its effect bound for one field.");
+    ).rejects.toThrow("merge materialization exceeds its effect bound for one field.");
     const oversized = new Uint8Array(2048).buffer;
     await expect(
       materializeRows(
@@ -1581,7 +1581,7 @@ describe("CRDT maintenance", () => {
         }),
         [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
       ),
-    ).rejects.toThrow("CRDT materialization bytes exceed their bound for one field.");
+    ).rejects.toThrow("merge materialization bytes exceed their bound for one field.");
 
     const domainOversized = new Uint8Array(13 * 1024 * 1024).buffer;
     await expect(
@@ -1592,7 +1592,7 @@ describe("CRDT maintenance", () => {
         ),
         [{ table: "documents", rowId: "documents:1", fields: ["body"] }],
       ),
-    ).rejects.toThrow("CRDT materialization bytes exceed their bound for one field.");
+    ).rejects.toThrow("merge materialization bytes exceed their bound for one field.");
 
     const titleField = { ...field, _id: "field:2", field: "title" };
     const sevenMiB = new Uint8Array(7 * 1024 * 1024).buffer;
@@ -1606,7 +1606,7 @@ describe("CRDT maintenance", () => {
         [{ table: "documents", rowId: "documents:1", fields: ["body", "title"] }],
       ),
     ).rejects.toThrow(
-      "CRDT materialization exhausted its row byte budget across the requested fields; materialize fewer fields per read.",
+      "merge materialization exhausted its row byte budget across the requested fields; materialize fewer fields per read.",
     );
 
     const dualOverflow = new Uint8Array(13 * 1024 * 1024).buffer;
@@ -1618,7 +1618,7 @@ describe("CRDT maintenance", () => {
         }),
         [{ table: "documents", rowId: "documents:1", fields: ["body", "title"] }],
       ),
-    ).rejects.toThrow("CRDT materialization bytes exceed their bound for one field.");
+    ).rejects.toThrow("merge materialization bytes exceed their bound for one field.");
   });
 
   test("materializes a field whose lifetime effects exceed the bound but whose tail is small", async () => {
@@ -1702,13 +1702,14 @@ describe("CRDT maintenance", () => {
           table: "documents",
           rowId: "documents:1",
           fields: { _id: "documents:1" },
-          crdtFields: ["body"],
+          mergeFields: ["body"],
           ...(disclosedFields === undefined ? {} : { disclosedFields }),
         },
       ],
     });
 
-    const disclosed = (await handler<{ crdt: unknown[] }>(pull)({ db: store.db }, request())).crdt;
+    const disclosed = (await handler<{ merge: unknown[] }>(pull)({ db: store.db }, request()))
+      .merge;
     expect(disclosed).toEqual([
       expect.objectContaining({
         field: "body",
@@ -1720,7 +1721,7 @@ describe("CRDT maintenance", () => {
     expect(disclosed[0]).not.toHaveProperty("lazy");
 
     const effectQueries = store.queries("effects");
-    const lazy = (await handler<{ crdt: unknown[] }>(pull)({ db: store.db }, request([]))).crdt;
+    const lazy = (await handler<{ merge: unknown[] }>(pull)({ db: store.db }, request([]))).merge;
     expect(lazy).toEqual([
       {
         table: "documents",
@@ -1884,7 +1885,7 @@ async function structuralEffect(input: {
   };
 }
 
-function commitRequest(crdt: CommitEffect[], witnesses: unknown[] = []) {
+function commitRequest(merge: CommitEffect[], witnesses: unknown[] = []) {
   return {
     kind: "apply",
     replicaId: "00000000000000000000000000000001",
@@ -1910,7 +1911,7 @@ function commitRequest(crdt: CommitEffect[], witnesses: unknown[] = []) {
       result: null,
     },
     changes: [],
-    crdt,
+    merge,
     files: [],
   };
 }
@@ -1933,12 +1934,12 @@ function commitContext(store = database({})) {
 
 async function settleEffects(effects: CommitEffect[]) {
   engines.created.length = 0;
-  return await handler<{ crdt: Array<{ effectId: string }> }>(commit)(commitContext(), {
+  return await handler<{ merge: Array<{ effectId: string }> }>(commit)(commitContext(), {
     request: commitRequest(effects),
   });
 }
 
-describe("CRDT verification engine", () => {
+describe("merge verification engine", () => {
   test("persists derived hosted lineages and reconciles each provisional identity once", async () => {
     const fixtureBytes = readFileSync(
       new URL("../../../../protocol/merge/hosted/lineage.json", import.meta.url),
@@ -1997,7 +1998,7 @@ describe("CRDT verification engine", () => {
         ...request,
         replayId: "lineage:retry",
         settlement: { ...request.settlement, mutationId: "lineage:next", inserts: [] },
-        crdt: [{ ...effect, effectId: "lineage:next" }],
+        merge: [{ ...effect, effectId: "lineage:next" }],
       };
       await store.transaction(() => handler(commit)(ctx, { request: next }));
       expect(store.table("lineages")).toEqual([{ ...saved, epoch: fixture.restoredEpoch }]);
@@ -2011,7 +2012,7 @@ describe("CRDT verification engine", () => {
           ...request,
           identity: "different-namespace-same-authenticated-authority",
           replayId: "lineage:conflict",
-          crdt: [{ ...effect, effectId: "lineage:conflict", rowId: fixture.conflictingRowId }],
+          merge: [{ ...effect, effectId: "lineage:conflict", rowId: fixture.conflictingRowId }],
           settlement: {
             ...request.settlement,
             inserts: [
@@ -2046,7 +2047,7 @@ describe("CRDT verification engine", () => {
         ...next,
         replayId: "lineage:recreated",
         settlement: { ...next.settlement, mutationId: "lineage:recreated" },
-        crdt: [{ ...effect, effectId: "lineage:recreated" }],
+        merge: [{ ...effect, effectId: "lineage:recreated" }],
       };
       await store.transaction(() => handler(commit)(ctx, { request: recreated }));
       expect(store.table("fields")[0]!.epoch).toBe(fixture.restoredEpoch + 1);
@@ -2140,12 +2141,12 @@ describe("CRDT verification engine", () => {
         intent: { op: "initialize", value: {} },
       }),
     ]);
-    expect(settlement.crdt.map((entry) => entry.effectId)).toEqual(["effect:1"]);
+    expect(settlement.merge.map((entry) => entry.effectId)).toEqual(["effect:1"]);
     expect(engines.created).toEqual(["field"]);
   });
 
   test.each(["7", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "00000000000000000000000000000000"])(
-    "rejects noncanonical CRDT actor ID %s",
+    "rejects noncanonical merge actor ID %s",
     async (actorId) => {
       await expect(
         settleEffects([
@@ -2157,7 +2158,7 @@ describe("CRDT verification engine", () => {
             intent: { op: "splice", index: 0, delete: 0, insert: "x" },
           }),
         ]),
-      ).rejects.toThrow("CRDT actor ID must be a nonzero lowercase 32-hex string");
+      ).rejects.toThrow("merge actor ID must be a nonzero lowercase 32-hex string");
     },
   );
 
@@ -2178,7 +2179,7 @@ describe("CRDT verification engine", () => {
         intent: { op: "splice", index: 0, delete: 0, insert: "hi" },
       }),
     ]);
-    expect(settlement.crdt.map((entry) => entry.effectId)).toEqual(["effect:1", "effect:2"]);
+    expect(settlement.merge.map((entry) => entry.effectId)).toEqual(["effect:1", "effect:2"]);
     expect(engines.created).toEqual(["field"]);
   });
 
@@ -2191,10 +2192,10 @@ describe("CRDT verification engine", () => {
       actorId: "00000000000000000000000000000042",
       counter: 0n,
     });
-    const settlement = await handler<{ crdt: Array<{ effectId: string }> }>(commit)(ctx, {
+    const settlement = await handler<{ merge: Array<{ effectId: string }> }>(commit)(ctx, {
       request: commitRequest([effect]),
     });
-    expect(settlement.crdt).toEqual([
+    expect(settlement.merge).toEqual([
       expect.objectContaining({ effectId: "effect:1", hash: effect.hash }),
     ]);
     expect(engines.created).toEqual([]);
@@ -2366,7 +2367,7 @@ describe("CRDT verification engine", () => {
       effect: CommitEffect,
       witnesses: unknown[] = [],
     ) =>
-      await handler<{ crdt: Array<{ effectId: string }> }>(commit)(ctx, {
+      await handler<{ merge: Array<{ effectId: string }> }>(commit)(ctx, {
         request: {
           ...commitRequest([effect], witnesses),
           replicaId,
@@ -2413,7 +2414,7 @@ describe("CRDT verification engine", () => {
       }),
       genesis,
     );
-    expect(spliced.crdt.map((entry) => entry.effectId)).toEqual(["effect:2"]);
+    expect(spliced.merge.map((entry) => entry.effectId)).toEqual(["effect:2"]);
 
     // Its own unsettled splice is in the tail too, and is likewise part of the base it read.
     const again = await commitOne(
@@ -2428,7 +2429,7 @@ describe("CRDT verification engine", () => {
       }),
       genesis,
     );
-    expect(again.crdt.map((entry) => entry.effectId)).toEqual(["effect:3"]);
+    expect(again.merge.map((entry) => entry.effectId)).toEqual(["effect:3"]);
 
     // A second device appends without a witness of its own; its effect is foreign to the first.
     await commitOne(
@@ -2458,7 +2459,7 @@ describe("CRDT verification engine", () => {
     ).rejects.toThrow("EMBEDDED_REBASE");
   });
 
-  test("rejects more CRDT witnesses than one Convex argument array can carry", async () => {
+  test("rejects more merge witnesses than one Convex argument array can carry", async () => {
     const witnesses = Array.from({ length: 8_193 }, (_, index) => ({
       table: "documents",
       rowId: `documents:${index}`,
@@ -2468,7 +2469,7 @@ describe("CRDT verification engine", () => {
     }));
     await expect(
       handler(commit)(commitContext(), { request: commitRequest([], witnesses) }),
-    ).rejects.toThrow("Embedded commit accepts at most 8192 CRDT witnesses");
+    ).rejects.toThrow("Embedded commit accepts at most 8192 merge witnesses");
   });
 });
 
@@ -2479,7 +2480,7 @@ interface FoldOptions {
   tail?: number;
 }
 
-describe("CRDT fold", () => {
+describe("merge fold", () => {
   const FIELD_ID = "field:1";
 
   function foldSeed(links: Row[] = [], options: FoldOptions = {}) {

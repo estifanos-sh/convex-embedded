@@ -9,7 +9,7 @@ function json(value: unknown) {
 }
 
 describe("embedded values", () => {
-  test("named CRDT validators remain normal Convex validators", () => {
+  test("named merge validators remain normal Convex validators", () => {
     expect(json(e.text())).toEqual(json(v.string()));
     expect(json(e.count())).toEqual(json(v.number()));
     expect(json(e.doc(v.object({ blocks: v.array(v.any()) })))).toEqual(
@@ -27,15 +27,15 @@ describe("embedded values", () => {
     const tags = e.set(v.string());
 
     expect(embeddedFieldMeta(body)).toEqual({
-      crdt: { kind: "text" },
+      merge: { kind: "text" },
       placement: "replicated",
     });
     expect(embeddedFieldMeta(votes)).toEqual({
-      crdt: { kind: "count" },
+      merge: { kind: "count" },
       placement: "replicated",
     });
     expect(embeddedFieldMeta(document)).toEqual({
-      crdt: {
+      merge: {
         kind: "doc",
         projection: {
           type: "object",
@@ -47,7 +47,7 @@ describe("embedded values", () => {
       placement: "replicated",
     });
     expect(embeddedFieldMeta(tags)).toEqual({
-      crdt: { kind: "set", member: { type: "string" } },
+      merge: { kind: "set", member: { type: "string" } },
       placement: "replicated",
     });
     expect(embeddedFieldMeta(e.remote(v.string()))).toEqual({ placement: "remote" });

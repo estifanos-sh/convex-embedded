@@ -230,16 +230,16 @@ const leaderRequestHandlers = {
   [WorkerCommand.Upload]: handleUpload,
   [WorkerCommand.Devtools]: handleDevtools,
   [WorkerCommand.DocRead]: handleDocRead,
-  [WorkerCommand.CrdtFieldManifestRead]: handleCrdtFieldManifestRead,
-  [WorkerCommand.CrdtFieldHasPending]: handleCrdtFieldHasPending,
-  [WorkerCommand.CrdtFieldMaterializedRead]: handleCrdtFieldMaterializedRead,
-  [WorkerCommand.CrdtFieldRefusalCount]: handleCrdtFieldRefusalCount,
-  [WorkerCommand.CrdtFieldRefusalGet]: handleCrdtFieldRefusalGet,
-  [WorkerCommand.CrdtFieldRefusalList]: handleCrdtFieldRefusalList,
-  [WorkerCommand.CrdtFieldChangeList]: handleCrdtFieldChangeList,
-  [WorkerCommand.CrdtFieldRefusalRemove]: handleCrdtFieldRefusalRemove,
-  [WorkerCommand.CrdtFieldAuthorExecute]: handleCrdtFieldAuthorExecute,
-  [WorkerCommand.CrdtFieldVisibilityEncode]: handleCrdtFieldVisibilityEncode,
+  [WorkerCommand.MergeFieldManifestRead]: handleMergeFieldManifestRead,
+  [WorkerCommand.MergeFieldHasPending]: handleMergeFieldHasPending,
+  [WorkerCommand.MergeFieldMaterializedRead]: handleMergeFieldMaterializedRead,
+  [WorkerCommand.MergeFieldRefusalCount]: handleMergeFieldRefusalCount,
+  [WorkerCommand.MergeFieldRefusalGet]: handleMergeFieldRefusalGet,
+  [WorkerCommand.MergeFieldRefusalList]: handleMergeFieldRefusalList,
+  [WorkerCommand.MergeFieldChangeList]: handleMergeFieldChangeList,
+  [WorkerCommand.MergeFieldRefusalRemove]: handleMergeFieldRefusalRemove,
+  [WorkerCommand.MergeFieldAuthorExecute]: handleMergeFieldAuthorExecute,
+  [WorkerCommand.MergeFieldVisibilityEncode]: handleMergeFieldVisibilityEncode,
   [WorkerCommand.Mutation]: handleMutation,
   [WorkerCommand.Action]: handleAction,
   [WorkerCommand.Query]: handleQuery,
@@ -528,15 +528,15 @@ async function handleDocRead(
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
-async function handleCrdtFieldManifestRead(
+async function handleMergeFieldManifestRead(
   leader: LeaderState,
   runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldManifestRead }>,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldManifestRead }>,
 ): Promise<void> {
   assertActive(leader);
   const field = leader.runtime.store.nativeField;
   if (field === undefined) throw new Error("WASM storage does not support materialized fields");
-  const result = await field.crdtManifestRead({
+  const result = await field.mergeManifestRead({
     table: request.table,
     rowId: request.rowId,
     field: request.field,
@@ -544,16 +544,16 @@ async function handleCrdtFieldManifestRead(
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
-async function handleCrdtFieldHasPending(
+async function handleMergeFieldHasPending(
   leader: LeaderState,
   runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldHasPending }>,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldHasPending }>,
 ): Promise<void> {
   assertActive(leader);
   const field = leader.runtime.store.nativeField;
-  if (!field?.crdtFieldHasPending)
+  if (!field?.mergeFieldHasPending)
     throw new Error("WASM storage does not support durable field status");
-  const result = await field.crdtFieldHasPending({
+  const result = await field.mergeFieldHasPending({
     table: request.table,
     rowId: request.rowId,
     field: request.field,
@@ -561,15 +561,15 @@ async function handleCrdtFieldHasPending(
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
-async function handleCrdtFieldMaterializedRead(
+async function handleMergeFieldMaterializedRead(
   leader: LeaderState,
   runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldMaterializedRead }>,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldMaterializedRead }>,
 ): Promise<void> {
   assertActive(leader);
   const field = leader.runtime.store.nativeField;
   if (field === undefined) throw new Error("WASM storage does not support materialized fields");
-  const result = await field.crdtMaterializedRead(
+  const result = await field.mergeMaterializedRead(
     request.table,
     request.rowId,
     request.field,
@@ -578,15 +578,15 @@ async function handleCrdtFieldMaterializedRead(
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
-async function handleCrdtFieldRefusalCount(
+async function handleMergeFieldRefusalCount(
   leader: LeaderState,
   runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldRefusalCount }>,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldRefusalCount }>,
 ): Promise<void> {
   assertActive(leader);
   const field = leader.runtime.store.nativeField;
-  if (!field?.crdtRefusalCount) throw new Error("WASM storage does not support refusal recovery");
-  const result = await field.crdtRefusalCount({
+  if (!field?.mergeRefusalCount) throw new Error("WASM storage does not support refusal recovery");
+  const result = await field.mergeRefusalCount({
     table: request.table,
     rowId: request.rowId,
     field: request.field,
@@ -594,15 +594,15 @@ async function handleCrdtFieldRefusalCount(
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
-async function handleCrdtFieldRefusalGet(
+async function handleMergeFieldRefusalGet(
   leader: LeaderState,
   runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldRefusalGet }>,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldRefusalGet }>,
 ): Promise<void> {
   assertActive(leader);
   const field = leader.runtime.store.nativeField;
-  if (!field?.crdtRefusalGet) throw new Error("WASM storage does not support refusal recovery");
-  const result = await field.crdtRefusalGet({
+  if (!field?.mergeRefusalGet) throw new Error("WASM storage does not support refusal recovery");
+  const result = await field.mergeRefusalGet({
     table: request.table,
     rowId: request.rowId,
     field: request.field,
@@ -614,15 +614,15 @@ async function handleCrdtFieldRefusalGet(
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
-async function handleCrdtFieldRefusalList(
+async function handleMergeFieldRefusalList(
   leader: LeaderState,
   runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldRefusalList }>,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldRefusalList }>,
 ): Promise<void> {
   assertActive(leader);
   const field = leader.runtime.store.nativeField;
-  if (!field?.crdtRefusalList) throw new Error("WASM storage does not support refusal recovery");
-  const result = await field.crdtRefusalList({
+  if (!field?.mergeRefusalList) throw new Error("WASM storage does not support refusal recovery");
+  const result = await field.mergeRefusalList({
     table: request.table,
     rowId: request.rowId,
     field: request.field,
@@ -632,15 +632,15 @@ async function handleCrdtFieldRefusalList(
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
-async function handleCrdtFieldChangeList(
+async function handleMergeFieldChangeList(
   leader: LeaderState,
   runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldChangeList }>,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldChangeList }>,
 ): Promise<void> {
   assertActive(leader);
   const field = leader.runtime.store.nativeField;
-  if (!field?.crdtChangeList) throw new Error("WASM storage does not support change journals");
-  const result = await field.crdtChangeList({
+  if (!field?.mergeChangeList) throw new Error("WASM storage does not support change journals");
+  const result = await field.mergeChangeList({
     table: request.table,
     rowId: request.rowId,
     field: request.field,
@@ -650,15 +650,15 @@ async function handleCrdtFieldChangeList(
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
-async function handleCrdtFieldRefusalRemove(
+async function handleMergeFieldRefusalRemove(
   leader: LeaderState,
   runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldRefusalRemove }>,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldRefusalRemove }>,
 ): Promise<void> {
   assertActive(leader);
   const field = leader.runtime.store.nativeField;
-  if (!field?.crdtRefusalRemove) throw new Error("WASM storage does not support refusal recovery");
-  const removed = await field.crdtRefusalRemove({
+  if (!field?.mergeRefusalRemove) throw new Error("WASM storage does not support refusal recovery");
+  const removed = await field.mergeRefusalRemove({
     table: request.table,
     rowId: request.rowId,
     field: request.field,
@@ -670,15 +670,15 @@ async function handleCrdtFieldRefusalRemove(
   runner.post({ id: request.id, result: removed, op: WorkerEvent.Result });
 }
 
-async function handleCrdtFieldVisibilityEncode(
+async function handleMergeFieldVisibilityEncode(
   leader: LeaderState,
   runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldVisibilityEncode }>,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldVisibilityEncode }>,
 ): Promise<void> {
   assertActive(leader);
   const field = leader.runtime.store.nativeField;
   if (field === undefined) throw new Error("WASM storage does not support materialized fields");
-  const encoded = await field.crdtFieldVisibilityEncode(
+  const encoded = await field.mergeFieldVisibilityEncode(
     {
       table: request.table,
       rowId: request.rowId,
@@ -698,14 +698,14 @@ async function handleCrdtFieldVisibilityEncode(
   });
 }
 
-async function handleCrdtFieldAuthorExecute(
+async function handleMergeFieldAuthorExecute(
   leader: LeaderState,
   runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.CrdtFieldAuthorExecute }>,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldAuthorExecute }>,
 ): Promise<void> {
   assertActive(leader);
   const startedAt = getTimerTime();
-  const executed = leader.runtime.store.crdtFieldAuthorExecute(
+  const executed = leader.runtime.store.mergeFieldAuthorExecute(
     {
       table: request.table,
       rowId: request.rowId,

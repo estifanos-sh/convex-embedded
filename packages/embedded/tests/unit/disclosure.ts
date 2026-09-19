@@ -6,13 +6,13 @@ import {
   omitHiddenFields,
   type DisclosureMap,
 } from "../../src/schema/disclosure";
-import type { QueryCrdtDisclosure } from "../../src/server/query";
+import type { QueryMergeDisclosure } from "../../src/server/query";
 
-const validDeclaration: QueryCrdtDisclosure = {
+const validDeclaration: QueryMergeDisclosure = {
   documents: ["title"],
 } satisfies DisclosureMap;
 // @ts-expect-error disclosure fields must be readonly arrays of strings
-const invalidDeclaration: QueryCrdtDisclosure = { documents: [1] };
+const invalidDeclaration: QueryMergeDisclosure = { documents: [1] };
 void validDeclaration;
 void invalidDeclaration;
 
@@ -37,12 +37,12 @@ test("normalizes disclosure as a closed-world, sorted field list", () => {
   ).toEqual({ documents: ["body.heading", "body.style"], users: ["name"] });
   expect(normalizeDisclosure({ users: [] }, fields)).toEqual({ users: [] });
   expect(() => normalizeDisclosure({ documents: ["body.missing"] }, fields)).toThrow(
-    "Unknown CRDT field",
+    "Unknown merge field",
   );
   expect(() => normalizeDisclosure({ comments: [] }, fields)).toThrow("Unknown replicated table");
 });
 
-test("guards nested CRDT paths while preserving plain siblings", () => {
+test("guards nested merge paths while preserving plain siblings", () => {
   const document = guardDisclosure(
     "documents",
     {
@@ -66,7 +66,7 @@ test("guards nested CRDT paths while preserving plain siblings", () => {
   expect(() => document.title).toThrow("documents.title");
 });
 
-test("drops only undisclosed CRDT names from a row overlay", () => {
+test("drops only undisclosed merge names from a row overlay", () => {
   expect(
     omitHiddenFields({ title: "hello", body: "large", other: 1 }, ["body", "title"], ["title"]),
   ).toEqual({ other: 1, title: "hello" });

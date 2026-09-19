@@ -714,7 +714,7 @@ fn tombstoning_a_document_removes_the_rev_it_dropped() {
                 logical_clock: Some(1.0),
                 received_time: 10,
             }],
-            crdt: Vec::new(),
+            merge: Vec::new(),
             blobs: Vec::new(),
             cursor: Some("cursor:tombstone".to_owned()),
             received_time: 10,

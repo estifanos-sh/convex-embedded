@@ -443,7 +443,7 @@ impl EmbeddedStore {
                 let id = entry.as_str().ok_or_else(|| json_decode("localInserts"))?;
                 write(&[b"local", id.as_bytes()])?;
             }
-            for field in ["afterImages", "crdt", "revisionCheckpoints"] {
+            for field in ["afterImages", "merge", "revisionCheckpoints"] {
                 for item in json_array_values(&value, field)? {
                     if let (Some(table), Some(id)) = (
                         item.get("table").and_then(serde_json::Value::as_str),
@@ -499,7 +499,7 @@ impl EmbeddedStore {
                         .map_err(|error| json_decode(&error.to_string()))
                 };
                 let selected = match kind {
-                    OriginKind::PushEnvelope | OriginKind::CrdtEffect => {
+                    OriginKind::PushEnvelope | OriginKind::MergeEffect => {
                         json_i64(&value()?, "commitSeq")? >= threshold
                     }
                     OriginKind::Schedule => {

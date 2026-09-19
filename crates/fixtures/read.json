@@ -8,10 +8,10 @@
         "order": "asc"
       },
       "mobile": {
-        "value": "ReadSpec { table: \"documents\", index: None, bounds: None, order: Asc, page_size: None, cursor: None, resume_after_key: None, crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: None, bounds: None, order: Asc, page_size: None, cursor: None, resume_after_key: None, merge: None }"
       },
       "node": {
-        "value": "ReadSpec { table: \"documents\", index: None, bounds: None, order: Asc, page_size: None, cursor: None, resume_after_key: None, crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: None, bounds: None, order: Asc, page_size: None, cursor: None, resume_after_key: None, merge: None }"
       }
     },
     {
@@ -25,10 +25,10 @@
         "cursor": "opaque-cursor"
       },
       "mobile": {
-        "value": "ReadSpec { table: \"documents\", index: Some(\"by_slug\"), bounds: None, order: Desc, page_size: Some(25), cursor: Some(\"opaque-cursor\"), resume_after_key: None, crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: Some(\"by_slug\"), bounds: None, order: Desc, page_size: Some(25), cursor: Some(\"opaque-cursor\"), resume_after_key: None, merge: None }"
       },
       "node": {
-        "value": "ReadSpec { table: \"documents\", index: Some(\"by_slug\"), bounds: None, order: Desc, page_size: Some(25), cursor: Some(\"opaque-cursor\"), resume_after_key: None, crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: Some(\"by_slug\"), bounds: None, order: Desc, page_size: Some(25), cursor: Some(\"opaque-cursor\"), resume_after_key: None, merge: None }"
       }
     },
     {
@@ -44,10 +44,10 @@
         "resumeAfterKey": null
       },
       "mobile": {
-        "value": "ReadSpec { table: \"documents\", index: None, bounds: None, order: Asc, page_size: None, cursor: None, resume_after_key: None, crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: None, bounds: None, order: Asc, page_size: None, cursor: None, resume_after_key: None, merge: None }"
       },
       "node": {
-        "value": "ReadSpec { table: \"documents\", index: None, bounds: None, order: Asc, page_size: None, cursor: None, resume_after_key: None, crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: None, bounds: None, order: Asc, page_size: None, cursor: None, resume_after_key: None, merge: None }"
       }
     },
     {
@@ -106,10 +106,10 @@
         ]
       },
       "mobile": {
-        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Eq { value: Text(\"alpha\") }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Eq { value: Text(\"alpha\") }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, merge: None }"
       },
       "node": {
-        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Eq { value: Text(\"alpha\") }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Eq { value: Text(\"alpha\") }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, merge: None }"
       }
     },
     {
@@ -125,10 +125,10 @@
         ]
       },
       "mobile": {
-        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Eq { value: Null }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Eq { value: Null }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, merge: None }"
       },
       "node": {
-        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Eq { value: Null }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Eq { value: Null }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, merge: None }"
       }
     },
     {
@@ -152,10 +152,10 @@
         ]
       },
       "mobile": {
-        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Range { lower: Some(Integer(1)), lower_inclusive: true, upper: Some(Real(2.5)), upper_inclusive: false }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Range { lower: Some(Integer(1)), lower_inclusive: true, upper: Some(Real(2.5)), upper_inclusive: false }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, merge: None }"
       },
       "node": {
-        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Range { lower: Some(Integer(1)), lower_inclusive: true, upper: Some(Real(2.5)), upper_inclusive: false }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Range { lower: Some(Integer(1)), lower_inclusive: true, upper: Some(Real(2.5)), upper_inclusive: false }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, merge: None }"
       }
     },
     {
@@ -174,10 +174,10 @@
         ]
       },
       "mobile": {
-        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Range { lower: None, lower_inclusive: false, upper: Some(Text(\"omega\")), upper_inclusive: false }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Range { lower: None, lower_inclusive: false, upper: Some(Text(\"omega\")), upper_inclusive: false }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, merge: None }"
       },
       "node": {
-        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Range { lower: None, lower_inclusive: false, upper: Some(Text(\"omega\")), upper_inclusive: false }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: None, bounds: Some([Range { lower: None, lower_inclusive: false, upper: Some(Text(\"omega\")), upper_inclusive: false }]), order: Asc, page_size: None, cursor: None, resume_after_key: None, merge: None }"
       }
     },
     {
@@ -253,10 +253,10 @@
         ]
       },
       "mobile": {
-        "value": "ReadSpec { table: \"documents\", index: None, bounds: None, order: Desc, page_size: None, cursor: None, resume_after_key: Some([Text(\"alpha\"), Real(NaN), Integer(-9007199254740993), Bool(true), Undefined, Null, PendingCommitTs]), crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: None, bounds: None, order: Desc, page_size: None, cursor: None, resume_after_key: Some([Text(\"alpha\"), Real(NaN), Integer(-9007199254740993), Bool(true), Undefined, Null, PendingCommitTs]), merge: None }"
       },
       "node": {
-        "value": "ReadSpec { table: \"documents\", index: None, bounds: None, order: Desc, page_size: None, cursor: None, resume_after_key: Some([Text(\"alpha\"), Real(NaN), Integer(-9007199254740993), Bool(true), Undefined, Null, PendingCommitTs]), crdt: None }"
+        "value": "ReadSpec { table: \"documents\", index: None, bounds: None, order: Desc, page_size: None, cursor: None, resume_after_key: Some([Text(\"alpha\"), Real(NaN), Integer(-9007199254740993), Bool(true), Undefined, Null, PendingCommitTs]), merge: None }"
       }
     },
     {

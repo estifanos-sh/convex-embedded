@@ -1,13 +1,13 @@
 #[cfg(any(test, feature = "testkit"))]
-use super::CRDT_WRITER_RECORD_BYTES;
+use super::MERGE_WRITER_RECORD_BYTES;
 use super::{
-    blob_at, crdt_writer_key, create_crdt_actor, create_replica_id, decode_crdt_writer_record,
-    encode_crdt_writer_record, hex, lock, replica_id_from_bytes, sql, text_value,
-    CrdtWriterReservation, CrdtWriterState, EmbeddedStore, StorageError, Value,
+    blob_at, merge_writer_key, create_merge_actor, create_replica_id, decode_merge_writer_record,
+    encode_merge_writer_record, hex, lock, replica_id_from_bytes, sql, text_value,
+    MergeWriterReservation, MergeWriterState, EmbeddedStore, StorageError, Value,
 };
 
 impl EmbeddedStore {
-    pub(super) fn crdt_fork_replica_unlocked(&self) -> Result<String, StorageError> {
+    pub(super) fn merge_fork_replica_unlocked(&self) -> Result<String, StorageError> {
         if let Some(replica_id) = *lock(&self.replica_id) {
             return Ok(hex(&replica_id));
         }
@@ -59,26 +59,26 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    pub(super) fn crdt_writer_state_read_unlocked(
+    pub(super) fn merge_writer_state_read_unlocked(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
         epoch: i64,
-    ) -> Result<Option<CrdtWriterState>, StorageError> {
-        self.bootstrap_read_unlocked(&crdt_writer_key(
+    ) -> Result<Option<MergeWriterState>, StorageError> {
+        self.bootstrap_read_unlocked(&merge_writer_key(
             &self.identity_key.clone(),
             table,
             row_id,
             field,
             epoch,
         ))?
-        .map(|encoded| decode_crdt_writer_record(&encoded))
+        .map(|encoded| decode_merge_writer_record(&encoded))
         .transpose()
     }
 
     #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn crdt_writer_record_read_for_testkit(
+    pub(crate) fn merge_writer_record_read_for_testkit(
         &self,
         table: &str,
         row_id: &str,
@@ -86,7 +86,7 @@ impl EmbeddedStore {
         epoch: i64,
     ) -> Result<Option<(Vec<u8>, String)>, StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.bootstrap_read_unlocked(&crdt_writer_key(
+        self.bootstrap_read_unlocked(&merge_writer_key(
             &self.identity_key.clone(),
             table,
             row_id,
@@ -94,13 +94,13 @@ impl EmbeddedStore {
             epoch,
         ))?
         .map(|encoded| {
-            decode_crdt_writer_record(&encoded)?;
+            decode_merge_writer_record(&encoded)?;
             let checksum =
-                u32::from_be_bytes(encoded[CRDT_WRITER_RECORD_BYTES..].try_into().map_err(
-                    |_| StorageError::Unsatisfiable("CRDT writer state is corrupt".to_owned()),
+                u32::from_be_bytes(encoded[MERGE_WRITER_RECORD_BYTES..].try_into().map_err(
+                    |_| StorageError::Unsatisfiable("merge writer state is corrupt".to_owned()),
                 )?);
             Ok((
-                encoded[..CRDT_WRITER_RECORD_BYTES].to_vec(),
+                encoded[..MERGE_WRITER_RECORD_BYTES].to_vec(),
                 format!("{checksum:08x}"),
             ))
         })
@@ -108,7 +108,7 @@ impl EmbeddedStore {
     }
 
     #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn crdt_writer_record_write_for_testkit(
+    pub(crate) fn merge_writer_record_write_for_testkit(
         &self,
         table: &str,
         row_id: &str,
@@ -119,12 +119,12 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         self.transaction_unlocked(|| {
-            self.crdt_writer_state_write_unlocked(
+            self.merge_writer_state_write_unlocked(
                 table,
                 row_id,
                 field,
                 epoch,
-                &CrdtWriterState {
+                &MergeWriterState {
                     actor,
                     next_counter,
                 },
@@ -133,7 +133,7 @@ impl EmbeddedStore {
     }
 
     #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn crdt_writer_record_raw_read_for_testkit(
+    pub(crate) fn merge_writer_record_raw_read_for_testkit(
         &self,
         table: &str,
         row_id: &str,
@@ -141,7 +141,7 @@ impl EmbeddedStore {
         epoch: i64,
     ) -> Result<Option<Vec<u8>>, StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.bootstrap_read_unlocked(&crdt_writer_key(
+        self.bootstrap_read_unlocked(&merge_writer_key(
             &self.identity_key.clone(),
             table,
             row_id,
@@ -151,7 +151,7 @@ impl EmbeddedStore {
     }
 
     #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn crdt_writer_record_raw_write_for_testkit(
+    pub(crate) fn merge_writer_record_raw_write_for_testkit(
         &self,
         table: &str,
         row_id: &str,
@@ -162,51 +162,51 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.transaction_unlocked(|| {
             self.write_bootstrap_unlocked(
-                &crdt_writer_key(&self.identity_key.clone(), table, row_id, field, epoch),
+                &merge_writer_key(&self.identity_key.clone(), table, row_id, field, epoch),
                 encoded,
             )
         })
     }
 
-    pub(super) fn crdt_writer_state_write_unlocked(
+    pub(super) fn merge_writer_state_write_unlocked(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
         epoch: i64,
-        state: &CrdtWriterState,
+        state: &MergeWriterState,
     ) -> Result<(), StorageError> {
-        let encoded = encode_crdt_writer_record(state);
+        let encoded = encode_merge_writer_record(state);
         self.write_bootstrap_unlocked(
-            &crdt_writer_key(&self.identity_key.clone(), table, row_id, field, epoch),
+            &merge_writer_key(&self.identity_key.clone(), table, row_id, field, epoch),
             &encoded,
         )
     }
 
-    pub(super) fn crdt_writer_rotate_unlocked(
+    pub(super) fn merge_writer_rotate_unlocked(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
         epoch: i64,
     ) -> Result<(), StorageError> {
-        self.crdt_writer_state_write_unlocked(
+        self.merge_writer_state_write_unlocked(
             table,
             row_id,
             field,
             epoch,
-            &CrdtWriterState {
-                actor: create_crdt_actor()?,
+            &MergeWriterState {
+                actor: create_merge_actor()?,
                 next_counter: Some(0),
             },
         )
     }
 
-    pub(super) fn crdt_writer_reserve_unlocked(
+    pub(super) fn merge_writer_reserve_unlocked(
         &self,
-        request: &crate::types::CrdtRepositoryIntent,
-    ) -> Result<CrdtWriterReservation, StorageError> {
-        self.crdt_writer_reserve_field_unlocked(
+        request: &crate::types::MergeRepositoryIntent,
+    ) -> Result<MergeWriterReservation, StorageError> {
+        self.merge_writer_reserve_field_unlocked(
             &request.table,
             &request.row_id,
             &request.field,
@@ -214,40 +214,40 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn crdt_writer_reserve_field_unlocked(
+    pub(super) fn merge_writer_reserve_field_unlocked(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
-        kind: crate::types::CrdtFieldKind,
-    ) -> Result<CrdtWriterReservation, StorageError> {
+        kind: crate::types::MergeFieldKind,
+    ) -> Result<MergeWriterReservation, StorageError> {
         self.transaction_unlocked(|| {
-            self.crdt_writer_reserve_field_in_transaction_unlocked(table, row_id, field, kind)
+            self.merge_writer_reserve_field_in_transaction_unlocked(table, row_id, field, kind)
         })
     }
 
-    pub(super) fn crdt_writer_reserve_field_in_transaction_unlocked(
+    pub(super) fn merge_writer_reserve_field_in_transaction_unlocked(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
-        kind: crate::types::CrdtFieldKind,
-    ) -> Result<CrdtWriterReservation, StorageError> {
-        let manifest = self.ensure_crdt_manifest_for_unlocked(table, row_id, field, kind)?;
+        kind: crate::types::MergeFieldKind,
+    ) -> Result<MergeWriterReservation, StorageError> {
+        let manifest = self.ensure_merge_manifest_for_unlocked(table, row_id, field, kind)?;
         let mut state =
-            match self.crdt_writer_state_read_unlocked(table, row_id, field, manifest.epoch)? {
+            match self.merge_writer_state_read_unlocked(table, row_id, field, manifest.epoch)? {
                 Some(state) => state,
-                None => CrdtWriterState {
-                    actor: create_crdt_actor()?,
+                None => MergeWriterState {
+                    actor: create_merge_actor()?,
                     next_counter: Some(0),
                 },
             };
         let counter = state.next_counter.ok_or_else(|| {
-            StorageError::Unsatisfiable("CRDT actor counter exhausted".to_owned())
+            StorageError::Unsatisfiable("merge actor counter exhausted".to_owned())
         })?;
         state.next_counter = counter.checked_add(1);
-        self.crdt_writer_state_write_unlocked(table, row_id, field, manifest.epoch, &state)?;
-        Ok(CrdtWriterReservation {
+        self.merge_writer_state_write_unlocked(table, row_id, field, manifest.epoch, &state)?;
+        Ok(MergeWriterReservation {
             actor_id: hex(&state.actor),
             counter,
             epoch: manifest.epoch,

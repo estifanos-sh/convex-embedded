@@ -20,7 +20,7 @@ test("every platform acquires one stateless Rust command-plan execution", () => 
       asyncBuilder: "forbidden",
     },
     execution: {
-      binding: "crdtFieldAuthorExecute",
+      binding: "mergeFieldAuthorExecute",
       failure: "promise-rejection-no-update-no-result-no-author-state-consumption",
       rawBytes: "not-public",
     },

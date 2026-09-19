@@ -6,7 +6,7 @@ import {
   type AuthoredOperation,
   type ContainerKind,
 } from "../../../src/merge/operation.js";
-import { ByteReader, refuse, type CrdtValue } from "../../../src/merge/value.js";
+import { ByteReader, refuse, type MergeValue } from "../../../src/merge/value.js";
 
 const encoder = new TextEncoder();
 
@@ -90,12 +90,12 @@ export class GroupAuthor {
     return id;
   }
 
-  containerValue(id: Uint8Array): CrdtValue {
+  containerValue(id: Uint8Array): MergeValue {
     if (!this.containers.has(this.identity(id, 25))) refuse("invalidReference");
     return { kind: "container", operationId: id.slice() };
   }
 
-  mapAssign(container: Uint8Array | null, key: string, value: CrdtValue): Uint8Array {
+  mapAssign(container: Uint8Array | null, key: string, value: MergeValue): Uint8Array {
     const owner = this.requireKind(container, "map");
     const children = this.publications(value);
     const id = this.push({ type: "mapAssign", address: container, key: this.utf8(key), value });
@@ -107,7 +107,7 @@ export class GroupAuthor {
     container: Uint8Array,
     parent: Uint8Array | null,
     after: Uint8Array | null,
-    value: CrdtValue,
+    value: MergeValue,
   ): Uint8Array {
     const owner = this.requireKind(container, "tree")!;
     this.requireMember(this.nodes.get(owner), parent, 25);
@@ -126,7 +126,7 @@ export class GroupAuthor {
   sequenceInsertAt(
     container: Uint8Array | null,
     position: GroupPosition,
-    value: CrdtValue,
+    value: MergeValue,
   ): Uint8Array {
     const owner = this.requireKind(container, "sequence");
     const order = this.sequences.get(owner ?? "");
@@ -180,7 +180,7 @@ export class GroupAuthor {
   treeInsertAt(
     container: Uint8Array | null,
     position: GroupPosition,
-    value: CrdtValue,
+    value: MergeValue,
   ): Uint8Array {
     const state = this.positionState(container, position, "tree");
     const owner = this.requireKind(container, "tree");
@@ -247,7 +247,7 @@ export class GroupAuthor {
     container: Uint8Array,
     scalars: readonly Uint8Array[],
     key: string,
-    value: CrdtValue,
+    value: MergeValue,
     affinity: number,
   ): Uint8Array {
     const owner = this.requireKind(container, "text")!;
@@ -395,7 +395,7 @@ export class GroupAuthor {
     return bytes;
   }
 
-  private publications(value: CrdtValue): string[] {
+  private publications(value: MergeValue): string[] {
     this.validateValue(value);
     const pending = [value];
     const children = new Set<string>();
@@ -414,8 +414,8 @@ export class GroupAuthor {
     return [...children];
   }
 
-  private validateValue(value: CrdtValue): void {
-    const pending: CrdtValue[] = [value];
+  private validateValue(value: MergeValue): void {
+    const pending: MergeValue[] = [value];
     while (pending.length > 0) {
       const current = pending.pop()!;
       switch (current.kind) {

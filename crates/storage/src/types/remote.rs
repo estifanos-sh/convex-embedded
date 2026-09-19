@@ -32,7 +32,7 @@ pub struct AuthoritativeRow {
     pub table: String,
     pub local_document_id: Option<String>,
     pub server_document_id: String,
-    /// Stable hash of the app-visible plain fields, excluding ids, creation time, and CRDT fields.
+    /// Stable hash of the app-visible plain fields, excluding ids, creation time, and merge fields.
     pub plain_hash: String,
     pub projection_hash: String,
     pub current_root_id: Option<String>,
@@ -87,13 +87,13 @@ pub struct RemotePageWrite {
     pub subscription: String,
     pub members: Vec<RemoteMember>,
     pub projections: Vec<AuthoritativeRow>,
-    pub crdt: Vec<super::mutation::RemoteCrdtChange>,
+    pub merge: Vec<super::mutation::RemoteMergeChange>,
     pub blobs: Vec<RemoteBlob>,
     pub cursor: Option<String>,
     pub received_time: i64,
     /// The retained authored-result cache entry, written inside this page's transaction so
-    /// it commits atomically with membership/projection/CRDT and a rollback strands no results row.
-    /// Boxed so a resultless pull keeps `RemotePageWrite` small (the common projection/CRDT page).
+    /// it commits atomically with membership/projection/merge and a rollback strands no results row.
+    /// Boxed so a resultless pull keeps `RemotePageWrite` small (the common projection/merge page).
     pub result: Option<Box<ResultEntry>>,
 }
 
@@ -118,7 +118,7 @@ pub struct RetainedRevision {
 pub struct RemotePageWriteResult {
     pub projection: AuthoritativeApplyResult,
     pub projection_deleted: usize,
-    pub crdt: Vec<super::doc::RowChange>,
+    pub merge: Vec<super::doc::RowChange>,
     /// The retained-result cache key this page durably rewrote, or `None` when the page
     /// carried no result or hit the zero-write fast path. Surfaces the membership-free result change
     /// so the tick can re-emit a watch whose reconstruction changed with no member/projection row.
@@ -164,13 +164,13 @@ pub enum RemoteSettlementOutcome {
         ids: Vec<RemoteIdMapping>,
         schedules: Vec<RemoteScheduleMapping>,
         projections: Vec<AuthoritativeRow>,
-        crdt: Vec<super::mutation::CrdtRemoteWrite>,
+        merge: Vec<super::mutation::MergeRemoteWrite>,
     },
     Rejected {
         schedules: Vec<String>,
         targets: Vec<RemoteRowTarget>,
         projections: Vec<AuthoritativeRow>,
-        crdt: Option<crate::crdt::CrdtRejection>,
+        merge: Option<crate::field::MergeRejection>,
     },
 }
 

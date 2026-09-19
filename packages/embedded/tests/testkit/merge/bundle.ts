@@ -1,5 +1,5 @@
 /**
- * The replay bundle: the custom-CRDT portion of one outer application mutation.
+ * The replay bundle: the custom-merge portion of one outer application mutation.
  *
  * A frame carries members in official application order, each naming a field lineage and one
  * complete group. The decoder derives `FieldLineageKey` and the causal scope itself and

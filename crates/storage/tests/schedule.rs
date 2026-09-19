@@ -145,7 +145,7 @@ fn remote_schedule_completion_is_atomic_with_its_push_settlement() {
                 ids: Vec::new(),
                 schedules: mappings.clone(),
                 projections: Vec::new(),
-                crdt: Vec::new(),
+                merge: Vec::new(),
             },
         })
         .unwrap();
@@ -180,7 +180,7 @@ fn remote_schedule_completion_is_atomic_with_its_push_settlement() {
                 ids: Vec::new(),
                 schedules: mismatched,
                 projections: Vec::new(),
-                crdt: Vec::new(),
+                merge: Vec::new(),
             },
         })
         .is_err());

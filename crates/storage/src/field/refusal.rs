@@ -1,13 +1,13 @@
 use serde::{Deserialize, Serialize};
 
-use super::CrdtToken;
+use super::MergeToken;
 
 pub(crate) const REFUSAL_CAUSE_MESSAGE_MAX_SCALARS: usize = 512;
 pub(crate) const REFUSAL_PAGE_MAX_ITEMS: usize = 64;
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub enum CrdtGroupRejectionCode {
+pub enum MergeGroupRejectionCode {
     IdentityConflict,
     StaleEpoch,
     LimitExceeded,
@@ -17,7 +17,7 @@ pub enum CrdtGroupRejectionCode {
     BundleRejected,
 }
 
-impl CrdtGroupRejectionCode {
+impl MergeGroupRejectionCode {
     #[must_use]
     pub const fn as_wire(self) -> &'static str {
         match self {
@@ -47,28 +47,28 @@ impl CrdtGroupRejectionCode {
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct CrdtRecoveryCause {
+pub struct MergeRecoveryCause {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code: Option<String>,
     pub message: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CrdtRejection {
-    pub code: CrdtGroupRejectionCode,
-    pub cause: CrdtRecoveryCause,
+pub struct MergeRejection {
+    pub code: MergeGroupRejectionCode,
+    pub cause: MergeRecoveryCause,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CrdtRefusal {
-    pub id: CrdtToken,
-    pub code: CrdtGroupRejectionCode,
-    pub cause: CrdtRecoveryCause,
+pub struct MergeRefusal {
+    pub id: MergeToken,
+    pub code: MergeGroupRejectionCode,
+    pub cause: MergeRecoveryCause,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct CrdtRefusalPage {
-    pub page: Vec<CrdtRefusal>,
+pub struct MergeRefusalPage {
+    pub page: Vec<MergeRefusal>,
     pub is_done: bool,
     pub continue_cursor: String,
 }

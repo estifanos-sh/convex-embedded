@@ -1,14 +1,14 @@
-import type { CrdtScalar } from "./engine.js";
+import type { MergeScalar } from "./engine.js";
 import { buildTree } from "./tree.js";
 import { refuse } from "./value.js";
 
 /** Every active container's observation, keyed by container id. */
 export type ObservationTable = Readonly<Record<string, unknown>>;
 
-type ObservedSequenceElement = { readonly value: CrdtScalar };
+type ObservedSequenceElement = { readonly value: MergeScalar };
 type ObservedTreeNode = {
   readonly id: string;
-  readonly value: CrdtScalar;
+  readonly value: MergeScalar;
   readonly children: readonly ObservedTreeNode[];
 };
 
@@ -51,20 +51,20 @@ const container = (table: ObservationTable, id: string, path: readonly string[])
     case "register": {
       const assigned = view["value"];
       return view["assigned"] === true && assigned !== undefined
-        ? scalar(table, assigned as CrdtScalar, owners)
+        ? scalar(table, assigned as MergeScalar, owners)
         : null;
     }
     case "set": {
       const values = view["values"];
       return Array.isArray(values)
-        ? values.map((value) => scalar(table, value as CrdtScalar, owners))
+        ? values.map((value) => scalar(table, value as MergeScalar, owners))
         : [];
     }
     case "map": {
       const entries = view["entries"];
       const object: Record<string, unknown> = {};
       if (!Array.isArray(entries)) return object;
-      for (const entry of entries as { key?: unknown; value?: CrdtScalar }[]) {
+      for (const entry of entries as { key?: unknown; value?: MergeScalar }[]) {
         if (typeof entry.key !== "string") continue;
         assignOwn(
           object,
@@ -98,7 +98,7 @@ const container = (table: ObservationTable, id: string, path: readonly string[])
  * Dispatch is on the referenced observation's own kind. The reference kind is consistency
  * metadata resolved from its container creation, while the observation is the projection source.
  */
-const scalar = (table: ObservationTable, value: CrdtScalar, path: readonly string[]): unknown => {
+const scalar = (table: ObservationTable, value: MergeScalar, path: readonly string[]): unknown => {
   const canonical = value as unknown as {
     readonly bits?: string;
     readonly type: string;

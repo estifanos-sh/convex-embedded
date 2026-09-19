@@ -272,7 +272,7 @@ pub(crate) fn remote_doc_encode(
         .and_then(|value| value.as_f64())
         .unwrap_or(now_ms as f64);
     object.remove("_id");
-    let cols = crate::crdt::extract_cols(table, &object)?;
+    let cols = crate::field::extract_cols(table, &object)?;
     let data = serde_json::to_string(&serde_json::Value::Object(object)).map_err(|e| {
         StorageError::Decode {
             expected: "remote projection data",

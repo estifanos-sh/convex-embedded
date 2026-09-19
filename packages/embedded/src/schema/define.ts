@@ -33,8 +33,8 @@ import type {
 import componentSchema from "../component/schema";
 import {
   embeddedFieldMeta,
-  type EmbeddedCrdtMeta,
-  type EmbeddedCrdtValidator,
+  type EmbeddedMergeMeta,
+  type EmbeddedMergeValidator,
   type EmbeddedFieldPlacement,
   type EmbeddedValidator,
 } from "./meta";
@@ -129,7 +129,7 @@ type SourceTableTypes<Schema> =
   Schema extends EmbeddedSchemaDefinition<infer Tables> ? Tables : never;
 type ValidatorPlacement<Value> =
   Value extends EmbeddedValidator<infer Placement> ? Placement : "replicated";
-type IsCollaborative<Value> = Value extends EmbeddedCrdtValidator ? true : false;
+type IsCollaborative<Value> = Value extends EmbeddedMergeValidator ? true : false;
 type TableFields<Table> =
   Table extends TableDefinition<VObject<any, infer Fields, any, any>, any, any, any>
     ? Fields
@@ -401,9 +401,9 @@ export function defineEmbeddedSchema<Tables extends GenericSchema>(
 export type ConvexEmbeddedSchema = EmbeddedSchemaDefinition;
 type AnalyzableSchema = SchemaDefinition<GenericSchema, boolean>;
 
-/** Field names grouped by their embedded replication and CRDT behavior. */
+/** Field names grouped by their embedded replication and merge behavior. */
 export interface EmbeddedFieldPlacements {
-  crdt: string[];
+  merge: string[];
   replicated: string[];
   remote: string[];
   local: string[];
@@ -447,7 +447,7 @@ export function fieldPlacements(
   placements: EmbeddedSchemaPlacements,
   table: string,
 ): EmbeddedFieldPlacements {
-  return placements.fields[table] ?? { crdt: [], local: [], remote: [], replicated: [] };
+  return placements.fields[table] ?? { merge: [], local: [], remote: [], replicated: [] };
 }
 
 /** @internal */
@@ -477,7 +477,7 @@ export function projectWireDoc<T extends Record<string, unknown>>(
   return omitFields(document, [
     ...fieldPlacements(placements, table).remote,
     ...fieldPlacements(placements, table).local,
-    ...fieldPlacements(placements, table).crdt,
+    ...fieldPlacements(placements, table).merge,
   ]);
 }
 
@@ -722,7 +722,7 @@ function analyzePlacement(
 
     const fields = placement === "remote" ? {} : (tryObjectFields(table) ?? {});
     const fieldMeta: EmbeddedFieldPlacements = {
-      crdt: [],
+      merge: [],
       local: [],
       remote: [],
       replicated: [],
@@ -730,11 +730,11 @@ function analyzePlacement(
     const validators: Record<string, ValidatorJSON> = {};
     for (const [field, validator] of Object.entries(fields)) {
       const meta = embeddedFieldMeta(validator);
-      if (meta?.placement === "replicated") fieldMeta.crdt.push(field);
+      if (meta?.placement === "replicated") fieldMeta.merge.push(field);
       else fieldMeta[meta?.placement ?? "replicated"].push(field);
       validators[field] = validatorJson(validator);
     }
-    fieldMeta.crdt = crdtFieldsForValidator(table.validator).map(({ field }) => field);
+    fieldMeta.merge = mergeFieldsForValidator(table.validator).map(({ field }) => field);
     for (const values of Object.values(fieldMeta)) values.sort();
     placements.fields[name] = fieldMeta;
     placements.validators[name] = validators;
@@ -959,7 +959,7 @@ function storeTable(
       name,
       field: column.field === name ? undefined : column.field,
     })),
-    ...crdtFieldsForTable(tables, table.tableName),
+    ...mergeFieldsForTable(tables, table.tableName),
     document,
     indexes: indexes.map((index) => ({
       name: index.name,
@@ -1106,32 +1106,32 @@ function encodeStorageIdPathField(field: string): string {
   return field.replace(/[.\\[\]{}]/g, (char) => `\\${char}`);
 }
 
-function crdtFieldsForTable(
+function mergeFieldsForTable(
   tables: GenericSchema,
   tableName: string,
-): Pick<StoreSchema["tables"][number], "crdtFields"> {
+): Pick<StoreSchema["tables"][number], "mergeFields"> {
   const table = tables[tableName];
-  const fields = crdtFieldsForValidator(table?.validator);
-  return fields.length ? { crdtFields: fields } : {};
+  const fields = mergeFieldsForValidator(table?.validator);
+  return fields.length ? { mergeFields: fields } : {};
 }
 
-function crdtFieldsForValidator(
+function mergeFieldsForValidator(
   validator: GenericValidator | undefined,
   prefix = "",
-): NonNullable<StoreSchema["tables"][number]["crdtFields"]> {
+): NonNullable<StoreSchema["tables"][number]["mergeFields"]> {
   if (validator === undefined) return [];
   const meta = embeddedFieldMeta(validator);
   if (meta?.placement === "replicated" && prefix) {
-    if (meta.crdt.kind === "doc") assertEmptyDocument(prefix, meta.crdt.projection);
-    assertNoStorageId(prefix, meta.crdt);
+    if (meta.merge.kind === "doc") assertEmptyDocument(prefix, meta.merge.projection);
+    assertNoStorageId(prefix, meta.merge);
     const optional = (validator as { isOptional?: unknown }).isOptional === "optional";
-    return [{ field: prefix, ...meta.crdt, ...(optional ? { optional: true as const } : {}) }];
+    return [{ field: prefix, ...meta.merge, ...(optional ? { optional: true as const } : {}) }];
   }
   if ((validator as { kind?: unknown }).kind !== "object") return [];
   const fields = (validator as { fields?: Record<string, GenericValidator> }).fields;
   if (fields === undefined) return [];
   return Object.entries(fields).flatMap(([field, child]) =>
-    crdtFieldsForValidator(child, prefix ? `${prefix}.${field}` : field),
+    mergeFieldsForValidator(child, prefix ? `${prefix}.${field}` : field),
   );
 }
 
@@ -1156,9 +1156,9 @@ function assertEmptyDocument(field: string, projection: ValidatorJSON): void {
  * `file.remove` accepts it. Refuse the declaration where it is written rather than lose the bytes
  * later; only `doc` and `set` can carry one, since `text` is a string and `count` a number.
  */
-function assertNoStorageId(field: string, crdt: EmbeddedCrdtMeta): void {
+function assertNoStorageId(field: string, merge: EmbeddedMergeMeta): void {
   const declared =
-    crdt.kind === "doc" ? crdt.projection : crdt.kind === "set" ? crdt.member : undefined;
+    merge.kind === "doc" ? merge.projection : merge.kind === "set" ? merge.member : undefined;
   if (declared === undefined) return;
   const [path] = storageIdPathsForValidator(declared, field);
   if (path !== undefined) {
@@ -1218,10 +1218,10 @@ function rejectUnsupportedIndexes(
   table: ExportedTable,
   placements: EmbeddedSchemaPlacements,
 ): void {
-  const crdt = new Set(placements.fields[table.tableName]?.crdt ?? []);
+  const merge = new Set(placements.fields[table.tableName]?.merge ?? []);
   for (const index of table.indexes) {
     for (const field of index.fields)
-      assertNoCrdtIndexPath(table.tableName, index.indexDescriptor, field, crdt);
+      assertNoMergeIndexPath(table.tableName, index.indexDescriptor, field, merge);
   }
   const remote = new Set(placements.indexes[table.tableName]?.remote ?? []);
   for (const [kind, indexes] of [
@@ -1240,13 +1240,13 @@ function rejectUnsupportedIndexes(
   }
 }
 
-function assertNoCrdtIndexPath(
+function assertNoMergeIndexPath(
   table: string,
   index: string,
   field: string,
-  crdt: ReadonlySet<string>,
+  merge: ReadonlySet<string>,
 ): void {
-  for (const path of crdt) {
+  for (const path of merge) {
     if (field === path || field.startsWith(`${path}.`) || path.startsWith(`${field}.`)) {
       throw new Error(
         `index ${table}.${index} cannot contain collaborative field ${field}; index an explicit derived field instead`,

@@ -22,9 +22,9 @@ describe("Expo native bridge", () => {
       call: async (bytes) => {
         const request = decodeRequest(bytes);
         requests.push(request);
-        if (request.operation === "crdtManifestRead")
+        if (request.operation === "mergeManifestRead")
           return response('{"epoch":{"$integer":"7"},"version":{"$integer":"9"}}', []);
-        if (request.operation === "crdtMaterializedRead") return response('"0"', []);
+        if (request.operation === "mergeMaterializedRead") return response('"0"', []);
         return response("null", []);
       },
       clockRead: () => 0,
@@ -46,24 +46,24 @@ describe("Expo native bridge", () => {
       args: { id: { bytes: [1, 2, 3], key: "cg_group" } },
     });
 
-    await expect(nativeField!.crdtManifestRead(address)).resolves.toEqual({
+    await expect(nativeField!.mergeManifestRead(address)).resolves.toEqual({
       epoch: 7n,
       version: 9n,
     });
     await expect(
-      nativeField!.crdtMaterializedRead("notes", "note-1", "body", requestJson),
+      nativeField!.mergeMaterializedRead("notes", "note-1", "body", requestJson),
     ).resolves.toBe("0");
     await expect(
-      nativeField!.crdtMaterializedRead("notes", "note-1", "body", visibilityRequestJson),
+      nativeField!.mergeMaterializedRead("notes", "note-1", "body", visibilityRequestJson),
     ).resolves.toBe("0");
     expect(requests.map(({ operation, json }) => ({ operation, json }))).toEqual([
-      { operation: "crdtManifestRead", json: `[${JSON.stringify(address)}]` },
+      { operation: "mergeManifestRead", json: `[${JSON.stringify(address)}]` },
       {
-        operation: "crdtMaterializedRead",
+        operation: "mergeMaterializedRead",
         json: JSON.stringify(["notes", "note-1", "body", requestJson]),
       },
       {
-        operation: "crdtMaterializedRead",
+        operation: "mergeMaterializedRead",
         json: JSON.stringify(["notes", "note-1", "body", visibilityRequestJson]),
       },
     ]);
@@ -75,7 +75,7 @@ describe("Expo native bridge", () => {
       call: async (bytes) => {
         const request = decodeRequest(bytes);
         operations.push(request.operation);
-        if (request.operation === "crdtFieldAuthorExecute")
+        if (request.operation === "mergeFieldAuthorExecute")
           return response(
             '{"groupId":{"bytes":{"$buffer":0},"key":"cg_private"},"result":{"id":{"bytes":[9],"key":"ci_write"}},"update":{"$buffer":1}}',
             [new Uint8Array([3]), new Uint8Array([4, 5])],
@@ -87,7 +87,7 @@ describe("Expo native bridge", () => {
       release: () => undefined,
     };
     const binding = new ExpoStoreBinding(native);
-    const executed = await binding.crdtFieldAuthorExecute(
+    const executed = await binding.mergeFieldAuthorExecute(
       {
         table: "notes",
         rowId: "note-1",
@@ -101,7 +101,7 @@ describe("Expo native bridge", () => {
       result: { id: { bytes: [9], key: "ci_write" } },
       update: new Uint8Array([4, 5]),
     });
-    expect(operations).toEqual(["crdtFieldAuthorExecute"]);
+    expect(operations).toEqual(["mergeFieldAuthorExecute"]);
   });
 
   test("visibility encoding returns copied causal tokens and a private frame", async () => {
@@ -122,7 +122,7 @@ describe("Expo native bridge", () => {
     const target = { bytes: new Uint8Array([9]), key: "cg_target" };
 
     await expect(
-      binding.crdtFieldVisibilityEncode(
+      binding.mergeFieldVisibilityEncode(
         { table: "notes", rowId: "note-1", field: "body", kind: "doc" },
         target,
         false,
@@ -132,7 +132,7 @@ describe("Expo native bridge", () => {
       operationId: { bytes: new Uint8Array([2]), key: "ci_visibility" },
       update: new Uint8Array([3, 4]),
     });
-    expect(requests[0]?.operation).toBe("crdtFieldVisibilityEncode");
+    expect(requests[0]?.operation).toBe("mergeFieldVisibilityEncode");
   });
 
   test("forwards durable setup completion through the exact-contract native bridge", async () => {
@@ -194,7 +194,7 @@ describe("Expo native bridge", () => {
     const { native, requests } = recordingNative();
     const binding = new ExpoStoreBinding(native);
 
-    await binding.crdtEffectPageRead?.({
+    await binding.mergeEffectPageRead?.({
       table: "documents",
       rowId: "document-1",
       field: "body",
@@ -208,7 +208,7 @@ describe("Expo native bridge", () => {
         bridgeContractId: CURRENT_MOBILE_BRIDGE_CONTRACT_ID,
         buffers: [],
         json: '[{"table":"documents","rowId":"document-1","field":"body","epoch":2,"cursor":{"createdTime":11,"effectId":"effect-1","cursor":"append-1"},"limit":32}]',
-        operation: "crdtEffectPageRead",
+        operation: "mergeEffectPageRead",
       },
     ]);
   });
@@ -217,20 +217,20 @@ describe("Expo native bridge", () => {
     const { native, requests } = recordingNative();
     const binding = new ExpoStoreBinding(native);
 
-    await binding.crdtRefusalGet?.({
+    await binding.mergeRefusalGet?.({
       table: "documents",
       rowId: "document-1",
       field: "body",
       id: { bytes: Uint8Array.of(4), key: "cg_refused" },
     });
-    await binding.crdtRefusalList?.({
+    await binding.mergeRefusalList?.({
       table: "documents",
       rowId: "document-1",
       field: "body",
       limit: 1,
       cursor: "sealed",
     });
-    await binding.crdtChangeList?.({
+    await binding.mergeChangeList?.({
       table: "documents",
       rowId: "document-1",
       field: "body",
@@ -238,7 +238,7 @@ describe("Expo native bridge", () => {
       cursor: "sealed-change",
     });
     await expect(
-      binding.crdtRefusalRemove?.({
+      binding.mergeRefusalRemove?.({
         table: "documents",
         rowId: "document-1",
         field: "body",
@@ -248,19 +248,19 @@ describe("Expo native bridge", () => {
 
     expect(requests.map(({ operation, json }) => ({ operation, json }))).toEqual([
       {
-        operation: "crdtRefusalGet",
+        operation: "mergeRefusalGet",
         json: '[{"table":"documents","rowId":"document-1","field":"body","id":{"bytes":{"$buffer":0},"key":"cg_refused"}}]',
       },
       {
-        operation: "crdtRefusalList",
+        operation: "mergeRefusalList",
         json: '[{"table":"documents","rowId":"document-1","field":"body","limit":1,"cursor":"sealed"}]',
       },
       {
-        operation: "crdtChangeList",
+        operation: "mergeChangeList",
         json: '[{"table":"documents","rowId":"document-1","field":"body","limit":1,"cursor":"sealed-change"}]',
       },
       {
-        operation: "crdtRefusalRemove",
+        operation: "mergeRefusalRemove",
         json: '[{"table":"documents","rowId":"document-1","field":"body","id":{"bytes":{"$buffer":0},"key":"cg_refused"}}]',
       },
     ]);
@@ -480,7 +480,7 @@ function recordingNative(): {
       call: async (bytes) => {
         const request = decodeRequest(bytes);
         requests.push(request);
-        if (request.operation === "crdtRefusalRemove") return response("true", []);
+        if (request.operation === "mergeRefusalRemove") return response("true", []);
         return response("null", []);
       },
       clockRead: () => 0,

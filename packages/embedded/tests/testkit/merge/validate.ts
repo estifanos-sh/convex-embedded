@@ -3,7 +3,7 @@ import type { Scenario } from "../../../src/merge/state.js";
 import {
   heights,
   visibleOperationsFromGroups,
-  type CrdtScalar,
+  type MergeScalar,
   type Group,
   type Operation,
 } from "../../../src/merge/engine.js";
@@ -328,9 +328,9 @@ const requireScalar = (
 };
 
 const valueAtPath = (
-  value: CrdtScalar | undefined,
+  value: MergeScalar | undefined,
   path: readonly unknown[],
-): CrdtScalar | undefined => {
+): MergeScalar | undefined => {
   let cursor = value;
   for (const rawStep of path) {
     if (cursor === undefined) return undefined;
@@ -356,7 +356,7 @@ function checkOwnership(
   rootKinds: ReadonlyMap<string, string>,
 ): void {
   const occurrences = new Map<string, { source: Operation }[]>();
-  const collect = (source: Operation, value: CrdtScalar | undefined): void => {
+  const collect = (source: Operation, value: MergeScalar | undefined): void => {
     if (value === undefined) return;
     if (value.type === "container") {
       const bucket = occurrences.get(value.containerId) ?? [];
@@ -368,7 +368,7 @@ function checkOwnership(
     if (value.type === "object") for (const entry of value.entries) collect(source, entry.value);
   };
   for (const { operation } of operations.values()) {
-    collect(operation, field<CrdtScalar | undefined>(operation, "value"));
+    collect(operation, field<MergeScalar | undefined>(operation, "value"));
   }
 
   const ownership = new Map<string, string>();
@@ -387,7 +387,7 @@ function checkOwnership(
     // not enough: a container is owned by one exact position, so a path that resolves elsewhere —
     // or nowhere — leaves the ownership ambiguous rather than merely misdescribed.
     const at = valueAtPath(
-      field<CrdtScalar | undefined>(ownerOperation.operation, "value"),
+      field<MergeScalar | undefined>(ownerOperation.operation, "value"),
       owner.path,
     );
     if (at === undefined || at.type !== "container" || at.containerId !== operation.id) {

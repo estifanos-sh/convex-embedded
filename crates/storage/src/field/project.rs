@@ -124,12 +124,12 @@ fn container(
     // table that broke that rule, and it is refused rather than walked until the bound catches it.
     if path.iter().any(|seen| seen == id) {
         return Err(StorageError::Unsatisfiable(format!(
-            "CRDT container ownership is cyclic at {id}"
+            "merge container ownership is cyclic at {id}"
         )));
     }
     if path.len() > OWNER_PATH_LIMIT {
         return Err(StorageError::Unsatisfiable(format!(
-            "CRDT container nesting exceeds {OWNER_PATH_LIMIT} owner levels"
+            "merge container nesting exceeds {OWNER_PATH_LIMIT} owner levels"
         )));
     }
     let observed = table.get(id).ok_or_else(|| unknown_reference(id))?;
@@ -268,7 +268,7 @@ fn observe(
             Ok(JsonValue::Array(projected))
         }
         _ => Err(StorageError::Unsatisfiable(
-            "CRDT container observation names no kind".to_owned(),
+            "merge container observation names no kind".to_owned(),
         )),
     }
 }
@@ -370,12 +370,12 @@ fn application_float(raw: u64) -> JsonValue {
 
 fn unknown_reference(id: &str) -> StorageError {
     StorageError::Unsatisfiable(format!(
-        "CRDT container reference names no active container: {id}"
+        "merge container reference names no active container: {id}"
     ))
 }
 
 fn invalid_observation(part: &str) -> StorageError {
-    StorageError::Unsatisfiable(format!("CRDT container observation has no {part}"))
+    StorageError::Unsatisfiable(format!("merge container observation has no {part}"))
 }
 
 #[cfg(test)]
@@ -386,8 +386,8 @@ mod protocol;
 mod tests {
     use super::protocol;
     use super::{drop_json_iteratively, project_container};
-    use crate::crdt::CrdtField;
-    use crate::types::CrdtFieldKind;
+    use crate::field::MergeField;
+    use crate::types::MergeFieldKind;
     use serde::Deserialize;
     use serde_json::{json, Value as JsonValue};
     use std::{fs, path::PathBuf};
@@ -422,7 +422,7 @@ mod tests {
         let actor = [0xa1; 16];
         let actor_hex = merge::bytes::hex(&actor);
         let tree = operation_id(actor, 0, 0);
-        let mut field = CrdtField::default();
+        let mut field = MergeField::default();
         let mut inserted = 0_usize;
         let mut counter = 0_u64;
         let mut parent = None;
@@ -453,7 +453,7 @@ mod tests {
                 inserted += 1;
             }
             field
-                .author(CrdtFieldKind::Doc, actor, 1, &operations)
+                .author(MergeFieldKind::Doc, actor, 1, &operations)
                 .expect("deep tree group is valid");
             counter += 1;
         }
@@ -464,13 +464,13 @@ mod tests {
 
     #[test]
     fn a_nested_document_reads_the_same_through_the_field_as_through_the_component() {
-        let mut field = CrdtField::default();
+        let mut field = MergeField::default();
         field
             .admit(&bytes_of(NESTED_DOC_FRAME))
             .expect("the frame is canonical");
         assert_eq!(
             field
-                .value(CrdtFieldKind::Doc)
+                .value(MergeFieldKind::Doc)
                 .expect("projects")
                 .into_json(),
             json!({ "body": "hello", "meta": { "ref": { "words": [7.0, "x"] } } }).to_string()
@@ -726,7 +726,7 @@ mod tests {
                                     match encoding {
                                         ProjectionEncoding::Plain | ProjectionEncoding::ConvexJson => {}
                                     }
-                                    let encoded = crate::types::CrdtProjectedValue::from_json(actual)
+                                    let encoded = crate::types::MergeProjectedValue::from_json(actual)
                                         .into_json();
                                     assert_eq!(
                                         encoded,
@@ -765,7 +765,7 @@ mod tests {
                             "{name}"
                         );
                         let encoded =
-                            crate::types::CrdtProjectedValue::from_json(actual).into_json();
+                            crate::types::MergeProjectedValue::from_json(actual).into_json();
                         assert_eq!(encoded.matches("\"id\":").count(), depth);
                         drop_json_iteratively(table);
                     }

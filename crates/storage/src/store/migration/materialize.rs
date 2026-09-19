@@ -107,7 +107,7 @@ impl EmbeddedStore {
         table: &TableDef,
         row_id: &str,
     ) -> Result<Vec<String>, StorageError> {
-        if table.placement != TablePlacement::Replicated || table.crdt_fields.is_empty() {
+        if table.placement != TablePlacement::Replicated || table.merge_fields.is_empty() {
             return Ok(Vec::new());
         }
         let Some(source) = lock(&self.candidate_seed_source).clone() else {
@@ -117,9 +117,9 @@ impl EmbeddedStore {
             return Ok(Vec::new());
         };
         let mut keep = Vec::new();
-        for field in &table.crdt_fields {
+        for field in &table.merge_fields {
             let declared_plain = !source_table
-                .crdt_fields
+                .merge_fields
                 .iter()
                 .any(|def| def.field == field.field)
                 && !source_table
@@ -128,7 +128,7 @@ impl EmbeddedStore {
                     .any(|def| def.field == field.field);
             if declared_plain
                 && self
-                    .crdt_manifest_read_unlocked(&table.name, row_id, &field.field)?
+                    .merge_manifest_read_unlocked(&table.name, row_id, &field.field)?
                     .is_none()
             {
                 keep.push(field.field.clone());
@@ -237,7 +237,7 @@ impl EmbeddedStore {
                 let object =
                     serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data)
                         .map_err(|error| json_decode(&error.to_string()))?;
-                let columns = crate::crdt::extract_cols(&table.def, &object)?;
+                let columns = crate::field::extract_cols(&table.def, &object)?;
                 self.doc_write_unlocked(
                     &DocWrite {
                         table: table_name.to_owned(),
@@ -267,7 +267,7 @@ impl EmbeddedStore {
                     return Ok(());
                 }
                 self.driver.execute(
-                    sql::crdt_state::write_local_field(),
+                    sql::merge_state::write_local_field(),
                     vec![
                         text_value(record.identity_key.clone()),
                         text_value(table_name.to_owned()),
@@ -318,7 +318,7 @@ impl EmbeddedStore {
                             let object = data
                                 .as_object()
                                 .ok_or_else(|| json_decode("push after-image value"))?;
-                            let Ok(cols) = crate::crdt::extract_cols(&table.def, object) else {
+                            let Ok(cols) = crate::field::extract_cols(&table.def, object) else {
                                 continue;
                             };
                             let doc_write = DocWrite {
@@ -408,7 +408,7 @@ impl EmbeddedStore {
             }
             OriginKind::Blob => self.materialize_blob_unlocked(record, value),
             OriginKind::Revision => self.materialize_revision_unlocked(record, value),
-            OriginKind::CrdtEffect => Ok(()),
+            OriginKind::MergeEffect => Ok(()),
             OriginKind::IdMapping => {
                 let convex_id = json_optional_str(value, "convexId")?.map(str::to_owned);
                 let mapping = IdMappingContent::decode(json_str(value, "state")?, convex_id)

@@ -887,7 +887,7 @@ describe("browser runtime", () => {
   // The seed is a replicated mutation from a separate Embedded client, not a hosted insert: only
   // an Embedded client can author the initial causal state of `documents.body`, so a hosted
   // `documents:write` raises `EMBEDDED_UNSUPPORTED` before this reaches the edit it measures.
-  test("pushes the first CRDT edit of a document created by another client", async () => {
+  test("pushes the first merge edit of a document created by another client", async () => {
     const remoteUrl = hostedRemoteUrl();
     const { ConvexEmbeddedClient } = await withTimeout(
       import("@estifanos-sh/convex-embedded/browser"),
@@ -934,7 +934,7 @@ describe("browser runtime", () => {
       }, 15_000);
     } catch (error) {
       throw new Error(
-        `first CRDT edit failed: ${JSON.stringify({
+        `first merge edit failed: ${JSON.stringify({
           cause: error instanceof Error ? error.message : String(error),
           remoteEvents: remoteEvents.slice(-20),
         })}`,
@@ -944,9 +944,9 @@ describe("browser runtime", () => {
     }
   }, 70_000);
 
-  test("converges alternating CRDT edits across independent browser stores and reopen", async () => {
+  test("converges alternating merge edits across independent browser stores and reopen", async () => {
     const remoteUrl = hostedRemoteUrl();
-    const runId = `browser-crdt-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
+    const runId = `browser-merge-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
     const storageIds = [`${runId}-a`, `${runId}-b`];
     const { ConvexEmbeddedClient } = await withTimeout(
       import("@estifanos-sh/convex-embedded/browser"),
@@ -973,7 +973,7 @@ describe("browser runtime", () => {
     observeRemoteEvents(second, secondRemoteEvents);
     // Scoped to this run's slug, which both reads below already filter to. Unscoped,
     // `documents:read` returns the newest 40 rows of a deployment every browser run adds to, and a
-    // fresh replica's first page costs one hosted round trip per CRDT field per row before it can
+    // fresh replica's first page costs one hosted round trip per merge field per row before it can
     // report anything — 12.9s against the workspace deployment on 2026-09-03, measured from a node
     // replica, against the 15s budget each wait below gets.
     const watches = [first, second].map(watchDocuments);
@@ -1028,7 +1028,7 @@ describe("browser runtime", () => {
       const rebases = (events: EmbeddedRemoteEvent[]) =>
         events.reduce((total, event) => total + (event.tick?.pushRebases ?? 0), 0);
       await waitForWithin(async () => {
-        // Nine CRDT edits originate on the first client (A plus the eight-edit
+        // Nine merge edits originate on the first client (A plus the eight-edit
         // burst) and one originates on the second (B). Creation is proved by
         // the peer import above and by the close/reopen/delete lifecycle below.
         expect(accepted(firstRemoteEvents)).toBeGreaterThanOrEqual(9);
@@ -1054,7 +1054,7 @@ describe("browser runtime", () => {
       await Promise.all([waitForTitle(first, burstTitle), waitForTitle(second, burstTitle)]);
 
       const reopened = await read(first);
-      if (!reopened) throw new Error("Reopened CRDT document was not readable before deletion.");
+      if (!reopened) throw new Error("Reopened merge document was not readable before deletion.");
       await first.mutation(removeDocument, { id: reopened._id });
       await waitForWithin(async () => {
         await expect(read(first)).resolves.toBeUndefined();
@@ -1067,14 +1067,14 @@ describe("browser runtime", () => {
       const snapshot = await readDevtoolsSnapshot(first);
       const secondSnapshot = await readDevtoolsSnapshot(second);
       throw new Error(
-        `hosted CRDT convergence failed: ${JSON.stringify({
+        `hosted merge convergence failed: ${JSON.stringify({
           cause: error instanceof Error ? error.message : String(error),
           first: await read(first),
           firstRemoteEvents,
-          firstStorage: crdtStorageDiagnostic(snapshot, firstId),
+          firstStorage: mergeStorageDiagnostic(snapshot, firstId),
           second: await read(second),
           secondRemoteEvents,
-          secondStorage: crdtStorageDiagnostic(secondSnapshot, secondId),
+          secondStorage: mergeStorageDiagnostic(secondSnapshot, secondId),
         })}`,
       );
     } finally {
@@ -1555,8 +1555,8 @@ function useIsolatedBrowserStorage(label: string): void {
   );
 }
 
-function crdtStorageDiagnostic(snapshot: unknown, localId: string | undefined): unknown {
-  const view = snapshot as { crdt?: { fields?: unknown }; storage?: Record<string, unknown> };
+function mergeStorageDiagnostic(snapshot: unknown, localId: string | undefined): unknown {
+  const view = snapshot as { merge?: { fields?: unknown }; storage?: Record<string, unknown> };
   const storage = view.storage;
   if (!storage) return snapshot;
   const matches = (value: unknown, key: string) =>
@@ -1569,7 +1569,7 @@ function crdtStorageDiagnostic(snapshot: unknown, localId: string | undefined): 
         )
       : value;
   return {
-    fields: matches(view.crdt?.fields, "rowId"),
+    fields: matches(view.merge?.fields, "rowId"),
     idMappings: matches(storage.idMappings, "localId"),
     projections: matches(storage.projections, "localDocumentId"),
   };

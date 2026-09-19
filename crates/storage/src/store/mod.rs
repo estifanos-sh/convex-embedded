@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::Instant;
 
-use crate::crdt::CrdtField;
+use crate::field::MergeField;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,7 +21,7 @@ use crate::sql::documents::{
 use crate::sql::{DEFAULT_READ_PAGE, READ_CAP};
 use crate::types::{
     origin_decode, origin_encode, AuthoritativeApplyResult, AuthoritativeRow, ColValue,
-    CommitMutation, CommitOptions, CommitResult, CommitSource, CountSpec, CrdtOp, CrdtOperation,
+    CommitMutation, CommitOptions, CommitResult, CommitSource, CountSpec, MergeOp, MergeOperation,
     DeleteIn, DeleteResult, DirtyHeadDebug, DocWrite, FileMetadata, FileStore, IdMapping,
     IdMappingContent, MembershipRange, MigrationCandidate, MigrationStep, MutationCall,
     MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord, Page,
@@ -54,7 +54,7 @@ mod schedule;
 mod upload;
 mod writer;
 
-use change::CrdtChangeField;
+use change::MergeChangeField;
 #[cfg(not(target_arch = "wasm32"))]
 use lease::owner_lease;
 use result::{result_disclosed_rows, result_disclosed_rows_from_paths, result_paths_encode};
@@ -70,11 +70,11 @@ const STORE_META_IDENTITY: &str = "";
 const REMOTE_PUSH_ENVELOPE_PREFIX: &str = "push_envelope:";
 const REMOTE_PUSH_ENVELOPE_PREFIX_END: &str = "push_envelope;";
 const IDENTITY_STATE_META: &str = "identity_state";
-const CRDT_WRITER_KEY_PREFIX: &str = "crdt_writer:";
-const CRDT_WRITER_RECORD_BYTES: usize = 25;
-const CRDT_WRITER_STORED_BYTES: usize = CRDT_WRITER_RECORD_BYTES + 4;
-const CRDT_ACTOR_DRAW_LIMIT: usize = 16;
-const CRDT_MATERIALIZED_CURSOR_KEY: &str = "crdt_materialized_cursor_key";
+const MERGE_WRITER_KEY_PREFIX: &str = "merge_writer:";
+const MERGE_WRITER_RECORD_BYTES: usize = 25;
+const MERGE_WRITER_STORED_BYTES: usize = MERGE_WRITER_RECORD_BYTES + 4;
+const MERGE_ACTOR_DRAW_LIMIT: usize = 16;
+const MERGE_MATERIALIZED_CURSOR_KEY: &str = "merge_materialized_cursor_key";
 const REMOTE_CURSOR_PREFIX: &str = "pull:";
 const ORIGIN_FLAGS_NONE: i64 = 0;
 const REMOTE_SEED_MIN_BATCH: usize = 64;
@@ -84,67 +84,67 @@ const REMOTE_SEED_PARAMETER_BUDGET: usize = 900;
 const PAGE_READ_BATCH_IDS: usize = 256;
 
 /// Manifests for one page's rows, keyed by row id then field.
-type CrdtManifestIndex = FxHashMap<String, FxHashMap<String, crate::types::CrdtFieldManifest>>;
+type MergeManifestIndex = FxHashMap<String, FxHashMap<String, crate::types::MergeFieldManifest>>;
 const REPOSITORY_HYDRATE_MAX_BYTES: usize = crate::WIRE_CHECKPOINT_MAX_BYTES;
 
-struct CrdtWriterState {
+struct MergeWriterState {
     actor: [u8; 16],
     next_counter: Option<u64>,
 }
 
-struct CrdtWriterReservation {
+struct MergeWriterReservation {
     actor_id: String,
     counter: u64,
     epoch: i64,
 }
 
 #[cfg(any(test, feature = "testkit"))]
-pub(crate) struct CrdtGroupRequest {
+pub(crate) struct MergeGroupRequest {
     pub effect_id: String,
     pub actor_id: String,
     pub table: String,
     pub row_id: String,
     pub field: String,
-    pub kind: crate::types::CrdtFieldKind,
+    pub kind: crate::types::MergeFieldKind,
     pub created_time: i64,
 }
 
-struct CrdtAuthorField {
+struct MergeAuthorField {
     table: String,
     row_id: String,
     field: String,
-    kind: crate::types::CrdtFieldKind,
+    kind: crate::types::MergeFieldKind,
 }
 
 #[cfg(any(test, feature = "testkit"))]
-struct CrdtGroupPublication {
+struct MergeGroupPublication {
     effect_id: String,
     actor_id: String,
     created_time: i64,
 }
 
-pub(crate) struct CrdtGroupDraft {
-    authority: Option<CrdtDraftAuthority>,
+pub(crate) struct MergeGroupDraft {
+    authority: Option<MergeDraftAuthority>,
     author: merge::GroupAuthor,
 }
 
-struct CrdtDraftAuthority {
-    field: CrdtAuthorField,
+struct MergeDraftAuthority {
+    field: MergeAuthorField,
     #[cfg(any(test, feature = "testkit"))]
-    publication: Option<CrdtGroupPublication>,
+    publication: Option<MergeGroupPublication>,
     epoch: i64,
     store_instance: u64,
     generation: i64,
 }
 
 #[cfg(any(test, feature = "testkit"))]
-pub(crate) struct CrdtPublishedGroup {
+pub(crate) struct MergePublishedGroup {
     pub group_id: merge::GroupId,
     #[cfg(any(test, feature = "testkit"))]
     pub operation_ids: Vec<merge::OperationId>,
 }
 
-impl CrdtGroupDraft {
+impl MergeGroupDraft {
     pub(crate) fn capsule(&self) -> Result<Vec<u8>, StorageError> {
         self.author.capsule().map_err(StorageError::from)
     }
@@ -159,7 +159,7 @@ impl CrdtGroupDraft {
     pub(crate) fn encode_capsule(self) -> Result<merge::AuthoredGroup, StorageError> {
         if self.authority.is_some() {
             return Err(StorageError::Unsatisfiable(
-                "durable CRDT draft cannot encode outside its store".to_owned(),
+                "durable merge draft cannot encode outside its store".to_owned(),
             ));
         }
         self.author.finish().map_err(StorageError::from)
@@ -430,36 +430,36 @@ impl CrdtGroupDraft {
     }
 }
 
-fn crdt_root_kind(kind: crate::types::CrdtFieldKind) -> merge::protocol::ContainerKind {
+fn merge_root_kind(kind: crate::types::MergeFieldKind) -> merge::protocol::ContainerKind {
     match kind {
-        crate::types::CrdtFieldKind::Count => merge::protocol::ContainerKind::Count,
-        crate::types::CrdtFieldKind::Set => merge::protocol::ContainerKind::Set,
-        crate::types::CrdtFieldKind::Doc => merge::protocol::ContainerKind::Map,
-        crate::types::CrdtFieldKind::Text => merge::protocol::ContainerKind::Text,
+        crate::types::MergeFieldKind::Count => merge::protocol::ContainerKind::Count,
+        crate::types::MergeFieldKind::Set => merge::protocol::ContainerKind::Set,
+        crate::types::MergeFieldKind::Doc => merge::protocol::ContainerKind::Map,
+        crate::types::MergeFieldKind::Text => merge::protocol::ContainerKind::Text,
     }
 }
 
 #[cfg(any(test, feature = "testkit"))]
 std::thread_local! {
-    static FAIL_NEXT_CRDT_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static CRDT_ACTOR_DRAWS: std::cell::RefCell<Option<std::collections::VecDeque<[u8; 16]>>> = const { std::cell::RefCell::new(None) };
+    static FAIL_NEXT_MERGE_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static MERGE_ACTOR_DRAWS: std::cell::RefCell<Option<std::collections::VecDeque<[u8; 16]>>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(any(test, feature = "testkit"))]
-pub(crate) fn fail_next_crdt_publish() {
-    FAIL_NEXT_CRDT_PUBLISH.set(true);
+pub(crate) fn fail_next_merge_publish() {
+    FAIL_NEXT_MERGE_PUBLISH.set(true);
 }
 
 #[cfg(any(test, feature = "testkit"))]
-pub(crate) fn set_crdt_actor_draws(draws: Vec<[u8; 16]>) {
-    CRDT_ACTOR_DRAWS.with(|slot| *slot.borrow_mut() = Some(draws.into()));
+pub(crate) fn set_merge_actor_draws(draws: Vec<[u8; 16]>) {
+    MERGE_ACTOR_DRAWS.with(|slot| *slot.borrow_mut() = Some(draws.into()));
 }
 
 fn remote_cursor_key_encode(subscription: &str) -> String {
     format!("{REMOTE_CURSOR_PREFIX}{subscription}")
 }
 
-fn crdt_writer_key(
+fn merge_writer_key(
     identity_key: &str,
     table: &str,
     row_id: &str,
@@ -477,12 +477,12 @@ fn crdt_writer_key(
         hasher.update(part);
     }
     hasher.update(epoch.to_be_bytes());
-    format!("{CRDT_WRITER_KEY_PREFIX}{}", hex(&hasher.finalize()))
+    format!("{MERGE_WRITER_KEY_PREFIX}{}", hex(&hasher.finalize()))
 }
 
-fn crdt_actor_draw() -> [u8; 16] {
+fn merge_actor_draw() -> [u8; 16] {
     #[cfg(any(test, feature = "testkit"))]
-    if let Some(actor) = CRDT_ACTOR_DRAWS.with(|slot| {
+    if let Some(actor) = MERGE_ACTOR_DRAWS.with(|slot| {
         slot.borrow_mut()
             .as_mut()
             .map(|draws| draws.pop_front().unwrap_or([0; 16]))
@@ -492,19 +492,19 @@ fn crdt_actor_draw() -> [u8; 16] {
     *uuid::Uuid::new_v4().as_bytes()
 }
 
-fn create_crdt_actor() -> Result<[u8; 16], StorageError> {
-    for _ in 0..CRDT_ACTOR_DRAW_LIMIT {
-        let actor = crdt_actor_draw();
-        if actor != [0u8; 16] && actor != crate::crdt::SEED_ACTOR {
+fn create_merge_actor() -> Result<[u8; 16], StorageError> {
+    for _ in 0..MERGE_ACTOR_DRAW_LIMIT {
+        let actor = merge_actor_draw();
+        if actor != [0u8; 16] && actor != crate::field::SEED_ACTOR {
             return Ok(actor);
         }
     }
     Err(StorageError::Unsatisfiable(
-        "CRDT actor entropy exhausted".to_owned(),
+        "merge actor entropy exhausted".to_owned(),
     ))
 }
 
-fn crdt_writer_crc32(bytes: &[u8]) -> u32 {
+fn merge_writer_crc32(bytes: &[u8]) -> u32 {
     let mut checksum = u32::MAX;
     for byte in bytes {
         checksum ^= u32::from(*byte);
@@ -515,8 +515,8 @@ fn crdt_writer_crc32(bytes: &[u8]) -> u32 {
     checksum ^ u32::MAX
 }
 
-fn encode_crdt_writer_record(state: &CrdtWriterState) -> [u8; CRDT_WRITER_STORED_BYTES] {
-    let mut encoded = [0; CRDT_WRITER_STORED_BYTES];
+fn encode_merge_writer_record(state: &MergeWriterState) -> [u8; MERGE_WRITER_STORED_BYTES] {
+    let mut encoded = [0; MERGE_WRITER_STORED_BYTES];
     encoded[..16].copy_from_slice(&state.actor);
     let counter = if let Some(counter) = state.next_counter {
         counter
@@ -525,26 +525,26 @@ fn encode_crdt_writer_record(state: &CrdtWriterState) -> [u8; CRDT_WRITER_STORED
         u64::MAX
     };
     encoded[17..25].copy_from_slice(&counter.to_be_bytes());
-    let checksum = crdt_writer_crc32(&encoded[..CRDT_WRITER_RECORD_BYTES]);
-    encoded[CRDT_WRITER_RECORD_BYTES..].copy_from_slice(&checksum.to_be_bytes());
+    let checksum = merge_writer_crc32(&encoded[..MERGE_WRITER_RECORD_BYTES]);
+    encoded[MERGE_WRITER_RECORD_BYTES..].copy_from_slice(&checksum.to_be_bytes());
     encoded
 }
 
-fn decode_crdt_writer_record(encoded: &[u8]) -> Result<CrdtWriterState, StorageError> {
-    let corrupt = || StorageError::Unsatisfiable("CRDT writer state is corrupt".to_owned());
-    if encoded.len() != CRDT_WRITER_STORED_BYTES {
+fn decode_merge_writer_record(encoded: &[u8]) -> Result<MergeWriterState, StorageError> {
+    let corrupt = || StorageError::Unsatisfiable("merge writer state is corrupt".to_owned());
+    if encoded.len() != MERGE_WRITER_STORED_BYTES {
         return Err(corrupt());
     }
     let actor: [u8; 16] = encoded[..16].try_into().map_err(|_| corrupt())?;
-    if actor == [0; 16] || actor == crate::crdt::SEED_ACTOR {
+    if actor == [0; 16] || actor == crate::field::SEED_ACTOR {
         return Err(corrupt());
     }
     let checksum = u32::from_be_bytes(
-        encoded[CRDT_WRITER_RECORD_BYTES..]
+        encoded[MERGE_WRITER_RECORD_BYTES..]
             .try_into()
             .map_err(|_| corrupt())?,
     );
-    if checksum != crdt_writer_crc32(&encoded[..CRDT_WRITER_RECORD_BYTES]) {
+    if checksum != merge_writer_crc32(&encoded[..MERGE_WRITER_RECORD_BYTES]) {
         return Err(corrupt());
     }
     let counter = u64::from_be_bytes(encoded[17..25].try_into().map_err(|_| corrupt())?);
@@ -553,38 +553,38 @@ fn decode_crdt_writer_record(encoded: &[u8]) -> Result<CrdtWriterState, StorageE
         (1, u64::MAX) => None,
         _ => return Err(corrupt()),
     };
-    Ok(CrdtWriterState {
+    Ok(MergeWriterState {
         actor,
         next_counter,
     })
 }
 
 #[cfg(any(test, feature = "testkit"))]
-pub(crate) fn crdt_writer_record_encode(
+pub(crate) fn merge_writer_record_encode(
     actor: [u8; 16],
     next_counter: Option<u64>,
 ) -> (Vec<u8>, String) {
-    let encoded = encode_crdt_writer_record(&CrdtWriterState {
+    let encoded = encode_merge_writer_record(&MergeWriterState {
         actor,
         next_counter,
     });
     let checksum = u32::from_be_bytes(
-        encoded[CRDT_WRITER_RECORD_BYTES..]
+        encoded[MERGE_WRITER_RECORD_BYTES..]
             .try_into()
             .expect("writer checksum has four bytes"),
     );
     (
-        encoded[..CRDT_WRITER_RECORD_BYTES].to_vec(),
+        encoded[..MERGE_WRITER_RECORD_BYTES].to_vec(),
         format!("{checksum:08x}"),
     )
 }
 
-fn crdt_intent_needs_writer(intent: &crate::types::CrdtRepositoryIntentKind) -> bool {
+fn merge_intent_needs_writer(intent: &crate::types::MergeRepositoryIntentKind) -> bool {
     !matches!(
         intent,
-        crate::types::CrdtRepositoryIntentKind::Initializer { .. }
-            | crate::types::CrdtRepositoryIntentKind::Operation(
-                crate::types::CrdtOperation::MergeApply { .. }
+        crate::types::MergeRepositoryIntentKind::Initializer { .. }
+            | crate::types::MergeRepositoryIntentKind::Operation(
+                crate::types::MergeOperation::MergeApply { .. }
             )
     )
 }
@@ -600,11 +600,11 @@ struct ProjectionRemoteIdMapping {
     stale_document_ids: FxHashSet<String>,
 }
 
-struct InitialCrdtValue {
+struct InitialMergeValue {
     table: String,
     row_id: String,
     field: String,
-    kind: crate::types::CrdtFieldKind,
+    kind: crate::types::MergeFieldKind,
     value: serde_json::Value,
 }
 
@@ -688,11 +688,11 @@ pub struct EmbeddedStore {
     replica_id: Mutex<Option<[u8; 16]>>,
     absent_mutations: Mutex<FxHashMap<String, MutationCall>>,
     remote_state_cache: Mutex<FxHashMap<(i64, String, String), SubscriptionStateDigest>>,
-    hydrated_field_cache: Mutex<crate::crdt::HydratedFieldCache<CrdtField>>,
+    hydrated_field_cache: Mutex<crate::field::HydratedFieldCache<MergeField>>,
     /// Cache entries the transaction in flight inserted for versions it is writing. They are
     /// visible to the rest of the transaction and stay if it commits; a rollback removes exactly
     /// them, so the cache only ever describes durable versions.
-    hydrated_field_staged: Mutex<Vec<crate::crdt::HydratedFieldKey>>,
+    hydrated_field_staged: Mutex<Vec<crate::field::HydratedFieldKey>>,
     /// Full hydrations performed, so a test can prove a path served from the cache.
     hydrations: std::sync::atomic::AtomicUsize,
     candidate_seed_source: Mutex<Option<Arc<StoreSchema>>>,
@@ -701,7 +701,7 @@ pub struct EmbeddedStore {
 
 fn durable_doc_data(table: &TableDef, data: &str, keep: &[String]) -> Result<String, StorageError> {
     validate_replicated_doc_data(table, data)?;
-    if table.crdt_fields.is_empty() {
+    if table.merge_fields.is_empty() {
         return Ok(data.to_owned());
     }
     let mut fields = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data)
@@ -710,7 +710,7 @@ fn durable_doc_data(table: &TableDef, data: &str, keep: &[String]) -> Result<Str
             index: 0,
             got: error.to_string(),
         })?;
-    for field in &table.crdt_fields {
+    for field in &table.merge_fields {
         if keep.iter().any(|kept| kept == &field.field) {
             continue;
         }
@@ -799,18 +799,18 @@ mod migration;
 mod validate;
 
 use codec::{
-    crdt_effect_id_for_intent, crdt_effect_reference_encode, crdt_hydrated_field_key,
-    crdt_hydration_effects, crdt_repository_intent_json, crdt_wire_op, decode_base64_field,
-    direct_crdt_effect_id, json_array_values, json_array_values_mut, json_bytes, json_decode,
+    merge_effect_id_for_intent, merge_effect_reference_encode, merge_hydrated_field_key,
+    merge_hydration_effects, merge_repository_intent_json, merge_wire_op, decode_base64_field,
+    direct_merge_effect_id, json_array_values, json_array_values_mut, json_bytes, json_decode,
     json_f64, json_i64, json_map_str, json_optional_i64, json_optional_str, json_str, json_value,
     origin_cursor_json, origin_disposition_decode, origin_hash, origin_key,
     origin_payload_references, origin_record_reencode, remote_member_projection_hash,
     remote_result_content_hash, resolve_pending_commit_ts, revision_checkpoint_blob_keys,
 };
 use validate::{
-    crdt_checkpoint_content_matches, crdt_checkpoint_fold_advances, expected_doc_indexes,
-    is_sha256_hex, require_doc_base_columns, validate_crdt_checkpoint, validate_crdt_effect,
-    validate_crdt_manifest, validate_crdt_repository_intent, validate_crdt_repository_key,
+    merge_checkpoint_content_matches, merge_checkpoint_fold_advances, expected_doc_indexes,
+    is_sha256_hex, require_doc_base_columns, validate_merge_checkpoint, validate_merge_effect,
+    validate_merge_manifest, validate_merge_repository_intent, validate_merge_repository_key,
     validate_replicated_doc_data, validate_store_schema, validate_table_commit_source,
 };
 
