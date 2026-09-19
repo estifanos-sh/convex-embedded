@@ -30,10 +30,10 @@ export async function hashDocument(
   return hashValue(omitFields(rest, omitted));
 }
 
-export function omitFields(
-  document: Record<string, unknown>,
+export function omitFields<T extends Record<string, unknown>>(
+  document: T,
   omitted: readonly string[],
-): Record<string, unknown> {
+): T {
   const result = structuredClone(document);
   for (const field of omitted) deletePath(result, field.split("."));
   return result;

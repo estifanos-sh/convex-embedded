@@ -6,13 +6,23 @@ import type {
   ArgsArrayToObject,
   DefaultArgsForOptionalValidator,
   GenericDataModel,
+  GenericDatabaseReader,
   GenericDatabaseWriter,
+  GenericDocument,
+  GenericTableInfo,
+  IndexRange,
+  IndexRangeBuilder,
   GenericActionCtx,
   GenericMutationCtx,
   GenericQueryCtx,
   FunctionReference,
   MutationBuilder,
+  OrderedQuery,
+  PaginationOptions,
+  PaginationResult,
+  Query,
   QueryBuilder,
+  QueryInitializer,
   RegisteredAction,
   RegisteredMutation,
   RegisteredQuery,
@@ -28,7 +38,8 @@ import {
   mutationGeneric,
   queryGeneric,
 } from "convex/server";
-import { asObjectValidator, ConvexError, v } from "convex/values";
+import type { GenericId } from "convex/values";
+import { asObjectValidator, ConvexError, v, type Value } from "convex/values";
 import type {
   GenericValidator,
   Infer,
@@ -186,10 +197,10 @@ type ReadWitness =
       kind: "range";
       table: string;
       index: string;
-      equality: Array<{ field: string; value: unknown; commitTs?: true }>;
+      equality: Array<{ field: string; value: Value; commitTs?: true }>;
       limit?: number;
-      lower?: { field: string; value: unknown; inclusive: boolean; commitTs?: true };
-      upper?: { field: string; value: unknown; inclusive: boolean; commitTs?: true };
+      lower?: { field: string; value: Value; inclusive: boolean; commitTs?: true };
+      upper?: { field: string; value: Value; inclusive: boolean; commitTs?: true };
       order: "asc" | "desc";
       membersHash: string;
     };
@@ -521,7 +532,10 @@ function buildMutationBuilder(
     const registered = base({
       args: args.extend({ [REPLAY_FIELD]: v.optional(replayEnvelopeValidator) }),
       returns: mutationReturnsValidator(definition.returns) as never,
-      handler: async (ctx: GenericMutationCtx<any>, received: Record<string, unknown>) => {
+      handler: async (
+        ctx: GenericMutationCtx<GenericDataModel>,
+        received: Record<string, unknown>,
+      ) => {
         const capture = new WriteCapture(
           ctx.db,
           tableNames,
@@ -1714,24 +1728,24 @@ class WriteCapture {
   >();
   private readonly insertOrder: Array<{ table: string; id: string }> = [];
   private readonly initialCrdt = new Map<string, Map<string, unknown>>();
-  private readonly materialized = new Map<string, Record<string, unknown>>();
+  private readonly materialized = new Map<string, GenericDocument>();
   private readonly restoreGrants = new Map<string, RevisionExpectation>();
   private hostedOnly = false;
-  readonly db: GenericDatabaseWriter<any>;
+  readonly db: CapturedWriter;
 
   constructor(
-    private readonly real: GenericDatabaseWriter<any>,
+    private readonly real: HostedWriter,
     private readonly tableNames: string[],
     private readonly crdtFields: Map<string, Map<string, CrdtKind>>,
     private readonly requiredCrdtFields: Map<string, Map<string, CrdtKind>>,
     private readonly storageIdPaths: Map<string, CompiledStorageIdPaths>,
-    private readonly placements: EmbeddedSchemaPlacements,
+    readonly placements: EmbeddedSchemaPlacements,
     private readonly hydrate: (
       rows: Array<{ table: string; rowId: string; fields: string[] }>,
-    ) => Promise<Array<{ table: string; rowId: string; values: Record<string, unknown> }>>,
+    ) => Promise<Array<{ table: string; rowId: string; values: GenericDocument }>>,
     private readonly disclosure?: QueryCrdtDisclosure,
   ) {
-    this.db = this.writer();
+    this.db = new CapturedWriter(this, real);
   }
 
   inserts(): Array<{ ordinal: number; table: string; id: string }> {
@@ -1742,14 +1756,10 @@ class WriteCapture {
     return this.insertOrder.some((insert) => insert.table === table && insert.id === id);
   }
 
-  withInitialCrdt(
-    table: string,
-    id: string,
-    row: Record<string, unknown>,
-  ): Record<string, unknown> {
+  withInitialCrdt<T extends Record<string, unknown>>(table: string, id: string, row: T): T {
     const initial = this.initialCrdt.get(`${table}\u0000${id}`);
     if (!initial) return row;
-    const merged = { ...row };
+    const merged: T = { ...row };
     for (const [field, value] of initial) assignFieldPath(merged, field, value);
     return merged;
   }
@@ -1786,7 +1796,7 @@ class WriteCapture {
       | { op: "del"; table: string; rowId: string; contentHash: string }
     > = [];
     for (const touched of this.touched.values()) {
-      const row = await (this.real as any).get(touched.table, touched.id);
+      const row = await rowById(this.real, touched.table, touched.id);
       if (row === null) {
         if (touched.inserted) continue;
         changes.push({
@@ -1836,10 +1846,7 @@ class WriteCapture {
     for (const touched of this.touched.values()) {
       const paths = this.storageIdPaths.get(touched.table);
       if (!paths) continue;
-      const after = (await (this.real as any).get(touched.table, touched.id)) as Record<
-        string,
-        unknown
-      > | null;
+      const after = await rowById(this.real, touched.table, touched.id);
       const diff = diffStorageIds(
         readStorageIds(touched.before, paths),
         readStorageIds(after, paths),
@@ -1856,132 +1863,82 @@ class WriteCapture {
     );
   }
 
-  private writer(): GenericDatabaseWriter<any> {
-    return new Proxy(this.real as object, {
-      get: (target, property, receiver) => {
-        if (property === "insert") {
-          return async (table: string, value: unknown) => {
-            assertReplicatedTable(this.tableNames, table);
-            this.assertReplicatedWrite(table, value);
-            this.assertHostedCrdtInsert(table, value);
-            const id = await (this.real as any).insert(table, this.plainValue(table, value));
-            this.recordInitialCrdt(table, id, value);
-            this.trackInserted(table, id);
-            this.insertOrder.push({ table, id });
-            return id;
-          };
-        }
-        if (["patch", "replace", "delete"].includes(String(property))) {
-          return (...args: unknown[]) => this.write(String(property), args);
-        }
-        if (property === "get") {
-          return async (...args: unknown[]) => {
-            const row = await Reflect.apply(
-              Reflect.get(target, property, receiver) as (...values: unknown[]) => unknown,
-              target,
-              args,
-            );
-            const table = args.length === 1 ? await this.tableOf(String(args[0])) : String(args[0]);
-            return await this.project(table, row);
-          };
-        }
-        if (property === "query") {
-          return (table: string) => {
-            assertReplicatedTable(this.tableNames, table);
-            return this.projectQuery(table, (this.real as any).query(table));
-          };
-        }
-        if (property === "table") {
-          return (table: string) => this.scoped(table, (this.real as any).table(table));
-        }
-        const value = Reflect.get(target, property, receiver);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    }) as GenericDatabaseWriter<any>;
-  }
-
-  private scoped(table: string, scoped: any): any {
+  async insert(table: string, value: GenericDocument): Promise<GenericId<string>> {
     assertReplicatedTable(this.tableNames, table);
-    return new Proxy(scoped, {
-      get: (target, property, receiver) => {
-        if (property === "insert") {
-          return async (value: unknown) => {
-            this.assertReplicatedWrite(table, value);
-            this.assertHostedCrdtInsert(table, value);
-            const id = await target.insert(this.plainValue(table, value));
-            this.recordInitialCrdt(table, id, value);
-            this.trackInserted(table, id);
-            this.insertOrder.push({ table, id });
-            return id;
-          };
-        }
-        if (["patch", "replace", "delete"].includes(String(property))) {
-          return async (...args: unknown[]) => {
-            const id = String(args[0]);
-            const restore = this.isRevisionRestore(String(property), table, id, args[1]);
-            if (property !== "delete" && !restore) {
-              this.assertPlain(table, args[1]);
-              this.assertReplicatedWrite(table, args[1]);
-            }
-            await this.track(table, id, true);
-            if (property === "replace" && !restore) {
-              const current = await target.get(id);
-              args[1] = this.withPreservedRemoteCrdt(table, args[1], current);
-            }
-            if (property !== "delete") args[1] = this.plainValue(table, args[1]);
-            const result = await target[property](...args);
-            if (restore) this.restoreGrants.delete(`${table}\u0000${id}`);
-            return result;
-          };
-        }
-        if (property === "get") {
-          return async (id: string) => await this.project(table, await target.get(id));
-        }
-        if (property === "query") {
-          return () => this.projectQuery(table, target.query());
-        }
-        const value = Reflect.get(target, property, receiver);
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    });
+    this.assertReplicatedWrite(table, value);
+    this.assertHostedCrdtInsert(table, value);
+    const id = await this.real.insert(table, this.plainValue(table, value));
+    this.recordInitialCrdt(table, id, value);
+    this.trackInserted(table, id);
+    this.insertOrder.push({ table, id });
+    return id;
   }
 
-  private async write(kind: string, args: unknown[]): Promise<unknown> {
-    const qualified = args.length >= (kind === "delete" ? 2 : 3);
-    const table = qualified ? String(args[0]) : await this.tableOf(String(args[0]));
-    const id = String(args[qualified ? 1 : 0]);
-    const value = args[qualified ? 2 : 1];
-    const restore = this.isRevisionRestore(kind, table, id, value);
-    if (kind !== "delete" && !restore) {
+  async patch(
+    table: string,
+    id: GenericId<string>,
+    value: PatchValue<GenericDocument>,
+  ): Promise<void> {
+    this.assertPlain(table, value);
+    this.assertReplicatedWrite(table, value);
+    await this.track(table, id, true);
+    await this.real.patch(table, id, this.plainValue(table, value));
+  }
+
+  async replace(table: string, id: GenericId<string>, value: GenericDocument): Promise<void> {
+    const restore = this.revisionRestores("replace", table, id, value);
+    if (!restore) {
       this.assertPlain(table, value);
       this.assertReplicatedWrite(table, value);
     }
     await this.track(table, id, true);
-    if (kind === "replace" && !restore) {
-      const current = await (this.real as any).get(table, id);
-      args[qualified ? 2 : 1] = this.withPreservedRemoteCrdt(table, value, current);
-    }
-    if (kind !== "delete")
-      args[qualified ? 2 : 1] = this.plainValue(table, args[qualified ? 2 : 1]);
-    const result = await (this.real as any)[kind](...args);
+    const replaced = restore
+      ? value
+      : this.withPreservedRemoteCrdt(table, value, await this.real.get(table, id));
+    await this.real.replace(table, id, this.plainValue(table, replaced));
     if (restore) this.restoreGrants.delete(`${table}\u0000${id}`);
-    return result;
   }
 
-  private isRevisionRestore(kind: string, table: string, id: string, value: unknown): boolean {
+  async delete(table: string, id: GenericId<string>): Promise<void> {
+    const restore = this.revisionRestores("delete", table, id, undefined);
+    await this.track(table, id, true);
+    await this.real.delete(table, id);
+    if (restore) this.restoreGrants.delete(`${table}\u0000${id}`);
+  }
+
+  async read(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
+    return this.project(table, await this.real.get(table, id));
+  }
+
+  query(table: string): CapturedQuery {
+    assertReplicatedTable(this.tableNames, table);
+    return new CapturedQuery(this, table, this.real.query(table));
+  }
+
+  /** The table an unqualified id belongs to; the hosted db answers through `normalizeId`. */
+  async tableOf(id: string): Promise<string> {
+    for (const table of this.tableNames) {
+      if (this.real.normalizeId(table, id) !== null) return table;
+    }
+    throw new Error("Unable to resolve the table for an unqualified document ID.");
+  }
+
+  private revisionRestores(
+    kind: "replace" | "delete",
+    table: string,
+    id: string,
+    value: unknown,
+  ): boolean {
     const grant = this.restoreGrants.get(`${table}\u0000${id}`);
     if (!grant) return false;
     if (kind === "delete") return grant.deleted;
-    return (
-      kind === "replace" && !grant.deleted && canonicalJson(value) === canonicalJson(grant.value)
-    );
+    return !grant.deleted && canonicalJson(value) === canonicalJson(grant.value);
   }
 
-  private assertPlain(table: string, value: unknown): void {
-    if (!value || typeof value !== "object") return;
+  private assertPlain(table: string, value: PatchValue<GenericDocument>): void {
     const declared = this.crdtFields.get(table);
     if (!declared) return;
-    for (const field of Object.keys(value as Record<string, unknown>)) {
+    for (const field of Object.keys(value)) {
       if (declared.has(field)) {
         throw new ConvexError({
           code: "EMBEDDED_CRDT_WRITE",
@@ -1991,30 +1948,28 @@ class WriteCapture {
     }
   }
 
-  private plainValue(table: string, value: unknown): unknown {
-    if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
+  private plainValue<T extends PatchValue<GenericDocument>>(table: string, value: T): T {
     const fields = this.crdtFields.get(table);
     if (!fields || fields.size === 0) return value;
-    const plain = { ...(value as Record<string, unknown>) };
+    const plain: T = { ...value };
     for (const field of fields.keys()) assignFieldPath(plain, field, DELETE_FIELD);
     return plain;
   }
 
-  private withPreservedRemoteCrdt(table: string, value: unknown, current: unknown): unknown {
-    const source =
-      current !== null && typeof current === "object"
-        ? (current as Record<string, unknown>)
-        : undefined;
+  private withPreservedRemoteCrdt(
+    table: string,
+    value: GenericDocument,
+    current: GenericDocument | null,
+  ): GenericDocument {
     const preserved = Object.fromEntries(
       fieldPlacements(this.placements, table).remote.flatMap((field) =>
-        source && Object.hasOwn(source, field) ? [[field, source[field]]] : [],
+        current && Object.hasOwn(current, field) ? [[field, current[field]]] : [],
       ),
     );
-    return { ...(value as Record<string, unknown>), ...preserved };
+    return { ...value, ...preserved };
   }
 
-  private recordInitialCrdt(table: string, id: string, value: unknown): void {
-    if (value === null || typeof value !== "object" || Array.isArray(value)) return;
+  private recordInitialCrdt(table: string, id: string, value: GenericDocument): void {
     const declared = this.crdtFields.get(table);
     if (!declared) return;
     const initial = new Map<string, unknown>();
@@ -2030,28 +1985,20 @@ class WriteCapture {
     if (initial.size > 0) this.initialCrdt.set(`${table}\u0000${id}`, initial);
   }
 
-  private async tableOf(id: string): Promise<string> {
-    for (const table of this.tableNames) {
-      if ((this.real as any).normalizeId(table, id) !== null) return table;
-    }
-    throw new Error("Unable to resolve the table for an unqualified document ID.");
-  }
-
-  private assertReplicatedWrite(table: string, value: unknown): void {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return;
+  private assertReplicatedWrite(table: string, value: PatchValue<GenericDocument>): void {
     const forbidden = new Set([
       ...fieldPlacements(this.placements, table).remote,
       ...fieldPlacements(this.placements, table).local,
     ]);
-    const field = Object.keys(value as Record<string, unknown>).find((name) => forbidden.has(name));
+    const field = Object.keys(value).find((name) => forbidden.has(name));
     if (field !== undefined) {
       throw new Error(`Replicated functions cannot write non-replicated field ${table}.${field}.`);
     }
   }
 
-  private async project(table: string, value: unknown): Promise<unknown> {
-    if (typeof value !== "object" || value === null) return value;
-    const projected = projectWireDoc(this.placements, table, value as Record<string, unknown>);
+  async project(table: string, value: GenericDocument | null): Promise<GenericDocument | null> {
+    if (value === null) return null;
+    const projected = projectWireDoc(this.placements, table, value);
     const fields = this.crdtFields.get(table);
     if (!fields || fields.size === 0) return projected;
     const id = projected._id;
@@ -2067,11 +2014,7 @@ class WriteCapture {
     );
   }
 
-  private async overlay(
-    table: string,
-    id: string,
-    fields: string[],
-  ): Promise<Record<string, unknown>> {
+  private async overlay(table: string, id: string, fields: string[]): Promise<GenericDocument> {
     const key = `${table}\u0000${id}`;
     const memo = this.materialized.get(key);
     if (memo !== undefined) return memo;
@@ -2081,41 +2024,6 @@ class WriteCapture {
     return values;
   }
 
-  private projectQuery(table: string, query: object): object {
-    return new Proxy(query, {
-      get: (target, property, receiver) => {
-        if (property === Symbol.asyncIterator) {
-          const project = (value: unknown) => this.project(table, value);
-          return async function* () {
-            for await (const row of target as AsyncIterable<unknown>) yield await project(row);
-          };
-        }
-        const value = Reflect.get(target, property, receiver);
-        if (typeof value !== "function") return value;
-        return (...args: unknown[]) => {
-          if (property === "withIndex") assertReplicatedIndex(this.placements, table, args[0]);
-          const next = value.apply(target, args);
-          if (property === "collect" || property === "take") {
-            return Promise.resolve(next).then(
-              async (rows: unknown[]) =>
-                await Promise.all(rows.map((row) => this.project(table, row))),
-            );
-          }
-          if (property === "first" || property === "unique") {
-            return Promise.resolve(next).then(async (row) => await this.project(table, row));
-          }
-          if (property === "paginate") {
-            return Promise.resolve(next).then(async (page: { page: unknown[] }) => ({
-              ...page,
-              page: await Promise.all(page.page.map((row) => this.project(table, row))),
-            }));
-          }
-          return typeof next === "object" && next !== null ? this.projectQuery(table, next) : next;
-        };
-      },
-    });
-  }
-
   private async track(table: string, id: string, plain: boolean): Promise<void> {
     const key = `${table}\u0000${id}`;
     const existing = this.touched.get(key);
@@ -2123,7 +2031,7 @@ class WriteCapture {
       if (plain) existing.plain = true;
       return;
     }
-    const before = await (this.real as any).get(table, id);
+    const before = await rowById(this.real, table, id);
     this.touched.set(key, { table, id, inserted: false, before, plain });
   }
 
@@ -2131,6 +2039,241 @@ class WriteCapture {
     const key = `${table}\u0000${id}`;
     if (this.touched.has(key)) return;
     this.touched.set(key, { table, id, inserted: true, before: null, plain: true });
+  }
+}
+
+type HostedWriter = GenericDatabaseWriter<GenericDataModel>;
+
+/**
+ * Convex types an index range builder by the static shape of one index; a read witness names its
+ * index and bounds at runtime, so the same builder is driven through this shape-free view of it.
+ */
+interface DynamicRange extends IndexRange {
+  eq(field: string, value: Value): DynamicRange;
+  gt(field: string, value: Value): DynamicRange;
+  gte(field: string, value: Value): DynamicRange;
+  lt(field: string, value: Value): IndexRange;
+  lte(field: string, value: Value): IndexRange;
+}
+
+function witnessRange(
+  builder: IndexRangeBuilder<GenericDocument, string[]>,
+  witness: Extract<ReadWitness, { kind: "range" }>,
+  commitTs: Value,
+): IndexRange {
+  const bound = (edge: { value: Value; commitTs?: true }): Value =>
+    edge.commitTs === true ? commitTs : edge.value;
+  let range = builder as unknown as DynamicRange;
+  for (const equality of witness.equality) range = range.eq(equality.field, bound(equality));
+  if (witness.lower !== undefined) {
+    range = witness.lower.inclusive
+      ? range.gte(witness.lower.field, bound(witness.lower))
+      : range.gt(witness.lower.field, bound(witness.lower));
+  }
+  if (witness.upper === undefined) return range;
+  return witness.upper.inclusive
+    ? range.lte(witness.upper.field, bound(witness.upper))
+    : range.lt(witness.upper.field, bound(witness.upper));
+}
+// Convex does not export its `PatchValue`; this is its definition.
+type PatchValue<T> = { [P in keyof T]?: undefined extends T[P] ? T[P] | undefined : T[P] };
+
+/** A hosted row by its string id, or `null` when the id is not one of the table's. */
+async function rowById(
+  db: GenericDatabaseReader<GenericDataModel>,
+  table: string,
+  id: string,
+): Promise<GenericDocument | null> {
+  const normalized = db.normalizeId(table, id);
+  return normalized === null ? null : db.get(table, normalized);
+}
+
+/**
+ * The `ctx.db` a replicated mutation sees: the hosted writer with every write captured for the
+ * replay envelope and every read projected to the replicated shape.
+ */
+class CapturedWriter implements HostedWriter {
+  constructor(
+    private readonly capture: WriteCapture,
+    private readonly real: HostedWriter,
+  ) {}
+
+  get system(): HostedWriter["system"] {
+    return this.real.system;
+  }
+
+  get vars(): HostedWriter["vars"] {
+    return this.real.vars;
+  }
+
+  normalizeId<T extends string>(table: T, id: string): GenericId<T> | null {
+    return this.real.normalizeId(table, id);
+  }
+
+  async get(tableOrId: string, maybeId?: GenericId<string>): Promise<GenericDocument | null> {
+    const [table, id] = await this.address(tableOrId, maybeId);
+    return this.capture.read(table, id);
+  }
+
+  query(table: string): QueryInitializer<GenericTableInfo> {
+    return this.capture.query(table);
+  }
+
+  table(table: string): CapturedTable {
+    return new CapturedTable(this.capture, table);
+  }
+
+  async insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {
+    // The capture inserts into `table`, so the id it returns is that table's.
+    return (await this.capture.insert(table, value)) as GenericId<T>;
+  }
+
+  async patch(
+    tableOrId: string,
+    idOrValue: GenericId<string> | PatchValue<GenericDocument>,
+    maybeValue?: PatchValue<GenericDocument>,
+  ): Promise<void> {
+    const [table, id, value] = await this.write(tableOrId, idOrValue, maybeValue);
+    await this.capture.patch(table, id, value);
+  }
+
+  async replace(
+    tableOrId: string,
+    idOrValue: GenericId<string> | GenericDocument,
+    maybeValue?: GenericDocument,
+  ): Promise<void> {
+    const [table, id, value] = await this.write(tableOrId, idOrValue, maybeValue);
+    await this.capture.replace(table, id, value);
+  }
+
+  async delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
+    const [table, id] = await this.address(tableOrId, maybeId);
+    await this.capture.delete(table, id);
+  }
+
+  private async address(
+    tableOrId: string,
+    maybeId: GenericId<string> | undefined,
+  ): Promise<[table: string, id: GenericId<string>]> {
+    if (maybeId !== undefined) return [tableOrId, maybeId];
+    const id = tableOrId as GenericId<string>;
+    return [await this.capture.tableOf(id), id];
+  }
+
+  private async write<V extends PatchValue<GenericDocument>>(
+    tableOrId: string,
+    idOrValue: GenericId<string> | V,
+    maybeValue: V | undefined,
+  ): Promise<[table: string, id: GenericId<string>, value: V]> {
+    if (maybeValue !== undefined) return [tableOrId, idOrValue as GenericId<string>, maybeValue];
+    if (typeof idOrValue === "string") throw new Error("A table write needs the document value.");
+    const id = tableOrId as GenericId<string>;
+    return [await this.capture.tableOf(id), id, idOrValue];
+  }
+}
+
+class CapturedTable {
+  constructor(
+    private readonly capture: WriteCapture,
+    private readonly table: string,
+  ) {}
+
+  get(id: GenericId<string>): Promise<GenericDocument | null> {
+    return this.capture.read(this.table, id);
+  }
+
+  query(): QueryInitializer<GenericTableInfo> {
+    return this.capture.query(this.table);
+  }
+
+  insert(value: GenericDocument): Promise<GenericId<string>> {
+    return this.capture.insert(this.table, value);
+  }
+
+  patch(id: GenericId<string>, value: PatchValue<GenericDocument>): Promise<void> {
+    return this.capture.patch(this.table, id, value);
+  }
+
+  replace(id: GenericId<string>, value: GenericDocument): Promise<void> {
+    return this.capture.replace(this.table, id, value);
+  }
+
+  delete(id: GenericId<string>): Promise<void> {
+    return this.capture.delete(this.table, id);
+  }
+}
+
+type HostedQuery = QueryInitializer<GenericTableInfo>;
+
+/** The hosted query with every row it yields projected through the capture. */
+class CapturedQuery implements HostedQuery {
+  constructor(
+    private readonly capture: WriteCapture,
+    private readonly table: string,
+    private inner: HostedQuery,
+  ) {}
+
+  fullTableScan(): Query<GenericTableInfo> {
+    return this.next(this.inner.fullTableScan());
+  }
+
+  withIndex(...args: Parameters<HostedQuery["withIndex"]>): Query<GenericTableInfo> {
+    assertReplicatedIndex(this.capture.placements, this.table, args[0]);
+    return this.next(this.inner.withIndex(...args));
+  }
+
+  withSearchIndex(
+    ...args: Parameters<HostedQuery["withSearchIndex"]>
+  ): OrderedQuery<GenericTableInfo> {
+    return this.next(this.inner.withSearchIndex(...args));
+  }
+
+  order(order: "asc" | "desc"): OrderedQuery<GenericTableInfo> {
+    return this.next(this.inner.order(order));
+  }
+
+  filter(predicate: Parameters<HostedQuery["filter"]>[0]): this {
+    this.inner = this.inner.filter(predicate);
+    return this;
+  }
+
+  async paginate(options: PaginationOptions): Promise<PaginationResult<GenericDocument>> {
+    const page = await this.inner.paginate(options);
+    return { ...page, page: await this.rows(page.page) };
+  }
+
+  async collect(): Promise<GenericDocument[]> {
+    return this.rows(await this.inner.collect());
+  }
+
+  async take(n: number): Promise<GenericDocument[]> {
+    return this.rows(await this.inner.take(n));
+  }
+
+  async first(): Promise<GenericDocument | null> {
+    return this.capture.project(this.table, await this.inner.first());
+  }
+
+  async unique(): Promise<GenericDocument | null> {
+    return this.capture.project(this.table, await this.inner.unique());
+  }
+
+  async *[Symbol.asyncIterator](): AsyncIterator<GenericDocument> {
+    for await (const row of this.inner) {
+      const projected = await this.capture.project(this.table, row);
+      if (projected !== null) yield projected;
+    }
+  }
+
+  private next(inner: Query<GenericTableInfo> | OrderedQuery<GenericTableInfo>): CapturedQuery {
+    // Hosted queries narrow through the same object; the captured one keeps the projection.
+    return new CapturedQuery(this.capture, this.table, inner as HostedQuery);
+  }
+
+  private rows(rows: GenericDocument[]): Promise<GenericDocument[]> {
+    return Promise.all(rows.map((row) => this.capture.project(this.table, row))).then((projected) =>
+      projected.flatMap((row) => (row === null ? [] : [row])),
+    );
   }
 }
 
@@ -2271,12 +2414,12 @@ function hostedIntentCtx<DataModel extends GenericDataModel>(
   } as EmbeddedMutationCtx<DataModel>;
 }
 
-function replicatedMutationQuery(
-  ctx: GenericMutationCtx<any>,
+function replicatedMutationQuery<DataModel extends GenericDataModel>(
+  ctx: GenericMutationCtx<DataModel>,
   tableNames: string[],
   placements: EmbeddedSchemaPlacements,
   manifest?: FunctionManifest,
-): GenericMutationCtx<any>["runQuery"] {
+): GenericMutationCtx<DataModel>["runQuery"] {
   return (async (reference: FunctionReference<"query">, args: Record<string, unknown>) => {
     if (isEmbeddedComponentReference(reference)) {
       return projectComponentQueryResult(
@@ -2291,12 +2434,12 @@ function replicatedMutationQuery(
   }) as GenericMutationCtx<any>["runQuery"];
 }
 
-function replicatedMutationCall(
-  ctx: GenericMutationCtx<any>,
+function replicatedMutationCall<DataModel extends GenericDataModel>(
+  ctx: GenericMutationCtx<DataModel>,
   tableNames: string[],
   placements: EmbeddedSchemaPlacements,
   manifest?: FunctionManifest,
-): GenericMutationCtx<any>["runMutation"] {
+): GenericMutationCtx<DataModel>["runMutation"] {
   return (async (reference: FunctionReference<"mutation">, args: Record<string, unknown>) => {
     if (!isEmbeddedComponentReference(reference)) {
       assertReplicatedReference(manifest, reference as never, "mutation");
@@ -2443,7 +2586,7 @@ class EffectCursor {
     if (bound !== undefined) return bound === hostedRowId;
     if (this.boundRows.has(hostedRowId)) return false;
     if (!this.capture.inserted(table, hostedRowId)) return false;
-    if ((this.capture.db as any).normalizeId(table, effect.rowId) !== null) return false;
+    if (this.capture.db.normalizeId(table, effect.rowId) !== null) return false;
     this.rowBindings.set(effect.rowId, hostedRowId);
     this.boundRows.add(hostedRowId);
     return true;
@@ -2496,7 +2639,7 @@ class EffectCursor {
   }
 
   private async current(table: string, id: string): Promise<Record<string, unknown> | null> {
-    return (await (this.capture.db as any).get(table, id)) as Record<string, unknown> | null;
+    return rowById(this.capture.db, table, id);
   }
 
   writer(): GenericDatabaseWriter<any> & CrdtIntentWriter {
@@ -2613,7 +2756,7 @@ function bytesEqual(left: ArrayBuffer, right: ArrayBuffer): boolean {
 }
 
 async function inspectWitnesses(
-  ctx: GenericMutationCtx<any>,
+  ctx: GenericMutationCtx<GenericDataModel>,
   tableNames: string[],
   crdtFields: Map<string, Map<string, CrdtKind>>,
   witnesses: ReadWitness[],
@@ -2659,14 +2802,14 @@ async function inspectWitnesses(
   for (const witness of points) {
     if (
       !tableNames.includes(witness.table) ||
-      (ctx.db as any).normalizeId(witness.table, witness.rowId) === null
+      ctx.db.normalizeId(witness.table, witness.rowId) === null
     ) {
       throw new ConvexError({
         code: "EMBEDDED_READ_WITNESS",
         message: "Point witness contains an invalid app-row address.",
       });
     }
-    const serverCurrent = await (ctx.db as any).get(witness.table, witness.rowId);
+    const serverCurrent = await rowById(ctx.db, witness.table, witness.rowId);
     const current =
       serverCurrent === null ? null : projectWireDoc(placements, witness.table, serverCurrent);
     const currentHash = await hashDocument(current, crdtFields.get(witness.table)?.keys());
@@ -2739,40 +2882,9 @@ async function inspectWitnesses(
         unsupported = true;
         continue;
       }
-      const rows = await (ctx.db as any)
+      const rows = await ctx.db
         .query(witness.table)
-        .withIndex(witness.index, (builder: any) => {
-          let range = builder;
-          for (const equality of witness.equality) {
-            range = range.eq(
-              equality.field,
-              equality.commitTs === true ? ctx.db.vars.commitTs : equality.value,
-            );
-          }
-          if (witness.lower) {
-            range = witness.lower.inclusive
-              ? range.gte(
-                  witness.lower.field,
-                  witness.lower.commitTs === true ? ctx.db.vars.commitTs : witness.lower.value,
-                )
-              : range.gt(
-                  witness.lower.field,
-                  witness.lower.commitTs === true ? ctx.db.vars.commitTs : witness.lower.value,
-                );
-          }
-          if (witness.upper) {
-            range = witness.upper.inclusive
-              ? range.lte(
-                  witness.upper.field,
-                  witness.upper.commitTs === true ? ctx.db.vars.commitTs : witness.upper.value,
-                )
-              : range.lt(
-                  witness.upper.field,
-                  witness.upper.commitTs === true ? ctx.db.vars.commitTs : witness.upper.value,
-                );
-          }
-          return range;
-        })
+        .withIndex(witness.index, (builder) => witnessRange(builder, witness, ctx.db.vars.commitTs))
         .order(witness.order)
         .take(limit);
       budget -= rows.length;
@@ -2780,7 +2892,7 @@ async function inspectWitnesses(
         unsupported = true;
       } else {
         const members = await Promise.all(
-          rows.map(async (row: any) => {
+          rows.map(async (row) => {
             const wire = projectWireDoc(placements, witness.table, row);
             return {
               id: wire._id,
@@ -2790,7 +2902,11 @@ async function inspectWitnesses(
         );
         if ((await hashValue(members)) !== witness.membersHash) {
           conflict = true;
-          conflicts.push(...members.map(({ id }) => ({ table: witness.table, rowId: id })));
+          conflicts.push(
+            ...members.flatMap(({ id }) =>
+              typeof id === "string" ? [{ table: witness.table, rowId: id }] : [],
+            ),
+          );
         }
       }
     } catch {
@@ -2985,7 +3101,7 @@ function uniqueTargets(
 }
 
 async function authoritativeChanges(
-  ctx: GenericMutationCtx<any>,
+  ctx: GenericMutationCtx<GenericDataModel>,
   targets: Array<{ table: string; rowId: string }>,
   tableNames: string[],
   crdtFields: Map<string, Map<string, CrdtKind>>,
@@ -3001,9 +3117,9 @@ async function authoritativeChanges(
   > = [];
   for (const { table, rowId } of targets) {
     if (!allowed.has(table)) throw new Error(`Unknown Embedded table ${table}.`);
-    const normalized = (ctx.db as any).normalizeId(table, rowId);
+    const normalized = ctx.db.normalizeId(table, rowId);
     if (normalized === null) throw new Error(`Invalid Embedded row ID for ${table}.`);
-    const row = await (ctx.db as any).get(table, normalized);
+    const row = await ctx.db.get(table, normalized);
     if (row === null) {
       changes.push({ op: "del", table, rowId, contentHash: await hashValue(null) });
     } else {
@@ -3033,7 +3149,7 @@ function duplicateSettlement(error: unknown): Settlement | null {
 }
 
 async function refreshAppliedSettlement(
-  ctx: GenericMutationCtx<any>,
+  ctx: GenericMutationCtx<GenericDataModel>,
   settlement: Settlement,
   tableNames: string[],
   crdtFields: Map<string, Map<string, CrdtKind>>,

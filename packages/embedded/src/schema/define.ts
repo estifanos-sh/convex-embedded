@@ -469,11 +469,11 @@ export function assertReplicatedIndex(
 }
 
 /** @internal */
-export function projectWireDoc(
+export function projectWireDoc<T extends Record<string, unknown>>(
   placements: EmbeddedSchemaPlacements,
   table: string,
-  document: Record<string, unknown>,
-): Record<string, unknown> {
+  document: T,
+): T {
   return omitFields(document, [
     ...fieldPlacements(placements, table).remote,
     ...fieldPlacements(placements, table).local,

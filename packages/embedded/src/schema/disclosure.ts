@@ -49,15 +49,16 @@ export function omitHiddenFields(
   return kept;
 }
 
-export function guardDisclosure(
+export function guardDisclosure<T extends Record<string, unknown>>(
   table: string,
-  value: Record<string, unknown>,
+  value: T,
   allFields: readonly string[],
   selectedFields: readonly string[],
-): Record<string, unknown> {
+): T {
   if (!hidesCrdtFields(allFields, selectedFields)) return value;
   const crdtFields = new Set(allFields);
-  return guardObject(table, value, "", crdtFields, new Set(selectedFields));
+  // Guarding only removes keys; the values that stay keep their types.
+  return guardObject(table, value, "", crdtFields, new Set(selectedFields)) as T;
 }
 
 /** Whether {@link guardDisclosure} filters keys, which makes its result unfreezable. */

@@ -58,7 +58,7 @@ export function assertFiniteDelta(table: string, field: string, delta: number): 
   }
 }
 
-export function emptyCrdtValue(kind: EmbeddedCrdtKind): unknown {
+export function emptyCrdtValue(kind: EmbeddedCrdtKind): "" | 0 | [] | Record<string, never> {
   switch (kind) {
     case "text":
       return "";
@@ -71,18 +71,18 @@ export function emptyCrdtValue(kind: EmbeddedCrdtKind): unknown {
   }
 }
 
-export function withEmptyCrdtValues(
+export function withEmptyCrdtValues<T extends Record<string, unknown>>(
   required: ReadonlyMap<string, EmbeddedCrdtKind> | undefined,
-  values: Record<string, unknown>,
-): Record<string, unknown> {
+  values: T,
+): T {
   if (required === undefined || required.size === 0) return values;
-  let filled = values;
+  let filled: Record<string, unknown> = values;
   for (const [field, kind] of required) {
     if (filled[field] !== undefined) continue;
     if (filled === values) filled = { ...values };
     filled[field] = emptyCrdtValue(kind);
   }
-  return filled;
+  return filled as T;
 }
 
 export type CountAddDecision = { consume: false } | { consume: true; next: number };
