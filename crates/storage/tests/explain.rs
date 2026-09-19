@@ -67,7 +67,7 @@ fn seeded(path: &std::path::Path, rows: usize) -> EmbeddedStore {
             table: "vals".into(),
             id: format!("r{i:08}"),
             data: r#"{"v":0}"#.into(),
-            cols: vec![("v".into(), ColValue::Integer(i as i64))],
+            cols: vec![("v".into(), ColValue::Integer(i64::try_from(i).unwrap()))],
             creation_time: store.clock_read().unwrap(),
         })
         .collect();
@@ -421,7 +421,7 @@ fn seeded_schedules(path: &std::path::Path, terminal: usize) -> EmbeddedStore {
             kind: ScheduledFunctionKind::Mutation,
             name: "tasks:run".into(),
             args: "{}".into(),
-            due_time: 1_000_000 + i as i64,
+            due_time: 1_000_000 + i64::try_from(i).unwrap(),
             state: if i % 2 == 0 {
                 ScheduledState::Complete
             } else {

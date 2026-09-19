@@ -839,7 +839,7 @@ pub fn derive_identity_key(token_identifier: &str) -> Result<String, String> {
     let token = bounded(token_identifier, 1_024, "tokenIdentifier")?;
     let mut hasher = Sha256::new();
     hasher.update(domain::AUTHENTICATED_IDENTITY);
-    hasher.update((token.len() as u32).to_be_bytes());
+    hasher.update(u32::try_from(token.len()).unwrap().to_be_bytes());
     hasher.update(token);
     Ok(hex(&hasher.finalize()))
 }
@@ -851,7 +851,7 @@ pub fn derive_outer_owner(token_identifier: &str, replay_id: &str) -> Result<Str
     let mut hasher = Sha256::new();
     hasher.update(domain::OUTER_OWNER);
     hasher.update(identity_raw);
-    hasher.update((replay.len() as u32).to_be_bytes());
+    hasher.update(u32::try_from(replay.len()).unwrap().to_be_bytes());
     hasher.update(replay);
     Ok(hex(&hasher.finalize()))
 }
@@ -869,12 +869,12 @@ fn derive_provisional_lineage(
     let mut hasher = Sha256::new();
     hasher.update(domain::PROVISIONAL_FIELD_LINEAGE);
     hasher.update(identity_raw);
-    hasher.update((mutation.len() as u32).to_be_bytes());
+    hasher.update(u32::try_from(mutation.len()).unwrap().to_be_bytes());
     hasher.update(mutation);
     hasher.update(insert.ordinal.to_be_bytes());
-    hasher.update((table.len() as u32).to_be_bytes());
+    hasher.update(u32::try_from(table.len()).unwrap().to_be_bytes());
     hasher.update(table);
-    hasher.update((field.len() as u32).to_be_bytes());
+    hasher.update(u32::try_from(field.len()).unwrap().to_be_bytes());
     hasher.update(field);
     Ok(format!("pf_{}", hex(&hasher.finalize())))
 }

@@ -394,7 +394,7 @@ fn the_next_due_instant_matches_the_row_scan_it_replaces() {
                 kind: ScheduledFunctionKind::Mutation,
                 name: "tasks:run".into(),
                 args: "{}".into(),
-                due_time: 400 + i as i64,
+                due_time: 400 + i64::try_from(i).unwrap(),
                 state,
                 created_time: 80,
                 updated_time: 80,

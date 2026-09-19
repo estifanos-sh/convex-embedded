@@ -44,7 +44,7 @@ impl Rng {
 
     fn below(&mut self, bound: usize) -> usize {
         assert!(bound > 0, "an empty range has nothing to choose");
-        (self.next() % bound as u64) as usize
+        usize::try_from(self.next() % u64::try_from(bound).unwrap()).unwrap()
     }
 
     fn chance(&mut self, percent: u64) -> bool {
@@ -686,7 +686,8 @@ fn compare_generated_histories() {
     let mut compared = 0_usize;
     let mut unanswerable = 0_usize;
     for seed in 1..400_u64 {
-        let Ok(scenario) = std::panic::catch_unwind(|| generate(seed, 4 + (seed as usize % 4)))
+        let Ok(scenario) =
+            std::panic::catch_unwind(|| generate(seed, 4 + usize::try_from(seed % 4).unwrap()))
         else {
             unanswerable += 1;
             continue;

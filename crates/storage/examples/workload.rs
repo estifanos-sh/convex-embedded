@@ -323,8 +323,11 @@ fn main() {
 
     // Replication tick, pull side: authoritative pages, membership, cursor progress.
     let subscription = "messages:list:{\"channel\":\"general\"}";
-    let page_rows: Vec<AuthoritativeRow> = (10..20)
-        .map(|i| projection(None, &server_id(i), i as i64, f64::from(i as u32) + 3.0))
+    let page_rows: Vec<AuthoritativeRow> = (10..20_u32)
+        .map(|i| {
+            let index = usize::try_from(i).unwrap();
+            projection(None, &server_id(index), i64::from(i), f64::from(i) + 3.0)
+        })
         .collect();
     let members: Vec<RemoteMember> = page_rows
         .iter()

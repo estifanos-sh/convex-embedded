@@ -966,7 +966,7 @@ fn queue_policy_bounds_one_envelope_fanout_and_resumes_its_subpage() {
             kind: ScheduledFunctionKind::Mutation,
             name: "issues:followup".to_owned(),
             args: "{}".to_owned(),
-            due_time: 100 + ordinal as i64,
+            due_time: 100 + i64::try_from(ordinal).unwrap(),
             state: ScheduledState::Pending,
             created_time: 80,
             updated_time: 80,

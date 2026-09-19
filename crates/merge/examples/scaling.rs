@@ -232,7 +232,7 @@ fn apply_only(sizes: &[usize]) {
         println!(
             "| {size} | {elapsed:.0} us | {} | {:.2} us |",
             previous.map_or_else(|| "-".to_owned(), |old| format!("{:.1}", elapsed / old)),
-            elapsed / *size as f64
+            elapsed / f64::from(u32::try_from(*size).unwrap())
         );
         previous = Some(elapsed);
     }

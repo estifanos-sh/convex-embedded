@@ -914,14 +914,14 @@ fn owner(authenticated_as: &str, replay_id: &str) -> (String, String) {
     let token = authenticated_as.as_bytes();
     let identity = Sha256::new()
         .chain_update(domain::AUTHENTICATED_IDENTITY)
-        .chain_update((token.len() as u32).to_be_bytes())
+        .chain_update(u32::try_from(token.len()).unwrap().to_be_bytes())
         .chain_update(token)
         .finalize();
     let replay = replay_id.as_bytes();
     let outer = Sha256::new()
         .chain_update(domain::OUTER_OWNER)
         .chain_update(identity)
-        .chain_update((replay.len() as u32).to_be_bytes())
+        .chain_update(u32::try_from(replay.len()).unwrap().to_be_bytes())
         .chain_update(replay)
         .finalize();
     (
@@ -937,7 +937,7 @@ fn fingerprint(full_hex: &str) -> String {
         .collect::<Vec<_>>();
     let digest = Sha256::new()
         .chain_update(domain::GROUP_FINGERPRINT)
-        .chain_update((bytes.len() as u32).to_be_bytes())
+        .chain_update(u32::try_from(bytes.len()).unwrap().to_be_bytes())
         .chain_update(&bytes)
         .finalize();
     format!(
@@ -2912,13 +2912,13 @@ fn outer_fingerprint(claim: &OuterClaim) -> Vec<u8> {
     let mut digest = Sha256::new();
     digest.update(b"convex-embedded/merge/durability-fixture-outer\0");
     digest.update(claim.ordinary_writes.to_be_bytes());
-    digest.update((claim.members.len() as u32).to_be_bytes());
+    digest.update(u32::try_from(claim.members.len()).unwrap().to_be_bytes());
     for member in &claim.members {
         let bytes = (0..member.len())
             .step_by(2)
             .map(|index| u8::from_str_radix(&member[index..index + 2], 16).expect("validated hex"))
             .collect::<Vec<_>>();
-        digest.update((bytes.len() as u32).to_be_bytes());
+        digest.update(u32::try_from(bytes.len()).unwrap().to_be_bytes());
         digest.update(bytes);
     }
     digest.finalize().to_vec()

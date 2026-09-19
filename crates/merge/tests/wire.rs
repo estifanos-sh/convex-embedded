@@ -885,7 +885,8 @@ mod fixtures {
                 .get("enclosingFrameBytes")
                 .or_else(|| case.get("enclosingFrameBytes"))
                 .and_then(serde_json::Value::as_u64)
-                .expect("enclosingFrameBytes") as usize;
+                .map(|bytes| usize::try_from(bytes).unwrap())
+                .expect("enclosingFrameBytes");
             let mut frame = bytes(case["preludeHex"].as_str().expect("preludeHex"));
             assert!(
                 enclosing <= frame.len(),

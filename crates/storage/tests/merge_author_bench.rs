@@ -104,9 +104,10 @@ fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
         .expect("commit");
 }
 
-fn percentile(samples: &mut [u128], p: f64) -> u128 {
+/// The sample at `percent` of the sorted run, `percent` in hundredths.
+fn percentile(samples: &mut [u128], percent: usize) -> u128 {
     samples.sort_unstable();
-    samples[((samples.len() as f64 - 1.0) * p) as usize]
+    samples[(samples.len() - 1) * percent / 100]
 }
 
 /// Authoring and committing one more group must not grow with the field's history. The cached
@@ -155,15 +156,15 @@ fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
         let last = samples[samples.len() - 1];
         println!(
             "{name}: first={first}us last={last}us p50={}us p90={}us max={}us",
-            percentile(samples, 0.5),
-            percentile(samples, 0.9),
-            percentile(samples, 1.0)
+            percentile(samples, 50),
+            percentile(samples, 90),
+            percentile(samples, 100)
         );
     };
     report("author", &mut author_us);
     report("commit", &mut commit_us);
     let first = author_us.iter().take(8).copied().max().expect("samples");
-    let median = percentile(&mut author_us, 0.5);
+    let median = percentile(&mut author_us, 50);
     assert!(
         median < first * 10,
         "authoring grew with history: first {first}us, median {median}us"

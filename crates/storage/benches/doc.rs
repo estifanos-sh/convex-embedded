@@ -76,7 +76,7 @@ fn doc_write_from(store: &EmbeddedStore, index: usize) -> DocWrite {
         table: "vals".into(),
         id: format!("r{index:08}"),
         data: r#"{"v":0}"#.into(),
-        cols: vec![("v".into(), ColValue::Integer(index as i64))],
+        cols: vec![("v".into(), ColValue::Integer(i64::try_from(index).unwrap()))],
         creation_time: store.clock_read().unwrap(),
     }
 }
@@ -102,7 +102,7 @@ fn rewrite_batch(store: &EmbeddedStore, value: usize, data_only: bool) -> WriteB
             table: "vals".into(),
             id: "hot-row".into(),
             data: format!(r#"{{"v":{value}}}"#),
-            cols: vec![("v".into(), ColValue::Integer(value as i64))],
+            cols: vec![("v".into(), ColValue::Integer(i64::try_from(value).unwrap()))],
             creation_time: store.clock_read().unwrap(),
         }],
         local_field_writes: vec![],

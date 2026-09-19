@@ -1653,7 +1653,7 @@ fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
                 &format!("effect-{phase}"),
                 MergeFieldKind::Doc,
                 MergeRepositoryIntentKind::Operation(MergeOperation::FieldMerge { update }),
-                phase as i64 + 1,
+                i64::try_from(phase).unwrap() + 1,
             ))
             .expect("apply a structural update authored on the field's existing history")
             .expect("a structural update authors an effect");
@@ -1930,10 +1930,10 @@ fn warm_repository_edits_have_linear_effect_growth_and_constant_metadata() {
         "REPOSITORY_WARM_EDITS edits=10000 elapsed_ms={} quarter_us={:?} growth={:.2}x effect_rows={} effect_bytes={} bytes_per_edit={:.2}",
         elapsed.as_millis(),
         quarter_millis,
-        last_quarter as f64 / first_quarter as f64,
+        f64::from(u32::try_from(last_quarter).unwrap()) / f64::from(u32::try_from(first_quarter).unwrap()),
         count,
         payload_bytes,
-        payload_bytes as f64 / 10_000.0
+        f64::from(u32::try_from(payload_bytes).unwrap()) / 10_000.0
     );
     // Which component grew, not just that something did: the frontier is the one that has ever
     // failed this, and reading it back from a bare byte total costs another twenty-minute run.

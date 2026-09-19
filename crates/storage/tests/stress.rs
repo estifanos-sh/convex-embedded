@@ -86,7 +86,7 @@ fn write_candidate_stress_partition(
                 id: format!("documents|{index:032x}"),
                 data: format!(r#"{{"value":{index}}}"#),
                 cols: vec![],
-                creation_time: index as f64 + 1.0,
+                creation_time: f64::from(u32::try_from(index).unwrap()) + 1.0,
             })
             .collect();
         store
@@ -172,7 +172,7 @@ fn result_path_projections(rows: usize) -> Vec<AuthoritativeRow> {
                 row: Some(format!(
                     r#"{{"_id":"{server_id}","_creationTime":1,"value":{index}}}"#
                 )),
-                logical_clock: Some(index as f64),
+                logical_clock: Some(f64::from(u32::try_from(index).unwrap())),
                 received_time: 1,
             }
         })
@@ -217,7 +217,7 @@ fn candidate_cold_and_warm_stress_preserves_every_row() {
                     ..CountSpec::default()
                 })
                 .unwrap();
-            assert_eq!(count, Some(expected as i64));
+            assert_eq!(count, Some(i64::try_from(expected).unwrap()));
         }
 
         let warm_started = Instant::now();
@@ -256,7 +256,7 @@ fn candidate_cold_and_warm_stress_preserves_every_row() {
             timing.cold_ms,
             timing.copy_steps,
             timing.materialize_steps,
-            rows as f64 / (timing.cold_ms / 1_000.0)
+            f64::from(u32::try_from(rows).unwrap()) / (timing.cold_ms / 1_000.0)
         );
         measurements.push((rows, warm_ms));
     }
@@ -292,7 +292,7 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
             skeleton: br#"{"items":[]}"#.to_vec(),
             paths: paths.clone(),
             skeleton_hash: format!("skeleton:{revision}"),
-            clock: revision as f64,
+            clock: f64::from(u32::try_from(revision).unwrap()),
         };
         store
             .remote_page_write(&RemotePageWrite {
@@ -342,7 +342,7 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
                     merge: vec![],
                     blobs: vec![],
                     cursor: Some(format!("cursor:{revision}")),
-                    received_time: revision as i64 + 1,
+                    received_time: i64::try_from(revision).unwrap() + 1,
                     result: Some(Box::new(result(revision))),
                 })
                 .unwrap();

@@ -998,7 +998,7 @@ fn write_vu32(bytes: &mut [u8], cursor: &mut usize, value: u32) {
 
 fn raw_boundary_group() -> Vec<u8> {
     let mut bytes = vec![0_u8; 262_144];
-    let declared = (bytes.len() as u32).to_be_bytes();
+    let declared = u32::try_from(bytes.len()).unwrap().to_be_bytes();
     bytes[..4].copy_from_slice(&declared);
     bytes[19] = 1;
     bytes[36..68].fill(0x42);
@@ -1024,7 +1024,7 @@ fn complete_group(body: &[u8], operation_count: u16) -> Vec<u8> {
     bytes[36..68].fill(0x42);
     bytes[68..70].copy_from_slice(&operation_count.to_be_bytes());
     bytes.extend_from_slice(body);
-    let declared = (bytes.len() as u32).to_be_bytes();
+    let declared = u32::try_from(bytes.len()).unwrap().to_be_bytes();
     bytes[..4].copy_from_slice(&declared);
     bytes
 }
@@ -1316,7 +1316,7 @@ fn rust_accepts_exact_raw_and_value_boundaries_before_rejecting_raw_one_over() {
     assert!(accepted_by_both(&boundary));
     let mut over = boundary;
     over.push(0);
-    let declared = (over.len() as u32).to_be_bytes();
+    let declared = u32::try_from(over.len()).unwrap().to_be_bytes();
     over[..4].copy_from_slice(&declared);
     let (result, allocations) = read_complete_group_bytes(&over);
     let error = result.expect_err("raw one-over must reject");
@@ -1407,7 +1407,7 @@ proptest! {
         body in proptest::collection::vec(any::<u8>(), 0..2048)
     ) {
         let mut bytes = vec![0_u8; 70 + body.len()];
-        let declared = (bytes.len() as u32).to_be_bytes();
+        let declared = u32::try_from(bytes.len()).unwrap().to_be_bytes();
         bytes[..4].copy_from_slice(&declared);
         bytes[19] = 1;
         bytes[36..68].fill(0x42);
@@ -1596,7 +1596,7 @@ fn rust_push_meter_walks_the_deeply_nested_container_ref() {
     let mut without_ref = member.bytes();
     without_ref.truncate(without_ref.len() - 25);
     *without_ref.last_mut().expect("container ref tag") = 0;
-    let declared = (without_ref.len() as u32).to_be_bytes();
+    let declared = u32::try_from(without_ref.len()).unwrap().to_be_bytes();
     without_ref[..4].copy_from_slice(&declared);
     let mutated = PushMember {
         field_lineage: member.field_lineage.clone(),
@@ -1929,7 +1929,7 @@ fn the_shipped_decoder_bounds_an_object_where_it_bounds_an_array() {
     push_vu32(&mut exact_entries, 1_024);
     for key in 0..1_024 {
         let key = format!("{key:04}");
-        push_vu32(&mut exact_entries, key.len() as u32);
+        push_vu32(&mut exact_entries, u32::try_from(key.len()).unwrap());
         exact_entries.extend_from_slice(key.as_bytes());
         exact_entries.push(0);
     }

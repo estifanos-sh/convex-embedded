@@ -564,7 +564,7 @@ fn seeded_vals(rows: usize) -> EmbeddedStore {
             table: "vals".into(),
             id: format!("r{i:06}"),
             data: r#"{"v":0}"#.into(),
-            cols: vec![("v".into(), ColValue::Integer(i as i64))],
+            cols: vec![("v".into(), ColValue::Integer(i64::try_from(i).unwrap()))],
             creation_time: store.clock_read().unwrap(),
         })
         .collect();

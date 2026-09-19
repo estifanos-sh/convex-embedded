@@ -292,8 +292,8 @@ proptest! {
         let total = store
             .doc_count_read(&CountSpec { table: "vals".into(), index: Some("by_v".into()), bounds: None })
             .expect("count");
-        prop_assert_eq!(total, Some(values.len() as i64));
-        prop_assert_eq!(total, Some(paged_ids(&store, &read_spec(None), 3).len() as i64));
+        prop_assert_eq!(total, Some(i64::try_from(values.len()).unwrap()));
+        prop_assert_eq!(total, Some(i64::try_from(paged_ids(&store, &read_spec(None), 3).len()).unwrap()));
 
         if !values.is_empty() {
             let needle = values[eq_pick.index(values.len())].clone();
@@ -306,7 +306,7 @@ proptest! {
                 })
                 .expect("eq count");
             if let Some(counted) = counted {
-                let read = paged_ids(&store, &read_spec(bounds), 3).len() as i64;
+                let read = i64::try_from(paged_ids(&store, &read_spec(bounds), 3).len()).unwrap();
                 prop_assert_eq!(counted, read, "Eq count disagrees with rows read");
             }
         }

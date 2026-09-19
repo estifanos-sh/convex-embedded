@@ -376,7 +376,7 @@ fn actor_bit(actor: &[u8; 16], depth: usize) -> u8 {
 }
 
 fn empty_hash(depth: usize) -> [u8; 32] {
-    digest(&[&[2, depth as u8]])
+    digest(&[&[2, u8::try_from(depth).unwrap()]])
 }
 
 fn empty_hashes() -> Vec<[u8; 32]> {
@@ -424,7 +424,7 @@ fn trie_hash(
     }
     Ok((
         digest(&[
-            &[1, depth as u8],
+            &[1, u8::try_from(depth).unwrap()],
             &left_hash,
             &right_hash,
             &max_height.to_be_bytes(),
@@ -543,7 +543,7 @@ fn materialize_trie(
     let maximum_height = left.maximum_height.max(right.maximum_height);
     let node = SparseNode {
         hash: digest(&[
-            &[1, depth as u8],
+            &[1, u8::try_from(depth).unwrap()],
             &left.hash,
             &right.hash,
             &maximum_height.to_be_bytes(),
@@ -607,7 +607,7 @@ fn advance_materialized_trie(
         let maximum_height = left.maximum_height.max(right.maximum_height);
         current = SparseNode {
             hash: digest(&[
-                &[1, depth as u8],
+                &[1, u8::try_from(depth).unwrap()],
                 &left.hash,
                 &right.hash,
                 &maximum_height.to_be_bytes(),

@@ -69,7 +69,7 @@ fn concurrent_text_scenario() -> Scenario {
                     id: format!("{id}:0"),
                     container_id: "text".to_owned(),
                     after_scalar_id: None,
-                    text: char::from_u32(u32::from(b'A') + index as u32)
+                    text: char::from_u32(u32::from(b'A') + u32::try_from(index).unwrap())
                         .expect("fixture character")
                         .to_string(),
                 }],

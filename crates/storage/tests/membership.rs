@@ -94,7 +94,7 @@ fn retained_result(key: &str, server_id: Option<&str>, revision: usize) -> Resul
         },
         paths,
         skeleton_hash: format!("{key}:{revision}"),
-        clock: revision as f64,
+        clock: f64::from(u32::try_from(revision).unwrap()),
     }
 }
 
@@ -124,7 +124,12 @@ fn large_subscription_cursor_and_candidate_upgrade_stay_within_native_budget() {
     for index in 0..MEMBER_COUNT {
         let server_id = format!("{index:032x}");
         members.push(member(&server_id));
-        projections.push(projection(&server_id, "bulk", index as f64, 1));
+        projections.push(projection(
+            &server_id,
+            "bulk",
+            f64::from(u32::try_from(index).unwrap()),
+            1,
+        ));
     }
     store
         .remote_page_write(&snapshot(
@@ -2177,7 +2182,7 @@ fn projected_result(key: &str, whole: &str, projected: &str, revision: usize) ->
         skeleton,
         paths,
         skeleton_hash: format!("{key}:{revision}"),
-        clock: revision as f64,
+        clock: f64::from(u32::try_from(revision).unwrap()),
     }
 }
 

@@ -245,7 +245,7 @@ fn rust_fingerprints_and_checkpoint_bytes_match_canonical_vectors() {
         let bytes = serde_json::to_vec(&checkpoint).unwrap();
         assert_eq!(
             bytes.len(),
-            expected["byteLength"].as_u64().unwrap() as usize,
+            usize::try_from(expected["byteLength"].as_u64().unwrap()).unwrap(),
             "Rust checkpoint length differs for {name}"
         );
         assert_eq!(
