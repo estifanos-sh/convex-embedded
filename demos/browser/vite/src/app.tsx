@@ -119,7 +119,7 @@ type HistoryGroup = {
 
 type UploadNotice = {
   fileName: string;
-  phase: "saving" | "local" | "syncing" | "synced" | "failed";
+  phase: "queued" | "local" | "syncing" | "synced" | "failed";
   token?: string;
 };
 
@@ -146,7 +146,7 @@ export function App(): ReactElement {
       const documentId = selectedDocumentIdRef.current;
       if (documentId === null) throw new Error("Choose a document before attaching a file.");
       if (file.size > 8 * 1024 * 1024) throw new Error("Choose a file smaller than 8 MB.");
-      writeUploadNotice({ fileName: file.name, phase: "saving" });
+      writeUploadNotice({ fileName: file.name, phase: "queued" });
       try {
         const uploadUrl = (await client.mutation(fileUploadUrlMutation, {})) as string;
         const response = await uploadFetch(uploadUrl, {
@@ -215,7 +215,7 @@ export function App(): ReactElement {
     }
   }, []);
   const selectDocument = useCallback((documentId: Id<"documents">) => {
-    if (uploadNoticeRef.current?.phase === "saving") return;
+    if (uploadNoticeRef.current?.phase === "queued") return;
     setSelectedDocumentId(documentId);
     setMobilePane("document");
   }, []);
@@ -271,7 +271,7 @@ export function App(): ReactElement {
         if (
           connection.replication.status === "online" &&
           connection.replication.sync === "idle" &&
-          current.phase !== "saving" &&
+          current.phase !== "queued" &&
           current.token !== undefined &&
           uploadVerifyRef.current !== current.token
         ) {
@@ -363,7 +363,7 @@ export function App(): ReactElement {
     const field = titleFieldRef.current;
     const switching = titleDocIdRef.current !== selectedDocument._id;
     titleDocIdRef.current = selectedDocument._id;
-    if (switching || field === null || !field.dirty) setTitleDraft(selectedDocument.title);
+    if (switching || field === null || !field.draft) setTitleDraft(selectedDocument.title);
     field?.adopt(selectedDocument.title);
   }, [selectedDocument]);
 
@@ -416,7 +416,7 @@ export function App(): ReactElement {
   const watchTitleSettle = useCallback(() => {
     const field = titleFieldRef.current;
     if (field === null || settlingRef.current) return;
-    if (!field.dirty && !field.settling) return;
+    if (!field.draft && !field.queued) return;
     settlingRef.current = true;
     void field
       .settle()
@@ -579,7 +579,7 @@ export function App(): ReactElement {
       ? orderedDocuments.filter((document) => document.title.toLowerCase().includes(query))
       : orderedDocuments;
   }, [orderedDocuments, searchQuery]);
-  const uploadBusy = uploadNotice?.phase === "saving";
+  const uploadBusy = uploadNotice?.phase === "queued";
 
   return (
     <div className="demoShell">
@@ -713,7 +713,7 @@ export function App(): ReactElement {
                   onClick={() => editorPaneRef.current?.selectFile()}
                   title="Attach a file offline"
                 >
-                  {uploadNotice?.phase === "saving" ? (
+                  {uploadNotice?.phase === "queued" ? (
                     <Loader2 className="animate-spin" size={16} />
                   ) : (
                     <Paperclip size={16} />
@@ -885,7 +885,7 @@ function UploadStatus(props: {
   const offline =
     connection.replication.status === "offline" || connection.replication.status === "closed";
   const label =
-    notice.phase === "saving"
+    notice.phase === "queued"
       ? "Saving locally"
       : notice.phase === "local"
         ? offline
@@ -898,7 +898,7 @@ function UploadStatus(props: {
             : "Upload failed";
   return (
     <div className={`uploadStatus uploadStatus--${notice.phase}`} role="status">
-      {notice.phase === "saving" || notice.phase === "syncing" ? (
+      {notice.phase === "queued" || notice.phase === "syncing" ? (
         <Loader2 className="animate-spin" size={15} />
       ) : notice.phase === "failed" ? (
         <TriangleAlert size={15} />
@@ -927,9 +927,9 @@ function RemoteStatus(props: {
       : undefined);
   const label = failure
     ? "Save failed"
-    : body?.saving
+    : body?.queued
       ? "Saving locally"
-      : body?.dirty
+      : body?.draft
         ? replication.status === "offline" || replication.status === "closed"
           ? "Saved locally · queued"
           : "Saved locally · syncing"
@@ -948,9 +948,9 @@ function RemoteStatus(props: {
                   : "Sync error";
   const icon = failure ? (
     <TriangleAlert size={15} />
-  ) : body?.saving ? (
+  ) : body?.queued ? (
     <Loader2 className="animate-spin" size={15} />
-  ) : body?.dirty ? (
+  ) : body?.draft ? (
     <CloudUpload size={15} strokeWidth={2} />
   ) : replication.status === "online" ? (
     <Cloud size={15} strokeWidth={2} />

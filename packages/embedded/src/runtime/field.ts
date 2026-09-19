@@ -87,7 +87,7 @@ interface MergeSetScope<Member> {
 /**
  * Lifecycle, local durability, and refusal state for a collaborative field.
  *
- * @remarks `dirty` means authored work still awaits hosted settlement. A refused group stays
+ * @remarks `draft` means authored work still awaits hosted settlement. A refused group stays
  * inspectable until the application removes it through the field's refusal surface.
  */
 export type DocStatus = FieldStatus;
@@ -235,7 +235,7 @@ export async function openNativeFieldBackend<S>(
   const publications = new Set<Promise<unknown>>();
   let status: FieldStatus = {
     lifecycle: "ready",
-    dirty: false,
+    draft: false,
     error: null,
     refused: 0,
   };
@@ -307,7 +307,7 @@ export async function openNativeFieldBackend<S>(
       await refreshRefusalCount();
     }
     const durablePending = await hasPending();
-    if (!closed) updateStatus({ dirty: publications.size > 0 || durablePending });
+    if (!closed) updateStatus({ draft: publications.size > 0 || durablePending });
   };
   const requestRefresh = (scope: RefreshScope): void => {
     if (closed) return;
@@ -367,11 +367,11 @@ export async function openNativeFieldBackend<S>(
     if (!closed && status.refused !== refused) updateStatus({ refused });
   };
   const stopSettlements = subscribeSettlements?.((rejected) => {
-    if (!status.dirty) return;
+    if (!status.draft) return;
     requestRefresh(rejected ? "committed-and-refusals" : "pending");
   });
   if (store.mergeRefusalCount) await refreshRefusalCount();
-  if (await hasPending()) updateStatus({ dirty: true });
+  if (await hasPending()) updateStatus({ draft: true });
   const field = { table: address.table, rowId: address.rowId, field: address.field };
   const pageRequest = (paginationOpts: PaginationOpts): NativeFieldPageRequest => {
     const page = wire.pagination(paginationOpts);
@@ -407,7 +407,7 @@ export async function openNativeFieldBackend<S>(
     committed: (value: T) => boolean = () => true,
   ): Promise<T> => {
     ready();
-    updateStatus({ dirty: true, error: null });
+    updateStatus({ draft: true, error: null });
     const publication = run();
     publications.add(publication);
     let published = false;
@@ -421,7 +421,7 @@ export async function openNativeFieldBackend<S>(
       throw error;
     } finally {
       publications.delete(publication);
-      if (!closed) updateStatus({ dirty: publications.size > 0 || (await hasPending()) });
+      if (!closed) updateStatus({ draft: publications.size > 0 || (await hasPending()) });
       if (published && committed(result) && stopCommitted === undefined) emitCommitted();
     }
   };

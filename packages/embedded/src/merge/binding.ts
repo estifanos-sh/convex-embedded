@@ -111,7 +111,7 @@ export interface FieldStatus {
   /** `closed` is terminal; all operations subsequently reject. */
   lifecycle: "ready" | "closed";
   /** Whether locally authored work has not yet settled. */
-  dirty: boolean;
+  draft: boolean;
   /** Last field-level failure, if any. */
   error: { code?: string; message: string } | null;
   /** Number of retained rejected groups. */
@@ -378,14 +378,14 @@ function copiedStatus(value: FieldStatus): FieldStatus {
   if (
     !value ||
     !["ready", "closed"].includes(value.lifecycle) ||
-    typeof value.dirty !== "boolean" ||
+    typeof value.draft !== "boolean" ||
     !Number.isSafeInteger(value.refused) ||
     value.refused < 0
   )
     throw new Error("Invalid field status");
   return {
     lifecycle: value.lifecycle,
-    dirty: value.dirty,
+    draft: value.draft,
     error: value.error === null ? null : cause(value.error),
     refused: value.refused,
   };

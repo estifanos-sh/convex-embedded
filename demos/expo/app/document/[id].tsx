@@ -108,7 +108,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     const watchSettle = useCallback(() => {
       const field = titleFieldRef.current;
       if (!field || settlingRef.current) return;
-      if (!field.dirty && !field.settling) return;
+      if (!field.draft && !field.queued) return;
       settlingRef.current = true;
       void field
         .settle()
@@ -146,7 +146,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
           return;
         }
         field.adopt(value.title);
-        if (field.dirty) {
+        if (field.draft) {
           watchSettle();
           return;
         }
@@ -253,7 +253,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
       const field = createTextField({
         read: () => documentRef.current?.title ?? "",
         write: async (splice, base) => {
-          setSaveState("saving");
+          setSaveState("queued");
           setSaveError(null);
           return await client.mutation(api.documents.write, {
             id: rowId,
@@ -274,7 +274,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
         setTitle(value);
         const field = titleFieldRef.current;
         if (!field) return;
-        setSaveState("dirty");
+        setSaveState("draft");
         setSaveError(null);
         field.queue(value);
         watchSettle();

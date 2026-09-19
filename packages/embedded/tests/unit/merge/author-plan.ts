@@ -125,7 +125,7 @@ function fixture() {
       list: () => Promise.reject(new Error("refusal is unavailable in author-plan tests")),
       remove: () => Promise.reject(new Error("refusal is unavailable in author-plan tests")),
     },
-    status: () => ({ lifecycle: "ready" as const, dirty: false, error: null, refused: 0 }),
+    status: () => ({ lifecycle: "ready" as const, draft: false, error: null, refused: 0 }),
     subscribe: () => () => undefined,
     flush: async () => undefined,
     close: async () => undefined,

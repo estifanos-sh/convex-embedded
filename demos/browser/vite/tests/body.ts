@@ -54,11 +54,11 @@ test("body controller forwards ready editor operations", async () => {
   const flushCommits = vi.fn(async () => undefined);
   const close = vi.fn(async () => undefined);
   const status = vi.fn(() => ({
-    dirty: false,
+    draft: false,
     error: null,
     lifecycle: "ready" as const,
     refused: 0,
-    saving: false,
+    queued: false,
   }));
   const subscribe = vi.fn(() => () => undefined);
   const bind = vi.fn(async () => ({ apply, close, flush, flushCommits, status, subscribe }));
@@ -82,11 +82,11 @@ test("body controller forwards ready editor operations", async () => {
 
 test("body controller deduplicates equivalent status emissions and preserves transitions", async () => {
   let current: EditorStatus = {
-    dirty: false,
+    draft: false,
     error: null,
     lifecycle: "ready",
     refused: 0,
-    saving: false,
+    queued: false,
   };
   let emit: ((status: typeof current) => void) | undefined;
   const binding = {
@@ -123,22 +123,22 @@ test("body controller deduplicates equivalent status emissions and preserves tra
 
   await controller.open();
   const ready = controller.status();
-  emit?.({ dirty: false, error: null, lifecycle: "ready", refused: 0, saving: false });
-  emit?.({ dirty: false, error: null, lifecycle: "ready", refused: 0, saving: false });
+  emit?.({ draft: false, error: null, lifecycle: "ready", refused: 0, queued: false });
+  emit?.({ draft: false, error: null, lifecycle: "ready", refused: 0, queued: false });
   expect(statuses).toHaveLength(2);
   expect(controller.status()).toBe(ready);
 
-  current = { dirty: true, error: null, lifecycle: "ready", refused: 0, saving: false };
+  current = { draft: true, error: null, lifecycle: "ready", refused: 0, queued: false };
   emit?.(current);
   expect(statuses).toHaveLength(3);
   expect(controller.status()).not.toBe(ready);
 
   current = {
-    dirty: true,
+    draft: true,
     error: { code: "write", message: "write failed" },
     lifecycle: "ready",
     refused: 1,
-    saving: false,
+    queued: false,
   };
   emit?.(current);
   emit?.({ ...current });

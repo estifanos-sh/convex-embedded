@@ -87,7 +87,7 @@ bounded offsets and page sizes are safe integers. A dynamic container is created
 exactly once in its creating group, and only within its owning field.
 
 Every field has one typed root. `flush` fences local durability only. `close` is idempotent and
-terminal for the handle. Field status describes local lifecycle, dirty work, the current error,
+terminal for the handle. Field status describes local lifecycle, draft work, the current error,
 and retained refusals; it is separate from connection status. A listener observes an already
 committed local transition and cannot change it by throwing.
 

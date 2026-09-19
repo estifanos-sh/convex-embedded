@@ -80,7 +80,7 @@ export async function openEditorBinding(
   let replacing = false;
   let revision = 0;
   let generation = 0;
-  let queued = 0;
+  let commits = 0;
   let localWrites = 0;
   let localInvalidations = 0;
   let refreshRequested = false;
@@ -89,16 +89,16 @@ export async function openEditorBinding(
   let error: Error | null = null;
   let closing: Promise<void> | undefined;
   let fieldStatus = field.status.get();
-  let statusSnapshot: EditorStatus = { ...fieldStatus, saving: false };
+  let statusSnapshot: EditorStatus = { ...fieldStatus, queued: false };
   const listeners = new Set<(status: EditorStatus) => void>();
   const status = (): EditorStatus => statusSnapshot;
   const updateStatus = (): boolean => {
-    const saving = localWrites > 0 || queued > 0;
+    const queued = localWrites > 0 || commits > 0;
     const next: EditorStatus = {
       ...fieldStatus,
-      dirty: saving || fieldStatus.dirty,
+      draft: queued || fieldStatus.draft,
       error: error ? { message: error.message } : fieldStatus.error,
-      saving,
+      queued,
     };
     if (equalEditorStatus(statusSnapshot, next)) return false;
     statusSnapshot = next;
@@ -124,7 +124,7 @@ export async function openEditorBinding(
     }
   };
   const enqueue = <T>(run: () => Promise<T>): Promise<T> => {
-    queued++;
+    commits++;
     const result = pending.then(run);
     pending = result
       .then(
@@ -132,7 +132,7 @@ export async function openEditorBinding(
         () => undefined,
       )
       .finally(() => {
-        queued--;
+        commits--;
         notify();
       });
     notify();
@@ -194,7 +194,7 @@ export async function openEditorBinding(
     listener: (next) => {
       fieldStatus = next;
       notify();
-      if (!next.dirty) submitTransactionBatch();
+      if (!next.draft) submitTransactionBatch();
     },
   });
   try {
@@ -292,7 +292,7 @@ export async function openEditorBinding(
     const batch = transactionBatch;
     if (!batch || activeCommit) return;
     const wait = holdUntil - performance.now();
-    if (!force && fieldStatus.dirty && wait > 0) {
+    if (!force && fieldStatus.draft && wait > 0) {
       commitTimer ??= setTimeout(() => {
         commitTimer = undefined;
         submitTransactionBatch();

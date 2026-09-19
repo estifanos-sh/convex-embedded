@@ -228,7 +228,7 @@ export function createEditorField(): EditorFieldFixture {
       }),
   };
   const listeners = new Set<Parameters<FieldBackend["subscribe"]>[0]>();
-  let fieldStatus: FieldStatus = { lifecycle: "ready", dirty: false, error: null, refused: 0 };
+  let fieldStatus: FieldStatus = { lifecycle: "ready", draft: false, error: null, refused: 0 };
   let fieldStatusReads = 0;
   let publications = 0;
   const target = (address: any) =>

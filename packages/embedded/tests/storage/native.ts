@@ -421,7 +421,7 @@ describe("native storage details", () => {
       "map",
     );
     const changes: number[] = [];
-    const statuses: Array<{ lifecycle: string; dirty: boolean; refused: number }> = [];
+    const statuses: Array<{ lifecycle: string; draft: boolean; refused: number }> = [];
     const stopChanges = doc.change.subscribe({ listener: () => changes.push(changes.length) });
     const stopStatuses = doc.status.subscribe({ listener: (status) => statuses.push(status) });
 
@@ -431,8 +431,8 @@ describe("native storage details", () => {
     });
     await doc.flush();
     await vi.waitFor(() => expect(changes).toEqual([0]));
-    expect(doc.status.get()).toEqual({ lifecycle: "ready", dirty: true, error: null, refused: 0 });
-    expect(statuses).toContainEqual({ lifecycle: "ready", dirty: true, error: null, refused: 0 });
+    expect(doc.status.get()).toEqual({ lifecycle: "ready", draft: true, error: null, refused: 0 });
+    expect(statuses).toContainEqual({ lifecycle: "ready", draft: true, error: null, refused: 0 });
 
     const changePage = await doc.change.list({ paginationOpts: { numItems: 64, cursor: null } });
     expect(changePage.page).not.toHaveLength(0);

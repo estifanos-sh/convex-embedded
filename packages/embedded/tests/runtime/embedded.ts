@@ -1869,7 +1869,7 @@ describe("runtime", () => {
       await field.settle();
 
       expect(writes).toBe(1);
-      expect(field.dirty).toBe(false);
+      expect(field.draft).toBe(false);
       expect(await readBody()).toBe(desired);
       field.close();
     },
@@ -1918,7 +1918,7 @@ describe("runtime", () => {
       await field.settle();
 
       expect(writes).toBe(2);
-      expect(field.dirty).toBe(false);
+      expect(field.draft).toBe(false);
       expect(await readBody()).toBe(desired);
       field.close();
     },
@@ -4104,7 +4104,7 @@ describe("runtime", () => {
     off();
   });
 
-  test("onUpdate retries a dirty query after the running query fails", async () => {
+  test("onUpdate retries a draft query after the running query fails", async () => {
     const r = await runner("rt_on_update_dirty_error.db");
     flakyFails = true;
     const started = new Promise<void>((resolve) => {

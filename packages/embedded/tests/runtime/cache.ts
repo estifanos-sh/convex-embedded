@@ -927,7 +927,7 @@ describe("retained-result cache read path", () => {
     off();
   });
 
-  test("a dirty edit to a mapped row surfaces in an uncovered projection list", async () => {
+  test("a draft edit to a mapped row surfaces in an uncovered projection list", async () => {
     const store = new CacheStore();
     const id = localId("messages", "e1");
     store.seedDoc(
@@ -1016,7 +1016,7 @@ describe("retained-result cache read path", () => {
     off();
   });
 
-  test("a dirty-edited member that moved out of range drops locally without deferring", async () => {
+  test("a draft-edited member that moved out of range drops locally without deferring", async () => {
     const store = new CacheStore();
     const id = localId("messages", "mv");
     store.seedDoc(

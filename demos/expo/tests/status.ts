@@ -9,8 +9,8 @@ void describe("document status", () => {
       local: { persistence: "durable", status: "ready" },
       replication: { status: "online", sync: "idle" },
     } as const;
-    assert.equal(documentStatus("dirty", connection).label, "Unsaved");
-    assert.equal(documentStatus("saving", connection).label, "Saving");
+    assert.equal(documentStatus("draft", connection).label, "Unsaved");
+    assert.equal(documentStatus("queued", connection).label, "Saving");
     assert.equal(documentStatus("error", connection).label, "Retry");
   });
 

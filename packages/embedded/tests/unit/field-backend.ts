@@ -115,14 +115,14 @@ test("native field status clears when an applied settlement arrives without tabl
       return () => undefined;
     },
   );
-  expect(backend.status().dirty).toBe(true);
+  expect(backend.status().draft).toBe(true);
   pending = false;
   settle(false);
-  await vi.waitFor(() => expect(backend.status().dirty).toBe(false));
+  await vi.waitFor(() => expect(backend.status().draft).toBe(false));
   await backend.close();
 });
 
-test("native field applied settlement preserves dirty while durable work remains", async () => {
+test("native field applied settlement preserves draft while durable work remains", async () => {
   let pending = true;
   let settle!: (rejected: boolean) => void;
   const hasPending = vi.fn(async () => pending);
@@ -142,7 +142,7 @@ test("native field applied settlement preserves dirty while durable work remains
   );
   settle(false);
   await vi.waitFor(() => expect(hasPending).toHaveBeenCalledTimes(2));
-  expect(backend.status().dirty).toBe(true);
+  expect(backend.status().draft).toBe(true);
   pending = false;
   await backend.close();
 });
@@ -181,7 +181,7 @@ test("native field settlement refreshes again when pending status is in flight",
   settle(false);
   resolveInFlight!(true);
   await vi.waitFor(() => expect(pendingReads).toBe(3));
-  await vi.waitFor(() => expect(backend.status().dirty).toBe(false));
+  await vi.waitFor(() => expect(backend.status().draft).toBe(false));
   await backend.close();
 });
 
@@ -205,7 +205,7 @@ test("native field rejection still refreshes pending without refusal APIs", asyn
   );
   pending = false;
   settle(true);
-  await vi.waitFor(() => expect(backend.status().dirty).toBe(false));
+  await vi.waitFor(() => expect(backend.status().draft).toBe(false));
   expect(hasPending).toHaveBeenCalledTimes(2);
   await backend.close();
 });
@@ -237,7 +237,7 @@ test("native field settlement refreshes content and refusals on rejection", asyn
   refused = 1;
   settle(true);
   await vi.waitFor(() => {
-    expect(backend.status().dirty).toBe(false);
+    expect(backend.status().draft).toBe(false);
     expect(backend.status().refused).toBe(1);
   });
   expect(events).toContain("change");
@@ -402,10 +402,10 @@ test("native field settlement cannot clear an active publication", async () => {
     },
   );
   const publishing = backend.execute({ commands: [], result: { type: "null" } } as never);
-  await vi.waitFor(() => expect(backend.status().dirty).toBe(true));
+  await vi.waitFor(() => expect(backend.status().draft).toBe(true));
   settle(false);
   await Promise.resolve();
-  expect(backend.status().dirty).toBe(true);
+  expect(backend.status().draft).toBe(true);
   resolveExecute!({
     groupId: { bytes: Uint8Array.of(1), key: "group" },
     result: null,
@@ -474,7 +474,7 @@ test("native field close rejects new work while an existing publication drains",
   await expect(backend.flush()).rejects.toThrow("Native field backend is closed");
 });
 
-test("native field status stays dirty until its durable group settles", async () => {
+test("native field status stays draft until its durable group settles", async () => {
   let pending = true;
   const backend = await openNativeFieldBackend(
     {
@@ -491,13 +491,13 @@ test("native field status stays dirty until its durable group settles", async ()
     address,
     async () => undefined,
   );
-  expect(backend.status().dirty).toBe(true);
+  expect(backend.status().draft).toBe(true);
   pending = false;
-  const events: Array<{ type: string; value?: { dirty: boolean } }> = [];
+  const events: Array<{ type: string; value?: { draft: boolean } }> = [];
   backend.subscribe((event) => events.push(event));
   await backend.execute({ commands: [], result: { type: "null" } } as never);
-  expect(backend.status().dirty).toBe(false);
-  expect(events.some((event) => event.type === "status" && event.value?.dirty === false)).toBe(
+  expect(backend.status().draft).toBe(false);
+  expect(events.some((event) => event.type === "status" && event.value?.draft === false)).toBe(
     true,
   );
   await backend.close();
@@ -578,7 +578,7 @@ test("native field input values and stable position indexes retain their exact t
     }),
   };
   const backend = await openNativeFieldBackend(store as never, address, async () => undefined);
-  const events: Array<{ type: string; value?: { dirty: boolean; refused: number } }> = [];
+  const events: Array<{ type: string; value?: { draft: boolean; refused: number } }> = [];
   backend.subscribe((event) => events.push(event));
   await expect(
     backend.read({
@@ -793,7 +793,7 @@ test("native field container activity and close stay local to the authorized add
     },
   ]);
   await backend.close();
-  expect(backend.status()).toEqual({ lifecycle: "closed", dirty: false, error: null, refused: 0 });
+  expect(backend.status()).toEqual({ lifecycle: "closed", draft: false, error: null, refused: 0 });
   await expect(
     backend.read({ address: { kind: "map", ref: null }, method: "get", args: { key: "x" } }),
   ).rejects.toThrow("closed");
@@ -817,7 +817,7 @@ test("native field refusal recovery reads, removes, and publishes its durable co
     mergeRefusalRemove: vi.fn(async () => true),
   };
   const backend = await openNativeFieldBackend(store as never, address, async () => undefined);
-  const events: Array<{ type: string; value?: { dirty: boolean; refused: number } }> = [];
+  const events: Array<{ type: string; value?: { draft: boolean; refused: number } }> = [];
   backend.subscribe((event) => events.push(event));
 
   expect(backend.status().refused).toBe(1);
@@ -851,11 +851,11 @@ test("native field refusal recovery reads, removes, and publishes its durable co
   expect(events.filter((event) => event.type === "change")).toHaveLength(1);
   expect(events).toContainEqual({
     type: "status",
-    value: { lifecycle: "ready", dirty: true, error: null, refused: 1 },
+    value: { lifecycle: "ready", draft: true, error: null, refused: 1 },
   });
   expect(events).toContainEqual({
     type: "status",
-    value: { lifecycle: "ready", dirty: false, error: null, refused: 0 },
+    value: { lifecycle: "ready", draft: false, error: null, refused: 0 },
   });
 });
 
@@ -980,7 +980,7 @@ test("native field publication drives the local status, flush, and change bounda
     publicationSettled = true;
   });
   await vi.waitFor(() => expect(apply).toHaveBeenCalledOnce());
-  expect(backend.status().dirty).toBe(true);
+  expect(backend.status().draft).toBe(true);
   let flushed = false;
   void backend.flush().then(() => {
     flushed = true;
@@ -1005,10 +1005,10 @@ test("native field publication drives the local status, flush, and change bounda
   });
   await backend.flush();
   expect(events).toContainEqual({ type: "change" });
-  expect(backend.status()).toEqual({ lifecycle: "ready", dirty: false, error: null, refused: 0 });
+  expect(backend.status()).toEqual({ lifecycle: "ready", draft: false, error: null, refused: 0 });
   await expect(observed).resolves.toEqual([
     2n,
-    { lifecycle: "ready", dirty: false, error: null, refused: 0 },
+    { lifecycle: "ready", draft: false, error: null, refused: 0 },
   ]);
   expect(execute).toHaveBeenCalledOnce();
 });
@@ -1041,7 +1041,7 @@ test("native field fallback change callbacks begin after local publication settl
   await published;
   await vi.waitFor(() => expect(observed).toHaveLength(1));
   expect(observed).toEqual([
-    { settled: true, status: { lifecycle: "ready", dirty: false, error: null, refused: 0 } },
+    { settled: true, status: { lifecycle: "ready", draft: false, error: null, refused: 0 } },
   ]);
 });
 
@@ -1086,7 +1086,7 @@ test("native fields publish committed remote imports and restores for their tabl
     type: "data",
   });
   await vi.waitFor(() =>
-    expect(observed).toEqual([[1n, { lifecycle: "ready", dirty: false, error: null, refused: 0 }]]),
+    expect(observed).toEqual([[1n, { lifecycle: "ready", draft: false, error: null, refused: 0 }]]),
   );
 
   materialized = '"2"';
@@ -1102,8 +1102,8 @@ test("native fields publish committed remote imports and restores for their tabl
   });
   await vi.waitFor(() =>
     expect(observed).toEqual([
-      [1n, { lifecycle: "ready", dirty: false, error: null, refused: 0 }],
-      [2n, { lifecycle: "ready", dirty: false, error: null, refused: 0 }],
+      [1n, { lifecycle: "ready", draft: false, error: null, refused: 0 }],
+      [2n, { lifecycle: "ready", draft: false, error: null, refused: 0 }],
     ]),
   );
 
@@ -1125,8 +1125,8 @@ test("native fields publish committed remote imports and restores for their tabl
   });
   await Promise.resolve();
   expect(observed).toEqual([
-    [1n, { lifecycle: "ready", dirty: false, error: null, refused: 0 }],
-    [2n, { lifecycle: "ready", dirty: false, error: null, refused: 0 }],
+    [1n, { lifecycle: "ready", draft: false, error: null, refused: 0 }],
+    [2n, { lifecycle: "ready", draft: false, error: null, refused: 0 }],
   ]);
 });
 
@@ -1263,7 +1263,7 @@ test("native field subscriptions stop idempotently and close detaches committed 
   expect(afterClose).toEqual([
     {
       type: "status",
-      value: { lifecycle: "closed", dirty: false, error: null, refused: 0 },
+      value: { lifecycle: "closed", draft: false, error: null, refused: 0 },
     },
   ]);
   committed?.({
@@ -1279,7 +1279,7 @@ test("native field subscriptions stop idempotently and close detaches committed 
   expect(afterClose).toEqual([
     {
       type: "status",
-      value: { lifecycle: "closed", dirty: false, error: null, refused: 0 },
+      value: { lifecycle: "closed", draft: false, error: null, refused: 0 },
     },
   ]);
 });
@@ -1358,7 +1358,7 @@ test("visibility publication has an isolated authorized lifecycle", async () => 
   const targetGroupId = token(10, "cg_target");
   const publication = backend.visibility({ targetGroupId, visible: false });
   await vi.waitFor(() => expect(apply).toHaveBeenCalledOnce());
-  expect(backend.status().dirty).toBe(true);
+  expect(backend.status().draft).toBe(true);
   expect(encode).toHaveBeenCalledWith(
     address,
     { bytes: Uint8Array.of(10), key: "cg_target" },
@@ -1378,5 +1378,5 @@ test("visibility publication has an isolated authorized lifecycle", async () => 
   });
   await backend.flush();
   expect(events).toContainEqual({ type: "change" });
-  expect(backend.status()).toEqual({ lifecycle: "ready", dirty: false, error: null, refused: 0 });
+  expect(backend.status()).toEqual({ lifecycle: "ready", draft: false, error: null, refused: 0 });
 });

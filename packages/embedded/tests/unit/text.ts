@@ -134,8 +134,8 @@ describe("createTextField", () => {
     field.flush();
     await field.settle();
     expect(store.value).toBe("hello world");
-    expect(field.dirty).toBe(false);
-    expect(field.settling).toBe(false);
+    expect(field.draft).toBe(false);
+    expect(field.queued).toBe(false);
     field.close();
   });
 
@@ -147,7 +147,7 @@ describe("createTextField", () => {
     field.flush();
     await field.settle();
     expect(store.value).toBe("hello world");
-    expect(field.dirty).toBe(false);
+    expect(field.draft).toBe(false);
     field.close();
   });
 
@@ -160,8 +160,8 @@ describe("createTextField", () => {
 
     store.value = "external";
     field.adopt("external");
-    expect(field.dirty).toBe(false);
-    expect(field.settling).toBe(false);
+    expect(field.draft).toBe(false);
+    expect(field.queued).toBe(false);
 
     field.queue("external!");
     field.flush();
@@ -180,14 +180,14 @@ describe("createTextField", () => {
       maxLatencyMs: 160,
     });
     field.queue("hello world");
-    expect(field.dirty).toBe(true);
+    expect(field.draft).toBe(true);
 
     store.value = "hello there";
     field.adopt("hello there");
     field.flush();
     await field.settle();
     expect(store.value).toBe("hello world");
-    expect(field.dirty).toBe(false);
+    expect(field.draft).toBe(false);
     field.close();
   });
 
@@ -198,8 +198,8 @@ describe("createTextField", () => {
 
     store.value = stored;
 
-    expect(field.dirty).toBe(false);
-    expect(field.settling).toBe(false);
+    expect(field.draft).toBe(false);
+    expect(field.queued).toBe(false);
     field.flush();
     field.close();
     await new Promise<void>((resolve) => {
@@ -220,8 +220,8 @@ describe("createTextField", () => {
 
     expect(store.writes).toBe(0);
     expect(store.value).toBe("hello, said someone else");
-    expect(field.dirty).toBe(false);
-    expect(field.settling).toBe(false);
+    expect(field.draft).toBe(false);
+    expect(field.queued).toBe(false);
     field.close();
   });
 
@@ -230,13 +230,13 @@ describe("createTextField", () => {
     const field = fastField(store);
 
     field.queue("");
-    expect(field.dirty).toBe(true);
+    expect(field.draft).toBe(true);
     field.flush();
     await field.settle();
 
     expect(store.writes).toBe(1);
     expect(store.value).toBe("");
-    expect(field.dirty).toBe(false);
+    expect(field.draft).toBe(false);
     field.close();
   });
 
@@ -297,8 +297,8 @@ describe("createTextField", () => {
     });
     expect(store.writes).toBeGreaterThanOrEqual(2);
     expect(outcome.state).toBe("pending");
-    expect(field.settling).toBe(true);
-    expect(field.dirty).toBe(true);
+    expect(field.queued).toBe(true);
+    expect(field.draft).toBe(true);
 
     lagging = false;
     field.adopt("hello there");
@@ -306,8 +306,8 @@ describe("createTextField", () => {
 
     expect(store.value).toBe("hello world");
     expect(outcome.state).toBe("resolved");
-    expect(field.dirty).toBe(false);
-    expect(field.settling).toBe(false);
+    expect(field.draft).toBe(false);
+    expect(field.queued).toBe(false);
     field.close();
   });
 });
@@ -356,7 +356,7 @@ describe("text field convergence under a concurrent arrival", () => {
     await field.settle();
 
     expect(store.value).toBe("I wish I was happy");
-    expect(field.dirty).toBe(false);
+    expect(field.draft).toBe(false);
     field.close();
   });
 

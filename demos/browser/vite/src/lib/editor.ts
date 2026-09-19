@@ -11,13 +11,13 @@ import type {
 
 export type EditorProjection = Record<string, import("convex/values").Value>;
 export type EditorField = DocHandle<EditorProjection>;
-export type EditorStatus = DocStatus & { saving: boolean };
+export type EditorStatus = DocStatus & { queued: boolean };
 
 export function equalEditorStatus(a: EditorStatus, b: EditorStatus): boolean {
   return (
     a.lifecycle === b.lifecycle &&
-    a.dirty === b.dirty &&
-    a.saving === b.saving &&
+    a.draft === b.draft &&
+    a.queued === b.queued &&
     a.refused === b.refused &&
     a.error?.code === b.error?.code &&
     a.error?.message === b.error?.message

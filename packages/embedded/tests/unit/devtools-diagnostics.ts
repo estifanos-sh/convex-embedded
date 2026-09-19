@@ -45,7 +45,7 @@ function remoteEvent(at: number, overrides: Partial<Tick>): EmbeddedRemoteEvent 
 /**
  * A backlog is only a lane claim if the same mutations are still in front. The tick counters carry
  * a count, never an identity, so neither progress nor its absence can be read off the pending number
- * alone: a falling count and a settling push are progress, and a flat count without a settlement is
+ * alone: a falling count and a queued push are progress, and a flat count without a settlement is
  * a state the current tick cannot tell apart from churn.
  */
 describe("a queued mutation backlog", () => {

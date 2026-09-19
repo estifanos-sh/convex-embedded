@@ -18,7 +18,7 @@ export interface TextFieldOptions<R> {
   extract: (result: R) => string;
   /** Debounce delay in milliseconds after the latest queued value. @defaultValue `40` */
   delayMs?: number;
-  /** Maximum milliseconds a dirty value may wait before it is written. @defaultValue `160` */
+  /** Maximum milliseconds a draft value may wait before it is written. @defaultValue `160` */
   maxLatencyMs?: number;
 }
 
@@ -40,9 +40,9 @@ export interface TextFieldWriter {
   /** Replaces the known authoritative base without scheduling a write. */
   adopt(authoritative: string): void;
   /** Whether the desired text differs from the last authoritative value. */
-  readonly dirty: boolean;
+  readonly draft: boolean;
   /** Whether a persistence request is currently in flight or scheduled. */
-  readonly settling: boolean;
+  readonly queued: boolean;
 }
 
 const DEFAULT_DELAY_MS = 40;
@@ -239,10 +239,10 @@ export function createTextField<R>(options: TextFieldOptions<R>): TextFieldWrite
     settle,
     close,
     adopt,
-    get dirty(): boolean {
+    get draft(): boolean {
       return desired !== baseline;
     },
-    get settling(): boolean {
+    get queued(): boolean {
       return (
         inFlight !== null ||
         cancelTrailing !== undefined ||
