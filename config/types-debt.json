@@ -125,9 +125,9 @@
     "as": 2
   },
   "packages/embedded/src/runtime/query.ts": {
-    "nonNull": 6,
+    "nonNull": 1,
     "asUnknown": 3,
-    "as": 7
+    "as": 6
   },
   "packages/embedded/src/runtime/registry.ts": {
     "nonNull": 1,

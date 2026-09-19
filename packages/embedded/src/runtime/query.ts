@@ -30,7 +30,13 @@ import {
   omitHiddenFields,
 } from "../schema/disclosure";
 import type { ReadAuthority } from "./cache";
-import { check, compare as compareConvex, equals as equalsConvex, freezeChecked } from "./codec";
+import {
+  check,
+  compare as compareConvex,
+  equals as equalsConvex,
+  freezeChecked,
+  json,
+} from "./codec";
 import { column, compileFieldPath, readFieldPath, type RawDoc } from "./doc";
 
 export interface ReadBound {
@@ -500,8 +506,11 @@ export class QueryBuilder<
     for await (const page of this.pages(firstPage, after, bounds)) {
       const out: RawDoc[] = [];
       for (const doc of page) {
-        while (stagedIndex < staged.length && byOrder(staged[stagedIndex]!, doc) < 0) {
-          const next = staged[stagedIndex++]!;
+        for (
+          let next = staged[stagedIndex];
+          next !== undefined && byOrder(next, doc) < 0;
+          next = staged[++stagedIndex]
+        ) {
           if (passes(next)) {
             out.push(next);
             if (limit !== undefined && ++emitted >= limit) {
@@ -523,8 +532,7 @@ export class QueryBuilder<
     }
 
     const out: RawDoc[] = [];
-    while (stagedIndex < staged.length) {
-      const next = staged[stagedIndex++]!;
+    for (let next = staged[stagedIndex]; next !== undefined; next = staged[++stagedIndex]) {
       if (passes(next)) {
         out.push(next);
         if (limit !== undefined && ++emitted >= limit) break;
@@ -807,8 +815,11 @@ export class QueryBuilder<
         const range: FieldRange = {};
         let hasLower = false;
         let hasUpper = false;
-        while (this.bounds[expressionIndex]?.field === field) {
-          const current = this.bounds[expressionIndex]!;
+        for (
+          let current = this.bounds[expressionIndex];
+          current?.field === field;
+          current = this.bounds[++expressionIndex]
+        ) {
           switch (current.type) {
             case "gt":
             case "gte":
@@ -827,15 +838,14 @@ export class QueryBuilder<
             case "eq":
               throw new Error(`equality bound follows range bound on ${field}`);
           }
-          expressionIndex++;
         }
         out.push({ kind: "range", ...range });
         break;
       }
     }
-    if (expressionIndex < this.bounds.length) {
-      const expression = this.bounds[expressionIndex]!;
-      throw new Error(`index range field ${expression.field} is not usable by ${this.indexName}`);
+    const unused = this.bounds[expressionIndex];
+    if (unused !== undefined) {
+      throw new Error(`index range field ${unused.field} is not usable by ${this.indexName}`);
     }
     return out.length ? out : undefined;
   }
@@ -983,7 +993,7 @@ function cursorParts(cursor: string): {
 } {
   let parsed: JSONValue;
   try {
-    parsed = JSON.parse(unbase64url(cursor)) as JSONValue;
+    parsed = json(unbase64url(cursor));
   } catch {
     throw invalidCursor(cursor);
   }
