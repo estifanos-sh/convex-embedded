@@ -30,3 +30,10 @@ export const args = (fn: unknown): unknown => JSON.parse(internals(fn).exportArg
 
 /** A registered function's exported return validator, parsed. */
 export const returns = (fn: unknown): unknown => JSON.parse(internals(fn).exportReturns());
+
+/** A schema definition's export, the JSON text Convex keeps off the declared type. */
+export function exported(schema: unknown): string {
+  if (typeof schema !== "object" || schema === null || !("export" in schema))
+    throw new Error("not an exportable schema");
+  return (schema as { export(): string }).export();
+}

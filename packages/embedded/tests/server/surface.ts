@@ -362,7 +362,7 @@ describe("server surface", () => {
           return materializeOverlays(() => document, args);
         }
         if (reference === component.protocol.pull) {
-          rowsSeen.push((args as { rows: unknown[] }).rows);
+          rowsSeen.push(at(args, "rows"));
           return { members: [], changes: [], merge: [] };
         }
         if (path(reference) === "documents:read") {
@@ -1782,9 +1782,9 @@ describe("server surface", () => {
     const rowId = "counters:1";
     const observed: unknown[] = [];
     const { materializes } = await replayHarness([], async (ctx) => {
-      observed.push(((await ctx.db.get("counters", rowId)) as { value: unknown }).value);
+      observed.push(at(await ctx.db.get("counters", rowId), "value"));
       await ctx.runMutation(componentMergeRemoveReference, { table: "counters", rowId });
-      observed.push(((await ctx.db.get("counters", rowId)) as { value: unknown }).value);
+      observed.push(at(await ctx.db.get("counters", rowId), "value"));
       return null;
     });
     expect(observed).toEqual([0, 41]);
@@ -2063,7 +2063,7 @@ describe("server surface", () => {
       [{ mutationId: "mutation-1", ordinal: 0, table: "documents" }],
     );
     const request = fields(at(commits, 0, "request"));
-    expect((request.merge as Array<{ rowId: string }>)[0]!.rowId).toBe(hosted);
+    expect(at(request, "merge", 0, "rowId")).toBe(hosted);
   });
 
   test("refuses a hosted insert that carries a collaborative field", async () => {
@@ -2128,9 +2128,8 @@ describe("server surface", () => {
         schema,
         merge,
       );
-      const verification = (commits[0]!.request as { verification: { witnesses: unknown[] } })
-        .verification;
-      return (verification.witnesses as Array<{ field: string }>).map(({ field }) => field);
+      const witnesses = at(commits, 0, "request", "verification", "witnesses");
+      return Array.isArray(witnesses) ? witnesses.map((witness) => at(witness, "field")) : [];
     };
     expect(await witnessed()).toEqual(["value", "members"]);
     expect(await witnessed({ counters: ["value"] })).toEqual(["value"]);
@@ -2428,15 +2427,13 @@ describe("server surface", () => {
 
   test("records the identity attribute only for an authenticated settlement", async () => {
     const unauthenticated = await replayHarness([], async () => null);
-    const unauthedRequest = (unauthenticated.commits[0] as { request: Record<string, unknown> })
-      .request;
+    const unauthedRequest = fields(at(unauthenticated.commits, 0, "request"));
     expect(unauthedRequest).not.toHaveProperty("identity");
 
     const authenticated = await replayHarness([], async () => null, {
       tokenIdentifier: "issuer|subject",
     });
-    const authedRequest = (authenticated.commits[0] as { request: Record<string, unknown> })
-      .request;
+    const authedRequest = fields(at(authenticated.commits, 0, "request"));
     expect(authedRequest.identity).toBe(await hashValue("issuer|subject"));
     expect(authedRequest).not.toHaveProperty("identityKey");
   });
@@ -2462,8 +2459,8 @@ describe("server surface", () => {
       embeddedTransport: { kind: "capture", installation, stack, topLevel: true },
     });
 
-    const handler = (registered: unknown) =>
-      (registered as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> })._handler;
+    const handler = (registered: unknown) => (ctx: unknown, callArgs: unknown) =>
+      fn.invoke(registered, ctx, callArgs);
 
     await expect(
       handler(internal)(context("documents:internal", "internal"), transport(installation)),
@@ -2537,8 +2534,8 @@ describe("server surface", () => {
         };
       },
     });
-    const registered = (value: unknown) =>
-      (value as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> })._handler;
+    const registered = (value: unknown) => (ctx: unknown, callArgs: unknown) =>
+      fn.invoke(value, ctx, callArgs);
     const context = (name: string, visibility: "public" | "internal"): unknown => ({
       db: {
         get: async (_table: string, id: string) => documents.get(id) ?? null,
@@ -2864,7 +2861,7 @@ describe("server surface", () => {
       auth: { getUserIdentity: async () => null },
       meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
       runMutation: async (_reference: unknown, args: Record<string, unknown>) => {
-        captured.push(args.embeddedReplay as Record<string, unknown>);
+        captured.push(fields(args.embeddedReplay));
         return {
           kind: "embeddedReplay",
           settlement: { outcome: "applied", mutationId: "mutation-1" },
@@ -2905,7 +2902,7 @@ describe("server surface", () => {
       auth: { getUserIdentity: async () => null },
       meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
       runMutation: async (reference: unknown, args: Record<string, unknown>) => {
-        if (reference === commit) return (args.request as { settlement: unknown }).settlement;
+        if (reference === commit) return at(args, "request", "settlement");
         targetInvocations += 1;
         return {
           kind: "embeddedReplay",
@@ -2941,7 +2938,7 @@ describe("server surface", () => {
       auth: { getUserIdentity: async () => null },
       meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
       runMutation: async (reference: unknown, args: Record<string, unknown>) => {
-        if (reference === commit) return (args.request as { settlement: unknown }).settlement;
+        if (reference === commit) return at(args, "request", "settlement");
         targetInvocations += 1;
         throw new Error("after-image validation must precede target invocation");
       },
@@ -2978,7 +2975,7 @@ describe("server surface", () => {
       runMutation: async (reference: unknown, args: Record<string, unknown>) => {
         if (reference === commit) {
           committed = args;
-          return (args.request as { settlement: unknown }).settlement;
+          return at(args, "request", "settlement");
         }
         throw new Error("Could not find public function documents:renamed");
       },
@@ -3055,7 +3052,7 @@ describe("server surface", () => {
         runMutation: async (reference: unknown, args: Record<string, unknown>) => {
           if (reference === commit) {
             committed = args;
-            return (args.request as { settlement: unknown }).settlement;
+            return at(args, "request", "settlement");
           }
           throw new Error(reason);
         },
@@ -3065,7 +3062,7 @@ describe("server surface", () => {
         expected === undefined
           ? { code: "EMBEDDED_REJECTED" }
           : { code: "EMBEDDED_REJECTED", reason: expected };
-      expect((response as { error: Record<string, unknown> }).error).toEqual(error);
+      expect(at(response, "error")).toEqual(error);
       expect(committed).toMatchObject({ request: { kind: "failure", settlement: { error } } });
     }
   });
@@ -3200,10 +3197,8 @@ describe("server surface", () => {
   });
 
   test("does not add engine tables to the app schema", () => {
-    const exported = JSON.parse((schema as unknown as { export(): string }).export()) as {
-      tables: Array<{ tableName: string }>;
-    };
-    expect(exported.tables.map((table) => table.tableName)).toEqual([
+    const tables = at(JSON.parse(fn.exported(schema)), "tables");
+    expect((Array.isArray(tables) ? tables : []).map((table) => at(table, "tableName"))).toEqual([
       "documents",
       "counters",
       "receipts",
@@ -3227,11 +3222,9 @@ describe("server surface", () => {
       },
     };
     let caught: unknown;
-    await (registered as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> })
-      ._handler(ctx, {})
-      .catch((error: unknown) => {
-        caught = error;
-      });
+    await fn.invoke(registered, ctx, {}).catch((error: unknown) => {
+      caught = error;
+    });
     return caught;
   };
 
