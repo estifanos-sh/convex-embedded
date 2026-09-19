@@ -1746,7 +1746,7 @@ describe("server surface", () => {
     expect((request.settlement as { outcome: string }).outcome).toBe("applied");
   });
 
-  test("replays opaque updates for every declared root through ctx.db.merge.apply", async () => {
+  test("replays opaque updates for every declared root through ctx.db.field.merge", async () => {
     const rowId = "roots:1";
     const effects = await Promise.all([
       opaqueApplyEffect("roots", rowId, "doc", "doc", Uint8Array.of(1, 2, 3)),
@@ -1758,7 +1758,7 @@ describe("server surface", () => {
       effects,
       async (ctx) => {
         for (const effect of effects) {
-          await ctx.db.merge.apply(effect.table, effect.rowId, effect.field, {
+          await ctx.db.field.merge(effect.table, effect.rowId, effect.field, {
             update: effect.payload.slice(0),
           });
         }

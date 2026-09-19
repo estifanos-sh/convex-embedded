@@ -12,7 +12,7 @@ An application exposes two functions per editable field:
 
 1. An authorized query returns the fixed field capability.
 2. An authorized mutation rechecks access and forwards one opaque update with
-   `ctx.db.merge.apply`.
+   `ctx.db.field.merge`.
 
 ```ts
 import { docField } from "@estifanos-sh/convex-embedded/server";
@@ -40,7 +40,7 @@ export const bodyApply = replicated.mutation({
   returns: v.null(),
   handler: async (ctx, { id, update }) => {
     if (!(await ctx.db.get(id))) throw new Error("Document not found.");
-    await ctx.db.merge.apply("documents", id, "body", { update });
+    await ctx.db.field.merge("documents", id, "body", { update });
     return null;
   },
 });

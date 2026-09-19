@@ -217,7 +217,7 @@ export const bodyApply = replicated.mutation({
   handler: async (ctx, args) => {
     const document = await ctx.db.get(args.id);
     requireCanEdit(document);
-    await ctx.db.merge.apply("documents", args.id, "body", { update: args.update });
+    await ctx.db.field.merge("documents", args.id, "body", { update: args.update });
     return null;
   },
 });

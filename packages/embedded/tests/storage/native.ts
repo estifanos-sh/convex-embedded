@@ -313,7 +313,7 @@ describe("native storage details", () => {
     await store.close();
   });
 
-  test("native authors carry every root's sealed bytes through merge.apply into storage", async () => {
+  test("native authors carry every root's sealed bytes through field.merge into storage", async () => {
     const store = await open(tmp("native_root_merge_apply.db"));
     await store.setup(rootSchema);
     const rowId = "roots|00000000000040008000000000000001";
@@ -328,7 +328,7 @@ describe("native storage details", () => {
         async (update) => {
           published.push(update.slice(0));
           const writer = createWriter(store, toSchema(rootSchema));
-          await writer.db.merge.apply("roots" as never, rowId as never, field, { update });
+          await writer.db.field.merge("roots" as never, rowId as never, field, { update });
           const result = await store.commit(writer.toBatch());
           committed.push(
             ...(result.mergeOps ?? []).map((operation) => ({
@@ -409,7 +409,7 @@ describe("native storage details", () => {
 
     const apply = async (update: ArrayBuffer) => {
       const writer = createWriter(store, toSchema(rootSchema));
-      await writer.db.merge.apply("roots" as never, rowId as never, "doc", { update });
+      await writer.db.field.merge("roots" as never, rowId as never, "doc", { update });
       await store.commit(writer.toBatch());
     };
     const doc = bindField(
@@ -498,7 +498,7 @@ describe("native storage details", () => {
       async (update) => {
         published.push(update.slice(0));
         const writer = createWriter(store, toSchema(rootSchema));
-        await writer.db.merge.apply("roots" as never, rowId as never, "doc", { update });
+        await writer.db.field.merge("roots" as never, rowId as never, "doc", { update });
         const result = await store.commit(writer.toBatch());
         committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
       },
@@ -585,7 +585,7 @@ describe("native storage details", () => {
     const apply = async (update: ArrayBuffer) => {
       published.push(update.slice(0));
       const writer = createWriter(store, toSchema(rootSchema));
-      await writer.db.merge.apply("roots" as never, rowId as never, "doc", { update });
+      await writer.db.field.merge("roots" as never, rowId as never, "doc", { update });
       const result = await store.commit(writer.toBatch());
       committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
     };
@@ -816,7 +816,7 @@ describe("native storage details", () => {
         { table: "roots", rowId, field, kind },
         async (update) => {
           const writer = createWriter(store, toSchema(rootSchema));
-          await writer.db.merge.apply("roots" as never, rowId as never, field, { update });
+          await writer.db.field.merge("roots" as never, rowId as never, field, { update });
           await store.commit(writer.toBatch());
         },
       );

@@ -13,7 +13,7 @@
   },
   "publication": {
     "authority": "public-declared-kind-merge-apply-mutation",
-    "writer": "ctx.db.merge.apply",
+    "writer": "ctx.db.field.merge",
     "kindAuthority": "query-capability-and-schema-declaration",
     "callerKind": "forbidden",
     "arguments": "original-query-arguments-plus-update",

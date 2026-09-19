@@ -102,7 +102,7 @@ function endpointArguments(): Array<{ path: string; args: ts.TypeNode }> {
 
 /**
  * The merge field writers the public replicated mutation builder hands an application on `ctx.db`.
- * the rule names `ctx.db.merge.apply` as public API, so these are public operations on a
+ * the rule names `ctx.db.field.merge` as public API, so these are public operations on a
  * merge field rather than Convex primitives the rule exempts.
  */
 function mergeFieldWriters(): Array<{ path: string; parameters: ts.ParameterDeclaration[] }> {
@@ -166,7 +166,7 @@ describe("the published surface was read", () => {
       expect.arrayContaining(["buildPull", "buildPush", "buildUpload"]),
     );
     expect(MERGE_WRITERS.map((writer) => writer.path)).toEqual([
-      "ctx.db.merge.apply",
+      "ctx.db.field.merge",
       "ctx.db.text.splice",
       "ctx.db.count.add",
       "ctx.db.set.add",

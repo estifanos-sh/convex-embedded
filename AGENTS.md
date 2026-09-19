@@ -69,7 +69,7 @@ a stable causal gap, never a mutable index. `epoch` is a restorable field genera
 
 `field.group.create` is the ordinary atomic authoring boundary. It builds one synchronous typed
 plan and resolves `{ id, result }` only after `mergeFieldAuthorExecute` authors it. Plan symbols,
-identities, values, and field updates never escape as raw authoring inputs. `ctx.db.merge.apply`
+identities, values, and field updates never escape as raw authoring inputs. `ctx.db.field.merge`
 forwards one already-authored opaque field update after application authorization; callers supply
 neither a root kind nor a raw import or recovery path.
 

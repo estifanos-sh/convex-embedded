@@ -84,8 +84,8 @@ export interface DatabaseWriter<DM extends GenericDataModel> extends DatabaseRea
       delta: number,
     ): Promise<void>;
   };
-  merge: {
-    apply<T extends TableNamesInDataModel<DM>>(
+  field: {
+    merge<T extends TableNamesInDataModel<DM>>(
       table: T,
       id: Id<T>,
       field: string,
@@ -866,8 +866,8 @@ export function createWriter<DM extends GenericDataModel>(
         });
       },
     },
-    merge: {
-      apply: async (
+    field: {
+      merge: async (
         table: TableNamesInDataModel<DM>,
         id: Id<TableNamesInDataModel<DM>>,
         field: string,
@@ -1197,7 +1197,7 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
         Object.keys(initial).length !== 0)
     ) {
       throw new Error(
-        `insert: ${def.name}.${meta.field} initial document projection must be an empty object; initialize causal structure through ctx.db.merge.apply`,
+        `insert: ${def.name}.${meta.field} initial document projection must be an empty object; initialize causal structure through ctx.db.field.merge`,
       );
     }
   }

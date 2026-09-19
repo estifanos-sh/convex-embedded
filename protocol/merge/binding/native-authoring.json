@@ -38,7 +38,7 @@
     "authority": "rust-sole-semantic-author",
     "atomicity": "all-commands-or-no-authored-update",
     "failure": "promise-rejection-no-update-no-result-no-author-state-consumption",
-    "publication": "authorized-application-ctx.db.merge.apply",
+    "publication": "authorized-application-ctx.db.field.merge",
     "rawBytes": "not-public"
   },
   "platforms": {

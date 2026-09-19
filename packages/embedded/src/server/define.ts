@@ -260,8 +260,8 @@ type Settlement = SettlementInput & {
 type WireSettlement = Settlement;
 
 type MergeIntentWriter = {
-  merge: {
-    apply(table: string, id: string, field: string, change: { update: ArrayBuffer }): Promise<void>;
+  field: {
+    merge(table: string, id: string, field: string, change: { update: ArrayBuffer }): Promise<void>;
   };
   text: {
     splice(
@@ -2227,7 +2227,7 @@ function hostedIntentCtx<DataModel extends GenericDataModel>(
   };
   const db = Object.assign(projectedDb, {
     count: { add: reject },
-    merge: { apply: reject },
+    field: { merge: reject },
     set: { add: reject, delete: reject },
     text: { splice: reject },
   }) as GenericDatabaseWriter<DataModel> & MergeIntentWriter;
@@ -2485,8 +2485,8 @@ class EffectCursor {
           );
         },
       },
-      merge: {
-        apply: async (
+      field: {
+        merge: async (
           table: string,
           id: string,
           field: string,
@@ -2496,7 +2496,7 @@ class EffectCursor {
           if (kind === undefined)
             throw new Error(`${table}.${field} is not an embedded merge field`);
           if (!(await this.current(table, id))) {
-            throw new Error(`merge.apply: document not found: ${id}`);
+            throw new Error(`field.merge: document not found: ${id}`);
           }
           const effect = this.intentEffects[this.index];
           if (effect === undefined || !bytesEqual(effect.payload, change.update)) {
