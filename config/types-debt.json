@@ -364,7 +364,7 @@
     "nonNull": 3,
     "asNever": 29,
     "asUnknown": 4,
-    "as": 186
+    "as": 161
   },
   "packages/embedded/tests/runtime/keep.ts": {
     "as": 1
@@ -529,7 +529,7 @@
   },
   "packages/embedded/tests/testkit/runtime.ts": {
     "asUnknown": 1,
-    "as": 3
+    "as": 2
   },
   "packages/embedded/tests/testkit/socket.ts": {
     "nonNull": 2,

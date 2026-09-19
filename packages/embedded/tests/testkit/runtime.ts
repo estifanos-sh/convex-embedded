@@ -96,7 +96,9 @@ export async function nextUpdate<T>(updates: T[], seen: number): Promise<T> {
     }
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
-  return updates[seen] as T;
+  const update = updates[seen];
+  if (update === undefined) throw new Error(`update ${seen + 1} is missing`);
+  return update;
 }
 
 export async function waitUntil<T>(

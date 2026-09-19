@@ -1,5 +1,6 @@
 import { deferred } from "../../src/lib/promise";
 import { nextUpdate, temporaryPath as tmp } from "../testkit/runtime";
+import { at, pluck, text } from "../testkit/value";
 import {
   committedBatch,
   emptyMergeStorage,
@@ -843,12 +844,12 @@ async function runner(name: string): Promise<Runner> {
 }
 
 function subscribeToLiveMessages(r: Runner): {
-  updates: { body: string }[][];
+  updates: unknown[];
   off: () => void;
 } {
-  const updates: { body: string }[][] = [];
+  const updates: unknown[] = [];
   const off = r.watch("messages:list", { channel: "live" }, (value) => {
-    updates.push(value as { body: string }[]);
+    updates.push(value);
   });
   return { updates, off };
 }
@@ -1840,7 +1841,7 @@ describe("runtime", () => {
 
       const seeded = "hello world";
       const id = (await r.mutation("docs:seed", { body: seeded })) as string;
-      const readBody = async () => ((await r.query("docs:get", { id })) as { body: string }).body;
+      const readBody = async () => text(at(await r.query("docs:get", { id }), "body"));
 
       let materialized = await readBody();
       expect(materialized).toBe(seeded);
@@ -1883,7 +1884,7 @@ describe("runtime", () => {
 
       const seeded = "hello world";
       const id = (await r.mutation("docs:seed", { body: seeded })) as string;
-      const readBody = async () => ((await r.query("docs:get", { id })) as { body: string }).body;
+      const readBody = async () => text(at(await r.query("docs:get", { id }), "body"));
 
       let materialized = await readBody();
       let writes = 0;
@@ -2235,8 +2236,8 @@ describe("runtime", () => {
     const id = (await r.mutation("messages:send", { channel: "general", body: "hi" })) as string;
     expect(typeof id).toBe("string");
 
-    const list = (await r.query("messages:list", { channel: "general" })) as { body: string }[];
-    expect(list.map((m) => m.body)).toEqual(["hi"]);
+    const list = await r.query("messages:list", { channel: "general" });
+    expect(pluck(list, "body")).toEqual(["hi"]);
 
     const got = (await r.query("messages:get", { id })) as { _id: string; body: string } | null;
     expect(got?._id).toBe(id);
@@ -2272,8 +2273,8 @@ describe("runtime", () => {
     )) as string;
 
     expect(second).toBe(first);
-    const list = (await r.query("messages:list", { channel: "direct" })) as { body: string }[];
-    expect(list.map((m) => m.body)).toEqual(["hi"]);
+    const list = await r.query("messages:list", { channel: "direct" });
+    expect(pluck(list, "body")).toEqual(["hi"]);
   });
 
   test("indexed query selects only the matching channel", async () => {
@@ -2282,8 +2283,8 @@ describe("runtime", () => {
     await r.mutation("messages:send", { channel: "b", body: "2" });
     await r.mutation("messages:send", { channel: "a", body: "3" });
 
-    const a = (await r.query("messages:list", { channel: "a" })) as { body: string }[];
-    expect(a.map((m) => m.body)).toEqual(["1", "3"]);
+    const a = await r.query("messages:list", { channel: "a" });
+    expect(pluck(a, "body")).toEqual(["1", "3"]);
   });
 
   test("insert then data-only patch keeps indexed columns in the same mutation", async () => {
@@ -2418,18 +2419,18 @@ describe("runtime", () => {
     expect(revision.value.body).toBe("draft");
 
     await expect(r.mutation("bridge:savepoint", { id, fail: true })).rejects.toThrow("rollback");
-    const history = (await r.query("bridge:history", { id })) as { page: unknown[] };
-    expect(history.page).toHaveLength(1);
+    const history = await r.query("bridge:history", { id });
+    expect(at(history, "page")).toHaveLength(1);
 
     await r.mutation("bridge:edit", { id, body: "changed" });
     await expect(
       r.mutation("bridge:restore", { id, revId: revision.revId, write: false }),
     ).rejects.toThrow("matching document replace");
     await r.mutation("bridge:restore", { id, revId: revision.revId, write: true });
-    const restored = (await r.query("messages:get", { id })) as { body: string };
-    expect(restored.body).toBe("draft");
-    const restoredHistory = (await r.query("bridge:history", { id })) as { page: unknown[] };
-    expect(restoredHistory.page).toHaveLength(2);
+    const restored = await r.query("messages:get", { id });
+    expect(at(restored, "body")).toBe("draft");
+    const restoredHistory = await r.query("bridge:history", { id });
+    expect(at(restoredHistory, "page")).toHaveLength(2);
   });
 
   test("revision restore replaces the opaque merge head atomically", async () => {
@@ -3159,13 +3160,13 @@ describe("runtime", () => {
     const bytes = new Uint8Array([1, 2, 3]).buffer;
     await r.mutation("messages:insertRich", { bytes });
 
-    const byObject = (await r.query("messages:withMeta", {
+    const byObject = await r.query("messages:withMeta", {
       meta: { nested: ["a", 1, null] },
-    })) as { body: string }[];
-    expect(byObject.map((m) => m.body)).toEqual(["rich"]);
+    });
+    expect(pluck(byObject, "body")).toEqual(["rich"]);
 
-    const byBytes = (await r.query("messages:withBytes", { bytes })) as { body: string }[];
-    expect(byBytes.map((m) => m.body)).toEqual(["rich"]);
+    const byBytes = await r.query("messages:withBytes", { bytes });
+    expect(pluck(byBytes, "body")).toEqual(["rich"]);
   });
 
   test("query initializer can be reused but chained queries are single-use", async () => {
@@ -3197,7 +3198,7 @@ describe("runtime", () => {
     const r = await runner("rt_patch.db");
     const id = (await r.mutation("messages:send", { channel: "a", body: "old" })) as string;
     await r.mutation("messages:rename", { id, body: "new" });
-    expect(((await r.query("messages:get", { id })) as { body: string }).body).toBe("new");
+    expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("new");
 
     await r.mutation("messages:remove", { id });
     expect(await r.query("messages:get", { id })).toBeNull();
@@ -3346,8 +3347,8 @@ describe("runtime", () => {
       r.mutation("messages:incrementSlow", { id }),
     ]);
 
-    const got = (await r.query("messages:get", { id })) as { body: string };
-    expect(got.body).toBe("2");
+    const got = await r.query("messages:get", { id });
+    expect(at(got, "body")).toBe("2");
   });
 
   test("runMutation snapshots args before the queued handler starts", async () => {
@@ -3363,8 +3364,8 @@ describe("runtime", () => {
     await r.mutation("messages:send", { channel: "fake", body: "a" });
     await r.mutation("messages:send", { channel: "other", body: "b" });
 
-    const seen = (await r.query("messages:list", { channel: "fake" })) as { body: string }[];
-    expect(seen.map((message) => message.body)).toEqual(["a"]);
+    const seen = await r.query("messages:list", { channel: "fake" });
+    expect(pluck(seen, "body")).toEqual(["a"]);
   });
 
   test("runner replays a committed mutation id without applying writes again", async () => {
@@ -3381,8 +3382,8 @@ describe("runtime", () => {
     )) as string;
 
     expect(second).toBe(first);
-    const seen = (await r.query("messages:list", { channel: "dedupe" })) as { body: string }[];
-    expect(seen.map((message) => message.body)).toEqual(["a"]);
+    const seen = await r.query("messages:list", { channel: "dedupe" });
+    expect(pluck(seen, "body")).toEqual(["a"]);
   });
 
   test("fresh mutation id commits terminal row without a pre-handler begin", async () => {
@@ -3470,7 +3471,7 @@ describe("runtime", () => {
 
     expect(first).toBeNull();
     expect(second).toBe(first);
-    expect(((await r.query("messages:get", { id })) as { body: string }).body).toBe("after");
+    expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("after");
   });
 
   test("runner treats a committed mutation record without a result as a completed void replay", async () => {
@@ -3493,7 +3494,7 @@ describe("runtime", () => {
         { mutationId: "mutation:old-void" },
       ),
     ).toBeNull();
-    expect(((await r.query("messages:get", { id })) as { body: string }).body).toBe("before");
+    expect(text(at(await r.query("messages:get", { id }), "body"))).toBe("before");
   });
 
   test("runner loads lazy modules on demand and caches successful imports", async () => {
@@ -3630,10 +3631,10 @@ describe("runtime", () => {
     expect(await nextUpdate(updates, 0)).toEqual([]);
 
     await r.mutation("messages:send", { channel: "live", body: "a" });
-    expect((await nextUpdate(updates, 1)).map((m) => m.body)).toEqual(["a"]);
+    expect(pluck(await nextUpdate(updates, 1), "body")).toEqual(["a"]);
 
     await r.mutation("messages:send", { channel: "live", body: "b" });
-    expect((await nextUpdate(updates, 2)).map((m) => m.body)).toEqual(["a", "b"]);
+    expect(pluck(await nextUpdate(updates, 2), "body")).toEqual(["a", "b"]);
     off();
   });
 
@@ -3646,9 +3647,9 @@ describe("runtime", () => {
         run();
       },
     });
-    const updates: Array<Array<{ body: string }>> = [];
+    const updates: unknown[] = [];
     const off = r.watch("messages:list", { channel: "defer" }, (value) => {
-      updates.push(value as Array<{ body: string }>);
+      updates.push(value);
     });
 
     try {
@@ -3656,12 +3657,9 @@ describe("runtime", () => {
       await expect(
         r.mutation("messages:send", { body: "first", channel: "defer" }),
       ).resolves.toMatch(/^messages\|/);
-      expect((await nextUpdate(updates, 1)).map((message) => message.body)).toEqual(["first"]);
+      expect(pluck(await nextUpdate(updates, 1), "body")).toEqual(["first"]);
       await r.mutation("messages:send", { body: "second", channel: "defer" });
-      expect((await nextUpdate(updates, 2)).map((message) => message.body)).toEqual([
-        "first",
-        "second",
-      ]);
+      expect(pluck(await nextUpdate(updates, 2), "body")).toEqual(["first", "second"]);
     } finally {
       off();
     }
@@ -3689,18 +3687,18 @@ describe("runtime", () => {
       body: "second",
       channel: "live",
     })) as string;
-    const updates: { body: string }[][] = [];
+    const updates: unknown[] = [];
     const off = r.watch("messages:listTake", { channel: "live", limit: 1 }, (value) => {
-      updates.push(value as { body: string }[]);
+      updates.push(value);
     });
 
-    expect((await nextUpdate(updates, 0)).map((m) => m.body)).toEqual(["first"]);
+    expect(pluck(await nextUpdate(updates, 0), "body")).toEqual(["first"]);
     await r.mutation("messages:rename", { id: second, body: "second hidden" });
     await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(updates.map((rows) => rows.map((row) => row.body))).toEqual([["first"]]);
+    expect(updates.map((update) => pluck(update, "body"))).toEqual([["first"]]);
 
     await r.mutation("messages:rename", { id: first, body: "first visible" });
-    expect((await nextUpdate(updates, 1)).map((m) => m.body)).toEqual(["first visible"]);
+    expect(pluck(await nextUpdate(updates, 1), "body")).toEqual(["first visible"]);
     off();
   });
 
@@ -3710,27 +3708,27 @@ describe("runtime", () => {
       events.filter(
         (event) => event.type === "span" && event.name === "watch.rerun" && event.phase === "start",
       ).length;
-    const bounded: { body: string }[][] = [];
-    const whole: { body: string }[][] = [];
+    const bounded: unknown[] = [];
+    const whole: unknown[] = [];
     const offBounded = r.watch("messages:list", { channel: "live" }, (value) => {
-      bounded.push(value as { body: string }[]);
+      bounded.push(value);
     });
     const offWhole = r.watch("messages:strictList", {}, (value) => {
-      whole.push(value as { body: string }[]);
+      whole.push(value);
     });
     expect(await nextUpdate(bounded, 0)).toEqual([]);
     expect(await nextUpdate(whole, 0)).toEqual([]);
     expect(reruns()).toBe(2);
 
     await r.mutation("messages:send", { channel: "other", body: "elsewhere" });
-    expect((await nextUpdate(whole, 1)).map((m) => m.body)).toEqual(["elsewhere"]);
+    expect(pluck(await nextUpdate(whole, 1), "body")).toEqual(["elsewhere"]);
     await new Promise((resolve) => setTimeout(resolve, 25));
     expect(bounded).toEqual([[]]);
     expect(reruns()).toBe(3);
 
     await r.mutation("messages:send", { channel: "live", body: "here" });
-    expect((await nextUpdate(bounded, 1)).map((m) => m.body)).toEqual(["here"]);
-    expect((await nextUpdate(whole, 2)).map((m) => m.body)).toEqual(["elsewhere", "here"]);
+    expect(pluck(await nextUpdate(bounded, 1), "body")).toEqual(["here"]);
+    expect(pluck(await nextUpdate(whole, 2), "body")).toEqual(["elsewhere", "here"]);
     expect(reruns()).toBe(5);
     offBounded();
     offWhole();
@@ -3836,16 +3834,16 @@ describe("runtime", () => {
   test("onUpdate snapshots args at registration", async () => {
     const r = await runner("rt_on_update_args_snapshot.db");
     const args = { channel: "live" };
-    const updates: { body: string }[][] = [];
+    const updates: unknown[] = [];
     const off = r.watch("messages:list", args, (value) => {
-      updates.push(value as { body: string }[]);
+      updates.push(value);
     });
 
     expect(await nextUpdate(updates, 0)).toEqual([]);
     args.channel = "other";
     await r.mutation("messages:send", { channel: "live", body: "a" });
 
-    expect((await nextUpdate(updates, 1)).map((m) => m.body)).toEqual(["a"]);
+    expect(pluck(await nextUpdate(updates, 1), "body")).toEqual(["a"]);
     off();
   });
 
@@ -3859,13 +3857,13 @@ describe("runtime", () => {
       channel: "live",
     });
     await r.mutation("messages:send", { body: "hidden", channel: "other" });
-    const updates: { body: string }[][] = [];
+    const updates: unknown[] = [];
 
     const off = r.watch("messages:list", { channel: "live" }, (value) => {
-      updates.push(value as { body: string }[]);
+      updates.push(value);
     });
 
-    expect((await nextUpdate(updates, 0)).map((row) => row.body)).toEqual(["a"]);
+    expect(pluck(await nextUpdate(updates, 0), "body")).toEqual(["a"]);
     await waitFor(
       () => remoteScopes.at(-1)?.subscriptions.length === 1,
       "watch did not publish its hosted query subscription",
@@ -4014,13 +4012,13 @@ describe("runtime", () => {
       body: "local",
       channel: "live",
     });
-    const updates: { body: string }[][] = [];
+    const updates: unknown[] = [];
 
     const off = r.watch("messages:list", { channel: "live" }, (value) => {
-      updates.push(value as { body: string }[]);
+      updates.push(value);
     });
 
-    expect((await nextUpdate(updates, 0)).map((row) => row.body)).toEqual(["local"]);
+    expect(pluck(await nextUpdate(updates, 0), "body")).toEqual(["local"]);
     await waitFor(
       () => remoteScopes.at(-1)?.subscriptions.length === 1,
       "watch did not publish its query subscription",
@@ -4072,7 +4070,7 @@ describe("runtime", () => {
     );
     r.invalidate(["messages"], "remote");
 
-    expect((await nextUpdate(updates, 1)).map((row) => row.body)).toEqual(["local", "remote"]);
+    expect(pluck(await nextUpdate(updates, 1), "body")).toEqual(["local", "remote"]);
     await waitFor(
       () => remoteScopes.at(-1)?.subscriptions.length === 1,
       "watch subscription changed after remote invalidation",
@@ -4110,13 +4108,13 @@ describe("runtime", () => {
     const started = new Promise<void>((resolve) => {
       flakyStarted = resolve;
     });
-    const updates: { body: string }[][] = [];
+    const updates: unknown[] = [];
     const errors: unknown[] = [];
     const off = r.watch(
       "messages:flakyList",
       { channel: "live" },
       (value) => {
-        updates.push(value as { body: string }[]);
+        updates.push(value);
       },
       (error) => {
         errors.push(error);
@@ -4128,7 +4126,7 @@ describe("runtime", () => {
     const firstError = await nextUpdate(errors, 0);
     expect(firstError).toBeInstanceOf(Error);
     expect((firstError as Error).message).toBe("flaky query failed");
-    expect((await nextUpdate(updates, 0)).map((m) => m.body)).toEqual(["a"]);
+    expect(pluck(await nextUpdate(updates, 0), "body")).toEqual(["a"]);
 
     off();
     flakyStarted = undefined;

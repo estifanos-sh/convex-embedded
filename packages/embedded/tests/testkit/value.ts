@@ -29,3 +29,19 @@ export function fields(value: unknown): Record<string, unknown> {
  * marks the intent at the call site; nothing else in the tests casts.
  */
 export const forged = <T>(value: unknown): T => value as T;
+
+/** The string a result is, for tests that compare text; anything else fails loudly. */
+export function text(value: unknown): string {
+  if (typeof value !== "string") throw new Error(`expected a string, got ${typeof value}`);
+  return value;
+}
+
+/** The rows a result lists, for tests that read a list; anything else fails loudly. */
+export function rows(value: unknown): unknown[] {
+  if (!Array.isArray(value)) throw new Error(`expected an array, got ${typeof value}`);
+  return value;
+}
+
+/** One key from every row of a list result. */
+export const pluck = (value: unknown, key: string): unknown[] =>
+  rows(value).map((row) => at(row, key));
