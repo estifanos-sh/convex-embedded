@@ -19,37 +19,22 @@ export type CountFieldCapability = CrdtFieldCapability<"countField", bigint>;
 /** A declared collaborative set field. @typeParam Member Set member type. */
 export type SetFieldCapability<Member = unknown> = CrdtFieldCapability<"setField", Member>;
 
-function isFieldCapability<Kind extends CrdtFieldCapabilityKind>(
+/** The value as a capability of `kind`, or `undefined` when it is not one. */
+export function capability<Kind extends CrdtFieldCapabilityKind>(
   value: unknown,
   kind: Kind,
-): value is CrdtFieldCapability<Kind> {
-  if (typeof value !== "object" || value === null) return false;
+): CrdtFieldCapability<Kind> | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
   const candidate = value as CrdtFieldCapability<Kind>;
-  return (
-    candidate.kind === kind &&
+  return candidate.kind === kind &&
     typeof candidate.table === "string" &&
     candidate.table.length > 0 &&
     typeof candidate.rowId === "string" &&
     candidate.rowId.length > 0 &&
     typeof candidate.field === "string" &&
     candidate.field.length > 0
-  );
-}
-
-export function isDocFieldCapability(value: unknown): value is DocFieldCapability<unknown> {
-  return isFieldCapability(value, "docField");
-}
-
-export function isTextFieldCapability(value: unknown): value is TextFieldCapability {
-  return isFieldCapability(value, "textField");
-}
-
-export function isCountFieldCapability(value: unknown): value is CountFieldCapability {
-  return isFieldCapability(value, "countField");
-}
-
-export function isSetFieldCapability(value: unknown): value is SetFieldCapability {
-  return isFieldCapability(value, "setField");
+    ? candidate
+    : undefined;
 }
 
 function fieldCapability<Kind extends CrdtFieldCapabilityKind, Value>(

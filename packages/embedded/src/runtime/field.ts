@@ -13,11 +13,9 @@ import {
   type PaginationOpts,
 } from "../merge/binding";
 import {
-  isCountFieldCapability,
-  isDocFieldCapability,
-  isSetFieldCapability,
-  isTextFieldCapability,
+  capability as fieldCapability,
   type CountFieldCapability,
+  type CrdtFieldCapabilityKind,
   type DocFieldCapability,
   type SetFieldCapability,
   type TextFieldCapability,
@@ -286,7 +284,7 @@ function nativeAuthorResult(value: unknown): unknown {
   );
 }
 
-function isNativeFieldValue(value: Record<string, unknown>): boolean {
+function nativeFieldValueShape(value: Record<string, unknown>): boolean {
   switch (value.type) {
     case "null":
       return true;
@@ -325,7 +323,7 @@ function nativeReadResult(value: unknown, key?: string, parentType?: string): un
   if (Array.isArray(value)) return value.map((item) => nativeReadResult(item));
   if (value === null || typeof value !== "object") return value;
   const record = value as Record<string, unknown>;
-  if (isNativeFieldValue(record)) return nativeFieldValue(record);
+  if (nativeFieldValueShape(record)) return nativeFieldValue(record);
   const recordType = typeof record.type === "string" ? record.type : undefined;
   const entries = Object.entries(record).map(([name, item]) => [
     name,
@@ -756,21 +754,8 @@ type FieldCapability =
   | SetFieldCapability
   | TextFieldCapability;
 
-const capabilityKind = (kind: CrdtFieldAddress["kind"]) =>
+const capabilityKind = (kind: CrdtFieldAddress["kind"]): CrdtFieldCapabilityKind =>
   kind === "doc" ? "docField" : `${kind}Field`;
-
-function isCapabilityFor(value: unknown, kind: CrdtFieldAddress["kind"]): value is FieldCapability {
-  switch (kind) {
-    case "doc":
-      return isDocFieldCapability(value);
-    case "text":
-      return isTextFieldCapability(value);
-    case "count":
-      return isCountFieldCapability(value);
-    case "set":
-      return isSetFieldCapability(value);
-  }
-}
 
 async function openField<
   Args extends Record<string, Value>,
@@ -787,8 +772,11 @@ async function openField<
   kind: CrdtFieldAddress["kind"],
 ): Promise<FieldBackend> {
   const args = structuredClone(options.args);
-  const capability = await client.query(options.capability as FunctionReference<"query">, args);
-  if (!isCapabilityFor(capability, kind)) {
+  const capability = fieldCapability(
+    await client.query(options.capability as FunctionReference<"query">, args),
+    capabilityKind(kind),
+  );
+  if (capability === undefined) {
     throw new Error(
       `Authorized ${capabilityKind(kind)} query did not return a collaborative field capability.`,
     );

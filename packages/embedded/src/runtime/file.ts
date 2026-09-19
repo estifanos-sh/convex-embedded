@@ -1,5 +1,5 @@
-import type { DiagnosticEventListener } from "./events";
 import type { FileMetadata, FileStore, RuntimeStorageWriter } from "../storage/types";
+import type { Core } from "./core";
 import { getTimerTime } from "../lib/time";
 import { createUploadUrl, readUploadToken } from "./upload";
 import { randomId } from "../lib/random";
@@ -30,36 +30,33 @@ export interface StorageActionService extends StorageWriterService {
   store(blob: Blob): Promise<string>;
 }
 
+export interface StorageServiceOptions {
+  store?: RuntimeStorageWriter;
+  generated?: string[];
+}
+
 export function createStorageService(
-  store: RuntimeStorageWriter,
-  uploadUrls: Map<string, UploadUrl>,
-  objectUrls: Map<string, string>,
+  core: Core,
   mode: "reader",
-  emit: DiagnosticEventListener,
+  options?: StorageServiceOptions,
 ): StorageReaderService;
 export function createStorageService(
-  store: RuntimeStorageWriter,
-  uploadUrls: Map<string, UploadUrl>,
-  objectUrls: Map<string, string>,
+  core: Core,
   mode: "writer",
-  emit: DiagnosticEventListener,
-  generatedUploadUrls?: string[],
+  options?: StorageServiceOptions,
 ): StorageWriterService;
 export function createStorageService(
-  store: RuntimeStorageWriter,
-  uploadUrls: Map<string, UploadUrl>,
-  objectUrls: Map<string, string>,
+  core: Core,
   mode: "action",
-  emit: DiagnosticEventListener,
+  options?: StorageServiceOptions,
 ): StorageActionService;
 export function createStorageService(
-  store: RuntimeStorageWriter,
-  uploadUrls: Map<string, UploadUrl>,
-  objectUrls: Map<string, string>,
+  core: Core,
   mode: "reader" | "writer" | "action",
-  emit: DiagnosticEventListener,
-  generatedUploadUrls?: string[],
+  options: StorageServiceOptions = {},
 ): StorageReaderService | StorageWriterService | StorageActionService {
+  const { uploads, objects, emit } = core;
+  const store = options.store ?? core.store;
   const service = fullStore(store);
   const storeBlob = async (blob: Blob, source?: string): Promise<string> => {
     if (!service.file) {
@@ -101,12 +98,12 @@ export function createStorageService(
     },
     async getUrl(storageId: string) {
       if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function") return null;
-      const cached = objectUrls.get(storageId);
+      const cached = objects.get(storageId);
       if (cached) return cached;
       const blob = await getBlob(storageId);
       if (!blob) return null;
       const url = URL.createObjectURL(blob);
-      objectUrls.set(storageId, url);
+      objects.set(storageId, url);
       return url;
     },
   };
@@ -117,9 +114,9 @@ export function createStorageService(
       if (!service.file) {
         throw new Error("Convex embedded runtime storage backend does not support local files.");
       }
-      const url = objectUrls.get(storageId);
+      const url = objects.get(storageId);
       if (url && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
-      objectUrls.delete(storageId);
+      objects.delete(storageId);
       await service.file.delete(storageId);
       const at = getTimerTime();
       const deletes = [
@@ -150,19 +147,19 @@ export function createStorageService(
     },
     async generateUploadUrl() {
       const token = randomId("upload");
-      uploadUrls.set(token, {
+      uploads.set(token, {
         expiresAt: getTimerTime() + 5 * 60_000,
         source: "generateUploadUrl",
         used: false,
       });
       const url = createUploadUrl(token);
-      generatedUploadUrls?.push(url);
+      options.generated?.push(url);
       return url;
     },
     async _handleUpload(url: string, blob: Blob) {
       const token = readUploadToken(url);
       if (!token) throw new Error("Embedded upload URL is not local to this runtime.");
-      const entry = uploadUrls.get(token);
+      const entry = uploads.get(token);
       if (!entry || entry.used || entry.expiresAt < getTimerTime()) {
         throw new Error("Embedded upload URL is expired or already used.");
       }

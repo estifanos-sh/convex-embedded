@@ -1,7 +1,7 @@
 import { cloneTree, freezeNormalizedTreeWithEstimate } from "../runtime/codec";
 import { encodeColKeys } from "./keys";
 import { extractColEntries } from "../runtime/doc";
-import { isPendingCommitTsColumn } from "./types";
+import { pendingColumn } from "./types";
 import type {
   Bound,
   ColValue,
@@ -256,7 +256,7 @@ function insertedRow(docWrite: DocWrite): InsertedRow | undefined {
 }
 
 function encodedOrderKey(values: ColValue[]): EncodedKey[] | undefined {
-  for (const value of values) if (isPendingCommitTsColumn(value)) return undefined;
+  for (const value of values) if (pendingColumn(value)) return undefined;
   const frame = encodeColKeys(
     values.map((value, index): [name: string, value: ColValue] => [String(index), value]),
   );

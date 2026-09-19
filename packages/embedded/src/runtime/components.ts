@@ -132,19 +132,3 @@ export function namespaceBatch(instancePath: ComponentInstancePath, batch: Write
     schedules: batch.schedules,
   };
 }
-
-export function batchInvalidationKeys(
-  instancePath: ComponentInstancePath,
-  batch: WriteBatch,
-): string[] {
-  return [
-    ...new Set([
-      ...batch.docWrites.map((docWrite) => invalidationKey(instancePath, docWrite.table)),
-      ...batch.deletes.map((deleted) => invalidationKey(instancePath, deleted.table)),
-      ...(batch.localFieldWrites ?? []).map((write) => invalidationKey(instancePath, write.table)),
-      ...(batch.localFieldDeletes ?? []).map((deleted) =>
-        invalidationKey(instancePath, deleted.table),
-      ),
-    ]),
-  ];
-}

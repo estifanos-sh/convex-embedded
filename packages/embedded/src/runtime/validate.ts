@@ -1,6 +1,6 @@
 import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
-import { assertValueWalk, equals, fromJson, isNormalized, isSimpleObject } from "./codec";
-import { isPendingCommitTs } from "./pending";
+import { assertValueWalk, equals, fromJson, normalized, record } from "./codec";
+import { commitTsPlaceholder } from "./pending";
 import { tableFromId } from "./doc";
 
 export function validateFields(
@@ -39,7 +39,7 @@ function checkFields(
 }
 
 function checkValue(value: unknown, validator: GenericValidator, path: string): string | undefined {
-  if (isOptional(validator) && value === undefined) return undefined;
+  if (optional(validator) && value === undefined) return undefined;
   if (value === undefined) return absentError(path);
   return checkValueByKind[validator.kind](value, validator as never, path);
 }
@@ -66,7 +66,7 @@ const scalarChecks = {
     return typeof value === "bigint" ? undefined : `${path} must be an int64${received(value)}`;
   },
   commitTs: (value, _validator, path) => {
-    return typeof value === "bigint" || isPendingCommitTs(value)
+    return typeof value === "bigint" || value === commitTsPlaceholder
       ? undefined
       : `${path} must be a commit timestamp${received(value)}`;
   },
@@ -225,7 +225,7 @@ function checkJsonFields(
 }
 
 function checkAnyValue(value: unknown, path: string): string | undefined {
-  if (isNormalized(value)) return undefined;
+  if (normalized(value)) return undefined;
   try {
     assertValueWalk(value, path);
     return undefined;
@@ -235,7 +235,7 @@ function checkAnyValue(value: unknown, path: string): string | undefined {
 }
 
 function checkRecordObject(value: unknown, path: string): string | undefined {
-  return isSimpleObject(value) ? undefined : `${path} must be an object${received(value)}`;
+  return record(value) ? undefined : `${path} must be an object${received(value)}`;
 }
 
 function recordKeyError(key: string, path: string): string | undefined {
@@ -267,7 +267,7 @@ function describeType(value: unknown): string {
   return kind === "object" ? "an object" : `a ${kind}`;
 }
 
-function isOptional(validator: GenericValidator): boolean {
+function optional(validator: GenericValidator): boolean {
   return (
     "isOptional" in validator &&
     typeof validator.isOptional === "string" &&

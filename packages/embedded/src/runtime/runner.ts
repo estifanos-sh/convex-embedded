@@ -6,35 +6,27 @@ import type {
   ScheduledFunctionKind,
   StoreSchema,
 } from "../storage/types";
+import { getTimerTime } from "../lib/time";
 import { callSafely } from "./call";
+import { Change } from "./change";
+import { normalizeCopy } from "./codec";
+import { namespaceStore, ROOT_INSTANCE } from "./components";
+import { createCore, type CoreOptions } from "./core";
+import { createDevtools, type RunnerDevtoolsRequest } from "./devtools";
+import type { DiagnosticEventListener, EmbeddedRemoteEvent } from "./events";
+import { authService, createQueryExecutor, type RunOptions } from "./execute";
 import {
   openNativeFieldBackend,
   type FieldSettlementListener,
   type OpenCrdtFieldBackend,
 } from "./field";
-import type {
-  DiagnosticEvent,
-  DiagnosticEventListener,
-  EmbeddedRemoteEvent,
-  EmbeddedSpanEvent,
-} from "./events";
-import { getElapsedTime, getTimerTime } from "../lib/time";
-import { withEntropy } from "../lib/entropy";
-import { normalizeCopy } from "./codec";
-import type { CrdtFieldsByTable } from "./cache";
-import { invalidationKey, namespaceStore, ROOT_INSTANCE } from "./components";
+import { createStorageService } from "./file";
 import type { FunctionReference } from "./functions";
 import { createLedgerReader } from "./ledger";
-import type { RunnerMode } from "../storage/candidate";
-import { emitCommit } from "./emit";
-import { createSchedulerPump, createSchedulerService, type SchedulerPump } from "./scheduler";
-import { createStorageService, type UploadUrl } from "./file";
-import type { RuntimeCalls } from "./service";
+import { createMutationExecutor, type RunMutationOptions } from "./mutation";
 import {
   LOCAL_FUNCTION_PREFIX as REGISTRY_LOCAL_FUNCTION_PREFIX,
   admitArgs,
-  createFunctionRegistry,
-  createRootScope,
   describeRef,
   ensureSamePlacement,
   ensureVisible,
@@ -44,18 +36,12 @@ import {
   resolveFunctionAddress,
   validateArgs,
   validateReturn,
-  type LocalModuleMap,
   type ModuleMap,
-  type RunnableFunction,
-  type RuntimeFunctionManifest,
-  type RuntimeScope,
 } from "./registry";
-import { createDevtoolsInspector, type RunnerDevtoolsRequest } from "./devtools";
-import { createMutationExecutor, type MutationExecutor, type RunMutationOptions } from "./mutation";
-import { authService, createQueryExecutor, type QueryExecutor, type RunOptions } from "./execute";
+import { createSchedulerPump, createSchedulerService, type SchedulerPump } from "./scheduler";
+import type { RuntimeCalls } from "./service";
 import {
-  createWatchRegistry,
-  type InvalidationKey,
+  createWatch,
   type OnUpdateCallback,
   type OnUpdateErrorCallback,
   type StopOnUpdate,
@@ -70,7 +56,7 @@ export { LOCAL_UNCONFIGURED_ERROR } from "./registry";
 export const LOCAL_FUNCTION_PREFIX = REGISTRY_LOCAL_FUNCTION_PREFIX;
 
 // fallow-ignore-next-line unused-type -- public runtime source surface
-export type { InvalidationKey } from "./watch";
+export type { InvalidationKey } from "./core";
 export type {
   OnUpdateCallback,
   OnUpdateErrorCallback,
@@ -84,16 +70,7 @@ export type { RunMutationPushCall } from "./mutation";
 
 export type { RunOptions } from "./execute";
 
-export interface RunnerOptions {
-  deferNotify?(this: void, run: () => void): void;
-  emit?: DiagnosticEventListener;
-  hasEventListeners?(): boolean;
-  localModules?: LocalModuleMap;
-  mode?: RunnerMode;
-  moduleGraphHash?: string;
-  manifest?: RuntimeFunctionManifest;
-  remote?: boolean;
-}
+export type RunnerOptions = CoreOptions;
 
 // fallow-ignore-next-line unused-type -- public runtime source surface
 export type { RunnerDevtoolsCrdtEffectRead } from "./devtools";
@@ -190,230 +167,57 @@ export function createRunner(
   storeSchema: StoreSchema,
   options: RunnerOptions = {},
 ): Runner {
-  const rootScope = createRootScope(modules, storeSchema);
-  const runnerMode = options.mode ?? "active";
-  const remoteEnabled = options.remote === true;
-  const moduleGraphHash = options.moduleGraphHash ?? storeSchema.hash ?? "local";
-  const deferNotify = options.deferNotify ?? ((run: () => void) => run());
-  const allTables = new Set<InvalidationKey>(
-    [...rootScope.schema.keys()].map((table) => invalidationKey(rootScope.instancePath, table)),
-  );
-  const crdtFieldsByTable: CrdtFieldsByTable = new Map(
-    storeSchema.tables.map((table) => [
-      table.name,
-      new Set((table.crdtFields ?? []).map((field) => field.field)),
-    ]),
-  );
-  const schemaTables = new Map(storeSchema.tables.map((table) => [table.name, table]));
-  const replicatedTables = storeSchema.tables
-    .filter((table) => table.placement === "replicated")
-    .map((table) => table.name);
-  const registry = createFunctionRegistry({
-    localModules: options.localModules,
-  });
-  const { localConfigured, localReady } = registry;
-  const uploadUrls = new Map<string, UploadUrl>();
-  const objectUrls = new Map<string, string>();
-  const eventListeners = new Set<DiagnosticEventListener>();
-  const fieldSettlementListeners = new Set<FieldSettlementListener>();
+  const core = createCore(modules, store, storeSchema, options);
+  const query = createQueryExecutor(core);
+  const watch = createWatch(core, query);
+  const devtools = createDevtools(core, watch);
+  const settlementListeners = new Set<FieldSettlementListener>();
   const remoteWakeListeners = new Set<() => void>();
-  const nativeField = store.nativeField;
-  const field: Runner["field"] = nativeField
-    ? {
-        open: (address, apply) =>
-          openNativeFieldBackend(
-            {
-              ...nativeField,
-              crdtFieldAuthorExecute: (request, plan) =>
-                runSpan(
-                  "storage.author",
-                  async () => await nativeField.crdtFieldAuthorExecute(request, plan),
-                ),
-            },
-            address,
-            apply,
-            (listener) => {
-              eventListeners.add(listener);
-              return () => eventListeners.delete(listener);
-            },
-            (listener) => {
-              fieldSettlementListeners.add(listener);
-              return () => fieldSettlementListeners.delete(listener);
-            },
-          ),
-        settled: (rejected) => {
-          for (const listener of Array.from(fieldSettlementListeners)) {
-            callSafely(() => listener(rejected));
-          }
-        },
-      }
-    : undefined;
-  let nextSpanId = 1;
-  let mutationQueue: Promise<void> | null = null;
-  let entropySpan: Promise<void> | null = null;
-  let wakeScheduler: SchedulerPump["wake"] = () => undefined;
-  const cacheCounters = {
-    cacheEntries: new Set<string>(),
-    cacheServes: 0,
-    cacheMisses: 0,
-    foreignEvaluations: 0,
-  };
+  let pump: SchedulerPump = { stop: () => undefined, wake: () => undefined };
 
-  const hasEventListeners = (): boolean =>
-    eventListeners.size > 0 ||
-    options.hasEventListeners?.() === true ||
-    (options.hasEventListeners === undefined && options.emit !== undefined);
-
-  const emit = (event: DiagnosticEvent): void => {
-    if (!hasEventListeners()) return;
-    callSafely(() => options.emit?.(event));
-    for (const listener of Array.from(eventListeners)) {
-      callSafely(() => listener(event));
+  const kind = async (ref: FunctionReference): Promise<ScheduledFunctionKind> => {
+    const resolved = resolveFunctionAddress(ref, core.scope);
+    const fn = await core.registry.resolve(resolved.scope, resolved.name);
+    if (fn.placement === "local") {
+      throw new Error(`${describeRef(ref)} is a local function and cannot be scheduled.`);
     }
-  };
-  const runSpan = async <T>(name: string, run: () => Promise<T>): Promise<T> => {
-    if (!hasEventListeners()) return run();
-    const id = `runner:${nextSpanId}`;
-    nextSpanId += 1;
-    const startedAt = getTimerTime();
-    emit({ at: startedAt, id, name, phase: "start", type: "span" });
-    try {
-      const result = await run();
-      const endedAt = getTimerTime();
-      emit({
-        at: endedAt,
-        durationMs: getElapsedTime(startedAt),
-        id,
-        name,
-        phase: "finish",
-        type: "span",
-      } satisfies EmbeddedSpanEvent);
-      return result;
-    } catch (error) {
-      const endedAt = getTimerTime();
-      emit({
-        at: endedAt,
-        durationMs: getElapsedTime(startedAt),
-        error: error instanceof Error ? error.message : String(error),
-        id,
-        name,
-        phase: "finish",
-        type: "span",
-      } satisfies EmbeddedSpanEvent);
-      throw error;
+    if (fn.kind !== "mutation" && fn.kind !== "action") {
+      throw new Error(`${describeRef(ref)} cannot be scheduled locally.`);
     }
+    return fn.kind;
   };
 
-  const devtoolsInspector = createDevtoolsInspector({
-    allTables,
-    cacheCounters,
-    emit,
-    emitCommitEvent(commit, batch) {
-      if (hasEventListeners()) emitCommit(emit, commit, batch, "local");
-    },
-    notify(tables) {
-      watchRegistry.invalidate({ dataOnlyDocIds: new Map(), tables: new Set(tables) });
-    },
-    registry,
-    rootScope,
-    runSpan,
-    store,
-    storeSchema,
-  });
-
-  const resolveFunction = (scope: RuntimeScope, name: string): Promise<RunnableFunction> =>
-    registry.resolve(scope, name);
-
-  const queryExecutor = createQueryExecutor({
-    emit,
-    objectUrls,
-    registry,
-    rootScope,
-    store,
-    uploadUrls,
-    async waitForEntropy() {
-      while (entropySpan) await entropySpan;
+  const mutation = createMutationExecutor(core, {
+    query,
+    watch,
+    kind,
+    wake: {
+      scheduler: (delayMs) => pump.wake(delayMs),
+      remote: () => {
+        for (const listener of Array.from(remoteWakeListeners)) callSafely(listener);
+      },
     },
   });
-  const { run: runQuery }: QueryExecutor = queryExecutor;
 
-  const watchRegistry = createWatchRegistry({
-    allTables,
-    cacheCounters,
-    crdtFieldsByTable,
-    deferNotify,
-    emit,
-    moduleGraphHash,
-    registry,
-    remoteEnabled,
-    replicatedTables,
-    rootScope,
-    runQuery: (ref, args, tracker, watchOptions) =>
-      runQuery(ref, args, rootScope, tracker, undefined, undefined, watchOptions),
-    runSpan,
-    store,
-    storeSchema,
-  });
-
-  const withEntropySpan = async <T>(
-    time: number,
-    seed: string,
-    run: () => T | Promise<T>,
-  ): Promise<T> => {
-    let release!: () => void;
-    const span = new Promise<void>((resolve) => (release = resolve));
-    entropySpan = span;
-    try {
-      return await withEntropy(time, seed, run);
-    } finally {
-      release();
-      if (entropySpan === span) entropySpan = null;
-    }
-  };
-
-  const mutationExecutor = createMutationExecutor({
-    emit,
-    enqueue: (task) => enqueueMutation(task),
-    functionKind: (ref) => functionKind(ref),
-    hasEventListeners,
-    moduleGraphHash,
-    objectUrls,
-    query: runQuery,
-    registry,
-    remoteEnabled,
-    rootScope,
-    runSpan,
-    schemaTables,
-    store,
-    storeSchema,
-    uploadUrls,
-    wakeRemote() {
-      for (const listener of Array.from(remoteWakeListeners)) callSafely(listener);
-    },
-    wakeScheduler: (delayMs) => wakeScheduler(delayMs),
-    watch: watchRegistry,
-    withEntropySpan,
-  });
-  const { run: runMutationDirect }: MutationExecutor = mutationExecutor;
-
-  const runAction = async (
+  const action = async (
     ref: FunctionReference,
     args: Record<string, unknown>,
-    scope = rootScope,
+    scope = core.scope,
     options: RunOptions = {},
   ): Promise<unknown> => {
     const resolved = resolveFunctionAddress(ref, scope);
-    const fn = await resolveFunction(resolved.scope, resolved.name);
+    const fn = await core.registry.resolve(resolved.scope, resolved.name);
     if (fn.kind !== "action") throw new Error(`${describeRef(ref)} is not an action`);
     ensureVisible(fn, ref, options);
     ensureSamePlacement(fn, ref, options.callerPlacement);
     const checked = validateArgs(fn, args);
+    const nested = { ...options, allowInternal: true, callerPlacement: fn.placement };
     let ledgerOpen = true;
     const ledger = createLedgerReader(
       store,
-      () => ledgerOpen && runnerMode === "setup",
-      (table, id) => devtoolsInspector.deleteDocument(table, id),
-      (table) => rootScope.schema.get(table)?.placement === "device",
+      () => ledgerOpen && core.mode === "setup",
+      (table, id) => devtools.deleteDocument(table, id),
+      (table) => core.scope.schema.get(table)?.placement === "device",
     );
     try {
       const result = await fn.handler(
@@ -424,67 +228,41 @@ export function createRunner(
           runAction: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
             fn.placement === "local"
               ? Promise.reject(new Error("Local actions cannot call nested actions."))
-              : runAction(childRef, childArgs, resolved.scope, {
-                  ...options,
-                  allowInternal: true,
-                  callerPlacement: fn.placement,
-                }),
+              : action(childRef, childArgs, resolved.scope, nested),
           runMutation: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-            enqueueMutation(() =>
-              runMutationDirect(childRef, childArgs, resolved.scope, {
-                ...options,
-                allowInternal: true,
-                callerPlacement: fn.placement,
-              }),
+            core.queue(() =>
+              mutation.run(childRef, childArgs, { ...nested, scope: resolved.scope }),
             ),
           runQuery: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-            runQuery(childRef, childArgs, resolved.scope, undefined, undefined, undefined, {
-              ...options,
-              allowInternal: true,
-              callerPlacement: fn.placement,
-            }),
+            query.run(childRef, childArgs, { ...nested, scope: resolved.scope }),
           get scheduler() {
             if (fn.placement === "local") {
               throw new Error("Local actions cannot schedule functions.");
             }
+            const inner = { ...options, allowInternal: true };
             return createSchedulerService(
-              store,
-              emit,
+              core,
               {
-                kind: functionKind,
+                kind,
                 runAction: (childRef, childArgs = {}) =>
-                  runAction(childRef, childArgs, resolved.scope, {
-                    ...options,
-                    allowInternal: true,
-                  }),
+                  action(childRef, childArgs, resolved.scope, inner),
                 runMutation: (childRef, childArgs = {}) =>
-                  enqueueMutation(() =>
-                    runMutationDirect(childRef, childArgs, resolved.scope, {
-                      ...options,
-                      allowInternal: true,
-                    }),
+                  core.queue(() =>
+                    mutation.run(childRef, childArgs, { ...inner, scope: resolved.scope }),
                   ),
                 runQuery: (childRef, childArgs = {}) =>
-                  runQuery(childRef, childArgs, resolved.scope, undefined, undefined, undefined, {
-                    ...options,
-                    allowInternal: true,
-                  }),
+                  query.run(childRef, childArgs, { ...inner, scope: resolved.scope }),
               },
-              remoteEnabled,
-              wakeScheduler,
+              { wake: (delayMs) => pump.wake(delayMs) },
             );
           },
           get storage() {
             if (fn.placement === "local") {
               throw new Error("Local actions cannot access file storage.");
             }
-            return createStorageService(
-              namespaceStore(store, resolved.scope.instancePath),
-              uploadUrls,
-              objectUrls,
-              "action",
-              emit,
-            );
+            return createStorageService(core, "action", {
+              store: namespaceStore(store, resolved.scope.instancePath),
+            });
           },
         },
         checked,
@@ -495,67 +273,25 @@ export function createRunner(
     }
   };
 
-  const functionKind = async (ref: FunctionReference): Promise<ScheduledFunctionKind> => {
-    const resolved = resolveFunctionAddress(ref, rootScope);
-    const fn = await resolveFunction(resolved.scope, resolved.name);
-    if (fn.placement === "local") {
-      throw new Error(`${describeRef(ref)} is a local function and cannot be scheduled.`);
-    }
-    if (fn.kind !== "mutation" && fn.kind !== "action") {
-      throw new Error(`${describeRef(ref)} cannot be scheduled locally.`);
-    }
-    return fn.kind;
-  };
-
-  const enqueueMutation = <T>(task: () => Promise<T>): Promise<T> => {
-    const previous = mutationQueue;
-    const run = previous ? previous.then(task, task) : runQueuedTask(task);
-    const queued = run.then(
-      () => undefined,
-      () => undefined,
-    );
-    mutationQueue = queued;
-    void queued.then(() => {
-      if (mutationQueue === queued) mutationQueue = null;
-    });
-    return run;
-  };
-
-  const systemCalls: RuntimeCalls = {
-    kind: functionKind,
-    runAction: (ref, args = {}) =>
-      runAction(ref, args, rootScope, { allowInternal: true, auth: null }),
+  const system = { allowInternal: true, auth: null } as const;
+  const calls: RuntimeCalls = {
+    kind,
+    runAction: (ref, args = {}) => action(ref, args, core.scope, system),
     runMutation: (ref, args = {}) =>
-      enqueueMutation(() =>
-        runMutationDirect(
-          ref,
-          normalizeCopy(args) as Record<string, unknown>,
-          rootScope,
-          {
-            allowInternal: true,
-            auth: null,
-          },
-          undefined,
-          true,
-        ),
+      core.queue(() =>
+        mutation.run(ref, normalizeCopy(args) as Record<string, unknown>, {
+          ...system,
+          normalized: true,
+        }),
       ),
-    runQuery: (ref, args = {}) =>
-      runQuery(ref, args, rootScope, undefined, undefined, undefined, {
-        allowInternal: true,
-        auth: null,
-      }),
+    runQuery: (ref, args = {}) => query.run(ref, args, system),
   };
-  const schedulerPump =
-    options.remote || runnerMode === "setup"
-      ? { stop: () => undefined, wake: () => undefined }
-      : createSchedulerPump(store, systemCalls, emit);
-  wakeScheduler = (delayMs) => schedulerPump.wake(delayMs);
-  wakeScheduler(0);
+  if (!core.remoteEnabled && core.mode !== "setup") pump = createSchedulerPump(core, calls);
+  pump.wake(0);
 
-  const invalidateTables = (changedTables: string[], source: "local" | "remote") => {
-    const tables = new Set(changedTables);
-    if (!tables.size) return;
-    emit({
+  const invalidate = (changedTables: string[], source: "local" | "remote"): void => {
+    if (!changedTables.length) return;
+    core.emit({
       at: getTimerTime(),
       changedTables,
       deletes: [],
@@ -563,8 +299,37 @@ export function createRunner(
       type: "data",
       docWrites: [],
     });
-    watchRegistry.invalidate({ dataOnlyDocIds: new Map(), tables });
+    watch.invalidate(Change.wholesale(changedTables));
   };
+
+  const nativeField = store.nativeField;
+  const field: Runner["field"] = nativeField
+    ? {
+        open: (address, apply) =>
+          openNativeFieldBackend(
+            {
+              ...nativeField,
+              crdtFieldAuthorExecute: (request, plan) =>
+                core.span(
+                  "storage.author",
+                  async () => await nativeField.crdtFieldAuthorExecute(request, plan),
+                ),
+            },
+            address,
+            apply,
+            core.events.subscribe,
+            (listener) => {
+              settlementListeners.add(listener);
+              return () => settlementListeners.delete(listener);
+            },
+          ),
+        settled: (rejected) => {
+          for (const listener of Array.from(settlementListeners)) {
+            callSafely(() => listener(rejected));
+          }
+        },
+      }
+    : undefined;
 
   return {
     identity: {
@@ -579,33 +344,28 @@ export function createRunner(
         if (!identity) {
           throw new Error("This runtime storage does not support identity partitions.");
         }
-        await enqueueMutation(async () => {
+        await core.queue(async () => {
           await identity.write(identityKey);
-          invalidateTables(
+          invalidate(
             storeSchema.tables.map((table) => table.name),
             "local",
           );
         });
       },
     },
-    localConfigured,
-    localReady,
-    close: () => schedulerPump.stop(),
+    localConfigured: core.registry.localConfigured,
+    localReady: core.registry.localReady,
+    close: () => pump.stop(),
     async route(ref, args, kind) {
       const detached = normalizeCopy(args) as Record<string, unknown>;
       if (kind !== "action") {
-        const resolved = resolveFunctionAddress(ref, rootScope);
+        const resolved = resolveFunctionAddress(ref, core.scope);
         const local = resolved.name.startsWith(LOCAL_FUNCTION_PREFIX);
         const declared =
           !local && resolved.scope.instancePath === ROOT_INSTANCE
-            ? manifestFunction(options.manifest, resolved.name)
+            ? manifestFunction(core.manifest, resolved.name)
             : undefined;
-        if (
-          !local &&
-          options.manifest &&
-          resolved.scope.instancePath === ROOT_INSTANCE &&
-          !declared
-        ) {
+        if (!local && core.manifest && resolved.scope.instancePath === ROOT_INSTANCE && !declared) {
           throw new Error(`unknown embedded function: ${resolved.name}`);
         }
         if (declared) {
@@ -622,7 +382,7 @@ export function createRunner(
               : { execution: "hosted", args: hosted };
           }
         }
-        const fn = await resolveFunction(resolved.scope, resolved.name);
+        const fn = await core.registry.resolve(resolved.scope, resolved.name);
         if (fn.kind !== kind) throw kindMismatch(fn, ref, kind);
         ensureVisible(fn, ref, {});
         await admitArgs(store, fn, detached);
@@ -636,37 +396,26 @@ export function createRunner(
         : { execution: "hosted", args: hosted };
     },
     async runQuery(ref, args = {}, options = {}) {
-      return runQuery(
-        ref,
-        normalizeCopy(args) as Record<string, unknown>,
-        rootScope,
-        undefined,
-        undefined,
-        undefined,
-        options,
-      );
+      return query.run(ref, normalizeCopy(args) as Record<string, unknown>, options);
     },
     async runMutation(ref, args = {}, options = {}) {
       const detached = normalizeCopy(args) as Record<string, unknown>;
-      return enqueueMutation(() =>
-        runMutationDirect(ref, detached, rootScope, options, undefined, true),
-      );
+      return core.queue(() => mutation.run(ref, detached, { ...options, normalized: true }));
     },
     async runAction(ref, args = {}, options = {}) {
-      return runAction(ref, normalizeCopy(args) as Record<string, unknown>, rootScope, options);
+      return action(ref, normalizeCopy(args) as Record<string, unknown>, core.scope, options);
     },
     async handleUpload(url, blob) {
-      return runSpan("runtime.upload", async () => {
-        const storage = createStorageService(store, uploadUrls, objectUrls, "writer", emit);
-        return storage._handleUpload(url, blob);
-      });
+      return core.span("runtime.upload", async () =>
+        createStorageService(core, "writer")._handleUpload(url, blob),
+      );
     },
     async devtools(request) {
-      const inspect = () => runSpan("runtime.devtools", () => devtoolsInspector.handle(request));
+      const inspect = () => core.span("runtime.devtools", () => devtools.handle(request));
       return request.kind === "patchDocument" ||
         request.kind === "deleteDocument" ||
         request.kind === "clearData"
-        ? enqueueMutation(inspect)
+        ? core.queue(inspect)
         : inspect();
     },
     doc: {
@@ -678,18 +427,14 @@ export function createRunner(
       },
     },
     ...(field === undefined ? {} : { field }),
-    invalidate(changedTables, source) {
-      invalidateTables(changedTables, source);
-    },
-    rerunResults(keys) {
-      watchRegistry.rerunResults(keys);
-    },
+    invalidate,
+    rerunResults: (keys) => watch.rerun(keys),
     remote: {
       identity: {
-        read: async () => enqueueMutation(async () => await store.remote?.identity()),
+        read: async () => core.queue(async () => await store.remote?.identity()),
       },
       scope: {
-        write: () => watchRegistry.publishRemoteScope(),
+        write: () => watch.publish(),
       },
       wake: {
         subscribe(listener) {
@@ -700,22 +445,7 @@ export function createRunner(
         },
       },
     },
-    subscribeEvents(listener) {
-      eventListeners.add(listener);
-      return () => {
-        eventListeners.delete(listener);
-      };
-    },
-    onUpdate(ref, args, callback, onError, options = {}) {
-      return watchRegistry.onUpdate(ref, args, callback, onError, options);
-    },
+    subscribeEvents: core.events.subscribe,
+    onUpdate: watch.open,
   };
-}
-
-function runQueuedTask<T>(task: () => Promise<T>): Promise<T> {
-  try {
-    return task();
-  } catch (error) {
-    return Promise.reject(error);
-  }
 }

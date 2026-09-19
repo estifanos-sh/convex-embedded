@@ -47,8 +47,6 @@ import {
   createId,
   dataOf,
   extractColEntries,
-  isLocalIdForTable,
-  isLocalIdShape,
   materialize,
   type RawDoc,
   type StagedDoc,
@@ -373,15 +371,14 @@ export function createReader<DM extends GenericDataModel>(
       maybeId?: Id<T>,
     ): Promise<Doc<DM, T> | null> {
       const { table, id } = getArgs(tableOrId as string, maybeId as string | undefined);
-      if (table === "" && store.remote !== undefined && !isLocalIdShape(id)) {
+      if (table === "" && store.remote !== undefined && tableFromId(id) === undefined) {
         tracker?.authority?.readPoint(false);
         return null;
       }
       const def = tableDef(schema, table);
       assertViewTable(def, view);
-      tracker?.table(table);
       const readPoint = async (localId: string): Promise<Doc<DM, T> | null> => {
-        tracker?.doc?.(localId);
+        tracker?.doc?.(table, localId);
         const stored = await store.doc.read(
           table,
           localId,
@@ -405,19 +402,22 @@ export function createReader<DM extends GenericDataModel>(
           disclosure,
         )) as unknown as Doc<DM, T> | null;
       };
-      if (isLocalIdForTable(table, id)) return readPoint(id);
-      if (isLocalIdShape(id)) {
+      const owner = tableFromId(id);
+      if (owner === table) return readPoint(id);
+      if (owner !== undefined) {
         throw new Error(`get: id does not belong to table ${table}`);
       }
       if (store.remote !== undefined) {
         const localId = await hostedToLocal(store, table, id);
         if (localId !== undefined) return readPoint(localId);
       }
+      // An unmapped hosted id can only be resolved by a later disclosure of the table.
+      tracker?.table(table);
       tracker?.authority?.readPoint(false);
       return null;
     },
     normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
-      return isLocalIdForTable(table, id) ? (id as Id<T>) : null;
+      return tableFromId(id) === table ? (id as Id<T>) : null;
     },
     query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
       const def = tableDef(schema, table);
@@ -575,7 +575,7 @@ export function createWriter<DM extends GenericDataModel>(
     witness: CrdtWitnessing = OBSERVED,
     disclosed = false,
   ): Promise<RawDoc | null> => {
-    const table = tableFromId(id);
+    const table = tableFromId(id) ?? "";
     const def = tableDef(schema, table);
     assertViewTable(def, view);
     if (deletesByTable.get(table)?.has(id)) return null;
@@ -584,7 +584,7 @@ export function createWriter<DM extends GenericDataModel>(
     const staged = docWritesByTable.get(table)?.get(id);
     if (staged && (tracker === undefined || witness.kind !== "base"))
       return cloneTree(materialize(staged.doc));
-    tracker?.doc?.(id);
+    tracker?.doc?.(table, id);
     const base = await pointBase(table, id, def);
     const available =
       witness.kind === "none"
@@ -779,16 +779,17 @@ export function createWriter<DM extends GenericDataModel>(
       maybeId?: Id<T>,
     ): Promise<Doc<DM, T> | null> {
       const { table, id: parsedId } = getArgs(tableOrId as string, maybeId as string | undefined);
-      if (isLocalIdForTable(table, parsedId)) {
+      const owner = tableFromId(parsedId);
+      if (owner === table) {
         return (await read(parsedId, OBSERVED, true)) as unknown as Doc<DM, T> | null;
       }
-      if (isLocalIdShape(parsedId)) {
+      if (owner !== undefined) {
         throw new Error(`get: id does not belong to table ${table}`);
       }
       return null;
     },
     normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
-      return isLocalIdForTable(table, id) ? (id as Id<T>) : null;
+      return tableFromId(id) === table ? (id as Id<T>) : null;
     },
     query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
       const def = tableDef(schema, table);
@@ -1251,7 +1252,7 @@ export interface WriterSnapshot {
 
 function getArgs(tableOrId: string, maybeId?: string): { table: string; id: string } {
   if (maybeId !== undefined) return { table: tableOrId, id: maybeId };
-  return { table: tableFromId(tableOrId), id: tableOrId };
+  return { table: tableFromId(tableOrId) ?? "", id: tableOrId };
 }
 
 function writeArgs(
@@ -1260,7 +1261,7 @@ function writeArgs(
   maybeValue: unknown,
 ): { table: string; id: string } {
   if (maybeValue !== undefined) return { table: tableOrId, id: idOrValue as string };
-  return { table: tableFromId(tableOrId), id: tableOrId };
+  return { table: tableFromId(tableOrId) ?? "", id: tableOrId };
 }
 
 function systemReader<DM extends GenericDataModel>(
@@ -1289,7 +1290,7 @@ function systemReader<DM extends GenericDataModel>(
       } as unknown as Doc<DM, T>;
     },
     normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
-      return table === "_storage" && isLocalIdForTable(table, id) ? (id as Id<T>) : null;
+      return table === "_storage" && tableFromId(id) === table ? (id as Id<T>) : null;
     },
     query: () => {
       throw new Error("Convex embedded runtime does not support system tables yet.");

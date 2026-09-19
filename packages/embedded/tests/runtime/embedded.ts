@@ -3711,6 +3711,39 @@ describe("runtime", () => {
     off();
   });
 
+  test("onUpdate reruns an index-bounded query only for rows that can fall inside its bounds", async () => {
+    const { r, events, unsubscribe } = await nativeEventFixture("rt_on_update_bounded.db");
+    const reruns = () =>
+      events.filter(
+        (event) => event.type === "span" && event.name === "watch.rerun" && event.phase === "start",
+      ).length;
+    const bounded: { body: string }[][] = [];
+    const whole: { body: string }[][] = [];
+    const offBounded = r.onUpdate("messages:list", { channel: "live" }, (value) => {
+      bounded.push(value as { body: string }[]);
+    });
+    const offWhole = r.onUpdate("messages:strictList", {}, (value) => {
+      whole.push(value as { body: string }[]);
+    });
+    expect(await nextUpdate(bounded, 0)).toEqual([]);
+    expect(await nextUpdate(whole, 0)).toEqual([]);
+    expect(reruns()).toBe(2);
+
+    await r.runMutation("messages:send", { channel: "other", body: "elsewhere" });
+    expect((await nextUpdate(whole, 1)).map((m) => m.body)).toEqual(["elsewhere"]);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(bounded).toEqual([[]]);
+    expect(reruns()).toBe(3);
+
+    await r.runMutation("messages:send", { channel: "live", body: "here" });
+    expect((await nextUpdate(bounded, 1)).map((m) => m.body)).toEqual(["here"]);
+    expect((await nextUpdate(whole, 2)).map((m) => m.body)).toEqual(["elsewhere", "here"]);
+    expect(reruns()).toBe(5);
+    offBounded();
+    offWhole();
+    unsubscribe?.();
+  });
+
   test("onUpdate reads a table written mid-run after the write, and reruns for one already read", async () => {
     const r = await runner("rt_on_update_midrun_write.db");
     const updates: { bodies: string[]; tags: string[] }[] = [];

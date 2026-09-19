@@ -6,7 +6,7 @@ import {
   type TableDef,
 } from "../storage/types";
 import { normalizeObject } from "./codec";
-import { isPendingCommitTs } from "./pending";
+import { commitTsPlaceholder } from "./pending";
 
 export type RawDoc = StoredDoc;
 
@@ -27,19 +27,11 @@ export function createId(table: string): string {
   return `${table}${ID_SEP}${localIdPrefix}${counter.toString(16).padStart(16, "0")}`;
 }
 
-export function tableFromId(id: string): string {
-  const sep = id.indexOf(ID_SEP);
-  return sep < 0 ? "" : id.slice(0, sep);
-}
-
 const LOCAL_ID_SHAPE = /^[^|]+\|[0-9a-f]{32}$/;
 
-export function isLocalIdShape(id: string): boolean {
-  return LOCAL_ID_SHAPE.test(id);
-}
-
-export function isLocalIdForTable(table: string, id: string): boolean {
-  return isLocalIdShape(id) && tableFromId(id) === table;
+/** The table a local id was minted for, or `undefined` for anything that is not a local id. */
+export function tableFromId(id: string): string | undefined {
+  return LOCAL_ID_SHAPE.test(id) ? id.slice(0, id.indexOf(ID_SEP)) : undefined;
 }
 
 function randomHex64(): string {
@@ -108,7 +100,7 @@ export function dataOf(value: Record<string, unknown>): Record<string, unknown> 
 function toColValue(value: unknown): ColValue {
   if (value === undefined) return undefined;
   if (value === null) return null;
-  if (isPendingCommitTs(value)) return PENDING_COMMIT_TS;
+  if (value === commitTsPlaceholder) return PENDING_COMMIT_TS;
   if (
     typeof value === "string" ||
     typeof value === "bigint" ||

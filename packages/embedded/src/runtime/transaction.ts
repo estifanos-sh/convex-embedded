@@ -1,13 +1,14 @@
 import type { GenericDataModel } from "convex/server";
-import type { OneDocWriteCommit, RuntimeStorageWriter, WriteBatch } from "../storage/types";
+import type { OneDocWriteCommit, WriteBatch } from "../storage/types";
 import { equals } from "./codec";
+import { Change } from "./change";
 import {
-  batchInvalidationKeys,
   namespaceBatch,
   namespaceStore,
   ROOT_INSTANCE,
   type ComponentInstancePath,
 } from "./components";
+import type { Core } from "./core";
 import { createWriter } from "./database";
 import type { RuntimeScope } from "./registry";
 
@@ -20,9 +21,8 @@ export interface RevisionRestoreExpectation {
 
 export interface ScopedMutationBatch {
   batch: WriteBatch;
-  dataOnlyDocIds?: Map<string, Set<string>>;
+  change: Change | undefined;
   rootBatch: WriteBatch;
-  touchedKeys: string[];
 }
 
 interface ScopedMutationSnapshot {
@@ -40,13 +40,17 @@ export interface ScopedMutationTransaction {
   writer(scope: RuntimeScope): ReturnType<typeof createWriter>;
 }
 
+export interface MutationTransactionOptions {
+  placement: "replicated" | "local";
+  tracker?: Parameters<typeof createWriter>[2];
+  disclosure?: Parameters<typeof createWriter>[4];
+}
+
 export function createMutationTransaction(
-  store: RuntimeStorageWriter,
-  rootScope: RuntimeScope,
-  placement: "replicated" | "local",
-  readSetTracker?: Parameters<typeof createWriter>[2],
-  disclosure?: Parameters<typeof createWriter>[4],
+  core: Pick<Core, "store" | "scope">,
+  options: MutationTransactionOptions,
 ): ScopedMutationTransaction {
+  const { store } = core;
   const writers = new Map<ComponentInstancePath, ReturnType<typeof createWriter>>();
   const revisionRestores: RevisionRestoreExpectation[] = [];
   const writer = (scope: RuntimeScope): ReturnType<typeof createWriter> => {
@@ -55,9 +59,9 @@ export function createMutationTransaction(
       existing = createWriter<GenericDataModel>(
         namespaceStore(store, scope.instancePath),
         scope.schema,
-        scope.instancePath === ROOT_INSTANCE ? readSetTracker : undefined,
-        placement === "local" ? "device" : "replicated",
-        scope.instancePath === ROOT_INSTANCE ? disclosure : undefined,
+        scope.instancePath === ROOT_INSTANCE ? options.tracker : undefined,
+        options.placement === "local" ? "device" : "replicated",
+        scope.instancePath === ROOT_INSTANCE ? options.disclosure : undefined,
       );
       writers.set(scope.instancePath, existing);
     }
@@ -93,13 +97,12 @@ export function createMutationTransaction(
           const batch = rootWriter.toBatch();
           return {
             batch,
-            dataOnlyDocIds: watching ? rootBatchDataOnlyDocIds(batch) : undefined,
+            change: watching ? Change.batch(ROOT_INSTANCE, batch) : undefined,
             rootBatch: batch,
-            touchedKeys: watching ? rootBatchInvalidationKeys(batch) : [],
           };
         }
       }
-      const touchedKeys = new Set<string>();
+      const change = watching ? new Change() : undefined;
       const crdtOps: NonNullable<WriteBatch["crdtOps"]> = [];
       const crdtOnlyIds: NonNullable<WriteBatch["crdtOnlyIds"]> = [];
       const crdtRestores: NonNullable<WriteBatch["crdtRestores"]> = [];
@@ -116,9 +119,7 @@ export function createMutationTransaction(
         const batch = w.toBatch();
         pendingCommitTs ||= batch.pendingCommitTs === true;
         if (instancePath === ROOT_INSTANCE) rootBatch = batch;
-        if (watching) {
-          for (const key of batchInvalidationKeys(instancePath, batch)) touchedKeys.add(key);
-        }
+        change?.add(Change.batch(instancePath, batch));
         const namespaced = namespaceBatch(instancePath, batch);
         docWrites.push(...namespaced.docWrites);
         deletes.push(...namespaced.deletes);
@@ -145,13 +146,13 @@ export function createMutationTransaction(
           docWrites,
           pendingCommitTs,
         },
+        change,
         rootBatch,
-        touchedKeys: watching ? [...touchedKeys] : [],
       };
     },
     async validateRevisionRestores() {
       if (revisionRestores.length === 0) return;
-      const db = writer(rootScope).db;
+      const db = writer(core.scope).db;
       for (const expectation of revisionRestores) {
         const current = (await db.get(
           expectation.table as never,
@@ -170,43 +171,6 @@ export function createMutationTransaction(
     },
     writer,
   };
-}
-
-export function rootBatchInvalidationKeys(batch: WriteBatch): string[] {
-  const keys: string[] = [];
-  const seen = new Set<string>();
-  const add = (table: string): void => {
-    if (seen.has(table)) return;
-    seen.add(table);
-    keys.push(table);
-  };
-  for (const docWrite of batch.docWrites) add(docWrite.table);
-  for (const deleted of batch.deletes) add(deleted.table);
-  for (const write of batch.localFieldWrites ?? []) add(write.table);
-  for (const deleted of batch.localFieldDeletes ?? []) add(deleted.table);
-  return keys;
-}
-
-export function rootBatchDataOnlyDocIds(batch: WriteBatch): Map<string, Set<string>> | undefined {
-  if (batch.docWrites.length === 0 || batch.deletes.length > 0) return undefined;
-  if ((batch.crdtOps?.length ?? 0) > 0) return undefined;
-  if ((batch.freshIds?.length ?? 0) > 0) return undefined;
-  if ((batch.localFieldWrites?.length ?? 0) > 0) return undefined;
-  if ((batch.localFieldDeletes?.length ?? 0) > 0) return undefined;
-  const dataOnlyIds = batch.dataOnlyIds ?? [];
-  if (dataOnlyIds.length !== batch.docWrites.length) return undefined;
-  const marked = new Set(dataOnlyIds.map((row) => `${row.table}\0${row.id}`));
-  const byTable = new Map<string, Set<string>>();
-  for (const docWrite of batch.docWrites) {
-    if (!marked.has(`${docWrite.table}\0${docWrite.id}`)) return undefined;
-    let ids = byTable.get(docWrite.table);
-    if (!ids) {
-      ids = new Set<string>();
-      byTable.set(docWrite.table, ids);
-    }
-    ids.add(docWrite.id);
-  }
-  return byTable;
 }
 
 function documentValue(document: Record<string, unknown>): Record<string, unknown> {

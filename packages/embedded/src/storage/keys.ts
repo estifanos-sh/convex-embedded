@@ -1,4 +1,4 @@
-import { isPendingCommitTsColumn, type ColValue, type ColValues } from "./types";
+import type { ColValue, ColValues } from "./types";
 
 export const EMPTY_ENCODED_COL_KEYS = new Uint8Array([0, 0, 0, 0]);
 
@@ -28,7 +28,7 @@ export function encodeColKeys(cols: ColValues): Uint8Array {
 }
 
 function encodeColKey(value: ColValue): Uint8Array {
-  if (isPendingCommitTsColumn(value)) {
+  if (typeof value === "object" && value !== null) {
     throw new Error("commit timestamp columns require the generic storage commit path");
   }
   if (value === undefined) return new Uint8Array([0x00]);

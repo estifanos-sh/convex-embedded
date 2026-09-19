@@ -1,11 +1,11 @@
 import { readPointer } from "../lib/pointer";
 import type { JSONValue } from "convex/values";
 import type { ResultEntry, RuntimeStorageReader } from "../storage/types";
-import { isDocFieldCapability } from "../schema/document";
+import { capability } from "../schema/document";
 import { hashDocument } from "../lib/hash";
 import { pointerPart, validatorIdReferences } from "../schema/id";
 import { fromJson } from "./codec";
-import { isLocalIdShape, tableFromId } from "./doc";
+import { tableFromId } from "./doc";
 
 export interface ResultRow {
   path: string;
@@ -127,7 +127,7 @@ async function localizeIds(
   const hosted: Array<{ path: string; id: string }> = [];
   for (const path of positions) {
     const id = readPointer(root, path);
-    if (typeof id === "string" && !isLocalIdShape(id)) hosted.push({ path, id });
+    if (typeof id === "string" && tableFromId(id) === undefined) hosted.push({ path, id });
   }
   if (hosted.length === 0) return root;
   const pending = new Set(hosted.map((position) => position.id));
@@ -166,7 +166,7 @@ function collectIdPositions(root: unknown): Set<string> {
       return;
     }
     const record = value as Record<string, unknown>;
-    if (isDocFieldCapability(record)) positions.add(`${pointer}/rowId`);
+    if (capability(record, "docField")) positions.add(`${pointer}/rowId`);
     if (typeof record._id === "string") positions.add(`${pointer}/_id`);
     for (const [key, child] of Object.entries(record)) {
       walk(child, `${pointer}/${pointerPart(key)}`);
@@ -309,14 +309,14 @@ export async function outputAgrees(
   for (const member of disclosure.members) {
     if (
       !outputIds.has(member) &&
-      !(await isOptimisticRow(store, tableFromId(member), member, crdtFields))
+      !(await optimistic(store, tableFromId(member) ?? "", member, crdtFields))
     ) {
       return false;
     }
   }
   for (const id of outputIds) {
     if (disclosure.members.has(id)) continue;
-    if (!(await isOptimisticRow(store, tableFromId(id), id, crdtFields))) return false;
+    if (!(await optimistic(store, tableFromId(id) ?? "", id, crdtFields))) return false;
   }
   return true;
 }
@@ -329,12 +329,12 @@ export async function hasLocalOptimism(
 ): Promise<boolean> {
   if (disclosure.deletedMembers.size > 0) return true;
   for (const id of outputIds) {
-    if (await isOptimisticRow(store, tableFromId(id), id, crdtFields)) return true;
+    if (await optimistic(store, tableFromId(id) ?? "", id, crdtFields)) return true;
   }
   return false;
 }
 
-async function isOptimisticRow(
+async function optimistic(
   store: RuntimeStorageReader,
   table: string,
   id: string,

@@ -1,5 +1,6 @@
 import { EmbeddedUnsupportedError } from "../lib/error";
-import type { DiagnosticEventListener } from "./events";
+import type { Core } from "./core";
+import type { DiagnosticEvent, DiagnosticEventListener } from "./events";
 import type { RuntimeStorageWriter, ScheduleSurface, ScheduledJob } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import { decode, encode, normalizeCopy } from "./codec";
@@ -32,6 +33,19 @@ type SchedulerStore = Pick<RuntimeStorageWriter, "clock"> & {
   readonly schedule?: Pick<ScheduleSurface, "write" | "cancel">;
 };
 
+export interface SchedulerHost {
+  readonly store: SchedulerStore;
+  readonly remoteEnabled: boolean;
+  emit(this: void, event: DiagnosticEvent): void;
+}
+
+export interface SchedulerOptions {
+  wake?: SchedulerPump["wake"];
+  pending?: Array<() => Promise<void>>;
+  scheduled?: string[];
+  pendingRows?: ScheduledJob[];
+}
+
 type SchedulerTimer = ReturnType<typeof setTimeout> & { unref?(): void };
 
 const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
@@ -58,15 +72,12 @@ function scheduleArgs(args: Record<string, unknown>): Record<string, unknown> {
 }
 
 export function createSchedulerService(
-  store: SchedulerStore,
-  emit: DiagnosticEventListener,
+  host: SchedulerHost,
   calls: RuntimeCalls | undefined,
-  remoteActionRuntime: boolean,
-  wake: SchedulerPump["wake"] = () => undefined,
-  pending?: Array<() => Promise<void>>,
-  scheduled?: string[],
-  pendingRows?: ScheduledJob[],
+  options: SchedulerOptions = {},
 ): SchedulerService {
+  const { store, emit } = host;
+  const { pending, scheduled, pendingRows, wake = () => undefined } = options;
   const insert = async (
     delayOrTime: number,
     ref: FunctionReference,
@@ -82,7 +93,7 @@ export function createSchedulerService(
     }
     const now = scheduleTime(store);
     const kind = await calls.kind(ref);
-    if (kind === "action" && !remoteActionRuntime) {
+    if (kind === "action" && !host.remoteEnabled) {
       throw new EmbeddedUnsupportedError(
         "Scheduled actions are unsupported without a remote action runtime.",
       );
@@ -137,11 +148,8 @@ export function createSchedulerService(
   };
 }
 
-export function createSchedulerPump(
-  store: RuntimeStorageWriter,
-  calls: RuntimeCalls,
-  emit: DiagnosticEventListener,
-): SchedulerPump {
+export function createSchedulerPump(core: Core, calls: RuntimeCalls): SchedulerPump {
+  const { store, emit } = core;
   const service = fullStore(store);
   if (!service.schedule) return { stop: () => undefined, wake: () => undefined };
   let running = false;

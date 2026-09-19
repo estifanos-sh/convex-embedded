@@ -3,7 +3,7 @@ import { convexToJson, type JSONValue, type Value } from "convex/values";
 import { canonicalJson } from "../lib/hash";
 import type { RemoteSubscription, RuntimeStorageWriter } from "../storage/types";
 import { tableFromId } from "./doc";
-import { isPageCursor, pageCursorBoundary } from "./query";
+import { pageCursor, pageCursorBoundary } from "./query";
 
 export async function hostedPullArgs(
   store: RuntimeStorageWriter,
@@ -73,11 +73,10 @@ function paginationCursors(value: unknown, path = ""): Array<{ path: string; val
   }
   if (value === null || typeof value !== "object") return [];
   const record = value as Record<string, unknown>;
+  const cursor = pageCursor(record.cursor);
   const found =
-    typeof record.cursor === "string" &&
-    isPageCursor(record.cursor) &&
-    typeof record.numItems === "number"
-      ? [{ path: `${path}/cursor`, value: record.cursor }]
+    cursor !== undefined && typeof record.numItems === "number"
+      ? [{ path: `${path}/cursor`, value: cursor }]
       : [];
   return [
     ...found,

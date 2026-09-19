@@ -60,7 +60,7 @@ export function emitDeletes(
     type: "data",
     docWrites: [],
   });
-  const storageDeletes = deletes.filter((change) => isStorageTable(change.table));
+  const storageDeletes = deletes.filter((change) => STORAGE_TABLES.has(change.table));
   if (storageDeletes.length) {
     emit({ at, deletes: storageDeletes, type: "storage", docWrites: [] });
   }
@@ -95,8 +95,8 @@ export function emitCommit(
     docWrites,
   };
   emit(event);
-  const storageUpserts = docWrites.filter((change) => isStorageTable(change.table));
-  const storageDeletes = deletes.filter((change) => isStorageTable(change.table));
+  const storageUpserts = docWrites.filter((change) => STORAGE_TABLES.has(change.table));
+  const storageDeletes = deletes.filter((change) => STORAGE_TABLES.has(change.table));
   if (storageUpserts.length || storageDeletes.length) {
     emit({
       at: event.at,
@@ -117,9 +117,7 @@ export function emitCommit(
   }
 }
 
-function isStorageTable(table: string): boolean {
-  return table === "_storage" || table === "_pending_uploads" || table === "_id_mappings";
-}
+const STORAGE_TABLES = new Set(["_storage", "_pending_uploads", "_id_mappings"]);
 
 export function emitFileStore(emit: DiagnosticEventListener, metadata: FileMetadata): void {
   const now = metadata.updatedTime;

@@ -1,9 +1,9 @@
 import { compareValues, ConvexError, convexToJson, jsonToConvex } from "convex/values";
 import type { JSONValue, Value } from "convex/values";
-import { hasPendingCommitTs, isPendingCommitTs, markPendingTree } from "./pending";
-import { isPendingCommitTsColumn } from "../storage/types";
+import { commitTsPlaceholder, hasPendingCommitTs, markPendingTree } from "./pending";
+import { pendingColumn } from "../storage/types";
 
-const normalized = new WeakSet<object>();
+const normalizedTrees = new WeakSet<object>();
 const shareableNormalized = new WeakSet<object>();
 
 const MAX_FIELD_NAME_LENGTH = 1024;
@@ -28,7 +28,7 @@ export interface FrozenNormalizedTree {
 }
 
 export function encode(value: unknown): string {
-  const ready = isNormalized(value) ? value : normalizeCopy(value);
+  const ready = normalized(value) ? value : normalizeCopy(value);
   return JSON.stringify(convexToJson(ready as Value));
 }
 
@@ -70,27 +70,27 @@ export function decodeError(encoded: string): Error {
   return error;
 }
 
-export function isNormalized(value: unknown): boolean {
+export function normalized(value: unknown): boolean {
   if (value === null) return true;
-  if (isPendingCommitTs(value)) return true;
+  if (value === commitTsPlaceholder) return true;
   if (typeof value !== "object") return typeof value !== "bigint";
-  return normalized.has(value);
+  return normalizedTrees.has(value);
 }
 
 export function normalizeCopy(value: unknown): unknown {
-  if (isShareableNormalized(value)) return value;
+  if (typeof value === "object" && value !== null && shareableNormalized.has(value)) return value;
   const out = normalizeCopyInner(value, true, "value", 0);
   return markNormalized(out);
 }
 
 function markNormalized<T>(value: T): T {
-  if (typeof value === "object" && value !== null) normalized.add(value);
+  if (typeof value === "object" && value !== null) normalizedTrees.add(value);
   return value;
 }
 
 export function freezeNormalizedTree(value: unknown): boolean {
   if (value === null || typeof value !== "object") return true;
-  if (isPendingCommitTs(value)) return true;
+  if (value === commitTsPlaceholder) return true;
   markNormalized(value);
   if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return false;
   let shareable = true;
@@ -140,7 +140,7 @@ function estimateFrozenBytes(value: unknown): number {
     default:
       return 16;
   }
-  if (isPendingCommitTs(value)) return 16;
+  if (value === commitTsPlaceholder) return 16;
   if (value instanceof ArrayBuffer) {
     markNormalized(value);
     subtreeShareable = false;
@@ -174,10 +174,6 @@ function freezeNormalizedObjectWithEstimate(value: object): number {
   return bytes;
 }
 
-function isShareableNormalized(value: unknown): boolean {
-  return typeof value === "object" && value !== null && shareableNormalized.has(value);
-}
-
 function normalizeCopyInner(
   value: unknown,
   topLevel: boolean,
@@ -186,7 +182,7 @@ function normalizeCopyInner(
 ): unknown {
   if (value === undefined) return topLevel ? null : undefined;
   if (value === null) return null;
-  if (isPendingCommitTs(value)) return value;
+  if (value === commitTsPlaceholder) return value;
   switch (typeof value) {
     case "string":
       assertWellFormed(value, path);
@@ -228,11 +224,12 @@ function normalizeCopyInner(
     });
     return markPendingTree(markNormalized(out), pending);
   }
-  if (!isSimpleObject(value)) throw new Error(`${path} must be a plain Convex object`);
+  const object = record(value);
+  if (!object) throw new Error(`${path} must be a plain Convex object`);
 
   const out: Record<string, unknown> = {};
   let pending = false;
-  forEachObjectField(value, path, (key, v) => {
+  forEachObjectField(object, path, (key, v) => {
     const normalized = normalizeCopyInner(v, false, `${path}.${key}`, depth + 1);
     pending ||= hasPendingCommitTs(normalized);
     out[key] = normalized;
@@ -241,7 +238,7 @@ function normalizeCopyInner(
 }
 
 export function assertValueWalk(value: unknown, path: string): void {
-  if (isNormalized(value)) return;
+  if (normalized(value)) return;
   assertValueInner(value, true, path, 0);
 }
 
@@ -251,7 +248,7 @@ function assertValueInner(value: unknown, topLevel: boolean, path: string, depth
     return;
   }
   if (value === null) return;
-  if (isPendingCommitTs(value)) return;
+  if (value === commitTsPlaceholder) return;
   switch (typeof value) {
     case "string":
       assertWellFormed(value, path);
@@ -285,8 +282,9 @@ function assertValueInner(value: unknown, topLevel: boolean, path: string, depth
     });
     return;
   }
-  if (!isSimpleObject(value)) throw new Error(`${path} must be a plain Convex object`);
-  forEachObjectField(value, path, (key, v) => {
+  const object = record(value);
+  if (!object) throw new Error(`${path} must be a plain Convex object`);
+  forEachObjectField(object, path, (key, v) => {
     assertValueInner(v, false, `${path}.${key}`, depth + 1);
   });
 }
@@ -370,7 +368,7 @@ export function cloneTree<T>(value: T): T {
 
 function cloneTreeInner(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
-  if (isPendingCommitTs(value)) return value;
+  if (value === commitTsPlaceholder) return value;
   if (value instanceof ArrayBuffer) return markNormalized(value.slice(0));
   if (Array.isArray(value)) {
     const out = value.map(cloneTreeInner);
@@ -387,8 +385,8 @@ function cloneTreeInner(value: unknown): unknown {
 }
 
 export function normalizeObject(value: Record<string, unknown>): Record<string, unknown> {
-  const out = normalizeCopy(value);
-  if (!isSimpleObject(out)) throw new Error("expected a Convex object");
+  const out = record(normalizeCopy(value));
+  if (!out) throw new Error("expected a Convex object");
   return out;
 }
 
@@ -397,8 +395,8 @@ export function equals(a: unknown, b: unknown): boolean {
 }
 
 export function compare(a: unknown, b: unknown): number {
-  const aPending = isPendingCommitTs(a) || isPendingCommitTsColumn(a as never);
-  const bPending = isPendingCommitTs(b) || isPendingCommitTsColumn(b as never);
+  const aPending = a === commitTsPlaceholder || pendingColumn(a as never) !== undefined;
+  const bPending = b === commitTsPlaceholder || pendingColumn(b as never) !== undefined;
   const maxInt64 = (1n << 63n) - 1n;
   if (aPending) {
     if (bPending) return 0;
@@ -412,10 +410,13 @@ export function compare(a: unknown, b: unknown): number {
   return compareValues(a as Value | undefined, b as Value | undefined);
 }
 
-export function isSimpleObject(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== "object" || value === null) return false;
+/** The value as a plain object, or `undefined` for anything with another prototype. */
+export function record(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== "object" || value === null) return undefined;
   const prototype = Object.getPrototypeOf(value) as { constructor?: { name?: string } } | null;
-  return (
-    prototype === null || prototype === Object.prototype || prototype.constructor?.name === "Object"
-  );
+  return prototype === null ||
+    prototype === Object.prototype ||
+    prototype.constructor?.name === "Object"
+    ? (value as Record<string, unknown>)
+    : undefined;
 }

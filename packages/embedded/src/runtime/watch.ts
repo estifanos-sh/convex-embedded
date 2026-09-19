@@ -5,12 +5,7 @@ import { canonicalJson, resultCacheKey } from "../lib/hash";
 import { errorMessage } from "../lib/error";
 import { getTimerTime } from "../lib/time";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import type {
-  RemoteScope,
-  RemoteSubscription,
-  RuntimeStorageWriter,
-  StoreSchema,
-} from "../storage/types";
+import type { RemoteScope, RemoteSubscription } from "../storage/types";
 import {
   createReadAuthority,
   gateDesyncReport,
@@ -19,31 +14,27 @@ import {
   readDisclosure,
   reconstruct,
   UnattributableIdError,
-  type CrdtFieldsByTable,
   type ReadAuthority,
 } from "./cache";
 import { callSafely } from "./call";
+import { Change } from "./change";
 import { equals, normalizeCopy } from "./codec";
 import { invalidationKey } from "./components";
-import type { DiagnosticEvent } from "./events";
+import type { Core, InvalidationKey, Stop } from "./core";
+import type { RawDoc } from "./doc";
+import type { QueryExecutor } from "./execute";
 import type { FunctionReference } from "./functions";
 import type { ReadTracker } from "./query";
-import {
-  idPathsForArgs,
-  resolveFunctionAddress,
-  type FunctionRegistry,
-  type RuntimeScope,
-} from "./registry";
+import { idPathsForArgs, resolveFunctionAddress, type RuntimeScope } from "./registry";
 import { functionName } from "./service";
 import { compareSubscription, hostedPullArgs } from "./subscription";
 
-export type InvalidationKey = string;
 export type OnUpdateCallback = (value: unknown, info?: WatchUpdateInfo) => void;
 export interface WatchUpdateInfo {
   changedDocIds?: Set<string>;
 }
 export type OnUpdateErrorCallback = (error: unknown) => void;
-export type StopOnUpdate = () => void;
+export type StopOnUpdate = Stop;
 
 export interface WatchOptions {
   allowInternal?: boolean;
@@ -52,53 +43,19 @@ export interface WatchOptions {
   remoteScope?: boolean | (() => boolean);
 }
 
-export interface PendingNotification {
-  dataOnlyDocIds: Map<InvalidationKey, Set<string>>;
-  tables: Set<InvalidationKey>;
-}
-
-export interface WatchCacheCounters {
-  cacheEntries: Set<string>;
-  cacheServes: number;
-  cacheMisses: number;
-  foreignEvaluations: number;
-}
-
-export interface WatchPorts {
-  allTables: ReadonlySet<InvalidationKey>;
-  cacheCounters: WatchCacheCounters;
-  crdtFieldsByTable: CrdtFieldsByTable;
-  deferNotify(this: void, run: () => void): void;
-  emit(this: void, event: DiagnosticEvent): void;
-  moduleGraphHash: string;
-  registry: FunctionRegistry;
-  remoteEnabled: boolean;
-  replicatedTables: readonly string[];
-  rootScope: RuntimeScope;
-  runQuery(
+export interface Watch {
+  readonly size: number;
+  open(
     this: void,
-    ref: FunctionReference,
-    args: Record<string, unknown>,
-    tracker: ReadTracker,
-    options: WatchOptions,
-  ): Promise<unknown>;
-  runSpan<T>(this: void, name: string, run: () => Promise<T>): Promise<T>;
-  store: RuntimeStorageWriter;
-  storeSchema: StoreSchema;
-}
-
-export interface WatchRegistry {
-  invalidate(notification: PendingNotification): void;
-  onUpdate(
     ref: FunctionReference,
     args: Record<string, unknown>,
     callback: OnUpdateCallback,
     onError?: OnUpdateErrorCallback,
     options?: WatchOptions,
-  ): StopOnUpdate;
-  publishRemoteScope(): Promise<void>;
-  rerunResults(keys: string[]): void;
-  size(): number;
+  ): Stop;
+  invalidate(this: void, change: Change): void;
+  publish(this: void): Promise<void>;
+  rerun(this: void, keys: string[]): void;
 }
 
 interface Subscriber {
@@ -106,98 +63,167 @@ interface Subscriber {
   onError: OnUpdateErrorCallback | undefined;
 }
 
-interface Watcher {
-  key: string;
-  ref: FunctionReference;
-  args: Record<string, unknown>;
-  options: WatchOptions;
-  remoteScope: () => boolean;
-  subscribers: Set<Subscriber>;
-  tables: Set<InvalidationKey>;
-  pendingTables: Set<InvalidationKey> | null;
-  dirty: boolean;
-  missed: boolean;
+type Matcher = (doc: RawDoc) => boolean;
+
+/**
+ * The read set one evaluation of a watched query produced, keyed by invalidation key. A table
+ * read wholesale reruns on any row of it; a point read reruns on that row; an index-bounded scan
+ * reruns when a written row's after image falls inside its bounds.
+ */
+class Reads implements ReadTracker {
+  readonly whole = new Set<InvalidationKey>();
+  readonly docs = new Map<InvalidationKey, Set<string>>();
+  readonly scans = new Map<InvalidationKey, Matcher[]>();
+  authority: ReadAuthority | undefined;
+
+  table(key: InvalidationKey): void {
+    this.whole.add(key);
+  }
+
+  doc(key: InvalidationKey, id: string): void {
+    let ids = this.docs.get(key);
+    if (!ids) {
+      ids = new Set();
+      this.docs.set(key, ids);
+    }
+    ids.add(id);
+  }
+
+  scan(key: InvalidationKey, match: Matcher): void {
+    let matchers = this.scans.get(key);
+    if (!matchers) {
+      matchers = [];
+      this.scans.set(key, matchers);
+    }
+    matchers.push(match);
+  }
+
+  get tables(): Set<InvalidationKey> {
+    return new Set([...this.whole, ...this.docs.keys(), ...this.scans.keys()]);
+  }
+
+  touches(key: InvalidationKey): boolean {
+    return this.whole.has(key) || this.docs.has(key) || this.scans.has(key);
+  }
+
+  hit(change: Change): boolean {
+    for (const key of change.tables) if (this.touches(key)) return true;
+    for (const [key, rows] of change.rows) {
+      if (this.whole.has(key)) return true;
+      const ids = this.docs.get(key);
+      const matchers = this.scans.get(key);
+      if (ids === undefined && matchers === undefined) continue;
+      for (const [id, doc] of rows) {
+        if (ids?.has(id)) return true;
+        if (doc !== undefined && matchers?.some((match) => match(doc))) return true;
+      }
+    }
+    return false;
+  }
+
+  /** The changed rows this read set already held, or `undefined` when the result's shape may move. */
+  changed(change: Change): Set<string> | undefined {
+    for (const key of change.tables) if (this.touches(key)) return undefined;
+    let out: Set<string> | undefined;
+    for (const [key, rows] of change.rows) {
+      if (this.whole.has(key)) return undefined;
+      const ids = this.docs.get(key);
+      const matchers = this.scans.get(key);
+      for (const [id, doc] of rows) {
+        if (ids?.has(id)) {
+          out ??= new Set();
+          out.add(id);
+        } else if (doc !== undefined && matchers?.some((match) => match(doc))) return undefined;
+      }
+    }
+    return out;
+  }
+}
+
+class Watcher {
+  readonly subscribers: Set<Subscriber>;
+  reads = new Reads();
+  pending: Reads | null = null;
+  dirty = false;
+  missed = false;
   last: { kind: "value"; value: unknown } | { kind: "error"; error: unknown } | undefined;
   coveredMemo: string | undefined;
   unresolved?: { key: string; skeletonHash: string; reported: boolean };
-  readDocIds: Set<string>;
+
+  constructor(
+    readonly key: string,
+    readonly ref: FunctionReference,
+    readonly args: Record<string, unknown>,
+    readonly options: WatchOptions,
+    readonly remoteScope: () => boolean,
+    subscriber: Subscriber,
+  ) {
+    this.subscribers = new Set([subscriber]);
+  }
+
+  // A rerun in flight has an incomplete read set, so any touched table counts as a hit.
+  hit(change: Change): boolean {
+    if (this.pending === null) return this.reads.hit(change);
+    for (const key of change.tables) if (this.pending.touches(key)) return true;
+    for (const key of change.rows.keys()) if (this.pending.touches(key)) return true;
+    return false;
+  }
 }
 
-export function createWatchRegistry(ports: WatchPorts): WatchRegistry {
-  const {
-    allTables,
-    cacheCounters,
-    crdtFieldsByTable,
-    deferNotify,
-    emit,
-    moduleGraphHash,
-    registry,
-    remoteEnabled,
-    replicatedTables,
-    rootScope,
-    runQuery,
-    runSpan,
-    store,
-    storeSchema,
-  } = ports;
+export function createWatch(core: Core, query: QueryExecutor): Watch {
+  const { store } = core;
   const watchers = new Map<string, Watcher>();
   let notifyQueued = false;
-  let pendingNotify = emptyPendingNotification();
+  let pendingChange = new Change();
   let remoteScopeKey: string | null = null;
   let remoteScopeVersion = 0;
   let remoteScopePublish: Promise<void> | null = null;
   let remoteScopeQueued = false;
 
-  const rerun = (watcher: Watcher, notification?: PendingNotification): void => {
+  const rerun = (watcher: Watcher, change?: Change): void => {
     if (!watchers.has(watcher.key)) return;
-    if (watcher.pendingTables) {
+    if (watcher.pending) {
       watcher.dirty = true;
       return;
     }
-    void runSpan("watch.rerun", async () => {
-      let tables = new Set<InvalidationKey>();
-      let readDocIds = new Set<string>();
+    void core.span("watch.rerun", async () => {
+      let reads = new Reads();
       try {
         do {
           watcher.dirty = false;
           watcher.missed = false;
-          tables = new Set<InvalidationKey>();
-          readDocIds = new Set<string>();
-          watcher.pendingTables = tables;
-          const authority: ReadAuthority | undefined =
-            store.remote !== undefined && watcher.remoteScope() ? createReadAuthority() : undefined;
+          reads = new Reads();
+          watcher.pending = reads;
+          if (store.remote !== undefined && watcher.remoteScope()) {
+            reads.authority = createReadAuthority();
+          }
           try {
-            const value = await runQuery(
-              watcher.ref,
-              watcher.args,
-              {
-                doc: (id) => readDocIds.add(id),
-                table: (table) => tables.add(table),
-                ...(authority === undefined ? {} : { authority }),
-              },
-              watcher.options,
-            );
+            const value = await query.run(watcher.ref, watcher.args, {
+              ...watcher.options,
+              tracker: reads,
+            });
             if (!watchers.has(watcher.key)) return;
-            const served = await serveWatch(watcher, value, authority);
-            const changedDocIds = changedDocIdsForWatcher(watcher, notification);
-            notification = undefined;
-            watcher.tables = tables;
-            watcher.readDocIds = readDocIds;
-            void publishRemoteScope();
+            const served = await serve(watcher, value, reads.authority);
+            const changedDocIds =
+              change && !watcher.dirty ? watcher.reads.changed(change) : undefined;
+            change = undefined;
+            watcher.reads = reads;
+            void publish();
             if (watcher.last?.kind !== "value" || !equals(watcher.last.value, served.value)) {
               watcher.last = { kind: "value", value: served.value };
-              if (served.cache) emitCacheServe(tables);
+              if (served.cache) emitCacheServe(reads.tables);
               for (const subscriber of watcher.subscribers) {
                 callSafely(() => subscriber.callback(served.value, { changedDocIds }));
               }
             }
           } finally {
-            watcher.pendingTables = null;
+            watcher.pending = null;
           }
         } while (watcher.dirty && watchers.has(watcher.key));
       } catch (error) {
         if (!watchers.has(watcher.key)) return;
-        watcher.tables = tables.size ? tables : new Set(allTables);
+        if (reads.tables.size === 0) for (const key of core.tables) reads.table(key);
+        watcher.reads = reads;
         watcher.last = { kind: "error", error };
         for (const subscriber of watcher.subscribers) {
           if (subscriber.onError) callSafely(() => subscriber.onError?.(error));
@@ -207,42 +233,42 @@ export function createWatchRegistry(ports: WatchPorts): WatchRegistry {
     });
   };
 
-  const notify = (notification: PendingNotification): void => {
+  const notify = (change: Change): void => {
     for (const watcher of watchers.values()) {
-      if (isWatcherInvalidated(watcher, notification)) rerun(watcher, notification);
-      else if (watcher.pendingTables) watcher.missed = true;
+      if (watcher.hit(change)) rerun(watcher, change);
+      else if (watcher.pending) watcher.missed = true;
     }
   };
 
-  const flushNotify = (): void => {
+  const flush = (): void => {
     notifyQueued = false;
-    const notification = pendingNotify;
-    pendingNotify = emptyPendingNotification();
-    if (!watchers.size || isPendingNotificationEmpty(notification)) return;
-    void runSpan("watch.notify", async () => notify(notification));
+    const change = pendingChange;
+    pendingChange = new Change();
+    if (!watchers.size || change.empty) return;
+    void core.span("watch.notify", async () => notify(change));
   };
 
-  const invalidate = (notification: PendingNotification): void => {
-    if (isPendingNotificationEmpty(notification)) return;
-    mergePendingNotification(pendingNotify, notification);
+  const invalidate = (change: Change): void => {
+    if (change.empty) return;
+    pendingChange.add(change);
     if (notifyQueued) return;
     notifyQueued = true;
     try {
-      deferNotify(flushNotify);
+      core.defer(flush);
     } catch {
-      queueMicrotask(flushNotify);
+      queueMicrotask(flush);
     }
   };
 
-  const currentIdentityKey = async (): Promise<string> =>
+  const identityKey = async (): Promise<string> =>
     (await store.identity?.read())?.identityKey ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
 
-  const subscriptionDescriptor = async (
+  const descriptor = async (
     watcher: Watcher,
-    knownIdentity: string,
+    identity: string,
   ): Promise<({ fn: string; resultCacheKey: string } & RemoteSubscription) | undefined> => {
-    const resolved = resolveFunctionAddress(watcher.ref, rootScope);
-    const watched = await registry.resolve(resolved.scope, resolved.name);
+    const resolved = resolveFunctionAddress(watcher.ref, core.scope);
+    const watched = await core.registry.resolve(resolved.scope, resolved.name);
     if (watched.placement === "local") return undefined;
     const subscription = await hostedPullArgs(
       store,
@@ -257,15 +283,15 @@ export function createWatchRegistry(ports: WatchPorts): WatchRegistry {
       resultCacheKey: await resultCacheKey({
         functionPath: fn,
         argsKey: canonicalJson(subscription.args),
-        identity: knownIdentity,
-        schemaHash: storeSchema.hash ?? "local",
-        moduleGraphHash,
+        identity,
+        schemaHash: core.schema.hash ?? "local",
+        moduleGraphHash: core.moduleGraphHash,
       }),
     };
   };
 
   const emitRemoteError = (error: unknown): void => {
-    emit({
+    core.emit({
       at: getTimerTime(),
       attempt: 0,
       error: errorMessage(error),
@@ -274,27 +300,25 @@ export function createWatchRegistry(ports: WatchPorts): WatchRegistry {
     });
   };
 
-  const describeWatcher = (watcher: Watcher, identity: string) =>
-    subscriptionDescriptor(watcher, identity).catch((error: unknown) => {
+  const describe = (watcher: Watcher, identity: string) =>
+    descriptor(watcher, identity).catch((error: unknown) => {
       emitRemoteError(error);
       return undefined;
     });
 
-  const remoteScopeIsIdle = (): boolean =>
-    !remoteEnabled &&
+  const remoteScopeIdle = (): boolean =>
+    !core.remoteEnabled &&
     remoteScopeKey === null &&
     ![...watchers.values()].some((watcher) => watcher.remoteScope());
 
-  const publishRemoteScopeOnce = async (): Promise<void> => {
+  const publishOnce = async (): Promise<void> => {
     const remote = store.remote;
-    if (remote === undefined || remoteScopeIsIdle()) return;
+    if (remote === undefined || remoteScopeIdle()) return;
     const version = ++remoteScopeVersion;
     try {
-      const scopeWatchers = [...watchers.values()].filter((watcher) => watcher.remoteScope());
-      const identity = await currentIdentityKey();
-      const resolved = await Promise.all(
-        scopeWatchers.map((watcher) => describeWatcher(watcher, identity)),
-      );
+      const scoped = [...watchers.values()].filter((watcher) => watcher.remoteScope());
+      const identity = await identityKey();
+      const resolved = await Promise.all(scoped.map((watcher) => describe(watcher, identity)));
       if (version !== remoteScopeVersion) return;
       const unique = new Map<string, NonNullable<(typeof resolved)[number]>>();
       for (const subscription of resolved) {
@@ -315,7 +339,7 @@ export function createWatchRegistry(ports: WatchPorts): WatchRegistry {
     }
   };
 
-  const publishRemoteScope = (): Promise<void> => {
+  const publish = (): Promise<void> => {
     if (remoteScopePublish) {
       remoteScopeQueued = true;
       return remoteScopePublish;
@@ -323,17 +347,17 @@ export function createWatchRegistry(ports: WatchPorts): WatchRegistry {
     const drain = async (): Promise<void> => {
       do {
         remoteScopeQueued = false;
-        await publishRemoteScopeOnce();
+        await publishOnce();
       } while (remoteScopeQueued);
     };
-    const publish = drain().finally(() => {
-      if (remoteScopePublish === publish) remoteScopePublish = null;
+    const running = drain().finally(() => {
+      if (remoteScopePublish === running) remoteScopePublish = null;
     });
-    remoteScopePublish = publish;
-    return publish;
+    remoteScopePublish = running;
+    return running;
   };
 
-  const serveWatch = async (
+  const serve = async (
     watcher: Watcher,
     value: unknown,
     authority: ReadAuthority | undefined,
@@ -342,33 +366,33 @@ export function createWatchRegistry(ports: WatchPorts): WatchRegistry {
     if (watcher.coveredMemo !== undefined && !authority.foreign && authority.misses.size === 0) {
       return { value, cache: false };
     }
-    const identity = await currentIdentityKey();
-    const key = (await describeWatcher(watcher, identity))?.resultCacheKey;
+    const identity = await identityKey();
+    const key = (await describe(watcher, identity))?.resultCacheKey;
     const entry = key === undefined ? undefined : await store.result?.read(key);
     if (!entry) {
       if (authority.foreign || authority.misses.size > 0) {
-        cacheCounters.foreignEvaluations += 1;
-        cacheCounters.cacheMisses += 1;
+        core.cache.foreign += 1;
+        core.cache.misses += 1;
       }
       return { value, cache: false };
     }
     const disclosure = await readDisclosure(entry, store);
     const foreign =
       authority.foreign || [...authority.misses].some((id) => !disclosure.deletedMembers.has(id));
-    if (foreign) cacheCounters.foreignEvaluations += 1;
+    if (foreign) core.cache.foreign += 1;
     watcher.coveredMemo =
       disclosure.members.size > 0 && disclosure.covered ? entry.skeletonHash : undefined;
-    const outputIds = collectVisibleDocIds(value);
+    const outputIds = visibleDocIds(value);
     const stands = disclosure.covered ? outputAgrees : hasLocalOptimism;
-    const defer = foreign || !(await stands(disclosure, outputIds, store, crdtFieldsByTable));
+    const defer = foreign || !(await stands(disclosure, outputIds, store, core.crdtFields));
     if (!defer) return { value, cache: false };
-    cacheCounters.cacheEntries.add(entry.key);
-    cacheCounters.cacheServes += 1;
+    core.cache.entries.add(entry.key);
+    core.cache.serves += 1;
     try {
-      const resolved = resolveFunctionAddress(watcher.ref, rootScope);
-      const watched = await registry.resolve(resolved.scope, resolved.name);
+      const resolved = resolveFunctionAddress(watcher.ref, core.scope);
+      const watched = await core.registry.resolve(resolved.scope, resolved.name);
       const reconstructed = await reconstruct(entry, store, {
-        tables: replicatedTables,
+        tables: core.replicated,
         returns: watched.returns ?? watched.returnsJson,
       });
       watcher.unresolved = undefined;
@@ -376,7 +400,7 @@ export function createWatchRegistry(ports: WatchPorts): WatchRegistry {
     } catch (error) {
       if (error instanceof UnattributableIdError) return { value, cache: false };
       if (!gateDesyncReport(watcher, entry)) return { value, cache: false };
-      emit({
+      core.emit({
         at: getTimerTime(),
         attempt: 0,
         error: `EMBEDDED_DESYNC: ${errorMessage(error)}`,
@@ -388,7 +412,7 @@ export function createWatchRegistry(ports: WatchPorts): WatchRegistry {
   };
 
   const emitCacheServe = (tables: Set<InvalidationKey>): void => {
-    emit({
+    core.emit({
       at: getTimerTime(),
       changedTables: [...tables],
       deletes: [],
@@ -398,32 +422,30 @@ export function createWatchRegistry(ports: WatchPorts): WatchRegistry {
     });
   };
 
-  async function rerunResultWatchers(keys: string[]): Promise<void> {
+  async function rerunResults(keys: string[]): Promise<void> {
     if (!keys.length) return;
     const wanted = new Set(keys);
     const remoteWatchers = [...watchers.values()].filter((watcher) => watcher.remoteScope());
     if (!remoteWatchers.length) return;
-    const identity = await currentIdentityKey();
+    const identity = await identityKey();
     await Promise.all(
       remoteWatchers.map(async (watcher) => {
         if (!watchers.has(watcher.key)) return;
-        const key = (await describeWatcher(watcher, identity))?.resultCacheKey;
+        const key = (await describe(watcher, identity))?.resultCacheKey;
         if (key !== undefined && wanted.has(key)) rerun(watcher);
       }),
     );
   }
 
-  async function deleteWatchResult(watcher: Watcher): Promise<void> {
+  async function deleteResult(watcher: Watcher): Promise<void> {
     if (store.remote === undefined || !watcher.remoteScope() || store.result === undefined) return;
     try {
-      const identity = await currentIdentityKey();
-      const key = (await subscriptionDescriptor(watcher, identity))?.resultCacheKey;
+      const identity = await identityKey();
+      const key = (await descriptor(watcher, identity))?.resultCacheKey;
       if (key === undefined || watchers.has(watcher.key)) return;
       const live = await Promise.all(
         [...watchers.values()].map(async (other) =>
-          other.remoteScope()
-            ? (await subscriptionDescriptor(other, identity))?.resultCacheKey
-            : undefined,
+          other.remoteScope() ? (await descriptor(other, identity))?.resultCacheKey : undefined,
         ),
       );
       if (live.includes(key)) return;
@@ -432,12 +454,14 @@ export function createWatchRegistry(ports: WatchPorts): WatchRegistry {
   }
 
   return {
+    get size() {
+      return watchers.size;
+    },
     invalidate,
-    onUpdate(ref, args, callback, onError, options = {}) {
+    open(ref, args, callback, onError, options = {}) {
       const detached = normalizeCopy(args) as Record<string, unknown>;
       const key = watchKey(functionName(ref), { ...detached, __auth: options.auth ?? null });
       const subscriber: Subscriber = { callback, onError };
-      const remoteScope = remoteScopePredicate(options.remoteScope, remoteEnabled);
       let watcher = watchers.get(key);
       if (watcher) {
         watcher.subscribers.add(subscriber);
@@ -451,21 +475,14 @@ export function createWatchRegistry(ports: WatchPorts): WatchRegistry {
           });
         }
       } else {
-        watcher = {
+        watcher = new Watcher(
           key,
           ref,
-          args: detached,
+          detached,
           options,
-          remoteScope,
-          subscribers: new Set([subscriber]),
-          tables: new Set(),
-          pendingTables: null,
-          dirty: false,
-          missed: false,
-          last: undefined,
-          coveredMemo: undefined,
-          readDocIds: new Set(),
-        };
+          remoteScopePredicate(options.remoteScope, core.remoteEnabled),
+          subscriber,
+        );
         watchers.set(key, watcher);
         rerun(watcher);
       }
@@ -473,16 +490,15 @@ export function createWatchRegistry(ports: WatchPorts): WatchRegistry {
         watcher.subscribers.delete(subscriber);
         if (!watcher.subscribers.size) {
           watchers.delete(key);
-          void deleteWatchResult(watcher);
-          void publishRemoteScope();
+          void deleteResult(watcher);
+          void publish();
         }
       };
     },
-    publishRemoteScope,
-    rerunResults(keys) {
-      void rerunResultWatchers(keys);
+    publish,
+    rerun(keys) {
+      void rerunResults(keys);
     },
-    size: () => watchers.size,
   };
 }
 
@@ -498,65 +514,7 @@ function remoteScopePredicate(
   return () => remoteScope ?? hosted;
 }
 
-function emptyPendingNotification(): PendingNotification {
-  return { dataOnlyDocIds: new Map(), tables: new Set() };
-}
-
-function isPendingNotificationEmpty(notification: PendingNotification): boolean {
-  return notification.tables.size === 0 && notification.dataOnlyDocIds.size === 0;
-}
-
-function mergePendingNotification(target: PendingNotification, source: PendingNotification): void {
-  for (const table of source.tables) {
-    target.tables.add(table);
-    target.dataOnlyDocIds.delete(table);
-  }
-  for (const [table, ids] of source.dataOnlyDocIds) {
-    if (target.tables.has(table)) continue;
-    let targetIds = target.dataOnlyDocIds.get(table);
-    if (!targetIds) {
-      targetIds = new Set<string>();
-      target.dataOnlyDocIds.set(table, targetIds);
-    }
-    for (const id of ids) targetIds.add(id);
-  }
-}
-
-function isWatcherInvalidated(watcher: Watcher, notification: PendingNotification): boolean {
-  const readTables = watcher.pendingTables ?? watcher.tables;
-  if (intersects(readTables, notification.tables)) return true;
-  for (const [table, ids] of notification.dataOnlyDocIds) {
-    if (!readTables.has(table)) continue;
-    if (watcher.pendingTables) return true;
-    for (const id of ids) if (watcher.readDocIds.has(id)) return true;
-  }
-  return false;
-}
-
-function changedDocIdsForWatcher(
-  watcher: Watcher,
-  notification: PendingNotification | undefined,
-): Set<string> | undefined {
-  if (notification === undefined || watcher.dirty) return undefined;
-  if (intersects(watcher.tables, notification.tables)) return undefined;
-  let changed: Set<string> | undefined;
-  for (const [table, ids] of notification.dataOnlyDocIds) {
-    if (!watcher.tables.has(table)) continue;
-    for (const id of ids) {
-      if (!watcher.readDocIds.has(id)) continue;
-      changed ??= new Set();
-      changed.add(id);
-    }
-  }
-  return changed;
-}
-
-function intersects(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  for (const value of a) if (b.has(value)) return true;
-  return false;
-}
-
-function collectVisibleDocIds(value: unknown): Set<string> {
+function visibleDocIds(value: unknown): Set<string> {
   const out = new Set<string>();
   const seen = new WeakSet<object>();
   const walk = (entry: unknown): void => {
@@ -580,8 +538,9 @@ export function scopedTracker(
 ): ReadTracker | undefined {
   if (!tracker) return undefined;
   return {
-    doc: (id) => tracker.doc?.(id),
+    doc: (table, id) => tracker.doc?.(invalidationKey(scope.instancePath, table), id),
     table: (table) => tracker.table(invalidationKey(scope.instancePath, table)),
+    scan: (table, match) => tracker.scan?.(invalidationKey(scope.instancePath, table), match),
     range: (range, members, memberHashes, membersHash, version) =>
       tracker.range?.(range, members, memberHashes, membersHash, version),
     point: (base) => tracker.point?.(base),

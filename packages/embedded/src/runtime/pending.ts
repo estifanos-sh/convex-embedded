@@ -8,10 +8,6 @@ export const commitTsPlaceholder = jsonToConvex({
 const pendingTrees = new WeakSet<object>();
 const MAX_INT64 = (1n << 63n) - 1n;
 
-export function isPendingCommitTs(value: unknown): value is CommitTsPlaceholder {
-  return value === commitTsPlaceholder;
-}
-
 export function markPendingTree<T>(value: T, pending: boolean): T {
   if (pending && typeof value === "object" && value !== null) pendingTrees.add(value);
   return value;
@@ -19,14 +15,14 @@ export function markPendingTree<T>(value: T, pending: boolean): T {
 
 export function hasPendingCommitTs(value: unknown): boolean {
   return (
-    isPendingCommitTs(value) ||
+    value === commitTsPlaceholder ||
     (typeof value === "object" && value !== null && pendingTrees.has(value))
   );
 }
 
 /** @internal */
 export function projectPendingCommitTs(value: unknown): unknown {
-  return isPendingCommitTs(value) ? MAX_INT64 : value;
+  return value === commitTsPlaceholder ? MAX_INT64 : value;
 }
 
 export function assertNoPendingCommitTs(value: unknown, surface: string): void {
@@ -44,7 +40,7 @@ export function knownPendingCommitTsRead<T>(value: T, timestamp: bigint): T {
 }
 
 function resolve(value: unknown, timestamp: bigint): unknown {
-  if (isPendingCommitTs(value)) return timestamp;
+  if (value === commitTsPlaceholder) return timestamp;
   if (!hasPendingCommitTs(value)) return value;
   if (Array.isArray(value)) return value.map((entry) => resolve(entry, timestamp));
   if (value !== null && typeof value === "object") {
@@ -56,7 +52,7 @@ function resolve(value: unknown, timestamp: bigint): unknown {
 }
 
 function resolveKnown(value: unknown, timestamp: bigint): unknown {
-  if (isPendingCommitTs(value)) return timestamp;
+  if (value === commitTsPlaceholder) return timestamp;
   if (Array.isArray(value)) return value.map((entry) => resolveKnown(entry, timestamp));
   if (value !== null && typeof value === "object") {
     const prototype = Object.getPrototypeOf(value);

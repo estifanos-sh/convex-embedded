@@ -14,7 +14,7 @@ import {
   validateStoreSetup,
 } from "./migrations";
 import { remoteTickTables } from "../runtime/rev";
-import { isPendingCommitTsColumn } from "./types";
+import { pendingColumn } from "./types";
 
 export type { ReadCacheStats } from "./cache";
 import type {
@@ -1849,7 +1849,7 @@ function toBindingColValue(name: string, value: ColValue): BindingColValue {
 function toBindingColValues(cols: ColValues, pending?: () => void): BindingColValue[] {
   const entries = Array.isArray(cols) ? cols : Object.entries(cols);
   return entries.map(([name, value]) => {
-    if (isPendingCommitTsColumn(value)) pending?.();
+    if (pendingColumn(value)) pending?.();
     return toBindingColValue(name, value);
   });
 }
@@ -1860,11 +1860,11 @@ function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
     write.data = knownPendingCommitTsRead(write.data, timestamp);
     if (Array.isArray(write.cols)) {
       for (const entry of write.cols) {
-        if (isPendingCommitTsColumn(entry[1])) entry[1] = timestamp;
+        if (pendingColumn(entry[1])) entry[1] = timestamp;
       }
     } else {
       for (const [name, value] of Object.entries(write.cols)) {
-        if (isPendingCommitTsColumn(value)) write.cols[name] = timestamp;
+        if (pendingColumn(value)) write.cols[name] = timestamp;
       }
     }
     delete write.pendingCommitTs;
@@ -1878,7 +1878,7 @@ function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
 }
 
 function toBindingValue(value: ColValue, allowPending = false): BindingTaggedValue {
-  if (isPendingCommitTsColumn(value)) {
+  if (pendingColumn(value)) {
     if (!allowPending) return { int: ((1n << 63n) - 1n).toString() };
     return { commitTs: true };
   }

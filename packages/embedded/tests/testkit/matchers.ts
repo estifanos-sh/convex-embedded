@@ -12,7 +12,7 @@
  */
 import { expect } from "vitest";
 
-import { isLocalIdForTable, isLocalIdShape, tableFromId } from "../../src/runtime/doc";
+import { tableFromId } from "../../src/runtime/doc";
 import { isHostedIdShape } from "./id";
 
 expect.extend({
@@ -32,7 +32,7 @@ expect.extend({
       return { pass: false, message: () => `expected a string id, received ${typeof received}` };
     }
     const shaped =
-      table === undefined ? isLocalIdShape(received) : isLocalIdForTable(table, received);
+      table === undefined ? tableFromId(received) !== undefined : tableFromId(received) === table;
     return {
       pass: shaped,
       message: () =>

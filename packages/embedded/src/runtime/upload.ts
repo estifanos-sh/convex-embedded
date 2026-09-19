@@ -46,9 +46,9 @@ export function createConvexEmbeddedUploadFetch(
 ): ConvexEmbeddedUploadFetch {
   const nativeFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   return async (input, init) => {
-    if (!isEmbeddedUpload(input)) return nativeFetch(input, init);
+    if (uploadPath(input) === undefined) return nativeFetch(input, init);
     const request = new Request(input, init);
-    if (!isEmbeddedUpload(request.url)) return nativeFetch(input, init);
+    if (uploadPath(request.url) === undefined) return nativeFetch(input, init);
     if (request.method.toUpperCase() !== "POST") {
       return json({ error: "Embedded upload URLs only accept POST." }, 405);
     }
@@ -93,12 +93,14 @@ export function readUploadToken(url: string): string | undefined {
   return decodeURIComponent(parsed.pathname.slice(EMBEDDED_UPLOAD_PATH.length));
 }
 
-function isEmbeddedUpload(input: RequestInfo | URL): boolean {
+/** The request's path when it targets the embedded upload endpoint. */
+function uploadPath(input: RequestInfo | URL): string | undefined {
   const url = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
   try {
-    return new URL(url, globalThis.location?.origin).pathname.startsWith(EMBEDDED_UPLOAD_PATH);
+    const { pathname } = new URL(url, globalThis.location?.origin);
+    return pathname.startsWith(EMBEDDED_UPLOAD_PATH) ? pathname : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 

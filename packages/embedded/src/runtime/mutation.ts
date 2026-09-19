@@ -6,18 +6,17 @@ import { getTimerTime } from "../lib/time";
 import type {
   CommitOptions,
   CrdtRevisionSnapshot,
-  RuntimeStorageWriter,
   ScheduledFunctionKind,
   ScheduledJob,
-  StoreSchema,
 } from "../storage/types";
 import { callSafely } from "./call";
 import { decode, decodeError, encode, encodeError, equals } from "./codec";
 import { namespaceStore } from "./components";
 import type { DatabaseReader } from "./database";
 import { emitCommit } from "./emit";
+import type { Core } from "./core";
 import { authService, type QueryExecutor } from "./execute";
-import { createStorageService, type StorageWriterService, type UploadUrl } from "./file";
+import { createStorageService, type StorageWriterService } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import { hasPendingCommitTs, pendingCommitTsRead } from "./pending";
 import { afterImages, createReadSetCollector, readWitness, resultHash } from "./push-envelope";
@@ -33,7 +32,6 @@ import {
   resolveFunctionAddress,
   resolveMutationArgs,
   validateReturn,
-  type FunctionRegistry,
   type RuntimeScope,
 } from "./registry";
 import { createSchedulerService, type SchedulerService } from "./scheduler";
@@ -42,7 +40,7 @@ import {
   type RevisionRestoreExpectation,
   type ScopedMutationTransaction,
 } from "./transaction";
-import type { WatchRegistry } from "./watch";
+import type { Watch } from "./watch";
 
 interface RevisionReplay {
   createdAt: number;
@@ -77,70 +75,34 @@ export interface RunMutationOptions {
 
 export type RunMutationTiming = import("./events").EmbeddedMutationTiming;
 
+export interface MutationRun extends RunMutationOptions {
+  scope?: RuntimeScope;
+  tx?: ScopedMutationTransaction;
+  normalized?: boolean;
+}
+
 export interface MutationExecutor {
   run(
     this: void,
     ref: FunctionReference,
     args: Record<string, unknown>,
-    scope?: RuntimeScope,
-    options?: RunMutationOptions,
-    tx?: ScopedMutationTransaction,
-    argsAreNormalized?: boolean,
+    options?: MutationRun,
   ): Promise<unknown>;
 }
 
-export interface MutationPorts {
-  emit: Parameters<typeof emitCommit>[0];
-  enqueue<T>(this: void, task: () => Promise<T>): Promise<T>;
-  functionKind(this: void, ref: FunctionReference): Promise<ScheduledFunctionKind>;
-  hasEventListeners(this: void): boolean;
-  moduleGraphHash: string;
-  objectUrls: Map<string, string>;
-  query: QueryExecutor["run"];
-  registry: FunctionRegistry;
-  remoteEnabled: boolean;
-  rootScope: RuntimeScope;
-  runSpan<T>(this: void, name: string, run: () => Promise<T>): Promise<T>;
-  schemaTables: ReadonlyMap<string, StoreSchema["tables"][number]>;
-  store: RuntimeStorageWriter;
-  storeSchema: StoreSchema;
-  uploadUrls: Map<string, UploadUrl>;
-  wakeRemote(this: void): void;
-  wakeScheduler(this: void, delayMs: number): void;
-  watch: Pick<WatchRegistry, "invalidate" | "size">;
-  withEntropySpan<T>(this: void, time: number, seed: string, run: () => T | Promise<T>): Promise<T>;
+export interface MutationDeps {
+  query: QueryExecutor;
+  watch: Pick<Watch, "invalidate" | "size">;
+  kind(this: void, ref: FunctionReference): Promise<ScheduledFunctionKind>;
+  wake: { scheduler(this: void, delayMs: number): void; remote(this: void): void };
 }
 
-export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
-  const {
-    emit,
-    enqueue: enqueueMutation,
-    functionKind,
-    hasEventListeners,
-    moduleGraphHash,
-    objectUrls,
-    query: runQuery,
-    registry,
-    remoteEnabled,
-    rootScope,
-    runSpan,
-    schemaTables,
-    store,
-    storeSchema,
-    uploadUrls,
-    wakeRemote,
-    wakeScheduler,
-    watch: watchRegistry,
-    withEntropySpan,
-  } = ports;
-  const runMutationDirect: MutationExecutor["run"] = async (
-    ref: FunctionReference,
-    args: Record<string, unknown>,
-    scope = rootScope,
-    options: RunMutationOptions = {},
-    tx?: ScopedMutationTransaction,
-    argsAreNormalized = false,
-  ): Promise<unknown> => {
+export function createMutationExecutor(core: Core, deps: MutationDeps): MutationExecutor {
+  const { store } = core;
+  const { query, watch, wake } = deps;
+  const tables = new Map(core.schema.tables.map((table) => [table.name, table]));
+  const run: MutationExecutor["run"] = async (ref, args, options = {}) => {
+    const { scope = core.scope, tx, normalized = false } = options;
     const timing =
       !tx && options.onTiming
         ? {
@@ -159,7 +121,7 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
     const timingStartedAt = timing ? getTimerTime() : 0;
     let timingPhaseStartedAt = timingStartedAt;
     const resolved = resolveFunctionAddress(ref, scope);
-    const fn = await registry.resolve(resolved.scope, resolved.name);
+    const fn = await core.registry.resolve(resolved.scope, resolved.name);
     if (fn.kind !== "mutation") throw kindMismatch(fn, ref, "mutation");
     ensureVisible(fn, ref, options);
     ensureSamePlacement(fn, ref, options.callerPlacement);
@@ -171,13 +133,11 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
     const readSetCollector = !tx && options.pushCall ? createReadSetCollector() : undefined;
     const root =
       tx ??
-      createMutationTransaction(
-        store,
-        rootScope,
-        fn.placement === "local" ? "local" : "replicated",
-        readSetCollector?.tracker,
-        fn.crdtDisclosure,
-      );
+      createMutationTransaction(core, {
+        placement: fn.placement === "local" ? "local" : "replicated",
+        tracker: readSetCollector?.tracker,
+        disclosure: fn.crdtDisclosure,
+      });
     const snapshot = tx?.snapshot();
     const revisionReplaySnapshot = options.revisionReplay
       ? {
@@ -200,7 +160,7 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
       return await store.crdt.materialize.read(table, rowId, batch.crdtOps ?? []);
     };
     if (componentRevision === "create" && options.revisionReplay) {
-      await validateRevisionCreate(root.writer(rootScope).db, args);
+      await validateRevisionCreate(root.writer(core.scope).db, args);
       const ordinal = options.revisionReplay.nextOrdinal;
       const checkpointOrdinal = options.revisionReplay.nextCheckpointOrdinal;
       const snapshots = await captureRevisionSnapshots(args);
@@ -218,31 +178,26 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
         ordinal,
       };
       options.revisionReplay.nextOrdinal += 1;
-      return await runMutationDirect(
+      return await run(
         embeddedComponentReference("rev/createReplay"),
         { ...args, replay, snapshots },
-        rootScope,
-        { ...options, allowInternal: true },
-        tx,
-        argsAreNormalized,
+        { ...options, scope: core.scope, allowInternal: true },
       );
     }
     const checked = await resolveMutationArgs(
       namespaceStore(store, resolved.scope.instancePath),
       fn,
       args,
-      argsAreNormalized,
+      normalized,
       tx !== undefined,
     );
     if (componentRevision === "create") {
-      await validateRevisionCreate(root.writer(rootScope).db, checked);
+      await validateRevisionCreate(root.writer(core.scope).db, checked);
       const snapshots = await captureRevisionSnapshots(checked);
-      return await runMutationDirect(
+      return await run(
         embeddedComponentReference("rev/createLocal"),
         { ...checked, snapshots },
-        rootScope,
-        { ...options, allowInternal: true },
-        tx,
+        { ...options, scope: core.scope, allowInternal: true, normalized: false },
       );
     } else if (componentRevision === "retain") {
       const snapshots = await captureRevisionSnapshots(checked);
@@ -256,38 +211,31 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
         });
         options.revisionReplay.nextCheckpointOrdinal += 1;
       }
-      return await runMutationDirect(
+      return await run(
         embeddedComponentReference("rev/retainLocal"),
         { ...checked, snapshots },
-        rootScope,
-        { ...options, allowInternal: true },
-        tx,
+        { ...options, scope: core.scope, allowInternal: true, normalized: false },
       );
     }
     const displaced =
       componentRevision === "restore"
-        ? await revisionCurrent(root.writer(rootScope).db, checked)
+        ? await revisionCurrent(root.writer(core.scope).db, checked)
         : undefined;
     if (componentRevision === "restore" && displaced !== undefined) {
-      const target = (await runQuery(
-        embeddedComponentReference("rev/get"),
-        checked,
-        rootScope,
-        undefined,
-        undefined,
-        root,
-        { ...options, allowInternal: true },
-      )) as RevisionRestoreExpectation | null;
+      const target = (await query.run(embeddedComponentReference("rev/get"), checked, {
+        ...options,
+        scope: core.scope,
+        tx: root,
+        allowInternal: true,
+      })) as RevisionRestoreExpectation | null;
       if (
         target &&
         (target.deleted !== displaced.deleted || !equals(target.value, displaced.value))
       ) {
-        await runMutationDirect(
+        await run(
           embeddedComponentReference("rev/retain"),
           { ...displaced, origin: "displaced" },
-          rootScope,
-          { ...options, allowInternal: true },
-          root,
+          { ...options, scope: core.scope, tx: root, allowInternal: true, normalized: false },
         );
       }
     }
@@ -353,8 +301,11 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
             db: resolvedWriter.db,
             meta: {},
             runQuery: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-              runQuery(childRef, childArgs, resolved.scope, undefined, resolvedWriter.db, root, {
+              query.run(childRef, childArgs, {
                 ...options,
+                scope: resolved.scope,
+                db: resolvedWriter.db,
+                tx: root,
                 allowInternal: true,
                 callerPlacement: fn.placement,
               }),
@@ -362,8 +313,10 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
               childRef: FunctionReference,
               childArgs: Record<string, unknown> = {},
             ) =>
-              runQuery(childRef, childArgs, resolved.scope, undefined, undefined, root, {
+              query.run(childRef, childArgs, {
                 ...options,
+                scope: resolved.scope,
+                tx: root,
                 allowInternal: true,
                 callerPlacement: fn.placement,
               }),
@@ -374,100 +327,87 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
                       "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
                     ),
                   )
-                : runMutationDirect(
-                    childRef,
-                    childArgs,
-                    resolved.scope,
-                    {
-                      ...options,
-                      allowInternal: true,
-                      callerPlacement: fn.placement,
-                      revisionReplay,
-                    },
-                    root,
-                  ),
+                : run(childRef, childArgs, {
+                    ...options,
+                    scope: resolved.scope,
+                    tx: root,
+                    normalized: false,
+                    allowInternal: true,
+                    callerPlacement: fn.placement,
+                    revisionReplay,
+                  }),
             get scheduler(): SchedulerService {
               if (fn.placement === "local") {
                 throw new Error("Local functions cannot schedule functions.");
               }
               return (schedulerService ??= createSchedulerService(
-                store,
-                emit,
+                core,
                 {
-                  kind: functionKind,
+                  kind: deps.kind,
                   runMutation: (childRef, childArgs = {}) =>
-                    enqueueMutation(() =>
-                      runMutationDirect(childRef, childArgs, resolved.scope, {
+                    core.queue(() =>
+                      run(childRef, childArgs, {
                         ...options,
+                        scope: resolved.scope,
+                        tx: undefined,
+                        normalized: false,
                         allowInternal: true,
                         callerPlacement: fn.placement,
                       }),
                     ),
                   runQuery: (childRef, childArgs = {}) =>
-                    runQuery(
-                      childRef,
-                      childArgs,
-                      resolved.scope,
-                      undefined,
-                      resolvedWriter.db,
-                      root,
-                      {
-                        ...options,
-                        allowInternal: true,
-                        callerPlacement: fn.placement,
-                      },
-                    ),
+                    query.run(childRef, childArgs, {
+                      ...options,
+                      scope: resolved.scope,
+                      db: resolvedWriter.db,
+                      tx: root,
+                      allowInternal: true,
+                      callerPlacement: fn.placement,
+                    }),
                 },
-                remoteEnabled,
-                wakeScheduler,
-                tx ? undefined : pendingSchedules,
-                scheduledJobs,
-                remoteEnabled ? undefined : pendingScheduleRows,
+                {
+                  wake: wake.scheduler,
+                  pending: tx ? undefined : pendingSchedules,
+                  scheduled: scheduledJobs,
+                  pendingRows: core.remoteEnabled ? undefined : pendingScheduleRows,
+                },
               ));
             },
             get storage(): StorageWriterService {
               if (fn.placement === "local") {
                 throw new Error("Local functions cannot access file storage.");
               }
-              return (storageService ??= createStorageService(
-                namespaceStore(store, resolved.scope.instancePath),
-                uploadUrls,
-                objectUrls,
-                "writer",
-                emit,
-                generatedUploadUrls,
-              ));
+              return (storageService ??= createStorageService(core, "writer", {
+                store: namespaceStore(store, resolved.scope.instancePath),
+                generated: generatedUploadUrls,
+              }));
             },
           },
           checked,
         );
       const result = await (!tx && options.pushCall && pushEnvelopeTimeHlc !== undefined
-        ? withEntropySpan(pushEnvelopeTimeHlc, options.pushCall.rngSeed, runHandler)
+        ? core.entropy(pushEnvelopeTimeHlc, options.pushCall.rngSeed, runHandler)
         : runHandler());
       validated = validateReturn(fn, result, true);
       if (componentRevision === "restore") {
         const revision = validated as RevisionRestoreExpectation;
-        const snapshots = (await runQuery(
-          embeddedComponentReference("rev/restoreRead"),
-          checked,
-          rootScope,
-          undefined,
-          undefined,
-          root,
-          { ...options, allowInternal: true },
-        )) as CrdtRevisionSnapshot[];
+        const snapshots = (await query.run(embeddedComponentReference("rev/restoreRead"), checked, {
+          ...options,
+          scope: core.scope,
+          tx: root,
+          allowInternal: true,
+        })) as CrdtRevisionSnapshot[];
         const restoredFields = new Set(snapshots.map((snapshot) => snapshot.field));
         for (const snapshot of snapshots) {
-          root.writer(rootScope).crdtRestore({
+          root.writer(core.scope).crdtRestore({
             table: revision.table,
             id: revision.rowId,
             ...snapshot,
           });
         }
-        const table = storeSchema.tables.find((candidate) => candidate.name === revision.table);
-        for (const field of table?.crdtFields ?? []) {
+        for (const field of core.table(revision.table)?.crdtFields ?? []) {
           if (restoredFields.has(field.field)) continue;
-          root.writer(rootScope).crdtRestore({
+          root.writer(core.scope).crdtRestore({
             table: revision.table,
             id: revision.rowId,
             field: field.field,
@@ -475,7 +415,7 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
             clear: true,
           });
         }
-        root.writer(rootScope).revisionRestore(revision);
+        root.writer(core.scope).revisionRestore(revision);
         root.revisionRestore(revision);
       }
       if (timing) {
@@ -504,11 +444,11 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
     if (tx) return validated;
     try {
       await root.validateRevisionRestores();
-      const watching = watchRegistry.size() > 0;
-      const localSchedules = !remoteEnabled && pendingScheduleRows.length > 0;
+      const watching = watch.size > 0;
+      const localSchedules = !core.remoteEnabled && pendingScheduleRows.length > 0;
       const canCommitOneDocWrite =
         !watching &&
-        !hasEventListeners() &&
+        !core.listening &&
         !!store.commitOneDocWrite &&
         !options.pushCall &&
         !localSchedules &&
@@ -540,8 +480,8 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
         pushEnvelopeNowMs = pushEnvelopeTimeHlc ?? store.clock.read();
         pushEnvelopeJson = JSON.stringify({
           clientRuntime: {
-            schemaHash: storeSchema.hash ?? "local",
-            moduleGraphHash,
+            schemaHash: core.schema.hash ?? "local",
+            moduleGraphHash: core.moduleGraphHash,
             contractId: CURRENT_WIRE_CONTRACT_ID,
           },
           mutationId,
@@ -560,12 +500,7 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
             batchInfo?.rootBatch.freshIds ?? [],
             scheduledJobs,
             generatedUploadUrls,
-            new Map(
-              storeSchema.tables.map((table) => [
-                table.name,
-                new Set((table.crdtFields ?? []).map((field) => field.field)),
-              ]),
-            ),
+            core.crdtFields,
           ),
           inserts: (batchInfo?.rootBatch.freshIds ?? []).map((fresh, ordinal) => ({
             mutationId,
@@ -577,7 +512,7 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
           randomSeed: options.pushCall.rngSeed,
           schedules: scheduledJobs.map((_, ordinal) => ({ mutationId, ordinal })),
           uploads: generatedUploadUrls.map((_, ordinal) => ({ mutationId, ordinal })),
-          afterImages: afterImages(batchInfo!.rootBatch, schemaTables),
+          afterImages: afterImages(batchInfo!.rootBatch, tables),
           crdt: [],
           revisionCheckpoints: (revisionReplay?.checkpoints ?? []).map((checkpoint) => ({
             ...checkpoint,
@@ -634,7 +569,7 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
       if (localSchedules) batchInfo!.batch.schedules = pendingScheduleRows;
       const commit = oneDocWrite
         ? await store.commitOneDocWrite!(oneDocWrite, commitOptions)
-        : await runSpan("storage.commit", () => store.commit(batchInfo!.batch, commitOptions));
+        : await core.span("storage.commit", () => store.commit(batchInfo!.batch, commitOptions));
       if (requiresCommitTs && commit.commitTs === undefined) {
         throw new Error(
           "storage committed db.vars.commitTs without returning its allocated timestamp",
@@ -649,16 +584,9 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
         timing.commitMs = getTimerTime() - timingPhaseStartedAt;
         timingPhaseStartedAt = getTimerTime();
       }
-      if (hasEventListeners()) emitCommit(emit, commit, batchInfo!.batch, "local");
-      if (pushEnvelopeJson !== undefined) {
-        wakeRemote();
-      }
-      if (watching) {
-        watchRegistry.invalidate({
-          dataOnlyDocIds: batchInfo!.dataOnlyDocIds ?? new Map(),
-          tables: batchInfo!.dataOnlyDocIds ? new Set() : new Set(batchInfo!.touchedKeys),
-        });
-      }
+      if (core.listening) emitCommit(core.emit, commit, batchInfo!.batch, "local");
+      if (pushEnvelopeJson !== undefined) wake.remote();
+      if (batchInfo?.change) watch.invalidate(batchInfo.change);
       if (timing) {
         timing.notifyMs = getTimerTime() - timingPhaseStartedAt;
         timing.totalMs = getTimerTime() - timingStartedAt;
@@ -677,7 +605,7 @@ export function createMutationExecutor(ports: MutationPorts): MutationExecutor {
     }
   };
 
-  return { run: runMutationDirect };
+  return { run };
 }
 
 async function validateRevisionCreate(

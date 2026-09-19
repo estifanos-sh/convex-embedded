@@ -163,14 +163,12 @@ export function extractReferencePath(ref: FunctionReference): string | null {
   return typeof value === "string" ? value : null;
 }
 
-export function isSystemModuleId(moduleId: string): boolean {
-  return (
-    moduleId === "convex.config" ||
-    moduleId === "auth.config" ||
-    moduleId === "crons" ||
-    moduleId === "http"
-  );
-}
+export const SYSTEM_MODULES: ReadonlySet<string> = new Set([
+  "convex.config",
+  "auth.config",
+  "crons",
+  "http",
+]);
 
 export function toRunnable(
   value: unknown,
@@ -303,7 +301,7 @@ async function mapHostedValue(store: RuntimeStorageWriter, value: unknown): Prom
   return Object.fromEntries(entries);
 }
 
-import { isLocalIdShape, tableFromId } from "./doc";
+import { tableFromId } from "./doc";
 
 export function validateArgs(
   fn: RunnableFunction,
@@ -320,7 +318,9 @@ export function validateArgs(
 }
 
 function hostedIdArgs(fn: RunnableFunction, args: Record<string, unknown>): ValidatorIdValue[] {
-  return validatorIdValues(fn.args ?? fn.argsJson, args).filter((ref) => !isLocalIdShape(ref.id));
+  return validatorIdValues(fn.args ?? fn.argsJson, args).filter(
+    (ref) => tableFromId(ref.id) === undefined,
+  );
 }
 
 function placeholderLocalId(table: string): string {

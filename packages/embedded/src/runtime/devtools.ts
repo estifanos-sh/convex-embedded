@@ -1,7 +1,6 @@
 import type { GenericDataModel } from "convex/server";
 import type { ValidatorJSON } from "convex/values";
 import type {
-  CommitResult,
   CrdtEffectPage,
   DirtyHeadDebug,
   RuntimeStorageWriter,
@@ -14,15 +13,12 @@ import { decodeFrame } from "../merge/frame";
 import { hex } from "../merge/identity";
 import { normalizeCopy } from "./codec";
 import { createWriter } from "./database";
-import { emitDeletes } from "./emit";
+import { Change } from "./change";
+import type { Core } from "./core";
+import { emitCommit, emitDeletes } from "./emit";
+import type { Watch } from "./watch";
 import { fullStore, type ServiceStore } from "./service";
-import {
-  isSystemModuleId,
-  toRunnable,
-  type FunctionRegistry,
-  type RunnableFunction,
-  type RuntimeScope,
-} from "./registry";
+import { SYSTEM_MODULES, toRunnable, type RunnableFunction } from "./registry";
 
 export interface RunnerDevtoolsTable {
   name: string;
@@ -139,40 +135,13 @@ export type RunnerDevtoolsRequest =
   | { id: string; kind: "deleteDocument"; table: string }
   | { kind: "clearData" };
 
-export interface DevtoolsRuntimePorts {
-  allTables: ReadonlySet<string>;
-  cacheCounters: {
-    cacheEntries: ReadonlySet<string>;
-    cacheServes: number;
-    cacheMisses: number;
-    foreignEvaluations: number;
-  };
-  emit: Parameters<typeof emitDeletes>[0];
-  emitCommitEvent(this: void, commit: CommitResult, batch: WriteBatch): void;
-  notify(this: void, tables: ReadonlySet<string>): void;
-  registry: FunctionRegistry;
-  rootScope: RuntimeScope;
-  runSpan<T>(this: void, name: string, run: () => Promise<T>): Promise<T>;
-  store: RuntimeStorageWriter;
-  storeSchema: StoreSchema;
-}
-
-export function createDevtoolsInspector(ports: DevtoolsRuntimePorts): {
+export interface Devtools {
   deleteDocument(table: string, id: string): Promise<void>;
   handle(request: RunnerDevtoolsRequest): Promise<unknown>;
-} {
-  const {
-    allTables,
-    cacheCounters,
-    emit,
-    emitCommitEvent,
-    notify,
-    registry,
-    rootScope,
-    runSpan,
-    store,
-    storeSchema,
-  } = ports;
+}
+
+export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): Devtools {
+  const { store, registry, scope: rootScope, schema: storeSchema } = core;
   async function handleDevtools(request: RunnerDevtoolsRequest): Promise<unknown> {
     switch (request.kind) {
       case "snapshot":
@@ -214,10 +183,10 @@ export function createDevtoolsInspector(ports: DevtoolsRuntimePorts): {
       runtime: {
         role: "runtime",
         tableCount: appTables.length,
-        cacheEntries: cacheCounters.cacheEntries.size,
-        cacheServes: cacheCounters.cacheServes,
-        cacheMisses: cacheCounters.cacheMisses,
-        foreignEvaluations: cacheCounters.foreignEvaluations,
+        cacheEntries: core.cache.entries.size,
+        cacheServes: core.cache.serves,
+        cacheMisses: core.cache.misses,
+        foreignEvaluations: core.cache.foreign,
       },
       scheduler: { jobs },
       schema: appTables.map((table) => ({
@@ -231,7 +200,7 @@ export function createDevtoolsInspector(ports: DevtoolsRuntimePorts): {
   async function devtoolsFunctions(): Promise<RunnerDevtoolsFunction[]> {
     const entries = await Promise.all(
       Object.keys(rootScope.modules).flatMap((moduleId) => {
-        if (isSystemModuleId(moduleId)) return [];
+        if (SYSTEM_MODULES.has(moduleId)) return [];
         return [
           (async () => {
             const module = await registry.loadModule(rootScope, moduleId);
@@ -374,7 +343,7 @@ export function createDevtoolsInspector(ports: DevtoolsRuntimePorts): {
   }
 
   async function commitDirectWrite(table: string, batch: WriteBatch): Promise<void> {
-    const commit = await runSpan("storage.commit", () =>
+    const commit = await core.span("storage.commit", () =>
       store.commit(
         batch,
         rootScope.schema.get(table)?.placement === "device"
@@ -382,8 +351,8 @@ export function createDevtoolsInspector(ports: DevtoolsRuntimePorts): {
           : { changes: "omit", mutation: "none", source: "local" },
       ),
     );
-    emitCommitEvent(commit, batch);
-    notify(new Set(commit.changedTables));
+    if (core.listening) emitCommit(core.emit, commit, batch, "local");
+    watch.invalidate(Change.wholesale(commit.changedTables));
   }
 
   async function devtoolsClear(): Promise<void> {
@@ -393,8 +362,8 @@ export function createDevtoolsInspector(ports: DevtoolsRuntimePorts): {
     }
     const deletes = await clearDeletes(store, storeSchema);
     await service.clear();
-    emitDeletes(emit, deletes, "local");
-    notify(allTables);
+    emitDeletes(core.emit, deletes, "local");
+    watch.invalidate(Change.wholesale(core.tables));
   }
 
   async function devtoolsTableCounts(tables: string[]): Promise<Record<string, number>> {

@@ -52,9 +52,15 @@ and bindings. Update it in the same change as a deliberate public vocabulary cha
 generated code, external protocols, and tool configuration keep their native spelling.
 
 Public entity APIs use `get`, `list`, `create`, `update`, `upsert`, and `remove`. Storage uses
-`read`, `write`, `delete`, `clear`, `encode`, `decode`, `is`, `has`, `push`, and `pull`. Do not
-rename native Convex primitives such as `ctx.db.patch`, `ctx.db.delete`, `query`, `mutation`, or
+`read`, `write`, `delete`, `clear`, `encode`, `decode`, `has`, `push`, and `pull`. Do not rename
+native Convex primitives such as `ctx.db.patch`, `ctx.db.delete`, `query`, `mutation`, or
 `action`.
+
+There are no `is*` functions. State derivable from an object we own is a getter on it
+(`core.listening`, `change.empty`). A check on untrusted or foreign input is a decoder that returns
+the typed value or `undefined` (`tableFromId`, `pageCursor`, `capability`). Shared runtime state is
+built once (`Core`) and handed to executors whole; executors expose one-word receivers with
+one-word verbs (`watch.open`, `query.run`), never bags of callbacks.
 
 `crdt` is the live replicated state of one collaborative field. Its container kinds are
 `register`, `count`, `set`, `map`, `sequence`, `text`, and `tree`. A `group` is one actor-authored

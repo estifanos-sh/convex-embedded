@@ -31,7 +31,7 @@ import {
 import type { ReadAuthority } from "./cache";
 import { compare as compareConvex, equals as equalsConvex, freezeNormalizedTree } from "./codec";
 import { compileFieldPath, readFieldPath, type RawDoc } from "./doc";
-import { isPendingCommitTs } from "./pending";
+import { commitTsPlaceholder } from "./pending";
 
 export interface ReadBound {
   field: string;
@@ -83,8 +83,9 @@ export type BaseVersion =
     };
 
 export interface ReadTracker {
-  doc?(id: string): void;
+  doc?(table: string, id: string): void;
   table(table: string): void;
+  scan?(table: string, match: (doc: RawDoc) => boolean): void;
   range?(
     range: ReadRange,
     members: string[],
@@ -466,7 +467,7 @@ export class QueryBuilder<
     overlayArg?: QueryOverlay,
     boundsArg?: Bound[],
   ): AsyncGenerator<readonly RawDoc[], void, undefined> {
-    this.tracker?.table(this.def.name);
+    this.track();
     if (this.limitCount === 0) return;
     const orderFields = this.orderFields();
     const byOrder = (a: RawDoc, b: RawDoc): number => this.compareDocs(a, b, orderFields);
@@ -572,7 +573,7 @@ export class QueryBuilder<
     bounds: Bound[] | undefined,
     limit: number | undefined,
   ): Promise<RawDoc[]> {
-    this.tracker?.table(this.def.name);
+    this.track();
     if (limit === 0) return [];
     if (limit !== undefined && limit <= DEFAULT_READ_PAGE) {
       const page = await this.store.doc.page.read({
@@ -784,7 +785,7 @@ export class QueryBuilder<
     page: DocPage,
     witnessed: readonly RawDoc[] = page.docs,
   ): Promise<void> {
-    for (const doc of page.docs) this.tracker?.doc?.(doc._id);
+    for (const doc of page.docs) this.tracker?.doc?.(this.def.name, doc._id);
     this.tracker?.authority?.readRange(this.indexName !== undefined);
     await this.captureRange(bounds, witnessed, page.versions);
   }
@@ -841,6 +842,17 @@ export class QueryBuilder<
       throw new Error(`index range field ${expression.field} is not usable by ${this.indexName}`);
     }
     return out.length ? out : undefined;
+  }
+
+  // An index-bounded read is tracked by its bounds so a later write invalidates the watcher only
+  // when the written row can fall inside them; anything else reads the table wholesale.
+  private track(): void {
+    if (this.tracker === undefined) return;
+    if (this.tracker.scan === undefined || this.indexName === undefined || !this.matchers.length) {
+      this.tracker.table(this.def.name);
+      return;
+    }
+    this.tracker.scan(this.def.name, (doc) => this.matchesBounds(doc));
   }
 
   private matchesBounds(doc: RawDoc): boolean {
@@ -957,12 +969,13 @@ function encodePageCursor(key: KeyTuple, fields: readonly OrderField[]): string 
   );
 }
 
-export function isPageCursor(cursor: string): boolean {
+export function pageCursor(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
   try {
-    decodePageCursor(cursor);
-    return true;
+    decodePageCursor(value);
+    return value;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -1099,17 +1112,18 @@ function expr<T>(evalFn: (doc: RawDoc) => T): RuntimeExpression<T> {
   return { kind: "expression", eval: evalFn };
 }
 
-function isExpression(value: unknown): value is RuntimeExpression<unknown> {
-  return (
-    typeof value === "object" &&
+function expression(value: unknown): RuntimeExpression<unknown> | undefined {
+  return typeof value === "object" &&
     value !== null &&
     (value as Record<string, unknown>).kind === "expression" &&
     typeof (value as Record<string, unknown>).eval === "function"
-  );
+    ? (value as RuntimeExpression<unknown>)
+    : undefined;
 }
 
 function evalExpression(value: unknown, doc: RawDoc): unknown {
-  return isExpression(value) ? value.eval(doc) : value;
+  const found = expression(value);
+  return found === undefined ? value : found.eval(doc);
 }
 
 function compare(op: "eq" | "neq" | "lt" | "lte" | "gt" | "gte", l: unknown, r: unknown): boolean {
@@ -1182,7 +1196,7 @@ function asBoolean(value: unknown): boolean {
 }
 
 function toColValue(value: unknown): ColValue {
-  if (isPendingCommitTs(value)) return PENDING_COMMIT_TS;
+  if (value === commitTsPlaceholder) return PENDING_COMMIT_TS;
   if (value === undefined) return undefined;
   if (value === null) return null;
   if (
