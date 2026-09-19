@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, expect, test, vi } from "vitest";
 
 import { generateEmbedded } from "../../src/bundler/bundle";
-import { toVirtualSourceId, VIRTUAL_MODULE_ID } from "../../src/bundler/virtual";
+import { virtualSourceId, VIRTUAL_MODULE_ID } from "../../src/bundler/virtual";
 import { withConvexEmbedded } from "../../src/bundler/metro";
 import { analyzeEmbeddedSchema, defineEmbeddedSchema } from "../../src/schema/define";
 import { writeFixtureFile as file } from "../testkit/files";
@@ -65,13 +65,13 @@ describe("embedded Metro adapter", () => {
       expect(previous).toHaveBeenLastCalledWith(context, path.join(cache, "registry.js"), "ios");
 
       const source = path.join(convexDir, "messages.ts");
-      first.resolver.resolveRequest(context, toVirtualSourceId(source), "android");
+      first.resolver.resolveRequest(context, virtualSourceId(source), "android");
       expect(previous).toHaveBeenLastCalledWith(context, source, "android");
       const dependency = path.join(convexDir, "helper.ts");
-      first.resolver.resolveRequest(context, toVirtualSourceId(dependency), "ios");
+      first.resolver.resolveRequest(context, virtualSourceId(dependency), "ios");
       expect(previous).toHaveBeenLastCalledWith(context, dependency, "ios");
       const generated = path.join(convexDir, "embedded.generated.ts");
-      first.resolver.resolveRequest(context, toVirtualSourceId(generated), "android");
+      first.resolver.resolveRequest(context, virtualSourceId(generated), "android");
       expect(previous).toHaveBeenLastCalledWith(context, generated, "android");
       expect(fallback).not.toHaveBeenCalled();
 
@@ -118,12 +118,12 @@ describe("embedded Metro adapter", () => {
       );
 
       expect(registry).toContain(
-        `"local/sync/drafts": () => embeddedLocalModule("local/sync/drafts", () => import("${toVirtualSourceId(
+        `"local/sync/drafts": () => embeddedLocalModule("local/sync/drafts", () => import("${virtualSourceId(
           drafts,
         )}"))`,
       );
       expect(registry).toContain(
-        `"local/prefs": () => embeddedLocalModule("local/prefs", () => import("${toVirtualSourceId(
+        `"local/prefs": () => embeddedLocalModule("local/prefs", () => import("${virtualSourceId(
           path.join(deviceDir, "prefs.ts"),
         )}"))`,
       );
@@ -131,7 +131,7 @@ describe("embedded Metro adapter", () => {
       const fallback = vi.fn((_context, moduleName: string) => ({ moduleName, source: "default" }));
       const context = { resolveRequest: fallback };
       for (const source of [drafts, path.join(deviceDir, "prefs.ts")]) {
-        resolved.resolver.resolveRequest(context, toVirtualSourceId(source), "ios");
+        resolved.resolver.resolveRequest(context, virtualSourceId(source), "ios");
         expect(previous).toHaveBeenLastCalledWith(context, source, "ios");
       }
 
@@ -140,11 +140,11 @@ describe("embedded Metro adapter", () => {
       };
       expect(imported.moduleName).toMatch(/node_modules\/\.cache\/convex-embedded\/local\/.+\.js$/);
       const shim = await readFile(imported.moduleName, "utf8");
-      expect(shim).toContain(`import * as source from "${toVirtualSourceId(drafts)}"`);
+      expect(shim).toContain(`import * as source from "${virtualSourceId(drafts)}"`);
       expect(shim).toContain('createLocalFacade("local/sync/drafts",');
       expect(shim).toContain('export const setCompact = embeddedLocal["setCompact"]');
       expect(shim).not.toContain("stampLocal");
-      expect(shim).toContain(`export * from "${toVirtualSourceId(drafts)}"`);
+      expect(shim).toContain(`export * from "${virtualSourceId(drafts)}"`);
     });
   });
 
@@ -169,7 +169,7 @@ describe("embedded Metro adapter", () => {
       expect(() =>
         config.resolver.resolveRequest(
           context,
-          toVirtualSourceId(path.join(root, "secret.ts")),
+          virtualSourceId(path.join(root, "secret.ts")),
           "ios",
         ),
       ).toThrow("outside the generated module graph");

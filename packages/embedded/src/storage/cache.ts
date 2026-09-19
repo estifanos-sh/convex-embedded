@@ -109,7 +109,7 @@ function compareOrderKeys(left: readonly EncodedKey[], right: readonly EncodedKe
   return 0;
 }
 
-function orderKeyOf(retention: PageRetention, row: InsertedRow): EncodedKey[] | undefined {
+function orderKey(retention: PageRetention, row: InsertedRow): EncodedKey[] | undefined {
   const key: EncodedKey[] = [];
   for (const column of retention.columns) {
     if (column === CREATION_TIME_COLUMN) {
@@ -145,7 +145,7 @@ function outsideBounds(retention: PageRetention, key: readonly EncodedKey[]): bo
 }
 
 function insertMissesPage(retention: PageRetention, row: InsertedRow): boolean {
-  const key = orderKeyOf(retention, row);
+  const key = orderKey(retention, row);
   if (!key) return false;
   if (outsideBounds(retention, key)) return true;
   if (!retention.closed || !retention.lastKey) return false;

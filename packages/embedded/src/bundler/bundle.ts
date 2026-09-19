@@ -30,7 +30,7 @@ import {
   stripJsonComments,
 } from "./lexical";
 import {
-  toEmbeddedGeneratedSchema,
+  generatedSchema,
   renderEmbeddedGenerated as renderGenerated,
   type EmbeddedGeneratedIdentity,
   type EmbeddedGeneratedSchema,
@@ -417,7 +417,7 @@ async function createEmbeddedBundleInner(
       placementByFile.set(resolved, "node");
       continue;
     }
-    const moduleId = toModuleId(convexDir, file);
+    const moduleId = fileModuleId(convexDir, file);
     const existing = seen.get(moduleId);
     if (existing !== undefined) {
       throw new Error(`Duplicate Convex module id "${moduleId}" from "${existing}" and "${file}".`);
@@ -522,7 +522,7 @@ async function createEmbeddedBundleInner(
     return { contentHash: hashBytes(sources.get(checked)!), exports, id };
   });
   const executionHash = hashJson({ manifest, modules: artifactModules });
-  const schemaHash = toEmbeddedGeneratedSchema(input.analysis).runtimeStoreSchema.hash;
+  const schemaHash = generatedSchema(input.analysis).runtimeStoreSchema.hash;
   if (schemaHash === undefined) {
     throw new Error("Embedded application artifact requires a generated runtime schema hash");
   }
@@ -555,7 +555,7 @@ async function createEmbeddedBundleInner(
 
   return {
     diagnostics,
-    embeddedSchema: toEmbeddedGeneratedSchema(input.analysis),
+    embeddedSchema: generatedSchema(input.analysis),
     generatedPath,
     localModules,
     manifest,
@@ -584,7 +584,7 @@ async function readLocalModules(
       const resolved = path.resolve(file);
       sources.set(resolved, await readFile(file, "utf8"));
       placementByFile.set(resolved, "local");
-      const moduleId = `local/${toModuleId(localDir, file)}`;
+      const moduleId = `local/${fileModuleId(localDir, file)}`;
       assertLocalFacadeExports(moduleId, sources.get(resolved) ?? "");
       const existing = localModules[moduleId];
       if (existing !== undefined) {
@@ -1062,7 +1062,7 @@ async function resolveReexportTarget(
   if (target === undefined) {
     if (!convex) return undefined;
     throw new Error(
-      `Convex module ${toModuleId(graph.convexDir, file)} in ${file} re-exports from package specifier ${JSON.stringify(
+      `Convex module ${fileModuleId(graph.convexDir, file)} in ${file} re-exports from package specifier ${JSON.stringify(
         specifier,
       )}; re-export from a relative path or a tsconfig "paths" alias so its registrations can be read`,
     );
@@ -1072,7 +1072,7 @@ async function resolveReexportTarget(
     const targetSource = await readProjectSource(resolved, graph.sources);
     if (hasUseNodeDirective(targetSource)) {
       throw new Error(
-        `Convex module ${toModuleId(graph.convexDir, file)} in ${file} re-exports from Node-only module ${resolved}; a "use node" module carries no embedded registrations`,
+        `Convex module ${fileModuleId(graph.convexDir, file)} in ${file} re-exports from Node-only module ${resolved}; a "use node" module carries no embedded registrations`,
       );
     }
   }
@@ -1085,7 +1085,7 @@ async function readModuleNode(graph: ModuleGraph, file: string): Promise<ModuleN
   if (!owned && inside(file, graph.convexDir)) return node;
   const source = await readProjectSource(file, graph.sources);
   node.entries = owned
-    ? readCanonicalRegistrations(toModuleId(graph.convexDir, file), file, source)
+    ? readCanonicalRegistrations(fileModuleId(graph.convexDir, file), file, source)
     : readCanonicalEntries(source);
   const reexports = readModuleReexports(source);
   const reexported = new Set(
@@ -1254,7 +1254,7 @@ async function readModuleRegistrations(
   }
   const node = graph.nodes.get(file)!;
   const view = viewModuleNames(graph.states.get(file));
-  const moduleId = toModuleId(graph.convexDir, file);
+  const moduleId = fileModuleId(graph.convexDir, file);
   const names = [...view.keys()].sort();
   for (const name of names) {
     const binding = view.get(name)!;
@@ -1289,7 +1289,7 @@ async function readModuleRegistrations(
  *
  * @public
  */
-export function toModuleId(convexDir: string, filePath: string): string {
+export function fileModuleId(convexDir: string, filePath: string): string {
   return posixPath(path.relative(convexDir, filePath)).replace(/\.[^.]+$/, "");
 }
 

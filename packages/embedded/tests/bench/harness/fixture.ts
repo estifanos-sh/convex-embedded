@@ -48,8 +48,8 @@ import { createRunner, type Runner } from "../../../src/runtime/runner";
 import {
   defineEmbeddedSchema,
   replicatedTable,
-  toRuntimeStoreSchema,
-  toStoreSchema,
+  runtimeStoreSchema,
+  storeSchema,
 } from "../../../src/schema/define";
 
 export const benchSchema = defineEmbeddedSchema({
@@ -211,8 +211,8 @@ export interface NativeVolumeSeed {
   rows: number;
 }
 
-export const runtimeBenchStoreSchema = toStoreSchema(benchSchema);
-const runtimeBenchClientStoreSchema = toRuntimeStoreSchema(benchSchema);
+export const runtimeBenchStoreSchema = storeSchema(benchSchema);
+const runtimeBenchClientStoreSchema = runtimeStoreSchema(benchSchema);
 let nativePathCounter = 0;
 
 export async function createRuntimeBenchHarness(

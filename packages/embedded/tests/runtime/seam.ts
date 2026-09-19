@@ -12,7 +12,7 @@ import { defineFunctions } from "../testkit/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
 import { createRunner, type Runner } from "../../src/runtime/runner";
 import { canonicalResult } from "../../src/contract/result";
-import { toRuntimeStoreSchema } from "../../src/schema/define";
+import { runtimeStoreSchema } from "../../src/schema/define";
 import { pointerPart, validatorIdKinds, validatorIdReferences } from "../../src/schema/id";
 import { hostedId, isHostedIdShape, localIdForIndex, localIdForKey } from "../testkit/id";
 
@@ -23,7 +23,7 @@ const appSchema = defineSchema({
   }).index("by_channel", ["channel"]),
 });
 type DataModel = DataModelFromSchemaDefinition<typeof appSchema>;
-const storeSchema = toRuntimeStoreSchema(appSchema);
+const runtimeSchema = runtimeStoreSchema(appSchema);
 const { mutation, query } = defineFunctions<DataModel>().replicated;
 
 const probe: { ids?: unknown; row?: unknown; ran: number } = { ran: 0 };
@@ -93,7 +93,7 @@ const functions = {
 
 class SeamStore extends RetainedResultStore {
   constructor() {
-    super(storeSchema);
+    super(runtimeSchema);
   }
 
   seedDoc(doc: StoredDoc): void {
@@ -174,7 +174,7 @@ function tick(changedTables: string[], changedResults: string[]): RemoteTick {
 }
 
 function runner(store: SeamStore, events?: EmbeddedEvent[]): Runner {
-  return createRunner({ seam: functions }, store, storeSchema, {
+  return createRunner({ seam: functions }, store, runtimeSchema, {
     remote: true,
     ...(events ? { emit: (event: EmbeddedEvent) => events.push(event) } : {}),
   });

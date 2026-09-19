@@ -9,12 +9,12 @@ import {
 } from "./bundle";
 import { analyzeEmbeddedSchema, type ConvexEmbeddedSchema } from "../schema/define";
 import {
-  fromVirtualSourceId,
-  fromVirtualFacadeId,
+  virtualSourcePath,
+  virtualFacadePath,
   renderEmbeddedBundle,
   renderEmbeddedIdentity,
   renderLocalShim,
-  toVirtualFacadeId,
+  virtualFacadeId,
   VIRTUAL_FACADE_MODULE_PREFIX,
   VIRTUAL_IDENTITY_MODULE_ID,
   VIRTUAL_MODULE_ID,
@@ -161,12 +161,12 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
       if (id === VIRTUAL_MODULE_ID) return RESOLVED_VIRTUAL_MODULE_ID;
       if (id === VIRTUAL_IDENTITY_MODULE_ID) return RESOLVED_VIRTUAL_IDENTITY_MODULE_ID;
       if (id.startsWith(VIRTUAL_SOURCE_MODULE_PREFIX)) {
-        const sourcePath = fromVirtualSourceId(id);
+        const sourcePath = virtualSourcePath(id);
         if (sourcePath === undefined) return null;
         return withGeneration((current) => (current.files.has(sourcePath) ? sourcePath : null));
       }
       if (id.startsWith(VIRTUAL_FACADE_MODULE_PREFIX)) {
-        const sourcePath = fromVirtualFacadeId(id);
+        const sourcePath = virtualFacadePath(id);
         if (sourcePath === undefined) return null;
         return withGeneration((current) => (current.localIds.has(sourcePath) ? `\0${id}` : null));
       }
@@ -177,11 +177,11 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
       ) {
         return withGeneration((current) => {
           const sourcePath = resolveLocalImport(id, importer, current.localIds);
-          return sourcePath === undefined ? null : `\0${toVirtualFacadeId(sourcePath)}`;
+          return sourcePath === undefined ? null : `\0${virtualFacadeId(sourcePath)}`;
         });
       }
       if (importer?.startsWith(`\0${VIRTUAL_FACADE_MODULE_PREFIX}`)) {
-        const sourcePath = fromVirtualFacadeId(importer.slice(1));
+        const sourcePath = virtualFacadePath(importer.slice(1));
         if (sourcePath === undefined) return null;
         return withGeneration((current) => {
           if (!current.localIds.has(sourcePath)) return null;
@@ -224,7 +224,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
           return current.registry;
         }
         if (id === RESOLVED_VIRTUAL_IDENTITY_MODULE_ID) return current.identity;
-        const sourcePath = fromVirtualFacadeId(id.slice(1));
+        const sourcePath = virtualFacadePath(id.slice(1));
         if (sourcePath === undefined) return null;
         const moduleId = current.localIds.get(sourcePath);
         if (moduleId === undefined) return null;

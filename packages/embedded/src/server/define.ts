@@ -548,7 +548,7 @@ function buildMutationBuilder<
             received,
           );
         }
-        const identity = await identityAttributeOf(ctx);
+        const identity = await identityAttribute(ctx);
         const replay = received[REPLAY_FIELD] as ReplayEnvelope | undefined;
         if (replay === undefined) {
           capture.rejectHostedMerge();
@@ -1384,7 +1384,7 @@ function buildPush(
       if (args.kind === "progress") {
         assertReplicaId(args.replicaId);
         currentRuntime(args.runtime);
-        const identity = await identityAttributeOf(ctx);
+        const identity = await identityAttribute(ctx);
         await ctx.runMutation(component.protocol.progress, {
           replicaId: args.replicaId,
           consumedSeq: args.consumedSeq,
@@ -1395,7 +1395,7 @@ function buildPush(
       const runtime = currentRuntime(args.runtime);
       if (args.kind === "mutation") {
         assertReplicaId(args.replicaId);
-        const identity = await identityAttributeOf(ctx);
+        const identity = await identityAttribute(ctx);
         const { requestId } = await ctx.meta.getRequestMetadata();
         const fingerprint = await hashValue({
           functionName: args.functionName,
@@ -2794,7 +2794,7 @@ function assertExpectedInserts(
   }
 }
 
-async function identityAttributeOf(
+async function identityAttribute(
   ctx: Pick<GenericQueryCtx<GenericDataModel>, "auth">,
 ): Promise<string | null> {
   const identity = await ctx.auth.getUserIdentity();

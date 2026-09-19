@@ -16,7 +16,7 @@ import { createReader, toSchema } from "../../src/runtime/database";
 import type { ReadAuthority } from "../../src/runtime/cache";
 import type { ReadTracker } from "../../src/runtime/query";
 import { createRunner, type Runner } from "../../src/runtime/runner";
-import { toRuntimeStoreSchema } from "../../src/schema/define";
+import { runtimeStoreSchema } from "../../src/schema/define";
 import { hostedId, localIdForKey } from "../testkit/id";
 import { resultCacheKey } from "../../src/lib/hash";
 import { nativeModule, openNativeStore } from "../testkit/native";
@@ -30,7 +30,7 @@ const appSchema = defineSchema({
   }).index("by_channel", ["channel"]),
 });
 type DataModel = DataModelFromSchemaDefinition<typeof appSchema>;
-const storeSchema = toRuntimeStoreSchema(appSchema);
+const runtimeSchema = runtimeStoreSchema(appSchema);
 const { mutation, query } = defineFunctions<DataModel>().replicated;
 
 const mutationProbe: { id?: string } = {};
@@ -161,7 +161,7 @@ const functions = {
 
 class CacheStore extends RetainedResultStore {
   constructor(withRemote = true) {
-    super(storeSchema, withRemote);
+    super(runtimeSchema, withRemote);
   }
 
   // The retained base mirrors production's `server_row`: keyed by the LOCAL id but carrying the
@@ -315,7 +315,7 @@ async function cacheStats(r: Runner) {
 }
 
 function runner(store: CacheStore, events?: EmbeddedEvent[]): Runner {
-  return createRunner({ cache: functions }, store, storeSchema, {
+  return createRunner({ cache: functions }, store, runtimeSchema, {
     remote: true,
     ...(events ? { emit: (event) => events.push(event) } : {}),
   });
@@ -1072,7 +1072,7 @@ describe("retained-result cache read path", () => {
 
   test("the native result binding round-trips an Int64/Bytes skeleton (S3 FFI)", async () => {
     const store = await openNativeStore(nativeModule().Store, temporaryPath("rt_cache_native"));
-    await store.setup(storeSchema);
+    await store.setup(runtimeSchema);
     const skeleton = { count: 9_007_199_254_740_993n, digest: new Uint8Array([7, 8, 9]).buffer };
     const rows = [{ path: "/latest", table: "messages", rowId: "hostedX" }];
     const members = [member("hostedX")];
@@ -1105,11 +1105,11 @@ describe("retained-result cache read path", () => {
       temporaryPath("rt_cache_identity_key"),
     );
     try {
-      await store.setup(storeSchema);
+      await store.setup(runtimeSchema);
       const inputs = {
         functionPath: "cache:list",
         argsKey: '{"channel":"live"}',
-        schemaHash: storeSchema.hash ?? "local",
+        schemaHash: runtimeSchema.hash ?? "local",
         moduleGraphHash: "local",
       };
       const own = hostedId();
@@ -1234,7 +1234,7 @@ describe("retained-result cache read path", () => {
   });
 
   test("db.get resolves a mapped hosted id to its local row; unmapped stays foreign+null", async () => {
-    const schema = toSchema(storeSchema);
+    const schema = toSchema(runtimeSchema);
     const probe = (): { authority: ReadAuthority; points: string[]; tracker: ReadTracker } => {
       const points: string[] = [];
       const authority: ReadAuthority = {

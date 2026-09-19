@@ -28,7 +28,7 @@ import {
   defineEmbeddedSchema,
   localTable,
   replicatedTable,
-  toRuntimeStoreSchema,
+  runtimeStoreSchema,
 } from "../../src/schema/define";
 import { hashValue } from "../../src/lib/hash";
 import { e } from "../../src/schema/values";
@@ -460,7 +460,7 @@ describe("current embedded client", () => {
       tokenIdentifier: "issuer|cached",
     };
     const binding = (await native.Store.open(path, path, anonymousKey)) as StoreBinding;
-    await binding.setup(toRuntimeStoreSchema(schema));
+    await binding.setup(runtimeStoreSchema(schema));
     if (!binding.identityWrite) throw new Error("Native binding is missing identityWrite.");
     await binding.identityWrite("accepted-key", JSON.stringify(accepted));
     await binding.close();

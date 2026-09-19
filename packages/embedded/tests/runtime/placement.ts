@@ -11,7 +11,7 @@ import {
   defineEmbeddedSchema,
   localTable,
   replicatedTable,
-  toRuntimeStoreSchema,
+  runtimeStoreSchema,
   type DeviceDataModel,
   type EmbeddedSchemaDefinition,
   type ReplicatedDataModel,
@@ -453,7 +453,7 @@ const deviceSchema = defineEmbeddedSchema({
   }),
   preferences: localTable({ compact: v.boolean() }),
 });
-const deviceStoreSchema = toRuntimeStoreSchema(deviceSchema);
+const deviceStoreSchema = runtimeStoreSchema(deviceSchema);
 const device = defineLocal(deviceSchema);
 
 const docs = {

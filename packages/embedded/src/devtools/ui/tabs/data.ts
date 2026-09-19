@@ -233,12 +233,12 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
       );
       return;
     }
-    const columns = columnsOf(state.rows);
+    const fields = columns(state.rows);
     main.append(
       el(
         "table",
         { className: "ce-table ce-data-table" },
-        el("thead", {}, el("tr", {}, ...columns.map((column) => el("th", { text: column })))),
+        el("thead", {}, el("tr", {}, ...fields.map((column) => el("th", { text: column })))),
         el(
           "tbody",
           {},
@@ -259,7 +259,7 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
                   },
                 },
               },
-              ...columns.map((column) => el("td", {}, cell(row[column]))),
+              ...fields.map((column) => el("td", {}, cell(row[column]))),
             );
           }),
         ),
@@ -587,7 +587,7 @@ function caret(open: boolean): HTMLElement {
   return el("span", { className: "ce-caret", text: open ? "v" : ">" });
 }
 
-function columnsOf(rows: Record<string, unknown>[]): string[] {
+function columns(rows: Record<string, unknown>[]): string[] {
   const set = new Set<string>();
   for (const row of rows) for (const key of Object.keys(row)) set.add(key);
   const rank = (key: string) => (key === "_id" ? 0 : key === "_creationTime" ? 1 : 2);

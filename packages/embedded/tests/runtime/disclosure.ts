@@ -2,11 +2,7 @@ import { expect, test } from "vitest";
 import { v } from "convex/values";
 
 import { createReader, toSchema } from "../../src/runtime/database";
-import {
-  toRuntimeStoreSchema,
-  defineEmbeddedSchema,
-  replicatedTable,
-} from "../../src/schema/define";
+import { runtimeStoreSchema, defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import type { StoredDoc } from "../../src/storage/types";
 import { localIdForKey } from "../testkit/id";
@@ -18,7 +14,7 @@ const schema = defineEmbeddedSchema({
   }),
   notes: replicatedTable({ title: v.string() }),
 });
-const runtimeSchema = toSchema(toRuntimeStoreSchema(schema));
+const runtimeSchema = toSchema(runtimeStoreSchema(schema));
 const id = localIdForKey("documents", "disclosure");
 const stored = { _id: id, _creationTime: 1 } as StoredDoc;
 const deviceFields = { [id]: { body: "large history", title: "Visible" } };
@@ -31,7 +27,7 @@ const localSchema = defineEmbeddedSchema({
   }),
   notes: replicatedTable({ title: v.string() }),
 });
-const localRuntimeSchema = toSchema(toRuntimeStoreSchema(localSchema));
+const localRuntimeSchema = toSchema(runtimeStoreSchema(localSchema));
 const localId = localIdForKey("documents", "a1b2c3d4e5f60718");
 const localStored = { _id: localId, _creationTime: 1, title: "projected" } as StoredDoc;
 const localDeviceFields = { [localId]: { body: "large history", expanded: true } };
@@ -40,7 +36,7 @@ const noMergeSchema = defineEmbeddedSchema({
   documents: replicatedTable({ expanded: e.local(v.boolean()) }),
   notes: replicatedTable({ title: v.string() }),
 });
-const noMergeRuntimeSchema = toSchema(toRuntimeStoreSchema(noMergeSchema));
+const noMergeRuntimeSchema = toSchema(runtimeStoreSchema(noMergeSchema));
 const noMergeId = localIdForKey("documents", "b1c2d3e4f5061728");
 const noMergeStored = { _id: noMergeId, _creationTime: 1 } as StoredDoc;
 const noMergeDeviceFields = { [noMergeId]: { expanded: true } };

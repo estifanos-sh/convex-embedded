@@ -38,7 +38,7 @@ export type {
   EmbeddedMutationSettlement,
   EmbeddedRetainedRevision,
 } from "./settlement";
-import { toRuntimeStoreSchema, type ConvexEmbeddedSchema } from "../schema/define";
+import { runtimeStoreSchema, type ConvexEmbeddedSchema } from "../schema/define";
 import { openCandidate } from "../storage/candidate";
 import type {
   RemoteStartOptions,
@@ -895,7 +895,7 @@ export class EmbeddedClient {
     options: EmbeddedStoreStart,
     setup: LocalSetupAction | undefined,
   ): Promise<ClientState> {
-    const baseSchema = options.storeSchema ?? toRuntimeStoreSchema(options.schema);
+    const baseSchema = options.storeSchema ?? runtimeStoreSchema(options.schema);
     const schema =
       setup === undefined ? baseSchema : { ...baseSchema, setupHash: this.openIdentity ?? "" };
     const moduleGraphHash = options.moduleGraphHash ?? "direct-runtime";

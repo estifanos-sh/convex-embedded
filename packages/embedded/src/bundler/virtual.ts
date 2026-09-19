@@ -7,19 +7,19 @@ export const VIRTUAL_IDENTITY_MODULE_ID = "virtual:convex-embedded/identity";
 export const VIRTUAL_SOURCE_MODULE_PREFIX = `${VIRTUAL_MODULE_ID}/source/`;
 export const VIRTUAL_FACADE_MODULE_PREFIX = `${VIRTUAL_MODULE_ID}/facade/`;
 
-export function toVirtualSourceId(filePath: string): string {
+export function virtualSourceId(filePath: string): string {
   return virtualId(VIRTUAL_SOURCE_MODULE_PREFIX, filePath);
 }
 
-export function fromVirtualSourceId(id: string): string | undefined {
+export function virtualSourcePath(id: string): string | undefined {
   return virtualPath(VIRTUAL_SOURCE_MODULE_PREFIX, id);
 }
 
-export function toVirtualFacadeId(filePath: string): string {
+export function virtualFacadeId(filePath: string): string {
   return virtualId(VIRTUAL_FACADE_MODULE_PREFIX, filePath);
 }
 
-export function fromVirtualFacadeId(id: string): string | undefined {
+export function virtualFacadePath(id: string): string | undefined {
   return virtualPath(VIRTUAL_FACADE_MODULE_PREFIX, id);
 }
 
@@ -42,7 +42,7 @@ export function renderEmbeddedBundle(bundle: EmbeddedBundleResult): string {
   const moduleEntries = Object.entries(bundle.modules)
     .map(
       ([moduleId, filePath]) =>
-        `  ${objectKey(moduleId)}: () => import(${JSON.stringify(toVirtualSourceId(filePath))}),`,
+        `  ${objectKey(moduleId)}: () => import(${JSON.stringify(virtualSourceId(filePath))}),`,
     )
     .join("\n");
   const localEntries = Object.entries(bundle.localModules)
@@ -50,7 +50,7 @@ export function renderEmbeddedBundle(bundle: EmbeddedBundleResult): string {
       ([moduleId, module]) =>
         `  ${objectKey(moduleId)}: () => embeddedLocalModule(${JSON.stringify(
           moduleId,
-        )}, () => import(${JSON.stringify(toVirtualSourceId(module.file))})),`,
+        )}, () => import(${JSON.stringify(virtualSourceId(module.file))})),`,
     )
     .join("\n");
 
@@ -94,7 +94,7 @@ export function renderLocalShim(
   sourcePath: string,
   exports: readonly string[] = [],
 ): string {
-  const source = JSON.stringify(toVirtualSourceId(sourcePath));
+  const source = JSON.stringify(virtualSourceId(sourcePath));
   const named = [...new Set(exports)]
     .sort()
     .map((name) => `export const ${name} = embeddedLocal[${JSON.stringify(name)}];`)

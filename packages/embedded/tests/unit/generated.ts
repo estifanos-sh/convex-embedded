@@ -2,7 +2,7 @@ import { v } from "convex/values";
 import { expect, test } from "vitest";
 
 import { generateEmbedded, renderEmbeddedGenerated } from "../../src/bundler/bundle";
-import { toEmbeddedGeneratedSchema } from "../../src/bundler/generated";
+import { generatedSchema } from "../../src/bundler/generated";
 import { createLocalFacade, localGraphHash, localReferenceName } from "../../src/local/internal";
 import {
   analyzeEmbeddedSchema,
@@ -33,7 +33,7 @@ test("generated contract exports schema-bound local builders without carrying th
       setups: [],
     },
     diagnostics: [],
-    embeddedSchema: toEmbeddedGeneratedSchema(analyzeEmbeddedSchema(schema)),
+    embeddedSchema: generatedSchema(analyzeEmbeddedSchema(schema)),
     generatedPath: "/repo/convex/embedded.generated.ts",
     localModules: {
       "local/drafts": { file: "/repo/local/drafts.ts" },

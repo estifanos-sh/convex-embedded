@@ -819,13 +819,13 @@ function projectValidatorPaths(
 }
 
 /** @internal */
-export function toStoreSchema(schema: AnalyzableSchema): StoreSchema {
+export function storeSchema(schema: AnalyzableSchema): StoreSchema {
   return analyzeEmbeddedSchema(schema).storeSchema;
 }
 
 /** @internal */
-export function toRuntimeStoreSchema(schema: AnalyzableSchema): StoreSchema {
-  const app = toStoreSchema(schema);
+export function runtimeStoreSchema(schema: AnalyzableSchema): StoreSchema {
+  const app = storeSchema(schema);
   return withEmbeddedComponentTables(app);
 }
 
@@ -1118,7 +1118,7 @@ function mergeFieldsForValidator(
  * declares a field no reader can ever return; refuse it here rather than at the first read.
  */
 function assertEmptyDocument(field: string, projection: ValidatorJSON): void {
-  const missing = requiredPathOf(projection, field);
+  const missing = requiredPath(projection, field);
   if (missing !== undefined) {
     throw new Error(
       `Collaborative document field ${field} declares a projection an empty document does not satisfy: ${missing} is required but absent`,
@@ -1154,13 +1154,13 @@ function assertNoStorageId(field: string, merge: EmbeddedMergeMeta): void {
  * This answers the same question `validateJson` would, but the schema zone may not reach the
  * runtime one. `tests/unit/placement.ts` pins the two against each other so they cannot drift.
  */
-function requiredPathOf(projection: ValidatorJSON, path: string): string | undefined {
+function requiredPath(projection: ValidatorJSON, path: string): string | undefined {
   if (projection.type !== "object") return undefined;
   for (const [name, child] of Object.entries(projection.value)) {
     if (child.optional) continue;
     const nested = `${path}.${name}`;
     return child.fieldType.type === "object"
-      ? (requiredPathOf(child.fieldType, nested) ?? nested)
+      ? (requiredPath(child.fieldType, nested) ?? nested)
       : nested;
   }
   return undefined;

@@ -8,8 +8,8 @@ import { build } from "vite";
 import { describe, expect, test } from "vitest";
 import { v } from "convex/values";
 
-import { createEmbeddedBundle, generateEmbedded, toModuleId } from "../../src/bundler/bundle";
-import { toEmbeddedGeneratedSchema } from "../../src/bundler/generated";
+import { createEmbeddedBundle, generateEmbedded, fileModuleId } from "../../src/bundler/bundle";
+import { generatedSchema } from "../../src/bundler/generated";
 import {
   analyzeEmbeddedSchema,
   defineEmbeddedSchema,
@@ -17,10 +17,10 @@ import {
 } from "../../src/schema/define";
 import { convexEmbeddedUnplugin } from "../../src/bundler/unplugin";
 import {
-  fromVirtualSourceId,
+  virtualSourcePath,
   renderEmbeddedBundle,
   renderEmbeddedIdentity,
-  toVirtualSourceId,
+  virtualSourceId,
   VIRTUAL_MODULE_ID,
   VIRTUAL_SOURCE_MODULE_PREFIX,
 } from "../../src/bundler/virtual";
@@ -98,7 +98,7 @@ export const list = replicated.query({ merge: { documents: ["body"] } });
   });
 
   test("normalizes module ids relative to the Convex directory", () => {
-    expect(toModuleId("/repo/convex", "/repo/convex/admin/users.ts")).toBe("admin/users");
+    expect(fileModuleId("/repo/convex", "/repo/convex/admin/users.ts")).toBe("admin/users");
   });
 
   test("keeps hosted merge maintenance together in the public manifest", async () => {
@@ -215,7 +215,7 @@ export const carryHistory = local.internalAction({ handler: () => null });
         (dirSegments, idSegments, extension) => {
           const convexDir = path.join(path.sep, ...dirSegments);
           const filePath = `${path.join(convexDir, ...idSegments)}${extension}`;
-          expect(toModuleId(convexDir, filePath)).toBe(idSegments.join("/"));
+          expect(fileModuleId(convexDir, filePath)).toBe(idSegments.join("/"));
         },
       ),
     );
@@ -226,7 +226,7 @@ export const carryHistory = local.internalAction({ handler: () => null });
       fc.property(moduleSegment, moduleExtension, (name, extension) => {
         const convexDir = path.join(path.sep, "repo", "convex");
         const filePath = path.join(convexDir, `${name}.config${extension}`);
-        expect(toModuleId(convexDir, filePath)).toBe(`${name}.config`);
+        expect(fileModuleId(convexDir, filePath)).toBe(`${name}.config`);
       }),
     );
   });
@@ -782,7 +782,7 @@ export default defineComponent("defaultChild");
         setups: [],
       },
       diagnostics: [],
-      embeddedSchema: toEmbeddedGeneratedSchema(fixtureAnalysis),
+      embeddedSchema: generatedSchema(fixtureAnalysis),
       generatedPath: "/repo/convex/embedded.generated.ts",
       localModules: {
         "local/admin/drafts": { file: "/repo/local/admin/drafts.ts" },
@@ -1354,7 +1354,7 @@ describe("embedded local modules", () => {
       expect(source).toContain(`messages: () => import("${VIRTUAL_SOURCE_MODULE_PREFIX}`);
       expect(source).toContain(
         `  "local/sync/drafts": () => embeddedLocalModule("local/sync/drafts", () => import(${JSON.stringify(
-          toVirtualSourceId(path.join(localDir, "sync/drafts.ts")),
+          virtualSourceId(path.join(localDir, "sync/drafts.ts")),
         )})),`,
       );
       expect(source).toContain(
@@ -1443,7 +1443,7 @@ describe("embedded unplugin adapter", () => {
   test("round-trips any source path through the virtual-source-id codec", () => {
     fc.assert(
       fc.property(sourcePath, (filePath) => {
-        expect(fromVirtualSourceId(toVirtualSourceId(filePath))).toBe(path.resolve(filePath));
+        expect(virtualSourcePath(virtualSourceId(filePath))).toBe(path.resolve(filePath));
       }),
     );
   });
@@ -1452,7 +1452,7 @@ describe("embedded unplugin adapter", () => {
     fc.assert(
       fc.property(fc.string(), (id) => {
         fc.pre(!id.startsWith(VIRTUAL_SOURCE_MODULE_PREFIX));
-        expect(fromVirtualSourceId(id)).toBeUndefined();
+        expect(virtualSourcePath(id)).toBeUndefined();
       }),
     );
   });
@@ -1531,14 +1531,14 @@ describe("embedded unplugin adapter", () => {
     await withEmbeddedFixture(async ({ convexDir }) => {
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
       const modulePath = path.join(convexDir, "messages.ts");
-      const sourceId = toVirtualSourceId(modulePath);
+      const sourceId = virtualSourceId(modulePath);
 
       const plugin = convexEmbeddedUnplugin.rollup({
         convexDir,
         schema: fixtureSchema,
       }) as unknown as BundlerPlugin;
 
-      expect(fromVirtualSourceId(sourceId)).toBe(modulePath);
+      expect(virtualSourcePath(sourceId)).toBe(modulePath);
       expect(await plugin.resolveId(sourceId)).toBe(modulePath);
     });
   });
@@ -1553,7 +1553,7 @@ describe("embedded unplugin adapter", () => {
         schema: fixtureSchema,
       }) as unknown as BundlerPlugin;
 
-      expect(await plugin.resolveId(toVirtualSourceId(path.join(root, "secret.ts")))).toBe(null);
+      expect(await plugin.resolveId(virtualSourceId(path.join(root, "secret.ts")))).toBe(null);
     });
   });
 
@@ -1659,14 +1659,14 @@ describe("embedded unplugin adapter", () => {
       expect(await plugin.load(modulePath)).toBe(null);
       expect(await plugin.load(`${modulePath}?import`)).toBe(null);
       expect(await plugin.load(path.join(convexDir, "schema.ts"))).toBe(null);
-      expect(await plugin.resolveId(toVirtualSourceId(modulePath))).toBe(modulePath);
+      expect(await plugin.resolveId(virtualSourceId(modulePath))).toBe(modulePath);
 
       const vite = (
         convexEmbeddedUnplugin as unknown as {
           raw(options: unknown, meta: { framework: string }): BundlerPlugin;
         }
       ).raw({ convexDir, local: localDir, schema: fixtureSchema }, { framework: "vite" });
-      expect(await vite.resolveId(toVirtualSourceId(modulePath))).toBe(modulePath);
+      expect(await vite.resolveId(virtualSourceId(modulePath))).toBe(modulePath);
       expect(await vite.load(modulePath)).toBe(null);
     });
   });

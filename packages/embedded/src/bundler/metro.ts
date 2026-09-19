@@ -4,7 +4,7 @@ import path from "node:path";
 
 import { generateEmbedded, type EmbeddedBundleInput } from "./bundle";
 import {
-  fromVirtualSourceId,
+  virtualSourcePath,
   renderEmbeddedBundle,
   renderEmbeddedIdentity,
   renderLocalShim,
@@ -141,7 +141,7 @@ export async function withConvexEmbedded<Config extends object>(
       return resolveMapped(context, generatedPath, platform);
     }
     if (moduleName.startsWith(VIRTUAL_SOURCE_MODULE_PREFIX)) {
-      const sourcePath = fromVirtualSourceId(moduleName);
+      const sourcePath = virtualSourcePath(moduleName);
       if (sourcePath === undefined || !sourceFiles.has(path.normalize(sourcePath))) {
         throw new Error(`Rejected an embedded Convex source outside the generated module graph.`);
       }

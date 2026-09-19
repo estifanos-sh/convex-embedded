@@ -18,9 +18,7 @@ export interface EmbeddedGeneratedIdentity {
 }
 
 /** @internal */
-export function toEmbeddedGeneratedSchema(
-  analysis: EmbeddedSchemaAnalysis,
-): EmbeddedGeneratedSchema {
+export function generatedSchema(analysis: EmbeddedSchemaAnalysis): EmbeddedGeneratedSchema {
   return { ...analysis, runtimeStoreSchema: withEmbeddedComponentTables(analysis.storeSchema) };
 }
 

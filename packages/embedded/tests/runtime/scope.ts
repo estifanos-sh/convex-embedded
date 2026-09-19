@@ -22,11 +22,7 @@ import { ConvexEmbeddedClient } from "../../src/node/client";
 import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { defineFunctions } from "../testkit/functions";
 import { createRunner } from "../../src/runtime/runner";
-import {
-  defineEmbeddedSchema,
-  replicatedTable,
-  toRuntimeStoreSchema,
-} from "../../src/schema/define";
+import { defineEmbeddedSchema, replicatedTable, runtimeStoreSchema } from "../../src/schema/define";
 import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
 import { localIdForIndex } from "../testkit/id";
 import { nativeModule } from "../testkit/native";
@@ -39,7 +35,7 @@ const schema = defineEmbeddedSchema({
   }).index("by_channel", ["channel"]),
 });
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
-const storeSchema = toRuntimeStoreSchema(schema);
+const runtimeSchema = runtimeStoreSchema(schema);
 const { query } = defineFunctions<DataModel>().replicated;
 
 const modules = {
@@ -110,7 +106,7 @@ async function openCountedStore(
 
 function runnerWithEvents(store: StoreAdapter) {
   const events: DiagnosticEvent[] = [];
-  const runner = createRunner({ messages: modules }, store, storeSchema, {
+  const runner = createRunner({ messages: modules }, store, runtimeSchema, {
     emit: (event) => events.push(event),
     hasEventListeners: () => true,
   });
@@ -131,7 +127,7 @@ async function turnCost(
   const path = temporaryPath("scope");
   const { store, calls } = await openCountedStore(path);
   try {
-    await store.setup(storeSchema);
+    await store.setup(runtimeSchema);
     const { events, runner } = runnerWithEvents(store);
     const stops = Array.from({ length: watcherCount }, (_unused, index) =>
       options.hosted === true
@@ -227,7 +223,7 @@ describe("local-only watch scope", () => {
     }) as StoreBinding;
     const store = new StoreAdapter(binding);
     try {
-      await store.setup(storeSchema);
+      await store.setup(runtimeSchema);
       const { events, runner } = runnerWithEvents(store);
       const missing = makeFunctionReference<"query", { channel: string }, unknown>(
         "messages:missing",

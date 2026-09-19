@@ -8,7 +8,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import { defineFunctions } from "../testkit/functions";
 import { createRunner, type Runner } from "../../src/runtime/runner";
-import { toStoreSchema } from "../../src/schema/define";
+import { storeSchema } from "../../src/schema/define";
 import { nativeModule, openNativeStore } from "../testkit/native";
 
 const appSchema = defineSchema({
@@ -303,10 +303,10 @@ describe("streaming query engine", () => {
 });
 
 async function runner(name: string): Promise<Runner> {
-  const storeSchema = toStoreSchema(appSchema);
+  const layout = storeSchema(appSchema);
   const store = await openNativeStore(nativeModule().Store, tmp(name));
-  await store.setup(storeSchema);
-  return createRunner({ items, ranged }, store, storeSchema);
+  await store.setup(layout);
+  return createRunner({ items, ranged }, store, layout);
 }
 
 function tmp(name: string): string {
