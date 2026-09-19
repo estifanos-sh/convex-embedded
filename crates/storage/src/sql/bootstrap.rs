@@ -1,12 +1,12 @@
 use super::assets::{create_files, create_uploads};
-use super::merge_state::{
-    create_merge_change_versions, create_merge_checkpoint, create_merge_effects,
-    create_merge_effects_cursor_index, create_merge_manifest, create_merge_refusals,
-    create_local_fields, MERGE_CHECKPOINT, MERGE_EFFECTS, MERGE_MANIFEST,
-};
 use super::documents::{create_doc_index, create_doc_table};
 use super::ledger::{
     create_blobs, create_commits, create_commits_mutation_index, create_meta, create_mutations,
+};
+use super::merge_state::{
+    create_local_fields, create_merge_change_versions, create_merge_checkpoint,
+    create_merge_effects, create_merge_effects_cursor_index, create_merge_manifest,
+    create_merge_refusals, MERGE_CHECKPOINT, MERGE_EFFECTS, MERGE_MANIFEST,
 };
 use super::projections::{
     create_memberships, create_memberships_row_index, create_projections,

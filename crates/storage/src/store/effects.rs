@@ -78,24 +78,21 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::merge_state::write_merge_effect(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(effect.table.clone()),
-                text_value(effect.row_id.clone()),
-                text_value(effect.field.clone()),
+                text_value(&self.identity_key),
+                text_value(&effect.table),
+                text_value(&effect.row_id),
+                text_value(&effect.field),
                 Value::from_i64(effect.epoch),
-                text_value(effect.effect_id.clone()),
-                effect
-                    .actor_id
-                    .as_ref()
-                    .map_or(Value::Null, |actor_id| text_value(actor_id.clone())),
-                text_value(effect.kind.as_wire().to_owned()),
-                text_value(effect.hash.clone()),
+                text_value(&effect.effect_id),
+                effect.actor_id.as_ref().map_or(Value::Null, text_value),
+                text_value(effect.kind.as_wire()),
+                text_value(&effect.hash),
                 intent.map_or(Value::Null, text_value),
-                text_value(effect.status.as_wire().to_owned()),
+                text_value(effect.status.as_wire()),
                 effect
                     .append_cursor
                     .as_ref()
-                    .map_or(Value::Null, |cursor| text_value(cursor.clone())),
+                    .map_or(Value::Null, text_value),
                 Value::Blob(effect.payload.clone()),
                 Value::from_i64(effect.created_time),
             ],
@@ -159,12 +156,12 @@ impl EmbeddedStore {
         self.driver.run_row(
             sql::merge_state::read_merge_effect_by_id(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(row_id.to_owned()),
-                text_value(field.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
                 Value::from_i64(epoch),
-                text_value(effect_id.to_owned()),
+                text_value(effect_id),
             ],
             |row| {
                 let kind = crate::types::MergeFieldKind::parse_wire(&text_at(row, 2)?)
@@ -257,10 +254,10 @@ impl EmbeddedStore {
         self.driver.run_rows(
             sql::merge_state::read_merge_effects(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(row_id.to_owned()),
-                text_value(field.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
                 Value::from_i64(epoch),
                 Value::from_i64(after.map_or(0, |cursor| cursor.created_time)),
                 Value::from_i64(after.map_or(0, |cursor| cursor.created_time)),
@@ -352,17 +349,16 @@ impl EmbeddedStore {
             crate::types::MergeEffectStatus::Pending => self.driver.execute(
                 sql::merge_state::accept_merge_effect(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(table.to_owned()),
-                    text_value(row_id.to_owned()),
-                    text_value(field.to_owned()),
+                    text_value(&self.identity_key),
+                    text_value(table),
+                    text_value(row_id),
+                    text_value(field),
                     Value::from_i64(epoch),
-                    text_value(effect_id.to_owned()),
+                    text_value(effect_id),
                 ],
             ),
-            crate::types::MergeEffectStatus::Accepted | crate::types::MergeEffectStatus::Applied => {
-                Ok(())
-            }
+            crate::types::MergeEffectStatus::Accepted
+            | crate::types::MergeEffectStatus::Applied => Ok(()),
             crate::types::MergeEffectStatus::Rejected => Err(StorageError::Unsatisfiable(
                 "accepted merge effect was already rejected locally".to_owned(),
             )),
@@ -396,7 +392,8 @@ impl EmbeddedStore {
             created_time: now_ms,
         };
         validate_merge_effect(&record)?;
-        let existing = self.merge_effect_read_unlocked(table, row_id, field, &incoming.effect_id)?;
+        let existing =
+            self.merge_effect_read_unlocked(table, row_id, field, &incoming.effect_id)?;
         match existing {
             None => self.merge_effect_append_unlocked(&record),
             Some(existing)
@@ -428,12 +425,16 @@ impl EmbeddedStore {
                 self.driver.execute(
                     sql::merge_state::settle_merge_effect(),
                     vec![
-                        text_value(crate::types::MergeEffectStatus::Applied.as_wire().to_owned()),
-                        text_value(incoming.cursor.clone()),
-                        text_value(self.identity_key.clone()),
-                        text_value(table.to_owned()),
-                        text_value(row_id.to_owned()),
-                        text_value(field.to_owned()),
+                        text_value(
+                            crate::types::MergeEffectStatus::Applied
+                                .as_wire()
+                                .to_owned(),
+                        ),
+                        text_value(&incoming.cursor),
+                        text_value(&self.identity_key),
+                        text_value(table),
+                        text_value(row_id),
+                        text_value(field),
                         Value::from_i64(epoch),
                         text_value(existing.effect_id),
                     ],

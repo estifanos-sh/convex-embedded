@@ -2,9 +2,9 @@
 
 use serde_json::{json, Value};
 use storage::{
-    CommitOptions, CommitPush, MergeAuthorExecution, MergeAuthorPlan, MergeFieldAuthorRequest,
-    MergeFieldDef, MergeFieldKind, MergeFieldManifest, MergeMaterializedReadRequest, MergeOp,
-    MergeOperation, MergeScalarSelector, MergeToken, EmbeddedStore, IdMapping, IdMappingContent,
+    CommitOptions, CommitPush, EmbeddedStore, IdMapping, IdMappingContent, MergeAuthorExecution,
+    MergeAuthorPlan, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeFieldManifest,
+    MergeMaterializedReadRequest, MergeOp, MergeOperation, MergeScalarSelector, MergeToken,
     MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 

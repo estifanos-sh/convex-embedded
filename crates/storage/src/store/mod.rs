@@ -21,9 +21,9 @@ use crate::sql::documents::{
 use crate::sql::{DEFAULT_READ_PAGE, READ_CAP};
 use crate::types::{
     origin_decode, origin_encode, AuthoritativeApplyResult, AuthoritativeRow, ColValue,
-    CommitMutation, CommitOptions, CommitResult, CommitSource, CountSpec, MergeOp, MergeOperation,
-    DeleteIn, DeleteResult, DirtyHeadDebug, DocWrite, FileMetadata, FileStore, IdMapping,
-    IdMappingContent, MembershipRange, MigrationCandidate, MigrationStep, MutationCall,
+    CommitMutation, CommitOptions, CommitResult, CommitSource, CountSpec, DeleteIn, DeleteResult,
+    DirtyHeadDebug, DocWrite, FileMetadata, FileStore, IdMapping, IdMappingContent,
+    MembershipRange, MergeOp, MergeOperation, MigrationCandidate, MigrationStep, MutationCall,
     MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord, Page,
     PendingUpload, ReadSpec, RemoteMember, RemotePageWrite, RemotePageWriteResult, RemotePending,
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
@@ -799,19 +799,21 @@ mod migration;
 mod validate;
 
 use codec::{
-    merge_effect_id_for_intent, merge_effect_reference_encode, merge_hydrated_field_key,
-    merge_hydration_effects, merge_repository_intent_json, merge_wire_op, decode_base64_field,
-    direct_merge_effect_id, json_array_values, json_array_values_mut, json_bytes, json_decode,
-    json_f64, json_i64, json_map_str, json_optional_i64, json_optional_str, json_str, json_value,
-    origin_cursor_json, origin_disposition_decode, origin_hash, origin_key,
-    origin_payload_references, origin_record_reencode, remote_member_projection_hash,
-    remote_result_content_hash, resolve_pending_commit_ts, revision_checkpoint_blob_keys,
+    decode_base64_field, direct_merge_effect_id, json_array_values, json_array_values_mut,
+    json_bytes, json_decode, json_f64, json_i64, json_map_str, json_optional_i64,
+    json_optional_str, json_str, json_value, merge_effect_id_for_intent,
+    merge_effect_reference_encode, merge_hydrated_field_key, merge_hydration_effects,
+    merge_repository_intent_json, merge_wire_op, origin_cursor_json, origin_disposition_decode,
+    origin_hash, origin_key, origin_payload_references, origin_record_reencode,
+    remote_member_projection_hash, remote_result_content_hash, resolve_pending_commit_ts,
+    revision_checkpoint_blob_keys,
 };
 use validate::{
-    merge_checkpoint_content_matches, merge_checkpoint_fold_advances, expected_doc_indexes,
-    is_sha256_hex, require_doc_base_columns, validate_merge_checkpoint, validate_merge_effect,
-    validate_merge_manifest, validate_merge_repository_intent, validate_merge_repository_key,
-    validate_replicated_doc_data, validate_store_schema, validate_table_commit_source,
+    expected_doc_indexes, is_sha256_hex, merge_checkpoint_content_matches,
+    merge_checkpoint_fold_advances, require_doc_base_columns, validate_merge_checkpoint,
+    validate_merge_effect, validate_merge_manifest, validate_merge_repository_intent,
+    validate_merge_repository_key, validate_replicated_doc_data, validate_store_schema,
+    validate_table_commit_source,
 };
 
 #[cfg(any(debug_assertions, test, feature = "testkit"))]
@@ -832,7 +834,7 @@ use helpers::{
 fn bootstrap_i64_read(driver: &TursoDriver, key: &str) -> Result<Option<i64>, StorageError> {
     driver.run_row(
         sql::bootstrap::READ_BOOTSTRAP,
-        vec![text_value(key.to_owned())],
+        vec![text_value(key)],
         |row| {
             let bytes = blob_at(row, 0)?;
             let text = std::str::from_utf8(&bytes).map_err(|error| {

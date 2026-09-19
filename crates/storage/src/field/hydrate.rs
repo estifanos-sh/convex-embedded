@@ -10,8 +10,8 @@ use std::fmt::Write as _;
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
-use crate::field::state::{actor_id_bytes, empty_value, scalar_bytes, MergeField, SEED_ACTOR};
 use crate::error::StorageError;
+use crate::field::state::{actor_id_bytes, empty_value, scalar_bytes, MergeField, SEED_ACTOR};
 use crate::types::{
     MergeCheckpoint, MergeEffectRecord, MergeEffectStatus, MergeFieldKind, MergeFieldManifest,
     MergeOperation, MergeRepositoryIntentKind,
@@ -611,7 +611,10 @@ mod field_tests {
             splice(0, 0, "hello"),
         )
         .expect("apply text splice");
-        assert_eq!(value(&field, MergeFieldKind::Text), JsonValue::from("hello"));
+        assert_eq!(
+            value(&field, MergeFieldKind::Text),
+            JsonValue::from("hello")
+        );
     }
 
     #[test]
@@ -640,8 +643,13 @@ mod field_tests {
             JsonValue::from("abchistory"),
             "an index-addressed splice must land where the index says"
         );
-        apply(&mut field, MergeFieldKind::Text, ACTOR_A, splice(0, 0, "de"))
-            .expect("splice at the front again");
+        apply(
+            &mut field,
+            MergeFieldKind::Text,
+            ACTOR_A,
+            splice(0, 0, "de"),
+        )
+        .expect("splice at the front again");
         assert_eq!(
             value(&field, MergeFieldKind::Text),
             JsonValue::from("deabchistory"),
@@ -675,8 +683,13 @@ mod field_tests {
             )
             .expect("seed the field");
             for _ in 0..64 {
-                apply(&mut field, MergeFieldKind::Text, actor_id, splice(0, 0, "x"))
-                    .expect("splice at the front");
+                apply(
+                    &mut field,
+                    MergeFieldKind::Text,
+                    actor_id,
+                    splice(0, 0, "x"),
+                )
+                .expect("splice at the front");
             }
             assert_eq!(
                 value(&field, MergeFieldKind::Text),
@@ -828,7 +841,10 @@ mod field_tests {
         .expect("foreign operation writes a group");
 
         assert!(field.admit(&frame).is_err());
-        assert_eq!(value(&field, MergeFieldKind::Text), JsonValue::from("local"));
+        assert_eq!(
+            value(&field, MergeFieldKind::Text),
+            JsonValue::from("local")
+        );
     }
 
     #[test]

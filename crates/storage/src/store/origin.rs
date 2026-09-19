@@ -16,7 +16,7 @@ impl EmbeddedStore {
         payload: &[u8],
     ) -> Result<(), StorageError> {
         self.origin_write_for_identity_unlocked(
-            &self.identity_key.clone(),
+            &self.identity_key.read(),
             kind,
             record_key,
             payload,
@@ -53,7 +53,7 @@ impl EmbeddedStore {
             sql::bootstrap::WRITE_ORIGIN,
             vec![
                 Value::from_i64(generation),
-                text_value(identity_key.to_owned()),
+                text_value(identity_key),
                 Value::from_i64(kind),
                 Value::Blob(record_key.to_vec()),
                 Value::from_i64(ORIGIN_FLAGS_NONE),
@@ -72,7 +72,7 @@ impl EmbeddedStore {
             sql::bootstrap::DELETE_ORIGIN,
             vec![
                 Value::from_i64(self.driver.generation()),
-                text_value(self.identity_key.clone()),
+                text_value(&self.identity_key),
                 Value::from_i64(kind as i64),
                 Value::Blob(record_key.to_vec()),
             ],
@@ -95,8 +95,8 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         let params = vec![
             Value::from_i64(generation),
-            text_value(after.identity_key.clone()),
-            text_value(after.identity_key.clone()),
+            text_value(&after.identity_key),
+            text_value(&after.identity_key),
             Value::from_i64(after.kind),
             text_value(after.identity_key),
             Value::from_i64(after.kind),
@@ -153,7 +153,7 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         const CHUNK_SIZE: usize = 256;
         let generation = self.driver.generation();
-        let identity_key = self.identity_key.clone();
+        let identity_key = self.identity_key.read();
         for chunk in records.chunks(CHUNK_SIZE) {
             let mut params = Vec::with_capacity(chunk.len() * 7);
             for (kind, record_key, value) in chunk {
@@ -167,7 +167,7 @@ impl EmbeddedStore {
                 );
                 params.extend([
                     Value::from_i64(generation),
-                    text_value(identity_key.clone()),
+                    text_value(&identity_key),
                     Value::from_i64(*kind as i64),
                     Value::Blob(record_key.clone()),
                     Value::from_i64(ORIGIN_FLAGS_NONE),
@@ -211,7 +211,7 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         const CHUNK_SIZE: usize = 256;
         let generation = self.driver.generation();
-        let identity_key = self.identity_key.clone();
+        let identity_key = self.identity_key.read();
         let kind = OriginKind::RemoteMembership;
         for chunk in members.chunks(CHUNK_SIZE) {
             let mut params = Vec::with_capacity(chunk.len() * 7);
@@ -239,7 +239,7 @@ impl EmbeddedStore {
                 );
                 params.extend([
                     Value::from_i64(generation),
-                    text_value(identity_key.clone()),
+                    text_value(&identity_key),
                     Value::from_i64(kind as i64),
                     Value::Blob(record_key),
                     Value::from_i64(ORIGIN_FLAGS_NONE),
@@ -600,7 +600,7 @@ impl EmbeddedStore {
                 Value::Blob(payload.to_vec()),
                 Value::Blob(payload_hash),
                 Value::from_i64(generation),
-                text_value(identity_key.to_owned()),
+                text_value(identity_key),
                 Value::from_i64(kind),
                 Value::Blob(record_key.to_vec()),
             ],

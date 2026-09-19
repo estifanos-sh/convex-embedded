@@ -1,14 +1,14 @@
 use super::{
-    blob_at, cols_are_in_table_order, combine_rollback, merge_effect_reference_encode,
-    merge_hydrated_field_key, durable_doc_data, hex, int_at, is_local_document_id_for_table,
-    is_sha256_hex, json_array_values_mut, json_bytes, json_decode, json_map_str, json_str, lock,
+    blob_at, cols_are_in_table_order, combine_rollback, durable_doc_data, hex, int_at,
+    is_local_document_id_for_table, is_sha256_hex, json_array_values_mut, json_bytes, json_decode,
+    json_map_str, json_str, lock, merge_effect_reference_encode, merge_hydrated_field_key,
     optional_text_at, origin_key, projection_logical_clock, real_at, record_order,
     remote_cursor_key_encode, remote_doc_encode, remote_doc_id_encode,
     remote_member_projection_hash, result_disclosed_rows, result_disclosed_rows_from_paths,
     result_paths_encode, revision_checkpoint_blob_keys, row_to_id_mapping, sql, text_at,
     text_value, validate_ident, ArchiveServerIds, AuthoritativeApplyResult, AuthoritativeRow,
-    BTreeMap, ColValue, CommitOptions, CommitResult, CommitSource, ControlFlow, MergeChangeField,
-    DeleteIn, Digest, EmbeddedStore, FxHashSet, IdMapping, IdMappingContent, MembershipRange,
+    BTreeMap, ColValue, CommitOptions, CommitResult, CommitSource, ControlFlow, DeleteIn, Digest,
+    EmbeddedStore, FxHashSet, IdMapping, IdMappingContent, MembershipRange, MergeChangeField,
     OriginKind, ProjectionRemoteIdMapping, RecordOrder, RemoteMember, RemotePageWrite,
     RemotePageWriteResult, RemotePending, RemoteSeedRecord, RemoteSettlementOutcome,
     RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp,
@@ -74,10 +74,10 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::replication::write_remote_cursor(),
             vec![
-                text_value(self.identity_key.clone()),
+                text_value(&self.identity_key),
                 text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
                 Value::from_i64(result.commit_seq),
-                text_value(envelope_json.clone()),
+                text_value(&envelope_json),
                 Value::from_i64(now_ms),
             ],
         )?;
@@ -113,8 +113,8 @@ impl EmbeddedStore {
             self.driver.execute(
                 sql::ledger::write_blob(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(blob_key.clone()),
+                    text_value(&self.identity_key),
+                    text_value(&blob_key),
                     Value::Blob(bytes),
                 ],
             )?;
@@ -130,7 +130,7 @@ impl EmbeddedStore {
             .run_row(
                 sql::replication::read_remote_cursor(),
                 vec![
-                    text_value(self.identity_key.clone()),
+                    text_value(&self.identity_key),
                     text_value(remote_cursor_key_encode(subscription)),
                 ],
                 |row| optional_text_at(row, 0),
@@ -145,7 +145,7 @@ impl EmbeddedStore {
             .run_row(
                 sql::replication::remote_progress_has(),
                 vec![
-                    text_value(self.identity_key.clone()),
+                    text_value(&self.identity_key),
                     text_value(format!("{REMOTE_CURSOR_PREFIX}%")),
                 ],
                 |_row| Ok(()),
@@ -158,7 +158,7 @@ impl EmbeddedStore {
         let mut subscriptions = Vec::new();
         self.driver.run_rows(
             sql::projections::read_subscriptions(),
-            vec![text_value(self.identity_key.clone())],
+            vec![text_value(&self.identity_key)],
             |row| {
                 subscriptions.push(text_at(row, 0)?);
                 Ok(())
@@ -176,10 +176,7 @@ impl EmbeddedStore {
         let mut members = Vec::new();
         self.driver.run_rows(
             sql::projections::read_membership(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(subscription.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(subscription)],
             |row| {
                 members.push(RemoteMember {
                     table: text_at(row, 0)?,
@@ -217,10 +214,10 @@ impl EmbeddedStore {
             self.driver.execute(
                 sql::replication::write_remote_cursor(),
                 vec![
-                    text_value(self.identity_key.clone()),
+                    text_value(&self.identity_key),
                     text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}")),
                     Value::from_i64(ordinal),
-                    text_value(envelope_json.to_owned()),
+                    text_value(envelope_json),
                     Value::from_i64(now_ms),
                 ],
             )?;
@@ -241,9 +238,9 @@ impl EmbeddedStore {
         self.driver.run_rows_until(
             sql::replication::read_remote_push_envelopes(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX.to_owned()),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END.to_owned()),
+                text_value(&self.identity_key),
+                text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
+                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
             ],
             |row| {
                 envelopes.push(self.hydrate_push_envelope_unlocked(&text_at(row, 1)?)?);
@@ -263,9 +260,9 @@ impl EmbeddedStore {
         let first = self.driver.run_row(
             sql::replication::read_remote_push_envelopes(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX.to_owned()),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END.to_owned()),
+                text_value(&self.identity_key),
+                text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
+                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
             ],
             |row| self.hydrate_push_envelope_unlocked(&text_at(row, 1)?),
         )?;
@@ -300,9 +297,9 @@ impl EmbeddedStore {
         self.driver.run_rows_until(
             sql::replication::read_remote_push_envelopes(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX.to_owned()),
-                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END.to_owned()),
+                text_value(&self.identity_key),
+                text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
+                text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
             ],
             |row| {
                 envelopes.push(text_at(row, 1)?);
@@ -375,10 +372,7 @@ impl EmbeddedStore {
             .driver
             .run_row(
                 sql::ledger::read_blob(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(blob_key.to_owned()),
-                ],
+                vec![text_value(&self.identity_key), text_value(blob_key)],
                 |row| blob_at(row, 0),
             )?
             .ok_or_else(|| {
@@ -411,10 +405,7 @@ impl EmbeddedStore {
             .driver
             .run_row(
                 sql::replication::read_remote_commit_seq(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(watermark.clone()),
-                ],
+                vec![text_value(&self.identity_key), text_value(&watermark)],
                 |row| int_at(row, 0),
             )?
             .ok_or_else(|| {
@@ -431,10 +422,7 @@ impl EmbeddedStore {
             .driver
             .run_row(
                 sql::replication::read_remote_cursor(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(watermark.clone()),
-                ],
+                vec![text_value(&self.identity_key), text_value(&watermark)],
                 |row| optional_text_at(row, 0),
             )?
             .flatten()
@@ -483,10 +471,10 @@ impl EmbeddedStore {
             self.driver.execute(
                 sql::replication::write_remote_cursor(),
                 vec![
-                    text_value(self.identity_key.clone()),
+                    text_value(&self.identity_key),
                     text_value(watermark),
                     Value::from_i64(commit_seq),
-                    text_value(encoded.clone()),
+                    text_value(&encoded),
                     Value::from_i64(now_ms),
                 ],
             )?;
@@ -505,9 +493,9 @@ impl EmbeddedStore {
                 .run_row(
                     sql::replication::read_remote_pending(),
                     vec![
-                        text_value(self.identity_key.clone()),
-                        text_value(start.to_owned()),
-                        text_value(end.to_owned()),
+                        text_value(&self.identity_key),
+                        text_value(start),
+                        text_value(end),
                     ],
                     |row| int_at(row, 0),
                 )
@@ -518,7 +506,7 @@ impl EmbeddedStore {
             .driver
             .run_row(
                 sql::assets::read_upload_pending(),
-                vec![text_value(self.identity_key.clone())],
+                vec![text_value(&self.identity_key)],
                 |row| int_at(row, 0),
             )?
             .unwrap_or(0)
@@ -608,7 +596,7 @@ impl EmbeddedStore {
             .driver
             .run_row(
                 sql::replication::read_remote_commit_seq(),
-                vec![text_value(self.identity_key.clone()), text_value(watermark)],
+                vec![text_value(&self.identity_key), text_value(watermark)],
                 |row| int_at(row, 0),
             )?
             .ok_or_else(|| {
@@ -664,8 +652,8 @@ impl EmbeddedStore {
                 self.driver.execute(
                     sql::merge_state::delete_local_fields_row(),
                     vec![
-                        text_value(self.identity_key.clone()),
-                        text_value(projection.table.clone()),
+                        text_value(&self.identity_key),
+                        text_value(&projection.table),
                         text_value(mapping.local_id),
                     ],
                 )?;
@@ -724,10 +712,7 @@ impl EmbeddedStore {
             .driver
             .run_row(
                 sql::replication::read_remote_cursor(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(push_watermark.clone()),
-                ],
+                vec![text_value(&self.identity_key), text_value(&push_watermark)],
                 |row| optional_text_at(row, 0),
             )?
             .flatten()
@@ -772,15 +757,12 @@ impl EmbeddedStore {
         }
         self.driver.execute(
             sql::replication::delete_remote_cursor(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(push_watermark),
-            ],
+            vec![text_value(&self.identity_key), text_value(push_watermark)],
         )?;
         for blob_key in revision_blob_keys.unwrap_or_default() {
             self.driver.execute(
                 sql::ledger::delete_blob(),
-                vec![text_value(self.identity_key.clone()), text_value(blob_key)],
+                vec![text_value(&self.identity_key), text_value(blob_key)],
             )?;
         }
         self.origin_delete_unlocked(OriginKind::PushEnvelope, op_id.as_bytes())?;
@@ -816,7 +798,7 @@ impl EmbeddedStore {
             self.driver.execute(
                 sql::replication::write_remote_cursor(),
                 vec![
-                    text_value(self.identity_key.clone()),
+                    text_value(&self.identity_key),
                     text_value(remote_cursor_key_encode(subscription)),
                     Value::from_i64(0),
                     cursor.clone().map_or(Value::Null, text_value),
@@ -834,10 +816,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.driver.run_row(
             sql::projections::read_membership_range(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(subscription.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(subscription)],
             |row| {
                 Ok(MembershipRange {
                     lower: optional_text_at(row, 0)?,
@@ -905,8 +884,8 @@ impl EmbeddedStore {
                     server_rev_id: server_rev_id.map(str::to_owned),
                     server_root_id: None,
                     server_node_id: None,
-                    base_root_id: base_root_id.clone(),
-                    base_node_id: base_node_id.clone(),
+                    base_root_id,
+                    base_node_id,
                 },
                 now_ms,
             )?
@@ -968,7 +947,7 @@ impl EmbeddedStore {
             .run_row(
                 sql::replication::read_remote_cursor(),
                 vec![
-                    text_value(self.identity_key.clone()),
+                    text_value(&self.identity_key),
                     text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
                 ],
                 |row| optional_text_at(row, 0),
@@ -1015,12 +994,12 @@ impl EmbeddedStore {
                     self.driver.execute(
                         sql::merge_state::reject_merge_effect(),
                         vec![
-                            text_value(self.identity_key.clone()),
-                            text_value(table.to_owned()),
-                            text_value(row_id.to_owned()),
-                            text_value(field.to_owned()),
+                            text_value(&self.identity_key),
+                            text_value(table),
+                            text_value(row_id),
+                            text_value(field),
                             Value::from_i64(manifest.epoch),
-                            text_value(effect_id.to_owned()),
+                            text_value(effect_id),
                         ],
                     )?;
                     changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
@@ -1329,15 +1308,15 @@ impl EmbeddedStore {
         {
             return Ok(false);
         }
-        let identity_key = self.identity_key.clone();
+        let identity_key = self.identity_key.read();
         let has_state = self
             .driver
             .run_row(
                 sql::replication::remote_seed_has_state(),
                 vec![
-                    text_value(identity_key.clone()),
-                    text_value(identity_key.clone()),
-                    text_value(identity_key.clone()),
+                    text_value(&identity_key),
+                    text_value(&identity_key),
+                    text_value(&identity_key),
                 ],
                 |row| int_at(row, 0),
             )?
@@ -1396,7 +1375,7 @@ impl EmbeddedStore {
         prepared: &[RemoteSeedRecord],
         by_table: &BTreeMap<String, Vec<usize>>,
     ) -> Result<(), StorageError> {
-        let identity_key = self.identity_key.clone();
+        let identity_key = self.identity_key.read();
         for (table_name, indexes) in by_table {
             let table = self.runtime(table_name)?;
             let width = 4 + table.def.columns.len();
@@ -1408,8 +1387,8 @@ impl EmbeddedStore {
                     let data = durable_doc_data(&table.def, &doc.data, &[])?;
                     self.creation_time_note_unlocked(doc.creation_time);
                     params.extend([
-                        text_value(doc.id.clone()),
-                        text_value(identity_key.clone()),
+                        text_value(&doc.id),
+                        text_value(&identity_key),
                         Value::from_f64(doc.creation_time),
                         text_value(data),
                     ]);
@@ -1442,19 +1421,16 @@ impl EmbeddedStore {
         &self,
         prepared: &[RemoteSeedRecord],
     ) -> Result<(), StorageError> {
-        let identity_key = self.identity_key.clone();
+        let identity_key = self.identity_key.read();
         for chunk in prepared.chunks(REMOTE_SEED_PARAMETER_BUDGET / 7) {
             let mut params = Vec::with_capacity(chunk.len() * 7);
             for record in chunk {
                 params.extend([
-                    text_value(identity_key.clone()),
-                    text_value(record.mapping.table.clone()),
-                    text_value(record.mapping.local_id.clone()),
-                    record
-                        .mapping
-                        .convex_id()
-                        .map_or(Value::Null, |id| text_value(id.to_owned())),
-                    text_value(record.mapping.mapping.as_str().to_owned()),
+                    text_value(&identity_key),
+                    text_value(&record.mapping.table),
+                    text_value(&record.mapping.local_id),
+                    record.mapping.convex_id().map_or(Value::Null, text_value),
+                    text_value(record.mapping.mapping.as_str()),
                     Value::from_i64(record.mapping.created_time),
                     Value::from_i64(record.mapping.updated_time),
                 ]);
@@ -1469,18 +1445,18 @@ impl EmbeddedStore {
         &self,
         prepared: &[RemoteSeedRecord],
     ) -> Result<(), StorageError> {
-        let identity_key = self.identity_key.clone();
+        let identity_key = self.identity_key.read();
         for chunk in prepared.chunks(REMOTE_SEED_PARAMETER_BUDGET / 12) {
             let mut params = Vec::with_capacity(chunk.len() * 12);
             for record in chunk {
                 let head = &record.head;
                 params.extend([
-                    text_value(identity_key.clone()),
-                    text_value(head.table.clone()),
-                    text_value(head.local_document_id.clone()),
-                    text_value(head.current_rev_id.clone()),
-                    text_value(head.server_document_id.clone()),
-                    text_value(head.projection_hash.clone()),
+                    text_value(&identity_key),
+                    text_value(&head.table),
+                    text_value(&head.local_document_id),
+                    text_value(&head.current_rev_id),
+                    text_value(&head.server_document_id),
+                    text_value(&head.projection_hash),
                     head.current_root_id.clone().map_or(Value::Null, text_value),
                     head.current_node_id.clone().map_or(Value::Null, text_value),
                     head.server_base.clone().map_or(Value::Null, text_value),
@@ -1555,10 +1531,7 @@ impl EmbeddedStore {
         let mut previous = FxHashSet::default();
         self.driver.run_rows(
             sql::projections::read_membership(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(subscription.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(subscription)],
             |row| {
                 previous.insert(RemoteMember {
                     table: text_at(row, 0)?,
@@ -1599,10 +1572,7 @@ impl EmbeddedStore {
 
         self.driver.execute(
             sql::projections::delete_subscription_membership(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(subscription.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(subscription)],
         )?;
         for member in &previous {
             self.origin_delete_unlocked(
@@ -1618,10 +1588,10 @@ impl EmbeddedStore {
             let mut params = Vec::with_capacity(chunk.len() * 4);
             for member in chunk {
                 params.extend([
-                    text_value(self.identity_key.clone()),
-                    text_value(subscription.to_owned()),
-                    text_value(member.table.clone()),
-                    text_value(member.server_document_id.clone()),
+                    text_value(&self.identity_key),
+                    text_value(subscription),
+                    text_value(&member.table),
+                    text_value(&member.server_document_id),
                 ]);
             }
             self.driver
@@ -1664,9 +1634,9 @@ impl EmbeddedStore {
             .run_row(
                 sql::projections::membership_has_row(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(member.table.clone()),
-                    text_value(member.server_document_id.clone()),
+                    text_value(&self.identity_key),
+                    text_value(&member.table),
+                    text_value(&member.server_document_id),
                 ],
                 |_| Ok(()),
             )?
@@ -1679,7 +1649,7 @@ impl EmbeddedStore {
     ) -> Result<Vec<u8>, StorageError> {
         let cache_key = (
             self.driver.generation(),
-            self.identity_key.clone(),
+            self.identity_key.read(),
             subscription.to_owned(),
         );
         if let Some(cached) = lock(&self.remote_state_cache).get(&cache_key).copied() {
@@ -1688,10 +1658,7 @@ impl EmbeddedStore {
         let mut members = Vec::new();
         self.driver.run_rows(
             sql::projections::read_membership(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(subscription.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(subscription)],
             |row| {
                 members.push(RemoteMember {
                     table: text_at(row, 0)?,
@@ -1710,7 +1677,7 @@ impl EmbeddedStore {
 
     pub(super) fn remote_subscription_state_cache_invalidate_unlocked(&self, subscription: &str) {
         let generation = self.driver.generation();
-        let identity = self.identity_key.clone();
+        let identity = self.identity_key.read();
         lock(&self.remote_state_cache).remove(&(generation, identity, subscription.to_owned()));
     }
 
@@ -1772,10 +1739,7 @@ impl EmbeddedStore {
             .driver
             .run_row(
                 sql::projections::count_table_projections(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(table.to_owned()),
-                ],
+                vec![text_value(&self.identity_key), text_value(table)],
                 |row| int_at(row, 0),
             )?
             .unwrap_or(0) as usize;
@@ -1804,10 +1768,7 @@ impl EmbeddedStore {
         let mut found = 0;
         self.driver.run_rows(
             sql::projections::read_table_projections(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(table)],
             |row| {
                 let server_document_id = text_at(row, 1)?;
                 if !requested.contains(server_document_id.as_str()) {
@@ -1855,10 +1816,10 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         for chunk in members.chunks(896) {
             let mut params = Vec::with_capacity(chunk.len().saturating_add(2));
-            params.push(text_value(self.identity_key.clone()));
-            params.push(text_value(table.to_owned()));
+            params.push(text_value(&self.identity_key));
+            params.push(text_value(table));
             for member in chunk {
-                params.push(text_value(member.server_document_id.clone()));
+                params.push(text_value(&member.server_document_id));
             }
             let mut missing = chunk
                 .iter()
@@ -1914,9 +1875,9 @@ impl EmbeddedStore {
         self.driver.run_row(
             sql::projections::read_projection_by_server(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(server_document_id.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(server_document_id),
             ],
             |row| text_at(row, 0),
         )
@@ -1940,7 +1901,7 @@ impl EmbeddedStore {
                 &local_id,
                 ArchiveServerIds {
                     base_root_id: dirty.base_root_id.clone(),
-                    base_node_id: dirty.base_node_id.clone(),
+                    base_node_id: dirty.base_node_id,
                     ..ArchiveServerIds::default()
                 },
                 now_ms,
@@ -2324,8 +2285,8 @@ impl EmbeddedStore {
             self.driver.execute(
                 sql::ledger::write_blob(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(blob.key.clone()),
+                    text_value(&self.identity_key),
+                    text_value(&blob.key),
                     Value::Blob(blob.bytes.clone()),
                 ],
             )?;
@@ -2339,7 +2300,7 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::replication::write_remote_cursor(),
             vec![
-                text_value(self.identity_key.clone()),
+                text_value(&self.identity_key),
                 text_value(remote_cursor_key_encode(&pull.subscription)),
                 Value::from_i64(0),
                 pull.cursor.clone().map_or(Value::Null, text_value),
@@ -2421,7 +2382,7 @@ impl EmbeddedStore {
             self.driver.execute(
                 sql::replication::delete_remote_cursor(),
                 vec![
-                    text_value(self.identity_key.clone()),
+                    text_value(&self.identity_key),
                     text_value(remote_cursor_key_encode(subscription)),
                 ],
             )?;
@@ -2572,7 +2533,8 @@ impl EmbeddedStore {
                 change.table, change.document_id
             )));
         }
-        let existing = self.merge_manifest_read_unlocked(&change.table, &local_id, &change.field)?;
+        let existing =
+            self.merge_manifest_read_unlocked(&change.table, &local_id, &change.field)?;
         if let Some(existing) = &existing {
             if existing.kind != change.kind {
                 return Err(StorageError::Unsatisfiable(
@@ -2601,7 +2563,7 @@ impl EmbeddedStore {
             })
             .transpose()?
             .unwrap_or_default();
-        let mut manifest = existing.clone().unwrap_or(crate::types::MergeFieldManifest {
+        let mut manifest = existing.unwrap_or(crate::types::MergeFieldManifest {
             table: change.table.clone(),
             row_id: local_id.clone(),
             field: change.field.clone(),
@@ -2837,9 +2799,9 @@ impl EmbeddedStore {
         self.driver.run_rows(
             sql::projections::read_membership_subscriptions_for_row(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(state.table.clone()),
-                text_value(state.server_document_id.clone()),
+                text_value(&self.identity_key),
+                text_value(&state.table),
+                text_value(&state.server_document_id),
             ],
             |row| {
                 subscriptions.push(text_at(row, 0)?);
@@ -2849,12 +2811,12 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::projections::write_projection(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(state.table.clone()),
-                text_value(state.local_document_id.clone()),
-                text_value(state.current_rev_id.clone()),
-                text_value(state.server_document_id.clone()),
-                text_value(state.projection_hash.clone()),
+                text_value(&self.identity_key),
+                text_value(&state.table),
+                text_value(&state.local_document_id),
+                text_value(&state.current_rev_id),
+                text_value(&state.server_document_id),
+                text_value(&state.projection_hash),
                 state
                     .current_root_id
                     .clone()
@@ -2877,7 +2839,7 @@ impl EmbeddedStore {
             self.remote_subscription_state_cache_clear_unlocked();
         } else if !subscriptions.is_empty() {
             let generation = self.driver.generation();
-            let identity = self.identity_key.clone();
+            let identity = self.identity_key.read();
             let previous_hash = previous.as_ref().map(remote_member_projection_hash);
             let next_hash = remote_member_projection_hash(state);
             let mut cache = lock(&self.remote_state_cache);
@@ -2901,9 +2863,9 @@ impl EmbeddedStore {
         self.driver.run_row(
             sql::projections::read_projection(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(local_document_id.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(local_document_id),
             ],
             |row| {
                 Ok(RowHead {
@@ -2931,9 +2893,9 @@ impl EmbeddedStore {
         self.driver.run_row(
             sql::projections::read_projection_head_by_server(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(server_document_id.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(server_document_id),
             ],
             |row| {
                 Ok(RowHead {
@@ -2963,9 +2925,9 @@ impl EmbeddedStore {
             .run_row(
                 sql::replication::read_id_mapping_by_convex_id(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(table.to_owned()),
-                    text_value(server_document_id.to_owned()),
+                    text_value(&self.identity_key),
+                    text_value(table),
+                    text_value(server_document_id),
                     text_value(
                         IdMappingContent::Deleted { convex_id: None }
                             .as_str()
@@ -3030,9 +2992,9 @@ impl EmbeddedStore {
             self.driver.execute(
                 sql::replication::delete_id_mapping(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(table.to_owned()),
-                    text_value(stale_document_id.clone()),
+                    text_value(&self.identity_key),
+                    text_value(table),
+                    text_value(stale_document_id),
                 ],
             )?;
         }
@@ -3069,18 +3031,18 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::merge_state::rekey_local_fields(),
             vec![
-                text_value(to_id.to_owned()),
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(from_id.to_owned()),
+                text_value(to_id),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(from_id),
             ],
         )?;
         self.driver.execute(
             sql::merge_state::delete_local_fields_row(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(from_id.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(from_id),
             ],
         )
     }
@@ -3094,9 +3056,9 @@ impl EmbeddedStore {
         self.driver.run_rows(
             sql::replication::read_deleted_id_mappings_by_convex_id(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(server_document_id.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(server_document_id),
             ],
             |row| {
                 let mapping = row_to_id_mapping(row)?;

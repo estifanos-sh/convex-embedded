@@ -511,7 +511,8 @@ pub(super) fn merge_hydration_effects(
                     applied.push(effect);
                 }
             }
-            crate::types::MergeEffectStatus::Pending | crate::types::MergeEffectStatus::Accepted => {
+            crate::types::MergeEffectStatus::Pending
+            | crate::types::MergeEffectStatus::Accepted => {
                 if effect.append_cursor.is_some() {
                     return Err(StorageError::Unsatisfiable(
                         "pending merge effect has an append cursor".to_owned(),
@@ -600,7 +601,9 @@ fn merge_intent_json(
     if let Some(seed) = seed {
         intent
             .as_object_mut()
-            .ok_or_else(|| StorageError::Unsatisfiable("merge intent must be an object".to_owned()))?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("merge intent must be an object".to_owned())
+            })?
             .insert("seed".to_owned(), seed.clone());
     }
     Ok(intent)
@@ -711,7 +714,9 @@ pub(super) fn json_bytes(
     base64::decode(encoded).map_err(|error| json_decode(&error.to_string()))
 }
 
-pub(super) fn merge_effect_reference_encode(ops: &[crate::types::MergeWireOp]) -> serde_json::Value {
+pub(super) fn merge_effect_reference_encode(
+    ops: &[crate::types::MergeWireOp],
+) -> serde_json::Value {
     serde_json::Value::Array(
         ops.iter()
             .map(|op| {

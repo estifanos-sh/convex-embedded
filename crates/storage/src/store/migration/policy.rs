@@ -83,7 +83,7 @@ impl EmbeddedStore {
             sql::bootstrap::WRITE_ORIGIN,
             vec![
                 Value::from_i64(generation),
-                text_value(identity_key.to_owned()),
+                text_value(identity_key),
                 Value::from_i64(kind),
                 Value::Blob(record_key.to_vec()),
                 Value::from_i64(flags),
@@ -612,7 +612,7 @@ impl EmbeddedStore {
             sql::bootstrap::READ_ORIGIN_ONE,
             vec![
                 Value::from_i64(generation),
-                text_value(identity_key.to_owned()),
+                text_value(identity_key),
                 Value::from_i64(kind),
                 Value::Blob(record_key.to_vec()),
             ],

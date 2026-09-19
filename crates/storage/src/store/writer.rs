@@ -1,9 +1,9 @@
 #[cfg(any(test, feature = "testkit"))]
 use super::MERGE_WRITER_RECORD_BYTES;
 use super::{
-    blob_at, merge_writer_key, create_merge_actor, create_replica_id, decode_merge_writer_record,
-    encode_merge_writer_record, hex, lock, replica_id_from_bytes, sql, text_value,
-    MergeWriterReservation, MergeWriterState, EmbeddedStore, StorageError, Value,
+    blob_at, create_merge_actor, create_replica_id, decode_merge_writer_record,
+    encode_merge_writer_record, hex, lock, merge_writer_key, replica_id_from_bytes, sql,
+    text_value, EmbeddedStore, MergeWriterReservation, MergeWriterState, StorageError, Value,
 };
 
 impl EmbeddedStore {
@@ -34,7 +34,7 @@ impl EmbeddedStore {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn replica_raw_write_for_testkit(&self, bytes: &[u8]) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
-        let identity_key = self.identity_key.clone();
+        let identity_key = self.identity_key.read();
         self.transaction_unlocked(|| {
             self.driver.execute(
                 sql::replication::write_replica(),
@@ -48,7 +48,7 @@ impl EmbeddedStore {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn replica_raw_delete_for_testkit(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
-        let identity_key = self.identity_key.clone();
+        let identity_key = self.identity_key.read();
         self.transaction_unlocked(|| {
             self.driver.execute(
                 sql::replication::clear_replicas(),
@@ -67,7 +67,7 @@ impl EmbeddedStore {
         epoch: i64,
     ) -> Result<Option<MergeWriterState>, StorageError> {
         self.bootstrap_read_unlocked(&merge_writer_key(
-            &self.identity_key.clone(),
+            &self.identity_key.read(),
             table,
             row_id,
             field,
@@ -87,7 +87,7 @@ impl EmbeddedStore {
     ) -> Result<Option<(Vec<u8>, String)>, StorageError> {
         let _guard = lock(&self.operation_lock);
         self.bootstrap_read_unlocked(&merge_writer_key(
-            &self.identity_key.clone(),
+            &self.identity_key.read(),
             table,
             row_id,
             field,
@@ -142,7 +142,7 @@ impl EmbeddedStore {
     ) -> Result<Option<Vec<u8>>, StorageError> {
         let _guard = lock(&self.operation_lock);
         self.bootstrap_read_unlocked(&merge_writer_key(
-            &self.identity_key.clone(),
+            &self.identity_key.read(),
             table,
             row_id,
             field,
@@ -162,7 +162,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.transaction_unlocked(|| {
             self.write_bootstrap_unlocked(
-                &merge_writer_key(&self.identity_key.clone(), table, row_id, field, epoch),
+                &merge_writer_key(&self.identity_key.read(), table, row_id, field, epoch),
                 encoded,
             )
         })
@@ -178,7 +178,7 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         let encoded = encode_merge_writer_record(state);
         self.write_bootstrap_unlocked(
-            &merge_writer_key(&self.identity_key.clone(), table, row_id, field, epoch),
+            &merge_writer_key(&self.identity_key.read(), table, row_id, field, epoch),
             &encoded,
         )
     }
@@ -260,13 +260,13 @@ impl EmbeddedStore {
     ) -> Result<Option<Vec<u8>>, StorageError> {
         self.driver.run_row(
             sql::replication::read_replica(),
-            vec![text_value(identity_key.to_owned())],
+            vec![text_value(identity_key)],
             |row| blob_at(row, 0),
         )
     }
 
     pub(super) fn read_replica_unlocked(&self) -> Result<Option<Vec<u8>>, StorageError> {
-        self.read_replica_for_identity_unlocked(&self.identity_key.clone())
+        self.read_replica_for_identity_unlocked(&self.identity_key.read())
     }
 
     pub(super) fn write_replica_for_identity_unlocked(
@@ -276,10 +276,7 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         self.driver.execute(
             sql::replication::write_replica(),
-            vec![
-                text_value(identity_key.to_owned()),
-                Value::Blob(replica_id.to_vec()),
-            ],
+            vec![text_value(identity_key), Value::Blob(replica_id.to_vec())],
         )
     }
 
@@ -300,7 +297,7 @@ impl EmbeddedStore {
         if let Some(replica_id) = *lock(&self.replica_id) {
             return Ok(replica_id);
         }
-        let replica_id = self.ensure_replica_for_identity_unlocked(&self.identity_key.clone())?;
+        let replica_id = self.ensure_replica_for_identity_unlocked(&self.identity_key.read())?;
         *lock(&self.replica_id) = Some(replica_id);
         Ok(replica_id)
     }

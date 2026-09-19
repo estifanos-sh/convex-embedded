@@ -6,7 +6,7 @@ use super::{
     read_page_key, read_page_params, read_page_shape, real_at, resolve_pending_commit_ts,
     row_changes, sql, text_at, text_ref_at, text_value, validate_ident,
     validate_table_commit_source, wall_ms, wall_ns, Arc, ColValue, CommitOptions, CommitResult,
-    CountSpec, MergeField, DeleteIn, Digest, DocWrite, EmbeddedStore, FxHashMap, OriginKind, Page,
+    CountSpec, DeleteIn, Digest, DocWrite, EmbeddedStore, FxHashMap, MergeField, OriginKind, Page,
     Projection, ReadSpec, RowChange, RowChangeOp, RowKey, Sha256, StorageError, TableDef,
     TablePlacement, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
@@ -94,10 +94,7 @@ impl EmbeddedStore {
         let table = self.runtime(table)?;
         self.driver.run_row(
             &table.read_sql,
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(id.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(id)],
             |row| text_at(row, 2),
         )
     }
@@ -118,10 +115,7 @@ impl EmbeddedStore {
     ) -> Result<Option<String>, StorageError> {
         let table = self.runtime(table)?;
         debug_assert!(is_valid_ident(&table.def.name));
-        let params = vec![
-            text_value(self.identity_key.clone()),
-            text_value(id.to_owned()),
-        ];
+        let params = vec![text_value(&self.identity_key), text_value(id)];
         let stored = self.driver.run_row(&table.read_sql, params, |row| {
             let mut text = String::new();
             append_doc(&mut text, row)?;
@@ -159,7 +153,7 @@ impl EmbeddedStore {
         if !plan.exact {
             return Ok(None);
         }
-        let mut params = vec![text_value(self.identity_key.clone())];
+        let mut params = vec![text_value(&self.identity_key)];
         params.extend(read_count_params(spec, &table)?);
         let _guard = lock(&self.operation_lock);
         let n = self
@@ -201,7 +195,7 @@ impl EmbeddedStore {
         })?;
         let positions = key_positions(&plan.columns, projection);
 
-        let mut params = vec![text_value(self.identity_key.clone())];
+        let mut params = vec![text_value(&self.identity_key)];
         params.extend(read_page_params(
             spec,
             &table,
@@ -309,11 +303,8 @@ impl EmbeddedStore {
         }
         let _guard = lock(&self.operation_lock);
         for chunk in local_ids.chunks(super::PAGE_READ_BATCH_IDS) {
-            let mut params = vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-            ];
-            params.extend(chunk.iter().map(|id| text_value(id.clone())));
+            let mut params = vec![text_value(&self.identity_key), text_value(table)];
+            params.extend(chunk.iter().map(text_value));
             self.driver.run_rows(
                 &sql::merge_state::read_page_local_fields(chunk.len()),
                 params,
@@ -358,9 +349,9 @@ impl EmbeddedStore {
         self.driver.run_rows(
             sql::merge_state::read_local_fields(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(id.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(id),
             ],
             |row| {
                 let field = text_at(row, 0)?;
@@ -387,11 +378,8 @@ impl EmbeddedStore {
         validate_ident(table)?;
         let _guard = lock(&self.operation_lock);
         for chunk in local_ids.chunks(super::PAGE_READ_BATCH_IDS) {
-            let mut params = vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-            ];
-            params.extend(chunk.iter().map(|id| text_value(id.clone())));
+            let mut params = vec![text_value(&self.identity_key), text_value(table)];
+            params.extend(chunk.iter().map(text_value));
             self.driver.run_rows(
                 &sql::projections::read_page_versions(chunk.len()),
                 params,
@@ -709,10 +697,10 @@ impl EmbeddedStore {
             self.driver.execute(
                 sql::merge_state::write_local_field(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(write.table.clone()),
-                    text_value(write.id.clone()),
-                    text_value(write.field.clone()),
+                    text_value(&self.identity_key),
+                    text_value(&write.table),
+                    text_value(&write.id),
+                    text_value(&write.field),
                     text_value(value_json),
                     Value::from_f64(logical_clock),
                 ],
@@ -728,10 +716,10 @@ impl EmbeddedStore {
             self.driver.execute(
                 sql::merge_state::delete_local_field(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(delete.table.clone()),
-                    text_value(delete.id.clone()),
-                    text_value(delete.field.clone()),
+                    text_value(&self.identity_key),
+                    text_value(&delete.table),
+                    text_value(&delete.id),
+                    text_value(&delete.field),
                 ],
             )?;
             self.origin_delete_unlocked(
@@ -952,19 +940,21 @@ impl EmbeddedStore {
             self.write_dirty_heads_for_batch_unlocked(result.commit_seq, batch)?;
             if !batch.merge_ops.is_empty() {
                 let replica_id = self.ensure_replica_id_unlocked()?;
-                result.merge_ops =
-                    self.capture_initial_merge_wire_ops_unlocked(&initial_merge, result.commit_seq)?;
+                result.merge_ops = self
+                    .capture_initial_merge_wire_ops_unlocked(&initial_merge, result.commit_seq)?;
                 let offset = initial_merge.len();
-                result.merge_ops.extend(self.capture_merge_wire_ops_unlocked(
-                    batch,
-                    replica_id,
-                    result.commit_seq,
-                    &merge_seeds,
-                    offset,
-                )?);
+                result
+                    .merge_ops
+                    .extend(self.capture_merge_wire_ops_unlocked(
+                        batch,
+                        replica_id,
+                        result.commit_seq,
+                        &merge_seeds,
+                        offset,
+                    )?);
             } else if !initial_merge.is_empty() {
-                result.merge_ops =
-                    self.capture_initial_merge_wire_ops_unlocked(&initial_merge, result.commit_seq)?;
+                result.merge_ops = self
+                    .capture_initial_merge_wire_ops_unlocked(&initial_merge, result.commit_seq)?;
             }
         }
         for write in &batch.doc_writes {
@@ -1087,8 +1077,8 @@ impl EmbeddedStore {
                 &table.update_data_sql,
                 [
                     text_value(data),
-                    text_value(self.identity_key.clone()),
-                    text_value(doc_write.id.clone()),
+                    text_value(&self.identity_key),
+                    text_value(&doc_write.id),
                 ],
             )?;
             if self.driver.changes() == 0 {
@@ -1100,8 +1090,8 @@ impl EmbeddedStore {
             return Ok(());
         }
         let mut params = Vec::with_capacity(4 + table.def.columns.len());
-        params.push(text_value(doc_write.id.clone()));
-        params.push(text_value(self.identity_key.clone()));
+        params.push(text_value(&doc_write.id));
+        params.push(text_value(&self.identity_key));
         self.creation_time_note_unlocked(doc_write.creation_time);
         params.push(Value::from_f64(doc_write.creation_time));
         params.push(text_value(data));
@@ -1140,8 +1130,8 @@ impl EmbeddedStore {
                 &table.update_data_sql,
                 [
                     text_value(data),
-                    text_value(self.identity_key.clone()),
-                    text_value(id.to_owned()),
+                    text_value(&self.identity_key),
+                    text_value(id),
                 ],
             )?;
             if self.driver.changes() == 0 {
@@ -1159,8 +1149,8 @@ impl EmbeddedStore {
             });
         }
         let mut params = Vec::with_capacity(4 + encoded_cols.len());
-        params.push(text_value(id.to_owned()));
-        params.push(text_value(self.identity_key.clone()));
+        params.push(text_value(id));
+        params.push(text_value(&self.identity_key));
         self.creation_time_note_unlocked(creation_time);
         params.push(Value::from_f64(creation_time));
         params.push(text_value(data));
@@ -1178,10 +1168,7 @@ impl EmbeddedStore {
         debug_assert!(is_valid_ident(&delete.table));
         self.driver.execute(
             &table.delete_sql,
-            [
-                text_value(self.identity_key.clone()),
-                text_value(delete.id.clone()),
-            ],
+            [text_value(&self.identity_key), text_value(&delete.id)],
         )
     }
 
@@ -1191,7 +1178,7 @@ impl EmbeddedStore {
         let mut seen: FxHashSet<RowKey> = FxHashSet::default();
         let collected = self.driver.run_rows(
             sql::revisions::read_rev_frontiers(),
-            vec![text_value(self.identity_key.clone())],
+            vec![text_value(&self.identity_key)],
             |row| {
                 let frontier = row_to_rev_frontier(row)?;
                 if seen.insert(frontier.key.row.clone()) {
@@ -1208,9 +1195,9 @@ impl EmbeddedStore {
             let read = self.driver.run_rows(
                 sql::revisions::read_document_revs(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(row.table.clone()),
-                    text_value(row.document_id.clone()),
+                    text_value(&self.identity_key),
+                    text_value(&row.table),
+                    text_value(&row.document_id),
                 ],
                 |data| {
                     revs.push(RevState {

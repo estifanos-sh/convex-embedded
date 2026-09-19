@@ -17,9 +17,9 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::assets::write_file(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(metadata.storage_id.clone()),
-                text_value(metadata.sha256.clone()),
+                text_value(&self.identity_key),
+                text_value(&metadata.storage_id),
+                text_value(&metadata.sha256),
                 Value::from_i64(metadata.size),
                 metadata
                     .content_type
@@ -36,10 +36,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.driver.run_row(
             sql::assets::read_file(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(storage_id.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(storage_id)],
             row_to_file_metadata,
         )
     }
@@ -50,9 +47,9 @@ impl EmbeddedStore {
         let existing = self.driver.run_row(
             sql::replication::read_id_mapping(),
             vec![
-                text_value(self.identity_key.clone()),
+                text_value(&self.identity_key),
                 text_value("_storage".to_owned()),
-                text_value(storage_id.to_owned()),
+                text_value(storage_id),
             ],
             row_to_id_mapping,
         )?;
@@ -73,24 +70,15 @@ impl EmbeddedStore {
         let written: Result<(), StorageError> = (|| {
             self.driver.execute(
                 sql::ledger::delete_blob(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(storage_id.to_owned()),
-                ],
+                vec![text_value(&self.identity_key), text_value(storage_id)],
             )?;
             self.driver.execute(
                 sql::assets::delete_file(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(storage_id.to_owned()),
-                ],
+                vec![text_value(&self.identity_key), text_value(storage_id)],
             )?;
             self.driver.execute(
                 sql::assets::delete_upload(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(storage_id.to_owned()),
-                ],
+                vec![text_value(&self.identity_key), text_value(storage_id)],
             )?;
             self.id_write_unlocked(&deleted)?;
             self.origin_delete_unlocked(OriginKind::Blob, storage_id.as_bytes())?;
@@ -137,8 +125,8 @@ impl EmbeddedStore {
             self.driver.execute(
                 sql::ledger::write_blob(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(input.metadata.storage_id.clone()),
+                    text_value(&self.identity_key),
+                    text_value(&input.metadata.storage_id),
                     Value::Blob(input.bytes.clone()),
                 ],
             )?;

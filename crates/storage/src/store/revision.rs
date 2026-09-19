@@ -23,9 +23,9 @@ impl EmbeddedStore {
         self.driver.run_rows(
             sql::revisions::read_document_revs(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.clone()),
-                text_value(document_id.clone()),
+                text_value(&self.identity_key),
+                text_value(&table),
+                text_value(&document_id),
             ],
             |data| {
                 out.push(RevState {
@@ -64,14 +64,14 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::revisions::write_rev(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(state.key.row.table.clone()),
-                text_value(state.key.row.document_id.clone()),
-                text_value(state.key.rev_id.clone()),
+                text_value(&self.identity_key),
+                text_value(&state.key.row.table),
+                text_value(&state.key.row.document_id),
+                text_value(&state.key.rev_id),
                 Value::Blob(state.snapshot.clone()),
                 Value::Blob(state.frontier.clone()),
-                text_value(state.lifecycle.as_str().to_owned()),
-                archived.map_or(Value::Null, |value| text_value(value.parent.clone())),
+                text_value(state.lifecycle.as_str()),
+                archived.map_or(Value::Null, |value| text_value(&value.parent)),
                 archived
                     .and_then(|value| value.server_rev_id.clone())
                     .map_or(Value::Null, text_value),
@@ -183,10 +183,7 @@ impl EmbeddedStore {
             }
             let exists = self.driver.run_row(
                 &runtime.read_sql,
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(stale_id.clone()),
-                ],
+                vec![text_value(&self.identity_key), text_value(stale_id)],
                 |_| Ok(()),
             )?;
             if exists.is_some() {
@@ -221,9 +218,9 @@ impl EmbeddedStore {
         let dirty = self.driver.run_row(
             sql::revisions::dirty_head_has(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(document_id.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(document_id),
             ],
             |_| Ok(()),
         )?;
@@ -252,9 +249,9 @@ impl EmbeddedStore {
         self.clear_pending_row_unlocked(table, document_id)?;
         let params = || {
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(document_id.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(document_id),
             ]
         };
         self.driver
@@ -270,9 +267,9 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         let params = || {
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(document_id.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(document_id),
                 text_value("main".to_owned()),
             ]
         };
@@ -283,10 +280,10 @@ impl EmbeddedStore {
         let stored = self.driver.run_row(
             sql::revisions::read_rev(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(key.row.table.clone()),
-                text_value(key.row.document_id.clone()),
-                text_value(key.rev_id.clone()),
+                text_value(&self.identity_key),
+                text_value(&key.row.table),
+                text_value(&key.row.document_id),
+                text_value(&key.rev_id),
             ],
             row_to_rev_state,
         )?;

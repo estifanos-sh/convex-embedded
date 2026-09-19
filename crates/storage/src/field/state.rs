@@ -18,8 +18,8 @@ use merge::{
 };
 use serde_json::{json, Map as JsonMap, Value as JsonValue};
 
-use crate::field::project::project_container;
 use crate::error::StorageError;
+use crate::field::project::project_container;
 use crate::types::MergeFieldKind;
 
 /// The reserved actor for the deterministic seed group.
@@ -726,7 +726,7 @@ fn historical_tree(
                 return None;
             }
             Some(json!({
-                "id": node.clone(),
+                "id": node,
                 "children": historical_tree(container, Some(&node), nodes, orders, seen),
             }))
         })
@@ -908,7 +908,9 @@ mod tests {
             .expect("validate first frame");
         target.admit(&frame).expect("admit first frame");
         assert_eq!(
-            target.value(MergeFieldKind::Text).expect("read first frame"),
+            target
+                .value(MergeFieldKind::Text)
+                .expect("read first frame"),
             serde_json::json!("x")
         );
     }

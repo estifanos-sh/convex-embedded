@@ -4,9 +4,9 @@ use std::time::Instant;
 
 use serde_json::{json, Value};
 use storage::{
-    CommitOptions, MergeAuthorPlan, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind,
-    MergeFieldManifest, MergeOp, MergeOperation, EmbeddedStore, IdMapping, IdMappingContent,
-    MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
+    CommitOptions, EmbeddedStore, IdMapping, IdMappingContent, MergeAuthorPlan,
+    MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeFieldManifest, MergeOp,
+    MergeOperation, MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
 fn store(name: &str) -> EmbeddedStore {

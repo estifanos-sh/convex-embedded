@@ -8,13 +8,13 @@ use sha2::{Digest, Sha256};
 use storage::field::MergeField;
 use storage::MergeWireOp;
 use storage::{
-    ColValue, ColumnDef, CommitOptions, MergeFieldDef, MergeOp, DocWrite, RowKey, TableDef,
+    ColValue, ColumnDef, CommitOptions, DocWrite, MergeFieldDef, MergeOp, RowKey, TableDef,
     TablePlacement, WriteBatch,
 };
 use storage::{
-    MergeCheckpoint, MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus, MergeFieldKind,
-    MergeFieldManifest, MergeOperation, MergeRepositoryIntent, MergeRepositoryIntentKind,
-    EmbeddedStore, StorageError, StoreSchema,
+    EmbeddedStore, MergeCheckpoint, MergeCheckpointRef, MergeEffectRecord, MergeEffectStatus,
+    MergeFieldKind, MergeFieldManifest, MergeOperation, MergeRepositoryIntent,
+    MergeRepositoryIntentKind, StorageError, StoreSchema,
 };
 
 static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
@@ -1409,11 +1409,13 @@ fn an_empty_seed_writes_the_manifest_and_no_effect_for_every_kind() {
         // The field is still writable, and the edit that follows is an ordinary operation rather
         // than a second seed. A text splice anchors at zero because the seed left no scalars.
         let intent = match kind {
-            MergeFieldKind::Text => MergeRepositoryIntentKind::Operation(MergeOperation::TextSplice {
-                index: 0,
-                delete: 0,
-                insert: "next".to_owned(),
-            }),
+            MergeFieldKind::Text => {
+                MergeRepositoryIntentKind::Operation(MergeOperation::TextSplice {
+                    index: 0,
+                    delete: 0,
+                    insert: "next".to_owned(),
+                })
+            }
             _ => operation(kind),
         };
         let effect = store
@@ -2003,7 +2005,11 @@ fn same_batch_insert_and_splice_seeds_the_inserted_value_and_applies_the_op_once
         .expect("commit an insert and a splice in one batch");
 
     assert_eq!(
-        committed.merge_ops.first().expect("one merge effect").intent["seed"],
+        committed
+            .merge_ops
+            .first()
+            .expect("one merge effect")
+            .intent["seed"],
         serde_json::json!("hello")
     );
     assert_eq!(

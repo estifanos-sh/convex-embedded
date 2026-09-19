@@ -141,7 +141,7 @@ impl EmbeddedStore {
     ) -> Result<Option<ResultEntry>, StorageError> {
         self.driver.run_row(
             sql::projections::read_result(),
-            vec![text_value(key.to_owned())],
+            vec![text_value(key)],
             |row| {
                 Ok(ResultEntry {
                     key: key.to_owned(),
@@ -166,7 +166,7 @@ impl EmbeddedStore {
     pub(crate) fn result_write_unlocked(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
         let stored = self.driver.run_row(
             sql::projections::read_result_write_gate(),
-            vec![text_value(entry.key.clone())],
+            vec![text_value(&entry.key)],
             |row| Ok((text_at(row, 0)?, blob_at(row, 1)?)),
         )?;
         let stored_gate = stored
@@ -185,15 +185,15 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::projections::write_result(),
             vec![
-                text_value(entry.key.clone()),
-                text_value(entry.function.clone()),
-                text_value(entry.args.clone()),
-                text_value(self.identity_key.clone()),
-                text_value(entry.schema_hash.clone()),
-                text_value(entry.module_hash.clone()),
+                text_value(&entry.key),
+                text_value(&entry.function),
+                text_value(&entry.args),
+                text_value(&self.identity_key),
+                text_value(&entry.schema_hash),
+                text_value(&entry.module_hash),
                 Value::Blob(entry.skeleton.clone()),
                 Value::Blob(entry.paths.clone()),
-                text_value(entry.skeleton_hash.clone()),
+                text_value(&entry.skeleton_hash),
                 Value::from_f64(entry.clock),
             ],
         )?;
@@ -207,10 +207,8 @@ impl EmbeddedStore {
     }
 
     pub(crate) fn result_delete_unlocked(&self, key: &str) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::projections::delete_result(),
-            vec![text_value(key.to_owned())],
-        )?;
+        self.driver
+            .execute(sql::projections::delete_result(), vec![text_value(key)])?;
         self.origin_delete_unlocked(OriginKind::RemoteResult, key.as_bytes())
     }
 
@@ -224,7 +222,7 @@ impl EmbeddedStore {
         let mut stale = Vec::new();
         self.driver.run_rows(
             sql::projections::result_stale_read(),
-            vec![text_value(self.identity_key.clone())],
+            vec![text_value(&self.identity_key)],
             |row| {
                 let key = text_at(row, 0)?;
                 let entry_schema = text_at(row, 1)?;
@@ -254,7 +252,7 @@ impl EmbeddedStore {
         let mut edges = FxHashSet::default();
         self.driver.run_rows(
             sql::projections::read_result_paths(),
-            vec![text_value(self.identity_key.clone())],
+            vec![text_value(&self.identity_key)],
             |row| {
                 let key = text_at(row, 0)?;
                 if replacing_result_key == Some(key.as_str()) {

@@ -1296,16 +1296,18 @@ impl MergeFieldDraft {
                 slot,
                 output,
                 scalar_offset,
-            } if *output == Some(MergeAuthorSlotOutput::Scalar) => match Self::slot(slots, *slot)? {
-                MergeAuthorSlot::Text(insertion) => insertion
-                    .scalars
-                    .get(usize::from(scalar_offset.ok_or_else(|| {
-                        author_error("scalar slot needs an offset")
-                    })?))
-                    .cloned()
-                    .ok_or_else(|| author_error("scalar slot offset is unknown")),
-                _ => Err(author_error("slot is not text")),
-            },
+            } if *output == Some(MergeAuthorSlotOutput::Scalar) => {
+                match Self::slot(slots, *slot)? {
+                    MergeAuthorSlot::Text(insertion) => insertion
+                        .scalars
+                        .get(usize::from(scalar_offset.ok_or_else(|| {
+                            author_error("scalar slot needs an offset")
+                        })?))
+                        .cloned()
+                        .ok_or_else(|| author_error("scalar slot offset is unknown")),
+                    _ => Err(author_error("slot is not text")),
+                }
+            }
             MergeAuthorReference::External { .. } | MergeAuthorReference::Slot { .. } => {
                 Err(author_error("reference is not a scalar"))
             }

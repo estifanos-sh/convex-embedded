@@ -5,8 +5,8 @@ use merge::change::{
 use merge::protocol::ContainerKind;
 use serde::Serialize;
 
-use crate::field::{MergeField, MergeReadValue, MergeToken};
 use crate::error::StorageError;
+use crate::field::{MergeField, MergeReadValue, MergeToken};
 use crate::types::MergeFieldKind;
 
 pub(crate) const CHANGE_VERSION_ITEM_LIMIT: usize = 256;

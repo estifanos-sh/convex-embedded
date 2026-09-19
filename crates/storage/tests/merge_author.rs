@@ -9,11 +9,12 @@ use merge::{GroupId, NodeId, OperationId, ScalarId};
 use serde::Deserialize;
 use serde_json::Value;
 use storage::{
-    CommitOptions, CommitPush, MergeAuthorValue, MergeFieldAuthorRequest, MergeFieldDef,
-    MergeFieldKind, MergeFieldManifest, MergeGroupRejectionCode, MergeMaterializedReadRequest, MergeOp,
-    MergeOperation, MergeRecoveryCause, MergeRejection, MergeRemoteWrite, MergeToken, EmbeddedStore,
-    IdMapping, IdMappingContent, MutationCall, RemoteSettlementOutcome, RemoteSettlementWrite,
-    RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
+    CommitOptions, CommitPush, EmbeddedStore, IdMapping, IdMappingContent, MergeAuthorValue,
+    MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeFieldManifest,
+    MergeGroupRejectionCode, MergeMaterializedReadRequest, MergeOp, MergeOperation,
+    MergeRecoveryCause, MergeRejection, MergeRemoteWrite, MergeToken, MutationCall,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RowKey, StoreSchema, TableDef, TablePlacement,
+    WriteBatch,
 };
 
 #[path = "../../merge/tests/support/protocol.rs"]
@@ -370,7 +371,9 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
         .expect("retain a rejection whose causal root was already rejected");
 
     assert_eq!(
-        store.merge_refusal_count("notes", "note-1", "body").unwrap(),
+        store
+            .merge_refusal_count("notes", "note-1", "body")
+            .unwrap(),
         3
     );
     assert_eq!(
@@ -427,7 +430,9 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
     drop(store);
     let store = EmbeddedStore::open(path.to_str().expect("UTF-8 path")).expect("reopen store");
     assert_eq!(
-        store.merge_refusal_count("notes", "note-1", "body").unwrap(),
+        store
+            .merge_refusal_count("notes", "note-1", "body")
+            .unwrap(),
         3
     );
     for item in committed.iter().rev() {
@@ -439,7 +444,9 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
         .merge_refusal_remove("notes", "note-1", "body", &committed[0].group_id)
         .expect("removal is idempotent"));
     assert_eq!(
-        store.merge_refusal_count("notes", "note-1", "body").unwrap(),
+        store
+            .merge_refusal_count("notes", "note-1", "body")
+            .unwrap(),
         0
     );
     assert!(store
@@ -625,7 +632,11 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
         .merge_field_author_open(field_author_request())
         .expect("open ordinary author");
     ordinary
-        .map_assign(None, "title", MergeAuthorValue::String("visible".to_owned()))
+        .map_assign(
+            None,
+            "title",
+            MergeAuthorValue::String("visible".to_owned()),
+        )
         .expect("stage ordinary group");
     let ordinary = commit_field_author(&store, ordinary, "ordinary");
     let materialized: Value = serde_json::from_slice(&read("binding/materialized-read.json"))
@@ -791,7 +802,11 @@ fn copied_capsule_stages_without_storage_and_worker_validates_the_exact_frame() 
     let mut caller =
         storage::MergeFieldDraft::from_capsule(&copied).expect("rehydrate copied author capsule");
     caller
-        .map_assign(None, "title", MergeAuthorValue::String("capsule".to_owned()))
+        .map_assign(
+            None,
+            "title",
+            MergeAuthorValue::String("capsule".to_owned()),
+        )
         .expect("stage without store access");
     let encoded = caller.encode_capsule().expect("encode caller plan");
     let validated = store
@@ -822,7 +837,11 @@ fn capsule_stage_and_encode_do_not_call_storage() {
     let mut caller =
         storage::MergeFieldDraft::from_capsule(&capsule).expect("rehydrate copied author capsule");
     caller
-        .map_assign(None, "title", MergeAuthorValue::String("offline".to_owned()))
+        .map_assign(
+            None,
+            "title",
+            MergeAuthorValue::String("offline".to_owned()),
+        )
         .expect("stage after store close");
     assert!(!caller
         .encode_capsule()
@@ -1353,7 +1372,11 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
 #[test]
 fn materialized_text_cache_miss_and_hit_preserve_exact_response_bytes() {
     storage::testkit::set_merge_actor_draws(vec![[0x2c; 16]]);
-    let store = test_store("merge-materialized-cache-parity.db", MergeFieldKind::Text, 7);
+    let store = test_store(
+        "merge-materialized-cache-parity.db",
+        MergeFieldKind::Text,
+        7,
+    );
     install_row_mapping(&store);
     let mut draft = store
         .merge_field_author_open(MergeFieldAuthorRequest {
@@ -2058,9 +2081,11 @@ fn text_marks_require_a_nonempty_contiguous_unique_scalar_range() {
 fn failed_publish_rolls_back_and_keeps_the_reserved_gap() {
     storage::testkit::set_merge_actor_draws(vec![[0x14; 16]]);
     let store = test_store("merge-author-publish-fault.db", MergeFieldKind::Doc, 7);
-    let mut failed =
-        storage::testkit::merge_group_begin(&store, group_request("failed", MergeFieldKind::Doc, 1))
-            .expect("begin failed draft");
+    let mut failed = storage::testkit::merge_group_begin(
+        &store,
+        group_request("failed", MergeFieldKind::Doc, 1),
+    )
+    .expect("begin failed draft");
     assign_root(&mut failed, "failed");
     storage::testkit::fail_next_merge_publish();
     assert!(storage::testkit::merge_group_publish(&store, failed).is_err());

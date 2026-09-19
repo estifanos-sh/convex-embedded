@@ -485,7 +485,8 @@ pub(crate) fn reject_merge_effect() -> &'static str {
 }
 
 pub(crate) fn clear_merge_effects() -> &'static str {
-    static SQL: LazyLock<String> = LazyLock::new(|| delete_where(MERGE_EFFECTS, [eq(IDENTITY_KEY)]));
+    static SQL: LazyLock<String> =
+        LazyLock::new(|| delete_where(MERGE_EFFECTS, [eq(IDENTITY_KEY)]));
     &SQL
 }
 

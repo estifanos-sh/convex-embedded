@@ -19,12 +19,18 @@ impl MutableKey {
         Self(Mutex::new(value))
     }
 
-    pub(super) fn clone(&self) -> String {
+    pub(super) fn read(&self) -> String {
         lock(&self.0).clone()
     }
 
     pub(super) fn write(&self, value: String) {
         *lock(&self.0) = value;
+    }
+}
+
+impl From<&MutableKey> for String {
+    fn from(key: &MutableKey) -> Self {
+        key.read()
     }
 }
 
@@ -156,7 +162,7 @@ impl EmbeddedStore {
 
     pub fn identity_read(&self) -> Result<(String, Option<String>), StorageError> {
         let _guard = lock(&self.operation_lock);
-        let identity_key = self.identity_key.clone();
+        let identity_key = self.identity_key.read();
         let state = self
             .read_meta_for_identity_unlocked(&self.selector_key, IDENTITY_STATE_META)?
             .map(|state| {
@@ -206,7 +212,7 @@ impl EmbeddedStore {
             }
             Ok(None)
         })?;
-        if self.identity_key.clone() == identity_key {
+        if self.identity_key.read() == identity_key {
             if let Some(replica_id) = replica_id {
                 *lock(&self.replica_id) = Some(replica_id);
             }
@@ -386,7 +392,7 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         self.driver.execute(
             sql::bootstrap::WRITE_BOOTSTRAP,
-            vec![text_value(key.to_owned()), Value::Blob(value.to_vec())],
+            vec![text_value(key), Value::Blob(value.to_vec())],
         )
     }
 
@@ -441,7 +447,7 @@ impl EmbeddedStore {
     ) -> Result<Option<Vec<u8>>, StorageError> {
         self.driver.run_row(
             sql::bootstrap::READ_BOOTSTRAP,
-            vec![text_value(key.to_owned())],
+            vec![text_value(key)],
             |row| blob_at(row, 0),
         )
     }
@@ -801,10 +807,7 @@ impl EmbeddedStore {
     ) -> Result<Option<String>, StorageError> {
         self.driver.run_row(
             sql::ledger::read_meta(),
-            vec![
-                text_value(identity_key.to_owned()),
-                text_value(key.to_owned()),
-            ],
+            vec![text_value(identity_key), text_value(key)],
             |row| text_at(row, 0),
         )
     }
@@ -821,11 +824,7 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         self.driver.execute(
             sql::ledger::write_meta(),
-            vec![
-                text_value(identity_key.to_owned()),
-                text_value(key.to_owned()),
-                text_value(value.to_owned()),
-            ],
+            vec![text_value(identity_key), text_value(key), text_value(value)],
         )
     }
 
@@ -861,7 +860,7 @@ impl EmbeddedStore {
         format!(
             "{}{}",
             sql::bootstrap::CREATION_TIME_FLOOR_PREFIX,
-            self.identity_key.clone()
+            self.identity_key.read()
         )
     }
 
@@ -930,7 +929,7 @@ impl EmbeddedStore {
         format!(
             "{}{}",
             sql::bootstrap::COMMIT_SEQ_HIGH_PREFIX,
-            self.identity_key.clone()
+            self.identity_key.read()
         )
     }
 
@@ -983,7 +982,7 @@ impl EmbeddedStore {
             .driver
             .run_row(
                 sql::ledger::max_commit_seq(),
-                max_commit_seq_params(&self.identity_key.clone()),
+                max_commit_seq_params(&self.identity_key.read()),
                 |row| int_at(row, 0),
             )?
             .unwrap_or(0))
@@ -1025,7 +1024,7 @@ impl EmbeddedStore {
         for name in names {
             debug_assert!(is_valid_ident(&name));
             let sql = sql::documents::doc_watermark(&name);
-            let params = vec![text_value(self.identity_key.clone())];
+            let params = vec![text_value(&self.identity_key)];
             let m = self
                 .driver
                 .run_row(&sql, params, |row| match row.get_value(0) {
@@ -1043,7 +1042,7 @@ impl EmbeddedStore {
 
     pub fn clear(&self) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
-        let identity_key = self.identity_key.clone();
+        let identity_key = self.identity_key.read();
         if self.bootstrap_i64_read_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY)?
             != Some(self.driver.generation())
         {
@@ -1061,7 +1060,7 @@ impl EmbeddedStore {
                 debug_assert!(is_valid_ident(&name));
                 self.driver.execute(
                     &sql::documents::clear_docs(&name),
-                    vec![text_value(self.identity_key.clone())],
+                    vec![text_value(&self.identity_key)],
                 )?;
             }
             for sql in [
@@ -1088,7 +1087,7 @@ impl EmbeddedStore {
                 sql::schedules::clear_schedules(),
             ] {
                 self.driver
-                    .execute(sql, vec![text_value(self.identity_key.clone())])?;
+                    .execute(sql, vec![text_value(&self.identity_key)])?;
             }
             self.origin_payload_orphan_delete_unlocked()?;
             self.driver.execute(
@@ -1242,7 +1241,7 @@ impl EmbeddedStore {
     }
 
     pub(super) fn reserve_commit_seq_unlocked(&self) -> Result<i64, StorageError> {
-        let key = self.commit_seq_key.clone();
+        let key = self.commit_seq_key.read();
         let next = if let Some(max_seq) = lock(&COMMIT_SEQ_CACHE).get_mut(&key) {
             *max_seq += 1;
             *max_seq
@@ -1257,7 +1256,7 @@ impl EmbeddedStore {
 
     pub(super) fn observe_commit_seq(&self, commit_seq: i64) {
         let mut cache = lock(&COMMIT_SEQ_CACHE);
-        let entry = cache.entry(self.commit_seq_key.clone()).or_insert(0);
+        let entry = cache.entry(self.commit_seq_key.read()).or_insert(0);
         if commit_seq > *entry {
             *entry = commit_seq;
         }
@@ -1270,7 +1269,7 @@ impl EmbeddedStore {
     }
 
     pub(super) fn reset_commit_seq_cache(&self, max_seq: i64) {
-        lock(&COMMIT_SEQ_CACHE).insert(self.commit_seq_key.clone(), max_seq);
+        lock(&COMMIT_SEQ_CACHE).insert(self.commit_seq_key.read(), max_seq);
     }
 
     pub(super) fn def(&self, table: &str) -> Result<Arc<TableDef>, StorageError> {

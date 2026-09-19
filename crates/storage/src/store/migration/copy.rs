@@ -106,7 +106,8 @@ impl EmbeddedStore {
                 .as_deref()
                 != Some(b"complete")
         {
-            return self.candidate_merge_copy_step_unlocked(source_generation, candidate_generation);
+            return self
+                .candidate_merge_copy_step_unlocked(source_generation, candidate_generation);
         }
         if self.candidate_origin_copy_complete_unlocked()? {
             return Ok(MigrationStep {
@@ -153,7 +154,7 @@ impl EmbeddedStore {
                     sql::bootstrap::WRITE_ORIGIN,
                     vec![
                         Value::from_i64(candidate_generation),
-                        text_value(record.identity_key.clone()),
+                        text_value(&record.identity_key),
                         Value::from_i64(record.kind),
                         Value::Blob(record.record_key.clone()),
                         Value::from_i64(record.flags),
@@ -368,13 +369,13 @@ impl EmbeddedStore {
         self.driver.run_rows(
             sql::merge_state::read_merge_checkpoints_after(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(cursor.table.clone()),
-                text_value(cursor.table.clone()),
-                text_value(cursor.row_id.clone()),
-                text_value(cursor.row_id.clone()),
-                text_value(cursor.field.clone()),
-                text_value(cursor.field.clone()),
+                text_value(&self.identity_key),
+                text_value(&cursor.table),
+                text_value(&cursor.table),
+                text_value(&cursor.row_id),
+                text_value(&cursor.row_id),
+                text_value(&cursor.field),
+                text_value(&cursor.field),
                 Value::from_i64(cursor.epoch),
                 Value::from_i64(256),
             ],
@@ -406,12 +407,12 @@ impl EmbeddedStore {
         self.driver.run_rows(
             sql::merge_state::read_merge_manifests_after(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(cursor.table.clone()),
-                text_value(cursor.table.clone()),
-                text_value(cursor.row_id.clone()),
-                text_value(cursor.row_id.clone()),
-                text_value(cursor.field.clone()),
+                text_value(&self.identity_key),
+                text_value(&cursor.table),
+                text_value(&cursor.table),
+                text_value(&cursor.row_id),
+                text_value(&cursor.row_id),
+                text_value(&cursor.field),
                 Value::from_i64(256),
             ],
             |row| {
@@ -453,16 +454,16 @@ impl EmbeddedStore {
         self.driver.run_rows(
             sql::merge_state::read_merge_effects_after_global(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(cursor.table.clone()),
-                text_value(cursor.table.clone()),
-                text_value(cursor.row_id.clone()),
-                text_value(cursor.row_id.clone()),
-                text_value(cursor.field.clone()),
-                text_value(cursor.field.clone()),
+                text_value(&self.identity_key),
+                text_value(&cursor.table),
+                text_value(&cursor.table),
+                text_value(&cursor.row_id),
+                text_value(&cursor.row_id),
+                text_value(&cursor.field),
+                text_value(&cursor.field),
                 Value::from_i64(cursor.epoch),
                 Value::from_i64(cursor.epoch),
-                text_value(cursor.effect_id.clone()),
+                text_value(&cursor.effect_id),
                 Value::from_i64(256),
             ],
             |row| {
@@ -505,7 +506,7 @@ impl EmbeddedStore {
         let mut page = Vec::with_capacity(256);
         self.driver.run_rows(
             sql::replication::read_replicas_after(),
-            vec![text_value(identity_key.to_owned()), Value::from_i64(256)],
+            vec![text_value(identity_key), Value::from_i64(256)],
             |row| {
                 let replica_id = replica_id_from_bytes(&blob_at(row, 1)?)?;
                 page.push(CandidateReplica {
@@ -554,10 +555,10 @@ impl EmbeddedStore {
             sql::bootstrap::READ_ORIGIN,
             vec![
                 Value::from_i64(source_generation),
-                text_value(cursor.identity_key.clone()),
-                text_value(cursor.identity_key.clone()),
+                text_value(&cursor.identity_key),
+                text_value(&cursor.identity_key),
                 Value::from_i64(cursor.kind),
-                text_value(cursor.identity_key.clone()),
+                text_value(&cursor.identity_key),
                 Value::from_i64(cursor.kind),
                 Value::Blob(cursor.record_key),
                 Value::from_i64(512),

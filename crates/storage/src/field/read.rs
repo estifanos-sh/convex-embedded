@@ -1210,7 +1210,11 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
-    fn value(&self, engine: &Engine, value: CanonicalValue) -> Result<MergeReadValue, StorageError> {
+    fn value(
+        &self,
+        engine: &Engine,
+        value: CanonicalValue,
+    ) -> Result<MergeReadValue, StorageError> {
         let value = match value {
             CanonicalValue::Null => MergeReadValue::Null,
             CanonicalValue::Boolean { value } => MergeReadValue::Boolean { value },

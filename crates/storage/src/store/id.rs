@@ -18,13 +18,11 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::replication::write_id_mapping(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(mapping.table.clone()),
-                text_value(mapping.local_id.clone()),
-                mapping
-                    .convex_id()
-                    .map_or(Value::Null, |id| text_value(id.to_owned())),
-                text_value(mapping.mapping.as_str().to_owned()),
+                text_value(&self.identity_key),
+                text_value(&mapping.table),
+                text_value(&mapping.local_id),
+                mapping.convex_id().map_or(Value::Null, text_value),
+                text_value(mapping.mapping.as_str()),
                 Value::from_i64(mapping.created_time),
                 Value::from_i64(mapping.updated_time),
             ],
@@ -57,9 +55,9 @@ impl EmbeddedStore {
         self.driver.run_row(
             sql::replication::read_id_mapping(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(local_id.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(local_id),
             ],
             row_to_id_mapping,
         )
@@ -72,10 +70,7 @@ impl EmbeddedStore {
         self.validate_id_mapping_table(table)?;
         self.driver.run_rows(
             sql::replication::read_id_mappings(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(table)],
             |row| {
                 out.push(row_to_id_mapping(row)?);
                 Ok(())
@@ -92,9 +87,9 @@ impl EmbeddedStore {
             self.driver.execute(
                 sql::replication::delete_id_mapping(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(table.to_owned()),
-                    text_value(local_id.to_owned()),
+                    text_value(&self.identity_key),
+                    text_value(table),
+                    text_value(local_id),
                 ],
             )?;
             self.origin_delete_unlocked(

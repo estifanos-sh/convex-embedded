@@ -9,8 +9,8 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use storage::{
-    ColumnDef, MergeCheckpoint, MergeCheckpointRef, MergeFieldDef, MergeFieldKind, MergeFieldManifest,
-    EmbeddedStore, StoreSchema, TableDef, TablePlacement,
+    ColumnDef, EmbeddedStore, MergeCheckpoint, MergeCheckpointRef, MergeFieldDef, MergeFieldKind,
+    MergeFieldManifest, StoreSchema, TableDef, TablePlacement,
 };
 
 #[derive(Debug, Deserialize)]

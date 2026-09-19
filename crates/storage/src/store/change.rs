@@ -2,11 +2,11 @@ use sha2::{Digest, Sha256};
 use turso_core::Value;
 
 use super::{blob_at, int_at, text_at, text_value, EmbeddedStore};
+use crate::error::StorageError;
 use crate::field::{
     MergeChangePage, MergeChangeVersion, CHANGE_PAGE_ITEM_LIMIT, CHANGE_RETAINED_BYTE_LIMIT,
     CHANGE_RETAINED_VERSION_LIMIT, CHANGE_VERSION_BYTE_LIMIT,
 };
-use crate::error::StorageError;
 use crate::sql;
 
 #[derive(Clone, Debug)]
@@ -85,7 +85,7 @@ impl EmbeddedStore {
             ));
         }
         let lineage = merge::bytes::hex(&scope.lineage_key);
-        let identity_hash = Sha256::digest(self.identity_key.clone().as_bytes());
+        let identity_hash = Sha256::digest(self.identity_key.read().as_bytes());
         let mut replica_id = [0; 16];
         replica_id.copy_from_slice(&identity_hash[..16]);
         let cursor_key = self.merge_materialized_cursor_key_unlocked()?;
@@ -291,7 +291,9 @@ impl EmbeddedStore {
                     cursor_scope,
                     &merge::change::ChangeCursor {
                         version: u64::try_from(row.version).map_err(|_| {
-                            StorageError::Unsatisfiable("merge change version is invalid".to_owned())
+                            StorageError::Unsatisfiable(
+                                "merge change version is invalid".to_owned(),
+                            )
                         })?,
                         phase: merge::change::ChangeCursorPhase::Steady {
                             ordinal: u16::try_from(next).map_err(|_| {
@@ -312,7 +314,9 @@ impl EmbeddedStore {
                     cursor_scope,
                     &merge::change::ChangeCursor {
                         version: u64::try_from(next_version).map_err(|_| {
-                            StorageError::Unsatisfiable("merge change version is invalid".to_owned())
+                            StorageError::Unsatisfiable(
+                                "merge change version is invalid".to_owned(),
+                            )
                         })?,
                         phase: merge::change::ChangeCursorPhase::Steady { ordinal: 0 },
                     },
@@ -368,10 +372,10 @@ impl EmbeddedStore {
                 sql::merge_state::write_merge_change_after_image(),
                 vec![
                     Value::Blob(after.checkpoint_bytes()),
-                    text_value(self.identity_key.clone()),
-                    text_value(table.to_owned()),
-                    text_value(row_id.to_owned()),
-                    text_value(field.to_owned()),
+                    text_value(&self.identity_key),
+                    text_value(table),
+                    text_value(row_id),
+                    text_value(field),
                     Value::from_i64(version),
                 ],
             )?;
@@ -467,20 +471,24 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::merge_state::write_merge_change_version(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(row_id.to_owned()),
-                text_value(field.to_owned()),
-                text_value(kind.as_wire().to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
+                text_value(kind.as_wire()),
                 Value::from_i64(change.epoch),
                 Value::from_i64(change.version),
                 Value::Null,
                 Value::Blob(change.items_json.clone()),
                 Value::from_i64(i64::try_from(change.items.len()).map_err(|_| {
-                    StorageError::Unsatisfiable("merge change item count exceeds storage".to_owned())
+                    StorageError::Unsatisfiable(
+                        "merge change item count exceeds storage".to_owned(),
+                    )
                 })?),
                 Value::from_i64(i64::try_from(change.encoded_item_bytes).map_err(|_| {
-                    StorageError::Unsatisfiable("merge change byte count exceeds storage".to_owned())
+                    StorageError::Unsatisfiable(
+                        "merge change byte count exceeds storage".to_owned(),
+                    )
                 })?),
                 Value::from_i64(i64::from(change.is_reset())),
             ],
@@ -498,10 +506,10 @@ impl EmbeddedStore {
         self.driver.run_rows(
             sql::merge_state::read_merge_change_baseline(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(row_id.to_owned()),
-                text_value(field.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
             ],
             |_| {
                 active = true;
@@ -523,13 +531,15 @@ impl EmbeddedStore {
         self.driver.run_rows(
             sql::merge_state::read_merge_change_versions(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(row_id.to_owned()),
-                text_value(field.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
                 Value::from_i64(from_version),
                 Value::from_i64(i64::try_from(limit).map_err(|_| {
-                    StorageError::Unsatisfiable("merge change read limit exceeds storage".to_owned())
+                    StorageError::Unsatisfiable(
+                        "merge change read limit exceeds storage".to_owned(),
+                    )
                 })?),
             ],
             |row| {
@@ -603,10 +613,10 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::merge_state::delete_merge_change_versions_before(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(row_id.to_owned()),
-                text_value(field.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
                 Value::from_i64(floor),
             ],
         )
@@ -1227,8 +1237,8 @@ mod tests {
     use super::*;
     use crate::field::MergeField;
     use crate::types::{
-        MergeFieldDef, MergeFieldKind, MergeRepositoryIntent, MergeRepositoryIntentKind, StoreSchema,
-        TableDef, TablePlacement,
+        MergeFieldDef, MergeFieldKind, MergeRepositoryIntent, MergeRepositoryIntentKind,
+        StoreSchema, TableDef, TablePlacement,
     };
 
     static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
@@ -1733,7 +1743,7 @@ mod tests {
             .merge_lineage_ensure("issues", "one", "body")
             .expect("ensure lineage");
         let lineage = merge::bytes::hex(&scope.lineage_key);
-        let identity_hash = Sha256::digest(store.identity_key.clone().as_bytes());
+        let identity_hash = Sha256::digest(store.identity_key.read().as_bytes());
         let mut replica_id = [0; 16];
         replica_id.copy_from_slice(&identity_hash[..16]);
         let cursor = merge::change::encode_change_cursor(

@@ -4,8 +4,8 @@ use turso_core::Value;
 
 use super::{blob_at, int_at, lock, optional_text_at, text_at, text_value, EmbeddedStore};
 use crate::field::{
-    self, MergeGroupRejectionCode, MergeRecoveryCause, MergeRefusal, MergeRefusalPage, MergeRejection,
-    MergeToken, REFUSAL_CAUSE_MESSAGE_MAX_SCALARS, REFUSAL_PAGE_MAX_ITEMS,
+    self, MergeGroupRejectionCode, MergeRecoveryCause, MergeRefusal, MergeRefusalPage,
+    MergeRejection, MergeToken, REFUSAL_CAUSE_MESSAGE_MAX_SCALARS, REFUSAL_PAGE_MAX_ITEMS,
 };
 use crate::{StorageError, READ_CAP};
 
@@ -34,7 +34,9 @@ impl EmbeddedStore {
             .ok_or_else(|| StorageError::Unsatisfiable("refused merge field is missing".into()))?;
         let scope = self
             .merge_lineage_scope_unlocked(table, row_id, field)?
-            .ok_or_else(|| StorageError::Unsatisfiable("refused merge lineage is missing".into()))?;
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("refused merge lineage is missing".into())
+            })?;
         if scope.epoch != u64::try_from(manifest.epoch).unwrap_or(u64::MAX) {
             return Err(StorageError::Unsatisfiable(
                 "refused merge scope does not match its manifest".into(),
@@ -77,28 +79,25 @@ impl EmbeddedStore {
             self.driver.execute(
                 crate::sql::merge_state::write_merge_refusal(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(table.to_owned()),
-                    text_value(row_id.to_owned()),
-                    text_value(field.to_owned()),
+                    text_value(&self.identity_key),
+                    text_value(table),
+                    text_value(row_id),
+                    text_value(field),
                     Value::from_i64(manifest.epoch),
                     Value::Blob(token.bytes),
-                    text_value(effect.effect_id.clone()),
-                    text_value(code.as_wire().to_owned()),
-                    cause
-                        .code
-                        .as_ref()
-                        .map_or(Value::Null, |value| text_value(value.clone())),
-                    text_value(cause.message.clone()),
+                    text_value(&effect.effect_id),
+                    text_value(code.as_wire()),
+                    cause.code.as_ref().map_or(Value::Null, text_value),
+                    text_value(&cause.message),
                 ],
             )?;
             self.driver.execute(
                 crate::sql::merge_state::reject_merge_effect(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(table.to_owned()),
-                    text_value(row_id.to_owned()),
-                    text_value(field.to_owned()),
+                    text_value(&self.identity_key),
+                    text_value(table),
+                    text_value(row_id),
+                    text_value(field),
                     Value::from_i64(manifest.epoch),
                     text_value(effect.effect_id),
                 ],
@@ -121,10 +120,10 @@ impl EmbeddedStore {
             .run_row(
                 crate::sql::merge_state::count_merge_refusals(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(table.to_owned()),
-                    text_value(row_id.to_owned()),
-                    text_value(field.to_owned()),
+                    text_value(&self.identity_key),
+                    text_value(table),
+                    text_value(row_id),
+                    text_value(field),
                     Value::from_i64(epoch),
                 ],
                 |row| int_at(row, 0),
@@ -229,7 +228,8 @@ impl EmbeddedStore {
     ) -> Result<bool, StorageError> {
         let _guard = lock(&self.operation_lock);
         self.transaction_unlocked(|| {
-            let Some((scope, epoch, _)) = self.merge_refusal_scope_unlocked(table, row_id, field)?
+            let Some((scope, epoch, _)) =
+                self.merge_refusal_scope_unlocked(table, row_id, field)?
             else {
                 return Ok(false);
             };
@@ -248,21 +248,21 @@ impl EmbeddedStore {
             self.driver.execute(
                 crate::sql::merge_state::delete_merge_effect(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(table.to_owned()),
-                    text_value(row_id.to_owned()),
-                    text_value(field.to_owned()),
+                    text_value(&self.identity_key),
+                    text_value(table),
+                    text_value(row_id),
+                    text_value(field),
                     Value::from_i64(epoch),
-                    text_value(refusal.effect_id.clone()),
+                    text_value(&refusal.effect_id),
                 ],
             )?;
             self.driver.execute(
                 crate::sql::merge_state::delete_merge_refusal(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(table.to_owned()),
-                    text_value(row_id.to_owned()),
-                    text_value(field.to_owned()),
+                    text_value(&self.identity_key),
+                    text_value(table),
+                    text_value(row_id),
+                    text_value(field),
                     Value::from_i64(epoch),
                     Value::Blob(refusal.token.bytes.clone()),
                 ],
@@ -303,10 +303,10 @@ impl EmbeddedStore {
         self.driver.run_rows(
             crate::sql::merge_state::read_merge_refusals(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(row_id.to_owned()),
-                text_value(field.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
                 Value::from_i64(epoch),
             ],
             |row| {
@@ -353,7 +353,9 @@ impl EmbeddedStore {
             .merge_manifest_read_unlocked(table, row_id, field)?
             .ok_or_else(|| StorageError::Unsatisfiable("refused merge field is missing".into()))?;
         let mut state = crate::field::MergeField::default();
-        if let Some(checkpoint) = self.merge_checkpoint_read_unlocked(table, row_id, field, epoch)? {
+        if let Some(checkpoint) =
+            self.merge_checkpoint_read_unlocked(table, row_id, field, epoch)?
+        {
             state.admit_checkpoint(&checkpoint.bytes)?;
         }
         for effect in self.merge_effects_for_manifest_unlocked(&manifest)? {

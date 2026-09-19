@@ -8,11 +8,11 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use storage::testkit::{
-    merge_lineage_ensure, merge_lineage_read, merge_lineage_rekey, install_merge_insert_provenance,
+    install_merge_insert_provenance, merge_lineage_ensure, merge_lineage_read, merge_lineage_rekey,
 };
 use storage::{
-    CommitOptions, MergeFieldDef, MergeFieldKind, MergeFieldManifest, MergeRestore, EmbeddedStore,
-    IdMapping, IdMappingContent, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
+    CommitOptions, EmbeddedStore, IdMapping, IdMappingContent, MergeFieldDef, MergeFieldKind,
+    MergeFieldManifest, MergeRestore, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
 #[derive(Deserialize)]

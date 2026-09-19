@@ -1,10 +1,10 @@
 use super::{
-    merge_effect_id_for_intent, merge_hydrated_field_key, merge_intent_needs_writer,
-    merge_repository_intent_json, merge_root_kind, merge_wire_op, direct_merge_effect_id, hex,
-    is_fresh_id, lock, parse_json_row, read_json_path, validate_merge_repository_intent,
-    validate_merge_repository_key, MergeAuthorField, MergeDraftAuthority, MergeField, MergeGroupDraft,
-    MergeOperation, MergeWriterReservation, Digest, EmbeddedStore, FxHashMap, FxHashSet,
-    InitialMergeValue, Sha256, StorageError, WriteBatch,
+    direct_merge_effect_id, hex, is_fresh_id, lock, merge_effect_id_for_intent,
+    merge_hydrated_field_key, merge_intent_needs_writer, merge_repository_intent_json,
+    merge_root_kind, merge_wire_op, parse_json_row, read_json_path,
+    validate_merge_repository_intent, validate_merge_repository_key, Digest, EmbeddedStore,
+    FxHashMap, FxHashSet, InitialMergeValue, MergeAuthorField, MergeDraftAuthority, MergeField,
+    MergeGroupDraft, MergeOperation, MergeWriterReservation, Sha256, StorageError, WriteBatch,
 };
 #[cfg(any(test, feature = "testkit"))]
 use super::{MergeGroupPublication, MergeGroupRequest, MergePublishedGroup};
@@ -481,7 +481,9 @@ impl EmbeddedStore {
             let manifest = self
                 .merge_manifest_read_unlocked(&field.table, &field.row_id, &field.field)?
                 .ok_or_else(|| {
-                    StorageError::Unsatisfiable("merge group publication has no manifest".to_owned())
+                    StorageError::Unsatisfiable(
+                        "merge group publication has no manifest".to_owned(),
+                    )
                 })?;
             if manifest.kind != field.kind || manifest.epoch != epoch {
                 return Err(StorageError::Unsatisfiable(
@@ -721,7 +723,7 @@ impl EmbeddedStore {
             ));
         }
         let token = merge::token::decode_group_token(&group_token.bytes)
-            .map_err(|error| StorageError::Unsatisfiable(error.clone()))?;
+            .map_err(StorageError::Unsatisfiable)?;
         let expected_group_token = crate::field::group_token(scope, author.group_id())?;
         if group_token != expected_group_token
             || token.field_lineage_key != scope.lineage_key
@@ -851,7 +853,12 @@ impl EmbeddedStore {
         next_manifest.frontier = doc.frontier();
         self.merge_manifest_write_unlocked(&next_manifest)?;
         let change = before.map_or_else(
-            || crate::field::MergeChangeVersion::deferred(next_manifest.epoch, next_manifest.version),
+            || {
+                crate::field::MergeChangeVersion::deferred(
+                    next_manifest.epoch,
+                    next_manifest.version,
+                )
+            },
             |before| {
                 crate::field::MergeChangeVersion::derive(
                     &before,

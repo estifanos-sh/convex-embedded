@@ -1,11 +1,11 @@
 #[cfg(any(test, feature = "testkit"))]
 use super::FAIL_NEXT_MERGE_PUBLISH;
 use super::{
-    blob_at, merge_checkpoint_content_matches, merge_checkpoint_fold_advances,
-    merge_hydrated_field_key, merge_hydration_effects, hex, int_at, json_decode, lock,
+    blob_at, hex, int_at, json_decode, lock, merge_checkpoint_content_matches,
+    merge_checkpoint_fold_advances, merge_hydrated_field_key, merge_hydration_effects,
     optional_text_at, parse_json_row, read_json_path, sql, text_at, text_value,
     validate_merge_checkpoint, validate_merge_effect, validate_merge_manifest,
-    validate_merge_repository_key, wall_ms, MergeField, MergeOp, Digest, EmbeddedStore, Sha256,
+    validate_merge_repository_key, wall_ms, Digest, EmbeddedStore, MergeField, MergeOp, Sha256,
     StorageError, Value, MERGE_MATERIALIZED_CURSOR_KEY, READ_CAP, REPOSITORY_HYDRATE_MAX_BYTES,
 };
 use turso_core::Row;
@@ -81,11 +81,11 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::merge_state::write_merge_manifest(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(manifest.table.clone()),
-                text_value(manifest.row_id.clone()),
-                text_value(manifest.field.clone()),
-                text_value(manifest.kind.as_wire().to_owned()),
+                text_value(&self.identity_key),
+                text_value(&manifest.table),
+                text_value(&manifest.row_id),
+                text_value(&manifest.field),
+                text_value(manifest.kind.as_wire()),
                 Value::from_i64(manifest.epoch),
                 Value::from_i64(manifest.version),
                 Value::Blob(manifest.frontier.clone()),
@@ -93,11 +93,11 @@ impl EmbeddedStore {
                 manifest
                     .accepted_cursor
                     .as_ref()
-                    .map_or(Value::Null, |cursor| text_value(cursor.clone())),
+                    .map_or(Value::Null, text_value),
                 manifest
                     .checkpoint
                     .as_ref()
-                    .map_or(Value::Null, |reference| text_value(reference.hash.clone())),
+                    .map_or(Value::Null, |reference| text_value(&reference.hash)),
                 manifest
                     .checkpoint
                     .as_ref()
@@ -105,7 +105,7 @@ impl EmbeddedStore {
                         reference
                             .through_cursor
                             .as_ref()
-                            .map_or(Value::Null, |cursor| text_value(cursor.clone()))
+                            .map_or(Value::Null, text_value)
                     }),
                 Value::from_i64(wall_ms()? as i64),
             ],
@@ -132,10 +132,10 @@ impl EmbeddedStore {
         self.driver.run_row(
             sql::merge_state::read_merge_manifest(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(row_id.to_owned()),
-                text_value(field.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
             ],
             |row| merge_manifest_from_row(table, row_id, field, 0, row),
         )
@@ -155,11 +155,8 @@ impl EmbeddedStore {
             fields.iter().map(|field| field.field.as_str()).collect();
         let mut manifests = super::MergeManifestIndex::default();
         for chunk in row_ids.chunks(super::PAGE_READ_BATCH_IDS) {
-            let mut params = vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-            ];
-            params.extend(chunk.iter().map(|id| text_value(id.clone())));
+            let mut params = vec![text_value(&self.identity_key), text_value(table)];
+            params.extend(chunk.iter().map(text_value));
             self.driver.run_rows(
                 &sql::merge_state::read_page_merge_manifests(chunk.len()),
                 params,
@@ -187,10 +184,10 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::merge_state::delete_merge_manifest(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(row_id.to_owned()),
-                text_value(field.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
             ],
         )
     }
@@ -267,17 +264,17 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::merge_state::write_merge_checkpoint(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(checkpoint.table.clone()),
-                text_value(checkpoint.row_id.clone()),
-                text_value(checkpoint.field.clone()),
+                text_value(&self.identity_key),
+                text_value(&checkpoint.table),
+                text_value(&checkpoint.row_id),
+                text_value(&checkpoint.field),
                 Value::from_i64(checkpoint.epoch),
-                text_value(checkpoint.kind.as_wire().to_owned()),
-                text_value(checkpoint.hash.clone()),
+                text_value(checkpoint.kind.as_wire()),
+                text_value(&checkpoint.hash),
                 checkpoint
                     .through_cursor
                     .as_ref()
-                    .map_or(Value::Null, |cursor| text_value(cursor.clone())),
+                    .map_or(Value::Null, text_value),
                 Value::Blob(checkpoint.bytes.clone()),
                 Value::from_i64(checkpoint.created_time),
             ],
@@ -311,10 +308,10 @@ impl EmbeddedStore {
         self.driver.run_row(
             sql::merge_state::read_merge_checkpoint(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(row_id.to_owned()),
-                text_value(field.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
                 Value::from_i64(epoch),
             ],
             |row| {
@@ -905,10 +902,10 @@ impl EmbeddedStore {
         self.driver.run_rows(
             sql::merge_state::read_merge_effects(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(manifest.table.clone()),
-                text_value(manifest.row_id.clone()),
-                text_value(manifest.field.clone()),
+                text_value(&self.identity_key),
+                text_value(&manifest.table),
+                text_value(&manifest.row_id),
+                text_value(&manifest.field),
                 Value::from_i64(manifest.epoch),
                 Value::from_i64(i64::MIN),
                 Value::from_i64(i64::MIN),
@@ -1096,10 +1093,10 @@ impl EmbeddedStore {
             .run_row(
                 sql::merge_state::has_merge_pending(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(manifest.table.clone()),
-                    text_value(manifest.row_id.clone()),
-                    text_value(manifest.field.clone()),
+                    text_value(&self.identity_key),
+                    text_value(&manifest.table),
+                    text_value(&manifest.row_id),
+                    text_value(&manifest.field),
                     Value::from_i64(manifest.epoch),
                 ],
                 |_| Ok(true),

@@ -5,10 +5,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.driver.run_row(
             sql::ledger::read_blob(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(key.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(key)],
             |row| blob_at(row, 0),
         )
     }
@@ -18,8 +15,8 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::ledger::write_blob(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(key.to_owned()),
+                text_value(&self.identity_key),
+                text_value(key),
                 Value::Blob(bytes),
             ],
         )
@@ -29,10 +26,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.driver.execute(
             sql::ledger::delete_blob(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(key.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(key)],
         )
     }
 }

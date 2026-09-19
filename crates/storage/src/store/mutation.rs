@@ -16,10 +16,10 @@ impl EmbeddedStore {
             self.driver.execute(
                 sql::ledger::write_mutation(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(call.mutation_id.clone()),
-                    text_value(call.name.clone()),
-                    text_value(call.args.clone()),
+                    text_value(&self.identity_key),
+                    text_value(&call.mutation_id),
+                    text_value(&call.name),
+                    text_value(&call.args),
                     text_value(MutationStatus::Accepted.as_str().to_owned()),
                 ],
             )?;
@@ -73,13 +73,13 @@ impl EmbeddedStore {
                 self.driver.execute(
                     sql::ledger::write_failed_mutation(),
                     vec![
-                        text_value(self.identity_key.clone()),
-                        text_value(mutation_id.to_owned()),
+                        text_value(&self.identity_key),
+                        text_value(mutation_id),
                         text_value(name),
                         text_value(args),
                         text_value(MutationStatus::Failed.as_str().to_owned()),
                         Value::Null,
-                        text_value(error.to_owned()),
+                        text_value(error),
                         Value::Null,
                     ],
                 )?;
@@ -92,9 +92,9 @@ impl EmbeddedStore {
                 sql::ledger::fail_mutation(),
                 vec![
                     text_value(MutationStatus::Failed.as_str().to_owned()),
-                    text_value(error.to_owned()),
-                    text_value(self.identity_key.clone()),
-                    text_value(mutation_id.to_owned()),
+                    text_value(error),
+                    text_value(&self.identity_key),
+                    text_value(mutation_id),
                     text_value(MutationStatus::Committed.as_str().to_owned()),
                 ],
             )?;
@@ -108,10 +108,7 @@ impl EmbeddedStore {
     ) -> Result<Option<MutationRecord>, StorageError> {
         self.driver.run_row(
             sql::ledger::read_mutation(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(mutation_id.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(mutation_id)],
             row_to_mutation_record,
         )
     }
@@ -122,10 +119,7 @@ impl EmbeddedStore {
     ) -> Result<Option<MutationCall>, StorageError> {
         self.driver.run_row(
             sql::ledger::read_mutation_call(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(mutation_id.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(mutation_id)],
             |row| {
                 Ok(MutationCall {
                     mutation_id: mutation_id.to_owned(),
@@ -186,8 +180,8 @@ impl EmbeddedStore {
         let existing = self.driver.run_row(
             sql::ledger::read_mutation_call(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(call.mutation_id.clone()),
+                text_value(&self.identity_key),
+                text_value(&call.mutation_id),
             ],
             |row| Ok((text_at(row, 0)?, text_at(row, 1)?)),
         )?;

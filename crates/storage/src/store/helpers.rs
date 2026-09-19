@@ -387,8 +387,8 @@ pub(crate) fn physical_index_columns(columns: &[String]) -> Vec<String> {
     out
 }
 
-pub(crate) fn text_value(value: String) -> Value {
-    Value::Text(Text::new(value))
+pub(crate) fn text_value(value: impl Into<String>) -> Value {
+    Value::Text(Text::new(value.into()))
 }
 
 pub(crate) fn append_doc(buf: &mut String, row: &Row) -> Result<(), StorageError> {
@@ -599,7 +599,7 @@ pub(crate) fn row_to_dirty_head(row: &Row) -> Result<DirtyHead, StorageError> {
 
 pub(crate) fn schedule_lease_params(identity_key: &str, now_ms: i64) -> Vec<Value> {
     vec![
-        text_value(identity_key.to_owned()),
+        text_value(identity_key),
         text_value(ScheduledState::PENDING.to_owned()),
         Value::from_i64(now_ms),
         text_value(ScheduledState::RUNNING.to_owned()),
@@ -609,10 +609,10 @@ pub(crate) fn schedule_lease_params(identity_key: &str, now_ms: i64) -> Vec<Valu
 
 pub(crate) fn max_commit_seq_params(identity_key: &str) -> Vec<Value> {
     vec![
-        text_value(identity_key.to_owned()),
-        text_value(identity_key.to_owned()),
-        text_value(identity_key.to_owned()),
-        text_value(identity_key.to_owned()),
+        text_value(identity_key),
+        text_value(identity_key),
+        text_value(identity_key),
+        text_value(identity_key),
     ]
 }
 

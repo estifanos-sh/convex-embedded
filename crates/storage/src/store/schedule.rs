@@ -17,13 +17,13 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::schedules::write_schedule(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(job.job_id.clone()),
-                text_value(job.kind.as_str().to_owned()),
-                text_value(job.name.clone()),
-                text_value(job.args.clone()),
+                text_value(&self.identity_key),
+                text_value(&job.job_id),
+                text_value(job.kind.as_str()),
+                text_value(&job.name),
+                text_value(&job.args),
                 Value::from_i64(job.due_time),
-                text_value(job.state.as_str().to_owned()),
+                text_value(job.state.as_str()),
                 job.state.lease_until().map_or(Value::Null, Value::from_i64),
                 Value::from_i64(job.created_time),
                 Value::from_i64(job.updated_time),
@@ -37,7 +37,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.driver.run_rows(
             sql::schedules::schedule_lease_read(),
-            schedule_lease_params(&self.identity_key.clone(), now_ms),
+            schedule_lease_params(&self.identity_key.read(), now_ms),
             |row| {
                 out.push(row_to_scheduled_job(row)?);
                 Ok(())
@@ -72,10 +72,7 @@ impl EmbeddedStore {
         self.driver
             .run_row(
                 statement,
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(state.to_owned()),
-                ],
+                vec![text_value(&self.identity_key), text_value(state)],
                 |row| optional_int_at(row, 0),
             )
             .map(Option::flatten)
@@ -86,7 +83,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.driver.run_rows(
             sql::schedules::read_schedules(),
-            vec![text_value(self.identity_key.clone())],
+            vec![text_value(&self.identity_key)],
             |row| {
                 out.push(row_to_scheduled_job(row)?);
                 Ok(())
@@ -101,7 +98,7 @@ impl EmbeddedStore {
             let mut candidates = Vec::new();
             self.driver.run_rows(
                 sql::schedules::schedule_lease_read(),
-                schedule_lease_params(&self.identity_key.clone(), now_ms),
+                schedule_lease_params(&self.identity_key.read(), now_ms),
                 |row| {
                     candidates.push(row_to_scheduled_job(row)?);
                     Ok(())
@@ -115,8 +112,8 @@ impl EmbeddedStore {
                         text_value(ScheduledState::RUNNING.to_owned()),
                         Value::from_i64(now_ms),
                         Value::from_i64(lease_until),
-                        text_value(self.identity_key.clone()),
-                        text_value(candidate.job_id.clone()),
+                        text_value(&self.identity_key),
+                        text_value(&candidate.job_id),
                         text_value(ScheduledState::PENDING.to_owned()),
                         Value::from_i64(now_ms),
                         text_value(ScheduledState::RUNNING.to_owned()),
@@ -179,10 +176,7 @@ impl EmbeddedStore {
 
             let current = self.driver.run_row(
                 sql::schedules::read_schedule(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(job_id.clone()),
-                ],
+                vec![text_value(&self.identity_key), text_value(job_id)],
                 row_to_scheduled_job,
             )?;
             let Some(current) = current else {
@@ -198,9 +192,9 @@ impl EmbeddedStore {
                             text_value(ScheduledState::Complete.as_str().to_owned()),
                             Value::from_i64(now_ms),
                             Value::Null,
-                            text_value(self.identity_key.clone()),
-                            text_value(job_id.clone()),
-                            text_value(current.state.as_str().to_owned()),
+                            text_value(&self.identity_key),
+                            text_value(job_id),
+                            text_value(current.state.as_str()),
                         ],
                     )?;
                     if self.driver.changes() == 0 {
@@ -236,10 +230,7 @@ impl EmbeddedStore {
                 .driver
                 .run_row(
                     sql::schedules::read_schedule(),
-                    vec![
-                        text_value(self.identity_key.clone()),
-                        text_value(job_id.clone()),
-                    ],
+                    vec![text_value(&self.identity_key), text_value(job_id)],
                     row_to_scheduled_job,
                 )?
                 .ok_or_else(|| {
@@ -353,12 +344,12 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::schedules::write_schedule_state(),
             vec![
-                text_value(state.as_str().to_owned()),
+                text_value(state.as_str()),
                 Value::from_i64(now_ms),
                 Value::Null,
-                text_value(self.identity_key.clone()),
-                text_value(job_id.to_owned()),
-                text_value(expected.to_owned()),
+                text_value(&self.identity_key),
+                text_value(job_id),
+                text_value(expected),
             ],
         )?;
         if self.driver.changes() == 0 {
@@ -366,10 +357,7 @@ impl EmbeddedStore {
         }
         self.driver.run_row(
             sql::schedules::read_schedule(),
-            vec![
-                text_value(self.identity_key.clone()),
-                text_value(job_id.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(job_id)],
             row_to_scheduled_job,
         )
     }

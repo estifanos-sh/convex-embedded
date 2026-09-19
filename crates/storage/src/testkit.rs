@@ -5,10 +5,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::field::MergeField;
 use crate::{
-    ColValue, ColumnDef, CommitOptions, CommitResult, CountSpec, MergeFieldKind,
-    MergeMaterializedReadRequest, MergeMaterializedReadResult, DocWrite, EmbeddedStore, IndexDef,
-    MigrationCandidate, Page, ReadSpec, RevState, StorageError, StoreSchema, TableDef,
-    TablePlacement, WriteBatch,
+    ColValue, ColumnDef, CommitOptions, CommitResult, CountSpec, DocWrite, EmbeddedStore, IndexDef,
+    MergeFieldKind, MergeMaterializedReadRequest, MergeMaterializedReadResult, MigrationCandidate,
+    Page, ReadSpec, RevState, StorageError, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
 /// A logical clock far above any wall-minted HLC value, for records that must win LWW in tests.
@@ -593,7 +592,10 @@ pub fn merge_group_publish(
         })
 }
 
-pub fn merge_encoded_group(group_id: crate::MergeToken, update: Vec<u8>) -> crate::field::MergeEncodedGroup {
+pub fn merge_encoded_group(
+    group_id: crate::MergeToken,
+    update: Vec<u8>,
+) -> crate::field::MergeEncodedGroup {
     crate::field::MergeEncodedGroup::new(group_id, update)
 }
 

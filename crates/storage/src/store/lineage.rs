@@ -69,8 +69,12 @@ impl EmbeddedStore {
                     "cyclic merge lineage alias".into(),
                 ));
             }
-            let Some(bytes) =
-                self.bootstrap_read_unlocked(&self.lineage_key("merge_alias:", table, &row, field))?
+            let Some(bytes) = self.bootstrap_read_unlocked(&self.lineage_key(
+                "merge_alias:",
+                table,
+                &row,
+                field,
+            ))?
             else {
                 for alias in path {
                     self.write_bootstrap_unlocked(
@@ -215,7 +219,7 @@ impl EmbeddedStore {
                 StorageError::IncompatibleStore(format!("invalid identity provenance: {error}"))
             })?;
         let identity_key = if let Some((namespace, Some(json))) = state {
-            if namespace != self.identity_key.clone() {
+            if namespace != self.identity_key.read() {
                 return Err(StorageError::IncompatibleStore(
                     "identity provenance partition mismatch".into(),
                 ));
@@ -235,7 +239,7 @@ impl EmbeddedStore {
                 StorageError::IncompatibleStore(format!("invalid identity provenance: {error}"))
             })?
         } else {
-            if !matches!(self.identity_key.clone().as_str(), "" | "unauthenticated") {
+            if !matches!(self.identity_key.read().as_str(), "" | "unauthenticated") {
                 return Err(StorageError::IncompatibleStore(
                     "authenticated insert requires persisted identity provenance".into(),
                 ));
@@ -279,7 +283,7 @@ impl EmbeddedStore {
     }
 
     fn lineage_key(&self, prefix: &str, table: &str, row_id: &str, field: &str) -> String {
-        let identity = self.identity_key.clone();
+        let identity = self.identity_key.read();
         let key = origin_key(&[
             identity.as_bytes(),
             table.as_bytes(),

@@ -8,8 +8,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use storage::field::MergeField;
 use storage::{
-    CommitOptions, MergeFieldDef, MergeFieldKind, MergeFieldManifest, MergeOperation,
-    MergeRepositoryIntent, MergeRepositoryIntentKind, MergeRestore, EmbeddedStore, RowKey,
+    CommitOptions, EmbeddedStore, MergeFieldDef, MergeFieldKind, MergeFieldManifest,
+    MergeOperation, MergeRepositoryIntent, MergeRepositoryIntentKind, MergeRestore, RowKey,
     StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
@@ -825,10 +825,15 @@ fn corrupt_writer_checksum_fails_closed_and_preserves_the_bytes() {
         ))
         .expect("create writer")
         .expect("first effect");
-    let mut corrupted =
-        storage::testkit::merge_writer_record_raw_read(&store, "issues", "row-1", &fixture.field, 0)
-            .expect("read writer bytes")
-            .expect("writer bytes");
+    let mut corrupted = storage::testkit::merge_writer_record_raw_read(
+        &store,
+        "issues",
+        "row-1",
+        &fixture.field,
+        0,
+    )
+    .expect("read writer bytes")
+    .expect("writer bytes");
     *corrupted.last_mut().expect("checksum byte") ^= 1;
     storage::testkit::merge_writer_record_raw_write(
         &store,

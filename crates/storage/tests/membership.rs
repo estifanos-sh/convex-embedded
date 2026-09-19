@@ -1041,7 +1041,8 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
     let checkpoint = text_checkpoint("remote");
     let update = text_increment(&checkpoint);
 
-    let store = EmbeddedStore::open(tmp_path("membership_merge_lazy.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("membership_merge_lazy.db").to_str().unwrap()).unwrap();
     store.setup(&merge_schema()).unwrap();
     let mut lazy = merge_pull(SERVER_ID, &checkpoint, 1.0);
     lazy.subscription = "issues:list:{}".into();

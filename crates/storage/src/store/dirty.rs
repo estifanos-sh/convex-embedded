@@ -1,8 +1,8 @@
 use super::{
     combine_rollback, durable_doc_data, is_fresh_id, lock, map_json_path, parse_json_row,
-    row_to_dirty_head, set_json_path, sql, text_value, wall_ms, ControlFlow, MergeField, DirtyHead,
-    DirtyHeadDebug, EmbeddedStore, RevKey, RowChangeOp, RowKey, StorageError, TableDef, Value,
-    WriteBatch,
+    row_to_dirty_head, set_json_path, sql, text_value, wall_ms, ControlFlow, DirtyHead,
+    DirtyHeadDebug, EmbeddedStore, MergeField, RevKey, RowChangeOp, RowKey, StorageError, TableDef,
+    Value, WriteBatch,
 };
 
 impl EmbeddedStore {
@@ -25,9 +25,9 @@ impl EmbeddedStore {
         self.driver.run_row(
             sql::revisions::read_dirty_head(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(document_id.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(document_id),
             ],
             row_to_dirty_head,
         )
@@ -41,9 +41,9 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::revisions::delete_dirty_head(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(table.to_owned()),
-                text_value(document_id.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(document_id),
             ],
         )?;
         Ok(())
@@ -99,10 +99,10 @@ impl EmbeddedStore {
             let result = self.driver.execute(
                 sql::revisions::write_dirty_head_fresh(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(row.table.clone()),
-                    text_value(row.document_id.clone()),
-                    text_value(op.as_str().to_owned()),
+                    text_value(&self.identity_key),
+                    text_value(&row.table),
+                    text_value(&row.document_id),
+                    text_value(op.as_str()),
                     Value::from_i64(commit_seq),
                     Value::from_i64(commit_seq),
                     Value::from_i64(now_ms),
@@ -115,18 +115,18 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::revisions::write_dirty_head_from_projection(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(row.table.clone()),
-                text_value(row.document_id.clone()),
-                text_value(op.as_str().to_owned()),
+                text_value(&self.identity_key),
+                text_value(&row.table),
+                text_value(&row.document_id),
+                text_value(op.as_str()),
                 Value::from_i64(commit_seq),
                 Value::from_i64(commit_seq),
                 Value::from_i64(now_ms),
                 Value::from_i64(now_ms),
                 Value::from_f64(logical_clock),
-                text_value(self.identity_key.clone()),
-                text_value(row.table.clone()),
-                text_value(row.document_id.clone()),
+                text_value(&self.identity_key),
+                text_value(&row.table),
+                text_value(&row.document_id),
             ],
         )
     }
@@ -136,7 +136,7 @@ impl EmbeddedStore {
         let mut heads = Vec::new();
         self.driver.run_rows(
             sql::revisions::read_dirty_heads(),
-            vec![text_value(self.identity_key.clone())],
+            vec![text_value(&self.identity_key)],
             |row| {
                 let head = row_to_dirty_head(row)?;
                 heads.push(DirtyHeadDebug {
@@ -183,7 +183,7 @@ impl EmbeddedStore {
         let mut heads = Vec::new();
         self.driver.run_rows(
             sql::revisions::read_dirty_heads(),
-            vec![text_value(self.identity_key.clone())],
+            vec![text_value(&self.identity_key)],
             |row| {
                 heads.push(row_to_dirty_head(row)?);
                 Ok(())
@@ -206,7 +206,7 @@ impl EmbeddedStore {
         let mut found = false;
         self.driver.run_rows_until(
             sql::revisions::dirty_heads_has(),
-            vec![text_value(self.identity_key.clone())],
+            vec![text_value(&self.identity_key)],
             |_| {
                 found = true;
                 Ok(ControlFlow::Break(()))

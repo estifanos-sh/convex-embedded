@@ -1,7 +1,7 @@
 #![cfg(feature = "testkit")]
 
 use storage::testkit::{
-    merge_read_metadata, fail_next_commit, replica_id_read, replica_raw_delete, replica_raw_read,
+    fail_next_commit, merge_read_metadata, replica_id_read, replica_raw_delete, replica_raw_read,
     replica_raw_write, tmp_path,
 };
 use storage::{EmbeddedStore, StoreSchema, TableDef, TablePlacement};

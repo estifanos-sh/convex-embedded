@@ -17,16 +17,13 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::assets::write_upload(),
             vec![
-                text_value(self.identity_key.clone()),
-                text_value(upload.local_storage_id.clone()),
-                text_value(upload.sha256.clone()),
+                text_value(&self.identity_key),
+                text_value(&upload.local_storage_id),
+                text_value(&upload.sha256),
                 Value::from_i64(upload.size),
                 upload.content_type.clone().map_or(Value::Null, text_value),
-                text_value(upload.lease.as_str().to_owned()),
-                upload
-                    .lease
-                    .owner()
-                    .map_or(Value::Null, |owner| text_value(owner.to_owned())),
+                text_value(upload.lease.as_str()),
+                upload.lease.owner().map_or(Value::Null, text_value),
                 upload
                     .lease
                     .lease_until()
@@ -42,7 +39,7 @@ impl EmbeddedStore {
         let _guard = lock(&self.operation_lock);
         self.driver.run_rows(
             sql::assets::read_uploads(),
-            vec![text_value(self.identity_key.clone())],
+            vec![text_value(&self.identity_key)],
             |row| {
                 out.push(row_to_pending_upload(row)?);
                 Ok(())
@@ -57,7 +54,7 @@ impl EmbeddedStore {
             .driver
             .run_row(
                 sql::assets::uploads_has(),
-                vec![text_value(self.identity_key.clone())],
+                vec![text_value(&self.identity_key)],
                 |_row| Ok(()),
             )?
             .is_some())
@@ -79,7 +76,7 @@ impl EmbeddedStore {
                 let candidate = self.driver.run_row(
                     sql::assets::upload_lease_pending_read(),
                     vec![
-                        text_value(self.identity_key.clone()),
+                        text_value(&self.identity_key),
                         text_value(UploadLease::PENDING.to_owned()),
                         Value::from_i64(now_ms),
                         Value::from_i64(1),
@@ -93,11 +90,11 @@ impl EmbeddedStore {
                     sql::assets::upload_lease_next_claimed_write(),
                     vec![
                         text_value(UploadLease::CLAIMED.to_owned()),
-                        text_value(owner.clone()),
+                        text_value(&owner),
                         Value::from_i64(lease_until),
                         Value::from_i64(now_ms),
-                        text_value(self.identity_key.clone()),
-                        text_value(candidate.local_storage_id.clone()),
+                        text_value(&self.identity_key),
+                        text_value(&candidate.local_storage_id),
                         text_value(UploadLease::PENDING.to_owned()),
                         Value::from_i64(now_ms),
                     ],
@@ -123,17 +120,14 @@ impl EmbeddedStore {
                     vec![
                         text_value(UploadLease::PENDING.to_owned()),
                         Value::from_i64(now_ms),
-                        text_value(self.identity_key.clone()),
-                        text_value(local_storage_id.clone()),
+                        text_value(&self.identity_key),
+                        text_value(&local_storage_id),
                         text_value(owner),
                     ],
                 )?;
                 if let Some(updated) = self.driver.run_row(
                     sql::assets::read_upload(),
-                    vec![
-                        text_value(self.identity_key.clone()),
-                        text_value(local_storage_id),
-                    ],
+                    vec![text_value(&self.identity_key), text_value(local_storage_id)],
                     row_to_pending_upload,
                 )? {
                     self.origin_upload_write_unlocked(&updated)?;
@@ -149,8 +143,8 @@ impl EmbeddedStore {
                 let row = self.driver.run_row(
                     sql::assets::read_upload(),
                     vec![
-                        text_value(self.identity_key.clone()),
-                        text_value(local_storage_id.clone()),
+                        text_value(&self.identity_key),
+                        text_value(&local_storage_id),
                     ],
                     row_to_pending_upload,
                 )?;
@@ -159,9 +153,9 @@ impl EmbeddedStore {
                     vec![
                         Value::from_i64(lease_until),
                         Value::from_i64(now_ms),
-                        text_value(self.identity_key.clone()),
+                        text_value(&self.identity_key),
                         text_value(local_storage_id),
-                        text_value(owner.clone()),
+                        text_value(&owner),
                         text_value(UploadLease::CLAIMED.to_owned()),
                     ],
                 )?;
@@ -186,10 +180,7 @@ impl EmbeddedStore {
         self.transaction_unlocked(|| {
             self.driver.execute(
                 sql::assets::delete_upload(),
-                vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(local_storage_id.to_owned()),
-                ],
+                vec![text_value(&self.identity_key), text_value(local_storage_id)],
             )?;
             self.origin_delete_unlocked(OriginKind::Upload, local_storage_id.as_bytes())
         })
@@ -214,18 +205,18 @@ impl EmbeddedStore {
             let existing = self.driver.run_row(
                 sql::replication::read_id_mapping(),
                 vec![
-                    text_value(self.identity_key.clone()),
+                    text_value(&self.identity_key),
                     text_value("_storage".to_owned()),
-                    text_value(local_storage_id.to_owned()),
+                    text_value(local_storage_id),
                 ],
                 row_to_id_mapping,
             )?;
             self.driver.execute(
                 sql::assets::complete_upload(),
                 vec![
-                    text_value(self.identity_key.clone()),
-                    text_value(local_storage_id.to_owned()),
-                    text_value(owner.to_owned()),
+                    text_value(&self.identity_key),
+                    text_value(local_storage_id),
+                    text_value(owner),
                     text_value(UploadLease::CLAIMED.to_owned()),
                 ],
             )?;

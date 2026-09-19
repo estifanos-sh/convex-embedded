@@ -263,19 +263,19 @@ impl EmbeddedStore {
             self.write_bootstrap_unlocked(CANDIDATE_QUEUE_POLICY_STATE_KEY, b"collecting")?;
             self.driver.execute(
                 DELETE_BOOTSTRAP,
-                vec![text_value(CANDIDATE_DELETE_STATE_KEY.to_owned())],
+                vec![text_value(CANDIDATE_DELETE_STATE_KEY)],
             )?;
             self.driver.execute(
                 DELETE_BOOTSTRAP,
-                vec![text_value(CANDIDATE_COPY_CURSOR_KEY.to_owned())],
+                vec![text_value(CANDIDATE_COPY_CURSOR_KEY)],
             )?;
             self.driver.execute(
                 DELETE_BOOTSTRAP,
-                vec![text_value(CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned())],
+                vec![text_value(CANDIDATE_MATERIALIZE_CURSOR_KEY)],
             )?;
             self.driver.execute(
                 DELETE_BOOTSTRAP,
-                vec![text_value(CANDIDATE_QUEUE_POLICY_CURSOR_KEY.to_owned())],
+                vec![text_value(CANDIDATE_QUEUE_POLICY_CURSOR_KEY)],
             )?;
             self.write_bootstrap_unlocked(
                 NEXT_GENERATION_KEY,
@@ -656,7 +656,7 @@ impl EmbeddedStore {
                 CANDIDATE_DELETE_STATE_KEY,
             ] {
                 self.driver
-                    .execute(DELETE_BOOTSTRAP, vec![text_value(key.to_owned())])?;
+                    .execute(DELETE_BOOTSTRAP, vec![text_value(key)])?;
             }
             Ok(())
         });
@@ -780,7 +780,7 @@ impl EmbeddedStore {
                 PAYLOAD_CLEANUP_CURSOR_KEY,
             ] {
                 self.driver
-                    .execute(DELETE_BOOTSTRAP, vec![text_value(key.to_owned())])?;
+                    .execute(DELETE_BOOTSTRAP, vec![text_value(key)])?;
             }
             self.driver
                 .execute(CLEAR_ORIGIN_PAYLOAD_REACHABLE, Vec::new())
@@ -808,7 +808,7 @@ impl EmbeddedStore {
             CANDIDATE_DELETE_STATE_KEY,
         ] {
             self.driver
-                .execute(DELETE_BOOTSTRAP, vec![text_value(key.to_owned())])?;
+                .execute(DELETE_BOOTSTRAP, vec![text_value(key)])?;
         }
         Ok(())
     }

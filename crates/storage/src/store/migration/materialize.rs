@@ -148,10 +148,10 @@ impl EmbeddedStore {
             sql::bootstrap::READ_ORIGIN,
             vec![
                 Value::from_i64(generation),
-                text_value(after.identity_key.clone()),
-                text_value(after.identity_key.clone()),
+                text_value(&after.identity_key),
+                text_value(&after.identity_key),
                 Value::from_i64(after.kind),
-                text_value(after.identity_key.clone()),
+                text_value(&after.identity_key),
                 Value::from_i64(after.kind),
                 Value::Blob(after.record_key.clone()),
                 Value::from_i64(page_size as i64),
@@ -192,7 +192,7 @@ impl EmbeddedStore {
             return Ok(());
         }
         let (kind, value) = origin_decode(record.kind, &record.payload)?;
-        let previous_identity = self.identity_key.clone();
+        let previous_identity = self.identity_key.read();
         self.identity_key.write(record.identity_key.clone());
         let materialized = self.materialize_origin_record_unlocked(kind, record, &value);
         self.identity_key.write(previous_identity);
@@ -269,10 +269,10 @@ impl EmbeddedStore {
                 self.driver.execute(
                     sql::merge_state::write_local_field(),
                     vec![
-                        text_value(record.identity_key.clone()),
-                        text_value(table_name.to_owned()),
+                        text_value(&record.identity_key),
+                        text_value(table_name),
                         text_value(json_str(value, "id")?.to_owned()),
-                        text_value(field.to_owned()),
+                        text_value(field),
                         text_value(
                             serde_json::to_string(json_value(value, "value")?)
                                 .map_err(|error| json_decode(&error.to_string()))?,
@@ -359,7 +359,7 @@ impl EmbeddedStore {
                 self.driver.execute(
                     sql::replication::write_remote_cursor(),
                     vec![
-                        text_value(record.identity_key.clone()),
+                        text_value(&record.identity_key),
                         text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
                         Value::from_i64(commit_seq),
                         text_value(
@@ -467,16 +467,13 @@ impl EmbeddedStore {
                 self.driver.execute(
                     sql::projections::write_membership(),
                     vec![
-                        text_value(record.identity_key.clone()),
+                        text_value(&record.identity_key),
                         text_value(json_str(value, "subscription")?.to_owned()),
-                        text_value(table_name.to_owned()),
-                        text_value(server_id.to_owned()),
-                        json_optional_str(value, "rangeLower")?
-                            .map_or(Value::Null, |item| text_value(item.to_owned())),
-                        json_optional_str(value, "rangeUpper")?
-                            .map_or(Value::Null, |item| text_value(item.to_owned())),
-                        json_optional_str(value, "rangeOrder")?
-                            .map_or(Value::Null, |item| text_value(item.to_owned())),
+                        text_value(table_name),
+                        text_value(server_id),
+                        json_optional_str(value, "rangeLower")?.map_or(Value::Null, text_value),
+                        json_optional_str(value, "rangeUpper")?.map_or(Value::Null, text_value),
+                        json_optional_str(value, "rangeOrder")?.map_or(Value::Null, text_value),
                     ],
                 )?;
                 self.remote_subscription_state_cache_invalidate_unlocked(json_str(
@@ -552,11 +549,10 @@ impl EmbeddedStore {
                 self.driver.execute(
                     sql::replication::write_remote_cursor(),
                     vec![
-                        text_value(record.identity_key.clone()),
+                        text_value(&record.identity_key),
                         text_value(remote_cursor_key_encode(subscription)),
                         Value::from_i64(0),
-                        json_optional_str(value, "cursor")?
-                            .map_or(Value::Null, |cursor| text_value(cursor.to_owned())),
+                        json_optional_str(value, "cursor")?.map_or(Value::Null, text_value),
                         Value::from_i64(json_i64(value, "updatedTime")?),
                     ],
                 )
@@ -600,11 +596,11 @@ impl EmbeddedStore {
             "accepted" => self.driver.execute(
                 sql::ledger::write_mutation(),
                 vec![
-                    text_value(record.identity_key.clone()),
-                    text_value(mutation_id.to_owned()),
-                    text_value(name.to_owned()),
-                    text_value(args.to_owned()),
-                    text_value(status.to_owned()),
+                    text_value(&record.identity_key),
+                    text_value(mutation_id),
+                    text_value(name),
+                    text_value(args),
+                    text_value(status),
                 ],
             ),
             "committed" => {
@@ -613,13 +609,12 @@ impl EmbeddedStore {
                 self.driver.execute(
                     sql::ledger::write_committed_mutation_ok(),
                     vec![
-                        text_value(record.identity_key.clone()),
-                        text_value(mutation_id.to_owned()),
-                        text_value(name.to_owned()),
-                        text_value(args.to_owned()),
-                        text_value(status.to_owned()),
-                        json_optional_str(value, "result")?
-                            .map_or(Value::Null, |result| text_value(result.to_owned())),
+                        text_value(&record.identity_key),
+                        text_value(mutation_id),
+                        text_value(name),
+                        text_value(args),
+                        text_value(status),
+                        json_optional_str(value, "result")?.map_or(Value::Null, text_value),
                         Value::from_i64(commit_seq),
                     ],
                 )
@@ -627,14 +622,13 @@ impl EmbeddedStore {
             "failed" => self.driver.execute(
                 sql::ledger::write_failed_mutation(),
                 vec![
-                    text_value(record.identity_key.clone()),
-                    text_value(mutation_id.to_owned()),
-                    text_value(name.to_owned()),
-                    text_value(args.to_owned()),
-                    text_value(status.to_owned()),
+                    text_value(&record.identity_key),
+                    text_value(mutation_id),
+                    text_value(name),
+                    text_value(args),
+                    text_value(status),
                     Value::Null,
-                    json_optional_str(value, "error")?
-                        .map_or(Value::Null, |error| text_value(error.to_owned())),
+                    json_optional_str(value, "error")?.map_or(Value::Null, text_value),
                     Value::Null,
                 ],
             ),
@@ -655,8 +649,8 @@ impl EmbeddedStore {
         self.driver.execute(
             sql::ledger::write_blob(),
             vec![
-                text_value(record.identity_key.clone()),
-                text_value(storage_id.to_owned()),
+                text_value(&record.identity_key),
+                text_value(storage_id),
                 Value::Blob(bytes),
             ],
         )?;

@@ -9,10 +9,10 @@
 use serde_json::Value;
 use storage::testkit::{doc_writes, parse_docs, tmp_path};
 use storage::{
-    AuthoritativeRow, CommitChanges, CommitMutation, CommitOptions, CommitSource, MergeFieldDef,
-    MergeFieldKind, MergeFieldManifest, MergeOp, DocWrite, EmbeddedStore, LocalFieldDef,
-    LocalFieldWrite, ReadSpec, RemoteMember, RemotePageWrite, RowKey, StoreSchema, TableDef,
-    TablePlacement, WriteBatch,
+    AuthoritativeRow, CommitChanges, CommitMutation, CommitOptions, CommitSource, DocWrite,
+    EmbeddedStore, LocalFieldDef, LocalFieldWrite, MergeFieldDef, MergeFieldKind,
+    MergeFieldManifest, MergeOp, ReadSpec, RemoteMember, RemotePageWrite, RowKey, StoreSchema,
+    TableDef, TablePlacement, WriteBatch,
 };
 
 fn device_options() -> CommitOptions {

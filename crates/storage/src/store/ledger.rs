@@ -13,18 +13,12 @@ impl EmbeddedStore {
         }
         self.driver.execute(
             sql::ledger::delete_commits(),
-            vec![
-                text_value(self.identity_key.clone()),
-                Value::from_i64(bound),
-            ],
+            vec![text_value(&self.identity_key), Value::from_i64(bound)],
         )?;
         let commits_deleted = self.driver.changes();
         self.driver.execute(
             sql::ledger::delete_mutations(),
-            vec![
-                text_value(self.identity_key.clone()),
-                Value::from_i64(bound),
-            ],
+            vec![text_value(&self.identity_key), Value::from_i64(bound)],
         )?;
         let mutations_deleted = self.driver.changes();
         Ok(DeleteResult {
@@ -71,7 +65,7 @@ impl EmbeddedStore {
             self.driver.execute(
                 sql::ledger::write_commit(),
                 [
-                    text_value(self.identity_key.clone()),
+                    text_value(&self.identity_key),
                     Value::from_i64(commit_seq),
                     text_value(
                         match options.source {
@@ -81,9 +75,7 @@ impl EmbeddedStore {
                         }
                         .to_owned(),
                     ),
-                    options
-                        .mutation_id()
-                        .map_or(Value::Null, |value| text_value(value.to_owned())),
+                    options.mutation_id().map_or(Value::Null, text_value),
                     text_value(changed_tables.join("\n")),
                 ],
             )?;
@@ -94,12 +86,10 @@ impl EmbeddedStore {
                     sql::ledger::commit_mutation(),
                     [
                         text_value(MutationStatus::Committed.as_str().to_owned()),
-                        options
-                            .mutation_result()
-                            .map_or(Value::Null, |value| text_value(value.to_owned())),
+                        options.mutation_result().map_or(Value::Null, text_value),
                         Value::from_i64(commit_seq),
-                        text_value(self.identity_key.clone()),
-                        text_value(mutation_id.to_owned()),
+                        text_value(&self.identity_key),
+                        text_value(mutation_id),
                         text_value(MutationStatus::Accepted.as_str().to_owned()),
                     ],
                 )?;
@@ -117,14 +107,12 @@ impl EmbeddedStore {
                 self.driver.execute(
                     sql::ledger::write_committed_mutation_ok(),
                     [
-                        text_value(self.identity_key.clone()),
-                        text_value(mutation_id.to_owned()),
+                        text_value(&self.identity_key),
+                        text_value(mutation_id),
                         text_value(name),
                         text_value(args),
                         text_value(MutationStatus::Committed.as_str().to_owned()),
-                        options
-                            .mutation_result()
-                            .map_or(Value::Null, |value| text_value(value.to_owned())),
+                        options.mutation_result().map_or(Value::Null, text_value),
                         Value::from_i64(commit_seq),
                     ],
                 )?;
@@ -143,10 +131,7 @@ impl EmbeddedStore {
     pub(super) fn commit_has_unlocked(&self, commit_seq: i64) -> Result<bool, StorageError> {
         let found = self.driver.run_row(
             sql::ledger::commit_has(),
-            vec![
-                text_value(self.identity_key.clone()),
-                Value::from_i64(commit_seq),
-            ],
+            vec![text_value(&self.identity_key), Value::from_i64(commit_seq)],
             |_| Ok(()),
         )?;
         if found.is_some() {
@@ -154,10 +139,7 @@ impl EmbeddedStore {
         }
         let dirty = self.driver.run_row(
             sql::ledger::dirty_head_commit_has(),
-            vec![
-                text_value(self.identity_key.clone()),
-                Value::from_i64(commit_seq),
-            ],
+            vec![text_value(&self.identity_key), Value::from_i64(commit_seq)],
             |_| Ok(()),
         )?;
         if dirty.is_some() {
@@ -165,10 +147,7 @@ impl EmbeddedStore {
         }
         let mutation = self.driver.run_row(
             sql::ledger::mutation_commit_has(),
-            vec![
-                text_value(self.identity_key.clone()),
-                Value::from_i64(commit_seq),
-            ],
+            vec![text_value(&self.identity_key), Value::from_i64(commit_seq)],
             |_| Ok(()),
         )?;
         Ok(mutation.is_some())
