@@ -25,7 +25,7 @@ import type {
   Infer,
   ObjectFieldType,
   ObjectType,
-  Validator,
+  OptionalProperty,
   ValidatorJSON,
   VObject,
   VOptional,
@@ -63,7 +63,7 @@ export interface EmbeddedTableValidator<Placement extends EmbeddedTablePlacement
  * @typeParam VectorIndexes Declared Convex vector indexes.
  */
 export type EmbeddedTableDefinition<
-  DocumentType extends Validator<any, any, any> = Validator<any, any, any>,
+  DocumentType extends GenericValidator = GenericValidator,
   Indexes extends GenericTableIndexes = {},
   SearchIndexes extends GenericTableSearchIndexes = {},
   VectorIndexes extends GenericTableVectorIndexes = {},
@@ -83,7 +83,7 @@ export type EmbeddedTableDefinition<
  * @typeParam VectorIndexes Declared device-local vector indexes.
  */
 export type LocalTableDefinition<
-  DocumentType extends Validator<any, any, any> = Validator<any, any, any>,
+  DocumentType extends GenericValidator = GenericValidator,
   Indexes extends GenericTableIndexes = {},
   SearchIndexes extends GenericTableSearchIndexes = {},
   VectorIndexes extends GenericTableVectorIndexes = {},
@@ -128,11 +128,21 @@ type ValidatorPlacement<Value> =
   Value extends EmbeddedValidator<infer Placement> ? Placement : "replicated";
 type IsCollaborative<Value> = Value extends EmbeddedMergeValidator ? true : false;
 type TableFields<Table> =
-  Table extends TableDefinition<VObject<any, infer Fields, any, any>, any, any, any>
+  Table extends TableDefinition<
+    VObject<unknown, infer Fields, OptionalProperty, string>,
+    GenericTableIndexes,
+    GenericTableSearchIndexes,
+    GenericTableVectorIndexes
+  >
     ? Fields
     : never;
 type TablePlacementType<Table> =
-  Table extends TableDefinition<infer Document, any, any, any>
+  Table extends TableDefinition<
+    infer Document,
+    GenericTableIndexes,
+    GenericTableSearchIndexes,
+    GenericTableVectorIndexes
+  >
     ? Document extends EmbeddedTableValidator<infer Placement>
       ? Placement
       : "remote"
@@ -164,7 +174,7 @@ type DeviceValidatorFields<Fields extends EmbeddedFields> = {
   [
     Field in keyof Fields as ValidatorPlacement<Fields[Field]> extends "remote" ? never : Field
   ]: ValidatorPlacement<Fields[Field]> extends "local"
-    ? Fields[Field] extends Validator<any, any, any>
+    ? Fields[Field] extends GenericValidator
       ? VOptional<Fields[Field]>
       : never
     : Fields[Field];
@@ -218,7 +228,12 @@ type ProjectTable<
   Fields extends EmbeddedFields,
   RemoveRemoteIndexes extends boolean = false,
 > =
-  Table extends TableDefinition<any, infer Indexes, infer SearchIndexes, infer VectorIndexes>
+  Table extends TableDefinition<
+    GenericValidator,
+    infer Indexes,
+    infer SearchIndexes,
+    infer VectorIndexes
+  >
     ? TableDefinition<
         VObject<ObjectType<Fields>, Fields>,
         RemoveRemoteIndexes extends true ? DeviceIndexes<Indexes, TableFields<Table>> : Indexes,
@@ -257,12 +272,10 @@ type DeviceTables<Tables extends GenericSchema> = {
  *
  * @typeParam Tables The source table definitions passed to {@link defineEmbeddedSchema}.
  */
-export type EmbeddedSchemaDefinition<Tables extends GenericSchema = any> = SchemaDefinition<
-  HostedTables<Tables>,
-  true
-> & {
-  readonly __embeddedTables: Tables;
-};
+export type EmbeddedSchemaDefinition<Tables extends GenericSchema = GenericSchema> =
+  SchemaDefinition<HostedTables<Tables>, true> & {
+    readonly __embeddedTables: Tables;
+  };
 
 /**
  * Hosted Convex data model derived from an embedded schema.

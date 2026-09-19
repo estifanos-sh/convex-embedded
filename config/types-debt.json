@@ -145,7 +145,7 @@
     "as": 4
   },
   "packages/embedded/src/local/types.ts": {
-    "any": 18
+    "any": 1
   },
   "packages/embedded/src/merge/binding.ts": {
     "as": 4
@@ -285,7 +285,6 @@
     "as": 1
   },
   "packages/embedded/src/schema/define.ts": {
-    "any": 25,
     "nonNull": 4,
     "asUnknown": 2,
     "as": 7

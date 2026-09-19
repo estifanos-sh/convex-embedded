@@ -137,7 +137,7 @@ const ENTRYPOINTS = {
     signatures: [
       'readonly placement: "local";',
       "type LocalBuilders<DataModel extends GenericDataModel> = {",
-      'internalAction: LocalActionBuilder<DataModel, "internal">;',
+      'internalAction: LocalBuilder<"action", DataModel, "internal">;',
     ],
   },
   "internal/local": {

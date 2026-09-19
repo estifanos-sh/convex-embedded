@@ -154,9 +154,7 @@ const SURFACES = {
     "LocalAction",
     "LocalFunctionArgs",
     "LocalFunctionReturns",
-    "LocalQueryBuilder",
-    "LocalMutationBuilder",
-    "LocalActionBuilder",
+    "LocalBuilder",
     "LocalBuilders",
   ],
   "metro.d.mts": ["ConvexEmbeddedMetroOptions", "withConvexEmbedded"],
@@ -222,9 +220,7 @@ const SEMANTIC_SURFACES = {
   },
   "local.d.mts": {
     LocalFunction: ["@typeParam", "@remarks"],
-    LocalQueryBuilder: ["@typeParam", "@returns"],
-    LocalMutationBuilder: ["@typeParam", "@returns"],
-    LocalActionBuilder: ["@typeParam", "@returns"],
+    LocalBuilder: ["@typeParam", "@returns"],
   },
   "unplugin.d.mts": {
     ConvexEmbeddedPluginOptions: ["@remarks"],
