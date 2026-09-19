@@ -1,7 +1,13 @@
 import type { ComponentApi } from "../component/_generated/component";
 import type {
+  ArgsArrayForOptionalValidator,
+  ArgsArrayToObject,
+  DefaultArgsForOptionalValidator,
+  ReturnValueForOptionalValidator,
   FunctionReference,
-  GenericDatabaseReader,
+  FunctionVisibility,
+  GenericDataModel,
+  GenericDocument,
   GenericQueryCtx,
   QueryBuilder,
   RegisteredQuery,
@@ -14,7 +20,9 @@ import {
   v,
   type GenericValidator,
   type PropertyValidators,
+  type Validator,
   type VObject,
+  type GenericId,
 } from "convex/values";
 
 import { pullChangeValidator, pullCrdtValidator, resultRowValidator } from "../component/model";
@@ -29,11 +37,18 @@ import {
   embeddedSourceTables,
   projectWireDoc,
   assertReplicatedTable,
-  assertReplicatedIndex,
   type EmbeddedSchemaPlacements,
 } from "../schema/define";
 import { withEmptyCrdtValues } from "../schema/field";
 import { capability } from "../schema/document";
+import type { WireContractId } from "../contract/wire";
+import {
+  ProjectedQuery,
+  ProjectedTable,
+  tableOf,
+  type HostedReader,
+  type Projection,
+} from "./hosted";
 import { embeddedFieldMeta, type EmbeddedCrdtKind } from "../schema/meta";
 import {
   disclosedFields,
@@ -111,17 +126,27 @@ type QueryTransportResult =
 
 export type QueryCrdtDisclosure = DisclosureMap;
 
+export type EmbeddedQueryBuilder<
+  DataModel extends GenericDataModel,
+  Visibility extends "public" | "internal",
+> = <
+  ArgsValidator extends PropertyValidators | void | Validator<any, any, any>,
+  ReturnsValidator extends PropertyValidators | GenericValidator | void,
+  ReturnValue extends ReturnValueForOptionalValidator<ReturnsValidator> = any,
+  OneOrZeroArgs extends ArgsArrayForOptionalValidator<ArgsValidator> =
+    DefaultArgsForOptionalValidator<ArgsValidator>,
+>(func: {
+  args?: ArgsValidator;
+  returns?: ReturnsValidator;
+  crdt?: QueryCrdtDisclosure;
+  handler: (ctx: GenericQueryCtx<DataModel>, ...args: OneOrZeroArgs) => ReturnValue;
+}) => RegisteredQuery<Visibility, ArgsArrayToObject<OneOrZeroArgs>, ReturnValue>;
+
 type QueryDefinition = {
   args?: PropertyValidators | GenericValidator;
   returns?: PropertyValidators | GenericValidator;
   crdt?: QueryCrdtDisclosure;
-  handler: (ctx: GenericQueryCtx<any>, args: Record<string, unknown>) => unknown;
-};
-
-type EmbeddedRegisteredQuery = RegisteredQuery<any, any, any> & {
-  __embeddedHandler?: QueryDefinition["handler"];
-  __embeddedPlacement?: "replicated";
-  __embeddedCrdtDisclosure?: QueryCrdtDisclosure;
+  handler: (ctx: GenericQueryCtx<GenericDataModel>, args: Record<string, unknown>) => unknown;
 };
 
 const runtimeValidator = v.object({
@@ -185,16 +210,20 @@ const liveResultValidator = v.object({
   resultRows: v.array(resultRowValidator),
 });
 
-export function buildQueryBuilder(
-  base: QueryBuilder<any, "public" | "internal">,
+export function buildQueryBuilder<
+  DataModel extends GenericDataModel,
+  Visibility extends FunctionVisibility,
+>(
+  base: QueryBuilder<GenericDataModel, Visibility>,
   component: EmbeddedComponent,
   tableNames: string[],
   crdtFields: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
   requiredCrdtFields: ReadonlyMap<string, ReadonlyMap<string, EmbeddedCrdtKind>>,
   placements: EmbeddedSchemaPlacements,
   manifest?: FunctionManifest,
-) {
-  return (definition: QueryDefinition) => {
+): EmbeddedQueryBuilder<DataModel, Visibility> {
+  // The public builder types each definition by its validators; the wrapper only reads them.
+  const build = (definition: QueryDefinition) => {
     const disclosure = normalizeDisclosure(definition.crdt, crdtFields);
     const args = asObjectValidator(definition.args ?? {}) as VObject<
       Record<string, unknown>,
@@ -214,7 +243,10 @@ export function buildQueryBuilder(
               liveResultValidator,
             ),
           }),
-      handler: async (ctx: GenericQueryCtx<any>, received: Record<string, unknown>) => {
+      handler: async (
+        ctx: GenericQueryCtx<GenericDataModel>,
+        received: Record<string, unknown>,
+      ) => {
         const transport = received[TRANSPORT_FIELD] as QueryTransport | undefined;
         if (transport === undefined) {
           const capture = new QueryCapture(
@@ -254,7 +286,7 @@ export function buildQueryBuilder(
               }
               return nested.result;
             },
-          } as GenericQueryCtx<any>;
+          } as GenericQueryCtx<GenericDataModel>;
           return await definition.handler(appCtx, received);
         }
 
@@ -336,7 +368,7 @@ export function buildQueryBuilder(
             capture.add(nested.rows);
             return nested.result;
           },
-        } as GenericQueryCtx<any>;
+        } as GenericQueryCtx<GenericDataModel>;
         const result = await definition.handler(appCtx, authoredArgs);
         const rows = discloseCapabilities(capture.read(), result);
         if (transport.kind === "live" && transport.topLevel) {
@@ -354,16 +386,18 @@ export function buildQueryBuilder(
           rows,
         };
       },
-    } as never) as EmbeddedRegisteredQuery;
-    registered.__embeddedHandler = definition.handler;
-    registered.__embeddedPlacement = "replicated";
-    registered.__embeddedCrdtDisclosure = disclosure;
-    return registered;
+    });
+    return Object.assign(registered, {
+      __embeddedHandler: definition.handler,
+      __embeddedPlacement: "replicated" as const,
+      __embeddedCrdtDisclosure: disclosure,
+    });
   };
+  return build as unknown as EmbeddedQueryBuilder<DataModel, Visibility>;
 }
 
 export async function invokeQueryCapture(
-  ctx: GenericQueryCtx<any>,
+  ctx: GenericQueryCtx<GenericDataModel>,
   component: EmbeddedComponent,
   functionName: string,
   args: unknown,
@@ -414,7 +448,7 @@ function componentIdentity(component: EmbeddedComponent): string {
 }
 
 async function runQuery(
-  ctx: GenericQueryCtx<any>,
+  ctx: GenericQueryCtx<GenericDataModel>,
   reference: FunctionReference<"query", "public" | "internal">,
   args: Record<string, unknown>,
 ): Promise<unknown> {
@@ -495,7 +529,12 @@ export function projectComponentQueryResult(
   const path = referencePath(reference);
   if (path?.endsWith("/rev/get")) return projectRevision(placements, tableNames, result);
   if (path?.endsWith("/rev/list")) {
-    if (typeof result !== "object" || result === null || !Array.isArray((result as any).page)) {
+    if (
+      typeof result !== "object" ||
+      result === null ||
+      !("page" in result) ||
+      !Array.isArray(result.page)
+    ) {
       throw new Error("Embedded revision list returned a malformed result.");
     }
     return {
@@ -538,50 +577,36 @@ function referencePath(reference: unknown): string | undefined {
   return typeof path === "string" ? path : undefined;
 }
 
-class QueryCapture {
+class QueryCapture implements Projection {
   private readonly rows = new Map<string, QueryRow>();
 
   constructor(
-    private readonly db: GenericDatabaseReader<any>,
-    private readonly tableNames: string[],
+    private readonly db: HostedReader,
+    readonly tableNames: string[],
     private readonly crdtFields: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
     private readonly requiredCrdtFields: ReadonlyMap<string, ReadonlyMap<string, EmbeddedCrdtKind>>,
-    private readonly placements: EmbeddedSchemaPlacements,
+    readonly placements: EmbeddedSchemaPlacements,
     private readonly disclosure: QueryCrdtDisclosure | undefined,
     private readonly hydrate: (
       rows: Array<{ table: string; rowId: string; fields: string[] }>,
-    ) => Promise<Array<{ table: string; rowId: string; values: Record<string, unknown> }>>,
+    ) => Promise<Array<{ table: string; rowId: string; values: GenericDocument }>>,
   ) {}
 
-  reader(): GenericDatabaseReader<any> {
-    return new Proxy(this.db, {
-      get: (target, property, receiver) => {
-        if (property === "get") {
-          return async (first: string, second?: string) => {
-            const row =
-              second === undefined
-                ? await (target as any).get(first)
-                : await (target as any).get(first, second);
-            const table = second === undefined ? this.tableOf(first) : first;
-            if (table === null) {
-              if (row !== null) {
-                throw new Error("Replicated functions cannot read an unresolved document ID.");
-              }
-              return null;
-            }
-            assertReplicatedTable(this.tableNames, table);
-            return await this.projectAndRecord(table, row);
-          };
-        }
-        if (property === "query") {
-          return (table: string) => this.query(table, (target as any).query(table));
-        }
-        if (property === "table") {
-          return (table: string) => this.table(table, (target as any).table(table));
-        }
-        return Reflect.get(target, property, receiver);
-      },
-    });
+  reader(): HostedReader {
+    return new ProjectedReader(this, this.db, [
+      ...this.tableNames,
+      ...this.placements.remoteTables,
+    ]);
+  }
+
+  query(table: string): ProjectedQuery {
+    assertReplicatedTable(this.tableNames, table);
+    return new ProjectedQuery(this, table, this.db.query(table));
+  }
+
+  async project(table: string, row: GenericDocument | null): Promise<GenericDocument | null> {
+    if (row === null) return null;
+    return (await this.projectRows(table, [row]))[0] ?? null;
   }
 
   add(rows: QueryRow[]): void {
@@ -593,90 +618,18 @@ class QueryCapture {
     return [...this.rows.values()];
   }
 
-  private table(table: string, reader: object): object {
-    assertReplicatedTable(this.tableNames, table);
-    return new Proxy(reader, {
-      get: (target, property, receiver) => {
-        if (property === "get") {
-          return async (id: string) => {
-            const row = await (target as any).get(id);
-            return await this.projectAndRecord(table, row);
-          };
-        }
-        if (property === "query") {
-          return () => this.query(table, (target as any).query());
-        }
-        return Reflect.get(target, property, receiver);
-      },
-    });
-  }
-
-  private query(table: string, query: object): object {
-    assertReplicatedTable(this.tableNames, table);
-    return new Proxy(query, {
-      get: (target, property, receiver) => {
-        if (property === Symbol.asyncIterator) {
-          const project = (row: unknown) => this.projectAndRecord(table, row);
-          return async function* () {
-            for await (const row of target as AsyncIterable<unknown>) {
-              yield await project(row);
-            }
-          };
-        }
-        const value = Reflect.get(target, property, receiver);
-        if (typeof value !== "function") return value;
-        return (...args: unknown[]) => {
-          if (property === "withIndex") assertReplicatedIndex(this.placements, table, args[0]);
-          const next = value.apply(target, args);
-          if (property === "collect" || property === "take") {
-            return Promise.resolve(next).then((rows: unknown[]) => {
-              return this.projectRows(table, rows);
-            });
-          }
-          if (property === "first" || property === "unique") {
-            return Promise.resolve(next).then((row: unknown) => {
-              return this.projectAndRecord(table, row);
-            });
-          }
-          if (property === "paginate") {
-            return Promise.resolve(next).then(async (page: { page: unknown[] }) => {
-              return {
-                ...page,
-                page: await this.projectRows(table, page.page),
-              };
-            });
-          }
-          return typeof next === "object" && next !== null ? this.query(table, next) : next;
-        };
-      },
-    });
-  }
-
-  private async projectAndRecord(table: string, value: unknown): Promise<unknown> {
-    return (await this.projectRows(table, [value]))[0] ?? null;
-  }
-
-  private async projectRows(table: string, values: unknown[]): Promise<unknown[]> {
-    const rows = values.map((value) =>
-      typeof value === "object" && value !== null
-        ? projectWireDoc(this.placements, table, value as Record<string, unknown>)
-        : value,
-    );
+  async projectRows(table: string, values: GenericDocument[]): Promise<GenericDocument[]> {
+    const rows = values.map((value) => projectWireDoc(this.placements, table, value));
     const declared = [...(this.crdtFields.get(table)?.keys() ?? [])];
     const fields = disclosedFields(this.disclosure, table, declared);
     const addresses = rows.flatMap((row) =>
-      typeof row === "object" &&
-      row !== null &&
-      typeof (row as Record<string, unknown>)._id === "string"
-        ? [{ table, rowId: (row as Record<string, unknown>)._id as string, fields }]
-        : [],
+      typeof row._id === "string" ? [{ table, rowId: row._id, fields }] : [],
     );
     const overlays =
       fields.length === 0 || addresses.length === 0 ? [] : await this.hydrate(addresses);
     const byId = new Map(overlays.map((overlay) => [overlay.rowId, overlay.values]));
     return rows.map((row) => {
-      if (typeof row !== "object" || row === null) return row;
-      const record = row as Record<string, unknown>;
+      const record = row;
       if (typeof record._id !== "string" || typeof record._creationTime !== "number") return row;
       const materialized = {
         ...record,
@@ -706,13 +659,6 @@ class QueryCapture {
     return new Map([...required].filter(([field]) => selected.has(field)));
   }
 
-  private tableOf(id: string): string | null {
-    for (const table of [...this.tableNames, ...this.placements.remoteTables]) {
-      if ((this.db as any).normalizeId(table, id) !== null) return table;
-    }
-    return null;
-  }
-
   private assertBound(): void {
     if (this.rows.size > MAX_CAPTURED_ROWS) {
       throw new Error(`Embedded query read more than ${MAX_CAPTURED_ROWS} documents.`);
@@ -720,9 +666,53 @@ class QueryCapture {
   }
 }
 
-function materializer(ctx: GenericQueryCtx<any>, component: EmbeddedComponent) {
+/** The `ctx.db` a replicated query sees: every read projected and recorded for replication. */
+class ProjectedReader implements HostedReader {
+  constructor(
+    private readonly capture: QueryCapture,
+    private readonly real: HostedReader,
+    private readonly tables: readonly string[],
+  ) {}
+
+  get system(): HostedReader["system"] {
+    return this.real.system;
+  }
+
+  normalizeId<T extends string>(table: T, id: string): GenericId<T> | null {
+    return this.real.normalizeId(table, id);
+  }
+
+  async get(tableOrId: string, maybeId?: GenericId<string>): Promise<GenericDocument | null> {
+    if (maybeId !== undefined) {
+      assertReplicatedTable(this.capture.tableNames, tableOrId);
+      return this.capture.project(tableOrId, await this.real.get(tableOrId, maybeId));
+    }
+    const id = tableOrId as GenericId<string>;
+    const table = tableOf(this.real, this.tables, id);
+    const row = await this.real.get(id);
+    if (table === undefined) {
+      if (row !== null) {
+        throw new Error("Replicated functions cannot read an unresolved document ID.");
+      }
+      return null;
+    }
+    assertReplicatedTable(this.capture.tableNames, table);
+    return this.capture.project(table, row);
+  }
+
+  query(table: string): ProjectedQuery {
+    return this.capture.query(table);
+  }
+
+  table(table: string): ProjectedTable {
+    assertReplicatedTable(this.capture.tableNames, table);
+    return new ProjectedTable(this.capture, this.real, table);
+  }
+}
+
+function materializer(ctx: GenericQueryCtx<GenericDataModel>, component: EmbeddedComponent) {
   return async (rows: Array<{ table: string; rowId: string; fields: string[] }>) =>
-    await (ctx.runQuery as any)((component.protocol as any).materialize, { rows });
+    await ctx.runQuery(component.protocol.materialize, { rows });
 }
 
 /**
@@ -767,17 +757,17 @@ function discloseCapabilities(rows: QueryRow[], result: unknown): QueryRow[] {
 const MAX_CAPABILITY_DEPTH = 16;
 
 export async function completeQueryRows(
-  ctx: GenericQueryCtx<any>,
+  ctx: GenericQueryCtx<GenericDataModel>,
   component: EmbeddedComponent,
   runtime: { schemaHash: string; moduleGraphHash: string; contractId: string },
   rows: QueryRow[],
   authored: unknown,
 ) {
-  assertRuntimeVersion(runtime);
+  const current = currentRuntime(runtime);
   const skeleton = matchResult(authored, rows);
   const base = rows.every((row) => row.crdtFields.length === 0)
     ? await plainLiveResult(rows)
-    : await ctx.runQuery(component.protocol.pull, { runtime: runtime as any, rows });
+    : await ctx.runQuery(component.protocol.pull, { runtime: current, rows });
   return { ...base, result: skeleton.result, resultRows: skeleton.resultRows };
 }
 
@@ -839,8 +829,10 @@ async function plainLiveResult(rows: QueryRow[]) {
   };
 }
 
-function assertRuntimeVersion(runtime: { contractId: string }): void {
-  if (isWireContractId(runtime.contractId)) return;
+function currentRuntime<T extends { contractId: string }>(
+  runtime: T,
+): T & { contractId: WireContractId } {
+  if (isWireContractId(runtime.contractId)) return { ...runtime, contractId: runtime.contractId };
   throw new ConvexError({
     code: EMBEDDED_PROTOCOL_MISMATCH,
     expected: [CURRENT_WIRE_CONTRACT_ID],

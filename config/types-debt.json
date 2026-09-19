@@ -342,17 +342,19 @@
     "as": 13
   },
   "packages/embedded/src/server/define.ts": {
-    "any": 16,
+    "any": 12,
     "nonNull": 2,
     "asUnknown": 2,
-    "as": 61
+    "as": 60
+  },
+  "packages/embedded/src/server/hosted.ts": {
+    "as": 1
   },
   "packages/embedded/src/server/query.ts": {
-    "any": 26,
+    "any": 5,
     "nonNull": 1,
-    "asNever": 1,
-    "asUnknown": 2,
-    "as": 41
+    "asUnknown": 3,
+    "as": 26
   },
   "packages/embedded/src/storage/artifact.ts": {
     "as": 3

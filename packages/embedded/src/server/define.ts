@@ -1,4 +1,13 @@
 import { assertReplicaId } from "../component/settlement";
+import type { EmbeddedQueryBuilder } from "./query";
+import {
+  ProjectedQuery,
+  ProjectedTable,
+  rowById,
+  tableOf,
+  type HostedReader,
+  type Projection,
+} from "./hosted";
 import type { ComponentApi } from "../component/_generated/component";
 import type {
   ActionBuilder,
@@ -6,10 +15,8 @@ import type {
   ArgsArrayToObject,
   DefaultArgsForOptionalValidator,
   GenericDataModel,
-  GenericDatabaseReader,
   GenericDatabaseWriter,
   GenericDocument,
-  GenericTableInfo,
   IndexRange,
   IndexRangeBuilder,
   GenericActionCtx,
@@ -18,15 +25,9 @@ import type {
   FunctionReference,
   FunctionVisibility,
   MutationBuilder,
-  OrderedQuery,
-  PaginationOptions,
-  PaginationResult,
-  Query,
   QueryBuilder,
-  QueryInitializer,
   RegisteredAction,
   RegisteredMutation,
-  RegisteredQuery,
   ReturnValueForOptionalValidator,
   Scheduler,
 } from "convex/server";
@@ -91,7 +92,6 @@ import {
   fieldPlacements,
   projectWireDoc,
   assertReplicatedTable,
-  assertReplicatedIndex,
   type ConvexEmbeddedSchema,
   type EmbeddedSchemaDefinition,
   type EmbeddedSchemaPlacements,
@@ -285,22 +285,6 @@ type EmbeddedMutationCtx<DataModel extends GenericDataModel> = Omit<
 > & {
   db: GenericDatabaseWriter<DataModel> & CrdtIntentWriter;
 };
-
-type EmbeddedQueryBuilder<
-  DataModel extends GenericDataModel,
-  Visibility extends "public" | "internal",
-> = <
-  ArgsValidator extends PropertyValidators | void | Validator<any, any, any>,
-  ReturnsValidator extends PropertyValidators | GenericValidator | void,
-  ReturnValue extends ReturnValueForOptionalValidator<ReturnsValidator> = any,
-  OneOrZeroArgs extends ArgsArrayForOptionalValidator<ArgsValidator> =
-    DefaultArgsForOptionalValidator<ArgsValidator>,
->(func: {
-  args?: ArgsValidator;
-  returns?: ReturnsValidator;
-  crdt?: QueryCrdtDisclosure;
-  handler: (ctx: GenericQueryCtx<DataModel>, ...args: OneOrZeroArgs) => ReturnValue;
-}) => RegisteredQuery<Visibility, ArgsArrayToObject<OneOrZeroArgs>, ReturnValue>;
 
 type EmbeddedMutationBuilder<
   DataModel extends GenericDataModel,
@@ -1722,7 +1706,7 @@ function mutationReturnsValidator(
   );
 }
 
-class WriteCapture {
+class WriteCapture implements Projection {
   private readonly touched = new Map<
     string,
     {
@@ -1917,17 +1901,22 @@ class WriteCapture {
     return this.project(table, await this.real.get(table, id));
   }
 
-  query(table: string): CapturedQuery {
+  query(table: string): ProjectedQuery {
     assertReplicatedTable(this.tableNames, table);
-    return new CapturedQuery(this, table, this.real.query(table));
+    return new ProjectedQuery(this, table, this.real.query(table));
   }
 
-  /** The table an unqualified id belongs to; the hosted db answers through `normalizeId`. */
-  async tableOf(id: string): Promise<string> {
-    for (const table of this.tableNames) {
-      if (this.real.normalizeId(table, id) !== null) return table;
+  tableOf(id: string): string {
+    const table = tableOf(this.real, this.tableNames, id);
+    if (table === undefined) {
+      throw new Error("Unable to resolve the table for an unqualified document ID.");
     }
-    throw new Error("Unable to resolve the table for an unqualified document ID.");
+    return table;
+  }
+
+  async projectRows(table: string, rows: GenericDocument[]): Promise<GenericDocument[]> {
+    const projected = await Promise.all(rows.map((row) => this.project(table, row)));
+    return projected.flatMap((row) => (row === null ? [] : [row]));
   }
 
   private revisionRestores(
@@ -2085,20 +2074,6 @@ function witnessRange(
 // Convex does not export its `PatchValue`; this is its definition.
 type PatchValue<T> = { [P in keyof T]?: undefined extends T[P] ? T[P] | undefined : T[P] };
 
-/** A hosted row by its string id, or `null` when the id is not one of the table's. */
-async function rowById(
-  db: GenericDatabaseReader<GenericDataModel>,
-  table: string,
-  id: string,
-): Promise<GenericDocument | null> {
-  const normalized = db.normalizeId(table, id);
-  return normalized === null ? null : db.get(table, normalized);
-}
-
-/**
- * The `ctx.db` a replicated mutation sees: the hosted writer with every write captured for the
- * replay envelope and every read projected to the replicated shape.
- */
 class CapturedWriter implements HostedWriter {
   constructor(
     private readonly capture: WriteCapture,
@@ -2118,16 +2093,16 @@ class CapturedWriter implements HostedWriter {
   }
 
   async get(tableOrId: string, maybeId?: GenericId<string>): Promise<GenericDocument | null> {
-    const [table, id] = await this.address(tableOrId, maybeId);
+    const [table, id] = this.address(tableOrId, maybeId);
     return this.capture.read(table, id);
   }
 
-  query(table: string): QueryInitializer<GenericTableInfo> {
+  query(table: string): ProjectedQuery {
     return this.capture.query(table);
   }
 
   table(table: string): CapturedTable {
-    return new CapturedTable(this.capture, table);
+    return new CapturedTable(this.capture, this.real, table);
   }
 
   async insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {
@@ -2140,7 +2115,7 @@ class CapturedWriter implements HostedWriter {
     idOrValue: GenericId<string> | PatchValue<GenericDocument>,
     maybeValue?: PatchValue<GenericDocument>,
   ): Promise<void> {
-    const [table, id, value] = await this.write(tableOrId, idOrValue, maybeValue);
+    const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
     await this.capture.patch(table, id, value);
   }
 
@@ -2149,48 +2124,43 @@ class CapturedWriter implements HostedWriter {
     idOrValue: GenericId<string> | GenericDocument,
     maybeValue?: GenericDocument,
   ): Promise<void> {
-    const [table, id, value] = await this.write(tableOrId, idOrValue, maybeValue);
+    const [table, id, value] = this.write(tableOrId, idOrValue, maybeValue);
     await this.capture.replace(table, id, value);
   }
 
   async delete(tableOrId: string, maybeId?: GenericId<string>): Promise<void> {
-    const [table, id] = await this.address(tableOrId, maybeId);
+    const [table, id] = this.address(tableOrId, maybeId);
     await this.capture.delete(table, id);
   }
 
-  private async address(
+  private address(
     tableOrId: string,
     maybeId: GenericId<string> | undefined,
-  ): Promise<[table: string, id: GenericId<string>]> {
+  ): [table: string, id: GenericId<string>] {
     if (maybeId !== undefined) return [tableOrId, maybeId];
     const id = tableOrId as GenericId<string>;
-    return [await this.capture.tableOf(id), id];
+    return [this.capture.tableOf(id), id];
   }
 
-  private async write<V extends PatchValue<GenericDocument>>(
+  private write<V extends PatchValue<GenericDocument>>(
     tableOrId: string,
     idOrValue: GenericId<string> | V,
     maybeValue: V | undefined,
-  ): Promise<[table: string, id: GenericId<string>, value: V]> {
+  ): [table: string, id: GenericId<string>, value: V] {
     if (maybeValue !== undefined) return [tableOrId, idOrValue as GenericId<string>, maybeValue];
     if (typeof idOrValue === "string") throw new Error("A table write needs the document value.");
     const id = tableOrId as GenericId<string>;
-    return [await this.capture.tableOf(id), id, idOrValue];
+    return [this.capture.tableOf(id), id, idOrValue];
   }
 }
 
-class CapturedTable {
+class CapturedTable extends ProjectedTable {
   constructor(
     private readonly capture: WriteCapture,
-    private readonly table: string,
-  ) {}
-
-  get(id: GenericId<string>): Promise<GenericDocument | null> {
-    return this.capture.read(this.table, id);
-  }
-
-  query(): QueryInitializer<GenericTableInfo> {
-    return this.capture.query(this.table);
+    real: HostedReader,
+    table: string,
+  ) {
+    super(capture, real, table);
   }
 
   insert(value: GenericDocument): Promise<GenericId<string>> {
@@ -2207,80 +2177,6 @@ class CapturedTable {
 
   delete(id: GenericId<string>): Promise<void> {
     return this.capture.delete(this.table, id);
-  }
-}
-
-type HostedQuery = QueryInitializer<GenericTableInfo>;
-
-/** The hosted query with every row it yields projected through the capture. */
-class CapturedQuery implements HostedQuery {
-  constructor(
-    private readonly capture: WriteCapture,
-    private readonly table: string,
-    private inner: HostedQuery,
-  ) {}
-
-  fullTableScan(): Query<GenericTableInfo> {
-    return this.next(this.inner.fullTableScan());
-  }
-
-  withIndex(...args: Parameters<HostedQuery["withIndex"]>): Query<GenericTableInfo> {
-    assertReplicatedIndex(this.capture.placements, this.table, args[0]);
-    return this.next(this.inner.withIndex(...args));
-  }
-
-  withSearchIndex(
-    ...args: Parameters<HostedQuery["withSearchIndex"]>
-  ): OrderedQuery<GenericTableInfo> {
-    return this.next(this.inner.withSearchIndex(...args));
-  }
-
-  order(order: "asc" | "desc"): OrderedQuery<GenericTableInfo> {
-    return this.next(this.inner.order(order));
-  }
-
-  filter(predicate: Parameters<HostedQuery["filter"]>[0]): this {
-    this.inner = this.inner.filter(predicate);
-    return this;
-  }
-
-  async paginate(options: PaginationOptions): Promise<PaginationResult<GenericDocument>> {
-    const page = await this.inner.paginate(options);
-    return { ...page, page: await this.rows(page.page) };
-  }
-
-  async collect(): Promise<GenericDocument[]> {
-    return this.rows(await this.inner.collect());
-  }
-
-  async take(n: number): Promise<GenericDocument[]> {
-    return this.rows(await this.inner.take(n));
-  }
-
-  async first(): Promise<GenericDocument | null> {
-    return this.capture.project(this.table, await this.inner.first());
-  }
-
-  async unique(): Promise<GenericDocument | null> {
-    return this.capture.project(this.table, await this.inner.unique());
-  }
-
-  async *[Symbol.asyncIterator](): AsyncIterator<GenericDocument> {
-    for await (const row of this.inner) {
-      const projected = await this.capture.project(this.table, row);
-      if (projected !== null) yield projected;
-    }
-  }
-
-  private next(inner: Query<GenericTableInfo> | OrderedQuery<GenericTableInfo>): CapturedQuery {
-    // Hosted queries narrow through the same object; the captured one keeps the projection.
-    return new CapturedQuery(this.capture, this.table, inner as HostedQuery);
-  }
-
-  private rows(rows: GenericDocument[]): Promise<GenericDocument[]> {
-    return Promise.all(rows.map((row) => this.capture.project(this.table, row))).then((projected) =>
-      projected.flatMap((row) => (row === null ? [] : [row])),
-    );
   }
 }
 
