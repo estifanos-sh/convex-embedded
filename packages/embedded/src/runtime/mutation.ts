@@ -243,25 +243,27 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
     }
     if (timing) timing.prepareMs = getTimerTime() - timingPhaseStartedAt;
     timingPhaseStartedAt = timing ? getTimerTime() : 0;
-    const recordsMutation =
+    // A recorded mutation carries its encoded arguments from here to its terminal commit.
+    const recorded =
       options.mutationId !== undefined &&
-      !(options.mutationIsFresh && options.pushCall !== undefined);
-    const encodedMutationArgs = recordsMutation ? encode(checked) : undefined;
+      !(options.mutationIsFresh && options.pushCall !== undefined)
+        ? { mutationId: options.mutationId, args: encode(checked) }
+        : undefined;
     if (timing) {
       timing.argsEncodeMs = getTimerTime() - timingPhaseStartedAt;
       timingPhaseStartedAt = getTimerTime();
     }
-    if (!tx && options.mutationId && store.mutation && !options.mutationIsFresh) {
+    if (!tx && recorded !== undefined && store.mutation && !options.mutationIsFresh) {
       const existing = await store.mutation.write({
-        args: encodedMutationArgs!,
-        mutationId: options.mutationId,
+        args: recorded.args,
+        mutationId: recorded.mutationId,
         name: resolved.name,
       });
       if (timing) {
         timing.beginMs = getTimerTime() - timingPhaseStartedAt;
         timingPhaseStartedAt = getTimerTime();
       }
-      options.onAccepted?.(options.mutationId);
+      options.onAccepted?.(recorded.mutationId);
       if (existing.status === "committed") {
         if (timing) {
           timing.totalMs = getTimerTime() - timingStartedAt;
@@ -272,7 +274,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
       if (existing.status === "failed") {
         throw decodeError(existing.error ?? `mutation failed: ${options.mutationId}`);
       }
-    } else if (!tx && options.mutationId) {
+    } else if (!tx && options.mutationId !== undefined) {
       options.onAccepted?.(options.mutationId);
     }
     if (timing && timing.beginMs === 0) timingPhaseStartedAt = getTimerTime();
@@ -426,20 +428,20 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
       }
     } catch (error) {
       if (snapshot) root.restore(snapshot);
-      if (!tx && options.mutationId && store.mutation && recordsMutation) {
+      if (!tx && recorded !== undefined && store.mutation) {
         if (options.mutationIsFresh) {
           await store.mutation
             .write(
               {
-                args: encodedMutationArgs!,
-                mutationId: options.mutationId,
+                args: recorded.args,
+                mutationId: recorded.mutationId,
                 name: resolved.name,
               },
               { fresh: true },
             )
             .catch(() => undefined);
         }
-        await store.mutation.fail(options.mutationId, encodeError(error)).catch(() => undefined);
+        await store.mutation.fail(recorded.mutationId, encodeError(error)).catch(() => undefined);
       }
       throw error;
     }
@@ -457,17 +459,24 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
         !hasPendingCommitTs(validated);
       const oneDocWrite = canCommitOneDocWrite ? root.oneDocWrite() : undefined;
       const batchInfo = oneDocWrite ? undefined : root.batch(watching);
+      // Everything a one-document commit skips reads the batch through here, so a path that
+      // reaches the batch on the fast path fails loudly instead of dereferencing nothing.
+      const batched = () => {
+        if (batchInfo === undefined) throw new Error("a one-document commit has no batch");
+        return batchInfo;
+      };
       const resultHasCommitTs = hasPendingCommitTs(validated);
       const batchHasCommitTs = batchInfo?.batch.pendingCommitTs === true;
       const afterImagesHaveCommitTs =
-        batchHasCommitTs === true &&
-        batchInfo!.rootBatch.docWrites.some((write) => write.pendingCommitTs === true);
+        batchHasCommitTs &&
+        batched().rootBatch.docWrites.some((write) => write.pendingCommitTs === true);
       const requiresCommitTs = resultHasCommitTs || batchHasCommitTs;
       if (timing) {
         timing.batchMs = getTimerTime() - timingPhaseStartedAt;
         timingPhaseStartedAt = getTimerTime();
       }
-      const encodedMutationResult = recordsMutation ? encode(validated) : undefined;
+      const record =
+        recorded === undefined ? undefined : { ...recorded, result: encode(validated) };
       if (timing) {
         timing.resultEncodeMs = getTimerTime() - timingPhaseStartedAt;
         timingPhaseStartedAt = getTimerTime();
@@ -515,7 +524,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
           randomSeed: options.pushCall.rngSeed,
           schedules: scheduledJobs.map((_, ordinal) => ({ mutationId, ordinal })),
           uploads: generatedUploadUrls.map((_, ordinal) => ({ mutationId, ordinal })),
-          afterImages: afterImages(batchInfo!.rootBatch, tables),
+          afterImages: afterImages(batched().rootBatch, tables),
           merge: [],
           revisionCheckpoints: (revisionReplay?.checkpoints ?? []).map((checkpoint) => ({
             ...checkpoint,
@@ -529,31 +538,32 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
       const commitOptions: CommitOptions =
         fn.placement === "local"
           ? { changes: "omit", source: "device", commitTs: requiresCommitTs }
-          : options.mutationId === undefined
-            ? { changes: "omit", mutation: "none", source: "local", commitTs: requiresCommitTs }
-            : options.mutationIsFresh &&
-                pushEnvelopeJson !== undefined &&
-                pushEnvelopeNowMs !== undefined
-              ? {
-                  changes: "omit",
-                  mutation: "push",
-                  mutationId: options.mutationId,
-                  push: {
-                    json: pushEnvelopeJson,
-                    nowMs: pushEnvelopeNowMs,
-                    ...(afterImagesHaveCommitTs ? { afterImagesCommitTs: true as const } : {}),
-                  },
-                  source: "local",
-                  commitTs: requiresCommitTs,
-                }
+          : options.mutationId !== undefined &&
+              options.mutationIsFresh &&
+              pushEnvelopeJson !== undefined &&
+              pushEnvelopeNowMs !== undefined
+            ? {
+                changes: "omit",
+                mutation: "push",
+                mutationId: options.mutationId,
+                push: {
+                  json: pushEnvelopeJson,
+                  nowMs: pushEnvelopeNowMs,
+                  ...(afterImagesHaveCommitTs ? { afterImagesCommitTs: true as const } : {}),
+                },
+                source: "local",
+                commitTs: requiresCommitTs,
+              }
+            : record === undefined
+              ? { changes: "omit", mutation: "none", source: "local", commitTs: requiresCommitTs }
               : {
                   changes: "omit",
                   mutation: "terminal",
-                  mutationArgs: encodedMutationArgs!,
+                  mutationArgs: record.args,
                   mutationIsFresh: options.mutationIsFresh === true,
-                  mutationId: options.mutationId,
+                  mutationId: record.mutationId,
                   mutationName: resolved.name,
-                  mutationResult: encodedMutationResult!,
+                  mutationResult: record.result,
                   ...(resultHasCommitTs ? { mutationResultCommitTs: true as const } : {}),
                   ...(pushEnvelopeJson === undefined || pushEnvelopeNowMs === undefined
                     ? {}
@@ -569,10 +579,11 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
                   source: "local",
                   commitTs: requiresCommitTs,
                 };
-      if (localSchedules) batchInfo!.batch.schedules = pendingScheduleRows;
-      const commit = oneDocWrite
-        ? await store.commitOneDocWrite!(oneDocWrite, commitOptions)
-        : await core.span("storage.commit", () => store.commit(batchInfo!.batch, commitOptions));
+      if (localSchedules) batched().batch.schedules = pendingScheduleRows;
+      const commit =
+        oneDocWrite && store.commitOneDocWrite
+          ? await store.commitOneDocWrite(oneDocWrite, commitOptions)
+          : await core.span("storage.commit", () => store.commit(batched().batch, commitOptions));
       if (requiresCommitTs && commit.commitTs === undefined) {
         throw new Error(
           "storage committed db.vars.commitTs without returning its allocated timestamp",
@@ -587,7 +598,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
         timing.commitMs = getTimerTime() - timingPhaseStartedAt;
         timingPhaseStartedAt = getTimerTime();
       }
-      if (core.listening) emitCommit(core.emit, commit, batchInfo!.batch, "local");
+      if (core.listening) emitCommit(core.emit, commit, batched().batch, "local");
       if (pushEnvelopeJson !== undefined) wake.remote();
       if (batchInfo?.change) watch.invalidate(batchInfo.change);
       if (timing) {

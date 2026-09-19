@@ -193,13 +193,19 @@ function colsEqual(
   left: readonly [string, unknown][],
   right: readonly [string, unknown][],
 ): boolean {
-  if (left.length !== right.length) return false;
-  for (let index = 0; index < left.length; index += 1) {
-    const l = left[index]!;
-    const r = right[index]!;
-    if (l[0] !== r[0] || !equals(l[1], r[1])) return false;
-  }
-  return true;
+  return (
+    left.length === right.length &&
+    left.every(([name, value], index) => {
+      const other = right[index];
+      return other !== undefined && other[0] === name && equals(other[1], value);
+    })
+  );
+}
+
+/** The row a merge write targets; a write to a row that is not there is refused here. */
+function present(operation: string, id: string, doc: RawDoc | null): RawDoc {
+  if (doc === null) throw new Error(`${operation}: document not found: ${id}`);
+  return doc;
 }
 
 function explicitMergeField(
@@ -230,7 +236,7 @@ function assertNoExplicitMergeWrite(
     );
   }
   const patched = new Set(Object.keys(value));
-  const blocked = fields.find((field) => patched.has(field.field.split(".")[0]!));
+  const blocked = fields.find((field) => patched.has(root(field.field)));
   if (blocked) {
     throw new Error(
       `patch cannot write embedded ${blocked.kind} field ${def.name}.${blocked.field}; use ctx.db.${blocked.kind} intent APIs`,
@@ -241,7 +247,7 @@ function assertNoExplicitMergeWrite(
 function patchTouchesIndexedColumn(def: TableDef, partial: Record<string, unknown>): boolean {
   if (def.columns.length === 0) return false;
   const patched = new Set(Object.keys(partial));
-  return def.columns.some((column) => patched.has((column.field ?? column.name).split(".")[0]!));
+  return def.columns.some((column) => patched.has(root(column.field ?? column.name)));
 }
 
 async function mergeReadWitnesses(
@@ -285,6 +291,12 @@ const OBSERVED: MergeWitnessing = { kind: "observed" };
 const NONE: MergeWitnessing = { kind: "none" };
 const derivedAgainst = (field: string): MergeWitnessing => ({ kind: "base", field });
 
+/** The top-level field a dotted path starts at. */
+function root(path: string): string {
+  const [top = path] = path.split(".");
+  return top;
+}
+
 function observeMergeReads(
   document: RawDoc,
   available: MergeReadWitness[],
@@ -293,10 +305,10 @@ function observeMergeReads(
   const roots = new Map<string, MergeReadWitness[]>();
   const observedFields = new Set(observed.map(({ field }) => field));
   for (const witness of available) {
-    const root = witness.field.split(".")[0]!;
-    const fields = roots.get(root);
+    const top = root(witness.field);
+    const fields = roots.get(top);
     if (fields) fields.push(witness);
-    else roots.set(root, [witness]);
+    else roots.set(top, [witness]);
   }
   const mark = (property: PropertyKey): void => {
     if (typeof property !== "string") return;
@@ -710,7 +722,7 @@ export function createWriter<DM extends GenericDataModel>(
   ): Promise<void> {
     const def = writableMergeField(kind, table, id, field, "set");
     assertNoPendingCommitTs(value, "merge set values");
-    const current = await read(id, derivedAgainst(field));
+    const current = present(kind, id, await read(id, derivedAgainst(field)));
     const members = validateSetField(kind, table, id, field, current);
     let next: unknown[];
     if (kind === "set.delete") {
@@ -719,14 +731,14 @@ export function createWriter<DM extends GenericDataModel>(
       next = [...members];
       if (!next.some((member) => equals(member, value))) next.push(cloneTree(value));
     }
-    stage(def, id, data(withValueAtPath(current!, field, next)), current!._creationTime, {
+    stage(def, id, data(withValueAtPath(current, field, next)), current._creationTime, {
       mergeOnly: true,
     });
     mergeOps.push({
       table,
       id,
       field,
-      seed: mergeSeed(current!, field, "set"),
+      seed: mergeSeed(current, field, "set"),
       kind,
       value: cloneTree(value),
     });
@@ -818,10 +830,8 @@ export function createWriter<DM extends GenericDataModel>(
     if (deletedWrite?.input.pendingCommitTs === true) pendingCommitTsCount -= 1;
     docWritesByTable.get(table)?.delete(id);
     tableDeletes(table).add(id);
-    for (let index = mergeOps.length - 1; index >= 0; index -= 1) {
-      const op = mergeOps[index]!;
-      if (op.table === table && op.id === id) mergeOps.splice(index, 1);
-    }
+    const kept = mergeOps.filter((op) => op.table !== table || op.id !== id);
+    mergeOps.splice(0, mergeOps.length, ...kept);
     if (view === "replicated") {
       idMappings.push({
         table,
@@ -846,14 +856,14 @@ export function createWriter<DM extends GenericDataModel>(
       ): Promise<void> {
         const def = writableMergeField("count.add", table, id, field, "count");
         assertFiniteDelta(table, field, delta);
-        const current = await read(id, derivedAgainst(field));
+        const current = present("count.add", id, await read(id, derivedAgainst(field)));
         const decision = validateCountAdd(table, id, field, current, delta);
         if (!decision.consume) return;
         stage(
           def,
           id,
-          data(withValueAtPath(current!, field, decision.next)),
-          current!._creationTime,
+          data(withValueAtPath(current, field, decision.next)),
+          current._creationTime,
           {
             mergeOnly: true,
           },
@@ -862,7 +872,7 @@ export function createWriter<DM extends GenericDataModel>(
           table,
           id,
           field,
-          seed: mergeSeed(current!, field, "count"),
+          seed: mergeSeed(current, field, "count"),
           kind: "count.add",
           delta,
         });
@@ -993,12 +1003,12 @@ export function createWriter<DM extends GenericDataModel>(
         change: { delete: number; index: number; insert: string; base?: string },
       ): Promise<void> {
         const def = writableMergeField("text.splice", table, id, field, "text");
-        const current = await read(id, derivedAgainst(field));
+        const current = present("text.splice", id, await read(id, derivedAgainst(field)));
         const source = validateTextSplice(table, id, field, current, change);
         await assertTextBase(table, field, source, change.base);
         const end = change.index + change.delete;
         const next = source.slice(0, change.index) + change.insert + source.slice(end);
-        stage(def, id, data(withValueAtPath(current!, field, next)), current!._creationTime, {
+        stage(def, id, data(withValueAtPath(current, field, next)), current._creationTime, {
           mergeOnly: true,
         });
         mergeOps.push({

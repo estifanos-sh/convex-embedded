@@ -101,7 +101,6 @@
     "as": 1
   },
   "packages/embedded/src/runtime/database.ts": {
-    "nonNull": 14,
     "as": 2
   },
   "packages/embedded/src/runtime/devtools.ts": {
@@ -123,7 +122,6 @@
     "any": 2
   },
   "packages/embedded/src/runtime/mutation.ts": {
-    "nonNull": 10,
     "as": 4
   },
   "packages/embedded/src/runtime/native.ts": {
@@ -138,7 +136,7 @@
   "packages/embedded/src/runtime/query.ts": {
     "nonNull": 6,
     "asUnknown": 3,
-    "as": 11
+    "as": 7
   },
   "packages/embedded/src/runtime/registry.ts": {
     "nonNull": 1,

@@ -11,7 +11,7 @@ import type {
   TableNamesInDataModel,
 } from "convex/server";
 import { convexToJson, jsonToConvex } from "convex/values";
-import type { JSONValue, Value } from "convex/values";
+import type { JSONValue } from "convex/values";
 import {
   DEFAULT_READ_PAGE,
   type Bound,
@@ -30,7 +30,7 @@ import {
   omitHiddenFields,
 } from "../schema/disclosure";
 import type { ReadAuthority } from "./cache";
-import { compare as compareConvex, equals as equalsConvex, freezeChecked } from "./codec";
+import { check, compare as compareConvex, equals as equalsConvex, freezeChecked } from "./codec";
 import { column, compileFieldPath, readFieldPath, type RawDoc } from "./doc";
 
 export interface ReadBound {
@@ -448,8 +448,8 @@ export class QueryBuilder<
     };
   }
 
-  [Symbol.asyncIterator](): AsyncIterator<Doc<DM, T>> {
-    return this.consumeForUse().docs() as AsyncIterator<unknown> as AsyncIterator<Doc<DM, T>>;
+  async *[Symbol.asyncIterator](): AsyncIterator<Doc<DM, T>> {
+    for await (const doc of this.consumeForUse().docs()) yield* typed<DM, T>([doc]);
   }
 
   private async *docs(
@@ -640,8 +640,8 @@ export class QueryBuilder<
       const local =
         overlay === undefined ? undefined : omitHiddenFields(overlay[doc._id], all, selected);
       // A guard that filters keys cannot wrap a frozen stored row, so it wraps a copy instead.
-      const withFields = local === undefined && !hidden ? doc : { ...doc, ...local };
-      return guardDisclosure(this.def.name, withFields, all, selected) as RawDoc;
+      const withFields: RawDoc = local === undefined && !hidden ? doc : { ...doc, ...local };
+      return guardDisclosure(this.def.name, withFields, all, selected);
     });
     if (!hidden) freezeChecked(projected);
     return projected;
@@ -958,7 +958,7 @@ function encodePageCursor(key: KeyTuple, fields: readonly OrderField[]): string 
       missing.push(i);
       return null;
     }
-    return convexToJson(value as Value);
+    return convexToJson(check(value));
   });
   return base64url(
     JSON.stringify({ f: fields.map((field) => field.field), k: values, u: missing }),
