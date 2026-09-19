@@ -2,18 +2,8 @@
   "packages/embedded/src/browser/artifact.ts": {
     "as": 1
   },
-  "packages/embedded/src/browser/client.ts": {
-    "nonNull": 2,
-    "as": 3
-  },
-  "packages/embedded/src/browser/coordinator/env.ts": {
-    "as": 4
-  },
   "packages/embedded/src/browser/coordinator/protocol.ts": {
     "as": 2
-  },
-  "packages/embedded/src/browser/coordinator/runtime.ts": {
-    "as": 3
   },
   "packages/embedded/src/browser/embedded.ts": {
     "as": 1
@@ -31,7 +21,6 @@
     "as": 1
   },
   "packages/embedded/src/browser/store.ts": {
-    "nonNull": 4,
     "as": 1
   },
   "packages/embedded/src/browser/worker.ts": {
@@ -96,8 +85,7 @@
     "as": 1
   },
   "packages/embedded/src/runtime/field.ts": {
-    "nonNull": 1,
-    "as": 4
+    "as": 1
   },
   "packages/embedded/src/runtime/functions.ts": {
     "any": 4

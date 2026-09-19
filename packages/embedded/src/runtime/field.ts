@@ -460,12 +460,13 @@ export async function openNativeFieldBackend<S>(
         return wire.refusals<S>(await store.mergeRefusalList(pageRequest(paginationOpts)));
       },
       remove: async (id) => {
-        if (!store.mergeRefusalGet || !store.mergeRefusalRemove)
+        const remove = store.mergeRefusalRemove?.bind(store);
+        if (!store.mergeRefusalGet || !remove)
           throw new Error("Native field refusal recovery is unavailable");
         const target = { ...field, id: nativeToken(id) };
         if (!(await store.mergeRefusalGet(target))) return;
         await publish(async () => {
-          const removed = await store.mergeRefusalRemove!(target);
+          const removed = await remove(target);
           if (!removed) return false;
           await refreshRefusalCount();
           return true;
@@ -543,7 +544,7 @@ async function openField<
 ): Promise<FieldBackend<S>> {
   const args = structuredClone(options.args);
   const capability = fieldCapability(
-    await client.query(options.capability as FunctionReference<"query">, args),
+    await client.query(options.capability, args),
     capabilityKind(kind),
   );
   if (capability === undefined) {
@@ -560,7 +561,7 @@ async function openField<
   const backend = await open<S>(address, async (update) => {
     if (!(update instanceof ArrayBuffer))
       throw new Error("Native field update must be an ArrayBuffer.");
-    await client.mutation(options.apply as FunctionReference<"mutation">, {
+    await client.mutation(options.apply, {
       ...args,
       update: update.slice(0),
     });
@@ -568,9 +569,7 @@ async function openField<
   // The capability query is the subscription that discloses this field: a query that merely
   // lists the row replicates the field as a manifest only, so the field's history flows while
   // the handle holds this watch and stops with it.
-  const release = client
-    .watchQuery(options.capability as FunctionReference<"query">, args)
-    .onUpdate(() => undefined);
+  const release = client.watchQuery(options.capability, args).onUpdate(() => undefined);
   const close = backend.close;
   return {
     ...backend,
@@ -638,6 +637,7 @@ export async function openSet<Args extends Record<string, Value>, Member, Mutati
   options: SetOptions<Args, Member, MutationResult>,
   open: OpenMergeFieldBackend,
 ): Promise<SetHandle<Member>> {
+  // `bindField` types the set root by the scope's field value; the handle names its member.
   return bindField<MergeSetScope<Member>, "set", Member>(
     await openField<MergeSetScope<Member>, Args, MutationResult, SetFieldCapability<Member>>(
       client,

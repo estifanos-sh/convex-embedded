@@ -1,10 +1,11 @@
 import {
   createEmbeddedAuthState,
   EmbeddedClient,
+  stamp,
   type LocalSetupAction,
   type EmbeddedAuthState,
 } from "../runtime/client";
-import { localGraphHash, localReferenceName, validateLocalSetup } from "../local/internal";
+import { validateLocalSetup } from "../local/internal";
 import { createRuntimeIdentity } from "./identity";
 import { storageOwnerLockName } from "./coordinator/protocol";
 import { requestStoragePersistence, resetBrowserTursoFiles } from "./opfs";
@@ -21,6 +22,7 @@ import { browserStoragePath } from "./storage";
 declare const Worker:
   | undefined
   | (new (url: URL, options: { name?: string; type: "module" }) => EmbeddedWorkerSource);
+declare const navigator: { locks?: PageLockManager } | undefined;
 
 export type {
   AuthTokenFetcher,
@@ -88,7 +90,7 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
         if (browserSetup !== undefined) {
           await validateLocalSetup(browserSetup, browserLocalModules, "browser");
         }
-        assertDedicatedWorkerSupport();
+        dedicatedWorker();
         requestStoragePersistence();
         const storagePath = browserStoragePath();
         const identity: RuntimeIdentity = {
@@ -133,16 +135,13 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
 
   protected override configureOpen(setup: LocalSetupAction | undefined): void {
     if (setup === undefined) return;
-    const graphHash = localGraphHash(setup)!;
+    const { reference, graphHash } = stamp(setup);
     if (graphHash !== createRuntimeIdentity().moduleGraphHash) {
       throw new Error(
         "Candidate setup does not match the loaded browser module graph. Import it from this application build.",
       );
     }
-    this.setSetup({
-      graphHash,
-      reference: localReferenceName(setup)!,
-    });
+    this.setSetup({ graphHash, reference });
   }
 }
 
@@ -214,8 +213,9 @@ interface BrowserStorageOwnership {
 /** @internal */
 export function createBrowserStorageOwnership(
   identity: RuntimeIdentity,
-  locks: PageLockManager | undefined = (globalThis as { navigator?: { locks?: PageLockManager } })
-    .navigator?.locks,
+  locks: PageLockManager | undefined = typeof navigator === "undefined"
+    ? undefined
+    : navigator.locks,
 ): BrowserStorageOwnership {
   let resolveInitial!: (owner: boolean) => void;
   let rejectInitial!: (error: unknown) => void;
@@ -303,20 +303,19 @@ export function createBrowserStorageOwnership(
 }
 
 function defaultRuntimeWorker(): EmbeddedWorkerSource {
-  assertDedicatedWorkerSupport();
-  const WorkerConstructor = Worker as Exclude<typeof Worker, undefined>;
-  return new WorkerConstructor(new URL("./browser-embedded.mjs", import.meta.url), {
+  return new (dedicatedWorker())(new URL("./browser-embedded.mjs", import.meta.url), {
     name: "convex-embedded",
     type: "module",
   });
 }
 
-function assertDedicatedWorkerSupport(): void {
+function dedicatedWorker(): Exclude<typeof Worker, undefined> {
   if (typeof Worker === "undefined") {
     throw new Error(
       "ConvexEmbeddedClient browser runtime requires Dedicated Worker support. This browser cannot run @estifanos-sh/convex-embedded/browser.",
     );
   }
+  return Worker;
 }
 
 interface BrowserNetworkGlobal {
@@ -331,7 +330,7 @@ const OFFLINE_HINT_RELEASE_MS = 60_000;
 /** @internal */
 export function installBrowserNetworkLifecycle(
   write: (online: boolean) => void,
-  global: BrowserNetworkGlobal = globalThis as typeof globalThis & BrowserNetworkGlobal,
+  global: BrowserNetworkGlobal = globalThis,
 ): () => void {
   if (
     typeof global.addEventListener !== "function" ||

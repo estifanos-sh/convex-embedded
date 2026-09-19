@@ -1632,7 +1632,8 @@ function setupIdentity(setup: LocalSetupAction | undefined): string {
   return `${reference}\u0000${graphHash}`;
 }
 
-function stamp(setup: LocalSetupAction): { reference: string; graphHash: string } {
+/** @internal */
+export function stamp(setup: LocalSetupAction): { reference: string; graphHash: string } {
   const reference = localReferenceName(setup);
   const graphHash = localGraphHash(setup);
   if (reference === undefined || graphHash === undefined) {

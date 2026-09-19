@@ -14,6 +14,7 @@ import {
   requiredLockManager,
   type CoordinatorEnv,
   workerGlobal,
+  type WorkerGlobalLike,
 } from "./env";
 import { RequestOutbox } from "./outbox";
 import { LeaderRuntime, type LeaderRunner, type RemoteFollower } from "./leader";
@@ -999,7 +1000,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     this.env.closeSelf();
   }
 
-  private openMailbox<T>(name: string, handler: (message: T) => void): Mailbox<T> {
+  private openMailbox<T>(name: string, handler: (frame: unknown) => void): Mailbox<T> {
     const mailbox = new Mailbox<T>(name, this.env.channels.open(name));
     mailbox.on(handler);
     return mailbox;
@@ -1069,9 +1070,9 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
 class Mailbox<T> {
   private closed = false;
   private readonly listen: boolean;
-  private readonly listeners = new Set<(message: T) => void>();
+  private readonly listeners = new Set<(frame: unknown) => void>();
   private readonly onMessage = (event: { data: unknown }) => {
-    for (const listener of this.listeners) listener(event.data as T);
+    for (const listener of this.listeners) listener(event.data);
   };
 
   constructor(
@@ -1083,7 +1084,8 @@ class Mailbox<T> {
     if (this.listen) this.channel.addEventListener("message", this.onMessage);
   }
 
-  on(listener: (message: T) => void): () => void {
+  // A frame from another tab is decoded by its listener: the channel types only what it sends.
+  on(listener: (frame: unknown) => void): () => void {
     if (!this.listen) {
       throw new Error(`Mailbox ${this.name} is send-only.`);
     }
@@ -1111,11 +1113,6 @@ function mergeEnv(overrides: CoordinatorEnvOverrides): CoordinatorEnv {
     assertCapabilities: overrides.assertCapabilities ?? assertRuntimeCapabilities,
     channels: overrides.channels ?? {
       open: (name) => {
-        const BroadcastChannel = (
-          globalThis as {
-            BroadcastChannel?: new (name: string) => ReturnType<CoordinatorEnv["channels"]["open"]>;
-          }
-        ).BroadcastChannel;
         if (typeof BroadcastChannel !== "function") {
           throw new Error(
             "ConvexEmbeddedClient browser runtime requires BroadcastChannel support.",
@@ -1144,11 +1141,14 @@ function postDefault(message: WorkerResponse): void {
   workerGlobal().postMessage?.(message);
 }
 
+const coordinators = new WeakMap<WorkerGlobalLike, { runtime?: CoordinatorRuntime }>();
+
 function workerCoordinatorState(): { runtime?: CoordinatorRuntime } {
-  const key = "__CONVEX_EMBEDDED_COORDINATOR__";
-  const global = workerGlobal() as ReturnType<typeof workerGlobal> & {
-    [key]?: { runtime?: CoordinatorRuntime };
-  };
-  global[key] ??= {};
-  return global[key];
+  const global = workerGlobal();
+  let state = coordinators.get(global);
+  if (state === undefined) {
+    state = {};
+    coordinators.set(global, state);
+  }
+  return state;
 }

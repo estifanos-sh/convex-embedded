@@ -46,15 +46,11 @@ export class WasmStore extends StoreAdapter {
   private constructor(inner: WasmStoreBinding) {
     super(inner);
     this.innerBinding = inner;
-    this.remoteRun = inner.remoteRun ? async () => await inner.remoteRun!() : undefined;
-    this.remoteIngress =
-      inner.remoteTransportFrame && inner.remoteTransportClosed && inner.remoteTransportWake
-        ? {
-            closed: (reason) => inner.remoteTransportClosed!(reason),
-            frame: (message) => inner.remoteTransportFrame!(message),
-            wake: () => inner.remoteTransportWake!(),
-          }
-        : undefined;
+    this.remoteRun = inner.remoteRun?.bind(inner);
+    const closed = inner.remoteTransportClosed?.bind(inner);
+    const frame = inner.remoteTransportFrame?.bind(inner);
+    const wake = inner.remoteTransportWake?.bind(inner);
+    this.remoteIngress = closed && frame && wake ? { closed, frame, wake } : undefined;
   }
 
   mergeFieldAuthorExecute(

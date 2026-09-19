@@ -24,6 +24,9 @@ export type WorkerGlobalLike = {
   postMessage?: (message: unknown) => void;
 };
 
+declare const self: WorkerGlobalLike | undefined;
+declare const navigator: { locks?: LockManagerLike } | undefined;
+
 export async function assertRuntimeCapabilities(): Promise<void> {
   assertDedicatedWorkerGlobal();
   if (typeof globalValue("Worker") !== "function") {
@@ -43,12 +46,15 @@ export async function assertRuntimeCapabilities(): Promise<void> {
   }
 }
 
+// Outside a worker (tests under Node) there is no `self`; one stand-in keeps the same shape.
+const standIn: WorkerGlobalLike = {};
+
 export function workerGlobal(): WorkerGlobalLike {
-  return ((globalThis as { self?: WorkerGlobalLike }).self ?? globalThis) as WorkerGlobalLike;
+  return typeof self === "undefined" ? standIn : self;
 }
 
 export function requiredLockManager(): LockManagerLike {
-  const locks = navigatorLikeGlobal().locks;
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
   if (!locks || typeof locks.request !== "function") {
     throw new Error("ConvexEmbeddedClient browser runtime requires Web Locks support.");
   }
@@ -62,20 +68,7 @@ function assertDedicatedWorkerGlobal(): void {
   }
 }
 
-function navigatorLikeGlobal(): {
-  locks?: LockManagerLike;
-} {
-  return (
-    (
-      globalThis as {
-        navigator?: {
-          locks?: LockManagerLike;
-        };
-      }
-    ).navigator ?? {}
-  );
-}
-
 function globalValue(name: string): unknown {
-  return (globalThis as Record<string, unknown>)[name];
+  const value: unknown = Reflect.get(globalThis, name);
+  return value;
 }
