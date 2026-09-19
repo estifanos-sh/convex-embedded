@@ -417,11 +417,6 @@
   "packages/embedded/tests/surface/browser-infra-boundary.ts": {
     "nonNull": 2
   },
-  "packages/embedded/tests/surface/bundler.ts": {
-    "nonNull": 4,
-    "asUnknown": 17,
-    "as": 42
-  },
   "packages/embedded/tests/surface/contract.ts": {
     "as": 1
   },
