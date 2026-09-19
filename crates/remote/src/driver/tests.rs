@@ -1778,8 +1778,7 @@ async fn foreground_replay_applies_a_changed_subscription_before_retrying_a_reba
             }],
         })
         .unwrap();
-    let tables = driver.schema_table_names().unwrap();
-    driver.ensure_live_subscription(&tables).await.unwrap();
+    driver.ensure_live_subscription().await.unwrap();
     driver
         .drive_remote_write(WriteAdmission::Next)
         .await

@@ -333,8 +333,7 @@ where
     }
 
     async fn subscription_ready_write(&mut self) -> RemoteResult<RemoteTick> {
-        let tables = self.schema_table_names()?;
-        let mut tick = self.ensure_live_subscription(&tables).await?;
+        let mut tick = self.ensure_live_subscription().await?;
         tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
         tick.sent += self.flush_outbound().await?;
         Ok(tick)

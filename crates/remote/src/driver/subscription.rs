@@ -59,10 +59,7 @@ where
         Ok(tick)
     }
 
-    pub(super) async fn ensure_live_subscription(
-        &mut self,
-        _tables: &[String],
-    ) -> RemoteResult<RemoteTick> {
+    pub(super) async fn ensure_live_subscription(&mut self) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let (added, subscribed) = self.subscribe_missing().await?;
         tick.merge(subscribed);

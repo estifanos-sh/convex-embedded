@@ -241,7 +241,6 @@ pub struct RemoteDriver<T: RemoteTransport, S, C, U> {
     prefetch_inflight: BTreeMap<convex::base_client::SubscriberId, MergeRequestKey>,
     #[cfg(test)]
     prefetch_window_trace: Vec<(usize, usize)>,
-    table_names: Option<Vec<String>>,
     remote_write_active: Option<ActiveRemoteWrite>,
     /// Monotonic start of the active page write, for the tick's `page_write_ms`.
     remote_write_started_at: u64,
@@ -495,7 +494,6 @@ where
             prefetch_inflight: BTreeMap::new(),
             #[cfg(test)]
             prefetch_window_trace: Vec::new(),
-            table_names: None,
             remote_write_active: None,
             remote_write_started_at: 0,
             remote_write_order: VecDeque::new(),
@@ -559,7 +557,6 @@ where
         let store_jobs_before = self.store.store_job_count();
         let mut tick = RemoteTick::default();
         tick.sent += self.ensure_connected().await?;
-        let tables = self.schema_table_names()?;
 
         if local_progress && !should_yield() {
             let started = self.clock.monotonic_ms();
@@ -568,7 +565,7 @@ where
         }
         if !should_yield() {
             let started = self.clock.monotonic_ms();
-            tick.merge(self.ensure_live_subscription(&tables).await?);
+            tick.merge(self.ensure_live_subscription().await?);
             tick.hosted_wait_ms += self.clock.monotonic_ms().saturating_sub(started);
         }
         if should_yield() {
@@ -639,7 +636,6 @@ where
         let store_jobs_before = self.store.store_job_count();
         let mut tick = RemoteTick::default();
         tick.sent += self.ensure_connected().await?;
-        let tables = self.schema_table_names()?;
         if !should_yield() {
             tick.merge(self.drain_uploads().await?);
         }
@@ -650,7 +646,7 @@ where
             );
         }
         if !should_yield() {
-            tick.merge(self.ensure_live_subscription(&tables).await?);
+            tick.merge(self.ensure_live_subscription().await?);
         }
         if should_yield() {
             self.record_store_jobs(&mut tick, store_jobs_before);
@@ -734,15 +730,6 @@ where
         if self.turn_started_at.is_none() {
             self.turn_started_at = Some(self.clock.monotonic_ms());
         }
-    }
-
-    fn schema_table_names(&mut self) -> RemoteResult<Vec<String>> {
-        if let Some(tables) = &self.table_names {
-            return Ok(tables.clone());
-        }
-        let tables = self.store.schema_table_names()?;
-        self.table_names = Some(tables.clone());
-        Ok(tables)
     }
 
     /// Reached from the wasm binding, which owns an unclaimed driver directly rather than through
