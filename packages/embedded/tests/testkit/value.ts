@@ -61,6 +61,13 @@ export function rows(value: unknown): unknown[] {
   return value;
 }
 
+/** A member of an object called by name, bound to it; tests reach private methods this way. */
+export function method(target: unknown, name: string): (...args: unknown[]) => unknown {
+  const member = at(target, name);
+  if (typeof member !== "function") throw new Error(`${name} is not a method`);
+  return (...args) => Reflect.apply(member, target, args);
+}
+
 /** One key from every row of a list result. */
 export const pluck = (value: unknown, key: string): unknown[] =>
   rows(value).map((row) => at(row, key));

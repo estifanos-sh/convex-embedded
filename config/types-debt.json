@@ -514,11 +514,6 @@
     "asUnknown": 7,
     "as": 14
   },
-  "packages/embedded/tests/unit/client.ts": {
-    "asNever": 5,
-    "asUnknown": 13,
-    "as": 30
-  },
   "packages/embedded/tests/unit/codec.ts": {
     "as": 2
   },

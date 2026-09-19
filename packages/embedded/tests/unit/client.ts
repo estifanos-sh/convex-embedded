@@ -2,7 +2,7 @@ import { createEventRunner, emptyRemoteTick, HOSTED, prebuiltClient } from "../t
 import { describe, expect, test, vi } from "vitest";
 import { makeFunctionReference } from "convex/server";
 
-import { EMBEDDED_ERROR_CODES, EmbeddedError, embeddedError } from "../../src/lib/error";
+import { EMBEDDED_ERROR_CODES, embeddedError } from "../../src/lib/error";
 import { EmbeddedClient, type EmbeddedRuntimeStart } from "../../src/runtime/client";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import {
@@ -13,7 +13,9 @@ import {
 } from "../../src/browser/client";
 import { BrowserLifecycleRunner, installPageLifecycle } from "../../src/browser/lifecycle";
 import type { WorkerRunner } from "../../src/browser/proxy";
-import { WorkerEvent, type EmbeddedWorker, type RuntimeIdentity } from "../../src/browser/protocol";
+import type { FieldBackend } from "../../src/merge/binding";
+import type { MergeFieldAddress } from "../../src/runtime/field";
+import { WorkerEvent, type RuntimeIdentity } from "../../src/browser/protocol";
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
@@ -21,10 +23,11 @@ import type { Runner } from "../../src/runtime/runner";
 import type { RemoteMutationSettlement, RemoteTick } from "../../src/storage/types";
 import { setEmbeddedIdentity } from "../../src/browser/identity";
 import { defineLocal, stampLocal } from "../../src/local/internal";
+import { locks as pageLocks } from "../testkit/browser/locks";
+import { at, forged, method, text } from "../testkit/value";
+import { runner as fakeRunner, worker, type Sketch } from "../testkit/fake";
 import { defineEmbeddedSchema } from "../../src/schema/define";
 import { v } from "convex/values";
-
-type PageLocks = NonNullable<Parameters<typeof createBrowserStorageOwnership>[1]>;
 
 test("mutation replica identity requires cryptographic entropy", () => {
   for (const crypto of [
@@ -46,7 +49,7 @@ test("mutation replica identity requires cryptographic entropy", () => {
   }
 });
 
-function lifecycleWorker(): WorkerRunner {
+function lifecycleWorker(): Sketch<WorkerRunner> {
   return {
     close: async () => undefined,
     devtools: async () => undefined,
@@ -60,14 +63,14 @@ function lifecycleWorker(): WorkerRunner {
       scope: { write: async () => undefined },
     },
     rerun: () => undefined,
-    route: async () => ({ execution: "local" }),
+    route: async () => ({ execution: "local", placement: "local" }),
     action: async () => undefined,
     mutation: async () => undefined,
     query: async () => undefined,
     local: { configured: false },
     storage: { owner: { write: async () => undefined } },
     events: { subscribe: () => () => undefined },
-  } as unknown as WorkerRunner;
+  };
 }
 
 function identity(storageId: string): RuntimeIdentity {
@@ -90,8 +93,19 @@ async function remoteClient() {
 
 describe("browser page lifecycle", () => {
   test("forwards field opens to the active page worker generation", async () => {
-    const open = vi.fn(async () => ({ epoch: () => 7n }));
-    const runner = Object.assign(lifecycleWorker(), { field: { open } }) as WorkerRunner;
+    const open = vi.fn();
+    const runner = worker({
+      ...lifecycleWorker(),
+      field: {
+        open: async <S>(
+          address: MergeFieldAddress,
+          apply: (update: ArrayBuffer) => Promise<void>,
+        ) => {
+          open(address, apply);
+          return forged<FieldBackend<S>>({ epoch: () => 7n });
+        },
+      },
+    });
     const runtime = new BrowserLifecycleRunner(() => ({
       close: () => undefined,
       closeNow: () => undefined,
@@ -113,9 +127,10 @@ describe("browser page lifecycle", () => {
 
   test("ignores field settlement signals without an active worker", async () => {
     const settled = vi.fn();
-    const runner = Object.assign(lifecycleWorker(), {
+    const runner = worker({
+      ...lifecycleWorker(),
       field: { open: vi.fn(), settled },
-    }) as WorkerRunner;
+    });
     const runtime = new BrowserLifecycleRunner(() => ({
       close: () => undefined,
       closeNow: () => undefined,
@@ -163,7 +178,8 @@ describe("browser page lifecycle", () => {
     const closed: string[] = [];
     const opened: WorkerRunner[] = [];
     const makeRunner = (): WorkerRunner => {
-      const runner = Object.assign(lifecycleWorker(), {
+      const runner = worker({
+        ...lifecycleWorker(),
         watch: (
           _ref: unknown,
           _args: unknown,
@@ -174,7 +190,7 @@ describe("browser page lifecycle", () => {
           watchErrors.push(onError);
           return () => undefined;
         },
-      }) as WorkerRunner;
+      });
       opened.push(runner);
       return runner;
     };
@@ -195,7 +211,7 @@ describe("browser page lifecycle", () => {
     const values: unknown[] = [];
     const errors: unknown[] = [];
     const stop = runtime.watch(
-      "documents:read" as never,
+      "documents:read",
       {},
       (value) => values.push(value),
       (error) => errors.push(error),
@@ -220,14 +236,15 @@ describe("browser page lifecycle", () => {
   test("forwards a terminal degradation without replacing the worker behind open handles", async () => {
     let emit: ((event: EmbeddedEvent) => void) | undefined;
     let opened = 0;
-    const runner = Object.assign(lifecycleWorker(), {
+    const runner = worker({
+      ...lifecycleWorker(),
       events: {
         subscribe: (listener: (event: EmbeddedEvent) => void) => {
           emit = listener;
           return () => undefined;
         },
       },
-    }) as WorkerRunner;
+    });
     const runtime = new BrowserLifecycleRunner(() => {
       opened++;
       return {
@@ -255,14 +272,15 @@ describe("browser page lifecycle", () => {
   test("keeps a temporary memory store alive while the page is hidden", async () => {
     let emit: ((event: EmbeddedEvent) => void) | undefined;
     let terminated = 0;
-    const runner = Object.assign(lifecycleWorker(), {
+    const runner = worker({
+      ...lifecycleWorker(),
       events: {
         subscribe: (listener: (event: EmbeddedEvent) => void) => {
           emit = listener;
           return () => undefined;
         },
       },
-    }) as WorkerRunner;
+    });
     const runtime = new BrowserLifecycleRunner(() => ({
       close: () => undefined,
       closeNow: () => {
@@ -278,18 +296,16 @@ describe("browser page lifecycle", () => {
     runtime.suspend();
 
     expect(terminated).toBe(0);
-    await expect(runtime.query("documents:read" as never)).rejects.toThrow(
-      "browser runtime is suspended",
-    );
+    await expect(runtime.query("documents:read")).rejects.toThrow("browser runtime is suspended");
     await runtime.resume();
-    await expect(runtime.query("documents:read" as never)).resolves.toBeUndefined();
+    await expect(runtime.query("documents:read")).resolves.toBeUndefined();
     expect(network).toHaveBeenCalledTimes(2);
     expect(terminated).toBe(0);
     await runtime.close();
   });
 
   test("refuses a suspended and a closed facade under registered error codes", async () => {
-    const runner = {
+    const runner = worker({
       local: { configured: false },
       close: async () => undefined,
       watch: () => () => undefined,
@@ -300,7 +316,7 @@ describe("browser page lifecycle", () => {
       },
       query: async () => undefined,
       events: { subscribe: () => () => undefined },
-    } as unknown as WorkerRunner;
+    });
     const runtime = new BrowserLifecycleRunner(() => ({
       close: () => undefined,
       closeNow: () => undefined,
@@ -309,16 +325,14 @@ describe("browser page lifecycle", () => {
 
     runtime.suspend();
     const suspended: unknown = await runtime
-      .query("documents:read" as never)
+      .query("documents:read")
       .catch((error: unknown) => error);
     expect(embeddedError(suspended)).toBe(suspended);
-    expect((suspended as EmbeddedError).code).toBe("EMBEDDED_RUNTIME");
-    expect((suspended as EmbeddedError).code in EMBEDDED_ERROR_CODES).toBe(true);
+    expect(at(suspended, "code")).toBe("EMBEDDED_RUNTIME");
+    expect(text(at(suspended, "code")) in EMBEDDED_ERROR_CODES).toBe(true);
 
     await runtime.close();
-    const closed: unknown = await runtime
-      .query("documents:read" as never)
-      .catch((error: unknown) => error);
+    const closed: unknown = await runtime.query("documents:read").catch((error: unknown) => error);
     expect(embeddedError(closed, "EMBEDDED_CLOSED")).toBe(closed);
   });
 });
@@ -326,7 +340,7 @@ describe("browser page lifecycle", () => {
 describe("browser storage ownership", () => {
   test("holds initial ownership in the page until close", async () => {
     let held = false;
-    const locks = {
+    const locks = pageLocks({
       request: async <T>(
         _name: string,
         _options: { ifAvailable: true } | { signal: AbortSignal },
@@ -339,7 +353,7 @@ describe("browser storage ownership", () => {
           held = false;
         }
       },
-    } as PageLocks;
+    });
     const ownership = createBrowserStorageOwnership(identity("page-owner-test"), locks);
 
     await expect(ownership.initial).resolves.toBe(true);
@@ -353,7 +367,7 @@ describe("browser storage ownership", () => {
   test("starts as a follower and reports a later page-level handoff", async () => {
     let queued: ((lock: object | null) => unknown) | undefined;
     let queuedSignal: AbortSignal | undefined;
-    const locks = {
+    const locks = pageLocks({
       request: <T>(
         _name: string,
         options: { ifAvailable: true } | { signal: AbortSignal },
@@ -368,7 +382,7 @@ describe("browser storage ownership", () => {
           });
         });
       },
-    } as PageLocks;
+    });
     const ownership = createBrowserStorageOwnership(identity("page-follower-test"), locks);
 
     await expect(ownership.initial).resolves.toBe(false);
@@ -391,7 +405,7 @@ describe("browser storage ownership", () => {
   test("releases ownership when close races the queued lock callback", async () => {
     let queued: ((lock: object | null) => unknown) | undefined;
     let queuedResult: Promise<unknown> | undefined;
-    const locks = {
+    const locks = pageLocks({
       request: <T>(
         _name: string,
         options: { ifAvailable: true } | { signal: AbortSignal },
@@ -400,7 +414,7 @@ describe("browser storage ownership", () => {
         if ("ifAvailable" in options) return Promise.resolve(callback(null));
         let granted = false;
         queued = callback;
-        queuedResult = new Promise<T>((resolve, reject) => {
+        const result = new Promise<T>((resolve, reject) => {
           options.signal.addEventListener(
             "abort",
             () => {
@@ -415,9 +429,10 @@ describe("browser storage ownership", () => {
             return result;
           };
         });
-        return queuedResult as Promise<T>;
+        queuedResult = result;
+        return result;
       },
-    } as PageLocks;
+    });
     const ownership = createBrowserStorageOwnership(identity("page-owner-race-test"), locks);
 
     await expect(ownership.initial).resolves.toBe(false);
@@ -434,20 +449,20 @@ describe("browser storage ownership", () => {
   test("fails before worker startup when Web Locks are unavailable", async () => {
     const ownership = createBrowserStorageOwnership(
       identity("page-owner-unsupported-test"),
-      null as unknown as PageLocks,
+      forged(null),
     );
 
     await expect(ownership.initial).rejects.toThrow("requires Web Locks support");
   });
 
   test("closing before the initial lock callback settles ownership", async () => {
-    const locks = {
+    const locks = pageLocks({
       request: <T>(
         _name: string,
         _options: { ifAvailable: true } | { signal: AbortSignal },
         _callback: (lock: object | null) => T | Promise<T>,
       ): Promise<T> => new Promise<T>(() => undefined),
-    } as PageLocks;
+    });
     const ownership = createBrowserStorageOwnership(identity("page-owner-close-test"), locks);
 
     ownership.close();
@@ -556,15 +571,12 @@ describe("browser runtime startup", () => {
 
   test("preserves a worker startup failure when page ownership is still pending", async () => {
     setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
-    interface FakeWorker extends EmbeddedWorker {
-      fail(error: Error): void;
-    }
-    const workers: FakeWorker[] = [];
+    const workers: WorkerStub[] = [];
     class WorkerStub {
       private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
 
       constructor() {
-        workers.push(this as unknown as FakeWorker);
+        workers.push(this);
       }
 
       addEventListener(type: string, callback: (event: unknown) => void): void {
@@ -589,9 +601,9 @@ describe("browser runtime startup", () => {
     }
     const workerDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Worker");
     const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-    const locks = {
+    const locks = pageLocks({
       request: <T>(): Promise<T> => new Promise<T>(() => undefined),
-    } as PageLocks;
+    });
     Object.defineProperty(globalThis, "Worker", { configurable: true, value: WorkerStub });
     Object.defineProperty(globalThis, "navigator", {
       configurable: true,
@@ -615,24 +627,20 @@ describe("browser runtime startup", () => {
 
   test("starts a new worker after initialization fails", async () => {
     setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
-    interface FakeWorker extends EmbeddedWorker {
-      emit(message: unknown): void;
-    }
-    const workers: FakeWorker[] = [];
+    const workers: WorkerStub[] = [];
     class WorkerStub {
-      private readonly listeners = new Set<(event: { data: unknown }) => void>();
+      private readonly listeners = new Set<(event: unknown) => void>();
 
       constructor() {
-        workers.push(this as unknown as FakeWorker);
+        workers.push(this);
       }
 
       addEventListener(type: string, callback: (event: unknown) => void): void {
-        if (type === "message") this.listeners.add(callback as (event: { data: unknown }) => void);
+        if (type === "message") this.listeners.add(callback);
       }
 
       removeEventListener(type: string, callback: (event: unknown) => void): void {
-        if (type === "message")
-          this.listeners.delete(callback as (event: { data: unknown }) => void);
+        if (type === "message") this.listeners.delete(callback);
       }
 
       postMessage(): void {}
@@ -645,13 +653,13 @@ describe("browser runtime startup", () => {
     }
     const workerDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Worker");
     const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-    const locks = {
+    const locks = pageLocks({
       request: async <T>(
         _name: string,
         _options: { ifAvailable: true } | { signal: AbortSignal },
         callback: (lock: object | null) => T | Promise<T>,
       ): Promise<T> => await callback({}),
-    } as PageLocks;
+    });
     Object.defineProperty(globalThis, "Worker", { configurable: true, value: WorkerStub });
     Object.defineProperty(globalThis, "navigator", {
       configurable: true,
@@ -763,7 +771,7 @@ describe("browser network lifecycle", () => {
 describe("connection invariants", () => {
   test("releases runner ownership when adoption rejects", async () => {
     const cleanup: string[] = [];
-    const runner = {
+    const runner = fakeRunner({
       local: { configured: false },
       identity: {
         read: async () => {
@@ -772,7 +780,7 @@ describe("connection invariants", () => {
       },
       events: { subscribe: () => () => cleanup.push("events") },
       settlements: { subscribe: () => () => cleanup.push("settlements") },
-    } as unknown as Runner;
+    });
     const client = prebuiltClient(
       { close: async () => void cleanup.push("owner"), runner },
       { hosted: HOSTED },
@@ -795,12 +803,12 @@ describe("connection invariants", () => {
       resolveStart = resolve;
     });
     const cleanup: string[] = [];
-    const runner = {
+    const runner = fakeRunner({
       local: { configured: false },
       identity: { read: async () => undefined, write: async () => undefined },
       events: { subscribe: () => () => cleanup.push("events") },
       settlements: { subscribe: () => () => cleanup.push("settlements") },
-    } as unknown as Runner;
+    });
     const client = prebuiltClient(pendingStart);
     await Promise.resolve();
     const closing = client.close();
@@ -818,7 +826,7 @@ describe("connection invariants", () => {
 
   test("local mutations do not allocate replication metadata", async () => {
     let runOptions: Parameters<Runner["mutation"]>[2];
-    const runner = {
+    const runner = fakeRunner({
       local: { configured: false },
       identity: { read: async () => undefined, write: async () => undefined },
       route: async () => ({ execution: "local", placement: "local" }),
@@ -827,7 +835,7 @@ describe("connection invariants", () => {
         return "saved";
       },
       events: { subscribe: () => () => undefined },
-    } as unknown as Runner;
+    });
     const client = prebuiltClient({ runner });
     try {
       const mutation = makeFunctionReference<"mutation", Record<string, never>, string>(
@@ -849,7 +857,7 @@ describe("connection invariants", () => {
 
   test("does not retain upload diagnostics unless the private devtools bridge observes", async () => {
     let uploads = 0;
-    const runner = {
+    const runner = fakeRunner({
       local: { configured: false },
       upload: async () => {
         uploads += 1;
@@ -857,7 +865,7 @@ describe("connection invariants", () => {
       },
       identity: { read: async () => undefined, write: async () => undefined },
       events: { subscribe: () => () => undefined },
-    } as unknown as Runner;
+    });
     class TestClient extends EmbeddedClient {
       override upload(url: string, blob: Blob): Promise<{ storageId: string }> {
         return super.upload(url, blob);
@@ -1255,13 +1263,13 @@ describe("connection invariants", () => {
   });
 
   test("delivers terminal settlements only from the durable settlement vector", async () => {
-    const runner = {
+    const runner = fakeRunner({
       local: { configured: false },
       identity: { read: async () => undefined, write: async () => undefined },
       invalidate: () => undefined,
       rerun: () => undefined,
       events: { subscribe: () => () => undefined },
-    } as unknown as Runner;
+    });
     const client = prebuiltClient({ runner });
     const settlements: unknown[] = [];
     const late: unknown[] = [];
@@ -1274,11 +1282,8 @@ describe("connection invariants", () => {
     );
     try {
       await client.open();
-      const process = (
-        client as unknown as {
-          processRemoteTick(tick: RemoteTick, runner: Runner): void;
-        }
-      ).processRemoteTick.bind(client);
+      const processRemoteTick = method(client, "processRemoteTick");
+      const process = (tick: RemoteTick, target: Runner) => processRemoteTick(tick, target);
 
       process({ ...emptyRemoteTick(), pushAccepted: 1, pushFailed: 1, pushRebases: 3 }, runner);
       expect(settlements).toEqual([]);
@@ -1328,9 +1333,9 @@ describe("connection invariants", () => {
           retainedRevisions: [{ id: "doc", revId: "r2", table: "todos" }],
         },
       ]);
-      expect("retainedRevisions" in (settlements[0] as object)).toBe(false);
-      expect((settlements[1] as { code?: string }).code).toBe("EMBEDDED_CONFLICT");
-      expect("reason" in (settlements[2] as object)).toBe(false);
+      expect(settlements[0]).not.toHaveProperty("retainedRevisions");
+      expect(at(settlements, 1, "code")).toBe("EMBEDDED_CONFLICT");
+      expect(settlements[2]).not.toHaveProperty("reason");
       for (const event of diagnostics.filter(
         (event): event is Extract<EmbeddedEvent, { type: "remote" }> => event.type === "remote",
       )) {
@@ -1373,7 +1378,7 @@ describe("connection invariants", () => {
           settlements: readonly RemoteMutationSettlement[],
         ) => void)
       | undefined;
-    const runner = {
+    const runner = fakeRunner({
       local: { configured: false },
       identity: { read: async () => undefined, write: async () => undefined },
       events: {
@@ -1397,7 +1402,7 @@ describe("connection invariants", () => {
           };
         },
       },
-    } as unknown as Runner;
+    });
     const client = prebuiltClient({ runner }, { hosted: HOSTED });
     const settlements: unknown[] = [];
     const statesAtSettlement: unknown[] = [];
@@ -1475,7 +1480,7 @@ describe("connection invariants", () => {
           settlements: readonly RemoteMutationSettlement[],
         ) => void)
       | undefined;
-    const runner = {
+    const runner = fakeRunner({
       local: { configured: false },
       identity: { read: async () => undefined, write: async () => undefined },
       events: {
@@ -1495,7 +1500,7 @@ describe("connection invariants", () => {
           return () => undefined;
         },
       },
-    } as unknown as Runner;
+    });
     const client = prebuiltClient({ runner }, { hosted: HOSTED });
     const settlements: unknown[] = [];
     const diagnostics: EmbeddedEvent[] = [];
@@ -1576,6 +1581,7 @@ function remoteTickEventTick(
     pushConflicts: 0,
     pushFailed: 0,
     pushRebases: 0,
+    pushed: 0,
     received: 0,
     reconnected: false,
     retainedRevisions: 0,
@@ -1583,5 +1589,5 @@ function remoteTickEventTick(
     sent: 0,
     storeJobs: 0,
     ...overrides,
-  } as NonNullable<Extract<EmbeddedEvent, { type: "remote" }>["tick"]>;
+  };
 }
