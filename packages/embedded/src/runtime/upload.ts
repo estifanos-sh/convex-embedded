@@ -2,6 +2,7 @@
 
 import type { EmbeddedClient } from "./client";
 import { errorMessage } from "../lib/error";
+import { record, text } from "../lib/record";
 
 /**
  * The local URL path intercepted by {@link createConvexEmbeddedUploadFetch}.
@@ -10,6 +11,13 @@ import { errorMessage } from "../lib/error";
  * forwarded to the network.
  */
 export const EMBEDDED_UPLOAD_PATH = "/__convex_embedded/upload/";
+
+// Each client registers its upload here, so the fetch wrapper reaches it without the method
+// joining the public class surface.
+export const uploads = new WeakMap<
+  EmbeddedClient,
+  (url: string, blob: Blob) => Promise<{ storageId: string }>
+>();
 
 /**
  * A fetch-compatible function that handles local Convex Embedded upload URLs.
@@ -44,6 +52,8 @@ export function createConvexEmbeddedUploadFetch(
   client: EmbeddedClient,
   options: ConvexEmbeddedUploadFetchOptions = {},
 ): ConvexEmbeddedUploadFetch {
+  const upload = uploads.get(client);
+  if (upload === undefined) throw new Error("This client does not handle embedded uploads.");
   const nativeFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   return async (input, init) => {
     if (uploadPath(input) === undefined) return nativeFetch(input, init);
@@ -57,35 +67,28 @@ export function createConvexEmbeddedUploadFetch(
       const blob = new Blob([await request.arrayBuffer()], {
         type: contentType || undefined,
       });
-      const result = await (
-        client as unknown as {
-          handleUploadUrl(url: string, blob: Blob): Promise<{ storageId: string }>;
-        }
-      ).handleUploadUrl(request.url, blob);
-      return json(result, 200);
+      return json(await upload(request.url, blob), 200);
     } catch (error) {
       return json({ error: errorMessage(error) }, 404);
     }
   };
 }
 
+// A page's own origin; a worker or Node has no location and gets a placeholder host.
+function origin(): string {
+  return text(record(record(globalThis)?.location)?.origin) ?? "http://convex-embedded.local";
+}
+
 /** @internal */
 export function createUploadUrl(token: string): string {
-  const origin =
-    (globalThis as { location?: { origin?: string } }).location?.origin ??
-    "http://convex-embedded.local";
-  return `${origin}${EMBEDDED_UPLOAD_PATH}${encodeURIComponent(token)}`;
+  return `${origin()}${EMBEDDED_UPLOAD_PATH}${encodeURIComponent(token)}`;
 }
 
 /** @internal */
 export function readUploadToken(url: string): string | undefined {
   let parsed: URL;
   try {
-    parsed = new URL(
-      url,
-      (globalThis as { location?: { origin?: string } }).location?.origin ??
-        "http://convex-embedded.local",
-    );
+    parsed = new URL(url, origin());
   } catch {
     return undefined;
   }

@@ -15,6 +15,7 @@ import { ConvexEmbeddedClient } from "../../src/node/client";
 import type { LedgerReader } from "../../src/runtime/ledger";
 import type { DiagnosticEvent } from "../../src/runtime/events";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS } from "../../src/runtime/replicate";
+import { createConvexEmbeddedUploadFetch, createUploadUrl } from "../../src/runtime/upload";
 import type { Runner } from "../../src/runtime/runner";
 import {
   CURRENT_WIRE_CONTRACT_ID,
@@ -952,6 +953,29 @@ describe("current embedded client device-only functions", () => {
     } finally {
       await configured.close();
       await unconfigured.close();
+    }
+  });
+
+  test("the upload fetch reaches the client's upload", async () => {
+    const uploaded: Array<{ url: string; size: number }> = [];
+    const client = prebuiltClient({
+      runner: {
+        ...prebuiltRunner(true),
+        upload: async (url, blob) => {
+          uploaded.push({ url, size: blob.size });
+          return { storageId: "_storage|1" };
+        },
+      },
+    });
+    try {
+      const upload = createConvexEmbeddedUploadFetch(client);
+      const url = createUploadUrl("token");
+      const response = await upload(url, { body: new Blob(["hello"]), method: "POST" });
+      expect(response.status).toBe(200);
+      await expect(response.json()).resolves.toEqual({ storageId: "_storage|1" });
+      expect(uploaded).toEqual([{ url, size: 5 }]);
+    } finally {
+      await client.close();
     }
   });
 

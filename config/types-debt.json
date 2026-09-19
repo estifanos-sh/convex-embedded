@@ -140,10 +140,6 @@
     "nonNull": 1,
     "as": 1
   },
-  "packages/embedded/src/runtime/upload.ts": {
-    "asUnknown": 1,
-    "as": 4
-  },
   "packages/embedded/src/runtime/validate.ts": {
     "any": 1,
     "as": 1

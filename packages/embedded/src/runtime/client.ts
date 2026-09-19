@@ -85,6 +85,7 @@ import {
   type DevtoolsRunFunctionInput,
   type DevtoolsUpload,
 } from "./bridge";
+import { uploads } from "./upload";
 import {
   openCount,
   openDocument,
@@ -372,6 +373,7 @@ export class EmbeddedClient {
     this.options = options;
     this.auth = options.authState ?? createEmbeddedAuthState();
     this.hosted = options.hosted;
+    uploads.set(this, (url, blob) => this.upload(url, blob));
     this.devtools = createDevtoolsBridge(this, {
       canResetLocalStore: () => this.resettable,
       clearActivity: () => {
@@ -1633,7 +1635,7 @@ function setupIdentity(setup: LocalSetupAction | undefined): string {
       "client.open() setup must be imported from a bundled local module; callbacks and unstamped references are not supported.",
     );
   }
-  return `${reference} ${graphHash}`;
+  return `${reference}\u0000${graphHash}`;
 }
 
 /** @internal */
