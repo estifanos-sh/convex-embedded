@@ -1023,12 +1023,14 @@ fn native_change_origin(
                     visible: value.visible,
                 }
             }
-            merge::change::OriginSource::Import => crate::field::MergeChangeOrigin::ImportVisibility {
-                group_kind: value.group_kind,
-                group_id: native_group_token(scope, &value.group_id)?,
-                target_group_id: native_group_token(scope, &value.target_group_id)?,
-                visible: value.visible,
-            },
+            merge::change::OriginSource::Import => {
+                crate::field::MergeChangeOrigin::ImportVisibility {
+                    group_kind: value.group_kind,
+                    group_id: native_group_token(scope, &value.group_id)?,
+                    target_group_id: native_group_token(scope, &value.target_group_id)?,
+                    visible: value.visible,
+                }
+            }
         },
         merge::change::ChangeOrigin::Recovery(value) => crate::field::MergeChangeOrigin::Recovery {
             tag: value.tag,
@@ -1087,21 +1089,31 @@ fn native_change_value(
     use merge::protocol::CanonicalValue;
     Ok(match value {
         CanonicalValue::Null => crate::field::MergeReadValue::Null,
-        CanonicalValue::Boolean { value } => crate::field::MergeReadValue::Boolean { value: *value },
+        CanonicalValue::Boolean { value } => {
+            crate::field::MergeReadValue::Boolean { value: *value }
+        }
         CanonicalValue::String { value } => crate::field::MergeReadValue::String {
             value: value.clone(),
         },
         CanonicalValue::Integer { value } => crate::field::MergeReadValue::Integer {
             value: value.clone(),
         },
-        CanonicalValue::Float { bits } => crate::field::MergeReadValue::Float { bits: bits.clone() },
+        CanonicalValue::Float { bits } => {
+            crate::field::MergeReadValue::Float { bits: bits.clone() }
+        }
         CanonicalValue::Bytes { base64 } => crate::field::MergeReadValue::Bytes {
             base64: base64.clone(),
         },
-        CanonicalValue::Container { container_id, kind } => crate::field::MergeReadValue::Container {
-            id: native_identity_token(scope, container_id, merge::token::IdentityKind::Container)?,
-            kind: *kind,
-        },
+        CanonicalValue::Container { container_id, kind } => {
+            crate::field::MergeReadValue::Container {
+                id: native_identity_token(
+                    scope,
+                    container_id,
+                    merge::token::IdentityKind::Container,
+                )?,
+                kind: *kind,
+            }
+        }
         CanonicalValue::Array { items } => crate::field::MergeReadValue::Array {
             items: items
                 .iter()
@@ -1605,7 +1617,9 @@ mod tests {
         }
     }
 
-    fn tokenized_page(items: Vec<crate::field::MergeChangeItem>) -> crate::MergeTokenizedChangePage {
+    fn tokenized_page(
+        items: Vec<crate::field::MergeChangeItem>,
+    ) -> crate::MergeTokenizedChangePage {
         crate::MergeTokenizedChangePage {
             page: items,
             is_done: false,

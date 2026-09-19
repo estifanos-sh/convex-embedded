@@ -9,12 +9,12 @@ mod refusal;
 mod row;
 mod state;
 
+pub(crate) use author::MergeEncodedGroup;
 pub(crate) use author::{decode_group_token, group_token, operation_token};
 pub use author::{
     MergeAuthorExecution, MergeAuthorPlan, MergeAuthorValue, MergeFieldAuthorRequest,
     MergeFieldDraft, MergeScalarSelector, MergeToken, MergeVisibilityGroup,
 };
-pub(crate) use author::MergeEncodedGroup;
 pub use merge::protocol::{
     MarkBoundaryAffinity as MergeMarkBoundaryAffinity, TextMarkAffinity as MergeTextMarkAffinity,
 };
@@ -27,13 +27,14 @@ pub use change::MergeTokenizedChangePage;
 pub(crate) use change::{
     MergeChangeAddress, MergeChangeData, MergeChangeItem, MergeChangeKind, MergeChangeMapEntry,
     MergeChangeOrigin, MergeChangePage, MergeChangeScalar, MergeChangeSequenceEntry,
-    MergeChangeTextRun, MergeChangeTreeEntry, MergeChangeValueEntry, MergeChangeVersion, CHANGE_PAGE_ITEM_LIMIT, CHANGE_RETAINED_BYTE_LIMIT,
-    CHANGE_RETAINED_VERSION_LIMIT, CHANGE_VERSION_BYTE_LIMIT,
+    MergeChangeTextRun, MergeChangeTreeEntry, MergeChangeValueEntry, MergeChangeVersion,
+    CHANGE_PAGE_ITEM_LIMIT, CHANGE_RETAINED_BYTE_LIMIT, CHANGE_RETAINED_VERSION_LIMIT,
+    CHANGE_VERSION_BYTE_LIMIT,
 };
 pub(crate) use cursor::ScopedCursor;
 
 pub(crate) use hydrate::{
-    apply_repository_intent, merge_doc_value, hydrate_field, update_actor, update_change_origin,
+    apply_repository_intent, hydrate_field, merge_doc_value, update_actor, update_change_origin,
     update_frames,
 };
 

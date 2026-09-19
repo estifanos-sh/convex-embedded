@@ -15,9 +15,9 @@
 
 pub mod clock;
 pub mod contract;
-pub mod field;
 mod driver;
 pub mod error;
+pub mod field;
 /// The structural oracle: used by the in-flight `debug_assert` (debug builds) and by `testkit`
 /// (whole-store checks). Excluded from release builds with the feature off, so it never ships.
 #[cfg(any(test, feature = "testkit", debug_assertions))]
@@ -52,6 +52,7 @@ pub use contract::{
     CURRENT_WIRE_CONTRACT_ID, WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES, WIRE_ENDPOINT_PULL,
     WIRE_ENDPOINT_PUSH, WIRE_ENDPOINT_UPLOAD,
 };
+pub use error::StorageError;
 pub use field::{
     MergeAuthorExecution, MergeAuthorPlan, MergeAuthorValue, MergeFieldAuthorRequest,
     MergeFieldDraft, MergeGroupRejectionCode, MergeMarkBoundaryAffinity,
@@ -59,7 +60,6 @@ pub use field::{
     MergeRecoveryCause, MergeRefusal, MergeRefusalPage, MergeRejection, MergeScalarSelector,
     MergeTextMarkAffinity, MergeToken, MergeTokenizedChangePage, MergeVisibilityGroup,
 };
-pub use error::StorageError;
 
 /// WAL length at which a commit reports [`CommitResult::wal_checkpoint_due`]. With 4 KiB pages
 /// this is 8 MiB of frames; a document keystroke commit appends roughly 50, so under sustained
@@ -70,22 +70,23 @@ pub use store::EmbeddedStore;
 pub use types::{
     ArchivedRev, AuthoritativeApplyResult, AuthoritativeChange, AuthoritativeRow, BaseVersion,
     Bound, ColValue, ColumnDef, CommitChanges, CommitMutation, CommitOptions, CommitPush,
-    CommitResult, CommitSource, CountSpec, MergeCheckpoint, MergeCheckpointRef, MergeEffect,
-    MergeEffectCursor, MergeEffectPage, MergeEffectRecord, MergeEffectStatus, MergeFieldDef,
-    MergeFieldKind, MergeFieldManifest, MergeMaterialization, MergeObservation, MergeOp,
-    MergeOperation, MergeProjectedValue, MergeReadWitness, MergeRemoteWrite, MergeRepositoryIntent,
-    MergeRepositoryIntentKind, MergeRestore, MergeWireOp, DeleteIn, DeleteResult, DirtyHeadDebug,
-    DocWrite, FileMetadata, FileStore, IdMapping, IdMappingContent, IndexDef, InsertRef,
-    LocalFieldDef, LocalFieldDelete, LocalFieldWrite, MembershipRange, MigrationCandidate,
-    MigrationStep, MutationCall, MutationRecord, MutationStatus, Order, OriginCursor, OriginKind,
-    OriginPage, Page, PendingUpload, PushEnvelope, PushOutcome, PushResponse, PushVerdict,
-    RangeVersion, ReadBound, ReadEquality, ReadSpec, RejectionCode, RemoteBlob, RemoteMergeChange,
-    RemoteMergeCheckpoint, RemoteMergeEffect, RemoteIdMapping, RemoteMember, RemotePageWrite,
-    RemotePageWriteResult, RemotePending, RemoteRowTarget, RemoteScheduleMapping,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
-    RetainedRevision, RevKey, RevLifecycle, RevState, RevisionCandidate, RevisionCheckpoint,
-    RevisionCheckpointOperation, RevisionContent, RowChange, RowChangeOp, RowHead, RowKey,
-    RuntimeWireIdentity, ScheduleRef, ScheduledFunctionKind, ScheduledJob, ScheduledState,
-    SettledMerge, SettledInsert, SettledRevision, SettledSchedule, SettledUpload, StoreContract,
-    StoreSchema, TableDef, TablePlacement, UploadLease, UploadLeaseWrite, UploadRef, WriteBatch,
+    CommitResult, CommitSource, CountSpec, DeleteIn, DeleteResult, DirtyHeadDebug, DocWrite,
+    FileMetadata, FileStore, IdMapping, IdMappingContent, IndexDef, InsertRef, LocalFieldDef,
+    LocalFieldDelete, LocalFieldWrite, MembershipRange, MergeCheckpoint, MergeCheckpointRef,
+    MergeEffect, MergeEffectCursor, MergeEffectPage, MergeEffectRecord, MergeEffectStatus,
+    MergeFieldDef, MergeFieldKind, MergeFieldManifest, MergeMaterialization, MergeObservation,
+    MergeOp, MergeOperation, MergeProjectedValue, MergeReadWitness, MergeRemoteWrite,
+    MergeRepositoryIntent, MergeRepositoryIntentKind, MergeRestore, MergeWireOp,
+    MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus, Order,
+    OriginCursor, OriginKind, OriginPage, Page, PendingUpload, PushEnvelope, PushOutcome,
+    PushResponse, PushVerdict, RangeVersion, ReadBound, ReadEquality, ReadSpec, RejectionCode,
+    RemoteBlob, RemoteIdMapping, RemoteMember, RemoteMergeChange, RemoteMergeCheckpoint,
+    RemoteMergeEffect, RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteRowTarget,
+    RemoteScheduleMapping, RemoteSettlementOutcome, RemoteSettlementWrite,
+    RemoteSettlementWriteResult, ResultEntry, RetainedRevision, RevKey, RevLifecycle, RevState,
+    RevisionCandidate, RevisionCheckpoint, RevisionCheckpointOperation, RevisionContent, RowChange,
+    RowChangeOp, RowHead, RowKey, RuntimeWireIdentity, ScheduleRef, ScheduledFunctionKind,
+    ScheduledJob, ScheduledState, SettledInsert, SettledMerge, SettledRevision, SettledSchedule,
+    SettledUpload, StoreContract, StoreSchema, TableDef, TablePlacement, UploadLease,
+    UploadLeaseWrite, UploadRef, WriteBatch,
 };

@@ -20,7 +20,7 @@ pub use ffi::{
 use std::collections::BTreeMap;
 
 use storage::{
-    CommitResult, MergeMaterialization, DirtyHeadDebug, FileMetadata, IdMapping, MutationRecord,
+    CommitResult, DirtyHeadDebug, FileMetadata, IdMapping, MergeMaterialization, MutationRecord,
     MutationStatus, PendingUpload, ResultEntry, RowChange, RowHead, ScheduledJob,
 };
 use thiserror::Error;
@@ -106,7 +106,8 @@ fn dispatch(_handle: u64, host: &host::StoreHost, request: &Request) -> BridgeRe
             let (request, plan): (storage::MergeFieldAuthorRequest, String) =
                 wire::payload(request)?;
             let plan = storage::MergeAuthorPlan::from_json(&plan)?;
-            let executed = host.run(move |store| store.merge_field_author_execute(request, plan))?;
+            let executed =
+                host.run(move |store| store.merge_field_author_execute(request, plan))?;
             Response::with_buffers(
                 &serde_json::json!({
                     "groupId": {
@@ -347,8 +348,9 @@ fn dispatch(_handle: u64, host: &host::StoreHost, request: &Request) -> BridgeRe
             let (table, row_id, field, request_json): (String, String, String, String) =
                 wire::payload(request)?;
             let request = storage::MergeMaterializedReadRequest::from_json(&request_json)?;
-            let result = host
-                .run(move |store| store.merge_materialized_read(&table, &row_id, &field, request))?;
+            let result = host.run(move |store| {
+                store.merge_materialized_read(&table, &row_id, &field, request)
+            })?;
             Response::value(&result.map(storage::MergeMaterializedReadResult::into_json))
         }
         "mergeCheckpointRead" => {
