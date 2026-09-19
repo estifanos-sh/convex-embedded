@@ -25,9 +25,10 @@ const ESCAPES: Array<[name: string, pattern: RegExp]> = [
   ["unwrap", /\.(?:unwrap|expect)\(/g],
 ];
 
-// Production source only: inline test modules and their fixtures are not debt.
+// Production source only: an inline test module and its fixtures are not debt.
+const TEST_MODULE = /#\[cfg\(test\)\]\s*(?:pub(?:\(crate\))?\s+)?mod\s+\w+\s*\{/;
 function production(source: string): string {
-  const tests = source.indexOf("#[cfg(test)]");
+  const tests = source.search(TEST_MODULE);
   const body = tests < 0 ? source : source.slice(0, tests);
   return body
     .replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, " "))

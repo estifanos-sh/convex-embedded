@@ -97,31 +97,59 @@
     "waiver": 1,
     "unwrap": 1
   },
+  "crates/mobile/src/wire.rs": {
+    "cast": 16
+  },
   "crates/node/src/lib.rs": {
     "clone": 21,
     "waiver": 12,
     "cast": 17,
     "unwrap": 2
   },
+  "crates/remote/src/chunk.rs": {
+    "cast": 2
+  },
   "crates/remote/src/client.rs": {
     "clone": 1
   },
   "crates/remote/src/codec.rs": {
-    "clone": 3,
+    "clone": 5,
     "cast": 5
   },
   "crates/remote/src/config.rs": {
     "clone": 1
   },
+  "crates/remote/src/driver/actor.rs": {
+    "clone": 1
+  },
+  "crates/remote/src/driver/history.rs": {
+    "clone": 11,
+    "unwrap": 3
+  },
+  "crates/remote/src/driver/mod.rs": {
+    "clone": 3,
+    "cast": 1
+  },
+  "crates/remote/src/driver/session.rs": {
+    "clone": 4
+  },
+  "crates/remote/src/driver/subscription.rs": {
+    "clone": 28,
+    "cast": 1
+  },
+  "crates/remote/src/driver/uploads.rs": {
+    "clone": 7
+  },
+  "crates/remote/src/driver/verdict.rs": {
+    "clone": 39
+  },
   "crates/remote/src/pull.rs": {
-    "clone": 14,
+    "clone": 16,
     "waiver": 2,
     "cast": 2
   },
   "crates/remote/src/push.rs": {
     "clone": 45,
-    "waiver": 1,
-    "longFn": 1,
     "cast": 12
   },
   "crates/remote/src/store.rs": {
