@@ -39,6 +39,20 @@ export function native(store: StoreAdapter): NativeFieldSurface {
   return surface;
 }
 
+/** The raw binding a native artifact opens, with storage errors already translated. */
+export async function openBinding(
+  Store: StorageArtifactModule["Store"],
+  path: string,
+  selectorKey?: string,
+  defaultIdentityKey?: string,
+): Promise<StoreBinding> {
+  try {
+    return await Store.open(path, selectorKey, defaultIdentityKey);
+  } catch (error) {
+    throw storageError(error);
+  }
+}
+
 export async function openNativeStore(
   Store: StorageArtifactModule["Store"],
   path: string,
@@ -46,9 +60,5 @@ export async function openNativeStore(
 ): Promise<StoreAdapter> {
   const selectorKey = options.selectorKey ?? options.identityKey;
   const defaultIdentityKey = options.defaultIdentityKey ?? options.identityKey;
-  try {
-    return new StoreAdapter(await Store.open(path, selectorKey, defaultIdentityKey));
-  } catch (error) {
-    throw storageError(error);
-  }
+  return new StoreAdapter(await openBinding(Store, path, selectorKey, defaultIdentityKey));
 }

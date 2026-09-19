@@ -22,7 +22,6 @@ import {
   EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
 } from "../../src/contract/wire";
 import { defineFunctions } from "../testkit/functions";
-import type { StoreBinding } from "../../src/storage/binding";
 import type { RemoteSurface } from "../../src/storage/types";
 import { defineLocal, stampLocal } from "../../src/local/internal";
 import {
@@ -34,7 +33,9 @@ import {
 import { hashValue } from "../../src/lib/hash";
 import { e } from "../../src/schema/values";
 import { getTimerTime } from "../../src/lib/time";
-import { nativeModule, openNativeStore } from "../testkit/native";
+import { nativeModule, openBinding, openNativeStore } from "../testkit/native";
+import { scheduler } from "../testkit/context";
+import { at, fields, method } from "../testkit/value";
 import { withScriptedSocketServer } from "../testkit/socket";
 
 const schema = defineEmbeddedSchema({
@@ -61,9 +62,10 @@ const modules = {
   scheduleLater: mutation({
     args: { delayMs: v.number() },
     handler: (ctx, args) =>
-      (
-        ctx.scheduler as { runAfter(ms: number, ref: string, args: unknown): Promise<string> }
-      ).runAfter(args.delayMs, "messages:send", { body: "scheduled", channel: "teardown" }),
+      scheduler(ctx).runAfter(args.delayMs, "messages:send", {
+        body: "scheduled",
+        channel: "teardown",
+      }),
   }),
 };
 
@@ -125,13 +127,10 @@ const replicatedFromSetup = device.internalAction({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    await ctx.runMutation(
-      makeFunctionReference("messages:send") as never,
-      {
-        body: "seeded",
-        channel: "general",
-      } as never,
-    );
+    await ctx.runMutation(makeFunctionReference<"mutation">("messages:send"), {
+      body: "seeded",
+      channel: "general",
+    });
     return null;
   },
 });
@@ -169,11 +168,7 @@ const nestedSetup = device.internalAction({
   args: {},
   returns: v.null(),
   handler: async (ctx) => {
-    await (
-      ctx as unknown as {
-        runAction(action: typeof nestedLeaf, args: Record<string, never>): Promise<unknown>;
-      }
-    ).runAction(nestedLeaf, {});
+    await method(ctx, "runAction")(nestedLeaf, {});
     return null;
   },
 });
@@ -443,7 +438,7 @@ describe("current embedded client", () => {
   test("does not expose document or revision side channels", async () => {
     const client = await createClient("surface");
     try {
-      expect(typeof (client as unknown as { doc: unknown }).doc).toBe("function");
+      expect(typeof at(client, "doc")).toBe("function");
       expect("rev" in client).toBe(false);
       expect("sync" in client).toBe(false);
     } finally {
@@ -460,7 +455,7 @@ describe("current embedded client", () => {
       subject: "cached",
       tokenIdentifier: "issuer|cached",
     };
-    const binding = (await native.Store.open(path, path, anonymousKey)) as StoreBinding;
+    const binding = await openBinding(native.Store, path, path, anonymousKey);
     await binding.setup(runtimeStoreSchema(schema));
     if (!binding.identityWrite) throw new Error("Native binding is missing identityWrite.");
     await binding.identityWrite("accepted-key", JSON.stringify(accepted));
@@ -1352,10 +1347,8 @@ function leaseCountingNative(counts: { lease: number }): unknown {
     contractId: () => native.contractId(),
     Store: {
       open: async (path: string, selectorKey?: string, defaultIdentityKey?: string) => {
-        const binding = (await native.Store.open(path, selectorKey, defaultIdentityKey)) as {
-          scheduleLeaseWrite(nowMs: number): Promise<unknown>;
-        };
-        const issue = binding.scheduleLeaseWrite.bind(binding);
+        const binding = await native.Store.open(path, selectorKey, defaultIdentityKey);
+        const issue = method(binding, "scheduleLeaseWrite");
         Object.defineProperty(binding, "scheduleLeaseWrite", {
           configurable: true,
           value: (nowMs: number) => {
@@ -1393,7 +1386,7 @@ async function createRemoteClient(
     defaultIdentityKey: EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
     selectorKey: path,
   });
-  (store as unknown as { remote: RemoteSurface }).remote = remote;
+  fields(store).remote = remote;
   const client = new EmbeddedClient({
     hosted: { url: "http://remote.invalid" },
     start: async () => ({ schema, modules: { messages: modules }, store }),
@@ -1497,7 +1490,7 @@ function spyHostTimers(): {
     live: () =>
       [...armed].map(([handle, delayMs]) => ({
         delayMs,
-        holdsProcess: (handle as { hasRef?(): boolean }).hasRef?.() !== false,
+        holdsProcess: at(handle, "hasRef") === undefined || method(handle, "hasRef")() !== false,
       })),
     restore: () => {
       globalThis.setTimeout = realSetTimeout;

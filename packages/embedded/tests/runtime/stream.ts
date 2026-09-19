@@ -10,6 +10,7 @@ import { defineFunctions } from "../testkit/functions";
 import { createRunner, type Runner } from "../../src/runtime/runner";
 import { storeSchema } from "../../src/schema/define";
 import { nativeModule, openNativeStore } from "../testkit/native";
+import { at, fields, pluck, rows, text } from "../testkit/value";
 
 const appSchema = defineSchema({
   items: defineTable({
@@ -80,12 +81,12 @@ const items = {
     handler: async (ctx) => {
       const id = await ctx.db.insert("items", { flag: "alias", n: 1 });
       const staged = await ctx.db.get(id);
-      (staged as { n: number }).n = 999;
+      fields(staged).n = 999;
       const viaQuery = await ctx.db
         .query("items")
         .withIndex("by_flag", (q) => q.eq("flag", "alias"))
         .first();
-      (viaQuery as { n: number }).n = 999;
+      fields(viaQuery).n = 999;
       return id;
     },
   }),
@@ -98,7 +99,7 @@ const items = {
         .first();
       if (viaQuery === null) throw new Error("missing committed alias row");
       try {
-        (viaQuery as { n: number }).n = 999;
+        fields(viaQuery).n = 999;
       } catch {}
       return viaQuery._id;
     },
@@ -186,18 +187,16 @@ describe("streaming query engine", () => {
       ...Array.from({ length: 5 }, (_, i) => ({ flag: null, n: 100 + i })),
     ];
     await r.mutation("items:seed", { rows });
-    const taken = (await r.query("items:takeNullFlags", { count: 3 })) as { n: number }[];
-    expect(taken.map((doc) => doc.n)).toEqual([100, 101, 102]);
+    expect(pluck(await r.query("items:takeNullFlags", { count: 3 }), "n")).toEqual([100, 101, 102]);
   });
 
   test("orders undefined index values before null across interleaved creation", async () => {
     const r = await runner("stream_reorder.db");
     const rows = Array.from({ length: 10 }, (_, i) =>
-      i % 2 === 0 ? { n: i } : { flag: null as null, n: i },
+      i % 2 === 0 ? { n: i } : { flag: null, n: i },
     );
     await r.mutation("items:seed", { rows });
-    const all = (await r.query("items:byFlag", {})) as { flag?: null; n: number }[];
-    expect(all.map((doc) => doc.n)).toEqual([0, 2, 4, 6, 8, 1, 3, 5, 7, 9]);
+    expect(pluck(await r.query("items:byFlag", {}), "n")).toEqual([0, 2, 4, 6, 8, 1, 3, 5, 7, 9]);
   });
 
   test("paginates with stable keyset cursors and a terminal isDone page", async () => {
@@ -206,43 +205,39 @@ describe("streaming query engine", () => {
       rows: Array.from({ length: 5 }, (_, i) => ({ flag: `f${i}`, n: i })),
     });
 
-    const page1 = (await r.query("items:paginateByFlag", {
-      cursor: null,
-      numItems: 2,
-    })) as { continueCursor: string; isDone: boolean; page: { n: number }[] };
-    expect(page1.page.map((doc) => doc.n)).toEqual([0, 1]);
+    const page = async (args: Record<string, unknown>) => {
+      const result = await r.query("items:paginateByFlag", args);
+      return {
+        continueCursor: text(at(result, "continueCursor")),
+        isDone: at(result, "isDone"),
+        page: rows(at(result, "page")),
+      };
+    };
+    const page1 = await page({ cursor: null, numItems: 2 });
+    expect(pluck(page1.page, "n")).toEqual([0, 1]);
     expect(page1.isDone).toBe(false);
 
-    const page2 = (await r.query("items:paginateByFlag", {
-      cursor: page1.continueCursor,
-      numItems: 2,
-    })) as typeof page1;
-    expect(page2.page.map((doc) => doc.n)).toEqual([2, 3]);
+    const page2 = await page({ cursor: page1.continueCursor, numItems: 2 });
+    expect(pluck(page2.page, "n")).toEqual([2, 3]);
 
-    const page3 = (await r.query("items:paginateByFlag", {
-      cursor: page2.continueCursor,
-      numItems: 2,
-    })) as typeof page1;
-    expect(page3.page.map((doc) => doc.n)).toEqual([4]);
+    const page3 = await page({ cursor: page2.continueCursor, numItems: 2 });
+    expect(pluck(page3.page, "n")).toEqual([4]);
     expect(page3.isDone).toBe(true);
     expect(page3.continueCursor).toEqual(expect.any(String));
 
-    const done = (await r.query("items:paginateByFlag", {
-      cursor: page3.continueCursor,
-      numItems: 2,
-    })) as typeof page1;
+    const done = await page({ cursor: page3.continueCursor, numItems: 2 });
     expect(done.page).toEqual([]);
     expect(done.isDone).toBe(true);
     await expect(r.query("items:paginateByFlag", { cursor: "2", numItems: 2 })).rejects.toThrow(
       "invalid pagination cursor",
     );
 
-    const window = (await r.query("items:paginateByFlag", {
+    const window = await page({
       cursor: page1.continueCursor,
       endCursor: page2.continueCursor,
       numItems: 99,
-    })) as typeof page1;
-    expect(window.page.map((doc) => doc.n)).toEqual([2, 3]);
+    });
+    expect(pluck(window.page, "n")).toEqual([2, 3]);
     expect(window.isDone).toBe(false);
     expect(window.continueCursor).toBe(page2.continueCursor);
   });
@@ -252,8 +247,8 @@ describe("streaming query engine", () => {
     await r.mutation("items:seed", {
       rows: Array.from({ length: 20 }, (_, i) => ({ flag: `f${i}`, n: i * 10 })),
     });
-    const count = (await r.query("items:countBig", {})) as number;
-    const collected = (await r.query("items:collectBig", {})) as unknown[];
+    const count = await r.query("items:countBig", {});
+    const collected = rows(await r.query("items:collectBig", {}));
     expect(count).toBe(collected.length);
     expect(count).toBe(10);
   });
@@ -266,12 +261,9 @@ describe("streaming query engine", () => {
         { flag: "b", n: 150 },
       ],
     });
-    const counts = (await r.mutation("items:countDuringMutation", {})) as {
-      all: number;
-      filtered: number;
-    };
-    expect(counts.all).toBe(3);
-    expect(counts.filtered).toBe(2);
+    const counts = await r.mutation("items:countDuringMutation", {});
+    expect(at(counts, "all")).toBe(3);
+    expect(at(counts, "filtered")).toBe(2);
   });
 
   // A range endpoint of `undefined` is indistinguishable on the wire from "no endpoint"
@@ -280,9 +272,9 @@ describe("streaming query engine", () => {
   test("an undefined range endpoint excludes the absent row from both collect and count", async () => {
     const r = await runner("stream_gt_undefined.db");
     await r.mutation("ranged:seed", {});
-    const rows = (await r.query("ranged:aboveUndefined", {})) as { label: string }[];
+    const labels = pluck(await r.query("ranged:aboveUndefined", {}), "label");
     const count = await r.query("ranged:countAboveUndefined", {});
-    expect({ count, labels: rows.map((doc) => doc.label) }).toEqual({
+    expect({ count, labels }).toEqual({
       count: 2,
       labels: ["null", "one"],
     });
@@ -290,14 +282,14 @@ describe("streaming query engine", () => {
 
   test("mutating a doc returned from a staged read does not corrupt the commit", async () => {
     const r = await runner("stream_alias.db");
-    const id = (await r.mutation("items:mutateReadAlias", {})) as string;
+    const id = text(await r.mutation("items:mutateReadAlias", {}));
     expect(await r.query("items:readN", { id })).toBe(1);
   });
 
   test("mutating a doc returned from a stored query does not corrupt cached storage", async () => {
     const r = await runner("stream_stored_alias.db");
     await r.mutation("items:seed", { rows: [{ flag: "committed-alias", n: 1 }] });
-    const id = (await r.mutation("items:mutateStoredQueryAlias", {})) as string;
+    const id = text(await r.mutation("items:mutateStoredQueryAlias", {}));
     expect(await r.query("items:readN", { id })).toBe(1);
   });
 });

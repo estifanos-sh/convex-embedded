@@ -326,9 +326,7 @@
     "nonNull": 1
   },
   "packages/embedded/tests/runtime/client.ts": {
-    "asNever": 2,
-    "asUnknown": 3,
-    "as": 14
+    "as": 3
   },
   "packages/embedded/tests/runtime/connect.ts": {
     "asUnknown": 2,
@@ -350,9 +348,6 @@
   },
   "packages/embedded/tests/runtime/seam.ts": {
     "any": 2
-  },
-  "packages/embedded/tests/runtime/stream.ts": {
-    "as": 17
   },
   "packages/embedded/tests/storage/conformance.ts": {
     "asNever": 1
