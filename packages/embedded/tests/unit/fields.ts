@@ -73,9 +73,11 @@ import {
   materialize,
   pull,
 } from "../../src/component/protocol";
-import { getFunctionName } from "convex/server";
 import { commitTsPlaceholder } from "../../src/runtime/pending";
 import { GroupAuthor } from "../testkit/merge/author";
+import { path } from "../testkit/component";
+import * as fn from "../testkit/registered";
+import { at, bytes as buffer, first, forged, pluck, rows as listed, text } from "../testkit/value";
 import { claimedContextRoot } from "../../src/merge/context";
 import { unhex } from "../../src/merge/identity";
 import { ConvexError } from "convex/values";
@@ -107,15 +109,15 @@ type Bound = { name: string; operator: BoundOperator; value: unknown };
 type Range = { eq: (name: string, value: unknown) => Range } & {
   [K in BoundOperator]: (name: string, value: unknown) => Range;
 };
-type IndexDefinition = { indexDescriptor: string; fields: string[] };
-
 // Convex sorts a missing indexed field below every present value.
 function rank(left: unknown, right: unknown) {
   if (left === right) return 0;
   if (left === undefined) return -1;
   if (right === undefined) return 1;
   if (typeof left === "bigint" && typeof right === "bigint") return left < right ? -1 : 1;
-  return (left as never) < (right as never) ? -1 : 1;
+  if (typeof left === "number" && typeof right === "number") return left < right ? -1 : 1;
+  if (typeof left === "string" && typeof right === "string") return left < right ? -1 : 1;
+  throw new Error(`rank cannot order ${typeof left} against ${typeof right}`);
 }
 
 function within(value: unknown, bound: Bound) {
@@ -126,22 +128,19 @@ function within(value: unknown, bound: Bound) {
   return order <= 0;
 }
 
-function handler<T>(registered: unknown): (ctx: unknown, args: unknown) => Promise<T> {
-  return (registered as { _handler: (ctx: unknown, args: unknown) => Promise<T> })._handler;
-}
-
 // Index constraints are positional in Convex, so the fake rejects a range that skips or reorders the
 // indexed fields instead of silently ignoring the scope a handler asked for.
 function constraints(table: string, index: string, range?: (q: unknown) => unknown) {
-  const definition = (schema.tables as unknown as Record<string, { indexes: IndexDefinition[] }>)[
-    table
-  ]?.indexes.find((entry) => entry.indexDescriptor === index);
+  const definition = listed(at(schema.tables, table, "indexes")).find(
+    (entry) => at(entry, "indexDescriptor") === index,
+  );
   if (!definition) throw new Error(`Unknown index ${table}.${index}`);
+  const indexed = listed(at(definition, "fields")).map(text);
   const values: Array<[string, unknown]> = [];
   const bounds: Bound[] = [];
   // A bound applies to the one field after the equality prefix and closes the prefix.
   const bound = (operator: BoundOperator) => (name: string, value: unknown) => {
-    if (definition.fields[values.length] !== name)
+    if (indexed[values.length] !== name)
       throw new Error(`Index ${table}.${index} cannot bound ${name}.`);
     bounds.push({ name, operator, value });
     return q;
@@ -150,7 +149,7 @@ function constraints(table: string, index: string, range?: (q: unknown) => unkno
     eq: (name, value) => {
       if (bounds.length > 0)
         throw new Error(`Index ${table}.${index} cannot constrain ${name} after a bound.`);
-      if (definition.fields[values.length] !== name)
+      if (indexed[values.length] !== name)
         throw new Error(`Index ${table}.${index} cannot constrain ${name}.`);
       values.push([name, value]);
       return q;
@@ -161,7 +160,7 @@ function constraints(table: string, index: string, range?: (q: unknown) => unkno
     lte: bound("lte"),
   };
   range?.(q);
-  return { fields: definition.fields, values, bounds };
+  return { fields: indexed, values, bounds };
 }
 
 function ordered(rows: Row[], fields: string[]) {
@@ -185,7 +184,7 @@ function databaseRowBytes(row: Row): number {
   const { bytes, ...metadata } = row;
   return (
     (bytes instanceof ArrayBuffer ? bytes.byteLength : 0) +
-    databaseTextEncoder.encode(JSON.stringify(convexToJson(metadata as Value))).byteLength
+    databaseTextEncoder.encode(JSON.stringify(convexToJson(forged<Value>(metadata)))).byteLength
   );
 }
 
@@ -275,7 +274,7 @@ function database(seed: Record<string, Row[]>, options: DatabaseOptions = {}) {
               index === "by_table_and_rowid_and_field" &&
               typeof values[1]?.[1] === "string"
             ) {
-              await options.beforeFieldsTake?.(values[1][1] as string);
+              await options.beforeFieldsTake?.(values[1][1]);
             }
             const page = selection.slice(0, limit);
             charge(page);
@@ -360,13 +359,13 @@ function context(input: {
     fields: input.field
       ? [{ table: "documents", rowId: "documents:1", field: "body", kind: "doc", ...input.field }]
       : [],
-    checkpoints: (input.checkpoints ?? []) as Row[],
-    effects: (input.payloads ?? []) as Row[],
+    checkpoints: input.checkpoints ?? [],
+    effects: input.payloads ?? [],
     blobs: (input.blobs ?? []).map(blobRow),
     chunks: Object.entries(input.chunks ?? {}).flatMap(([blobId, ids]) =>
       ids.map((_id, ordinal) => ({ _id, blobId, ordinal })),
     ),
-    snapshots: (input.snapshots ?? []) as Row[],
+    snapshots: input.snapshots ?? [],
   });
   return {
     ctx: { db: store.db },
@@ -403,7 +402,7 @@ const args = {
 describe("merge maintenance", () => {
   test("keeps replication cursors out of public merge metadata", async () => {
     const result = await mergeValue(
-      {
+      forged({
         db: {
           query: () => ({
             withIndex: () => ({
@@ -420,8 +419,8 @@ describe("merge maintenance", () => {
           }),
           get: async () => ({ bytes: 128 }),
         },
-      } as never,
-      {
+      }),
+      forged({
         _id: "field:1",
         table: "documents",
         rowId: "documents:1",
@@ -429,7 +428,7 @@ describe("merge maintenance", () => {
         kind: "doc",
         epoch: 2,
         detached: false,
-      } as never,
+      }),
     );
 
     expect(result).toEqual({
@@ -446,7 +445,8 @@ describe("merge maintenance", () => {
   test("revision capture stores a revision-only blob reference without touching live merge tables", async () => {
     const store = database({});
     const bytes = new Uint8Array([1, 2, 3]).buffer;
-    await handler(revisionCreateReplay)(
+    await fn.invoke(
+      revisionCreateReplay,
       { db: store.db },
       {
         table: "documents",
@@ -492,7 +492,8 @@ describe("merge maintenance", () => {
       },
     };
     await expect(
-      handler(revisionCreate)(
+      fn.invoke(
+        revisionCreate,
         { db },
         {
           table: "documents",
@@ -530,7 +531,8 @@ describe("merge maintenance", () => {
       insert: async (...args: unknown[]) => writes.push(args),
     };
     await expect(
-      handler(revisionRestore)(
+      fn.invoke(
+        revisionRestore,
         { db },
         {
           table: "documents",
@@ -558,7 +560,8 @@ describe("merge maintenance", () => {
       chunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0 }],
     });
     await expect(
-      handler(revisionRemove)(
+      fn.invoke(
+        revisionRemove,
         { db: store.db },
         {
           table: "documents",
@@ -610,25 +613,25 @@ describe("merge maintenance", () => {
     const target = { table: "documents", rowId: "documents:1", revId: "revision:1" };
 
     await expect(
-      handler(revisionRemove)({ db: store.db }, { ...target, numItems: 1 }),
+      fn.invoke(revisionRemove, { db: store.db }, { ...target, numItems: 1 }),
     ).resolves.toMatchObject({ isDone: false });
     expect(store.table("blobs")).toEqual([]);
     expect(store.table("chunks")).toHaveLength(1);
 
-    await expect(handler(revisionGet)({ db: store.db }, target)).resolves.toBeNull();
-    await expect(handler(revisionRestore)({ db: store.db }, target)).rejects.toThrow(
+    await expect(fn.invoke(revisionGet, { db: store.db }, target)).resolves.toBeNull();
+    await expect(fn.invoke(revisionRestore, { db: store.db }, target)).rejects.toThrow(
       "Revision not found.",
     );
 
     await expect(
-      handler(revisionRemove)({ db: store.db }, { ...target, numItems: 10 }),
+      fn.invoke(revisionRemove, { db: store.db }, { ...target, numItems: 10 }),
     ).resolves.toEqual({ deleted: 2, isDone: true });
     expect(store.table("chunks")).toEqual([]);
     expect(store.table("snapshots")).toEqual([]);
     expect(store.table("revisions")).toEqual([]);
 
     await expect(
-      handler(revisionRemove)({ db: store.db }, { ...target, numItems: 10 }),
+      fn.invoke(revisionRemove, { db: store.db }, { ...target, numItems: 10 }),
     ).resolves.toEqual({ deleted: 0, isDone: true });
   });
 
@@ -646,7 +649,8 @@ describe("merge maintenance", () => {
       snapshots: [{ _id: "revisionMerge:1", revId: "revision:1", blobId: "blob:1" }],
     });
     await expect(
-      handler(revisionRemove)(
+      fn.invoke(
+        revisionRemove,
         { db: store.db },
         { table: "documents", rowId: "documents:2", revId: "revision:1", numItems: 10 },
       ),
@@ -701,7 +705,8 @@ describe("merge maintenance", () => {
 
     // The bounded walk cannot prove the prior lineage misses this revision, so restore keeps the
     // revision's own parent rather than recording an edge that could close a cycle.
-    const restored = await handler(revisionRestore)(
+    const restored = await fn.invoke(
+      revisionRestore,
       { db },
       { table: "documents", rowId: "documents:1", revId: "revision:1" },
     );
@@ -762,7 +767,8 @@ describe("merge maintenance", () => {
       },
     };
 
-    await handler(commit)(
+    await fn.invoke(
+      commit,
       { db, meta: transactionMeta(8 * 1024 * 1024) },
       {
         request: {
@@ -823,11 +829,11 @@ describe("merge maintenance", () => {
 
   test("rejects active state and removes a detached field", async () => {
     const active = context({ field: { _id: "field:1", detached: false, epoch: 1 } });
-    await expect(handler(remove)(active.ctx, args)).rejects.toThrow("detached merge epoch");
+    await expect(fn.invoke(remove, active.ctx, args)).rejects.toThrow("detached merge epoch");
     expect(active.deleted).toEqual([]);
 
     const detached = context({ field: { _id: "field:1", detached: true, epoch: 1 } });
-    await expect(handler(remove)(detached.ctx, args)).resolves.toEqual({
+    await expect(fn.invoke(remove, detached.ctx, args)).resolves.toEqual({
       deleted: 1,
       isDone: true,
     });
@@ -845,7 +851,7 @@ describe("merge maintenance", () => {
       blobs: ["blob:1"],
     });
 
-    await expect(handler(remove)(state.ctx, args)).resolves.toEqual({ deleted: 2, isDone: true });
+    await expect(fn.invoke(remove, state.ctx, args)).resolves.toEqual({ deleted: 2, isDone: true });
     expect(state.deleted).toEqual([
       { table: "checkpoints", id: "checkpoint:1" },
       { table: "fields", id: "field:1" },
@@ -862,11 +868,11 @@ describe("merge maintenance", () => {
       blobs: ["blob:1"],
     });
 
-    await expect(handler(remove)(state.ctx, { ...args, numItems: 4 })).resolves.toEqual({
+    await expect(fn.invoke(remove, state.ctx, { ...args, numItems: 4 })).resolves.toEqual({
       deleted: 4,
       isDone: false,
     });
-    await expect(handler(remove)(state.ctx, { ...args, numItems: 4 })).resolves.toEqual({
+    await expect(fn.invoke(remove, state.ctx, { ...args, numItems: 4 })).resolves.toEqual({
       deleted: 2,
       isDone: true,
     });
@@ -896,11 +902,11 @@ describe("merge maintenance", () => {
       blobs: ["blob:1"],
     });
 
-    await expect(handler(remove)(state.ctx, { ...args, numItems: 3 })).resolves.toEqual({
+    await expect(fn.invoke(remove, state.ctx, { ...args, numItems: 3 })).resolves.toEqual({
       deleted: 3,
       isDone: false,
     });
-    await expect(handler(remove)(state.ctx, { ...args, numItems: 3 })).resolves.toEqual({
+    await expect(fn.invoke(remove, state.ctx, { ...args, numItems: 3 })).resolves.toEqual({
       deleted: 2,
       isDone: true,
     });
@@ -922,15 +928,15 @@ describe("merge maintenance", () => {
       blobs: ["blob:1"],
     });
 
-    await expect(handler(remove)(state.ctx, { ...args, numItems: 1 })).resolves.toEqual({
+    await expect(fn.invoke(remove, state.ctx, { ...args, numItems: 1 })).resolves.toEqual({
       deleted: 1,
       isDone: false,
     });
-    await expect(handler(remove)(state.ctx, { ...args, numItems: 1 })).resolves.toEqual({
+    await expect(fn.invoke(remove, state.ctx, { ...args, numItems: 1 })).resolves.toEqual({
       deleted: 1,
       isDone: false,
     });
-    await expect(handler(remove)(state.ctx, { ...args, numItems: 1 })).resolves.toEqual({
+    await expect(fn.invoke(remove, state.ctx, { ...args, numItems: 1 })).resolves.toEqual({
       deleted: 1,
       isDone: true,
     });
@@ -982,7 +988,8 @@ describe("merge maintenance", () => {
     });
 
     await expect(
-      handler(revisionRestore)(
+      fn.invoke(
+        revisionRestore,
         { db: store.db },
         { table: "documents", rowId: "documents:1", revId: "revision:1" },
       ),
@@ -1042,7 +1049,7 @@ describe("merge maintenance", () => {
       blobs: ["blob:1", "blob:2"],
     });
 
-    await expect(handler(remove)(state.ctx, { ...args, expectedEpoch: 1 })).resolves.toEqual({
+    await expect(fn.invoke(remove, state.ctx, { ...args, expectedEpoch: 1 })).resolves.toEqual({
       deleted: 4,
       isDone: true,
     });
@@ -1087,12 +1094,12 @@ describe("merge maintenance", () => {
       blobs: ["blob:1", "blob:2"],
     });
 
-    await expect(handler(remove)(state.ctx, { ...args, expectedEpoch: 1 })).resolves.toEqual({
+    await expect(fn.invoke(remove, state.ctx, { ...args, expectedEpoch: 1 })).resolves.toEqual({
       deleted: 4,
       isDone: true,
     });
 
-    expect(await mergeValue(state.ctx as never, field as never)).toEqual({
+    expect(await mergeValue(forged(state.ctx), forged(field))).toEqual({
       table: "documents",
       rowId: "documents:1",
       field: "body",
@@ -1115,11 +1122,11 @@ describe("merge maintenance", () => {
       checkpoints: [{ _id: "checkpoint:1", fieldId: "field:1", epoch: 1 }],
     });
 
-    await expect(handler(remove)(state.ctx, { ...args, expectedEpoch: 1 })).resolves.toEqual({
+    await expect(fn.invoke(remove, state.ctx, { ...args, expectedEpoch: 1 })).resolves.toEqual({
       deleted: 2,
       isDone: true,
     });
-    await expect(handler(remove)(state.ctx, { ...args, expectedEpoch: 1 })).resolves.toEqual({
+    await expect(fn.invoke(remove, state.ctx, { ...args, expectedEpoch: 1 })).resolves.toEqual({
       deleted: 0,
       isDone: true,
     });
@@ -1135,13 +1142,13 @@ describe("merge maintenance", () => {
       payloads: [{ _id: "payload:2", fieldId: "field:1", epoch: 2 }],
       checkpoints: [{ _id: "checkpoint:2", fieldId: "field:1", epoch: 2 }],
     });
-    await expect(handler(remove)(active.ctx, { ...args, expectedEpoch: 2 })).rejects.toThrow(
+    await expect(fn.invoke(remove, active.ctx, { ...args, expectedEpoch: 2 })).rejects.toThrow(
       "detached merge epoch",
     );
     expect(active.deleted).toEqual([]);
 
     const ahead = context({ field: { _id: "field:1", detached: true, epoch: 2 } });
-    await expect(handler(remove)(ahead.ctx, { ...args, expectedEpoch: 3 })).rejects.toThrow(
+    await expect(fn.invoke(remove, ahead.ctx, { ...args, expectedEpoch: 3 })).rejects.toThrow(
       "detached merge epoch",
     );
     expect(ahead.deleted).toEqual([]);
@@ -1160,10 +1167,10 @@ describe("merge maintenance", () => {
     });
 
     await expect(
-      handler(remove)(state.ctx, { ...args, expectedEpoch: 1, numItems: 1 }),
+      fn.invoke(remove, state.ctx, { ...args, expectedEpoch: 1, numItems: 1 }),
     ).resolves.toEqual({ deleted: 1, isDone: false });
 
-    const created = await handler<{ revId: string }>(revisionCreateReplay)(state.ctx, {
+    const created = await fn.invoke(revisionCreateReplay, state.ctx, {
       table: "documents",
       rowId: "documents:1",
       value: { title: "draft" },
@@ -1173,16 +1180,16 @@ describe("merge maintenance", () => {
     });
 
     await expect(
-      handler(remove)(state.ctx, { ...args, expectedEpoch: 1, numItems: 8 }),
+      fn.invoke(remove, state.ctx, { ...args, expectedEpoch: 1, numItems: 8 }),
     ).resolves.toEqual({ deleted: 2, isDone: true });
 
-    const snapshots = await handler<Array<{ bytes: ArrayBuffer }>>(revisionRestoreRead)(state.ctx, {
+    const snapshots = await fn.invoke(revisionRestoreRead, state.ctx, {
       table: "documents",
       rowId: "documents:1",
-      revId: created.revId,
+      revId: at(created, "revId"),
     });
-    expect(new Uint8Array(snapshots[0].bytes)).toEqual(new Uint8Array(bytes));
-    expect(state.store.table("snapshots")[0].blobId).not.toBe("blob:1");
+    expect(new Uint8Array(buffer(at(snapshots, 0, "bytes")))).toEqual(new Uint8Array(bytes));
+    expect(state.store.table("snapshots")[0]?.blobId).not.toBe("blob:1");
   });
 
   test("never adopts a blob whose bytes a removal already released", async () => {
@@ -1206,16 +1213,16 @@ describe("merge maintenance", () => {
     };
 
     await expect(
-      handler(remove)(state.ctx, { ...args, expectedEpoch: 1, numItems: 1 }),
+      fn.invoke(remove, state.ctx, { ...args, expectedEpoch: 1, numItems: 1 }),
     ).resolves.toEqual({ deleted: 1, isDone: false });
-    await handler(revisionCreateReplay)(state.ctx, capture);
+    await fn.invoke(revisionCreateReplay, state.ctx, capture);
     expect(state.store.table("snapshots")[0].blobId).not.toBe("blob:1");
 
     const staging = context({
       field: null,
       blobs: [{ _id: "blob:9", hash, bytes: 3, chunks: 1, state: "staging" }],
     });
-    await expect(handler(revisionCreateReplay)(staging.ctx, capture)).rejects.toThrow(
+    await expect(fn.invoke(revisionCreateReplay, staging.ctx, capture)).rejects.toThrow(
       "Revision blob is unavailable.",
     );
   });
@@ -1255,7 +1262,8 @@ describe("merge maintenance", () => {
         },
       },
     );
-    const pending = handler(materialize)(
+    const pending = fn.invoke(
+      materialize,
       { db: store.db },
       {
         rows: [
@@ -1708,8 +1716,7 @@ describe("merge maintenance", () => {
       ],
     });
 
-    const disclosed = (await handler<{ merge: unknown[] }>(pull)({ db: store.db }, request()))
-      .merge;
+    const disclosed = at(await fn.invoke(pull, { db: store.db }, request()), "merge");
     expect(disclosed).toEqual([
       expect.objectContaining({
         field: "body",
@@ -1718,10 +1725,10 @@ describe("merge maintenance", () => {
         recent: expect.anything(),
       }),
     ]);
-    expect(disclosed[0]).not.toHaveProperty("lazy");
+    expect(at(disclosed, 0)).not.toHaveProperty("lazy");
 
     const effectQueries = store.queries("effects");
-    const lazy = (await handler<{ merge: unknown[] }>(pull)({ db: store.db }, request([]))).merge;
+    const lazy = at(await fn.invoke(pull, { db: store.db }, request([])), "merge");
     expect(lazy).toEqual([
       {
         table: "documents",
@@ -1796,7 +1803,7 @@ function materializeRows(
   store: ReturnType<typeof database>,
   rows: Array<{ table: string; rowId: string; fields: string[] }>,
 ) {
-  return handler(materialize)({ db: store.db }, { rows });
+  return fn.invoke(materialize, { db: store.db }, { rows });
 }
 
 function materializeBody(store: ReturnType<typeof database>) {
@@ -1870,7 +1877,7 @@ async function structuralEffect(input: {
   );
   author.mapAssign(null, `k${input.counter}`, { kind: "string", value: "v" });
   const frame = author.finish().bytes;
-  const payload = new Uint8Array(frame).buffer as ArrayBuffer;
+  const payload = new Uint8Array(frame).slice().buffer;
   const hash = await bytesHash(payload);
   return {
     effectId: input.effectId,
@@ -1934,7 +1941,7 @@ function commitContext(store = database({})) {
 
 async function settleEffects(effects: CommitEffect[]) {
   engines.created.length = 0;
-  return await handler<{ merge: Array<{ effectId: string }> }>(commit)(commitContext(), {
+  return await fn.invoke(commit, commitContext(), {
     request: commitRequest(effects),
   });
 }
@@ -1978,7 +1985,7 @@ describe("merge verification engine", () => {
             : [],
         },
       };
-      await store.transaction(() => handler(commit)(ctx, { request }));
+      await store.transaction(() => fn.invoke(commit, ctx, { request }));
       const [lineage] = store.table("lineages");
       expect(lineage).toEqual({
         _id: expect.any(String),
@@ -1991,16 +1998,16 @@ describe("merge verification engine", () => {
         epoch: 0,
       });
       const saved = structuredClone(lineage);
-      const field = store.table("fields")[0]!;
+      const field = first(store.table("fields"));
       await store.db.patch("fields", field._id, { epoch: fixture.restoredEpoch });
-      await store.db.patch("lineages", lineage!._id, { epoch: fixture.restoredEpoch });
+      await store.db.patch("lineages", text(at(lineage, "_id")), { epoch: fixture.restoredEpoch });
       const next = {
         ...request,
         replayId: "lineage:retry",
         settlement: { ...request.settlement, mutationId: "lineage:next", inserts: [] },
         merge: [{ ...effect, effectId: "lineage:next" }],
       };
-      await store.transaction(() => handler(commit)(ctx, { request: next }));
+      await store.transaction(() => fn.invoke(commit, ctx, { request: next }));
       expect(store.table("lineages")).toEqual([{ ...saved, epoch: fixture.restoredEpoch }]);
       if (inserted) {
         const before = structuredClone([
@@ -2025,7 +2032,7 @@ describe("merge verification engine", () => {
           },
         };
         await expect(
-          store.transaction(() => handler(commit)(ctx, { request: conflict })),
+          store.transaction(() => fn.invoke(commit, ctx, { request: conflict })),
         ).rejects.toThrow("provisional lineage already resolves");
         expect([store.table("lineages"), store.table("fields"), store.table("mutations")]).toEqual(
           before,
@@ -2033,7 +2040,7 @@ describe("merge verification engine", () => {
       }
       await store.db.patch("fields", field._id, { detached: true });
       await store.transaction(() =>
-        handler(remove)(ctx, {
+        fn.invoke(remove, ctx, {
           table: fixture.table,
           rowId: fixture.rowId,
           field: fixture.field,
@@ -2049,8 +2056,8 @@ describe("merge verification engine", () => {
         settlement: { ...next.settlement, mutationId: "lineage:recreated" },
         merge: [{ ...effect, effectId: "lineage:recreated" }],
       };
-      await store.transaction(() => handler(commit)(ctx, { request: recreated }));
-      expect(store.table("fields")[0]!.epoch).toBe(fixture.restoredEpoch + 1);
+      await store.transaction(() => fn.invoke(commit, ctx, { request: recreated }));
+      expect(first(store.table("fields")).epoch).toBe(fixture.restoredEpoch + 1);
       expect(store.table("lineages")).toEqual([{ ...saved, epoch: fixture.restoredEpoch + 1 }]);
     }
   });
@@ -2093,7 +2100,7 @@ describe("merge verification engine", () => {
         },
       };
       await expect(
-        store.transaction(() => handler(commit)(ctx, { request })),
+        store.transaction(() => fn.invoke(commit, ctx, { request })),
         invalid.name,
       ).rejects.toThrow(invalid.error);
       expect([store.table("lineages"), store.table("fields"), store.table("mutations")]).toEqual([
@@ -2123,10 +2130,10 @@ describe("merge verification engine", () => {
     const store = database({ lineages: [lineage] });
     const address = { table: fixture.table, rowId: fixture.rowId, field: fixture.field };
     await expect(
-      lineageEnsure({ db: store.db } as never, address, fixture.restoredEpoch - 1),
+      lineageEnsure(forged({ db: store.db }), address, fixture.restoredEpoch - 1),
     ).rejects.toThrow("cannot go backwards");
     await expect(
-      lineageEnsure({ db: store.db } as never, address, Number.MAX_SAFE_INTEGER + 1),
+      lineageEnsure(forged({ db: store.db }), address, Number.MAX_SAFE_INTEGER + 1),
     ).rejects.toThrow("epoch is invalid");
     expect(store.table("lineages")).toEqual([lineage]);
     expect(store.patched).toEqual([]);
@@ -2141,7 +2148,7 @@ describe("merge verification engine", () => {
         intent: { op: "initialize", value: {} },
       }),
     ]);
-    expect(settlement.merge.map((entry) => entry.effectId)).toEqual(["effect:1"]);
+    expect(pluck(at(settlement, "merge"), "effectId")).toEqual(["effect:1"]);
     expect(engines.created).toEqual(["field"]);
   });
 
@@ -2179,7 +2186,7 @@ describe("merge verification engine", () => {
         intent: { op: "splice", index: 0, delete: 0, insert: "hi" },
       }),
     ]);
-    expect(settlement.merge.map((entry) => entry.effectId)).toEqual(["effect:1", "effect:2"]);
+    expect(pluck(at(settlement, "merge"), "effectId")).toEqual(["effect:1", "effect:2"]);
     expect(engines.created).toEqual(["field"]);
   });
 
@@ -2192,10 +2199,10 @@ describe("merge verification engine", () => {
       actorId: "00000000000000000000000000000042",
       counter: 0n,
     });
-    const settlement = await handler<{ merge: Array<{ effectId: string }> }>(commit)(ctx, {
+    const settlement = await fn.invoke(commit, ctx, {
       request: commitRequest([effect]),
     });
-    expect(settlement.merge).toEqual([
+    expect(at(settlement, "merge")).toEqual([
       expect.objectContaining({ effectId: "effect:1", hash: effect.hash }),
     ]);
     expect(engines.created).toEqual([]);
@@ -2220,10 +2227,10 @@ describe("merge verification engine", () => {
       context: [{ actorId: "00000000000000000000000000000042", counter: 0n, height: 1n }],
     });
     await expect(
-      handler(commit)(commitContext(store), { request: commitRequest([effect]) }),
+      fn.invoke(commit, commitContext(store), { request: commitRequest([effect]) }),
     ).rejects.toSatisfy(
       (error: unknown) =>
-        error instanceof ConvexError && (error.data as { code: string }).code === "EMBEDDED_REBASE",
+        error instanceof ConvexError && at(error.data, "code") === "EMBEDDED_REBASE",
     );
     expect(store.table("groups")).toEqual([]);
   });
@@ -2231,7 +2238,7 @@ describe("merge verification engine", () => {
   test("refuses a structural update whose context claims a height the field did not place", async () => {
     const store = database({});
     const ctx = commitContext(store);
-    await handler(commit)(ctx, {
+    await fn.invoke(commit, ctx, {
       request: commitRequest([
         await structuralEffect({
           effectId: "effect:1",
@@ -2242,7 +2249,7 @@ describe("merge verification engine", () => {
     });
     store.beginCommit();
     await expect(
-      handler(commit)(ctx, {
+      fn.invoke(commit, ctx, {
         request: {
           ...commitRequest([
             await structuralEffect({
@@ -2270,7 +2277,7 @@ describe("merge verification engine", () => {
   test("places a structural update above the groups it stands on and pages it after them", async () => {
     const store = database({});
     const ctx = commitContext(store);
-    await handler(commit)(ctx, {
+    await fn.invoke(commit, ctx, {
       request: commitRequest([
         await structuralEffect({
           effectId: "effect:1",
@@ -2281,7 +2288,7 @@ describe("merge verification engine", () => {
     });
     const first = store.commitTs();
     store.beginCommit();
-    await handler(commit)(ctx, {
+    await fn.invoke(commit, ctx, {
       request: {
         ...commitRequest([
           await structuralEffect({
@@ -2307,10 +2314,7 @@ describe("merge verification engine", () => {
       ["00000000000000000000000000000042:0", 1n],
       ["00000000000000000000000000000043:0", 2n],
     ]);
-    const page = await handler<{
-      effects: Array<{ effectId: string; cursor: string }>;
-      isDone: boolean;
-    }>(causalRead)(ctx, {
+    const page = await fn.invoke(causalRead, ctx, {
       table: "documents",
       rowId: "documents:1",
       field: "body",
@@ -2318,13 +2322,13 @@ describe("merge verification engine", () => {
       cursor: first.toString().padStart(20, "0"),
     });
     expect(page).toMatchObject({ effects: [{ effectId: "effect:2" }], isDone: true });
-    expect(page.effects[0]!.cursor > first.toString().padStart(20, "0")).toBe(true);
+    expect(text(at(page, "effects", 0, "cursor")) > first.toString().padStart(20, "0")).toBe(true);
   });
 
   test("keeps the effects one commit applied to a field together at one cursor", async () => {
     const store = database({});
     const ctx = commitContext(store);
-    await handler(commit)(ctx, {
+    await fn.invoke(commit, ctx, {
       request: commitRequest([
         await structuralEffect({
           effectId: "effect:a",
@@ -2346,7 +2350,7 @@ describe("merge verification engine", () => {
       ["effect:b", store.commitTs(), 1],
     ]);
     await expect(
-      handler(causalRead)(ctx, {
+      fn.invoke(causalRead, ctx, {
         table: "documents",
         rowId: "documents:1",
         field: "body",
@@ -2367,7 +2371,7 @@ describe("merge verification engine", () => {
       effect: CommitEffect,
       witnesses: unknown[] = [],
     ) =>
-      await handler<{ merge: Array<{ effectId: string }> }>(commit)(ctx, {
+      await fn.invoke(commit, ctx, {
         request: {
           ...commitRequest([effect], witnesses),
           replicaId,
@@ -2414,7 +2418,7 @@ describe("merge verification engine", () => {
       }),
       genesis,
     );
-    expect(spliced.merge.map((entry) => entry.effectId)).toEqual(["effect:2"]);
+    expect(pluck(at(spliced, "merge"), "effectId")).toEqual(["effect:2"]);
 
     // Its own unsettled splice is in the tail too, and is likewise part of the base it read.
     const again = await commitOne(
@@ -2429,7 +2433,7 @@ describe("merge verification engine", () => {
       }),
       genesis,
     );
-    expect(again.merge.map((entry) => entry.effectId)).toEqual(["effect:3"]);
+    expect(pluck(at(again, "merge"), "effectId")).toEqual(["effect:3"]);
 
     // A second device appends without a witness of its own; its effect is foreign to the first.
     await commitOne(
@@ -2468,7 +2472,7 @@ describe("merge verification engine", () => {
       genesis: true,
     }));
     await expect(
-      handler(commit)(commitContext(), { request: commitRequest([], witnesses) }),
+      fn.invoke(commit, commitContext(), { request: commitRequest([], witnesses) }),
     ).rejects.toThrow("Embedded commit accepts at most 8192 merge witnesses");
   });
 });
@@ -2546,12 +2550,13 @@ describe("merge fold", () => {
       meta: transactionMeta(8 * 1024 * 1024),
     };
     const dispatch = async (reference: unknown, args: unknown) => {
-      const name = getFunctionName(reference as never);
-      if (name === "protocol:foldRead") return await handler(foldRead)(inner, args);
-      if (name === "protocol:foldWrite") return await handler(foldWrite)(inner, args);
+      const name = text(path(reference));
+      if (name === "protocol:foldRead") return await fn.invoke(foldRead, inner, args);
+      if (name === "protocol:foldWrite") return await fn.invoke(foldWrite, inner, args);
       throw new Error(`Unexpected function ${name}.`);
     };
-    await handler(foldAction)(
+    await fn.invoke(
+      foldAction,
       { runQuery: dispatch, runMutation: dispatch },
       { fieldId: FIELD_ID, epoch: 1 },
     );
@@ -2565,7 +2570,7 @@ describe("merge fold", () => {
       ...commitContext(store),
       scheduler: {
         runAfter: async (delay: number, reference: unknown, args: unknown) => {
-          scheduled.push([delay, getFunctionName(reference as never), args]);
+          scheduled.push([delay, text(path(reference)), args]);
         },
       },
     };
@@ -2573,7 +2578,7 @@ describe("merge fold", () => {
     let context: Array<{ actorId: string; counter: bigint; height: bigint }> = [];
     for (let counter = 0n; counter < 16n; counter += 1n) {
       store.beginCommit();
-      await handler(commit)(ctx, {
+      await fn.invoke(commit, ctx, {
         request: {
           ...commitRequest([
             await structuralEffect({
@@ -2597,7 +2602,7 @@ describe("merge fold", () => {
       });
       context = [{ actorId: actor, counter, height: counter + 1n }];
     }
-    const fieldId = store.table("fields")[0]!._id;
+    const fieldId = first(store.table("fields"))._id;
     expect(scheduled).toEqual([[0, "protocol:fold", { fieldId, epoch: 0 }]]);
   });
 
@@ -2626,9 +2631,9 @@ describe("merge fold", () => {
     expect(engines.clocks.slice(seeded), "the seeded checkpoint carried no clock").toEqual([
       undefined,
     ]);
-    const stored = folded?.clock as ArrayBuffer | undefined;
+    const stored = folded?.clock;
     expect(stored).toBeInstanceOf(ArrayBuffer);
-    expect(JSON.parse(new TextDecoder().decode(stored))).toEqual({
+    expect(JSON.parse(new TextDecoder().decode(buffer(stored)))).toEqual({
       epoch: "0",
       usable: true,
       root: "",
@@ -2641,11 +2646,11 @@ describe("merge fold", () => {
     const store = await fold();
     const [blobId] = store
       .table("checkpoints")
-      .map((row) => row.blobId as string | undefined)
+      .map((row) => row.blobId)
       .filter(Boolean);
     const [chunk] = store.table("chunks").filter((row) => row.blobId === blobId);
 
-    expect(new Uint8Array(chunk?.bytes as ArrayBuffer)[0]).toBe(5);
+    expect(new Uint8Array(buffer(chunk?.bytes))[0]).toBe(5);
   });
 
   test("carries the newest folded effect's cursor as the new causal boundary", async () => {
@@ -2670,7 +2675,7 @@ describe("merge fold", () => {
       db: { ...store.db, vars: { commitTs: commitTsPlaceholder }, replace: async () => undefined },
       meta: transactionMeta(8 * 1024 * 1024),
     };
-    await handler(foldWrite)(inner, {
+    await fn.invoke(foldWrite, inner, {
       fieldId: FIELD_ID,
       epoch: 1,
       throughCursor: 104n,
