@@ -9,11 +9,12 @@ use super::{dispatch::mutation_push_response, RemoteDriver};
 use crate::codec;
 use crate::{
     store::{RemoteClock, RemoteStore},
-    tick::RemoteMutationSettlementProducer,
     transport::RemoteTransport,
     upload::RemoteUploader,
-    RemoteError, RemoteMutationCause, RemoteResult, RemoteTick,
+    RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
+    RemoteResult, RemoteTick,
 };
+use storage::PushResponse;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum AuthoritativeLocalAddress {
@@ -33,10 +34,6 @@ where
     /// count conflicts, and drain the settled envelope from the durable queue by `op_id`. LWW is
     /// demoted to pull-adoption order (e1 §8) — the server verdict is authoritative here, and the
     /// pull response delivers the authoritative rows the client converges on.
-    #[allow(
-        clippy::too_many_lines,
-        reason = "one server verdict must settle IDs, schedules, uploads, revisions, and the envelope atomically"
-    )]
     pub(super) fn complete_remote_push(
         &mut self,
         envelope: &PushEnvelope,
@@ -45,17 +42,8 @@ where
         hosted_ms: u64,
         committed_at: Option<f64>,
     ) -> RemoteResult<(RemoteTick, PushOutcome)> {
-        let mut tick = RemoteTick::default();
         let response = mutation_push_response(envelope, result)?;
-        let response_outcome = response.outcome();
-        let queued = self.read_queued_envelope()?.ok_or_else(|| {
-            RemoteError::Protocol("remote push settlement lost its queued envelope".to_owned())
-        })?;
-        if queued.mutation_id != envelope.mutation_id || queued.commit_seq != envelope.commit_seq {
-            return Err(RemoteError::Protocol(
-                "remote push settlement is not at the durable queue front".to_owned(),
-            ));
-        }
+        let queued = self.queued_front(envelope, "settlement")?;
         if response.mutation_id != envelope.mutation_id {
             return Err(RemoteError::Protocol(
                 "remote push settlement mutation ID does not match its queued envelope".to_owned(),
@@ -71,27 +59,11 @@ where
             .collect();
         validate_upload_settlement(&queued, &response)?;
         let revisions = self.validate_revision_settlement(&queued, &response)?;
-        let now = self.clock.now_ms()?;
-        if response_outcome == PushOutcome::Rebase {
-            tick.push_rebases += 1;
-            let key = (envelope.mutation_id.clone(), envelope.commit_seq);
-            if self.replay_rebase_retried.as_ref() == Some(&key) {
-                self.replay_rebase_retried = None;
-                let cause = RemoteMutationCause::new(
-                    None,
-                    "Replay was rebased twice against a merge witness that kept moving, so it was retired without applying. Its local after-image is retained as a revision.",
-                );
-                let retired =
-                    self.reject_remote_push(envelope, Some(&cause), result_tick, hosted_ms)?;
-                tick.merge(retired);
-                return Ok((tick, PushOutcome::Rejected));
-            }
-            self.replay_rebase_retried = Some(key);
-            self.wait_for_rebase_remote_write();
-            tick.merge(result_tick);
-            return Ok((tick, response_outcome));
-        }
+        let Some(settled_outcome) = RemoteMutationOutcome::settled(response.verdict) else {
+            return self.rebase_remote_push(envelope, result_tick, hosted_ms);
+        };
         self.replay_rebase_retried = None;
+        let response_outcome = response.outcome();
         let cause = response.reason.as_deref().map(|reason| {
             let code = match response.verdict {
                 storage::PushVerdict::Rejected(code) => Some(code.as_str()),
@@ -99,120 +71,29 @@ where
             };
             RemoteMutationCause::new(code, reason)
         });
-        if cause.is_some() && tick.push_error.is_none() {
-            tick.push_error = cause.as_ref().map(RemoteMutationCause::describe);
-        }
-        let producer = RemoteMutationSettlementProducer::new(
-            &envelope.mutation_id,
-            &envelope.function,
-            response.verdict,
-        )
-        .expect("non-rebase push verdict produces a terminal settlement")
-        .cause(cause)
-        .hosted_ms(hosted_ms);
+        let mut tick = RemoteTick {
+            push_error: cause.as_ref().map(RemoteMutationCause::describe),
+            ..RemoteTick::default()
+        };
+        let now = self.clock.now_ms()?;
         let projections =
             self.authoritative_projections(&queued, envelope, &response, now, committed_at)?;
-        let merge = if response_outcome == PushOutcome::Applied {
-            if response.merge.len() != envelope.merge.len()
-                || envelope.merge.len() != queued.merge.len()
-            {
-                return Err(RemoteError::Protocol(
-                    "applied settlement merge acknowledgements do not match the envelope"
-                        .to_owned(),
-                ));
-            }
-            response
-                .merge
-                .iter()
-                .zip(&envelope.merge)
-                .zip(&queued.merge)
-                .map(|((settled, prepared), local)| {
-                    if prepared.table != local.table
-                        || prepared.field != local.field
-                        || prepared.kind != local.kind
-                        || prepared.payload != local.payload
-                        || prepared.effect_id != local.effect_id
-                        || prepared.hash != local.hash
-                        || settled.effect_id != prepared.effect_id
-                        || settled.table != prepared.table
-                        || settled.row_id != prepared.row_id
-                        || settled.field != prepared.field
-                        || settled.kind != prepared.kind
-                        || settled.hash != prepared.hash
-                    {
-                        return Err(RemoteError::Protocol(
-                            "applied settlement merge acknowledgement changed identity".to_owned(),
-                        ));
-                    }
-                    Ok(storage::MergeRemoteWrite {
-                        table: local.table.clone(),
-                        id: local.row_id.clone(),
-                        field: local.field.clone(),
-                        kind: local.kind,
-                        effect_id: local.effect_id.clone(),
-                        payload: prepared.payload.clone(),
-                        hash: prepared.hash.clone(),
-                    })
-                })
-                .collect::<RemoteResult<Vec<_>>>()?
-        } else {
-            if !response.merge.is_empty() {
-                return Err(RemoteError::Protocol(
-                    "non-applied settlement carried merge acknowledgements".to_owned(),
-                ));
-            }
-            Vec::new()
-        };
         let outcome = match response_outcome {
             PushOutcome::Applied => storage::RemoteSettlementOutcome::Applied {
                 ids,
                 schedules,
                 projections,
-                merge,
+                merge: applied_merge_writes(&queued, envelope, &response)?,
             },
             PushOutcome::Conflict | PushOutcome::Rejected => {
-                storage::RemoteSettlementOutcome::Rejected {
-                    schedules: queued.local_schedule_ids.clone(),
-                    targets: rejected_write_targets(&queued)
-                        .into_iter()
-                        .map(|(table, local_document_id)| {
-                            let key = (table.clone(), local_document_id.clone());
-                            let server_rev_id = revisions.get(&key).cloned();
-                            storage::RemoteRowTarget {
-                                retain: rejected_target_should_retain(
-                                    &queued,
-                                    &revisions,
-                                    &key,
-                                    matches!(response_outcome, PushOutcome::Rejected),
-                                ),
-                                server_rev_id,
-                                table,
-                                local_document_id,
-                            }
-                    })
-                        .collect(),
-                    projections,
-                    merge: (!queued.merge.is_empty()).then(|| storage::MergeRejection {
-                        code: if response_outcome == PushOutcome::Conflict {
-                            storage::MergeGroupRejectionCode::IdentityConflict
-                        } else {
-                            storage::MergeGroupRejectionCode::BundleRejected
-                        },
-                        cause: storage::MergeRecoveryCause {
-                            code: None,
-                            message: if response_outcome == PushOutcome::Conflict {
-                                "Hosted mutation rejected the authored merge group because its identity conflicted."
-                            } else {
-                                "Hosted mutation rejected the authored merge group."
-                            }
-                            .to_owned(),
-                        },
-                    }),
+                if !response.merge.is_empty() {
+                    return Err(RemoteError::Protocol(
+                        "non-applied settlement carried merge acknowledgements".to_owned(),
+                    ));
                 }
+                rejected_outcome(&queued, &revisions, response_outcome, projections)
             }
-            PushOutcome::Rebase => {
-                unreachable!("rebase settlements return before local settlement")
-            }
+            PushOutcome::Rebase => unreachable!("a rebase verdict never settles"),
         };
         let settled = self
             .store
@@ -222,14 +103,6 @@ where
                 now_ms: now,
                 outcome,
             })?;
-        tick.rows_applied += settled.projection.committed.len();
-        for commit in settled.projection.committed {
-            for table in commit.changed_tables {
-                if !tick.changed_tables.contains(&table) {
-                    tick.changed_tables.push(table);
-                }
-            }
-        }
         match response_outcome {
             PushOutcome::Applied => {
                 tick.push_accepted += 1;
@@ -237,16 +110,47 @@ where
             }
             PushOutcome::Conflict => tick.push_conflicts += 1,
             PushOutcome::Rejected => tick.push_failed += 1,
-            PushOutcome::Rebase => unreachable!("rebase returned before settlement"),
+            PushOutcome::Rebase => unreachable!("a rebase verdict never settles"),
         }
-        let retained_revisions = settled.projection.reroots;
-        if !retained_revisions.is_empty() {
-            tick.retained_revisions
-                .extend(retained_revisions.iter().cloned());
-        }
-        tick.settlements.push(producer.complete(retained_revisions));
+        let retained = absorb_settlement(&mut tick, settled);
+        tick.settlements.push(RemoteMutationSettlement::new(
+            &envelope.mutation_id,
+            &envelope.function,
+            settled_outcome,
+            cause,
+            hosted_ms,
+            retained,
+        ));
         tick.merge(result_tick);
         Ok((tick, response_outcome))
+    }
+
+    /// A rebase verdict retains the envelope at the queue front for one catch-up; a second rebase
+    /// of the same envelope retires it instead.
+    fn rebase_remote_push(
+        &mut self,
+        envelope: &PushEnvelope,
+        result_tick: RemoteTick,
+        hosted_ms: u64,
+    ) -> RemoteResult<(RemoteTick, PushOutcome)> {
+        let mut tick = RemoteTick {
+            push_rebases: 1,
+            ..RemoteTick::default()
+        };
+        let key = (envelope.mutation_id.clone(), envelope.commit_seq);
+        if self.replay_rebase_retried.as_ref() == Some(&key) {
+            self.replay_rebase_retried = None;
+            let cause = RemoteMutationCause::new(
+                None,
+                "Replay was rebased twice against a merge witness that kept moving, so it was retired without applying. Its local after-image is retained as a revision.",
+            );
+            tick.merge(self.reject_remote_push(envelope, Some(&cause), result_tick, hosted_ms)?);
+            return Ok((tick, PushOutcome::Rejected));
+        }
+        self.replay_rebase_retried = Some(key);
+        self.wait_for_rebase_remote_write();
+        tick.merge(result_tick);
+        Ok((tick, PushOutcome::Rebase))
     }
 
     /// Reject one durable replay whose target function produced a terminal Convex application
@@ -258,30 +162,14 @@ where
     /// shape, which stays closed to `code` alone. It rides only on this tick, bounded by
     /// [`RemoteMutationCause`], because `EMBEDDED_REJECTED` alone cannot distinguish the several
     /// conditions that reach here.
-    fn reject_remote_push(
+    pub(super) fn reject_remote_push(
         &mut self,
         envelope: &PushEnvelope,
         cause: Option<&RemoteMutationCause>,
         result_tick: RemoteTick,
         hosted_ms: u64,
     ) -> RemoteResult<RemoteTick> {
-        let queued = self.read_queued_envelope()?.ok_or_else(|| {
-            RemoteError::Protocol("remote push rejection lost its queued envelope".to_owned())
-        })?;
-        if queued.mutation_id != envelope.mutation_id || queued.commit_seq != envelope.commit_seq {
-            return Err(RemoteError::Protocol(
-                "remote push rejection is not at the durable queue front".to_owned(),
-            ));
-        }
-        let described = cause.map(RemoteMutationCause::describe);
-        let producer = RemoteMutationSettlementProducer::new(
-            &envelope.mutation_id,
-            &envelope.function,
-            storage::PushVerdict::Rejected(storage::RejectionCode::Rejected),
-        )
-        .expect("a rejected replay is terminal")
-        .cause(cause.cloned())
-        .hosted_ms(hosted_ms);
+        let queued = self.queued_front(envelope, "rejection")?;
         let settled = self
             .store
             .remote_settlement_write(&storage::RemoteSettlementWrite {
@@ -319,25 +207,33 @@ where
                 },
             })?;
         let mut tick = result_tick;
-        tick.rows_applied += settled.projection.committed.len();
-        for commit in settled.projection.committed {
-            for table in commit.changed_tables {
-                if !tick.changed_tables.contains(&table) {
-                    tick.changed_tables.push(table);
-                }
-            }
-        }
-        let retained_revisions = settled.projection.reroots;
-        if !retained_revisions.is_empty() {
-            tick.retained_revisions
-                .extend(retained_revisions.iter().cloned());
-        }
+        let retained = absorb_settlement(&mut tick, settled);
         tick.push_failed += 1;
         if tick.push_error.is_none() {
-            tick.push_error = described;
+            tick.push_error = cause.map(RemoteMutationCause::describe);
         }
-        tick.settlements.push(producer.complete(retained_revisions));
+        tick.settlements.push(RemoteMutationSettlement::new(
+            &envelope.mutation_id,
+            &envelope.function,
+            RemoteMutationOutcome::Rejected(storage::RejectionCode::Rejected),
+            cause.cloned(),
+            hosted_ms,
+            retained,
+        ));
         Ok(tick)
+    }
+
+    /// The durable queue front, which a verdict for `envelope` must still be.
+    fn queued_front(&self, envelope: &PushEnvelope, what: &str) -> RemoteResult<PushEnvelope> {
+        let queued = self.read_queued_envelope()?.ok_or_else(|| {
+            RemoteError::Protocol(format!("remote push {what} lost its queued envelope"))
+        })?;
+        if queued.mutation_id != envelope.mutation_id || queued.commit_seq != envelope.commit_seq {
+            return Err(RemoteError::Protocol(format!(
+                "remote push {what} is not at the durable queue front"
+            )));
+        }
+        Ok(queued)
     }
 
     pub(super) fn authoritative_projections(
@@ -439,35 +335,21 @@ where
         if let Some(local_id) = self.authoritative_hosted_local_id(queued, table, server_id)? {
             return Ok(AuthoritativeLocalAddress::Matched(local_id));
         }
-        let structural =
-            Self::authoritative_structural_local_ids(queued, prepared, table, server_id);
-        if structural.len() == 1 {
-            return Ok(AuthoritativeLocalAddress::Matched(
-                structural
-                    .into_iter()
-                    .next()
-                    .expect("one structural address"),
-            ));
-        }
-        if structural.len() > 1 {
-            return Err(RemoteError::Protocol(
-                "authoritative row has ambiguous local addresses".to_owned(),
-            ));
+        if let Some(local_id) = sole(
+            Self::authoritative_structural_local_ids(queued, prepared, table, server_id),
+            "authoritative row has ambiguous local addresses",
+        )? {
+            return Ok(AuthoritativeLocalAddress::Matched(local_id));
         }
         // A cached hosted settlement can outlive the prepared after-image that originally named
         // the row (for example, an older runtime omitted an unresolved image while still sending
         // the mutation). A single durable address for this table is still unambiguous. Do not guess
         // when the envelope touched more than one possible row.
-        let durable = Self::authoritative_durable_local_ids(queued, table);
-        if durable.len() == 1 {
-            return Ok(AuthoritativeLocalAddress::SoleDurable(
-                durable.into_iter().next().expect("one durable address"),
-            ));
-        }
-        if durable.len() > 1 {
-            return Err(RemoteError::Protocol(
-                "authoritative row has ambiguous durable local addresses".to_owned(),
-            ));
+        if let Some(local_id) = sole(
+            Self::authoritative_durable_local_ids(queued, table),
+            "authoritative row has ambiguous durable local addresses",
+        )? {
+            return Ok(AuthoritativeLocalAddress::SoleDurable(local_id));
         }
         // No durable local address survived. The hosted mutation is already terminal, so adopt this
         // row exactly like an ordinary pull: passing the hosted id as the proposed address makes the
@@ -676,6 +558,124 @@ where
         }
         Ok(settled)
     }
+}
+
+/// The one address a candidate set names, `None` for an empty set, and an error for several.
+fn sole(candidates: BTreeSet<String>, ambiguous: &str) -> RemoteResult<Option<String>> {
+    let mut candidates = candidates.into_iter();
+    match (candidates.next(), candidates.next()) {
+        (Some(only), None) => Ok(Some(only)),
+        (Some(_), Some(_)) => Err(RemoteError::Protocol(ambiguous.to_owned())),
+        (None, _) => Ok(None),
+    }
+}
+
+/// The merge writes an applied settlement acknowledges, each checked against the envelope that
+/// was sent and the one that is queued.
+fn applied_merge_writes(
+    queued: &PushEnvelope,
+    prepared: &PushEnvelope,
+    response: &PushResponse,
+) -> RemoteResult<Vec<storage::MergeRemoteWrite>> {
+    if response.merge.len() != prepared.merge.len() || prepared.merge.len() != queued.merge.len() {
+        return Err(RemoteError::Protocol(
+            "applied settlement merge acknowledgements do not match the envelope".to_owned(),
+        ));
+    }
+    response
+        .merge
+        .iter()
+        .zip(&prepared.merge)
+        .zip(&queued.merge)
+        .map(|((settled, prepared), local)| {
+            if prepared.table != local.table
+                || prepared.field != local.field
+                || prepared.kind != local.kind
+                || prepared.payload != local.payload
+                || prepared.effect_id != local.effect_id
+                || prepared.hash != local.hash
+                || settled.effect_id != prepared.effect_id
+                || settled.table != prepared.table
+                || settled.row_id != prepared.row_id
+                || settled.field != prepared.field
+                || settled.kind != prepared.kind
+                || settled.hash != prepared.hash
+            {
+                return Err(RemoteError::Protocol(
+                    "applied settlement merge acknowledgement changed identity".to_owned(),
+                ));
+            }
+            Ok(storage::MergeRemoteWrite {
+                table: local.table.clone(),
+                id: local.row_id.clone(),
+                field: local.field.clone(),
+                kind: local.kind,
+                effect_id: local.effect_id.clone(),
+                payload: prepared.payload.clone(),
+                hash: prepared.hash.clone(),
+            })
+        })
+        .collect()
+}
+
+fn rejected_outcome(
+    queued: &PushEnvelope,
+    revisions: &BTreeMap<(String, String), String>,
+    outcome: PushOutcome,
+    projections: Vec<AuthoritativeRow>,
+) -> storage::RemoteSettlementOutcome {
+    let conflict = outcome == PushOutcome::Conflict;
+    storage::RemoteSettlementOutcome::Rejected {
+        schedules: queued.local_schedule_ids.clone(),
+        targets: rejected_write_targets(queued)
+            .into_iter()
+            .map(|(table, local_document_id)| {
+                let key = (table.clone(), local_document_id.clone());
+                storage::RemoteRowTarget {
+                    retain: rejected_target_should_retain(queued, revisions, &key, !conflict),
+                    server_rev_id: revisions.get(&key).cloned(),
+                    table,
+                    local_document_id,
+                }
+            })
+            .collect(),
+        projections,
+        merge: (!queued.merge.is_empty()).then(|| storage::MergeRejection {
+            code: if conflict {
+                storage::MergeGroupRejectionCode::IdentityConflict
+            } else {
+                storage::MergeGroupRejectionCode::BundleRejected
+            },
+            cause: storage::MergeRecoveryCause {
+                code: None,
+                message: if conflict {
+                    "Hosted mutation rejected the authored merge group because its identity conflicted."
+                } else {
+                    "Hosted mutation rejected the authored merge group."
+                }
+                .to_owned(),
+            },
+        }),
+    }
+}
+
+/// Fold what a settlement write committed into the tick; the revisions it retained are returned
+/// for the settlement record.
+fn absorb_settlement(
+    tick: &mut RemoteTick,
+    settled: storage::RemoteSettlementWriteResult,
+) -> Vec<storage::RetainedRevision> {
+    tick.rows_applied += settled.projection.committed.len();
+    for commit in settled.projection.committed {
+        for table in commit.changed_tables {
+            if !tick.changed_tables.contains(&table) {
+                tick.changed_tables.push(table);
+            }
+        }
+    }
+    let retained = settled.projection.reroots;
+    tick.retained_revisions.extend(retained.iter().cloned());
+    retained
 }
 
 fn validate_insert_settlement(

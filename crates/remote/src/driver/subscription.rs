@@ -518,17 +518,18 @@ where
             if self.pull_change_is_settled(change, row)? {
                 continue;
             }
-            projections.push(pull_projection_record(
-                row.table.clone(),
-                row.id.clone(),
-                pull_change_hash(row),
-                change.plain_hash.clone(),
-                row.row.clone(),
-                change.rev.clone(),
-                None,
-                authoritative_at,
-                pulled_at,
-            ));
+            projections.push(AuthoritativeRow {
+                table: row.table.clone(),
+                server_document_id: row.id.clone(),
+                projection_hash: pull_change_hash(row),
+                plain_hash: change.plain_hash.clone(),
+                row: row.row.clone(),
+                current_root_id: change.rev.clone(),
+                current_node_id: None,
+                local_document_id: None,
+                logical_clock: authoritative_at,
+                received_time: pulled_at,
+            });
         }
         let merge_changes = merge
             .into_iter()
@@ -872,31 +873,5 @@ fn remote_member(member: pull::PullMember) -> storage::RemoteMember {
     storage::RemoteMember {
         table: member.table,
         server_document_id: member.id,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn pull_projection_record(
-    table: String,
-    server_document_id: String,
-    projection_hash: String,
-    plain_hash: String,
-    row: Option<String>,
-    current_root_id: Option<String>,
-    current_node_id: Option<String>,
-    logical_clock: Option<f64>,
-    received_time: i64,
-) -> AuthoritativeRow {
-    AuthoritativeRow {
-        current_node_id,
-        current_root_id,
-        local_document_id: None,
-        logical_clock,
-        plain_hash,
-        projection_hash,
-        received_time,
-        row,
-        server_document_id,
-        table,
     }
 }

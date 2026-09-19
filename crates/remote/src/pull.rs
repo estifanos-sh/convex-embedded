@@ -178,16 +178,7 @@ pub fn live_args(
     pull_fn: &str,
     pull_args: &serde_json::Value,
 ) -> RemoteResult<ConvexArgs> {
-    let request = BTreeMap::from([
-        ("kind".to_owned(), Value::String("live".to_owned())),
-        ("functionName".to_owned(), Value::String(pull_fn.to_owned())),
-        ("args".to_owned(), json_to_convex(pull_args)?),
-        ("runtime".to_owned(), encode_runtime(runtime)),
-    ]);
-    Ok(BTreeMap::from([(
-        "request".to_owned(),
-        Value::Object(request),
-    )]))
+    request("live", runtime, pull_fn, pull_args, [])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -202,28 +193,20 @@ pub fn checkpoint_args(
     epoch: i64,
     cursor: Option<&str>,
 ) -> RemoteResult<ConvexArgs> {
-    let request = BTreeMap::from([
-        ("kind".to_owned(), Value::String("checkpoint".to_owned())),
-        ("functionName".to_owned(), Value::String(pull_fn.to_owned())),
-        ("args".to_owned(), json_to_convex(pull_args)?),
-        ("runtime".to_owned(), encode_runtime(runtime)),
-        ("table".to_owned(), Value::String(table.to_owned())),
-        ("rowId".to_owned(), Value::String(row_id.to_owned())),
-        ("field".to_owned(), Value::String(field.to_owned())),
-        (
-            "checkpointId".to_owned(),
-            Value::String(checkpoint_id.to_owned()),
-        ),
-        ("epoch".to_owned(), Value::Float64(epoch as f64)),
-        (
-            "cursor".to_owned(),
-            cursor.map_or(Value::Null, |value| Value::String(value.to_owned())),
-        ),
-    ]);
-    Ok(BTreeMap::from([(
-        "request".to_owned(),
-        Value::Object(request),
-    )]))
+    request(
+        "checkpoint",
+        runtime,
+        pull_fn,
+        pull_args,
+        [
+            ("table", Value::String(table.to_owned())),
+            ("rowId", Value::String(row_id.to_owned())),
+            ("field", Value::String(field.to_owned())),
+            ("checkpointId", Value::String(checkpoint_id.to_owned())),
+            ("epoch", Value::Float64(epoch as f64)),
+            ("cursor", optional_string(cursor)),
+        ],
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -237,24 +220,19 @@ pub fn causal_args(
     epoch: i64,
     cursor: Option<&str>,
 ) -> RemoteResult<ConvexArgs> {
-    let request = BTreeMap::from([
-        ("kind".to_owned(), Value::String("causal".to_owned())),
-        ("functionName".to_owned(), Value::String(pull_fn.to_owned())),
-        ("args".to_owned(), json_to_convex(pull_args)?),
-        ("runtime".to_owned(), encode_runtime(runtime)),
-        ("table".to_owned(), Value::String(table.to_owned())),
-        ("rowId".to_owned(), Value::String(row_id.to_owned())),
-        ("field".to_owned(), Value::String(field.to_owned())),
-        ("epoch".to_owned(), Value::Float64(epoch as f64)),
-        (
-            "cursor".to_owned(),
-            cursor.map_or(Value::Null, |value| Value::String(value.to_owned())),
-        ),
-    ]);
-    Ok(BTreeMap::from([(
-        "request".to_owned(),
-        Value::Object(request),
-    )]))
+    request(
+        "causal",
+        runtime,
+        pull_fn,
+        pull_args,
+        [
+            ("table", Value::String(table.to_owned())),
+            ("rowId", Value::String(row_id.to_owned())),
+            ("field", Value::String(field.to_owned())),
+            ("epoch", Value::Float64(epoch as f64)),
+            ("cursor", optional_string(cursor)),
+        ],
+    )
 }
 
 pub fn cursor_args(
@@ -265,22 +243,46 @@ pub fn cursor_args(
     boundary: &serde_json::Value,
     cursor: Option<&str>,
 ) -> RemoteResult<ConvexArgs> {
-    let request = BTreeMap::from([
-        ("kind".to_owned(), Value::String("cursor".to_owned())),
+    request(
+        "cursor",
+        runtime,
+        pull_fn,
+        pull_args,
+        [
+            ("path", Value::String(path.to_owned())),
+            ("boundary", json_to_convex(boundary)?),
+            ("cursor", optional_string(cursor)),
+        ],
+    )
+}
+
+/// One `embedded:pull` request of `kind` against the app query `pull_fn(pull_args)`.
+fn request(
+    kind: &str,
+    runtime: &RuntimeWireIdentity,
+    pull_fn: &str,
+    pull_args: &serde_json::Value,
+    fields: impl IntoIterator<Item = (&'static str, Value)>,
+) -> RemoteResult<ConvexArgs> {
+    let mut request = BTreeMap::from([
+        ("kind".to_owned(), Value::String(kind.to_owned())),
         ("functionName".to_owned(), Value::String(pull_fn.to_owned())),
         ("args".to_owned(), json_to_convex(pull_args)?),
         ("runtime".to_owned(), encode_runtime(runtime)),
-        ("path".to_owned(), Value::String(path.to_owned())),
-        ("boundary".to_owned(), json_to_convex(boundary)?),
-        (
-            "cursor".to_owned(),
-            cursor.map_or(Value::Null, |value| Value::String(value.to_owned())),
-        ),
     ]);
+    request.extend(
+        fields
+            .into_iter()
+            .map(|(name, value)| (name.to_owned(), value)),
+    );
     Ok(BTreeMap::from([(
         "request".to_owned(),
         Value::Object(request),
     )]))
+}
+
+fn optional_string(value: Option<&str>) -> Value {
+    value.map_or(Value::Null, |value| Value::String(value.to_owned()))
 }
 
 fn encode_runtime(runtime: &RuntimeWireIdentity) -> Value {

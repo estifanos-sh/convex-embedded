@@ -57,14 +57,16 @@ where
     }
 
     pub(super) fn progress_settlement_write(&mut self) -> RemoteResult<()> {
-        let Some(inflight) = self.inflight_progress.as_mut() else {
+        let Some(mut inflight) = self.inflight_progress.take() else {
             return Ok(());
         };
         let result = match inflight.result.try_recv() {
             Ok(result) => result,
-            Err(oneshot::error::TryRecvError::Empty) => return Ok(()),
+            Err(oneshot::error::TryRecvError::Empty) => {
+                self.inflight_progress = Some(inflight);
+                return Ok(());
+            }
             Err(oneshot::error::TryRecvError::Closed) => {
-                self.inflight_progress = None;
                 if self.replay_lane.is_discarding() {
                     return Ok(());
                 }
@@ -73,10 +75,6 @@ where
                 ));
             }
         };
-        let inflight = self
-            .inflight_progress
-            .take()
-            .expect("the settled progress report was just borrowed");
         self.mutation_ts.remove(&inflight.request_id);
         if !matches!(result, FunctionResult::Value(Value::Null)) {
             return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result));

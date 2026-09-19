@@ -31,6 +31,16 @@ pub enum RemoteMutationOutcome {
 }
 
 impl RemoteMutationOutcome {
+    /// The terminal meaning of a hosted verdict, or `None` for a rebase, which settles nothing.
+    pub(crate) fn settled(verdict: storage::PushVerdict) -> Option<Self> {
+        match verdict {
+            storage::PushVerdict::Applied => Some(Self::Applied),
+            storage::PushVerdict::Conflict => Some(Self::Conflict),
+            storage::PushVerdict::Rejected(code) => Some(Self::Rejected(code)),
+            storage::PushVerdict::Rebase => None,
+        }
+    }
+
     #[must_use]
     pub fn as_str(self) -> &'static str {
         match self {
@@ -129,6 +139,24 @@ pub struct RemoteMutationSettlement {
 }
 
 impl RemoteMutationSettlement {
+    pub(crate) fn new(
+        mutation_id: &str,
+        function: &str,
+        outcome: RemoteMutationOutcome,
+        cause: Option<RemoteMutationCause>,
+        hosted_ms: u64,
+        retained_revisions: Vec<storage::RetainedRevision>,
+    ) -> Self {
+        Self {
+            mutation_id: mutation_id.to_owned(),
+            function: function.to_owned(),
+            outcome,
+            cause,
+            retained_revisions,
+            hosted_ms,
+        }
+    }
+
     #[must_use]
     pub fn mutation_id(&self) -> &str {
         &self.mutation_id
@@ -183,64 +211,6 @@ impl RemoteMutationSettlement {
 
 /// Captures the validated response plus envelope identity before the store commits. Calling
 /// [`Self::complete`] is deliberately deferred until that commit succeeds.
-#[derive(Debug)]
-pub(crate) struct RemoteMutationSettlementProducer {
-    mutation_id: String,
-    function: String,
-    outcome: RemoteMutationOutcome,
-    cause: Option<RemoteMutationCause>,
-    hosted_ms: u64,
-}
-
-impl RemoteMutationSettlementProducer {
-    pub(crate) fn new(
-        mutation_id: &str,
-        function: &str,
-        verdict: storage::PushVerdict,
-    ) -> Option<Self> {
-        let outcome = match verdict {
-            storage::PushVerdict::Applied => RemoteMutationOutcome::Applied,
-            storage::PushVerdict::Conflict => RemoteMutationOutcome::Conflict,
-            storage::PushVerdict::Rejected(code) => RemoteMutationOutcome::Rejected(code),
-            storage::PushVerdict::Rebase => return None,
-        };
-        Some(Self {
-            mutation_id: mutation_id.to_owned(),
-            function: function.to_owned(),
-            outcome,
-            cause: None,
-            hosted_ms: 0,
-        })
-    }
-
-    #[must_use]
-    pub(crate) fn hosted_ms(mut self, hosted_ms: u64) -> Self {
-        self.hosted_ms = hosted_ms;
-        self
-    }
-
-    #[must_use]
-    pub(crate) fn cause(mut self, cause: Option<RemoteMutationCause>) -> Self {
-        self.cause = cause;
-        self
-    }
-
-    #[must_use]
-    pub(crate) fn complete(
-        self,
-        retained_revisions: Vec<storage::RetainedRevision>,
-    ) -> RemoteMutationSettlement {
-        RemoteMutationSettlement {
-            mutation_id: self.mutation_id,
-            function: self.function,
-            outcome: self.outcome,
-            cause: self.cause,
-            retained_revisions,
-            hosted_ms: self.hosted_ms,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemoteTick {
     /// Transport connectivity transition observed by the native actor.
@@ -389,9 +359,7 @@ impl RemoteTick {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        RemoteMutationSettlement, RemoteMutationSettlementProducer, RemotePending, RemoteTick,
-    };
+    use super::{RemoteMutationOutcome, RemoteMutationSettlement, RemotePending, RemoteTick};
 
     #[test]
     fn pending_is_empty_only_when_every_lane_is_clear() {
@@ -471,20 +439,22 @@ mod tests {
 
     #[test]
     fn settlements_merge_in_completion_order() {
-        let first = RemoteMutationSettlementProducer::new(
+        let first = RemoteMutationSettlement::new(
             "first",
             "documents:write",
-            storage::PushVerdict::Applied,
-        )
-        .expect("applied is terminal")
-        .complete(Vec::new());
-        let second = RemoteMutationSettlementProducer::new(
+            RemoteMutationOutcome::Applied,
+            None,
+            0,
+            Vec::new(),
+        );
+        let second = RemoteMutationSettlement::new(
             "second",
             "documents:write",
-            storage::PushVerdict::Conflict,
-        )
-        .expect("conflict is terminal")
-        .complete(Vec::new());
+            RemoteMutationOutcome::Conflict,
+            None,
+            0,
+            Vec::new(),
+        );
 
         let mut tick = RemoteTick {
             settlements: vec![first],
@@ -530,13 +500,14 @@ mod tests {
             archived_rev_id: "rev:archived".to_owned(),
             server_rev_id: Some("rev:server".to_owned()),
         };
-        let settlement = RemoteMutationSettlementProducer::new(
+        let settlement = RemoteMutationSettlement::new(
             "mutation",
             "documents:write",
-            storage::PushVerdict::Conflict,
-        )
-        .expect("conflict is terminal")
-        .complete(vec![revision.clone()]);
+            RemoteMutationOutcome::Conflict,
+            None,
+            0,
+            vec![revision.clone()],
+        );
 
         assert_eq!(settlement.retained_revisions(), [revision]);
     }
