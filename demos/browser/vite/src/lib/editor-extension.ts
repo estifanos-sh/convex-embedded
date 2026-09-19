@@ -3,6 +3,7 @@ import {
   createExtension,
   inlineContentToNodes,
   type Block,
+  type BlockNoteEditor,
   type PartialInlineContent,
 } from "@blocknote/core";
 import { EditorState, Plugin, Selection, type Transaction } from "prosemirror-state";
@@ -11,14 +12,21 @@ import { Fragment, type Node } from "prosemirror-model";
 const remoteReplacement = "convexEmbedded.nativeEditorReplacement";
 type Batch = readonly Transaction[];
 
+type EditorView = { state: EditorState; dispatch(transaction: Transaction): void };
+export type NativeEditorView = EditorView & { editor: BlockNoteEditor<any, any, any> };
+
+/** One change to the block structure, as a remote edit made it. */
+export type NativeEditorStructure = {
+  removed: string[];
+  inserted: { block: Block; parent: string | null; before: string | null }[];
+};
+
 export function nativeEditorOptions(options: {
   submit(transaction: Transaction): Promise<void>;
   onError(error: unknown): void;
-  onView?(view: {
-    state: EditorState;
-    dispatch(transaction: Transaction): void;
-  }): void | (() => void);
+  onView?(view: EditorView, editor: BlockNoteEditor<any, any, any>): void | (() => void);
 }) {
+  let editor: BlockNoteEditor<any, any, any> | undefined;
   const plugin = new Plugin<Batch>({
     state: {
       init: () => [],
@@ -27,7 +35,8 @@ export function nativeEditorOptions(options: {
     },
     view: (view) => {
       let handled = plugin.getState(view.state);
-      const release = options.onView?.(view);
+      if (!editor) throw new Error("Native editor extension has no editor");
+      const release = options.onView?.(view, editor);
       return {
         update(view) {
           const batch = plugin.getState(view.state);
@@ -64,7 +73,12 @@ export function nativeEditorOptions(options: {
   });
   return {
     disableExtensions: ["history", "trailingNode"],
-    extensions: [createExtension({ key: "nativeTreeBinding", prosemirrorPlugins: [plugin] })],
+    extensions: [
+      createExtension((context: { editor: BlockNoteEditor<any, any, any> }) => {
+        editor = context.editor;
+        return { key: "nativeTreeBinding", prosemirrorPlugins: [plugin] };
+      })(),
+    ],
   };
 }
 
@@ -139,6 +153,43 @@ export function replaceNativeEditorBlockContents(
   if (restored !== null)
     transaction.setSelection(Selection.near(transaction.doc.resolve(restored)));
   view.dispatch(transaction);
+  return view.state.doc;
+}
+
+/**
+ * Remove and insert whole blocks where a remote edit removed and inserted them, and keep the
+ * caret where the writer left it. An inserted block lands before the sibling named, or last
+ * under its parent.
+ */
+export function restructureNativeEditor(
+  view: NativeEditorView,
+  structure: NativeEditorStructure,
+): Node {
+  const caret = caretOf(view.state);
+  view.editor.transact((transaction) => {
+    transaction.setMeta(remoteReplacement, true).setMeta("addToHistory", false);
+    if (structure.removed.length > 0) {
+      const present = structure.removed.filter((id) => view.editor.getBlock(id) !== undefined);
+      if (present.length > 0) view.editor.removeBlocks(present);
+    }
+    for (const { block, parent, before } of structure.inserted) {
+      if (view.editor.getBlock(block.id) !== undefined) view.editor.removeBlocks([block.id]);
+      if (before !== null && view.editor.getBlock(before) !== undefined) {
+        view.editor.insertBlocks([block], before, "before");
+      } else if (parent !== null) {
+        const parentBlock = view.editor.getBlock(parent);
+        if (parentBlock === undefined) throw new Error("Inserted block has no parent on the page");
+        view.editor.updateBlock(parent, { children: [...parentBlock.children, block] });
+      } else {
+        const last = view.editor.document.at(-1);
+        if (last === undefined) throw new Error("Editor document has no block");
+        view.editor.insertBlocks([block], last.id, "after");
+      }
+    }
+    const restored = caret === null ? null : caretIn(transaction.doc, caret);
+    if (restored !== null)
+      transaction.setSelection(Selection.near(transaction.doc.resolve(restored)));
+  });
   return view.state.doc;
 }
 

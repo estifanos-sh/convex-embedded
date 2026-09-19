@@ -18,21 +18,31 @@ import { initializeEditor } from "../src/lib/editor";
 import {
   nativeEditorDocument,
   replaceNativeEditorBlockContents,
+  restructureNativeEditor,
 } from "../src/lib/editor-extension";
 function port() {
   let editor: any;
   let mounted: any;
   let replacements = 0;
   let edits = 0;
+  const view = () => ({
+    get state() {
+      return editor.prosemirrorState;
+    },
+    dispatch: (transaction: any) =>
+      editor.exec((_state: any, dispatch: any) => (dispatch(transaction), true)),
+    editor,
+  });
   return {
     edit(contents: any) {
       edits++;
-      return editor.exec((state: any, dispatch: any) => {
-        mounted = replaceNativeEditorBlockContents({ state, dispatch }, contents);
-        return true;
-      })
-        ? mounted
-        : null;
+      mounted = replaceNativeEditorBlockContents(view(), contents);
+      return mounted;
+    },
+    restructure(structure: any) {
+      edits++;
+      mounted = restructureNativeEditor(view(), structure);
+      return mounted;
     },
     edits: () => edits,
     current() {
@@ -428,6 +438,95 @@ test("a remote text change read from the journal patches its block alone", async
   expect(target.replacements()).toBe(1);
   expect(target.edits()).toBe(1);
   expect(model.reads.slice(readsBefore)).toEqual(["container.get", "list"]);
+  await binding.close();
+});
+
+test("a remote block read from the journal is inserted where the tree places it", async () => {
+  const model = createEditorField();
+  const field = model.bind();
+  let journal: any[] = [];
+  const journaled = {
+    ...field,
+    change: {
+      ...field.change,
+      list: async ({ paginationOpts }: any) => {
+        const page = paginationOpts.cursor === null ? [{ type: "reset" }] : journal;
+        journal = [];
+        return { page, isDone: true, continueCursor: "steady" };
+      },
+    },
+  } as typeof field;
+  const target = port();
+  const binding = await openEditorBinding(journaled, target, initial);
+  const snapshot = await readEditor(model.field);
+  const treeRef = { id: snapshot.state.tree, kind: "tree" as const };
+  await field.group.create((group: any) => {
+    const map = group.container.create("map");
+    group.tree.insert({ target: treeRef.id, parent: null, at: { type: "start" }, value: map });
+    group.map.assign({ target: map, key: "id", value: "q" });
+    group.map.assign({ target: map, key: "type", value: "paragraph" });
+    const text = group.container.create("text");
+    group.map.assign({ target: map, key: "content", value: text });
+    group.text.insert({ target: text, at: { type: "end" }, text: "first" });
+    return null;
+  });
+  const tree = (await field.container.get({ ref: treeRef as never })) as any;
+  const nodes = (
+    await tree.handle.list({ parentNodeId: null, paginationOpts: { numItems: 64, cursor: null } })
+  ).page;
+  expect(nodes).toHaveLength(2);
+  const inserted = nodes[0];
+  journal = [
+    {
+      type: "map",
+      origin: { type: "import" },
+      container: { kind: "map", ref: { id: inserted.value.id, kind: "map" } },
+    },
+    {
+      type: "tree",
+      origin: { type: "import" },
+      container: { kind: "tree", ref: { id: snapshot.state.tree, kind: "tree" } },
+      nodeId: inserted.id,
+      previous: null,
+      value: {
+        id: inserted.id,
+        parentNodeId: null,
+        positionId: inserted.positionId,
+        value: inserted.value,
+      },
+    },
+  ];
+  model.invalidate();
+  await binding.flush();
+
+  expect(target.editor().document.map((block: any) => block.id)).toEqual(["q", "p"]);
+  expect(target.editor().document[0].content[0].text).toBe("first");
+  expect(target.replacements()).toBe(1);
+  expect(target.edits()).toBeGreaterThan(0);
+
+  await field.group.create((group: any) => {
+    group.tree.retract({ target: treeRef.id, node: inserted.id });
+    return null;
+  });
+  journal = [
+    {
+      type: "tree",
+      origin: { type: "import" },
+      container: { kind: "tree", ref: { id: snapshot.state.tree, kind: "tree" } },
+      nodeId: inserted.id,
+      previous: {
+        id: inserted.id,
+        parentNodeId: null,
+        positionId: inserted.positionId,
+        value: inserted.value,
+      },
+      value: null,
+    },
+  ];
+  model.invalidate();
+  await binding.flush();
+  expect(target.editor().document.map((block: any) => block.id)).toEqual(["p"]);
+  expect(target.replacements()).toBe(1);
   await binding.close();
 });
 

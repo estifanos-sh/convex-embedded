@@ -4,6 +4,7 @@ import type { Transaction } from "prosemirror-state";
 
 import { openEditorBinding, type EditorBindingOptions } from "./editor-binding";
 import { equalEditorStatus, type EditorField, type EditorStatus, type Inline } from "./editor";
+import type { NativeEditorStructure } from "./editor-extension";
 
 type EditorBinding = Pick<
   Awaited<ReturnType<typeof openEditorBinding>>,
@@ -39,6 +40,7 @@ export function openBodyController(options: {
       edit?(contents: ReadonlyMap<string, Inline>): Node | null;
       matches?(document: Block[]): boolean;
       replace(document: Block[]): Node;
+      restructure?(structure: NativeEditorStructure): Node;
     },
     initial: Block[],
     options?: EditorBindingOptions,
@@ -49,6 +51,7 @@ export function openBodyController(options: {
   matches?: (document: Block[]) => boolean;
   open: () => Promise<EditorField>;
   replace: (document: Block[]) => Node;
+  restructure?: (structure: NativeEditorStructure) => Node;
   commitHoldMs?: number;
   trace?: EditorBindingOptions["trace"];
 }): BodyController {
@@ -84,6 +87,7 @@ export function openBodyController(options: {
           edit: options.edit,
           matches: options.matches,
           replace: options.replace,
+          restructure: options.restructure,
         },
         options.initial,
         { commitHoldMs: options.commitHoldMs, trace: options.trace },

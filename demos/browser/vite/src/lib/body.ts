@@ -1,5 +1,4 @@
 import type { Block } from "@blocknote/core";
-import type { EditorState, Transaction } from "prosemirror-state";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 
 import { api } from "../../../../../convex/_generated/api";
@@ -13,9 +12,11 @@ import {
   nativeEditorOptions,
   replaceNativeEditorBlockContents,
   replaceNativeEditorDocument,
+  restructureNativeEditor,
+  type NativeEditorView,
 } from "./editor-extension";
 
-type EditorView = { state: EditorState; dispatch(transaction: Transaction): void };
+type EditorView = NativeEditorView;
 type ViewPort = {
   clear(mounted: EditorView): void;
   read(): EditorView | null;
@@ -71,6 +72,11 @@ function createBodySession(
       if (mounted === null) throw new Error("Body editor view is not mounted.");
       return replaceNativeEditorBlockContents(mounted, contents);
     },
+    restructure: (structure) => {
+      const mounted = view.read();
+      if (mounted === null) throw new Error("Body editor view is not mounted.");
+      return restructureNativeEditor(mounted, structure);
+    },
     trace: (event) => {
       const sink = (globalThis as { __demoBodyTrace?: unknown[] }).__demoBodyTrace;
       if (Array.isArray(sink)) sink.push({ at: performance.now(), ...event });
@@ -81,8 +87,15 @@ function createBodySession(
     onError: (cause) => {
       reportError(cause instanceof Error ? cause.message : String(cause));
     },
-    onView: (mounted) => {
+    onView: (pm, editor) => {
       let released = false;
+      const mounted: EditorView = {
+        get state() {
+          return pm.state;
+        },
+        dispatch: (transaction) => pm.dispatch(transaction),
+        editor,
+      };
       view.set(mounted);
       void controller
         .open()

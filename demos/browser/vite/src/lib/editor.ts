@@ -272,13 +272,25 @@ export async function readEditor(
 ): Promise<{ document: Block[]; state: EditorState }> {
   const root = await field.root.get({ key: "blocks" });
   const treeRef = dynamic(root?.value, "tree");
-  const tree = await handle(field, treeRef, "tree");
   const state: EditorState = {
     tree: treeRef.id,
     blocks: new Map(),
     texts: new Map(),
     tables: new Map(),
   };
+  return { document: await editorReader(field, state).readBlocks(null, null), state };
+}
+
+/** A tree node as the blocks tree lists it, or as a change to it names it. */
+type BlockNode = { id: Token; positionId: Token; value: unknown };
+
+/**
+ * Reads of the document's blocks against one state: the whole document, one node's block with
+ * its children, or the order of a parent's children. Every read registers what it binds in
+ * `state`.
+ */
+function editorReader(field: EditorField, state: EditorState) {
+  const tree = () => handle(field, { id: state.tree, kind: "tree" }, "tree");
   const readMap = async (map: any) =>
     Object.fromEntries(
       (await pages<any>((paginationOpts) => map.list({ paginationOpts }))).map((entry) => [
@@ -350,11 +362,11 @@ export async function readEditor(
     }
     return content;
   };
-  const readBlocks = async (
-    parentNodeId: Token | null,
-    parent: string | null,
-  ): Promise<Block[]> => {
-    const nodes = await pages<any>((paginationOpts) => tree.list({ parentNodeId, paginationOpts }));
+  const siblings = async (parentNodeId: Token | null): Promise<BlockNode[]> =>
+    await pages<any>(async (paginationOpts) =>
+      (await tree()).list({ parentNodeId, paginationOpts }),
+    );
+  const readNodes = async (nodes: BlockNode[], parent: string | null): Promise<Block[]> => {
     // Sibling blocks are read together: every read is a round trip to the storage worker, and a
     // document's blocks are independent until their order is assembled below.
     const read = await Promise.all(
@@ -364,7 +376,7 @@ export async function readEditor(
         return { node, mapRef, data: await readMap(map) };
       }),
     );
-    const registered: Array<{ node: any; data: Record<string, unknown>; id: string }> = [];
+    const registered: Array<{ node: BlockNode; data: Record<string, unknown>; id: string }> = [];
     for (const { node, mapRef, data } of read) {
       if (
         typeof data.id !== "string" ||
@@ -404,7 +416,46 @@ export async function readEditor(
         }) as Block,
     );
   };
-  return { document: await readBlocks(null, null), state };
+  const readBlocks = async (parentNodeId: Token | null, parent: string | null): Promise<Block[]> =>
+    readNodes(await siblings(parentNodeId), parent);
+  return { readBlocks, readNodes, siblings };
+}
+
+/** The block a tree node holds, with its children, bound into `state`. */
+export async function readEditorBlock(
+  field: EditorField,
+  state: EditorState,
+  node: BlockNode,
+  parent: string | null,
+): Promise<Block | undefined> {
+  const [block] = await editorReader(field, state).readNodes([node], parent);
+  return block;
+}
+
+/** The ids of a parent's children, in order, as the blocks tree currently places them. */
+export async function readEditorSiblings(
+  field: EditorField,
+  state: EditorState,
+  parentNodeId: Token | null,
+): Promise<Token[]> {
+  return (await editorReader(field, state).siblings(parentNodeId)).map((node) => node.id);
+}
+
+/** Forget a block and everything under it; what the tree no longer holds. */
+export function forgetEditorBlock(state: EditorState, id: string): string[] {
+  const removed: string[] = [];
+  const pending = [id];
+  while (pending.length) {
+    const current = pending.pop()!;
+    if (!state.blocks.delete(current)) continue;
+    removed.push(current);
+    state.texts.delete(current);
+    state.tables.delete(current);
+    for (const [key, binding] of state.blocks) if (binding.parent === current) pending.push(key);
+    for (const key of [...state.texts.keys()])
+      if (key.startsWith(`${current}/`)) state.texts.delete(key);
+  }
+  return removed;
 }
 
 type EditorBlockEntry = { block: Block; parent: string | null; index: number };

@@ -6,8 +6,11 @@ import {
   editorBlocksToDocument,
   editorTransactionBlocks,
   editorTransactionTextTargets,
+  forgetEditorBlock,
   initializeEditor,
   readEditor,
+  readEditorBlock,
+  readEditorSiblings,
   readEditorTexts,
   equalEditorStatus,
   refreshEditorTextBindings,
@@ -17,6 +20,10 @@ import {
   type EditorTransaction,
   type Inline,
 } from "./editor";
+import type { NativeEditorStructure } from "./editor-extension";
+import type { PlanToken as Token } from "@estifanos-sh/convex-embedded/browser";
+
+type TreeNode = { id: Token; positionId: Token; parentNodeId: Token | null; value: unknown };
 
 type TransactionBatch = {
   generation: number;
@@ -64,6 +71,8 @@ export async function openEditorBinding(
     edit?(contents: ReadonlyMap<string, Inline>): Node | null;
     matches?(document: Block[]): boolean;
     replace(document: Block[]): Node;
+    /** Remove and insert whole blocks. */
+    restructure?(structure: NativeEditorStructure): Node;
   },
   initialDocument: Block[],
   options: EditorBindingOptions = {},
@@ -100,6 +109,9 @@ export async function openEditorBinding(
   let changeCursor: string | null = null;
   let changes = port.edit !== undefined;
   const dirtyTexts = new Set<string>();
+  const dirtyMaps = new Set<string>();
+  const insertedNodes = new Map<string, TreeNode>();
+  const removedNodes = new Set<string>();
   let structuralDirty = true;
   const listeners = new Set<(status: EditorStatus) => void>();
   const status = (): EditorStatus => statusSnapshot;
@@ -158,13 +170,7 @@ export async function openEditorBinding(
       let cursor = changeCursor;
       for (;;) {
         const page = await field.change.list({ paginationOpts: { numItems: 64, cursor } });
-        if (!baseline) {
-          for (const item of page.page) {
-            if ((item.type === "text" || item.type === "textMark") && item.container.ref)
-              dirtyTexts.add(item.container.ref.id.key);
-            else structuralDirty = true;
-          }
-        }
+        if (!baseline) for (const item of page.page) noteChange(item as never);
         cursor = page.continueCursor;
         if (page.isDone) break;
       }
@@ -176,34 +182,146 @@ export async function openEditorBinding(
     }
     if (baseline) structuralDirty = true;
   };
+  const noteChange = (item: {
+    type: string;
+    container: { ref: { id: Token } | null };
+    nodeId?: Token;
+    value?: TreeNode | null;
+  }) => {
+    const container = item.container.ref?.id.key;
+    if (item.type === "container") return;
+    if (container === undefined || state === undefined) {
+      structuralDirty = true;
+      return;
+    }
+    if (item.type === "text" || item.type === "textMark") dirtyTexts.add(container);
+    else if (item.type === "map") dirtyMaps.add(container);
+    else if (item.type === "tree" && container === state.tree.key && item.nodeId) {
+      // A node that moved is removed from where it was and inserted where it is; one that
+      // arrived is inserted; one that left is removed. Removing a node the page never had
+      // removes nothing.
+      const node = item.nodeId.key;
+      removedNodes.add(node);
+      if (item.value) insertedNodes.set(node, item.value);
+      else insertedNodes.delete(node);
+    } else structuralDirty = true;
+  };
+  const forgetChanges = () => {
+    structuralDirty = false;
+    dirtyTexts.clear();
+    dirtyMaps.clear();
+    insertedNodes.clear();
+    removedNodes.clear();
+  };
+  const holdChanges = (
+    texts: ReadonlySet<string>,
+    structure: { inserted: Map<string, TreeNode>; removed: Set<string> },
+  ) => {
+    for (const container of texts) dirtyTexts.add(container);
+    for (const [node, value] of structure.inserted) insertedNodes.set(node, value);
+    for (const node of structure.removed) removedNodes.add(node);
+    refreshRequested = true;
+  };
+  /**
+   * The blocks a batch of journal items removed and inserted, read against `state`, or
+   * `null` when the batch changed something the blocks tree does not describe — a block's own
+   * type or props, a table, a node under a parent the page does not have.
+   */
+  const readStructure = async (
+    inserted: Map<string, TreeNode>,
+    removed: Set<string>,
+    maps: ReadonlySet<string>,
+  ): Promise<NativeEditorStructure | null> => {
+    const byNode = new Map<string, string>();
+    for (const [id, binding] of state.blocks) byNode.set(binding.id.key, id);
+    const insertedMaps = new Set(
+      [...inserted.values()].map((node) => (node.value as { id?: Token }).id?.key),
+    );
+    for (const map of maps) {
+      if (insertedMaps.has(map)) continue;
+      const known = [...state.blocks.entries()].find(([, binding]) => binding.map.key === map);
+      if (!known || !removed.has(known[1].id.key)) return null;
+    }
+    const structure: NativeEditorStructure = { removed: [], inserted: [] };
+    for (const node of removed) {
+      const id = byNode.get(node);
+      if (id === undefined) continue;
+      forgetEditorBlock(state, id);
+      byNode.delete(node);
+      structure.removed.push(id);
+    }
+    const siblings = new Map<string | null, Promise<Token[]>>();
+    const pending = new Map(inserted);
+    while (pending.size > 0) {
+      let placed = false;
+      for (const [key, node] of pending) {
+        const parentKey = node.parentNodeId?.key ?? null;
+        const parent = parentKey === null ? null : byNode.get(parentKey);
+        if (parentKey !== null && parent === undefined) continue;
+        pending.delete(key);
+        placed = true;
+        const block = await readEditorBlock(field, state, node, parent ?? null);
+        if (block === undefined) return null;
+        byNode.set(key, block.id);
+        const order = await (siblings.get(parentKey) ??
+          siblings
+            .set(parentKey, readEditorSiblings(field, state, node.parentNodeId))
+            .get(parentKey)!);
+        const at = order.findIndex((sibling) => sibling.key === key);
+        if (at < 0) return null;
+        const before =
+          order
+            .slice(at + 1)
+            .map((sibling) => byNode.get(sibling.key))
+            .find((sibling) => sibling !== undefined && !pending.has(sibling)) ?? null;
+        structure.inserted.push({ block, parent: parent ?? null, before });
+      }
+      if (!placed) return null;
+    }
+    return structure;
+  };
   const refresh = async (forceReplace = false) => {
     const current = revision;
     await noteChanges();
     if (closed) return;
-    if (!forceReplace && !structuralDirty && changes && port.edit) {
-      if (dirtyTexts.size === 0) return;
-      const dirty = new Set(dirtyTexts);
-      dirtyTexts.clear();
-      const texts = await readEditorTexts(field, state, dirty);
+    if (!forceReplace && !structuralDirty && changes && port.edit && port.restructure) {
+      if (dirtyTexts.size + insertedNodes.size + removedNodes.size + dirtyMaps.size === 0) return;
+      const texts = new Set(dirtyTexts);
+      const inserted = new Map(insertedNodes);
+      const removed = new Set(removedNodes);
+      const maps = new Set(dirtyMaps);
+      forgetChanges();
+      const structure = await readStructure(inserted, removed, maps);
       if (closed) return;
-      if (texts.structural) structuralDirty = true;
+      if (structure === null) structuralDirty = true;
       else if (current !== revision || localWrites > 1 || transactionBatch !== undefined) {
-        for (const container of dirty) dirtyTexts.add(container);
-        refreshRequested = true;
-        trace({ kind: "refresh", replaced: false, localWrites, blocks: texts.contents.size });
+        holdChanges(texts, { inserted, removed });
+        trace({ kind: "refresh", replaced: false, localWrites });
         return;
       } else {
-        const edited = port.edit(texts.contents);
+        if (structure.inserted.length + structure.removed.length > 0)
+          document = port.restructure(structure);
+        for (const { block } of structure.inserted) {
+          const text = state.texts.get(block.id);
+          if (text) texts.delete(text.ref.key);
+        }
+        const contents = await readEditorTexts(field, state, texts);
+        if (closed) return;
+        const edited = contents.structural ? null : port.edit(contents.contents);
         if (edited !== null) {
           document = edited;
-          trace({ kind: "refresh", replaced: true, localWrites, blocks: texts.contents.size });
+          trace({
+            kind: "refresh",
+            replaced: true,
+            localWrites,
+            blocks: structure.inserted.length + structure.removed.length + contents.contents.size,
+          });
           return;
         }
         structuralDirty = true;
       }
     }
-    structuralDirty = false;
-    dirtyTexts.clear();
+    forgetChanges();
     const snapshot = await readEditor(field);
     if (closed) return;
     state = snapshot.state;
