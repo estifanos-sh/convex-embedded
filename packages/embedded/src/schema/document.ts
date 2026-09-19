@@ -19,14 +19,21 @@ export type CountFieldCapability = CrdtFieldCapability<"countField", bigint>;
 /** A declared collaborative set field. @typeParam Member Set member type. */
 export type SetFieldCapability<Member = unknown> = CrdtFieldCapability<"setField", Member>;
 
-/** The value as a capability of `kind`, or `undefined` when it is not one. */
-export function capability<Kind extends CrdtFieldCapabilityKind>(
+const CAPABILITY_KINDS: ReadonlySet<string> = new Set<CrdtFieldCapabilityKind>([
+  "countField",
+  "docField",
+  "setField",
+  "textField",
+]);
+
+/** The value as a capability of `kind` (any kind when omitted), or `undefined`. */
+export function capability<Kind extends CrdtFieldCapabilityKind = CrdtFieldCapabilityKind>(
   value: unknown,
-  kind: Kind,
+  kind?: Kind,
 ): CrdtFieldCapability<Kind> | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const candidate = value as CrdtFieldCapability<Kind>;
-  return candidate.kind === kind &&
+  return (kind === undefined ? CAPABILITY_KINDS.has(candidate.kind) : candidate.kind === kind) &&
     typeof candidate.table === "string" &&
     candidate.table.length > 0 &&
     typeof candidate.rowId === "string" &&

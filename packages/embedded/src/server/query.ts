@@ -33,12 +33,7 @@ import {
   type EmbeddedSchemaPlacements,
 } from "../schema/define";
 import { withEmptyCrdtValues } from "../schema/field";
-import {
-  isCountFieldCapability,
-  isDocFieldCapability,
-  isSetFieldCapability,
-  isTextFieldCapability,
-} from "../schema/document";
+import { capability } from "../schema/document";
 import { embeddedFieldMeta, type EmbeddedCrdtKind } from "../schema/meta";
 import {
   disclosedFields,
@@ -740,14 +735,10 @@ function discloseCapabilities(rows: QueryRow[], result: unknown): QueryRow[] {
   const visit = (value: unknown, depth: number) => {
     if (depth > MAX_CAPABILITY_DEPTH || typeof value !== "object" || value === null) return;
     if (value instanceof ArrayBuffer) return;
-    if (
-      isDocFieldCapability(value) ||
-      isTextFieldCapability(value) ||
-      isCountFieldCapability(value) ||
-      isSetFieldCapability(value)
-    ) {
-      const key = memberKey(value.table, value.rowId);
-      granted.set(key, (granted.get(key) ?? new Set()).add(value.field));
+    const handed = capability(value);
+    if (handed !== undefined) {
+      const key = memberKey(handed.table, handed.rowId);
+      granted.set(key, (granted.get(key) ?? new Set()).add(handed.field));
       return;
     }
     for (const child of Array.isArray(value) ? value : Object.values(value)) {
