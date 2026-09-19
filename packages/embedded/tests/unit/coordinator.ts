@@ -22,7 +22,7 @@ import { attachFollower, LeaderRuntime } from "../../src/browser/coordinator/lea
 import { createRemoteTransport, type WorkerState } from "../../src/browser/runtime";
 import { createRecordingIngress } from "../testkit/ingress";
 import { leader as fakeLeader } from "../testkit/fake";
-import { at, fields, first as one, forged, text } from "../testkit/value";
+import { at, fields, first as one, forged, pluck, text } from "../testkit/value";
 import {
   controlChannelName,
   ControlOp,
@@ -558,7 +558,7 @@ describe("browser deployment coordination", () => {
     const oldIdentity = identity({ moduleGraphHash: "old" });
     const newIdentity = identity({ moduleGraphHash: "new" });
     const ownerMessages: WorkerResponse[] = [];
-    const followerMessages: PeerMessage[] = [];
+    const followerMessages: unknown[] = [];
     const leader = fakeLeader({
       runners: new Map([
         [
@@ -626,7 +626,7 @@ describe("browser deployment coordination", () => {
   });
 
   test("sends the current remote snapshot after a follower is attached", () => {
-    const messages: PeerMessage[] = [];
+    const messages: unknown[] = [];
     const runtime = remoteRuntime();
     runtime.remote.event = {
       at: 1,
@@ -692,7 +692,7 @@ describe("browser deployment coordination", () => {
       "owner",
     );
 
-    expect(messages.map((message) => message.op)).toEqual([PeerOp.Attached, PeerOp.Response]);
+    expect(pluck(messages, "op")).toEqual([PeerOp.Attached, PeerOp.Response]);
     expect(messages[1]).toEqual(
       expect.objectContaining({
         response: expect.objectContaining({
@@ -1485,15 +1485,11 @@ function identity(overrides: Partial<RuntimeIdentity> = {}): RuntimeIdentity {
   };
 }
 
-function recordingChannel(messages: PeerMessage[]): BroadcastChannelLike {
+function recordingChannel(messages: unknown[]): BroadcastChannelLike {
   return {
     addEventListener: () => undefined,
     close: () => undefined,
-    postMessage: (message) => {
-      const decoded = peerMessage(message);
-      if (!decoded) throw new Error("recording channel received a non-peer message");
-      messages.push(decoded);
-    },
+    postMessage: (message) => messages.push(message),
     removeEventListener: () => undefined,
   };
 }
