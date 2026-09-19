@@ -19,13 +19,18 @@ use super::{
 /// Every operation the author of this one had already merged, plus its own earlier ordinals.
 fn author_view(engine: &Engine, source: &OpRef) -> Vec<OpRef> {
     let mut ids: HashSet<Arc<str>> = HashSet::new();
-    let mut pending: Vec<String> = source.group.dependencies.clone();
+    let mut pending: Vec<&str> = source
+        .group
+        .dependencies
+        .iter()
+        .map(String::as_str)
+        .collect();
     while let Some(id) = pending.pop() {
-        let Some(record) = engine.reachable.get(&id) else {
+        let Some(record) = engine.reachable.get(id) else {
             continue;
         };
         if ids.insert(Arc::clone(&record.id)) {
-            pending.extend(record.dependencies.iter().cloned());
+            pending.extend(record.dependencies.iter().map(String::as_str));
         }
     }
     let mut controls: HashMap<&str, (Priority, bool)> = HashMap::new();
