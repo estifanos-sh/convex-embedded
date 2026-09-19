@@ -3,7 +3,6 @@ import type { UserIdentity } from "convex/server";
 import { EmbeddedClosedError, EmbeddedError } from "../lib/error";
 import type { DiagnosticEventListener, EmbeddedRemoteEvent } from "../runtime/events";
 import type { FunctionReference } from "../runtime/functions";
-import type { OpenMergeFieldBackend } from "../runtime/field";
 import type {
   Runner,
   RunnerDevtoolsRequest,
@@ -90,9 +89,8 @@ export class BrowserLifecycleRunner implements Runner {
       await this.current().doc.read(table, id, field),
   };
 
-  readonly field = {
-    open: async (...args: Parameters<OpenMergeFieldBackend>) =>
-      await this.current().field.open(...args),
+  readonly field: NonNullable<Runner["field"]> = {
+    open: (address, apply) => this.current().field.open(address, apply),
     settled: (rejected: boolean) => {
       if (this.closed || this.suspended) return;
       this.active?.runner.field?.settled(rejected);

@@ -1,4 +1,5 @@
 export { defineEmbedded, type DefineEmbeddedOptions, type DefinedEmbedded } from "./server/define";
+export type { EmbeddedQueryBuilder } from "./server/query";
 export {
   countField,
   docField,

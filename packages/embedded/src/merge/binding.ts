@@ -1,6 +1,14 @@
 import { CONTAINER_KINDS, type ContainerKind } from "./operation";
-import { encodeBindingResult } from "./binding-result";
 import { getScheduler } from "../lib/time";
+import {
+  cause,
+  identityOf,
+  type Address,
+  type Args,
+  type Method,
+  type Request,
+  type Result,
+} from "./wire";
 import {
   createPlanGroup,
   type Plan,
@@ -258,7 +266,6 @@ export interface TreeEntry<S, V> {
   value: V;
 }
 type Affinity = "left" | "right";
-type MarkAffinity = { start: "fixed" | "expand"; end: "fixed" | "expand" };
 interface PositionHandle<S, K extends "sequence" | "text" | "tree"> {
   capture(
     args: { index: bigint; affinity: Affinity } & (K extends "tree"
@@ -341,14 +348,19 @@ export type ContainerHandle<
             ? TreeHandle<S, V>
             : { get(): Promise<bigint> };
 type Token = Identity<unknown, unknown>;
-type Address = { kind: SupportedKind; ref: ContainerRef<unknown> | null };
-type Request = { address: Address; method: string; args: Record<string, unknown> };
 /** @internal */
-export interface FieldBackend {
+export interface FieldBackend<S = unknown> {
   epoch(): bigint;
   execute(plan: Plan): Promise<PlanExecution>;
-  read(request: Request): Promise<unknown>;
-  container(ref: ContainerRef<unknown>): Promise<"active" | "dormant" | null>;
+  read<K extends ContainerKind, M extends Method<K>>(
+    request: Request<S, K, M>,
+  ): Promise<Result<S, K, M>>;
+  changes(paginationOpts: PaginationOpts): Promise<Page<MaterializedChange<S>>>;
+  readonly refusal: {
+    get(id: GroupId<S>): Promise<Refusal<S> | null>;
+    list(paginationOpts: PaginationOpts): Promise<Page<Refusal<S>>>;
+    remove(id: GroupId<S>): Promise<void>;
+  };
   status(): FieldStatus;
   subscribe(
     listener: (event: { type: "change" } | { type: "status"; value: FieldStatus }) => void,
@@ -356,34 +368,12 @@ export interface FieldBackend {
   flush(): Promise<void>;
   close(): Promise<void>;
   visibility(args: {
-    targetGroupId: Token;
+    targetGroupId: GroupId<S>;
     visible: boolean;
-  }): Promise<{ id: Token; operationId: Token }>;
-  removeRefusal(args: { id: Token }): Promise<void>;
+  }): Promise<{ id: GroupId<S>; operationId: OperationId<S> }>;
 }
 
 const copy = <T>(value: T): T => structuredClone(value);
-function freezeRead<T>(value: T): T {
-  if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return value;
-  if (Array.isArray(value)) {
-    for (const item of value) freezeRead(item);
-  } else {
-    for (const item of Object.values(value)) freezeRead(item);
-  }
-  return Object.freeze(value);
-}
-function copiedCause(value: NonNullable<FieldStatus["error"]>): NonNullable<FieldStatus["error"]> {
-  if (
-    !value ||
-    typeof value.message !== "string" ||
-    (value.code !== undefined && typeof value.code !== "string")
-  )
-    throw new Error("Invalid reporting cause");
-  return {
-    message: Array.from(value.message).slice(0, 512).join(""),
-    ...(value.code === undefined ? {} : { code: value.code }),
-  };
-}
 function copiedStatus(value: FieldStatus): FieldStatus {
   if (
     !value ||
@@ -396,83 +386,14 @@ function copiedStatus(value: FieldStatus): FieldStatus {
   return {
     lifecycle: value.lifecycle,
     dirty: value.dirty,
-    error: value.error === null ? null : copiedCause(value.error),
+    error: value.error === null ? null : cause(value.error),
     refused: value.refused,
   };
 }
-function copiedRefusal<S>(value: Refusal<S>): Refusal<S> {
-  if (
-    ![
-      "identityConflict",
-      "staleEpoch",
-      "limitExceeded",
-      "dependencyRejected",
-      "dependencyExcluded",
-      "invalidGroup",
-      "bundleRejected",
-    ].includes(value.code)
-  )
-    throw new Error("Invalid refusal disposition");
-  return {
-    id: copiedToken<S, "group">(value.id),
-    code: value.code,
-    cause: copiedCause(value.cause),
-  };
-}
 function copiedToken<S, K>(value: Token | undefined): Identity<S, K> {
-  if (!value || !(value.bytes instanceof ArrayBuffer) || typeof value.key !== "string")
-    throw new Error("Invalid causal identity");
-  return Object.freeze({ bytes: value.bytes.slice(0), key: value.key });
-}
-function pagination(value: unknown): asserts value is PaginationOpts {
-  const page = value as PaginationOpts;
-  if (
-    !page ||
-    !Number.isSafeInteger(page.numItems) ||
-    page.numItems < 1 ||
-    page.numItems > 64 ||
-    (page.cursor !== null &&
-      (typeof page.cursor !== "string" || new TextEncoder().encode(page.cursor).length > 256))
-  )
-    throw new Error("Invalid paginationOpts");
-}
-function argumentsCheck(method: string, args: Record<string, unknown>) {
-  if (method.endsWith("list")) pagination(args.paginationOpts);
-  if (
-    method === "position.capture" &&
-    (typeof args.index !== "bigint" ||
-      args.index < 0n ||
-      args.index > 0xffff_ffff_ffff_ffffn ||
-      (args.affinity !== "left" && args.affinity !== "right"))
-  )
-    throw new Error("Position requires a bigint gap and explicit affinity");
-  if ("delta" in args && typeof args.delta !== "bigint")
-    throw new Error("Count delta must be bigint");
-  if (method.startsWith("mark.") && (method.endsWith("assign") || method.endsWith("retract"))) {
-    const affinity = args.affinity as MarkAffinity;
-    if (
-      !affinity ||
-      !["fixed", "expand"].includes(affinity.start) ||
-      !["fixed", "expand"].includes(affinity.end)
-    )
-      throw new Error("Text marks require explicit boundary affinity");
-  }
-  if ("scalarIds" in args) {
-    const scalars = args.scalarIds as ScalarSelector<unknown>[];
-    if (!Array.isArray(scalars) || scalars.length === 0 || scalars.length > 4096)
-      throw new Error("Invalid scalar selection");
-    for (const scalar of scalars) {
-      copiedToken(scalar.operationId);
-      if (
-        !Number.isSafeInteger(scalar.scalarOffset) ||
-        scalar.scalarOffset < 0 ||
-        scalar.scalarOffset > 32767
-      )
-        throw new Error("Invalid scalar offset");
-    }
-  }
-  for (const name of ["id", "nodeId", "elementId", "parentNodeId", "position", "targetGroupId"])
-    if (args[name] !== undefined && args[name] !== null) copiedToken(args[name] as Token);
+  const id = identityOf(value);
+  if (id === undefined) throw new Error("Invalid causal identity");
+  return Object.freeze({ bytes: id.bytes.slice(0), key: id.key });
 }
 
 /**
@@ -493,13 +414,11 @@ function argumentsCheck(method: string, args: Record<string, unknown>) {
 export function bindField<
   S = unknown,
   K extends SupportedKind = SupportedKind,
-  V extends FieldValue<S> = FieldValue<S>,
-  RootSetMember = V,
->(backend: FieldBackend, rootKind: K) {
+  RootSetMember = FieldValue<S>,
+>(backend: FieldBackend<S>, rootKind: K) {
   if (!kinds.includes(rootKind)) throw new Error("Invalid root container kind");
   let pending: Promise<unknown> | undefined;
   let control: Promise<unknown> | undefined;
-  let controlActive = false;
   let closing: Promise<void> | undefined;
   let closed = false;
   const epoch = backend.epoch() as Epoch;
@@ -520,7 +439,7 @@ export function bindField<
   const unsubscribe = backend.subscribe((event) => {
     if (closed) return;
     if (event.type === "change") {
-      if (pending || controlActive) deferredChange = true;
+      if (pending || control) deferredChange = true;
       else emit(changes, undefined);
     } else {
       status = copiedStatus(event.value);
@@ -531,7 +450,7 @@ export function bindField<
   const flushDeferredChange = () => {
     if (!deferredChange) return;
     getScheduler().wait(0, () => {
-      if (closed || !deferredChange || pending || controlActive) return;
+      if (closed || !deferredChange || pending || control) return;
       deferredChange = false;
       emit(changes, undefined);
     });
@@ -540,141 +459,107 @@ export function bindField<
     if (closed || (closing && !acceptedGroup)) throw new Error("Field is closed");
     if (backend.epoch() !== epoch) throw new Error("staleEpoch");
   };
-  const read = async <T>(
-    address: Address,
-    method: string,
-    args: Record<string, unknown>,
-  ): Promise<T> => {
+  // Every read is fenced by the epoch on both sides: a field restored while a read was in flight
+  // has no results worth returning.
+  const fenced = async <T>(run: () => Promise<T>): Promise<T> => {
     ready();
-    argumentsCheck(method, args);
-    let result = copy(await backend.read({ address: copy(address), method, args: copy(args) }));
+    const result = await run();
     ready();
-    if (method === "position.capture") result = copiedToken(result as Token);
-    if (method === "position.locate") {
-      const index = address.kind === "tree" ? (result as { index: unknown }).index : result;
-      if (typeof index !== "bigint" || index < 0n) throw new Error("Invalid located position");
-      if (address.kind === "tree") {
-        const located = result as { parentNodeId: Token | null; index: bigint };
-        result = {
-          index: located.index,
-          parentNodeId: located.parentNodeId === null ? null : copiedToken(located.parentNodeId),
-        };
-      }
-    }
-    if (method === "visibility.get" && result !== null) {
-      const visibility = result as { id: Token; visible: boolean };
-      if (typeof visibility.visible !== "boolean") throw new Error("Invalid group visibility");
-      result = { id: copiedToken(visibility.id), visible: visibility.visible };
-    }
-    if (method === "refusal.get" && result !== null) result = copiedRefusal(result as Refusal<S>);
-    if (method === "refusal.list") {
-      const page = result as Page<Refusal<S>>;
-      if (Array.isArray(page?.page))
-        result = {
-          page: page.page.map(copiedRefusal),
-          isDone: page.isDone,
-          continueCursor: page.continueCursor,
-        };
-    }
-    if (method.endsWith("list")) {
-      const page = result as Page<unknown>;
-      const options = args.paginationOpts as PaginationOpts;
-      if (
-        !page ||
-        !Array.isArray(page.page) ||
-        page.page.length > options.numItems ||
-        typeof page.isDone !== "boolean" ||
-        typeof page.continueCursor !== "string" ||
-        new TextEncoder().encode(page.continueCursor).length > 256
-      )
-        throw new Error("Backend returned an invalid bounded page");
-      if (
-        address.kind === "text" &&
-        method === "list" &&
-        (page.page as { scalarIds: unknown[] }[]).reduce(
-          (total, run) => total + run.scalarIds.length,
-          0,
-        ) > options.numItems
-      )
-        throw new Error("Backend returned too many text scalars");
-      let bytes = 0;
-      for (const item of page.page) {
-        bytes += encodeBindingResult(address.kind, method, item).byteLength;
-        if (bytes > 262144) throw new Error("Backend page exceeds encoded-result limit");
-      }
-      if (!page.isDone && (page.page.length === 0 || page.continueCursor.length === 0))
-        throw new Error("Backend returned a non-progressing page");
-    } else if (
-      result !== null &&
-      method !== "position.capture" &&
-      method !== "position.locate" &&
-      method !== "visibility.get"
-    ) {
-      if (encodeBindingResult(address.kind, method, result).byteLength > 262144)
-        throw new Error("Backend read exceeds encoded-result limit");
-    }
-    return freezeRead(result as T);
+    return result;
+  };
+  const read = <Kind extends ContainerKind, M extends Method<Kind>>(
+    address: Address<S, Kind>,
+    method: M,
+    args: Args<S, Kind, M>,
+  ): Promise<Result<S, Kind, M>> => fenced(() => backend.read({ address, method, args }));
+  const handles: {
+    [Kind in ContainerKind]: (ref: ContainerRef<S, Kind> | null) => ContainerHandle<S, Kind>;
+  } = {
+    register: (ref) => {
+      const value: ContainerHandle<S, "register"> = {
+        get: () => read({ kind: "register", ref }, "get", {}),
+      };
+      return Object.freeze(value);
+    },
+    count: (ref) => {
+      const value: ContainerHandle<S, "count"> = {
+        get: () => read({ kind: "count", ref }, "get", {}),
+      };
+      return Object.freeze(value);
+    },
+    set: (ref) => {
+      const address: Address<S, "set"> = { kind: "set", ref };
+      const value: ContainerHandle<S, "set"> = {
+        has: (args) => read(address, "has", args),
+        list: (args) => read(address, "list", args),
+      };
+      return Object.freeze(value);
+    },
+    map: (ref) => {
+      const address: Address<S, "map"> = { kind: "map", ref };
+      const value: ContainerHandle<S, "map"> = {
+        get: (args) => read(address, "get", args),
+        list: (args) => read(address, "list", args),
+      };
+      return Object.freeze(value);
+    },
+    sequence: (ref) => {
+      const address: Address<S, "sequence"> = { kind: "sequence", ref };
+      const value: ContainerHandle<S, "sequence"> = {
+        get: (args) => read(address, "get", args),
+        list: (args) => read(address, "list", args),
+        position: {
+          capture: (args) => read(address, "position.capture", args),
+          locate: (args) => read(address, "position.locate", args),
+        },
+      };
+      return Object.freeze(value);
+    },
+    tree: (ref) => {
+      const address: Address<S, "tree"> = { kind: "tree", ref };
+      const value: ContainerHandle<S, "tree"> = {
+        get: (args) => read(address, "get", args),
+        list: (args) => read(address, "list", args),
+        position: {
+          capture: (args) => read(address, "position.capture", args),
+          locate: (args) => read(address, "position.locate", args),
+        },
+      };
+      return Object.freeze(value);
+    },
+    text: (ref) => {
+      const address: Address<S, "text"> = { kind: "text", ref };
+      const value: ContainerHandle<S, "text"> = {
+        get: (args) => read(address, "get", args),
+        list: (args) => read(address, "list", args),
+        position: {
+          capture: (args) => read(address, "position.capture", args),
+          locate: (args) => read(address, "position.locate", args),
+        },
+        mark: {
+          get: (args) => read(address, "mark.get", args),
+          list: (args) => read(address, "mark.list", args),
+        },
+      };
+      return Object.freeze(value);
+    },
   };
   const handle = <Kind extends SupportedKind>(
     kind: Kind,
-    ref: ContainerRef<unknown> | null,
-  ): ContainerHandle<S, Kind, V> => {
-    const address = { kind, ref: copy(ref) };
-    const get = (args: Record<string, unknown> = {}) => read(address, "get", args);
-    const list = (args: Record<string, unknown>) => read(address, "list", args);
-    const position = {
-      capture: (args: Record<string, unknown>) => read(address, "position.capture", args),
-      locate: (args: Record<string, unknown>) => read(address, "position.locate", args),
-    };
-    const value =
-      kind === "register"
-        ? { get }
-        : kind === "set"
-          ? {
-              has: (args: Record<string, unknown>) => read(address, "has", args),
-              list,
-            }
-          : kind === "sequence"
-            ? {
-                get,
-                list,
-                position,
-              }
-            : kind === "map"
-              ? { get, list }
-              : kind === "count"
-                ? { get }
-                : kind === "tree"
-                  ? {
-                      get,
-                      list,
-                      position,
-                    }
-                  : {
-                      get,
-                      list,
-                      position,
-                      mark: {
-                        get: (args: Record<string, unknown>) => read(address, "mark.get", args),
-                        list: (args: Record<string, unknown>) => read(address, "mark.list", args),
-                      },
-                    };
-    return Object.freeze(value) as unknown as ContainerHandle<S, Kind, V>;
-  };
-  const root = handle(rootKind, null);
+    ref: ContainerRef<S, Kind> | null,
+  ): ContainerHandle<S, Kind> => handles[kind](ref);
+  const root: Address<S> = { kind: rootKind, ref: null };
   const outsideGroup = () => {
     ready();
-    if (pending || controlActive) {
+    if (pending || control) {
       throw new Error("Operation is not allowed during an ordinary group");
     }
   };
   const runControl = <T>(run: () => Promise<T>): Promise<T> => {
     outsideGroup();
-    controlActive = true;
     const result = Promise.resolve()
       .then(run)
       .finally(() => {
-        controlActive = false;
         control = undefined;
         flushDeferredChange();
       });
@@ -683,15 +568,10 @@ export function bindField<
   };
   return Object.freeze({
     epoch,
-    root,
+    root: handle(rootKind, null),
     group: Object.freeze({
       visibility: Object.freeze({
-        get: ({ id }: { id: GroupId<S> }) =>
-          read<{ id: GroupId<S>; visible: boolean } | null>(
-            { kind: rootKind, ref: null },
-            "visibility.get",
-            { id },
-          ),
+        get: ({ id }: { id: GroupId<S> }) => read(root, "visibility.get", { id }),
         async assign({ targetGroupId, visible }: { targetGroupId: GroupId<S>; visible: boolean }) {
           return runControl(async () => {
             if (typeof visible !== "boolean") throw new Error("Visibility must be boolean");
@@ -716,7 +596,7 @@ export function bindField<
         } catch (error) {
           return Promise.reject(error);
         }
-        if (pending || controlActive) {
+        if (pending || control) {
           return Promise.reject(new Error("A group is already in progress"));
         }
         const run = async () => {
@@ -752,14 +632,13 @@ export function bindField<
       }: {
         ref: ContainerRef<S, Kind>;
       }): Promise<
-        { state: "active"; handle: ContainerHandle<S, Kind, V> } | { state: "dormant" } | null
+        { state: "active"; handle: ContainerHandle<S, Kind> } | { state: "dormant" } | null
       > {
-        ready();
         if (!ref || !kinds.includes(ref.kind))
           throw new Error("container.get requires a dynamic ref");
         const captured = { id: copiedToken<S, `container:${Kind}`>(ref.id), kind: ref.kind };
-        const state = await backend.container(copy(captured));
-        ready();
+        const dynamic: Address<S> = { kind: ref.kind, ref: captured };
+        const state = await read(dynamic, "activity", {});
         return state === null
           ? null
           : state === "dormant"
@@ -769,9 +648,7 @@ export function bindField<
     }),
     change: Object.freeze({
       list: ({ paginationOpts }: { paginationOpts: PaginationOpts }) =>
-        read<Page<MaterializedChange<S>>>({ kind: rootKind, ref: null }, "change.list", {
-          paginationOpts,
-        }),
+        fenced(() => backend.changes(paginationOpts)),
       subscribe({ listener }: { listener: () => void }) {
         ready();
         changes.add(listener);
@@ -781,12 +658,11 @@ export function bindField<
       },
     }),
     refusal: Object.freeze({
-      get: ({ id }: { id: GroupId<S> }) =>
-        read<Refusal<S> | null>({ kind: rootKind, ref: null }, "refusal.get", { id }),
+      get: ({ id }: { id: GroupId<S> }) => fenced(() => backend.refusal.get(copiedToken(id))),
       list: ({ paginationOpts }: { paginationOpts: PaginationOpts }) =>
-        read<Page<Refusal<S>>>({ kind: rootKind, ref: null }, "refusal.list", { paginationOpts }),
+        fenced(() => backend.refusal.list(paginationOpts)),
       async remove({ id }: { id: GroupId<S> }) {
-        await runControl(() => backend.removeRefusal({ id: copiedToken(id) }));
+        await runControl(() => backend.refusal.remove(copiedToken(id)));
       },
     }),
     status: Object.freeze({

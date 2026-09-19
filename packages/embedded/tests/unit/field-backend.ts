@@ -81,7 +81,7 @@ test("an authorized field opens at epoch zero before its first causal operation"
   const backend = await openNativeFieldBackend(
     {
       mergeManifestRead: vi.fn(async () => undefined),
-      mergeMaterializedRead: vi.fn(async () => JSON.stringify({ type: "null" })),
+      mergeMaterializedRead: vi.fn(async () => "null"),
     } as never,
     address,
     async () => undefined,
@@ -717,10 +717,7 @@ test("native change pages keep change tags distinct from tagged field values", a
           version: "12",
           isLast: true,
           origin: { type: "baseline" },
-          container: {
-            kind: "tree",
-            ref: { id: { bytes: [3], key: "ci_container" }, kind: "tree" },
-          },
+          container: { kind: "tree", ref: { bytes: [3], key: "ci_container" } },
           owners: [{ kind: "map", ref: null }],
           state: "dormant",
         },
@@ -731,11 +728,7 @@ test("native change pages keep change tags distinct from tagged field values", a
   };
   const backend = await openNativeFieldBackend(store as never, address, async () => undefined);
 
-  const result = (await backend.read({
-    address: { kind: "map", ref: null },
-    method: "change.list",
-    args: { paginationOpts: { numItems: 64, cursor: null } },
-  })) as any;
+  const result = await backend.changes({ numItems: 64, cursor: null });
 
   expect(result.page[0]).toMatchObject({
     type: "map",
@@ -773,9 +766,15 @@ test("native field container activity and close stay local to the authorized add
       .mockResolvedValueOnce("null"),
   };
   const backend = await openNativeFieldBackend(store as never, address, async () => undefined);
-  await expect(backend.container({ id: token(1), kind: "tree" })).resolves.toBe("active");
-  await expect(backend.container({ id: token(2), kind: "tree" })).resolves.toBe("dormant");
-  await expect(backend.container({ id: token(3), kind: "tree" })).resolves.toBeNull();
+  const activity = (byte: number) =>
+    backend.read({
+      address: { kind: "tree", ref: { id: token(byte), kind: "tree" } },
+      method: "activity",
+      args: {},
+    });
+  await expect(activity(1)).resolves.toBe("active");
+  await expect(activity(2)).resolves.toBe("dormant");
+  await expect(activity(3)).resolves.toBeNull();
   expect(store.mergeMaterializedRead.mock.calls.map((call) => JSON.parse(call[3]))).toEqual([
     {
       address: { kind: "tree", ref: { id: { bytes: [1], key: "token-1" }, kind: "tree" } },
@@ -822,24 +821,12 @@ test("native field refusal recovery reads, removes, and publishes its durable co
   backend.subscribe((event) => events.push(event));
 
   expect(backend.status().refused).toBe(1);
-  await expect(
-    backend.read({
-      address: { kind: "map", ref: null },
-      method: "refusal.get",
-      args: { id: token(8, "cg_refused") },
-    }),
-  ).resolves.toEqual({
+  await expect(backend.refusal.get(token(8, "cg_refused"))).resolves.toEqual({
     id: { bytes: Uint8Array.of(8).buffer, key: "cg_refused" },
     code: "limitExceeded",
     cause: { code: "APPLICATION_REFUSED", message: "policy refused" },
   });
-  await expect(
-    backend.read({
-      address: { kind: "map", ref: null },
-      method: "refusal.list",
-      args: { paginationOpts: { numItems: 1, cursor: null } },
-    }),
-  ).resolves.toEqual({
+  await expect(backend.refusal.list({ numItems: 1, cursor: null })).resolves.toEqual({
     page: [
       {
         id: { bytes: Uint8Array.of(8).buffer, key: "cg_refused" },
@@ -851,7 +838,7 @@ test("native field refusal recovery reads, removes, and publishes its durable co
     continueCursor: "",
   });
 
-  await backend.removeRefusal({ id: token(8, "cg_refused") });
+  await backend.refusal.remove(token(8, "cg_refused"));
 
   expect(store.mergeRefusalRemove).toHaveBeenCalledWith({
     table: "documents",
@@ -893,7 +880,7 @@ test("missing and dependent refusal removal do not publish a change", async () =
   );
   const missingEvents: unknown[] = [];
   missingBackend.subscribe((event) => missingEvents.push(event));
-  await missingBackend.removeRefusal({ id: token(8, "cg_refused") });
+  await missingBackend.refusal.remove(token(8, "cg_refused"));
   expect(missing.mergeRefusalRemove).not.toHaveBeenCalled();
   expect(missingEvents).toEqual([]);
 
@@ -911,7 +898,7 @@ test("missing and dependent refusal removal do not publish a change", async () =
   );
   const dependentEvents: Array<{ type: string }> = [];
   dependentBackend.subscribe((event) => dependentEvents.push(event));
-  await expect(dependentBackend.removeRefusal({ id: token(8, "cg_refused") })).rejects.toThrow(
+  await expect(dependentBackend.refusal.remove(token(8, "cg_refused"))).rejects.toThrow(
     "remove refusal descendants first",
   );
   await new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -948,7 +935,7 @@ test("native field publication drives the local status, flush, and change bounda
   let committed:
     | ((event: Parameters<import("../../src/runtime/events").DiagnosticEventListener>[0]) => void)
     | undefined;
-  let materialized = '"before"';
+  let materialized = '"1"';
   let version = 1n;
   const apply = vi.fn(
     () =>
@@ -984,7 +971,7 @@ test("native field publication drives the local status, flush, and change bounda
     if (event.type !== "change") return;
     expect(publicationSettled).toBe(true);
     observed = Promise.all([
-      backend.read({ address: { kind: "register", ref: null }, method: "get", args: {} }),
+      backend.read({ address: { kind: "count", ref: null }, method: "get", args: {} }),
       Promise.resolve(backend.status()),
     ]);
   });
@@ -1000,7 +987,7 @@ test("native field publication drives the local status, flush, and change bounda
   });
   await Promise.resolve();
   expect(flushed).toBe(false);
-  materialized = '"committed"';
+  materialized = '"2"';
   version = 2n;
   committed?.({
     at: 1,
@@ -1020,7 +1007,7 @@ test("native field publication drives the local status, flush, and change bounda
   expect(events).toContainEqual({ type: "change" });
   expect(backend.status()).toEqual({ lifecycle: "ready", dirty: false, error: null, refused: 0 });
   await expect(observed).resolves.toEqual([
-    "committed",
+    2n,
     { lifecycle: "ready", dirty: false, error: null, refused: 0 },
   ]);
   expect(execute).toHaveBeenCalledOnce();
@@ -1062,7 +1049,7 @@ test("native fields publish committed remote imports and restores for their tabl
   let committed:
     | ((event: Parameters<import("../../src/runtime/events").DiagnosticEventListener>[0]) => void)
     | undefined;
-  let materialized = '"before"';
+  let materialized = '"0"';
   let epoch = 4n;
   let version = 1n;
   const backend = await openNativeFieldBackend(
@@ -1083,12 +1070,12 @@ test("native fields publish committed remote imports and restores for their tabl
   backend.subscribe((event) => {
     if (event.type !== "change") return;
     void Promise.all([
-      backend.read({ address: { kind: "register", ref: null }, method: "get", args: {} }),
+      backend.read({ address: { kind: "count", ref: null }, method: "get", args: {} }),
       Promise.resolve(backend.status()),
     ]).then((value) => observed.push(value));
   });
 
-  materialized = '"after-import"';
+  materialized = '"1"';
   version = 2n;
   committed?.({
     at: 1,
@@ -1099,12 +1086,10 @@ test("native fields publish committed remote imports and restores for their tabl
     type: "data",
   });
   await vi.waitFor(() =>
-    expect(observed).toEqual([
-      ["after-import", { lifecycle: "ready", dirty: false, error: null, refused: 0 }],
-    ]),
+    expect(observed).toEqual([[1n, { lifecycle: "ready", dirty: false, error: null, refused: 0 }]]),
   );
 
-  materialized = '"after-restore"';
+  materialized = '"2"';
   epoch = 5n;
   version = 1n;
   committed?.({
@@ -1117,8 +1102,8 @@ test("native fields publish committed remote imports and restores for their tabl
   });
   await vi.waitFor(() =>
     expect(observed).toEqual([
-      ["after-import", { lifecycle: "ready", dirty: false, error: null, refused: 0 }],
-      ["after-restore", { lifecycle: "ready", dirty: false, error: null, refused: 0 }],
+      [1n, { lifecycle: "ready", dirty: false, error: null, refused: 0 }],
+      [2n, { lifecycle: "ready", dirty: false, error: null, refused: 0 }],
     ]),
   );
 
@@ -1140,8 +1125,8 @@ test("native fields publish committed remote imports and restores for their tabl
   });
   await Promise.resolve();
   expect(observed).toEqual([
-    ["after-import", { lifecycle: "ready", dirty: false, error: null, refused: 0 }],
-    ["after-restore", { lifecycle: "ready", dirty: false, error: null, refused: 0 }],
+    [1n, { lifecycle: "ready", dirty: false, error: null, refused: 0 }],
+    [2n, { lifecycle: "ready", dirty: false, error: null, refused: 0 }],
   ]);
 });
 

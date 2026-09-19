@@ -1,4 +1,8 @@
-import type { NativeFieldSurface } from "../storage/types";
+import type {
+  NativeFieldPageRequest,
+  NativeFieldSurface,
+  NativeFieldToken,
+} from "../storage/types";
 import type { FunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 import type { DiagnosticEventListener } from "./events";
@@ -7,11 +11,12 @@ import {
   bindField,
   type FieldBackend,
   type FieldStatus,
-  type FieldValue,
   type Identity,
   type Page,
   type PaginationOpts,
 } from "../merge/binding";
+import * as wire from "../merge/wire";
+import type { ContainerKind } from "../merge/operation";
 import {
   capability as fieldCapability,
   type CountFieldCapability,
@@ -20,10 +25,6 @@ import {
   type SetFieldCapability,
   type TextFieldCapability,
 } from "../schema/document";
-import { encodeBindingValue } from "../merge/binding-result";
-import { CONTAINER_KINDS } from "../merge/operation";
-import { unbase64 } from "../lib/base64";
-import { encodeNativeFieldValue, fromNativeFieldToken, toNativeFieldToken } from "./field-author";
 
 declare const docScope: unique symbol;
 export interface MergeDocScope<Projection> {
@@ -65,9 +66,7 @@ type TypedSetRoot<Member> = {
  * @remarks Membership changes become part of an atomic group and are read through bounded pages.
  */
 export type SetHandle<Member = unknown> = Omit<
-  ReturnType<
-    typeof bindField<MergeSetScope<Member>, "set", FieldValue<MergeSetScope<Member>>, Member>
-  >,
+  ReturnType<typeof bindField<MergeSetScope<Member>, "set", Member>>,
   "root"
 > & { readonly root: TypedSetRoot<Member> };
 
@@ -164,110 +163,16 @@ export interface MergeFieldAddress {
 
 /** @internal */
 export type FieldSettlementListener = (rejected: boolean) => void;
-
-export type OpenMergeFieldBackend = (
+export type OpenMergeFieldBackend = <S>(
   address: MergeFieldAddress,
   apply: (update: ArrayBuffer) => Promise<void>,
-) => Promise<FieldBackend>;
+) => Promise<FieldBackend<S>>;
 
-type FieldRequest = Parameters<FieldBackend["read"]>[0];
 type Token = Identity<unknown, unknown>;
-
-function nativeReadInput(value: unknown): unknown {
-  if (typeof value === "bigint") return value.toString();
-  if (value instanceof ArrayBuffer) return [...new Uint8Array(value)];
-  if (Array.isArray(value)) return value.map(nativeReadInput);
-  if (value === null || typeof value !== "object") return value;
-  return Object.fromEntries(
-    Object.entries(value).map(([key, item]) => [key, nativeReadInput(item)]),
-  );
-}
-
-function nativeReadRequest(request: FieldRequest): string {
-  const args =
-    request.address.kind === "set" && request.method === "has"
-      ? {
-          ...request.args,
-          value: (() => {
-            const value = request.args.value as FieldValue<unknown>;
-            encodeBindingValue(value);
-            return encodeNativeFieldValue(value);
-          })(),
-        }
-      : request.args;
-  const normalizedArgs =
-    request.address.kind === "text" &&
-    (request.method === "mark.get" || request.method === "mark.list")
-      ? {
-          ...args,
-          scalarId: (() => {
-            const scalar = args.scalarId as { operationId: Token; scalarOffset: number };
-            return { operationId: scalar.operationId, scalarOffset: scalar.scalarOffset };
-          })(),
-        }
-      : args;
-  return JSON.stringify({
-    address: nativeReadInput(request.address),
-    method: request.method,
-    args: nativeReadInput(normalizedArgs),
-  });
-}
-
-function nativeFieldValue(value: Record<string, unknown>): FieldValue<unknown> {
-  switch (value.type) {
-    case "null":
-      return null;
-    case "boolean":
-      if (typeof value.value !== "boolean") throw new Error("Invalid native boolean value");
-      return value.value;
-    case "string":
-      if (typeof value.value !== "string") throw new Error("Invalid native string value");
-      return value.value;
-    case "integer":
-      if (typeof value.value !== "string") throw new Error("Invalid native integer value");
-      return BigInt(value.value);
-    case "float": {
-      if (typeof value.bits !== "string" || !/^[0-9a-f]{16}$/.test(value.bits))
-        throw new Error("Invalid native float value");
-      const bytes = new ArrayBuffer(8);
-      const view = new DataView(bytes);
-      view.setBigUint64(0, BigInt(`0x${value.bits}`));
-      return view.getFloat64(0);
-    }
-    case "bytes": {
-      if (typeof value.base64 !== "string") throw new Error("Invalid native byte value");
-      const bytes = unbase64(value.base64);
-      return bytes.buffer.slice(
-        bytes.byteOffset,
-        bytes.byteOffset + bytes.byteLength,
-      ) as ArrayBuffer;
-    }
-    case "container": {
-      if (!CONTAINER_KINDS.includes(value.kind as (typeof CONTAINER_KINDS)[number]))
-        throw new Error("Invalid native container value");
-      return {
-        id: nativeReadResult(value.id) as Token,
-        kind: value.kind,
-      } as FieldValue<unknown>;
-    }
-    case "array":
-      if (!Array.isArray(value.items)) throw new Error("Invalid native array value");
-      return value.items.map((item) => nativeReadResult(item) as FieldValue<unknown>);
-    case "object": {
-      if (!Array.isArray(value.entries)) throw new Error("Invalid native object value");
-      return Object.fromEntries(
-        value.entries.map((entry) => {
-          if (!entry || typeof entry !== "object") throw new Error("Invalid native object entry");
-          const item = entry as Record<string, unknown>;
-          if (typeof item.key !== "string") throw new Error("Invalid native object key");
-          return [item.key, nativeReadResult(item.value) as FieldValue<unknown>];
-        }),
-      );
-    }
-    default:
-      throw new Error("Invalid native field value");
-  }
-}
+const nativeToken = (value: Token): NativeFieldToken => {
+  const id = wire.token(value);
+  return { bytes: Uint8Array.from(id.bytes), key: id.key };
+};
 
 function nativeAuthorResult(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(nativeAuthorResult);
@@ -283,110 +188,17 @@ function nativeAuthorResult(value: unknown): unknown {
     Object.entries(record).map(([key, item]) => [key, nativeAuthorResult(item)]),
   );
 }
-
-function nativeFieldValueShape(value: Record<string, unknown>): boolean {
-  switch (value.type) {
-    case "null":
-      return true;
-    case "boolean":
-      return typeof value.value === "boolean";
-    case "string":
-    case "integer":
-      return typeof value.value === "string";
-    case "float":
-      return typeof value.bits === "string";
-    case "bytes":
-      return typeof value.base64 === "string";
-    case "container":
-      return (
-        "id" in value && CONTAINER_KINDS.includes(value.kind as (typeof CONTAINER_KINDS)[number])
-      );
-    case "array":
-      return Array.isArray(value.items);
-    case "object":
-      return Array.isArray(value.entries);
-    default:
-      return false;
-  }
-}
-
-function nativeReadResult(value: unknown, key?: string, parentType?: string): unknown {
-  if (
-    typeof value === "string" &&
-    (key === "index" ||
-      key === "version" ||
-      key === "previousEpoch" ||
-      key === "epoch" ||
-      (key === "value" && parentType === "count"))
-  )
-    return BigInt(value);
-  if (Array.isArray(value)) return value.map((item) => nativeReadResult(item));
-  if (value === null || typeof value !== "object") return value;
-  const record = value as Record<string, unknown>;
-  if (nativeFieldValueShape(record)) return nativeFieldValue(record);
-  const recordType = typeof record.type === "string" ? record.type : undefined;
-  const entries = Object.entries(record).map(([name, item]) => [
-    name,
-    nativeReadResult(item, name, recordType),
-  ]);
-  if (typeof record.key === "string" && Array.isArray(record.bytes)) {
-    const bytes = record.bytes;
-    if (!bytes.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255))
-      throw new Error("Invalid native causal identity");
-    return Object.freeze({
-      ...Object.fromEntries(entries),
-      bytes: Uint8Array.from(bytes as number[]).buffer,
-    });
-  }
-  return Object.fromEntries(entries);
-}
-
 function errorStatus(error: unknown): NonNullable<FieldStatus["error"]> {
   if (error instanceof Error) return { message: error.message };
   return { message: String(error) };
 }
-
-function nativeRefusal(value: unknown): Record<string, unknown> | null {
-  if (value === null || value === undefined) return null;
-  if (!value || typeof value !== "object") throw new Error("Invalid native refusal");
-  const refusal = value as {
-    id?: unknown;
-    code?: unknown;
-    cause?: unknown;
-  };
-  if (
-    !refusal.id ||
-    typeof refusal.id !== "object" ||
-    !("bytes" in refusal.id) ||
-    !("key" in refusal.id) ||
-    !((refusal.id as { bytes?: unknown }).bytes instanceof Uint8Array) ||
-    typeof (refusal.id as { key?: unknown }).key !== "string" ||
-    typeof refusal.code !== "string" ||
-    !refusal.cause ||
-    typeof refusal.cause !== "object" ||
-    typeof (refusal.cause as { message?: unknown }).message !== "string"
-  )
-    throw new Error("Invalid native refusal");
-  const cause = refusal.cause as { code?: unknown; message: string };
-  if (cause.code !== undefined && typeof cause.code !== "string")
-    throw new Error("Invalid native refusal cause");
-  return {
-    id: fromNativeFieldToken(refusal.id as { bytes: Uint8Array; key: string }),
-    code: refusal.code,
-    cause:
-      cause.code === undefined
-        ? { message: cause.message }
-        : { code: cause.code, message: cause.message },
-  };
-}
-
-export async function openNativeFieldBackend(
+export async function openNativeFieldBackend<S>(
   store: NativeFieldSurface,
   address: MergeFieldAddress,
   apply: (update: ArrayBuffer) => Promise<void>,
   subscribeCommitted?: (listener: DiagnosticEventListener) => () => void,
   subscribeSettlements?: (listener: FieldSettlementListener) => () => void,
-): Promise<FieldBackend> {
+): Promise<FieldBackend<S>> {
   const manifest = await store.mergeManifestRead({
     table: address.table,
     rowId: address.rowId,
@@ -559,78 +371,35 @@ export async function openNativeFieldBackend(
   });
   if (store.mergeRefusalCount) await refreshRefusalCount();
   if (await hasPending()) updateStatus({ dirty: true });
-  const read = async (request: FieldRequest): Promise<unknown> => {
+  const field = { table: address.table, rowId: address.rowId, field: address.field };
+  const pageRequest = (paginationOpts: PaginationOpts): NativeFieldPageRequest => {
+    const page = wire.pagination(paginationOpts);
+    return {
+      ...field,
+      limit: page.numItems,
+      ...(page.cursor === null ? {} : { cursor: page.cursor }),
+    };
+  };
+  const encoders = wire.requests<S>();
+  const decoders = wire.results<S>();
+  const read = async <K extends ContainerKind, M extends wire.Method<K>>(
+    request: wire.Request<S, K, M>,
+  ): Promise<wire.Result<S, K, M>> => {
     ready();
-    if (request.method === "refusal.get") {
-      if (!store.mergeRefusalGet) throw new Error("Native field refusal recovery is unavailable");
-      const id = request.args.id as Token;
-      return nativeRefusal(
-        await store.mergeRefusalGet({
-          table: address.table,
-          rowId: address.rowId,
-          field: address.field,
-          id: toNativeFieldToken(id),
-        }),
-      );
-    }
-    if (request.method === "change.list") {
-      if (!store.mergeChangeList) throw new Error("Native field change journal is unavailable");
-      const pagination = request.args.paginationOpts as { numItems: number; cursor: string | null };
-      return nativeReadResult(
-        await store.mergeChangeList({
-          table: address.table,
-          rowId: address.rowId,
-          field: address.field,
-          limit: pagination.numItems,
-          ...(pagination.cursor === null ? {} : { cursor: pagination.cursor }),
-        }),
-      );
-    }
-    if (request.method === "refusal.list") {
-      if (!store.mergeRefusalList) throw new Error("Native field refusal recovery is unavailable");
-      const pagination = request.args.paginationOpts as {
-        numItems: number;
-        cursor: string | null;
-      };
-      const page = await store.mergeRefusalList({
-        table: address.table,
-        rowId: address.rowId,
-        field: address.field,
-        limit: pagination.numItems,
-        ...(pagination.cursor === null ? {} : { cursor: pagination.cursor }),
-      });
-      if (
-        !page ||
-        !Array.isArray(page.page) ||
-        typeof page.isDone !== "boolean" ||
-        typeof page.continueCursor !== "string"
-      )
-        throw new Error("Invalid native refusal page");
-      const refusals = page.page.map(nativeRefusal);
-      if (refusals.some((refusal) => refusal === null))
-        throw new Error("Invalid native refusal page");
-      return {
-        page: refusals,
-        isDone: page.isDone,
-        continueCursor: page.continueCursor,
-      };
-    }
+    const { kind } = request.address;
     const encoded = await store.mergeMaterializedRead(
       address.table,
       address.rowId,
       address.field,
-      nativeReadRequest(request),
+      JSON.stringify({
+        address: wire.address(request.address),
+        method: request.method,
+        args: encoders[kind][request.method](request.args),
+      }),
     );
     if (encoded === null || encoded === undefined)
       throw new Error("Authorized merge field has no materialized state");
-    const parsed = JSON.parse(encoded) as unknown;
-    if (
-      typeof parsed === "string" &&
-      (request.method === "position.locate" ||
-        (request.address.kind === "count" && request.method === "get"))
-    )
-      return BigInt(parsed);
-    return nativeReadResult(parsed);
+    return decoders[kind][request.method](JSON.parse(encoded));
   };
   const publish = async <T>(
     run: () => Promise<T>,
@@ -664,22 +433,43 @@ export async function openNativeFieldBackend(
           throw new Error("Invalid native field authoring update");
         await apply(Uint8Array.from(executed.update).buffer);
         return {
-          id: fromNativeFieldToken(executed.groupId),
+          id: wire.identity(executed.groupId),
           result: nativeAuthorResult(
             typeof executed.result === "string" ? JSON.parse(executed.result) : executed.result,
           ),
         };
       }),
     read,
-    container: async (ref) => {
-      const activity = await read({
-        address: { kind: ref.kind, ref },
-        method: "activity",
-        args: {},
-      });
-      if (activity !== null && activity !== "active" && activity !== "dormant")
-        throw new Error("Invalid native container activity");
-      return activity;
+    changes: async (paginationOpts) => {
+      ready();
+      if (!store.mergeChangeList) throw new Error("Native field change journal is unavailable");
+      return wire.changes<S>(await store.mergeChangeList(pageRequest(paginationOpts)));
+    },
+    refusal: {
+      get: async (id) => {
+        ready();
+        if (!store.mergeRefusalGet) throw new Error("Native field refusal recovery is unavailable");
+        const found = await store.mergeRefusalGet({ ...field, id: nativeToken(id) });
+        return found === null || found === undefined ? null : wire.refusal<S>(found);
+      },
+      list: async (paginationOpts) => {
+        ready();
+        if (!store.mergeRefusalList)
+          throw new Error("Native field refusal recovery is unavailable");
+        return wire.refusals<S>(await store.mergeRefusalList(pageRequest(paginationOpts)));
+      },
+      remove: async (id) => {
+        if (!store.mergeRefusalGet || !store.mergeRefusalRemove)
+          throw new Error("Native field refusal recovery is unavailable");
+        const target = { ...field, id: nativeToken(id) };
+        if (!(await store.mergeRefusalGet(target))) return;
+        await publish(async () => {
+          const removed = await store.mergeRefusalRemove!(target);
+          if (!removed) return false;
+          await refreshRefusalCount();
+          return true;
+        }, Boolean);
+      },
     },
     status: () => structuredClone(status),
     subscribe: (listener) => {
@@ -704,38 +494,16 @@ export async function openNativeFieldBackend(
       publish(async () => {
         const encoded = await store.mergeFieldVisibilityEncode(
           address,
-          {
-            bytes: new Uint8Array(targetGroupId.bytes.slice(0)),
-            key: targetGroupId.key,
-          },
+          nativeToken(targetGroupId),
           visible,
         );
         if (!(encoded.update instanceof Uint8Array))
           throw new Error("Invalid native visibility update");
-        const id = fromNativeFieldToken(encoded.groupId);
-        const operationId = fromNativeFieldToken(encoded.operationId);
+        const id = wire.identity<S, "group">(encoded.groupId);
+        const operationId = wire.identity<S, "operation">(encoded.operationId);
         await apply(Uint8Array.from(encoded.update).buffer);
         return { id, operationId };
       }),
-    removeRefusal: async ({ id }) => {
-      if (!store.mergeRefusalGet || !store.mergeRefusalRemove)
-        throw new Error("Native field refusal recovery is unavailable");
-      const field = {
-        table: address.table,
-        rowId: address.rowId,
-        field: address.field,
-        id: toNativeFieldToken(id),
-      };
-      if (!(await store.mergeRefusalGet!(field))) return;
-      await publish(async () => {
-        const removed = await store.mergeRefusalRemove!({
-          ...field,
-        });
-        if (!removed) return false;
-        await refreshRefusalCount();
-        return true;
-      }, Boolean);
-    },
   };
 }
 
@@ -758,6 +526,7 @@ const capabilityKind = (kind: MergeFieldAddress["kind"]): MergeFieldCapabilityKi
   kind === "doc" ? "docField" : `${kind}Field`;
 
 async function openField<
+  S,
   Args extends Record<string, Value>,
   MutationResult,
   Capability extends FieldCapability,
@@ -770,7 +539,7 @@ async function openField<
   },
   open: OpenMergeFieldBackend,
   kind: MergeFieldAddress["kind"],
-): Promise<FieldBackend> {
+): Promise<FieldBackend<S>> {
   const args = structuredClone(options.args);
   const capability = fieldCapability(
     await client.query(options.capability as FunctionReference<"query">, args),
@@ -787,7 +556,7 @@ async function openField<
     field: capability.field,
     kind,
   });
-  const backend = await open(address, async (update) => {
+  const backend = await open<S>(address, async (update) => {
     if (!(update instanceof ArrayBuffer))
       throw new Error("Native field update must be an ArrayBuffer.");
     await client.mutation(options.apply as FunctionReference<"mutation">, {
@@ -821,7 +590,12 @@ export async function openDocument<
   open: OpenMergeFieldBackend,
 ): Promise<DocHandle<Projection>> {
   return bindField<MergeDocScope<Projection>, "map">(
-    await openField(client, options, open, "doc"),
+    await openField<MergeDocScope<Projection>, Args, MutationResult, DocFieldCapability>(
+      client,
+      options,
+      open,
+      "doc",
+    ),
     "map",
   );
 }
@@ -831,7 +605,15 @@ export async function openText<Args extends Record<string, Value>, MutationResul
   options: TextOptions<Args, MutationResult>,
   open: OpenMergeFieldBackend,
 ): Promise<TextHandle> {
-  return bindField<MergeTextScope, "text">(await openField(client, options, open, "text"), "text");
+  return bindField<MergeTextScope, "text">(
+    await openField<MergeTextScope, Args, MutationResult, TextFieldCapability>(
+      client,
+      options,
+      open,
+      "text",
+    ),
+    "text",
+  );
 }
 
 export async function openCount<Args extends Record<string, Value>, MutationResult>(
@@ -840,7 +622,12 @@ export async function openCount<Args extends Record<string, Value>, MutationResu
   open: OpenMergeFieldBackend,
 ): Promise<CountHandle> {
   return bindField<MergeCountScope, "count">(
-    await openField(client, options, open, "count"),
+    await openField<MergeCountScope, Args, MutationResult, CountFieldCapability>(
+      client,
+      options,
+      open,
+      "count",
+    ),
     "count",
   );
 }
@@ -850,8 +637,13 @@ export async function openSet<Args extends Record<string, Value>, Member, Mutati
   options: SetOptions<Args, Member, MutationResult>,
   open: OpenMergeFieldBackend,
 ): Promise<SetHandle<Member>> {
-  return bindField<MergeSetScope<Member>, "set", FieldValue<MergeSetScope<Member>>, Member>(
-    await openField(client, options, open, "set"),
+  return bindField<MergeSetScope<Member>, "set", Member>(
+    await openField<MergeSetScope<Member>, Args, MutationResult, SetFieldCapability<Member>>(
+      client,
+      options,
+      open,
+      "set",
+    ),
     "set",
   ) as SetHandle<Member>;
 }

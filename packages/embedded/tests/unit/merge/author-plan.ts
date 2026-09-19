@@ -118,9 +118,13 @@ function fixture() {
   const backend = {
     epoch: () => 1n,
     read: () => Promise.reject(new Error("read is unavailable in author-plan tests")),
-    container: () => Promise.reject(new Error("container is unavailable in author-plan tests")),
+    changes: () => Promise.reject(new Error("changes are unavailable in author-plan tests")),
     visibility: () => Promise.reject(new Error("visibility is unavailable in author-plan tests")),
-    removeRefusal: () => Promise.reject(new Error("refusal is unavailable in author-plan tests")),
+    refusal: {
+      get: () => Promise.reject(new Error("refusal is unavailable in author-plan tests")),
+      list: () => Promise.reject(new Error("refusal is unavailable in author-plan tests")),
+      remove: () => Promise.reject(new Error("refusal is unavailable in author-plan tests")),
+    },
     status: () => ({ lifecycle: "ready" as const, dirty: false, error: null, refused: 0 }),
     subscribe: () => () => undefined,
     flush: async () => undefined,

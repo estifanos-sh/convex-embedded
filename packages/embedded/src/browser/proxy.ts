@@ -322,11 +322,8 @@ export class WorkerRunner implements Runner {
     },
   };
 
-  readonly field = {
-    open: async (
-      address: Parameters<NonNullable<Runner["field"]>["open"]>[0],
-      apply: Parameters<NonNullable<Runner["field"]>["open"]>[1],
-    ) =>
+  readonly field: NonNullable<Runner["field"]> = {
+    open: (address, apply) =>
       openNativeFieldBackend(
         this.browserFieldSurface(),
         address,

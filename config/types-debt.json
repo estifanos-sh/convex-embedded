@@ -67,11 +67,11 @@
     "asUnknown": 1,
     "as": 2
   },
-  "packages/embedded/src/component/merge.ts": {
-    "as": 5
-  },
   "packages/embedded/src/component/file.ts": {
     "as": 2
+  },
+  "packages/embedded/src/component/merge.ts": {
+    "as": 5
   },
   "packages/embedded/src/component/merge/context.ts": {
     "nonNull": 1
@@ -156,14 +156,8 @@
   "packages/embedded/src/local/types.ts": {
     "any": 18
   },
-  "packages/embedded/src/merge/binding-result.ts": {
-    "nonNull": 3,
-    "asUnknown": 1,
-    "as": 11
-  },
   "packages/embedded/src/merge/binding.ts": {
-    "asUnknown": 1,
-    "as": 20
+    "as": 4
   },
   "packages/embedded/src/merge/clock.ts": {
     "nonNull": 8
@@ -212,6 +206,9 @@
     "nonNull": 4,
     "as": 8
   },
+  "packages/embedded/src/merge/wire.ts": {
+    "as": 1
+  },
   "packages/embedded/src/runtime/cache.ts": {
     "nonNull": 1,
     "as": 7
@@ -244,12 +241,9 @@
   "packages/embedded/src/runtime/emit.ts": {
     "as": 1
   },
-  "packages/embedded/src/runtime/field-author.ts": {
-    "as": 2
-  },
   "packages/embedded/src/runtime/field.ts": {
-    "nonNull": 2,
-    "as": 26
+    "nonNull": 1,
+    "as": 5
   },
   "packages/embedded/src/runtime/file.ts": {
     "as": 1
@@ -807,12 +801,6 @@
     "asUnknown": 2,
     "as": 8
   },
-  "packages/embedded/tests/unit/fields.ts": {
-    "nonNull": 5,
-    "asNever": 10,
-    "asUnknown": 1,
-    "as": 19
-  },
   "packages/embedded/tests/unit/devtools-diagnostics.ts": {
     "asUnknown": 1,
     "as": 1
@@ -843,10 +831,16 @@
     "as": 15
   },
   "packages/embedded/tests/unit/field-backend.ts": {
-    "any": 2,
+    "any": 1,
     "nonNull": 10,
     "asNever": 40,
-    "as": 16
+    "as": 15
+  },
+  "packages/embedded/tests/unit/fields.ts": {
+    "nonNull": 5,
+    "asNever": 10,
+    "asUnknown": 1,
+    "as": 19
   },
   "packages/embedded/tests/unit/memory.ts": {
     "nonNull": 2,

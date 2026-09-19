@@ -10,10 +10,14 @@ function backend() {
   const value = {
     epoch: () => 1n,
     execute,
-    read: async () => null,
-    container: async () => "active" as const,
+    read: () => Promise.reject(new Error("no reads")),
+    changes: () => Promise.reject(new Error("no changes")),
     visibility: async () => ({ id: token(1, "cg_group"), operationId: token(2, "ci_visibility") }),
-    removeRefusal: async () => undefined,
+    refusal: {
+      get: () => Promise.reject(new Error("no refusals")),
+      list: () => Promise.reject(new Error("no refusals")),
+      remove: async () => undefined,
+    },
     status: () => ({ lifecycle: "ready" as const, dirty: false, error: null, refused: 0 }),
     subscribe: () => () => undefined,
     flush: async () => undefined,
