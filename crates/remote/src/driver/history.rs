@@ -19,7 +19,6 @@ use crate::{
     ConvexArgs, RemoteError, RemoteResult,
 };
 
-#[derive(Clone)]
 pub(super) struct PreparedMerge {
     pub(super) change: Option<storage::RemoteMergeChange>,
 }
@@ -53,23 +52,26 @@ where
 {
     /// Fetch the merge history a page needs, keeping at most
     /// [`MAX_CONCURRENT_HISTORY_REQUESTS`] hosted requests outstanding.
+    ///
+    /// History `carried` over from an earlier result of the same page is moved into the fields it
+    /// still covers; on failure it is put back so a restart can carry it again.
     pub(super) async fn prepare_page_merge(
         &mut self,
         descriptor: &RemoteSubscription,
         merges: &[pull::PullMerge],
-        carried: Option<&(Vec<pull::PullMerge>, Vec<PreparedMerge>)>,
+        carried: &mut [(pull::PullMerge, Option<PreparedMerge>)],
     ) -> RemoteResult<Vec<PreparedMerge>> {
         let mut prepared = (0..merges.len()).map(|_| None).collect::<Vec<_>>();
         let mut fetches = BTreeMap::new();
+        let mut reused = Vec::new();
         for (index, merge) in merges.iter().enumerate() {
-            if let Some(reused) = carried.and_then(|(planned, prepared)| {
-                planned
-                    .iter()
-                    .zip(prepared)
-                    .find(|(planned, prepared)| fetch_absorbs(planned, prepared, merge))
-                    .map(|(_, prepared)| prepared.clone())
-            }) {
-                prepared[index] = Some(reused);
+            let carry = carried.iter().position(|(planned, held)| {
+                held.as_ref()
+                    .is_some_and(|held| fetch_absorbs(planned, held, merge))
+            });
+            if let Some(carry) = carry {
+                prepared[index] = carried[carry].1.take();
+                reused.push((index, carry));
                 continue;
             }
             match self.plan_merge(merge)? {
@@ -86,8 +88,12 @@ where
                 .await;
             self.retire_prefetch_window();
             let flushed = self.flush_outbound().await;
-            driven?;
-            flushed?;
+            if let Err(error) = driven.and(flushed) {
+                for (index, carry) in reused {
+                    carried[carry].1 = prepared[index].take();
+                }
+                return Err(error);
+            }
         }
         prepared
             .into_iter()

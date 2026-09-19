@@ -1,5 +1,3 @@
-#[cfg(test)]
-use std::sync::Arc;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     time::Duration,
@@ -18,7 +16,7 @@ use crate::{
     RemoteError, RemotePending, RemoteResult, RemoteTick,
 };
 #[cfg(test)]
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 mod actor;
 mod dispatch;

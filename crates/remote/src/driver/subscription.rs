@@ -418,14 +418,14 @@ where
         descriptor: &RemoteSubscription,
     ) -> RemoteResult<(pull::PullPage, Vec<PreparedMerge>, FunctionResult)> {
         let mut stale_restarts = 0usize;
-        let mut carried: Option<(Vec<pull::PullMerge>, Vec<PreparedMerge>)> = None;
+        let mut carried: Vec<(pull::PullMerge, Option<PreparedMerge>)> = Vec::new();
         'manifest: loop {
             let FunctionResult::Value(value) = result.clone() else {
                 return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
             };
             let page = pull::decode(value)?;
             let prepared_merge = match self
-                .prepare_page_merge(descriptor, &page.merge, carried.as_ref())
+                .prepare_page_merge(descriptor, &page.merge, &mut carried)
                 .await
             {
                 Ok(prepared) => prepared,
@@ -461,7 +461,11 @@ where
                 // over: a field whose tail the fetch already read past is not fetched again, and
                 // under live typing that is nearly every restart, since the tail moves on every
                 // round trip while the rows rarely do.
-                carried = Some((page.merge, prepared_merge));
+                carried = page
+                    .merge
+                    .into_iter()
+                    .zip(prepared_merge.into_iter().map(Some))
+                    .collect();
                 result = latest;
                 continue;
             }
