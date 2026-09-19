@@ -288,8 +288,8 @@
   "packages/embedded/src/schema/define.ts": {
     "any": 25,
     "nonNull": 4,
-    "asUnknown": 4,
-    "as": 34
+    "asUnknown": 3,
+    "as": 9
   },
   "packages/embedded/src/schema/disclosure.ts": {
     "as": 1

@@ -31,15 +31,19 @@ const ESCAPES: Array<[name: string, pattern: RegExp]> = [
 ];
 
 function stripped(source: string): string {
-  return source
-    .replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, " "))
-    .replace(/\/\/[^\n]*/g, (match) => " ".repeat(match.length))
-    .replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, (match) => `"${" ".repeat(match.length - 2)}"`)
-    .replace(/^\s*(import|export)\b[^\n]*$/gm, (match) => " ".repeat(match.length))
-    .replace(/^\s*\}\s+from\s+["'][^\n]*$/gm, (match) => " ".repeat(match.length))
-    .replace(/^\s*(?:type\s+)?[\w$]+(?:\s+as\s+[\w$]+)?,?\s*$/gm, (match) =>
-      /\bas\b/.test(match) ? " ".repeat(match.length) : match,
-    );
+  return (
+    source
+      .replace(/\/\*[\s\S]*?\*\//g, (match) => match.replace(/[^\n]/g, " "))
+      .replace(/\/\/[^\n]*/g, (match) => " ".repeat(match.length))
+      .replace(/(["'`])(?:\\.|(?!\1)[^\\\n])*\1/g, (match) => `"${" ".repeat(match.length - 2)}"`)
+      .replace(/^\s*(import|export)\b[^\n]*$/gm, (match) => " ".repeat(match.length))
+      .replace(/^\s*\}\s+from\s+["'][^\n]*$/gm, (match) => " ".repeat(match.length))
+      .replace(/^\s*(?:type\s+)?[\w$]+(?:\s+as\s+[\w$]+)?,?\s*$/gm, (match) =>
+        /\bas\b/.test(match) ? " ".repeat(match.length) : match,
+      )
+      // A mapped type's key remap (`[K in keyof T as …]`) is not a value-level assertion.
+      .replace(/\bin\s+keyof\s+[^\n]*?\s+as\s+/g, (match) => match.replace(/\bas\b/, "  "))
+  );
 }
 
 type Counts = Record<string, number>;

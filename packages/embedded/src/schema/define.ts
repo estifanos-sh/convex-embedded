@@ -42,7 +42,7 @@ import { sha256Text } from "../lib/sha";
 import { omitFields, sortJson } from "../lib/hash";
 import type { StoreSchema } from "../storage/types";
 
-const EMBEDDED_TABLE = Symbol.for("convex-embedded:table");
+const EMBEDDED_TABLE: unique symbol = Symbol.for("convex-embedded:table");
 const EMBEDDED_SCHEMA = Symbol.for("convex-embedded:schema");
 
 /** Placement assigned to a table materialized by an embedded client. */
@@ -105,9 +105,7 @@ type EmbeddedFields = Record<string, GenericValidator>;
 export function replicatedTable<DocumentSchema extends EmbeddedFields>(
   documentSchema: DocumentSchema,
 ): EmbeddedTableDefinition<VObject<ObjectType<DocumentSchema>, DocumentSchema>> {
-  return markTable(defineTable(documentSchema), "replicated") as EmbeddedTableDefinition<
-    VObject<ObjectType<DocumentSchema>, DocumentSchema>
-  >;
+  return markTable(defineTable(documentSchema), "replicated");
 }
 
 /**
@@ -120,9 +118,7 @@ export function replicatedTable<DocumentSchema extends EmbeddedFields>(
 export function localTable<DocumentSchema extends EmbeddedFields>(
   documentSchema: DocumentSchema,
 ): LocalTableDefinition<VObject<ObjectType<DocumentSchema>, DocumentSchema>> {
-  return markTable(defineTable(documentSchema), "local") as LocalTableDefinition<
-    VObject<ObjectType<DocumentSchema>, DocumentSchema>
-  >;
+  return markTable(defineTable(documentSchema), "local");
 }
 
 type SourceTableTypes<Schema> =
@@ -485,16 +481,7 @@ interface ExportedSchema {
   tables: ExportedTable[];
 }
 
-interface ExportedTable {
-  tableName: string;
-  indexes: { indexDescriptor: string; fields: string[] }[];
-  stagedDbIndexes?: unknown[];
-  searchIndexes?: unknown[];
-  stagedSearchIndexes?: unknown[];
-  vectorIndexes?: unknown[];
-  stagedVectorIndexes?: unknown[];
-  documentType: ValidatorJSON;
-}
+type ExportedTable = ExportedTableDefinition & { tableName: string };
 
 interface EmbeddedSchemaRuntimeMeta {
   tables: GenericSchema;
@@ -520,11 +507,12 @@ interface ExportedTableDefinition {
   documentType: ValidatorJSON;
 }
 
-type MarkedTable = TableDefinition & {
-  readonly [EMBEDDED_TABLE]?: EmbeddedTablePlacement;
-};
-
-function markTable<T extends TableDefinition>(table: T, placement: EmbeddedTablePlacement): T {
+// The placement rides on the table as a hidden property and on its validator type as a phantom
+// marker; the one cast here is where the runtime mark becomes the type-level one.
+function markTable<V extends GenericValidator, Placement extends EmbeddedTablePlacement>(
+  table: TableDefinition<V>,
+  placement: Placement,
+): TableDefinition<V & EmbeddedTableValidator<Placement>> {
   validateTableFields(table, placement);
   Object.defineProperty(table, EMBEDDED_TABLE, {
     configurable: false,
@@ -532,11 +520,13 @@ function markTable<T extends TableDefinition>(table: T, placement: EmbeddedTable
     value: placement,
     writable: false,
   });
-  return table;
+  return table as TableDefinition<V & EmbeddedTableValidator<Placement>>;
 }
 
 function tablePlacement(table: TableDefinition | undefined): EmbeddedTablePlacement | "remote" {
-  return (table as MarkedTable | undefined)?.[EMBEDDED_TABLE] ?? "remote";
+  if (table === undefined || !(EMBEDDED_TABLE in table)) return "remote";
+  const mark = table[EMBEDDED_TABLE];
+  return mark === "replicated" || mark === "local" ? mark : "remote";
 }
 
 /** @internal */
@@ -559,7 +549,7 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
       return meta?.placement !== "local" && meta?.placement !== "replicated";
     }),
   );
-  let result = defineTable(projected) as TableDefinition;
+  let result: TableDefinition = defineTable(projected);
   const exported = exportTable(table);
   for (const index of exported.indexes) {
     assertStoredIndex(name, index.indexDescriptor, index.fields, fields);
@@ -658,10 +648,7 @@ function objectFields(table: TableDefinition, name: string): Record<string, Gene
 }
 
 function tryObjectFields(table: TableDefinition): Record<string, GenericValidator> | undefined {
-  const validator = table.validator as GenericValidator & {
-    fields?: Record<string, GenericValidator>;
-    kind?: unknown;
-  };
+  const { validator } = table;
   return validator.kind === "object" ? validator.fields : undefined;
 }
 
@@ -763,9 +750,7 @@ function analyzePlacement(
     for (const index of [...exported.vectorIndexes, ...exported.stagedVectorIndexes]) {
       classifyIndex(index.indexDescriptor, [index.vectorField, ...index.filterFields]);
     }
-    for (const placement of Object.keys(indexes) as EmbeddedFieldPlacement[]) {
-      indexes[placement].sort();
-    }
+    for (const names of Object.values(indexes)) names.sort();
     placements.indexes[name] = indexes;
   }
   for (const list of [
@@ -1037,10 +1022,7 @@ function collectStorageIdPathKinds(
     if (prefix.length > 0) addStorageIdPathKind(paths, prefix, "string");
     return;
   }
-  if (
-    validator.type === "literal" &&
-    typeof (validator as unknown as { value?: unknown }).value === "string"
-  ) {
+  if (validator.type === "literal" && typeof validator.value === "string") {
     if (prefix.length > 0) addStorageIdPathKind(paths, prefix, "string");
     return;
   }
@@ -1124,13 +1106,11 @@ function mergeFieldsForValidator(
   if (meta?.placement === "replicated" && prefix) {
     if (meta.merge.kind === "doc") assertEmptyDocument(prefix, meta.merge.projection);
     assertNoStorageId(prefix, meta.merge);
-    const optional = (validator as { isOptional?: unknown }).isOptional === "optional";
+    const optional = validator.isOptional === "optional";
     return [{ field: prefix, ...meta.merge, ...(optional ? { optional: true as const } : {}) }];
   }
-  if ((validator as { kind?: unknown }).kind !== "object") return [];
-  const fields = (validator as { fields?: Record<string, GenericValidator> }).fields;
-  if (fields === undefined) return [];
-  return Object.entries(fields).flatMap(([field, child]) =>
+  if (validator.kind !== "object") return [];
+  return Object.entries(validator.fields).flatMap(([field, child]) =>
     mergeFieldsForValidator(child, prefix ? `${prefix}.${field}` : field),
   );
 }
@@ -1231,9 +1211,7 @@ function rejectUnsupportedIndexes(
     ["vector", table.vectorIndexes],
     ["staged vector", table.stagedVectorIndexes],
   ] as const) {
-    const unsupported = (indexes as readonly { indexDescriptor: string }[] | undefined)?.find(
-      (index) => !remote.has(index.indexDescriptor),
-    );
+    const unsupported = indexes.find((index) => !remote.has(index.indexDescriptor));
     if (unsupported) {
       throw new Error(`embedded storage does not support ${kind} indexes on ${table.tableName}`);
     }
