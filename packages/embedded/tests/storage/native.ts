@@ -8,37 +8,27 @@ import { commitTsPlaceholder } from "../../src/runtime/pending";
 import { createWriter, tables } from "../../src/runtime/database";
 import { openNativeFieldBackend } from "../../src/runtime/field";
 import { FieldEngine } from "../../src/component/merge/engine";
-import { bindField, type ContainerRef } from "../../src/merge/binding";
+import { bindField } from "../../src/merge/binding";
 import {
   PENDING_COMMIT_TS,
   type DocWrite,
   type ResultEntry,
   type StorageBackend,
-  type StoredDoc,
   type StoreSchema,
 } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
-import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
-import { nativeModule, openNativeStore } from "../testkit/native";
+import type { StoreAdapter } from "../../src/storage/binding";
+import { adapter, native, nativeModule, openNativeStore } from "../testkit/native";
+import { branded } from "../testkit/id";
+import { ref } from "../testkit/merge/container";
+import { at, bytes, fields, first, forged, last, rows, text } from "../testkit/value";
 
-const materializedReadContract = JSON.parse(
+const materializedRead: unknown = JSON.parse(
   readFileSync(
     new URL("../../../../protocol/merge/binding/materialized-read.json", import.meta.url),
     "utf8",
   ),
-) as {
-  reads: Array<{
-    name: string;
-    expected: { key?: string; text?: string; value?: { type: string; value: boolean } };
-  }>;
-  groupVisibility: {
-    target: string;
-    cases: Array<{ name: string; expected: boolean }>;
-    winner: string;
-    unknown: null;
-    crossScope: string;
-  };
-};
+);
 
 const schema: StoreSchema = {
   hash: "0".repeat(64),
@@ -181,14 +171,9 @@ async function commitRoot(store: StoreAdapter, rowId: string, convexId: string):
   });
 }
 
-/** Drives the adapter over a partial binding: each test supplies only the methods it exercises. */
-function wrapBinding(inner: unknown): StoreAdapter {
-  return new StoreAdapter(inner as StoreBinding);
-}
-
 describe("native storage details", () => {
   test("rejects an impossible upload lease from a native adapter", async () => {
-    const store = wrapBinding({
+    const store = adapter({
       clear: async () => undefined,
       clockRead: () => 1,
       close: async () => undefined,
@@ -211,7 +196,7 @@ describe("native storage details", () => {
   });
 
   test("rejects an impossible scheduled lease from a native adapter", async () => {
-    const store = wrapBinding({
+    const store = adapter({
       clear: async () => undefined,
       clockRead: () => 1,
       close: async () => undefined,
@@ -237,7 +222,7 @@ describe("native storage details", () => {
   });
 
   test("rejects an impossible mapped ID from a native adapter", async () => {
-    const store = wrapBinding({
+    const store = adapter({
       clear: async () => undefined,
       clockRead: () => 1,
       close: async () => undefined,
@@ -298,7 +283,7 @@ describe("native storage details", () => {
 
     const field = bindField(
       await openNativeFieldBackend(
-        store.nativeField!,
+        native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
         async () => undefined,
       ),
@@ -323,12 +308,12 @@ describe("native storage details", () => {
       const published: ArrayBuffer[] = [];
       const committed: Array<{ kind: string; payload: string }> = [];
       const backend = await openNativeFieldBackend(
-        store.nativeField!,
+        native(store),
         { table: "roots", rowId, field, kind },
         async (update) => {
           published.push(update.slice(0));
           const writer = createWriter(store, tables(rootSchema));
-          await writer.db.field.merge("roots" as never, rowId as never, field, { update });
+          await writer.db.field.merge("roots", branded("roots", rowId), field, { update });
           const result = await store.commit(writer.batch());
           committed.push(
             ...(result.mergeOps ?? []).map((operation) => ({
@@ -381,8 +366,8 @@ describe("native storage details", () => {
       expect(manifest).toMatchObject({ kind });
       expect(committed).toHaveLength(1);
       expect(committed[0]).toMatchObject({ kind });
-      expect(Uint8Array.from(Buffer.from(committed[0]!.payload, "base64"))).toEqual(
-        new Uint8Array(published[0]!),
+      expect(Uint8Array.from(Buffer.from(first(committed).payload, "base64"))).toEqual(
+        new Uint8Array(first(published)),
       );
       expect(await store.merge.value.read("roots", rowId, field)).toBeDefined();
     }
@@ -394,13 +379,13 @@ describe("native storage details", () => {
   });
 
   test("native field observation and empty recovery survive flush, close, and reopen", async () => {
-    const recovery = JSON.parse(
+    const behavior: unknown = JSON.parse(
       readFileSync(
         new URL("../../../../protocol/merge/binding/behavior.json", import.meta.url),
         "utf8",
       ),
-    ).recovery as { terminalCodeSamples: string[] };
-    expect(recovery.terminalCodeSamples).toContain("invalidGroup");
+    );
+    expect(at(behavior, "recovery", "terminalCodeSamples")).toContain("invalidGroup");
 
     const store = await open(tmp("native_field_observation_reopen.db"));
     await store.setup(rootSchema);
@@ -409,12 +394,12 @@ describe("native storage details", () => {
 
     const apply = async (update: ArrayBuffer) => {
       const writer = createWriter(store, tables(rootSchema));
-      await writer.db.field.merge("roots" as never, rowId as never, "doc", { update });
+      await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
       await store.commit(writer.batch());
     };
     const doc = bindField(
       await openNativeFieldBackend(
-        store.nativeField!,
+        native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
         apply,
       ),
@@ -446,7 +431,7 @@ describe("native storage details", () => {
       continueCursor: "",
     });
     await expect(
-      store.nativeField!.mergeRefusalRemove!({
+      native(store).mergeRefusalRemove?.({
         table: "roots",
         rowId,
         field: "doc",
@@ -468,7 +453,7 @@ describe("native storage details", () => {
 
     const reopened = bindField(
       await openNativeFieldBackend(
-        store.nativeField!,
+        native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
         apply,
       ),
@@ -480,10 +465,16 @@ describe("native storage details", () => {
   });
 
   test("native doc authors round-trip an owned text container through materialized reads", async () => {
-    const mark = materializedReadContract.reads.find(
-      ({ name }) => name === "text mark get retains its winning operation",
-    )?.expected;
+    const mark = at(
+      rows(at(materializedRead, "reads")).find(
+        (read) => at(read, "name") === "text mark get retains its winning operation",
+      ),
+      "expected",
+    );
     expect(mark).toMatchObject({ key: "bold", value: { type: "boolean", value: true } });
+    const markKey = text(at(mark, "key"));
+    const markValue = at(mark, "value", "value");
+    if (typeof markValue !== "boolean") throw new Error("the mark contract value is not a boolean");
 
     const store = await open(tmp("native_dynamic_text_round_trip.db"));
     await store.setup(rootSchema);
@@ -493,12 +484,12 @@ describe("native storage details", () => {
     const published: ArrayBuffer[] = [];
     const committed: string[] = [];
     const backend = await openNativeFieldBackend(
-      store.nativeField!,
+      native(store),
       { table: "roots", rowId, field: "doc", kind: "doc" },
       async (update) => {
         published.push(update.slice(0));
         const writer = createWriter(store, tables(rootSchema));
-        await writer.db.field.merge("roots" as never, rowId as never, "doc", { update });
+        await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
         const result = await store.commit(writer.batch());
         committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
       },
@@ -515,8 +506,8 @@ describe("native storage details", () => {
       group.text.mark.assign({
         target: dynamic,
         scalarIds: [{ operationId: insertion.id, scalarOffset: 0 }],
-        key: mark!.key!,
-        value: mark!.value!.value,
+        key: markKey,
+        value: markValue,
         affinity: { start: "fixed", end: "expand" },
       });
       return { body: dynamic, write: insertion.id };
@@ -532,21 +523,18 @@ describe("native storage details", () => {
 
     expect(published).toHaveLength(2);
     expect(committed).toHaveLength(2);
-    for (const [index, update] of published.entries())
-      expect(Uint8Array.from(Buffer.from(committed[index]!, "base64"))).toEqual(
-        new Uint8Array(update),
-      );
+    expect(committed.map((payload) => Uint8Array.from(Buffer.from(payload, "base64")))).toEqual(
+      published.map((update) => new Uint8Array(update)),
+    );
     const component = new FieldEngine();
-    component.import(published[0]!);
+    component.import(first(published));
     expect(component.materialize("doc")).toEqual({ body: "abc" });
-    component.import(published[1]!);
+    component.import(last(published));
     expect(component.materialize("doc")).toEqual({ body: "aXbc" });
 
     const root = await doc.root.get({ key: "body" });
     expect(root?.value).toMatchObject({ kind: "text" });
-    const dynamic = await doc.container.get({
-      ref: root!.value as ContainerRef<unknown, "text">,
-    });
+    const dynamic = await doc.container.get({ ref: ref(root?.value, "text") });
     expect(dynamic?.state).toBe("active");
     if (!dynamic || dynamic.state !== "active") throw new Error("dynamic text is not active");
 
@@ -556,13 +544,10 @@ describe("native storage details", () => {
       isDone: true,
       continueCursor: "",
     });
-    const scalar = page.page[0]!.scalarIds[0]!;
+    const scalar = first(first(page.page).scalarIds);
     await expect(
-      dynamic.handle.mark.get({ scalarId: scalar, key: mark!.key! }),
-    ).resolves.toMatchObject({
-      key: mark!.key,
-      value: mark!.value!.value,
-    });
+      dynamic.handle.mark.get({ scalarId: scalar, key: markKey }),
+    ).resolves.toMatchObject({ key: markKey, value: markValue });
     const end = await dynamic.handle.position.capture({
       index: 4n,
       affinity: "right",
@@ -585,13 +570,13 @@ describe("native storage details", () => {
     const apply = async (update: ArrayBuffer) => {
       published.push(update.slice(0));
       const writer = createWriter(store, tables(rootSchema));
-      await writer.db.field.merge("roots" as never, rowId as never, "doc", { update });
+      await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
       const result = await store.commit(writer.batch());
       committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
     };
     const doc = bindField(
       await openNativeFieldBackend(
-        store.nativeField!,
+        native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
         apply,
       ),
@@ -665,11 +650,11 @@ describe("native storage details", () => {
     await doc.flush();
     expect(published).toHaveLength(1);
     expect(committed).toHaveLength(1);
-    expect(Uint8Array.from(Buffer.from(committed[0]!, "base64"))).toEqual(
-      new Uint8Array(published[0]!),
+    expect(Uint8Array.from(Buffer.from(first(committed), "base64"))).toEqual(
+      new Uint8Array(first(published)),
     );
     const component = new FieldEngine();
-    component.import(published[0]!);
+    component.import(first(published));
     expect(component.materialize("doc")).toEqual({
       register: "registered",
       count: 3,
@@ -689,7 +674,7 @@ describe("native storage details", () => {
       value: { kind: "register" },
     });
     const sequenceState = await doc.container.get({
-      ref: (await doc.root.get({ key: "sequence" }))!.value as ContainerRef<unknown, "sequence">,
+      ref: ref((await doc.root.get({ key: "sequence" }))?.value, "sequence"),
     });
     if (!sequenceState || sequenceState.state !== "active")
       throw new Error("sequence is not active");
@@ -698,7 +683,7 @@ describe("native storage details", () => {
       affinity: "right",
     });
     const treeState = await doc.container.get({
-      ref: (await doc.root.get({ key: "tree" }))!.value as ContainerRef<unknown, "tree">,
+      ref: ref((await doc.root.get({ key: "tree" }))?.value, "tree"),
     });
     if (!treeState || treeState.state !== "active") throw new Error("tree is not active");
     const treeStart = await treeState.handle.position.capture({
@@ -709,7 +694,7 @@ describe("native storage details", () => {
     expect(
       (
         await doc.container.get({
-          ref: (await doc.root.get({ key: "text" }))!.value as ContainerRef<unknown, "text">,
+          ref: ref((await doc.root.get({ key: "text" }))?.value, "text"),
         })
       )?.state,
     ).toBe("active");
@@ -720,7 +705,7 @@ describe("native storage details", () => {
     await store.setup(rootSchema);
     const reopened = bindField(
       await openNativeFieldBackend(
-        store.nativeField!,
+        native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
         async () => undefined,
       ),
@@ -734,9 +719,7 @@ describe("native storage details", () => {
     ) => {
       const entry = await reopened.root.get({ key });
       expect(entry?.value).toMatchObject({ kind });
-      const container = await reopened.container.get({
-        ref: entry!.value as ContainerRef<unknown, Kind>,
-      });
+      const container = await reopened.container.get({ ref: ref(entry?.value, kind) });
       expect(container?.state).toBe("active");
       if (!container || container.state !== "active") throw new Error(`${kind} is not active`);
       return container.handle;
@@ -792,7 +775,7 @@ describe("native storage details", () => {
   });
 
   test("native group visibility reads its winning same-scope control", async () => {
-    const contract = materializedReadContract.groupVisibility;
+    const contract = at(materializedRead, "groupVisibility");
     expect(contract).toEqual({
       target: "ordinary-same-scope-group-token",
       cases: [
@@ -812,11 +795,11 @@ describe("native storage details", () => {
 
     const openField = async (kind: "doc" | "text", field: "doc" | "text") =>
       openNativeFieldBackend(
-        store.nativeField!,
+        native(store),
         { table: "roots", rowId, field, kind },
         async (update) => {
           const writer = createWriter(store, tables(rootSchema));
-          await writer.db.field.merge("roots" as never, rowId as never, field, { update });
+          await writer.db.field.merge("roots", branded("roots", rowId), field, { update });
           await store.commit(writer.batch());
         },
       );
@@ -841,7 +824,7 @@ describe("native storage details", () => {
       group.text.insert({ target: group.root, at: { type: "start" }, text: "foreign" });
       return null;
     });
-    await expect(doc.group.visibility.get({ id: foreign.id as never })).rejects.toThrow("scope");
+    await expect(doc.group.visibility.get({ id: forged(foreign.id) })).rejects.toThrow("scope");
 
     await doc.close();
     await text.close();
@@ -850,7 +833,7 @@ describe("native storage details", () => {
 
   test("one-docWrite uses generic commit when the binding has no fast path", async () => {
     const genericCommits: Array<{ batch: unknown; options: unknown }> = [];
-    const store = wrapBinding({
+    const store = adapter({
       clear: async () => undefined,
       clockRead: () => 1,
       close: async () => undefined,
@@ -932,11 +915,7 @@ describe("native storage details", () => {
       updatedTime: 30,
     });
     await expect(
-      store.upload.lease.write({
-        lease: "pending",
-        owner: "remote",
-        nowMs: 40,
-      } as never),
+      store.upload.lease.write(forged({ lease: "pending", owner: "remote", nowMs: 40 })),
     ).rejects.toThrow("invalid upload lease pending command payload");
     await store.close();
   });
@@ -964,16 +943,18 @@ describe("native storage details", () => {
     const store = await open(tmp("native_schedule_exact_state.db"));
     await store.setup(schema);
     await expect(
-      store.schedule.write({
-        jobId: "_scheduled_functions|local",
-        kind: "mutation",
-        name: "tasks:run",
-        args: "{}",
-        dueTime: 1,
-        state: "running",
-        createdTime: 1,
-        updatedTime: 1,
-      } as never),
+      store.schedule.write(
+        forged({
+          jobId: "_scheduled_functions|local",
+          kind: "mutation",
+          name: "tasks:run",
+          args: "{}",
+          dueTime: 1,
+          state: "running",
+          createdTime: 1,
+          updatedTime: 1,
+        }),
+      ),
     ).rejects.toThrow("invalid scheduled job state: running");
     await store.close();
   });
@@ -982,17 +963,20 @@ describe("native storage details", () => {
     const store = await open(tmp("native_commit_exact_metadata.db"));
     await store.setup(schema);
     await expect(
-      store.commit({ deletes: [], docWrites: [] }, {
-        changes: "omit",
-        mutation: "terminal",
-        mutationArgs: "{}",
-        mutationIsFresh: false,
-        mutationId: "mutation:partial",
-        mutationName: "issues:send",
-        mutationResult: "null",
-        push: { json: "{}" },
-        source: "local",
-      } as never),
+      store.commit(
+        { deletes: [], docWrites: [] },
+        forged({
+          changes: "omit",
+          mutation: "terminal",
+          mutationArgs: "{}",
+          mutationIsFresh: false,
+          mutationId: "mutation:partial",
+          mutationName: "issues:send",
+          mutationResult: "null",
+          push: { json: "{}" },
+          source: "local",
+        }),
+      ),
     ).rejects.toThrow("invalid exact commit metadata");
     await store.close();
   });
@@ -1063,11 +1047,11 @@ describe("native storage details", () => {
     });
     const first = await store.doc.page.read({ table: "issues", order: "asc", pageSize: 2 });
     expect(first.cursor).not.toBeNull();
-    const last = first.docs.at(-1)!;
+    const boundary = last(first.docs);
     const resumed = await store.doc.page.read({
       table: "issues",
       order: "asc",
-      resumeAfterKey: [last._creationTime, last._id],
+      resumeAfterKey: [boundary._creationTime, boundary._id],
     });
     expect(resumed.docs.map((doc) => doc._id)).toEqual(["c"]);
 
@@ -1131,7 +1115,7 @@ describe("native storage details", () => {
     expect(second).toBe(first);
     expect(Object.isFrozen(first)).toBe(true);
     expect(() => {
-      (first as unknown as { status: string }).status = "mutated";
+      fields(first).status = "mutated";
     }).toThrow(TypeError);
 
     await store.commit({
@@ -1209,7 +1193,7 @@ describe("native storage details", () => {
   test("refuses to cache a page whose read raced the commit that invalidated it", async () => {
     let releasePage: ((page: { text: string; cursor: null }) => void) | undefined;
     let pageReads = 0;
-    const store = wrapBinding({
+    const store = adapter({
       clear: async () => undefined,
       clockRead: () => 1,
       close: async () => undefined,
@@ -1478,19 +1462,30 @@ describe("native storage details", () => {
   test("refuses to cache a page whose read raced a commit that retained another page", async () => {
     let releasePage: ((page: { text: string; cursor: string | null }) => void) | undefined;
     let pageReads = 0;
-    const pages = [
-      { text: '[{"_id":"r1","_creationTime":1,"rank":1,"label":"r1"}]', cursor: "c" },
-      { text: '[{"_id":"r2","_creationTime":2,"rank":2,"label":"stale"}]', cursor: "c" },
-      { text: '[{"_id":"r2","_creationTime":2,"rank":2,"label":"fresh"}]', cursor: "c" },
-    ];
-    const store = wrapBinding({
+    const firstPage = {
+      text: '[{"_id":"r1","_creationTime":1,"rank":1,"label":"r1"}]',
+      cursor: "c",
+    };
+    const stalePage = {
+      text: '[{"_id":"r2","_creationTime":2,"rank":2,"label":"stale"}]',
+      cursor: "c",
+    };
+    const freshPage = {
+      text: '[{"_id":"r2","_creationTime":2,"rank":2,"label":"fresh"}]',
+      cursor: "c",
+    };
+    const release = (page: { text: string; cursor: string | null }): void => {
+      if (!releasePage) throw new Error("no page read is in flight");
+      releasePage(page);
+    };
+    const store = adapter({
       clear: async () => undefined,
       clockRead: () => 1,
       close: async () => undefined,
       commit: async () => ({ changedTables: ["ranked"], changes: [], commitSeq: 1 }),
       docPageRead: async () => {
         const index = pageReads++;
-        if (index === 0) return pages[0]!;
+        if (index === 0) return firstPage;
         return await new Promise<{ text: string; cursor: string | null }>((resolve) => {
           releasePage = resolve;
         });
@@ -1509,13 +1504,13 @@ describe("native storage details", () => {
       docWrites: [ranked("r9", 9, 9)],
       freshIds: [{ table: "ranked", id: "r9" }],
     });
-    releasePage!(pages[1]!);
+    release(stalePage);
     expect((await inflight).docs[0]?.label).toBe("stale");
 
     // The retained page survived the commit; the answer that raced it did not become an entry.
     expect(await store.doc.page.read(retained)).toBe(first);
     const settled = store.doc.page.read(racing);
-    releasePage!(pages[2]!);
+    release(freshPage);
     expect((await settled).docs[0]?.label).toBe("fresh");
     expect(pageReads).toBe(3);
 
@@ -1527,7 +1522,7 @@ describe("native storage details", () => {
     // filled page. This stand-in produces the shape that backend cannot: a short page carrying a
     // cursor, which the page-size half of the check is what refuses.
     let pageReads = 0;
-    const store = wrapBinding({
+    const store = adapter({
       clear: async () => undefined,
       clockRead: () => 1,
       close: async () => undefined,
@@ -1653,18 +1648,12 @@ describe("native storage details", () => {
       deletes: [],
     });
 
-    const first = (await store.doc.read("issues", "bytes")) as StoredDoc & {
-      bytes: ArrayBuffer;
-    };
-    const second = (await store.doc.read("issues", "bytes")) as StoredDoc & {
-      bytes: ArrayBuffer;
-    };
+    const first = await store.doc.read("issues", "bytes");
+    const second = await store.doc.read("issues", "bytes");
     expect(second).not.toBe(first);
-    new Uint8Array(first.bytes)[0] = 9;
-    const third = (await store.doc.read("issues", "bytes")) as StoredDoc & {
-      bytes: ArrayBuffer;
-    };
-    expect(new Uint8Array(third.bytes)).toEqual(new Uint8Array([1, 2, 3]));
+    new Uint8Array(bytes(at(first, "bytes")))[0] = 9;
+    const third = await store.doc.read("issues", "bytes");
+    expect(new Uint8Array(bytes(at(third, "bytes")))).toEqual(new Uint8Array([1, 2, 3]));
     expect(store.readCacheStats().unshareableReturns).toBeGreaterThanOrEqual(3);
 
     await store.close();
@@ -1763,7 +1752,7 @@ describe("native storage details", () => {
     const prepared = await store.candidate.prepare({ ...declared, hash: "4".repeat(64) });
 
     const table = prepared.sourceSchema.tables.find((entry) => entry.name === "issues");
-    expect(table?.document).toEqual(declared.tables[0]!.document);
+    expect(table?.document).toEqual(first(declared.tables).document);
     expect(table?.localFields).toEqual([{ field: "expanded", validator: { type: "boolean" } }]);
     await store.close();
   });

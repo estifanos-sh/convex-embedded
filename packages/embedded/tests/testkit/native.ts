@@ -1,7 +1,8 @@
 import { storageError } from "../../src/lib/error";
 import { loadNativeModule } from "../../src/node/artifact";
 import type { StorageArtifactModule } from "../../src/storage/artifact";
-import { StoreAdapter } from "../../src/storage/binding";
+import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
+import type { NativeFieldSurface } from "../../src/storage/types";
 
 let cached: StorageArtifactModule | undefined;
 
@@ -23,6 +24,17 @@ interface NativeStoreOptions {
  * Production opens carry the client's fixed selector and default identity keys, so
  * `openArtifactStore` takes neither. A storage test drives the binding itself and chooses both.
  */
+/** An adapter over a partial binding: each test supplies only the methods it exercises. */
+export const adapter = (inner: Partial<StoreBinding & NativeFieldSurface>): StoreAdapter =>
+  new StoreAdapter(inner as StoreBinding);
+
+/** The native merge surface a store exposes; a store without one fails the test here. */
+export function native(store: StoreAdapter): NativeFieldSurface {
+  const surface = store.nativeField;
+  if (!surface) throw new Error("store has no native field surface");
+  return surface;
+}
+
 export async function openNativeStore(
   Store: StorageArtifactModule["Store"],
   path: string,

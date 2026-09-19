@@ -36,6 +36,19 @@ export function text(value: unknown): string {
   return value;
 }
 
+/** The buffer a result holds, for tests that read stored bytes; anything else fails loudly. */
+export function bytes(value: unknown): ArrayBuffer {
+  if (!(value instanceof ArrayBuffer)) throw new Error("expected an ArrayBuffer");
+  return value;
+}
+
+/** The last item a test expects to exist; an empty list fails with the message rather than a `!`. */
+export function last<T>(items: readonly T[], what = "item"): T {
+  const item = items.at(-1);
+  if (item === undefined) throw new Error(`expected a ${what}`);
+  return item;
+}
+
 /** The bigint a result is, for tests that compare exact counts and stamps. */
 export function big(value: unknown): bigint {
   if (typeof value !== "bigint") throw new Error(`expected a bigint, got ${typeof value}`);
