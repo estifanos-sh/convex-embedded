@@ -1,3 +1,4 @@
+import type { UserIdentity } from "convex/server";
 import { ConvexError } from "convex/values";
 
 import { decodeError, encodeError } from "../runtime/codec";
@@ -119,7 +120,7 @@ export type WorkerRequest =
     }
   | {
       args: Record<string, unknown>;
-      auth?: unknown;
+      auth?: UserIdentity | null;
       runnerId: string;
       id: number;
       name: string;
@@ -127,7 +128,7 @@ export type WorkerRequest =
     }
   | {
       args: Record<string, unknown>;
-      auth?: unknown;
+      auth?: UserIdentity | null;
       runnerId: string;
       id: number;
       name: string;
@@ -135,7 +136,7 @@ export type WorkerRequest =
     }
   | {
       args: Record<string, unknown>;
-      auth?: unknown;
+      auth?: UserIdentity | null;
       runnerId: string;
       id: number;
       mutationId: string;
@@ -287,7 +288,7 @@ export type WorkerRequest =
     }
   | {
       args: Record<string, unknown>;
-      auth?: unknown;
+      auth?: UserIdentity | null;
       runnerId: string;
       id: number;
       name: string;

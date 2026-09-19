@@ -1,3 +1,4 @@
+import type { UserIdentity } from "convex/server";
 import { record } from "../../lib/record";
 import { convexToJson, type Value } from "convex/values";
 import type { DiagnosticEvent } from "../../runtime/events";
@@ -189,7 +190,7 @@ function assertLeaderFence(fence: string): string {
 
 interface SharedWatch {
   args: Record<string, unknown>;
-  auth: unknown;
+  auth: UserIdentity | null | undefined;
   error: SerializedError | undefined;
   hasValue: boolean;
   name: string;
@@ -510,7 +511,7 @@ async function handleQuery(
 ): Promise<void> {
   assertActive(leader);
   const result = await leader.runtime.runner.query(request.name, request.args, {
-    auth: request.auth as never,
+    auth: request.auth,
   });
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
@@ -754,7 +755,7 @@ async function handleAction(
   assertActive(leader);
   const result = await leader.runtime.runner.action(request.name, request.args, {
     allowInternal: true,
-    auth: request.auth as never,
+    auth: request.auth,
   });
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
@@ -847,7 +848,7 @@ async function handleMutation(
           rejectRunning = reject;
           void leader.runtime.runner
             .mutation(request.name, request.args, {
-              auth: request.auth as never,
+              auth: request.auth,
               mutationIsFresh: request.mutationIsFresh,
               mutationId,
               pushCall: {
@@ -1011,7 +1012,7 @@ function startSharedWatch(leader: LeaderState, watch: SharedWatch): StopOnUpdate
       }
     },
     {
-      auth: watch.auth as never,
+      auth: watch.auth,
       remoteScope: () => hasRemoteSubscriber(watch.subscribers) || watch.retiring === true,
     },
   );

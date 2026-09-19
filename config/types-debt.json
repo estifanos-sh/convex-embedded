@@ -11,8 +11,8 @@
   },
   "packages/embedded/src/browser/coordinator/leader.ts": {
     "nonNull": 2,
-    "asNever": 5,
-    "as": 7
+    "asNever": 1,
+    "as": 3
   },
   "packages/embedded/src/browser/coordinator/protocol.ts": {
     "as": 2
