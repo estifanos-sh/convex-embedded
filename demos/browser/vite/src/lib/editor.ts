@@ -1,4 +1,10 @@
-import { defaultBlockSpecs, defaultStyleSpecs, docToBlocks, type Block } from "@blocknote/core";
+import {
+  defaultBlockSpecs,
+  defaultStyleSpecs,
+  docToBlocks,
+  type Block,
+  type BlockCache,
+} from "@blocknote/core";
 import type { Transaction } from "prosemirror-state";
 import type {
   DocHandle,
@@ -418,12 +424,31 @@ function flatten(
   return output;
 }
 
+/**
+ * Blocks converted from ProseMirror nodes, by node. A transaction leaves every untouched node in
+ * place, so converting the documents around it costs the changed blocks alone and an unchanged
+ * block is the same object before and after — which is how the text path recognizes it.
+ */
+const blockCache: BlockCache = new WeakMap();
+
 export function editorTransactionBlocks(
   transaction: EditorTransaction,
 ): [before: EditorDocumentBlocks, after: EditorDocumentBlocks] {
+  const schema = transaction.doc.type.schema;
   return [
-    flatten(docToBlocks(transaction.before) as Block[]),
-    flatten(docToBlocks(transaction.doc) as Block[]),
+    flatten(
+      docToBlocks(
+        transaction.before,
+        schema,
+        undefined,
+        undefined,
+        undefined,
+        blockCache,
+      ) as Block[],
+    ),
+    flatten(
+      docToBlocks(transaction.doc, schema, undefined, undefined, undefined, blockCache) as Block[],
+    ),
   ];
 }
 

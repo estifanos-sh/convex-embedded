@@ -125,6 +125,8 @@ impl EmbeddedStore {
                 128,
                 8 * 1024 * 1024,
             )),
+            merge_writer_reserved: Mutex::new(FxHashMap::default()),
+            merge_writer_staged: Mutex::new(Vec::new()),
             hydrated_field_staged: Mutex::new(Vec::new()),
             hydrations: std::sync::atomic::AtomicUsize::new(0),
             candidate_seed_source: Mutex::new(None),
@@ -546,6 +548,18 @@ impl EmbeddedStore {
         let mut cache = lock(&self.hydrated_field_cache);
         for key in staged {
             cache.remove(&key);
+        }
+        let writers = std::mem::take(&mut *lock(&self.merge_writer_staged));
+        let mut reserved = lock(&self.merge_writer_reserved);
+        for (key, previous) in writers.into_iter().rev() {
+            match previous {
+                Some(state) => {
+                    reserved.insert(key, state);
+                }
+                None => {
+                    reserved.remove(&key);
+                }
+            }
         }
     }
 
@@ -998,6 +1012,7 @@ impl EmbeddedStore {
         self.commit_seq_high_raise_unlocked(commit_seq)?;
         self.driver.execute(sql::bootstrap::COMMIT, Vec::new())?;
         lock(&self.hydrated_field_staged).clear();
+        lock(&self.merge_writer_staged).clear();
         Ok(())
     }
 

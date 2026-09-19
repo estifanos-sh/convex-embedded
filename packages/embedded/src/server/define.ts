@@ -2420,10 +2420,9 @@ class EffectCursor {
               message: "Update bytes do not match the carried merge effect.",
             });
           }
-          await this.consume(kind, table, id, field, {
-            op: "merge",
-            updateHash: await bytesHash(change.update),
-          });
+          // The carried hash is the update's: the bytes matched it here, and the component
+          // verifies it against the payload before anything is written.
+          await this.consume(kind, table, id, field, { op: "merge", updateHash: effect.hash });
         },
       },
       set: {

@@ -66,15 +66,31 @@ impl EmbeddedStore {
         field: &str,
         epoch: i64,
     ) -> Result<Option<MergeWriterState>, StorageError> {
-        self.bootstrap_read_unlocked(&merge_writer_key(
-            &self.identity_key.read(),
-            table,
-            row_id,
-            field,
-            epoch,
-        ))?
-        .map(|encoded| decode_merge_writer_record(&encoded))
-        .transpose()
+        let key = merge_writer_key(&self.identity_key.read(), table, row_id, field, epoch);
+        if let Some(reserved) = lock(&self.merge_writer_reserved).get(&key) {
+            return Ok(Some(reserved.clone()));
+        }
+        self.bootstrap_read_unlocked(&key)?
+            .map(|encoded| decode_merge_writer_record(&encoded))
+            .transpose()
+    }
+
+    /// Make the reserved writer state of a field durable, in the caller's transaction. Called
+    /// when a locally authored effect on the field is appended, so no counter a persisted effect
+    /// carries is reused after a restart.
+    pub(super) fn merge_writer_state_persist_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        epoch: i64,
+    ) -> Result<(), StorageError> {
+        let key = merge_writer_key(&self.identity_key.read(), table, row_id, field, epoch);
+        let reserved = lock(&self.merge_writer_reserved).get(&key).cloned();
+        let Some(state) = reserved else {
+            return Ok(());
+        };
+        self.write_bootstrap_unlocked(&key, &encode_merge_writer_record(&state))
     }
 
     #[cfg(any(test, feature = "testkit"))]
@@ -160,12 +176,11 @@ impl EmbeddedStore {
         encoded: &[u8],
     ) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(
-                &merge_writer_key(&self.identity_key.read(), table, row_id, field, epoch),
-                encoded,
-            )
-        })
+        let key = merge_writer_key(&self.identity_key.read(), table, row_id, field, epoch);
+        // Bytes written under the store stand for what a restart would read; the reserved state
+        // yields to them the way it would to a reopen.
+        lock(&self.merge_writer_reserved).remove(&key);
+        self.transaction_unlocked(|| self.write_bootstrap_unlocked(&key, encoded))
     }
 
     pub(super) fn merge_writer_state_write_unlocked(
@@ -176,11 +191,15 @@ impl EmbeddedStore {
         epoch: i64,
         state: &MergeWriterState,
     ) -> Result<(), StorageError> {
-        let encoded = encode_merge_writer_record(state);
-        self.write_bootstrap_unlocked(
-            &merge_writer_key(&self.identity_key.read(), table, row_id, field, epoch),
-            &encoded,
-        )
+        let key = merge_writer_key(&self.identity_key.read(), table, row_id, field, epoch);
+        self.merge_writer_state_stage_unlocked(key.clone(), state.clone());
+        self.write_bootstrap_unlocked(&key, &encode_merge_writer_record(state))
+    }
+
+    /// Replace a field's reserved writer state, remembering what it replaced for a rollback.
+    fn merge_writer_state_stage_unlocked(&self, key: String, state: MergeWriterState) {
+        let previous = lock(&self.merge_writer_reserved).insert(key.clone(), state);
+        lock(&self.merge_writer_staged).push((key, previous));
     }
 
     pub(super) fn merge_writer_rotate_unlocked(
@@ -246,7 +265,16 @@ impl EmbeddedStore {
             StorageError::Unsatisfiable("merge actor counter exhausted".to_owned())
         })?;
         state.next_counter = counter.checked_add(1);
-        self.merge_writer_state_write_unlocked(table, row_id, field, manifest.epoch, &state)?;
+        self.merge_writer_state_stage_unlocked(
+            merge_writer_key(
+                &self.identity_key.read(),
+                table,
+                row_id,
+                field,
+                manifest.epoch,
+            ),
+            state.clone(),
+        );
         Ok(MergeWriterReservation {
             actor_id: hex(&state.actor),
             counter,

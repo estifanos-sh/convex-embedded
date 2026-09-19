@@ -257,7 +257,11 @@ export const commit = mutation({
         request.consumedSeq,
       ),
       mutationReplayRead(ctx, request.identity, request.replayId),
-      mutationLogicalRead(ctx, request.identity, request.settlement.mutationId),
+      // A first attempt carries its mutation id as its replay id, and a retry only ever follows
+      // a settled attempt, so the replay probe already finds any row this mutation has.
+      request.replayId === request.settlement.mutationId
+        ? null
+        : mutationLogicalRead(ctx, request.identity, request.settlement.mutationId),
       ctx.db
         .query("replays")
         .withIndex("by_tokenhash", (q) => q.eq("tokenHash", request.tokenHash))

@@ -161,8 +161,9 @@
     "unwrap": 2
   },
   "crates/storage/src/field/read.rs": {
-    "clone": 3,
-    "cast": 1
+    "clone": 6,
+    "cast": 1,
+    "unwrap": 1
   },
   "crates/storage/src/field/row.rs": {
     "clone": 10
@@ -260,6 +261,9 @@
   },
   "crates/storage/src/store/validate.rs": {
     "clone": 1
+  },
+  "crates/storage/src/store/writer.rs": {
+    "clone": 5
   },
   "crates/storage/src/types/migration.rs": {
     "clone": 1,

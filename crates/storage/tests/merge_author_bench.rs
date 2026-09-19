@@ -10,7 +10,10 @@ use storage::{
 };
 
 fn store(name: &str) -> EmbeddedStore {
-    let path = storage::testkit::tmp_path(name);
+    store_at(&storage::testkit::tmp_path(name))
+}
+
+fn open_schema(path: &std::path::Path) -> EmbeddedStore {
     let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8")).expect("open");
     store
         .setup(&StoreSchema {
@@ -31,6 +34,11 @@ fn store(name: &str) -> EmbeddedStore {
             }],
         })
         .expect("setup");
+    store
+}
+
+fn store_at(path: &std::path::Path) -> EmbeddedStore {
+    let store = open_schema(path);
     store
         .merge_manifest_write(&MergeFieldManifest {
             table: "notes".to_owned(),
@@ -219,4 +227,73 @@ fn a_container_created_by_the_previous_group_is_addressable_from_the_cached_fiel
     let rendered = value.as_json().to_string();
     assert!(rendered.contains("\"x\""), "{rendered}");
     assert!(rendered.contains("\"y\""), "{rendered}");
+}
+
+/// Authoring reserves the field's actor counter in memory and writes nothing; the commit that
+/// appends the group's effect makes the counter durable, and a reopen continues from it.
+#[test]
+fn the_writer_counter_becomes_durable_with_the_effect_that_carries_it() {
+    storage::testkit::set_merge_actor_draws(vec![[0x76; 16]]);
+    let path = storage::testkit::tmp_path("crdt-author-deferred-writer.db");
+    let store = store_at(&path);
+    let record = |store: &EmbeddedStore| {
+        storage::testkit::merge_writer_record_read(store, "notes", "note-1", "body", 7)
+            .expect("read writer record")
+    };
+    let created = store
+        .merge_field_author_execute(
+            request(),
+            plan(json!({"commands": [
+                {"type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": "title",
+                 "value": {"type": "string", "value": "one"}},
+            ]})),
+        )
+        .expect("author");
+    assert_eq!(
+        merge::decode_group(&created.update).expect("group").counter,
+        "0"
+    );
+    assert!(
+        record(&store).is_none(),
+        "authoring alone writes no writer record"
+    );
+
+    commit(&store, created.update, "first");
+    assert!(
+        record(&store).is_some(),
+        "the effect's commit makes the counter durable"
+    );
+
+    let uncommitted = store
+        .merge_field_author_execute(
+            request(),
+            plan(json!({"commands": [
+                {"type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": "title",
+                 "value": {"type": "string", "value": "two"}},
+            ]})),
+        )
+        .expect("author without committing");
+    assert_eq!(
+        merge::decode_group(&uncommitted.update)
+            .expect("group")
+            .counter,
+        "1"
+    );
+    drop(store);
+
+    let reopened = open_schema(&path);
+    let next = reopened
+        .merge_field_author_execute(
+            request(),
+            plan(json!({"commands": [
+                {"type": "mapAssign", "slot": 0, "target": {"type": "root"}, "key": "title",
+                 "value": {"type": "string", "value": "three"}},
+            ]})),
+        )
+        .expect("author after reopen");
+    assert_eq!(
+        merge::decode_group(&next.update).expect("group").counter,
+        "1",
+        "a counter reserved for a group that never committed is taken again"
+    );
 }

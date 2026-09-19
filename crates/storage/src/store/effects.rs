@@ -69,6 +69,14 @@ impl EmbeddedStore {
                 "merge effect kind or epoch does not match its manifest".to_owned(),
             ));
         }
+        if effect.status == crate::types::MergeEffectStatus::Pending {
+            self.merge_writer_state_persist_unlocked(
+                &effect.table,
+                &effect.row_id,
+                &effect.field,
+                effect.epoch,
+            )?;
+        }
         let intent = effect
             .intent
             .as_ref()

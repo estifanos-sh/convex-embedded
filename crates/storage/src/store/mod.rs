@@ -86,6 +86,7 @@ const PAGE_READ_BATCH_IDS: usize = 256;
 type MergeManifestIndex = FxHashMap<String, FxHashMap<String, crate::types::MergeFieldManifest>>;
 const REPOSITORY_HYDRATE_MAX_BYTES: usize = crate::WIRE_CHECKPOINT_MAX_BYTES;
 
+#[derive(Clone)]
 struct MergeWriterState {
     actor: [u8; 16],
     next_counter: Option<u64>,
@@ -669,6 +670,14 @@ pub struct EmbeddedStore {
     absent_mutations: Mutex<FxHashMap<String, MutationCall>>,
     remote_state_cache: Mutex<FxHashMap<(i64, String, String), SubscriptionStateDigest>>,
     hydrated_field_cache: Mutex<crate::field::HydratedFieldCache<MergeField>>,
+    /// Writer states reserved ahead of the durable record, by writer key. Authoring a group
+    /// advances a field's actor counter here and writes nothing; the counter becomes durable in
+    /// the transaction that appends the first effect carrying it. A counter reserved for a group
+    /// that never commits is reused, which is safe because no persisted effect names it.
+    merge_writer_reserved: Mutex<FxHashMap<String, MergeWriterState>>,
+    /// Reserved writer states the transaction in flight replaced, with what they replaced, so a
+    /// rollback returns the counter a failed group took.
+    merge_writer_staged: Mutex<Vec<(String, Option<MergeWriterState>)>>,
     /// Cache entries the transaction in flight inserted for versions it is writing. They are
     /// visible to the rest of the transaction and stay if it commits; a rollback removes exactly
     /// them, so the cache only ever describes durable versions.
