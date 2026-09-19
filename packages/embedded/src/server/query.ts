@@ -9,7 +9,9 @@ import type {
   FunctionVisibility,
   GenericDataModel,
   GenericDocument,
+  GenericMutationCtx,
   GenericQueryCtx,
+  GenericSchema,
   QueryBuilder,
   RegisteredQuery,
   SchemaDefinition,
@@ -19,9 +21,8 @@ import {
   asObjectValidator,
   v,
   type GenericValidator,
+  type Infer,
   type PropertyValidators,
-  type Validator,
-  type VObject,
   type GenericId,
 } from "convex/values";
 
@@ -89,25 +90,7 @@ export type QueryRow = {
   disclosedFields?: string[];
 };
 
-type QueryTransport =
-  | {
-      kind: "direct";
-      stack: string[];
-      topLevel: false;
-    }
-  | {
-      kind: "capture";
-      installation: string;
-      stack: string[];
-      topLevel: boolean;
-    }
-  | {
-      kind: "live";
-      component: string;
-      runtime: { schemaHash: string; moduleGraphHash: string; contractId: string };
-      stack: string[];
-      topLevel: boolean;
-    };
+type QueryTransport = Infer<typeof transportValidator>;
 
 type QueryTransportResult =
   | {
@@ -127,7 +110,7 @@ export type EmbeddedQueryBuilder<
   DataModel extends GenericDataModel,
   Visibility extends "public" | "internal",
 > = <
-  ArgsValidator extends PropertyValidators | void | Validator<any, any, any>,
+  ArgsValidator extends PropertyValidators | void | GenericValidator,
   ReturnsValidator extends PropertyValidators | GenericValidator | void,
   ReturnValue extends ReturnValueForOptionalValidator<ReturnsValidator> = any,
   OneOrZeroArgs extends ArgsArrayForOptionalValidator<ArgsValidator> =
@@ -222,10 +205,10 @@ export function buildQueryBuilder<
   // The public builder types each definition by its validators; the wrapper only reads them.
   const build = (definition: QueryDefinition) => {
     const disclosure = checkedDisclosure(definition.merge, mergeFields);
-    const args = asObjectValidator(definition.args ?? {}) as VObject<
-      Record<string, unknown>,
-      Record<string, GenericValidator>
-    >;
+    const args = asObjectValidator(definition.args ?? {});
+    if (args.kind !== "object") {
+      throw new Error("Embedded query arguments must be an object validator.");
+    }
     if (Object.hasOwn(args.fields, TRANSPORT_FIELD)) {
       throw new Error(`Embedded query argument ${TRANSPORT_FIELD} is reserved.`);
     }
@@ -242,9 +225,11 @@ export function buildQueryBuilder<
           }),
       handler: async (
         ctx: GenericQueryCtx<GenericDataModel>,
-        received: Record<string, unknown>,
+        {
+          [TRANSPORT_FIELD]: transport,
+          ...authoredArgs
+        }: Record<string, unknown> & { [TRANSPORT_FIELD]?: QueryTransport },
       ) => {
-        const transport = received[TRANSPORT_FIELD] as QueryTransport | undefined;
         if (transport === undefined) {
           const capture = new QueryCapture(
             ctx.db,
@@ -255,20 +240,17 @@ export function buildQueryBuilder<
             disclosure,
             materializer(ctx, component),
           );
-          const appCtx = {
+          const appCtx: GenericQueryCtx<GenericDataModel> = {
             ...ctx,
             db: capture.reader(),
-            runQuery: async (
-              reference: FunctionReference<"query", "public" | "internal">,
-              args: unknown,
-            ) => {
+            runQuery: queryCall(async (reference, args) => {
               const component = componentPath(reference);
               if (component !== undefined) {
                 return projectComponentQueryResult(
                   placements,
                   tableNames,
                   component,
-                  await runQuery(ctx, reference, args as Record<string, unknown>),
+                  await runQuery(ctx, reference, args),
                 );
               }
               assertReplicatedReference(manifest, reference, "query");
@@ -285,9 +267,9 @@ export function buildQueryBuilder<
                 );
               }
               return nested.result;
-            },
-          } as GenericQueryCtx<GenericDataModel>;
-          return await definition.handler(appCtx, received);
+            }),
+          };
+          return await definition.handler(appCtx, authoredArgs);
         }
 
         const metadata = await ctx.meta.getFunctionMetadata();
@@ -307,8 +289,6 @@ export function buildQueryBuilder<
           return ineligible("foreign");
         }
 
-        const authoredArgs = { ...received };
-        delete authoredArgs[TRANSPORT_FIELD];
         const capture = new QueryCapture(
           ctx.db,
           tableNames,
@@ -319,20 +299,17 @@ export function buildQueryBuilder<
           materializer(ctx, component),
         );
         const stack = [...transport.stack, metadata.name];
-        const appCtx = {
+        const appCtx: GenericQueryCtx<GenericDataModel> = {
           ...ctx,
           db: capture.reader(),
-          runQuery: async (
-            reference: FunctionReference<"query", "public" | "internal">,
-            args: unknown,
-          ) => {
+          runQuery: queryCall(async (reference, args) => {
             const component = componentPath(reference);
             if (component !== undefined) {
               return projectComponentQueryResult(
                 placements,
                 tableNames,
                 component,
-                await runQuery(ctx, reference, args as Record<string, unknown>),
+                await runQuery(ctx, reference, args),
               );
             }
             assertReplicatedReference(manifest, reference, "query");
@@ -370,8 +347,8 @@ export function buildQueryBuilder<
             }
             capture.add(nested.rows);
             return nested.result;
-          },
-        } as GenericQueryCtx<GenericDataModel>;
+          }),
+        };
         const result = await definition.handler(appCtx, authoredArgs);
         const rows = discloseCapabilities(capture.read(), result);
         if (transport.kind === "live" && transport.topLevel) {
@@ -397,6 +374,25 @@ export function buildQueryBuilder<
     });
   };
   return build as unknown as EmbeddedQueryBuilder<DataModel, Visibility>;
+}
+
+type Reference<Kind extends "query" | "mutation"> = FunctionReference<Kind, "public" | "internal">;
+
+/**
+ * A `runQuery`/`runMutation` replacement routes on the reference's path and projects the result
+ * at runtime, which cannot satisfy Convex's per-reference generic signature; the dynamic call
+ * takes that signature here and nowhere else.
+ */
+export function queryCall<DataModel extends GenericDataModel>(
+  call: (reference: Reference<"query">, args: Record<string, unknown>) => Promise<unknown>,
+): GenericQueryCtx<DataModel>["runQuery"] {
+  return call as GenericQueryCtx<DataModel>["runQuery"];
+}
+
+export function mutationCall<DataModel extends GenericDataModel>(
+  call: (reference: Reference<"mutation">, args: Record<string, unknown>) => Promise<unknown>,
+): GenericMutationCtx<DataModel>["runMutation"] {
+  return call as GenericMutationCtx<DataModel>["runMutation"];
 }
 
 export async function invokeQueryCapture(
@@ -448,12 +444,7 @@ async function runQuery(
   reference: FunctionReference<"query", "public" | "internal">,
   args: Record<string, unknown>,
 ): Promise<unknown> {
-  const call = ctx.runQuery as unknown as (
-    query: FunctionReference<"query", "public" | "internal">,
-    args: Record<string, unknown>,
-    options: { transactionLimits: Record<string, number> },
-  ) => Promise<unknown>;
-  return await call(reference, args, { transactionLimits: NESTED_TRANSACTION_LIMITS });
+  return await ctx.runQuery(reference, args, { transactionLimits: NESTED_TRANSACTION_LIMITS });
 }
 
 function ineligible(
@@ -724,12 +715,11 @@ function discloseCapabilities(rows: QueryRow[], result: unknown): QueryRow[] {
   if (granted.size === 0) return rows;
   return rows.map((row) => {
     const fields = granted.get(memberKey(row.table, row.rowId));
-    if (fields === undefined || row.disclosedFields === undefined) return row;
+    const { disclosedFields } = row;
+    if (fields === undefined || disclosedFields === undefined) return row;
     const disclosed = [
-      ...row.disclosedFields,
-      ...row.mergeFields.filter(
-        (field) => fields.has(field) && !row.disclosedFields!.includes(field),
-      ),
+      ...disclosedFields,
+      ...row.mergeFields.filter((field) => fields.has(field) && !disclosedFields.includes(field)),
     ];
     if (disclosed.length === row.mergeFields.length) {
       const { disclosedFields: _all, ...whole } = row;
@@ -828,7 +818,7 @@ export function replicatedMergeRow(
 }
 
 export function schemaMergeFields(
-  schema: SchemaDefinition<any, boolean>,
+  schema: SchemaDefinition<GenericSchema, boolean>,
   requiredOnly = false,
 ): Map<string, Map<string, EmbeddedMergeKind>> {
   const result = new Map<string, Map<string, EmbeddedMergeKind>>();

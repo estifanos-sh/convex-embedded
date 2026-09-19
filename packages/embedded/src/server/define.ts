@@ -45,13 +45,7 @@ import {
 } from "convex/server";
 import type { GenericId } from "convex/values";
 import { asObjectValidator, ConvexError, v, type Value } from "convex/values";
-import type {
-  GenericValidator,
-  Infer,
-  PropertyValidators,
-  Validator,
-  VObject,
-} from "convex/values";
+import type { GenericValidator, Infer, PropertyValidators } from "convex/values";
 
 import {
   assertFiniteDelta,
@@ -87,6 +81,7 @@ import {
   pullMergeValidator,
   resultRowValidator,
   revisionCheckpointValidator,
+  failureSettlementInputValidator,
   settlementValidator,
 } from "../component/model";
 import {
@@ -95,7 +90,6 @@ import {
   fieldPlacements,
   projectWireDoc,
   assertReplicatedTable,
-  type ConvexEmbeddedSchema,
   type EmbeddedSchemaDefinition,
   type EmbeddedSchemaPlacements,
   type ReplicatedDataModel,
@@ -110,7 +104,9 @@ import {
   replicatedMergeRow,
   schemaMergeFields,
   invokeQueryCapture,
+  mutationCall,
   projectComponentQueryResult,
+  queryCall,
   projectRevision,
   type FunctionManifest,
   type QueryMergeDisclosure,
@@ -130,12 +126,6 @@ const MAX_MERGE_WITNESSES = 8_192;
 const REPLAY_FIELD = "embeddedReplay";
 const SEED_ACTOR = "73656564000000000000000000000001";
 
-type EmbeddedRegisteredFunction = {
-  __embeddedHandler?: (ctx: unknown, args: Record<string, unknown>) => unknown;
-  __embeddedPlacement?: "replicated" | "remote";
-  __embeddedMergeDisclosure?: QueryMergeDisclosure;
-};
-
 type EmbeddedComponent = ComponentApi<string | undefined>;
 type MergeKind = "text" | "count" | "doc" | "set";
 
@@ -154,26 +144,7 @@ type RevisionCheckpoint = {
   }>;
 };
 
-type ReplayEnvelope = {
-  replicaId: string;
-  commitSeq: bigint;
-  consumedSeq: bigint;
-  mutationId: string;
-  replayId: string;
-  fingerprint: string;
-  logicalFingerprint: string;
-  tokenHash: string;
-  runtime: { schemaHash: string; moduleGraphHash: string; contractId: string };
-  resultHash: string;
-  mutationTime: number;
-  randomSeed: string;
-  reads: ReadWitness[];
-  inserts: InsertRef[];
-  schedules: ScheduleRef[];
-  uploads: UploadRef[];
-  merge: MergeEffect[];
-  revisionCheckpoints: RevisionCheckpoint[];
-};
+type ReplayEnvelope = Infer<typeof replayEnvelopeValidator>;
 
 type RevisionCandidate =
   | { content: "value"; table: string; rowId: string; value: unknown }
@@ -208,56 +179,10 @@ type ReadWitness =
       membersHash: string;
     };
 
-type SettlementBase = {
-  mutationId: string;
-  inserts: Array<{ ordinal: number; table: string; id: string }>;
-  schedules: Array<{ ordinal: number; id: string }>;
-  uploads: Array<{ ordinal: number; url: string }>;
-  revisions: Array<{ table: string; rowId: string; revId: string }>;
-};
-
-type ConflictSettlementError = { code: "EMBEDDED_CONFLICT"; reason?: string };
-type RejectedSettlementError = {
-  code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
-  /** Bounded diagnostic text; the durable disposition is the code alone. */
-  reason?: string;
-};
-
 const REJECTION_REASON_MAX = 512;
-type RebaseSettlementError = { code: "EMBEDDED_REBASE" };
 
-type SettlementInput = SettlementBase &
-  (
-    | { outcome: "applied"; result: unknown }
-    | { outcome: "conflict"; error: ConflictSettlementError }
-    | { outcome: "rejected"; error: RejectedSettlementError }
-    | { outcome: "rebase"; error: RebaseSettlementError }
-  );
-
-type FailureSettlementInput = Exclude<SettlementInput, { outcome: "applied" }>;
-
-type Settlement = SettlementInput & {
-  merge: Array<{
-    effectId: string;
-    table: string;
-    rowId: string;
-    field: string;
-    kind: MergeKind;
-    hash: string;
-  }>;
-  authoritative: Array<
-    | {
-        op: "put";
-        table: string;
-        rowId: string;
-        fields: unknown;
-        plainHash: string;
-      }
-    | { op: "del"; table: string; rowId: string; plainHash: string }
-  >;
-};
-
-type WireSettlement = Settlement;
+type Settlement = Infer<typeof settlementValidator>;
+type FailureSettlementInput = Infer<typeof failureSettlementInputValidator>;
 
 type MergeIntentWriter = {
   field: {
@@ -291,7 +216,7 @@ type EmbeddedMutationBuilder<
   DataModel extends GenericDataModel,
   Visibility extends "public" | "internal",
 > = (<
-  ArgsValidator extends PropertyValidators | void | Validator<any, any, any>,
+  ArgsValidator extends PropertyValidators | void | GenericValidator,
   ReturnsValidator extends PropertyValidators | GenericValidator | void,
   ReturnValue extends ReturnValueForOptionalValidator<ReturnsValidator> = any,
   OneOrZeroArgs extends ArgsArrayForOptionalValidator<ArgsValidator> =
@@ -314,7 +239,7 @@ type RemoteMutationBuilder<
   DataModel extends GenericDataModel,
   Visibility extends "public" | "internal",
 > = (<
-  ArgsValidator extends PropertyValidators | void | Validator<any, any, any>,
+  ArgsValidator extends PropertyValidators | void | GenericValidator,
   ReturnsValidator extends PropertyValidators | GenericValidator | void,
   ReturnValue extends ReturnValueForOptionalValidator<ReturnsValidator> = any,
   OneOrZeroArgs extends ArgsArrayForOptionalValidator<ArgsValidator> =
@@ -330,7 +255,7 @@ type RemoteActionBuilder<
   DataModel extends GenericDataModel,
   Visibility extends "public" | "internal",
 > = (<
-  ArgsValidator extends PropertyValidators | void | Validator<any, any, any>,
+  ArgsValidator extends PropertyValidators | void | GenericValidator,
   ReturnsValidator extends PropertyValidators | GenericValidator | void,
   ReturnValue extends ReturnValueForOptionalValidator<ReturnsValidator> = any,
   OneOrZeroArgs extends ArgsArrayForOptionalValidator<ArgsValidator> =
@@ -400,11 +325,11 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
 ): DefinedEmbedded<Schema> {
   type Replicated = ReplicatedDataModel<Schema>;
   type Server = ServerDataModel<Schema>;
-  const placements = embeddedSchemaMeta(options.schema as ConvexEmbeddedSchema);
+  const placements = embeddedSchemaMeta(options.schema);
   const tableNames = placements.replicatedTables;
   const mergeFields = schemaMergeFields(options.schema);
   const requiredMergeFields = schemaMergeFields(options.schema, true);
-  const analysis = analyzeEmbeddedSchema(options.schema as ConvexEmbeddedSchema);
+  const analysis = analyzeEmbeddedSchema(options.schema);
   const storageIdPaths = new Map(
     Object.entries(analysis.storageIdPaths).map(([table, paths]) => [
       table,
@@ -414,7 +339,7 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
 
   return {
     replicated: {
-      query: buildQueryBuilder(
+      query: buildQueryBuilder<Replicated, "public">(
         queryGeneric,
         options.component,
         tableNames,
@@ -422,7 +347,7 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         requiredMergeFields,
         placements,
         options.manifest,
-      ) as EmbeddedQueryBuilder<Replicated, "public">,
+      ),
       mutation: buildMutationBuilder<Replicated, "public">(
         mutationGeneric,
         options.component,
@@ -433,7 +358,7 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         placements,
         options.manifest,
       ),
-      internalQuery: buildQueryBuilder(
+      internalQuery: buildQueryBuilder<Replicated, "internal">(
         internalQueryGeneric,
         options.component,
         tableNames,
@@ -441,7 +366,7 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
         requiredMergeFields,
         placements,
         options.manifest,
-      ) as EmbeddedQueryBuilder<Replicated, "internal">,
+      ),
       internalMutation: buildMutationBuilder<Replicated, "internal">(
         internalMutationGeneric,
         options.component,
@@ -454,21 +379,15 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
       ),
     },
     remote: {
-      query: buildRemoteBuilder(queryGeneric) as EmbeddedQueryBuilder<Server, "public">,
-      mutation: buildRemoteBuilder(mutationGeneric) as RemoteMutationBuilder<Server, "public">,
-      action: buildRemoteBuilder(actionGeneric) as RemoteActionBuilder<Server, "public">,
-      internalQuery: buildRemoteBuilder(internalQueryGeneric) as EmbeddedQueryBuilder<
-        Server,
-        "internal"
-      >,
-      internalMutation: buildRemoteBuilder(internalMutationGeneric) as RemoteMutationBuilder<
-        Server,
-        "internal"
-      >,
-      internalAction: buildRemoteBuilder(internalActionGeneric) as RemoteActionBuilder<
-        Server,
-        "internal"
-      >,
+      query: buildRemoteBuilder<EmbeddedQueryBuilder<Server, "public">>(queryGeneric),
+      mutation: buildRemoteBuilder<RemoteMutationBuilder<Server, "public">>(mutationGeneric),
+      action: buildRemoteBuilder<RemoteActionBuilder<Server, "public">>(actionGeneric),
+      internalQuery:
+        buildRemoteBuilder<EmbeddedQueryBuilder<Server, "internal">>(internalQueryGeneric),
+      internalMutation:
+        buildRemoteBuilder<RemoteMutationBuilder<Server, "internal">>(internalMutationGeneric),
+      internalAction:
+        buildRemoteBuilder<RemoteActionBuilder<Server, "internal">>(internalActionGeneric),
     },
     pull: buildPull(options.component, options.manifest),
     push: buildPush(options.component, tableNames, mergeFields, placements, options.manifest),
@@ -476,22 +395,24 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
   };
 }
 
-function buildRemoteBuilder(
+// The public builder types each definition by its validators; the wrapper only stamps it, so
+// the one cast here is where the untyped wrapper takes the builder's public signature.
+function buildRemoteBuilder<Built>(
   base:
     | QueryBuilder<GenericDataModel, FunctionVisibility>
     | MutationBuilder<GenericDataModel, FunctionVisibility>
     | ActionBuilder<GenericDataModel, FunctionVisibility>,
-) {
-  return (definition: {
+): Built {
+  const build = (definition: {
     args?: PropertyValidators | GenericValidator;
     returns?: PropertyValidators | GenericValidator;
     handler: (ctx: unknown, args: Record<string, unknown>) => unknown;
-  }) => {
-    return Object.assign(base(definition), {
+  }) =>
+    Object.assign(base(definition), {
       __embeddedHandler: definition.handler,
       __embeddedPlacement: "remote" as const,
     });
-  };
+  return build as Built;
 }
 
 function buildMutationBuilder<
@@ -514,10 +435,10 @@ function buildMutationBuilder<
     merge?: QueryMergeDisclosure;
     handler: (ctx: EmbeddedMutationCtx<GenericDataModel>, args: Record<string, unknown>) => unknown;
   }) => {
-    const args = asObjectValidator(definition.args ?? {}) as VObject<
-      Record<string, unknown>,
-      Record<string, GenericValidator>
-    >;
+    const args = asObjectValidator(definition.args ?? {});
+    if (args.kind !== "object") {
+      throw new Error("Embedded mutation arguments must be an object validator.");
+    }
     const disclosure = checkedDisclosure(definition.merge, mergeFields);
     if (Object.hasOwn(args.fields, REPLAY_FIELD)) {
       throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
@@ -527,7 +448,10 @@ function buildMutationBuilder<
       returns: mutationReturnsValidator(definition.returns),
       handler: async (
         ctx: GenericMutationCtx<GenericDataModel>,
-        received: Record<string, unknown>,
+        {
+          [REPLAY_FIELD]: replay,
+          ...authoredArgs
+        }: Record<string, unknown> & { [REPLAY_FIELD]?: ReplayEnvelope },
       ) => {
         const capture = new WriteCapture(
           ctx.db,
@@ -545,16 +469,15 @@ function buildMutationBuilder<
           capture.rejectHostedMerge();
           return await definition.handler(
             hostedIntentCtx(ctx, capture.db, tableNames, placements, manifest),
-            received,
+            authoredArgs,
           );
         }
         const identity = await identityAttribute(ctx);
-        const replay = received[REPLAY_FIELD] as ReplayEnvelope | undefined;
         if (replay === undefined) {
           capture.rejectHostedMerge();
           return await definition.handler(
             hostedIntentCtx(ctx, capture.db, tableNames, placements, manifest),
-            received,
+            authoredArgs,
           );
         }
         const { requestId } = await ctx.meta.getRequestMetadata();
@@ -563,8 +486,6 @@ function buildMutationBuilder<
         }
 
         const runtime = currentRuntime(replay.runtime);
-        const authoredArgs = { ...received };
-        delete authoredArgs[REPLAY_FIELD];
         const fingerprint = replay.fingerprint;
         const witnessState = await inspectWitnesses(
           ctx,
@@ -581,22 +502,22 @@ function buildMutationBuilder<
         const db = effects.writer();
         const revisions = new RevisionCapture(
           capture,
-          ctx.runMutation.bind(ctx) as RevisionRunMutation,
-          ctx.runQuery.bind(ctx) as RevisionRunQuery,
+          ctx.runMutation.bind(ctx),
+          ctx.runQuery.bind(ctx),
           component,
           replay,
           tableNames,
           placements,
           manifest,
         );
-        const appCtx = {
+        const appCtx: EmbeddedMutationCtx<GenericDataModel> = {
           ...ctx,
           db,
           runQuery: replicatedMutationQuery(ctx, tableNames, placements, manifest),
           runMutation: revisions.runMutation,
           scheduler: schedules.writer(),
           storage: uploads.writer(),
-        } as EmbeddedMutationCtx<GenericDataModel>;
+        };
         let result: unknown;
         try {
           result = await withEntropy(replay.mutationTime, replay.randomSeed, () =>
@@ -652,7 +573,7 @@ function buildMutationBuilder<
           uploads: uploads.settled(),
           revisions: [],
         };
-        const committed = (await ctx
+        const committed = await ctx
           .runMutation(component.protocol.commit, {
             request: {
               kind: "apply",
@@ -689,12 +610,12 @@ function buildMutationBuilder<
             const failure = componentFailure(error);
             if (!failure) throw error;
             throw replayFailure(failure.code, failure.targets, failure.reason);
-          })) as Settlement;
+          });
         return { kind: "embeddedReplay", result: result ?? null, settlement: committed };
       },
     });
     return Object.assign(registered, {
-      __embeddedHandler: definition.handler as EmbeddedRegisteredFunction["__embeddedHandler"],
+      __embeddedHandler: definition.handler,
       __embeddedPlacement: "replicated" as const,
       __embeddedMergeDisclosure: disclosure,
     });
@@ -805,13 +726,12 @@ class RevisionCapture {
     private readonly placements: EmbeddedSchemaPlacements,
     private readonly manifest?: FunctionManifest,
   ) {
-    const create = component.rev.create as Parameters<RevisionRunMutation>[0];
-    const path = referencePath(create);
+    const path = referencePath(component.rev.create);
     if (!path?.endsWith("/rev/create")) {
       throw new Error("Embedded revision component reference is malformed.");
     }
     this.prefix = path.slice(0, -"/rev/create".length);
-    this.get = component.rev.get as Parameters<RevisionRunQuery>[0];
+    this.get = component.rev.get;
     this.createReplay = component.rev.createReplay;
     this.retain = component.rev.retain;
     for (const checkpoint of replay?.revisionCheckpoints ?? []) {
@@ -830,7 +750,7 @@ class RevisionCapture {
     }
   };
 
-  readonly runMutation: RevisionRunMutation = async (ref, args) => {
+  readonly runMutation = mutationCall<GenericDataModel>(async (ref, args) => {
     const operation = this.operation(ref);
     if (operation === "create") {
       const current = await this.current(args);
@@ -885,9 +805,9 @@ class RevisionCapture {
     if (operation !== "restore") return await this.invoked(ref, args);
 
     const displaced = await this.current(args);
-    const selected = this.projectResult(await this.inspect(this.get, args));
-    if (selected === null) throw new Error("Revision not found.");
-    const target = revisionExpectation(selected as Record<string, unknown>);
+    const selected = record(this.projectResult(await this.inspect(this.get, args)));
+    if (selected === undefined) throw new Error("Revision not found.");
+    const target = revisionExpectation(selected);
     if (!sameRevisionValue(displaced, target)) {
       const snapshots = this.captured("retain", displaced);
       await this.invoked(this.retain, {
@@ -900,7 +820,7 @@ class RevisionCapture {
     this.capture.revisionRestore(target);
     this.expectations.push(target);
     return result;
-  };
+  });
 
   private projectResult(result: unknown): unknown {
     return projectRevision(this.placements, this.tableNames, result);
@@ -990,7 +910,7 @@ function revisionExpectation(args: Record<string, unknown>): RevisionExpectation
     table: String(args.table),
     rowId: String(args.rowId),
     deleted: args.deleted === true,
-    ...(args.deleted === true ? {} : { value: args.value as Record<string, unknown> }),
+    ...(args.deleted === true ? {} : { value: record(args.value) }),
   };
 }
 
@@ -1380,7 +1300,7 @@ function buildPush(
   return mutationGeneric({
     args: { request: pushRequestValidator },
     returns: v.union(wireSettlementValidator, v.null()),
-    handler: async (ctx, { request: args }): Promise<WireSettlement | null> => {
+    handler: async (ctx, { request: args }): Promise<Settlement | null> => {
       if (args.kind === "progress") {
         assertReplicaId(args.replicaId);
         currentRuntime(args.runtime);
@@ -1451,7 +1371,7 @@ function buildPush(
           }
           const settlement = replayedSettlement(
             await ctx.runMutation(target, {
-              ...(args.args as Record<string, unknown>),
+              ...args.args,
               [REPLAY_FIELD]: envelope,
             }),
           );
@@ -1534,7 +1454,7 @@ function withCarriedEffectRows(
   carried: Array<{ effectId: string; rowId: string }>,
   settlement: Settlement,
 ): Settlement {
-  if (carried.length === 0 || (settlement.merge?.length ?? 0) === 0) return settlement;
+  if (carried.length === 0 || settlement.merge.length === 0) return settlement;
   const rows = new Map(carried.map((effect) => [effect.effectId, effect.rowId]));
   return {
     ...settlement,
@@ -1597,11 +1517,16 @@ function assertWireAfterImages(
         message: `After-image addresses non-replicated table ${candidate.table}.`,
       });
     }
+    if (candidate.content !== "value") continue;
+    const value = record(candidate.value);
+    if (value === undefined) {
+      throw new ConvexError({
+        code: "EMBEDDED_AFTER_IMAGE",
+        message: `After-image for ${candidate.table} is not a document.`,
+      });
+    }
     if (
-      candidate.content === "value" &&
-      canonicalJson(
-        projectWireDoc(placements, candidate.table, candidate.value as Record<string, unknown>),
-      ) !== canonicalJson(candidate.value)
+      canonicalJson(projectWireDoc(placements, candidate.table, value)) !== canonicalJson(value)
     ) {
       throw new ConvexError({
         code: "EMBEDDED_AFTER_IMAGE",
@@ -1773,7 +1698,7 @@ class WriteCapture implements Projection {
     );
   }
 
-  async insert(table: string, value: GenericDocument): Promise<GenericId<string>> {
+  async insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {
     assertReplicatedTable(this.tableNames, table);
     this.assertReplicatedWrite(table, value);
     this.assertHostedMergeInsert(table, value);
@@ -1981,7 +1906,7 @@ function witnessRange(
 ): IndexRange {
   const bound = (edge: { value: Value; commitTs?: true }): Value =>
     edge.commitTs === true ? commitTs : edge.value;
-  let range = builder as unknown as DynamicRange;
+  let range = builder as DynamicRange;
   for (const equality of witness.equality) range = range.eq(equality.field, bound(equality));
   if (witness.lower !== undefined) {
     range = witness.lower.inclusive
@@ -2028,8 +1953,7 @@ class CapturedWriter implements HostedWriter {
   }
 
   async insert<T extends string>(table: T, value: GenericDocument): Promise<GenericId<T>> {
-    // The capture inserts into `table`, so the id it returns is that table's.
-    return (await this.capture.insert(table, value)) as GenericId<T>;
+    return await this.capture.insert(table, value);
   }
 
   async patch(
@@ -2129,23 +2053,18 @@ class ScheduleCapture {
   ) {}
 
   writer(): Scheduler {
-    return new Proxy(this.real as object, {
-      get: (target, property, receiver) => {
-        const value = Reflect.get(target, property, receiver);
-        if (property === "runAfter" || property === "runAt") {
-          return async (...args: unknown[]) => {
-            const id = await Reflect.apply(
-              value as (...values: unknown[]) => unknown,
-              target,
-              args,
-            );
-            this.allocated.push(String(id));
-            return id;
-          };
-        }
-        return typeof value === "function" ? value.bind(target) : value;
-      },
-    }) as Scheduler;
+    const real = this.real;
+    return {
+      runAfter: (delay, reference, ...args) => this.noted(real.runAfter(delay, reference, ...args)),
+      runAt: (at, reference, ...args) => this.noted(real.runAt(at, reference, ...args)),
+      cancel: (id) => real.cancel(id),
+    };
+  }
+
+  private async noted<Id extends string>(scheduled: Promise<Id>): Promise<Id> {
+    const id = await scheduled;
+    this.allocated.push(id);
+    return id;
   }
 
   finish(): void {
@@ -2176,23 +2095,17 @@ class UploadCapture {
   ) {}
 
   writer(): MutationStorage {
-    return new Proxy(this.real as object, {
-      get: (target, property, receiver) => {
-        const value = Reflect.get(target, property, receiver);
-        if (property === "generateUploadUrl") {
-          return async (...args: unknown[]) => {
-            const url = await Reflect.apply(
-              value as (...values: unknown[]) => unknown,
-              target,
-              args,
-            );
-            this.allocated.push(String(url));
-            return url;
-          };
-        }
-        return typeof value === "function" ? value.bind(target) : value;
+    const real = this.real;
+    return {
+      generateUploadUrl: async () => {
+        const url = await real.generateUploadUrl();
+        this.allocated.push(url);
+        return url;
       },
-    }) as MutationStorage;
+      getUrl: (id: GenericId<"_storage">) => real.getUrl(id),
+      getMetadata: (id: GenericId<"_storage">) => real.getMetadata(id),
+      delete: (id: GenericId<"_storage">) => real.delete(id),
+    };
   }
 
   finish(): void {
@@ -2227,18 +2140,18 @@ function hostedIntentCtx<DataModel extends GenericDataModel>(
         "A direct hosted call to a mutation that executes a merge intent method fails unless it carries an Embedded-generated effect.",
     });
   };
-  const db = Object.assign(projectedDb, {
+  const db: GenericDatabaseWriter<DataModel> & MergeIntentWriter = Object.assign(projectedDb, {
     count: { add: reject },
     field: { merge: reject },
     set: { add: reject, delete: reject },
     text: { splice: reject },
-  }) as GenericDatabaseWriter<DataModel> & MergeIntentWriter;
+  });
   return {
     ...ctx,
     db,
     runQuery: replicatedMutationQuery(ctx, tableNames, placements, manifest),
     runMutation: replicatedMutationCall(ctx, tableNames, placements, manifest),
-  } as EmbeddedMutationCtx<DataModel>;
+  };
 }
 
 function replicatedMutationQuery<DataModel extends GenericDataModel>(
@@ -2247,7 +2160,7 @@ function replicatedMutationQuery<DataModel extends GenericDataModel>(
   placements: EmbeddedSchemaPlacements,
   manifest?: FunctionManifest,
 ): GenericMutationCtx<DataModel>["runQuery"] {
-  return (async (reference: FunctionReference<"query">, args: Record<string, unknown>) => {
+  return queryCall(async (reference, args) => {
     const component = componentPath(reference);
     if (component !== undefined) {
       return projectComponentQueryResult(
@@ -2259,7 +2172,7 @@ function replicatedMutationQuery<DataModel extends GenericDataModel>(
     }
     assertReplicatedReference(manifest, reference, "query");
     return await ctx.runQuery(reference, args);
-  }) as GenericMutationCtx<DataModel>["runQuery"];
+  });
 }
 
 function replicatedMutationCall<DataModel extends GenericDataModel>(
@@ -2268,7 +2181,7 @@ function replicatedMutationCall<DataModel extends GenericDataModel>(
   placements: EmbeddedSchemaPlacements,
   manifest?: FunctionManifest,
 ): GenericMutationCtx<DataModel>["runMutation"] {
-  return (async (reference: FunctionReference<"mutation">, args: Record<string, unknown>) => {
+  return mutationCall(async (reference, args) => {
     if (componentPath(reference) === undefined) {
       assertReplicatedReference(manifest, reference, "mutation");
       throw new Error(
@@ -2291,7 +2204,7 @@ function replicatedMutationCall<DataModel extends GenericDataModel>(
       path?.endsWith("/rev/restore")
       ? projectRevision(placements, tableNames, result)
       : result;
-  }) as GenericMutationCtx<DataModel>["runMutation"];
+  });
 }
 
 function projectRevisionExpectation(
@@ -2872,18 +2785,19 @@ function replayFailureData(data: Record<string, unknown>): {
   return { code, targets, ...(typeof data.reason === "string" ? { reason: data.reason } : {}) };
 }
 
+/**
+ * The settlement `carrier` brought back from the component, whose return validator already
+ * checked its shape on the wire.
+ */
+function carriedSettlement(carrier: Record<string, unknown>): Settlement | undefined {
+  const settlement = record(carrier.settlement);
+  return settlement === undefined ? undefined : (settlement as Settlement);
+}
+
 /** The settlement a replayed target returned, or `undefined` when the target was not embedded. */
 function replayedSettlement(value: unknown): Settlement | undefined {
-  if (
-    value === null ||
-    typeof value !== "object" ||
-    !("kind" in value && "settlement" in value) ||
-    value.kind !== "embeddedReplay" ||
-    typeof value.settlement !== "object" ||
-    value.settlement === null
-  )
-    return undefined;
-  return value.settlement as Settlement;
+  const replayed = record(value);
+  return replayed?.kind === "embeddedReplay" ? carriedSettlement(replayed) : undefined;
 }
 
 function uniqueTargets(
@@ -2935,7 +2849,7 @@ function duplicateSettlement(error: unknown): Settlement | null {
   const data =
     convexErrorData(error) ?? (error instanceof Error ? convexErrorData(error.cause) : null);
   if (data === null || data.code !== "EMBEDDED_DUPLICATE") return null;
-  return data.settlement as Settlement;
+  return carriedSettlement(data) ?? null;
 }
 
 async function refreshAppliedSettlement(
