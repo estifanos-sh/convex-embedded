@@ -292,8 +292,7 @@
     "as": 3
   },
   "packages/embedded/src/storage/binding.ts": {
-    "nonNull": 9,
-    "as": 18
+    "as": 1
   },
   "packages/embedded/src/storage/cache.ts": {
     "nonNull": 12,

@@ -1,3 +1,5 @@
+import type { JSONValue } from "convex/values";
+import type { UserIdentity } from "convex/server";
 import { record } from "../lib/record";
 import { decode, encode, reviveDoc } from "../runtime/codec";
 import { ReadCache, type ReadCacheStats } from "./cache";
@@ -27,6 +29,7 @@ import type {
   ColValue,
   CountSpec,
   CommitMergeWireOp,
+  MergeWireIntent,
   CommitOptions,
   CommitResult,
   MergeCheckpoint,
@@ -543,6 +546,8 @@ export interface StoreBinding {
   mergeChangeList?(
     field: BindingMergeFieldPageRequest,
   ): Promise<import("./types").NativeFieldChangePage>;
+  mergeFieldAuthorExecute?: NativeFieldSurface["mergeFieldAuthorExecute"];
+  mergeFieldVisibilityEncode?: NativeFieldSurface["mergeFieldVisibilityEncode"];
   mergeMaterializeRead(
     table: string,
     rowId: string,
@@ -654,10 +659,7 @@ export class StoreAdapter implements StorageBackend {
     prepare: (schema: StoreSchema) => prepareStoreSetup(this.inner, schema),
     copy: async (generation: bigint | number) => {
       try {
-        return JSON.parse(await this.inner.migrationCopyStep(generation)) as {
-          done: boolean;
-          records: number;
-        };
+        return step(await this.inner.migrationCopyStep(generation));
       } catch (error) {
         throw storageError(error);
       }
@@ -672,10 +674,7 @@ export class StoreAdapter implements StorageBackend {
     },
     materialize: async (generation: bigint | number) => {
       try {
-        return JSON.parse(await this.inner.migrationMaterializeStep(generation)) as {
-          done: boolean;
-          records: number;
-        };
+        return step(await this.inner.migrationMaterializeStep(generation));
       } catch (error) {
         throw storageError(error);
       }
@@ -710,10 +709,7 @@ export class StoreAdapter implements StorageBackend {
     },
     delete: async (generation: bigint | number) => {
       try {
-        return JSON.parse(await this.inner.migrationDeleteStep(generation)) as {
-          done: boolean;
-          records: number;
-        };
+        return step(await this.inner.migrationDeleteStep(generation));
       } catch (error) {
         throw storageError(error);
       }
@@ -744,34 +740,42 @@ export class StoreAdapter implements StorageBackend {
       },
     },
   };
+  // A binding offers the field surface whole or not at all.
   get nativeField(): NativeFieldSurface | undefined {
-    const inner = this.inner as StoreBinding & Partial<NativeFieldSurface>;
+    const { inner } = this;
+    const mergeMaterializedRead = inner.mergeMaterializedRead?.bind(inner);
+    const mergeFieldHasPending = inner.mergeFieldHasPending?.bind(inner);
+    const mergeFieldAuthorExecute = inner.mergeFieldAuthorExecute?.bind(inner);
+    const mergeFieldVisibilityEncode = inner.mergeFieldVisibilityEncode?.bind(inner);
+    const mergeRefusalCount = inner.mergeRefusalCount?.bind(inner);
+    const mergeRefusalGet = inner.mergeRefusalGet?.bind(inner);
+    const mergeRefusalList = inner.mergeRefusalList?.bind(inner);
+    const mergeRefusalRemove = inner.mergeRefusalRemove?.bind(inner);
+    const mergeChangeList = inner.mergeChangeList?.bind(inner);
     if (
-      !inner.mergeMaterializedRead ||
-      !inner.mergeFieldHasPending ||
-      !inner.mergeFieldAuthorExecute ||
-      !inner.mergeFieldVisibilityEncode ||
-      !inner.mergeRefusalCount ||
-      !inner.mergeRefusalGet ||
-      !inner.mergeRefusalList ||
-      !inner.mergeRefusalRemove ||
-      !inner.mergeChangeList
+      !mergeMaterializedRead ||
+      !mergeFieldHasPending ||
+      !mergeFieldAuthorExecute ||
+      !mergeFieldVisibilityEncode ||
+      !mergeRefusalCount ||
+      !mergeRefusalGet ||
+      !mergeRefusalList ||
+      !mergeRefusalRemove ||
+      !mergeChangeList
     )
       return undefined;
     return {
-      mergeFieldHasPending: (field) => inner.mergeFieldHasPending!(field),
+      mergeFieldHasPending,
       mergeManifestRead: (field) => inner.mergeManifestRead(field),
-      mergeMaterializedRead: (table, rowId, field, requestJson) =>
-        inner.mergeMaterializedRead!(table, rowId, field, requestJson),
-      mergeRefusalCount: (field) => inner.mergeRefusalCount!(field),
-      mergeRefusalGet: (field) => inner.mergeRefusalGet!(field),
-      mergeRefusalList: (field) => inner.mergeRefusalList!(field),
-      mergeRefusalRemove: (field) => inner.mergeRefusalRemove!(field),
-      mergeChangeList: (field) => inner.mergeChangeList!(field),
+      mergeMaterializedRead,
+      mergeRefusalCount,
+      mergeRefusalGet,
+      mergeRefusalList,
+      mergeRefusalRemove,
+      mergeChangeList,
       mergeFieldAuthorExecute: (request, plan) =>
-        inner.mergeFieldAuthorExecute!(request, structuredClone(plan)),
-      mergeFieldVisibilityEncode: (request, targetGroupId, visible) =>
-        inner.mergeFieldVisibilityEncode!(request, targetGroupId, visible),
+        mergeFieldAuthorExecute(request, structuredClone(plan)),
+      mergeFieldVisibilityEncode,
     };
   }
   readonly remote: RemoteSurface;
@@ -780,11 +784,13 @@ export class StoreAdapter implements StorageBackend {
   constructor(inner: StoreBinding) {
     this.inner = inner;
     this.identity = {
-      read: async () =>
-        JSON.parse(await inner.identityRead()) as {
-          identity: import("convex/server").UserIdentity | null;
-          identityKey: string;
-        },
+      read: async () => {
+        const stored = json(await inner.identityRead(), "identity");
+        return {
+          identity: userIdentity(stored.identity, "identity"),
+          identityKey: text(stored.identityKey, "identity key"),
+        };
+      },
       write: async (identityKey) => {
         await inner.identityWrite(identityKey);
         this.readCache.clear();
@@ -807,11 +813,15 @@ export class StoreAdapter implements StorageBackend {
         return tick;
       },
       identity: async () => {
-        const accepted = JSON.parse(
-          await inner.remoteIdentity(),
-        ) as import("./types").RemoteIdentity;
+        const accepted = json(await inner.remoteIdentity(), "remote identity");
         this.readCache.clear();
-        return accepted;
+        return {
+          identity: userIdentity(accepted.identity, "remote identity"),
+          ...(typeof accepted.identityKey === "string"
+            ? { identityKey: accepted.identityKey }
+            : {}),
+          contractId: text(accepted.contractId, "remote identity contract"),
+        };
       },
       doc: {
         push: async () => {
@@ -1019,13 +1029,13 @@ export class StoreAdapter implements StorageBackend {
   readonly local: LocalSurface = {
     fields: {
       read: async (table, id) => {
-        const fields = JSON.parse(await this.inner.localFieldsRead(table, id)) as Record<
-          string,
-          unknown
-        >;
-        reviveDoc(fields);
-        assertNoPendingCommitTs(fields, "persisted device fields");
-        return fields;
+        const local = fields(
+          JSON.parse(await this.inner.localFieldsRead(table, id)),
+          "device fields",
+        );
+        reviveDoc(local);
+        assertNoPendingCommitTs(local, "persisted device fields");
+        return local;
       },
     },
   };
@@ -1047,10 +1057,12 @@ export class StoreAdapter implements StorageBackend {
         if (cached) return cached;
         const bindingSpec = this.toBindingReadSpec(spec);
         const page = await this.inner.keyPageRead(bindingSpec);
-        const keys = JSON.parse(page.text) as { ids: string[]; cts: number[] };
+        const keys = fields(JSON.parse(page.text), "key page");
         return this.readCache.writeKey(slot, {
-          ids: keys.ids,
-          creationTimes: keys.cts,
+          ids: list(keys.ids, "key page ids").map((id) => text(id, "key page id")),
+          creationTimes: list(keys.cts, "key page times").map((time) =>
+            typeof time === "number" ? time : count(time, "key page time"),
+          ),
           cursor: page.cursor ?? null,
         });
       },
@@ -1314,10 +1326,15 @@ export class StoreAdapter implements StorageBackend {
   async remoteMemberDebugRead(
     subscription: string,
   ): Promise<Array<{ serverDocumentId: string; table: string }>> {
-    return JSON.parse(await this.inner.remoteMemberDebugRead(subscription)) as Array<{
-      serverDocumentId: string;
-      table: string;
-    }>;
+    return list(JSON.parse(await this.inner.remoteMemberDebugRead(subscription)), "members").map(
+      (member) => {
+        const { serverDocumentId, table } = fields(member, "member");
+        return {
+          serverDocumentId: text(serverDocumentId, "member id"),
+          table: text(table, "member table"),
+        };
+      },
+    );
   }
 
   clearReadCacheForBench(): void {
@@ -1400,7 +1417,7 @@ function optionalSafeInteger(
   return value === null || value === undefined ? undefined : safeInteger(value, name);
 }
 
-function safeInteger(value: bigint | number | undefined, name: string): number {
+function safeInteger(value: unknown, name: string): number {
   if (value === undefined) throw new Error(`storage ${name} is missing`);
   if (typeof value === "bigint") {
     if (value > BigInt(Number.MAX_SAFE_INTEGER) || value < BigInt(Number.MIN_SAFE_INTEGER)) {
@@ -1408,8 +1425,9 @@ function safeInteger(value: bigint | number | undefined, name: string): number {
     }
     return Number(value);
   }
+  if (typeof value !== "number") throw new Error(`storage ${name} is not a number`);
   if (!Number.isSafeInteger(value)) {
-    throw new Error(`storage ${name} is not a safe integer: ${String(value)}`);
+    throw new Error(`storage ${name} is not a safe integer: ${value}`);
   }
   return value;
 }
@@ -1450,11 +1468,8 @@ function mergeObservation(json: string): MergeObservation {
   }
   return {
     kind: envelope.kind,
-    epoch: safeInteger(envelope.epoch as number | bigint | undefined, "merge observation epoch"),
-    version: safeInteger(
-      envelope.version as number | bigint | undefined,
-      "merge observation version",
-    ),
+    epoch: safeInteger(envelope.epoch, "merge observation epoch"),
+    version: safeInteger(envelope.version, "merge observation version"),
     observation: structuredClone(observation),
   };
 }
@@ -1487,29 +1502,111 @@ function encodeDocData(data: Parameters<typeof encode>[0]): string {
   return encoded;
 }
 
-function parseDocs(text: string): StoredDoc[] {
-  const docs = JSON.parse(text) as StoredDoc[];
-  for (const doc of docs) {
-    reviveDoc(doc);
-    assertNoPendingCommitTs(doc, "persisted storage document");
-  }
-  return docs;
-}
+// Binding payloads are JSON the native store wrote; each is decoded by shape, never assumed.
+const fields = (value: unknown, what: string): Record<string, unknown> => {
+  const found = record(value);
+  if (found === undefined) throw new Error(`storage ${what} is not an object`);
+  return found;
+};
+const list = (value: unknown, what: string): unknown[] => {
+  if (!Array.isArray(value)) throw new Error(`storage ${what} is not a list`);
+  return value;
+};
+const text = (value: unknown, what: string): string => {
+  if (typeof value !== "string") throw new Error(`storage ${what} is not text`);
+  return value;
+};
+const count = (value: unknown, what: string): number => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value))
+    throw new Error(`storage ${what} is not a count`);
+  return value;
+};
 
-function parseDeviceFields(text: string): Record<string, Record<string, unknown>> {
-  const rows = JSON.parse(text) as Record<string, Record<string, unknown>>;
-  for (const fields of Object.values(rows)) {
-    reviveDoc(fields);
-    assertNoPendingCommitTs(fields, "persisted device fields");
-  }
-  return rows;
-}
-
-function parseDoc(text: string): StoredDoc {
-  const doc = JSON.parse(text) as StoredDoc;
+function storedDoc(value: unknown): StoredDoc {
+  const doc = fields(value, "document");
+  const { _id, _creationTime } = doc;
+  if (typeof _id !== "string" || typeof _creationTime !== "number")
+    throw new Error("storage document has no id or creation time");
   reviveDoc(doc);
   assertNoPendingCommitTs(doc, "persisted storage document");
-  return doc;
+  return { ...doc, _id, _creationTime };
+}
+
+/** A JSON object payload the native store wrote; JSON by construction, an object by check. */
+function json(payload: string, what: string): { [key: string]: JSONValue } {
+  const parsed = JSON.parse(payload) as JSONValue;
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+    throw new Error(`storage ${what} is not an object`);
+  return parsed;
+}
+
+/** A stored user identity, or `null` for an anonymous one; the three claims every identity has. */
+function userIdentity(value: JSONValue | undefined, what: string): UserIdentity | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "object" || Array.isArray(value))
+    throw new Error(`storage ${what} is not an identity`);
+  const { tokenIdentifier, subject, issuer } = value;
+  if (
+    typeof tokenIdentifier !== "string" ||
+    typeof subject !== "string" ||
+    typeof issuer !== "string"
+  )
+    throw new Error(`storage ${what} lacks its identity claims`);
+  return { ...value, tokenIdentifier, subject, issuer };
+}
+
+/** A merge intent as the store recorded it; the op names which fields it must carry. */
+function mergeIntent(value: unknown): MergeWireIntent {
+  const intent = fields(value, "merge intent");
+  const { op, seed } = intent;
+  const seeded = seed === undefined ? {} : { seed };
+  switch (op) {
+    case "splice": {
+      const { index, delete: deleted, insert } = intent;
+      if (typeof index !== "number" || typeof deleted !== "number" || typeof insert !== "string")
+        throw new Error("merge intent splice is malformed");
+      return { op, index, delete: deleted, insert, ...seeded };
+    }
+    case "add":
+      if (typeof intent.delta === "number") return { op, delta: intent.delta, ...seeded };
+      if ("value" in intent) return { op, value: intent.value, ...seeded };
+      throw new Error("merge intent add carries neither a delta nor a value");
+    case "delete":
+      if (!("value" in intent)) throw new Error("merge intent delete carries no value");
+      return { op, value: intent.value, ...seeded };
+    case "merge":
+      return { op, updateHash: text(intent.updateHash, "merge intent update hash") };
+    case "initialize":
+      return { op, value: intent.value };
+    default:
+      throw new Error("merge wire intent is not a canonical operation object");
+  }
+}
+
+function step(json: string): { done: boolean; records: number } {
+  const { done, records } = fields(JSON.parse(json), "migration step");
+  if (typeof done !== "boolean") throw new Error("storage migration step has no done flag");
+  return { done, records: count(records, "migration step records") };
+}
+
+function parseDocs(json: string): StoredDoc[] {
+  return list(JSON.parse(json), "documents").map(storedDoc);
+}
+
+function parseDeviceFields(json: string): Record<string, Record<string, unknown>> {
+  const rows = fields(JSON.parse(json), "device fields");
+  return Object.fromEntries(
+    Object.entries(rows).map(([id, row]) => {
+      const revived = fields(row, "device fields");
+      reviveDoc(revived);
+      assertNoPendingCommitTs(revived, "persisted device fields");
+      return [id, revived];
+    }),
+  );
+}
+
+function parseDoc(json: string): StoredDoc {
+  return storedDoc(JSON.parse(json));
 }
 
 function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
@@ -1719,15 +1816,13 @@ const unpack = {
     if (op.kind !== "text" && op.kind !== "count" && op.kind !== "doc" && op.kind !== "set") {
       throw new Error(`unknown merge wire op kind: ${op.kind}`);
     }
-    let intent: CommitMergeWireOp["intent"];
+    let parsed: unknown;
     try {
-      intent = JSON.parse(op.intentJson) as CommitMergeWireOp["intent"];
+      parsed = JSON.parse(op.intentJson);
     } catch {
       throw new Error("merge wire intent is not JSON");
     }
-    if (!intent || typeof intent !== "object" || !("op" in intent)) {
-      throw new Error("merge wire intent is not a canonical operation object");
-    }
+    const intent = mergeIntent(parsed);
     return {
       effectId: op.effectId,
       actorId: requiredActorId(op.actorId, "merge wire operation actorId"),
@@ -1743,11 +1838,8 @@ const unpack = {
   rowChange(change: BindingRowChange): StorageRowChange {
     if (change.op === "delete") return { id: change.id, op: "delete", table: change.table };
     if (change.op !== "write") throw new Error(`unknown storage row change op: ${change.op}`);
-    const row =
-      typeof change.row === "string"
-        ? (JSON.parse(change.row) as Record<string, unknown>)
-        : change.row;
-    if (!row || typeof row !== "object") {
+    const row = record(typeof change.row === "string" ? JSON.parse(change.row) : change.row);
+    if (row === undefined) {
       throw new Error(`storage row change for ${change.table}:${change.id} is missing row`);
     }
     reviveDoc(row);
@@ -1837,10 +1929,11 @@ const unpack = {
       ...(effect.intent === null || effect.intent === undefined
         ? {}
         : {
-            intent:
+            intent: mergeIntent(
               effect.intentJson === undefined || effect.intentJson === null
-                ? (effect.intent as MergeEffect["intent"])
-                : (JSON.parse(effect.intentJson) as MergeEffect["intent"]),
+                ? effect.intent
+                : JSON.parse(effect.intentJson),
+            ),
           }),
       status: effect.status,
       ...(effect.cursor === null || effect.cursor === undefined ? {} : { cursor: effect.cursor }),
