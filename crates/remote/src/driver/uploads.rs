@@ -5,7 +5,8 @@ use std::time::Duration;
 use convex::base_client::FunctionResult;
 use storage::{IdMappingContent, PendingUpload, UploadLeaseWrite, WIRE_ENDPOINT_UPLOAD};
 
-use super::{session::function_result_error, sha256_hex, RemoteDriver, UPLOAD_DRAIN_LIMIT};
+use super::{session::function_result_error, RemoteDriver, UPLOAD_DRAIN_LIMIT};
+use crate::codec;
 use crate::{
     protocol, push,
     store::{RemoteClock, RemoteStore},
@@ -123,7 +124,7 @@ where
                 upload.local_storage_id, upload.size, size
             )));
         }
-        let sha256 = sha256_hex(&bytes);
+        let sha256 = codec::sha256_hex(&bytes);
         if sha256 != upload.sha256 {
             return Err(RemoteError::Protocol(format!(
                 "pending upload {} sha256 mismatch",

@@ -6,10 +6,10 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{
-    session::function_result_error, sha256_hex, sha256_json, InflightRemotePush,
-    InflightRemotePushKind, RemoteDocPush, RemoteDocPushState, RemoteDriver, ReplayLane,
-    WriteAdmission, REPLAY_INFLIGHT_LIMIT,
+    session::function_result_error, InflightRemotePush, InflightRemotePushKind, RemoteDocPush,
+    RemoteDocPushState, RemoteDriver, ReplayLane, WriteAdmission, REPLAY_INFLIGHT_LIMIT,
 };
+use crate::codec;
 use crate::{
     protocol, push,
     store::{RemoteClock, RemoteStore},
@@ -368,7 +368,7 @@ where
                         .zip(range.member_hashes.iter())
                         .map(|(id, hash)| serde_json::json!({ "id": id, "hash": hash }))
                         .collect::<Vec<_>>();
-                    range.members_hash = sha256_json(&digest)?;
+                    range.members_hash = codec::sha256_value(&serde_json::Value::Array(digest))?;
                 }
             }
         }
@@ -430,7 +430,7 @@ where
     fn prepare_merge_effects(&self, effects: &mut [storage::MergeEffect]) -> RemoteResult<()> {
         for effect in effects {
             let local_id = self.local_id_of(&effect.table, &effect.row_id)?;
-            if sha256_hex(&effect.payload) != effect.hash {
+            if codec::sha256_hex(&effect.payload) != effect.hash {
                 return Err(RemoteError::Protocol(
                     "queued merge effect payload hash does not match its reference".to_owned(),
                 ));

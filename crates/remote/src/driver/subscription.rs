@@ -7,9 +7,9 @@ use sha2::{Digest, Sha256};
 use storage::{AuthoritativeRow, WIRE_ENDPOINT_PULL};
 
 use super::{
-    canonical_json, history::PreparedMerge, remote_subscription_key,
-    session::function_result_error, sha256_hex, ActiveRemoteWrite, PendingRemoteWrite,
-    PullSubscription, RemoteDriver, RemoteSubscription, RemoteWrite, WriteAdmission,
+    history::PreparedMerge, remote_subscription_key, session::function_result_error,
+    ActiveRemoteWrite, PendingRemoteWrite, PullSubscription, RemoteDriver, RemoteSubscription,
+    RemoteWrite, WriteAdmission,
 };
 use crate::{
     codec,
@@ -584,8 +584,8 @@ where
                     "retained result has no live subscription descriptor".to_owned(),
                 )
             })?;
-        let args_key =
-            serde_json::to_string(&canonical_json(&descriptor.pull_args)).map_err(|error| {
+        let args_key = serde_json::to_string(&codec::canonical_json(&descriptor.pull_args))
+            .map_err(|error| {
                 RemoteError::Protocol(format!("result args encode failed: {error}"))
             })?;
         let key = descriptor.result_cache_key.clone().ok_or_else(|| {
@@ -593,7 +593,7 @@ where
                 "retained result subscription is missing its TS-authoritative cache key".to_owned(),
             )
         })?;
-        let skeleton = serde_json::to_vec(&canonical_json(&serde_json::Value::from(
+        let skeleton = serde_json::to_vec(&codec::canonical_json(&serde_json::Value::from(
             payload.skeleton.clone(),
         )))
         .map_err(|error| {
@@ -612,12 +612,12 @@ where
                 })
                 .collect(),
         );
-        let paths = serde_json::to_vec(&canonical_json(&rows)).map_err(|error| {
+        let paths = serde_json::to_vec(&codec::canonical_json(&rows)).map_err(|error| {
             RemoteError::Protocol(format!("result paths encode failed: {error}"))
         })?;
         let mut digest_input = skeleton.clone();
         digest_input.extend_from_slice(&paths);
-        let skeleton_hash = sha256_hex(&digest_input);
+        let skeleton_hash = codec::sha256_hex(&digest_input);
         let clock = projections
             .iter()
             .filter_map(|record| record.logical_clock)

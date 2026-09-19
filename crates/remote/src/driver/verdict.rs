@@ -5,7 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use convex::base_client::FunctionResult;
 use storage::{AuthoritativeRow, PushEnvelope, PushOutcome};
 
-use super::{dispatch::mutation_push_response, sha256_value, RemoteDriver};
+use super::{dispatch::mutation_push_response, RemoteDriver};
+use crate::codec;
 use crate::{
     store::{RemoteClock, RemoteStore},
     tick::RemoteMutationSettlementProducer,
@@ -378,7 +379,9 @@ where
                     local_document_id: None,
                     plain_hash: plain_hash.clone(),
                     server_document_id: server_id.clone(),
-                    projection_hash: sha256_value(fields.unwrap_or(&serde_json::Value::Null))?,
+                    projection_hash: codec::sha256_value(
+                        fields.unwrap_or(&serde_json::Value::Null),
+                    )?,
                     current_root_id: None,
                     current_node_id: None,
                     row,

@@ -1,17 +1,14 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
-    fmt::Write as _,
     sync::Arc,
     time::Duration,
 };
 
 use convex::base_client::{BaseConvexClient, FunctionResult};
-use sha2::{Digest, Sha256};
 use storage::PushEnvelope;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
-    codec,
     config::RemoteConfig,
     store::{RemoteClock, RemoteStore, RemoteStoreFuture},
     transport::RemoteTransport,
@@ -849,47 +846,6 @@ where
 
 fn remote_tick_should_drain_more(tick: &RemoteTick) -> bool {
     tick.received > 0 || tick.rows_applied > 0 || tick.pull_changes_applied > 0
-}
-
-fn sha256_json(value: &[serde_json::Value]) -> RemoteResult<String> {
-    sha256_value(&serde_json::Value::Array(value.to_vec()))
-}
-
-fn sha256_value(value: &serde_json::Value) -> RemoteResult<String> {
-    let bytes = serde_json::to_vec(&canonical_json(value))
-        .map_err(|error| RemoteError::Protocol(format!("hash JSON encode failed: {error}")))?;
-    let digest = Sha256::digest(bytes);
-    Ok(digest.iter().fold(
-        String::with_capacity(digest.len() * 2),
-        |mut encoded, byte| {
-            write!(encoded, "{byte:02x}").expect("writing to a String cannot fail");
-            encoded
-        },
-    ))
-}
-
-fn canonical_json(value: &serde_json::Value) -> serde_json::Value {
-    match value {
-        serde_json::Value::Array(values) => {
-            serde_json::Value::Array(values.iter().map(canonical_json).collect())
-        }
-        serde_json::Value::Object(fields) => {
-            let mut ordered = serde_json::Map::new();
-            let mut keys = fields.keys().collect::<Vec<_>>();
-            keys.sort();
-            for key in keys {
-                ordered.insert(key.clone(), canonical_json(&fields[key]));
-            }
-            serde_json::Value::Object(ordered)
-        }
-        scalar => scalar.clone(),
-    }
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hash = Sha256::new();
-    hash.update(bytes);
-    codec::hex(&hash.finalize())
 }
 
 /// A Convex timestamp as the store's logical clock: milliseconds with sub-millisecond precision,

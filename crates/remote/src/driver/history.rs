@@ -6,10 +6,11 @@ use convex::base_client::FunctionResult;
 use storage::WIRE_ENDPOINT_PULL;
 
 use super::{
-    session::function_result_error, sha256_hex, MergeRequestKey, RemoteDriver, RemoteSubscription,
+    session::function_result_error, MergeRequestKey, RemoteDriver, RemoteSubscription,
     MAX_CHECKPOINT_BYTES, MAX_CHECKPOINT_CHUNKS, MAX_CHECKPOINT_CHUNK_BYTES,
     MAX_CHECKPOINT_PAYLOADS, MAX_CONCURRENT_HISTORY_REQUESTS,
 };
+use crate::codec;
 use crate::{
     protocol, pull,
     store::{RemoteClock, RemoteStore},
@@ -420,7 +421,7 @@ pub(super) fn apply_merge_history_page(
                 "completed checkpoint pull returned a continuation cursor".to_owned(),
             ));
         }
-        if bytes.len() != checkpoint.bytes || sha256_hex(bytes) != checkpoint.hash {
+        if bytes.len() != checkpoint.bytes || codec::sha256_hex(bytes) != checkpoint.hash {
             return Err(RemoteError::Protocol(
                 "assembled checkpoint does not match its manifest".to_owned(),
             ));
@@ -528,7 +529,7 @@ pub(super) fn append_checkpoint_chunks(
                 "checkpoint pull returned unexpected or excessive chunks".to_owned(),
             ));
         }
-        if chunk.ordinal != *ordinal || sha256_hex(&chunk.bytes) != chunk.hash {
+        if chunk.ordinal != *ordinal || codec::sha256_hex(&chunk.bytes) != chunk.hash {
             return Err(RemoteError::Protocol(
                 "checkpoint chunk failed sequence or hash verification".to_owned(),
             ));
@@ -545,7 +546,7 @@ pub(super) fn append_causal_effects(
 ) -> RemoteResult<()> {
     for effect in incoming {
         if effects.len() >= MAX_CHECKPOINT_PAYLOADS
-            || sha256_hex(&effect.bytes) != effect.hash
+            || codec::sha256_hex(&effect.bytes) != effect.hash
             || effects
                 .last()
                 .is_some_and(|last| effect.cursor <= last.cursor)

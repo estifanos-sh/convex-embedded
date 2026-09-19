@@ -420,13 +420,6 @@ fn encode_merge_effect(effect: &MergeEffect) -> RemoteResult<Value> {
     Ok(Value::Object(fields))
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    let mut hash = Sha256::new();
-    hash.update(bytes);
-    codec::hex(&hash.finalize())
-}
-
 pub fn decode_envelope(json: &str) -> RemoteResult<PushEnvelope> {
     let value: serde_json::Value = serde_json::from_str(json)
         .map_err(|error| RemoteError::Protocol(format!("push envelope was not JSON: {error}")))?;
@@ -531,7 +524,7 @@ fn logical_envelope_fingerprint(value: &serde_json::Value) -> RemoteResult<Strin
             "logical push envelope could not be encoded: {error}"
         ))
     })?;
-    Ok(sha256_hex(&encoded))
+    Ok(codec::sha256_hex(&encoded))
 }
 
 fn decode_revision_checkpoint(value: &serde_json::Value) -> RemoteResult<RevisionCheckpoint> {
@@ -826,7 +819,7 @@ fn decode_merge_effect(value: &serde_json::Value) -> RemoteResult<MergeEffect> {
         .ok_or_else(|| RemoteError::Protocol("invalid merge effect kind".to_owned()))?;
     let payload = json_bytes(fields.get("payload"), "payload")?;
     let hash = json_string(fields, "hash")?;
-    let actual = sha256_hex(&payload);
+    let actual = codec::sha256_hex(&payload);
     if hash != actual {
         return Err(RemoteError::Protocol(
             "merge effect payload hash does not match its causal bytes".to_owned(),

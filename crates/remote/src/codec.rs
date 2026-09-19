@@ -1,4 +1,5 @@
 use convex::Value;
+use sha2::{Digest, Sha256};
 
 use crate::{RemoteError, RemoteResult};
 
@@ -47,6 +48,35 @@ pub(crate) fn row_json_string(
     }
     serde_json::to_string(&json)
         .map_err(|e| RemoteError::Protocol(format!("invalid projection JSON: {e}")))
+}
+
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
+    hex(&Sha256::digest(bytes))
+}
+
+/// The hex SHA-256 of a JSON value with its object keys in sorted order.
+pub(crate) fn sha256_value(value: &serde_json::Value) -> RemoteResult<String> {
+    let bytes = serde_json::to_vec(&canonical_json(value))
+        .map_err(|error| RemoteError::Protocol(format!("hash JSON encode failed: {error}")))?;
+    Ok(sha256_hex(&bytes))
+}
+
+pub(crate) fn canonical_json(value: &serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Array(values) => {
+            serde_json::Value::Array(values.iter().map(canonical_json).collect())
+        }
+        serde_json::Value::Object(fields) => {
+            let mut ordered = serde_json::Map::new();
+            let mut keys = fields.keys().collect::<Vec<_>>();
+            keys.sort();
+            for key in keys {
+                ordered.insert(key.clone(), canonical_json(&fields[key]));
+            }
+            serde_json::Value::Object(ordered)
+        }
+        scalar => scalar.clone(),
+    }
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {

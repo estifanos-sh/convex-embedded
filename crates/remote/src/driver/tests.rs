@@ -578,7 +578,7 @@ fn merge_envelope_json(mutation_id: &str, commit_seq: i64, _base_seq: i64) -> St
             "field": "body",
             "kind": "text",
             "payload": serde_json::Value::from(Value::Bytes(payload.clone())),
-            "hash": crate::push::sha256_hex(&payload),
+            "hash": crate::codec::sha256_hex(&payload),
             "actorId": "00000000000000000000000000000001",
             "intent": { "op": "splice", "index": 0, "delete": 0, "insert": "" },
         }],
@@ -3539,7 +3539,7 @@ fn documents_merge_effect_pull(
 fn remote_effect(effect_id: &str, cursor: &str, payload: Vec<u8>) -> storage::RemoteMergeEffect {
     storage::RemoteMergeEffect {
         effect_id: effect_id.to_owned(),
-        hash: crate::push::sha256_hex(&payload),
+        hash: crate::codec::sha256_hex(&payload),
         cursor: cursor.to_owned(),
         payload,
     }
@@ -3551,7 +3551,7 @@ fn causal_pages_reject_reordered_cursors_and_reused_effect_ids() {
         effect_id: "effect-1".to_owned(),
         cursor: "cursor-1".to_owned(),
         bytes: vec![1],
-        hash: crate::push::sha256_hex(&[1]),
+        hash: crate::codec::sha256_hex(&[1]),
     };
     let mut effects = Vec::new();
     append_causal_effects(vec![first.clone()], &mut effects).unwrap();
@@ -3574,7 +3574,7 @@ fn checkpoint_chunks(bytes: &[u8], ordinal: usize) -> Vec<crate::pull::Checkpoin
         .map(|(offset, byte)| crate::pull::CheckpointChunk {
             ordinal: ordinal + offset,
             bytes: vec![*byte],
-            hash: super::sha256_hex(&[*byte]),
+            hash: crate::codec::sha256_hex(&[*byte]),
         })
         .collect()
 }
@@ -3639,7 +3639,7 @@ fn checkpoint_chunks_accept_the_full_hosted_compaction_limit() {
             let bytes = vec![ordinal as u8; size];
             crate::pull::CheckpointChunk {
                 ordinal,
-                hash: super::sha256_hex(&bytes),
+                hash: crate::codec::sha256_hex(&bytes),
                 bytes,
             }
         })
@@ -4381,7 +4381,7 @@ fn documents_checkpoint_result(
                     "epoch": epoch,
                     "throughCursor": through_cursor,
                     "bytes": checkpoint.len(),
-                    "hash": super::sha256_hex(checkpoint),
+                    "hash": crate::codec::sha256_hex(checkpoint),
                 },
                 "latestCursor": through_cursor,
             }],
@@ -4409,7 +4409,7 @@ fn checkpoint_page(
                 "epoch": epoch,
                 "throughCursor": through_cursor,
                 "bytes": checkpoint.len(),
-                "hash": super::sha256_hex(checkpoint),
+                "hash": crate::codec::sha256_hex(checkpoint),
             },
             "chunks": chunks,
             "effects": effects,
@@ -4431,7 +4431,7 @@ fn stale_checkpoint_pages(a: &[u8], c: &[u8]) -> VecDeque<Value> {
             &serde_json::json!([{
                 "ordinal": 0,
                 "bytes": { "$bytes": "AQI=" },
-                "hash": super::sha256_hex(&a[..2]),
+                "hash": crate::codec::sha256_hex(&a[..2]),
             }]),
             &serde_json::json!([]),
             Some("chunk:0"),
@@ -4445,7 +4445,7 @@ fn stale_checkpoint_pages(a: &[u8], c: &[u8]) -> VecDeque<Value> {
             &serde_json::json!([{
                 "ordinal": 1,
                 "bytes": { "$bytes": "AwQ=" },
-                "hash": super::sha256_hex(&a[2..]),
+                "hash": crate::codec::sha256_hex(&a[2..]),
             }]),
             &serde_json::json!([]),
             Some("chunk:1"),
@@ -4460,7 +4460,7 @@ fn stale_checkpoint_pages(a: &[u8], c: &[u8]) -> VecDeque<Value> {
             &serde_json::json!([{
                 "ordinal": 0,
                 "bytes": { "$bytes": "BQYH" },
-                "hash": super::sha256_hex(c),
+                "hash": crate::codec::sha256_hex(c),
             }]),
             &serde_json::json!([]),
             None,
@@ -6265,7 +6265,7 @@ fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
         effect_id: format!("effect-{cursor}"),
         cursor: cursor.to_owned(),
         bytes: vec![byte],
-        hash: crate::push::sha256_hex(&[byte]),
+        hash: crate::codec::sha256_hex(&[byte]),
     };
     let hosted = |after: Option<&str>| pull::PullMerge {
         table: "documents".to_owned(),
@@ -6325,7 +6325,7 @@ fn a_causal_fetch_that_overruns_a_page_switches_to_the_offered_fold() {
     };
     let page = Value::try_from(serde_json::json!({
         "effects": [{ "effectId": "e6", "cursor": "cursor-6", "bytes": { "$bytes": "AQ==" },
-                      "hash": crate::push::sha256_hex(&[1]) }],
+                      "hash": crate::codec::sha256_hex(&[1]) }],
         "continueCursor": "cursor-6",
         "isDone": false,
     }))
@@ -6379,7 +6379,7 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
         effect_id: format!("effect-{cursor}"),
         cursor: cursor.to_owned(),
         bytes: vec![byte],
-        hash: crate::push::sha256_hex(&[byte]),
+        hash: crate::codec::sha256_hex(&[byte]),
     };
     let hosted = pull::PullMerge {
         table: "documents".to_owned(),
