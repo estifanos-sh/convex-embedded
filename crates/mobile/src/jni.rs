@@ -43,6 +43,11 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_storageBindingCont
         .unwrap_or_default()
 }
 
+// Handles count up from one, so a negative or zero jlong is the unknown handle 0.
+fn store(handle: jlong) -> u64 {
+    u64::try_from(handle).unwrap_or(0)
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open(
     mut env: JNIEnv<'_>,
@@ -57,10 +62,12 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_open(
         let selector_key = java_string(&mut env, selector_key, "selectorKey")?;
         let default_identity_key =
             java_string(&mut env, default_identity_key, "defaultIdentityKey")?;
-        open_path(path, selector_key, default_identity_key)
+        let handle = open_path(path, selector_key, default_identity_key)?;
+        jlong::try_from(handle)
+            .map_err(|_| BridgeError::Closed("mobile store handle space exhausted".to_owned()))
     }));
     match result {
-        Ok(Ok(handle)) => handle as jlong,
+        Ok(Ok(handle)) => handle,
         Ok(Err(error)) => {
             throw(&mut env, &error.marker());
             0
@@ -83,7 +90,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_call(
         let request = env.convert_byte_array(request).map_err(|error| {
             BridgeError::Protocol(format!("request bytes are invalid: {error}"))
         })?;
-        let response = request_bytes(handle as u64, &request);
+        let response = request_bytes(store(handle), &request);
         env.byte_array_from_slice(&response)
             .map(JByteArray::into_raw)
             .map_err(|error| BridgeError::Host(format!("response allocation failed: {error}")))
@@ -107,7 +114,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_clockRead(
     _class: JClass<'_>,
     handle: jlong,
 ) -> jdouble {
-    match catch_unwind(AssertUnwindSafe(|| clock_read(handle as u64))) {
+    match catch_unwind(AssertUnwindSafe(|| clock_read(store(handle)))) {
         Ok(Ok(value)) => value,
         Ok(Err(error)) => {
             throw(&mut env, &error.to_string());
@@ -126,7 +133,7 @@ pub extern "system" fn Java_dev_convex_embedded_mobile_Native_close(
     _class: JClass<'_>,
     handle: jlong,
 ) {
-    match catch_unwind(AssertUnwindSafe(|| close_handle(handle as u64))) {
+    match catch_unwind(AssertUnwindSafe(|| close_handle(store(handle)))) {
         Ok(Ok(())) => {}
         Ok(Err(error)) => throw(&mut env, &error.to_string()),
         Err(_) => throw(&mut env, "mobile close panicked"),

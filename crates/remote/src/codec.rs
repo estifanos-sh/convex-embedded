@@ -29,7 +29,8 @@ pub fn integral(value: f64) -> Option<i64> {
     clippy::cast_precision_loss,
     reason = "ordinals, epochs, byte sizes, and milliseconds all sit far below 2^53"
 )]
-pub(crate) fn real(value: i64) -> f64 {
+#[must_use]
+pub fn real(value: i64) -> f64 {
     value as f64
 }
 

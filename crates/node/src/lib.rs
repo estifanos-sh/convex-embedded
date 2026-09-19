@@ -2906,7 +2906,7 @@ impl RemoteUploader for NapiBrowserUploader {
                 content_type: request.content_type,
                 local_storage_id: request.local_storage_id,
                 sha256: request.sha256,
-                size: request.size as f64,
+                size: remote::real(request.size),
                 upload_url: request.upload_url,
             };
             let promise: Promise<JsRemoteUploadReceipt> = self
@@ -2948,11 +2948,9 @@ impl RemoteClock for NapiRemoteClock {
     fn now_ms(&self) -> RemoteResult<i64> {
         let wall = storage::clock::wall_ms()
             .map_err(|e| RemoteError::Protocol(format!("host wall clock unavailable: {e}")))?;
-        if wall.is_finite() && wall >= 0.0 {
-            Ok((wall as i64).min(i64::MAX))
-        } else {
-            Ok(0)
-        }
+        Ok(remote::integral(wall.floor())
+            .filter(|millis| *millis >= 0)
+            .unwrap_or(0))
     }
 }
 
