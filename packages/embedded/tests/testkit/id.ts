@@ -11,6 +11,8 @@
  *
  * @internal
  */
+import type { GenericId } from "convex/values";
+
 import { createId, owner } from "../../src/runtime/doc";
 
 export { createId };
@@ -86,3 +88,6 @@ export function hostedId(): string {
   }
   return id;
 }
+
+/** A fixture's hosted id as the table's branded id; the brand is the only thing minted here. */
+export const branded = <T extends string>(table: T, id: string): GenericId<T> => id as GenericId<T>;

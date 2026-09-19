@@ -1,13 +1,12 @@
-import type { ComponentApi } from "../../src/component/_generated/component";
-import {
-  defineTable,
-  getFunctionName,
-  makeFunctionReference,
-  type RegisteredQuery,
-} from "convex/server";
+import { defineTable, makeFunctionReference, type RegisteredQuery } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import { createHash } from "node:crypto";
 import { describe, expect, expectTypeOf, test } from "vitest";
+
+import { child, component as componentApi, path, protocol } from "../testkit/component";
+import * as fn from "../testkit/registered";
+import { branded } from "../testkit/id";
+import { at } from "../testkit/value";
 
 import { defineEmbedded } from "../../src/server/define";
 import { restore as revisionRestore } from "../../src/component/rev";
@@ -58,32 +57,22 @@ const opaqueRootSchema = defineEmbeddedSchema({
   }),
 });
 
-const componentPullReference = {
-  [Symbol.for("toReferencePath")]: "components/embedded/protocol:pull",
-};
+const componentPullReference = protocol("pull");
 /** Capture provenance is the component's own reference path, not a component round trip. */
 const installation = "components/embedded/protocol:pull";
-const componentCausalReadReference = {
-  [Symbol.for("toReferencePath")]: "components/embedded/protocol:causalRead",
-};
-const componentCheckpointReadReference = {
-  [Symbol.for("toReferencePath")]: "components/embedded/protocol:checkpointRead",
-};
-const componentMaterializeReference = {
-  [Symbol.for("toReferencePath")]: "components/embedded/protocol:materialize",
-};
+const componentCausalReadReference = protocol("causalRead");
+const componentCheckpointReadReference = protocol("checkpointRead");
+const componentMaterializeReference = protocol("materialize");
 /** Stands in for any component mutation a handler may run mid-transaction, such as `merge.remove`. */
-const componentMergeRemoveReference = {
-  [Symbol.for("toReferencePath")]: "_reference/childComponent/embedded/merge/remove",
-};
-const component = {
+const componentMergeRemoveReference = child("merge/remove");
+const component = componentApi({
   protocol: {
     pull: componentPullReference,
     causalRead: componentCausalReadReference,
     checkpointRead: componentCheckpointReadReference,
     materialize: componentMaterializeReference,
   },
-} as unknown as ComponentApi<"embedded">;
+});
 
 /** Stands in for the component's `protocol:materialize` query over a plain row table. */
 function documentQueryContext(document: Record<string, unknown>) {
@@ -136,7 +125,7 @@ function causalQueryProbe(
           causalReads += 1;
           return { effects: [], continueCursor: null, isDone: true };
         }
-        if (getFunctionName(reference as never) === "documents:read") {
+        if (path(reference) === "documents:read") {
           return { embeddedResult: "eligible", installation, result: null, rows };
         }
         throw new Error("Unexpected query.");
@@ -228,11 +217,7 @@ describe("server surface", () => {
 
   test("authorizes causal pages through the captured app-query membership", async () => {
     const embedded = defineEmbedded({ component, schema });
-    const handler = (
-      embedded.pull as unknown as {
-        _handler: (ctx: unknown, args: unknown) => Promise<unknown>;
-      }
-    )._handler;
+    const handler = (ctx: unknown, callArgs: unknown) => fn.invoke(embedded.pull, ctx, callArgs);
     const causalCalls: Array<Record<string, unknown>> = [];
 
     await expect(
@@ -246,7 +231,7 @@ describe("server surface", () => {
               causalCalls.push(args);
               return { effects: [], continueCursor: null, isDone: true };
             }
-            if (getFunctionName(reference as never) === "documents:read") {
+            if (path(reference) === "documents:read") {
               return {
                 embeddedResult: "eligible",
                 installation,
@@ -312,7 +297,7 @@ describe("server surface", () => {
     const read = embedded.replicated.query({
       args: {},
       returns: v.any(),
-      handler: async (ctx) => await ctx.db.get("documents", document._id as never),
+      handler: async (ctx) => await ctx.db.get("documents", branded("documents", document._id)),
     });
     const merge = {
       table: "documents",
@@ -334,18 +319,14 @@ describe("server surface", () => {
           componentQueries.push("pull");
           return { members: [], changes: [], merge: [merge] };
         }
-        if (getFunctionName(reference as never) === "documents:read") {
-          return await (
-            read as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-          )._handler(ctx, args);
+        if (path(reference) === "documents:read") {
+          return await fn.invoke(read, ctx, args);
         }
         throw new Error("Unexpected query.");
       },
     };
 
-    const result = await (
-      embedded.pull as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler(ctx, {
+    const result = await fn.invoke(embedded.pull, ctx, {
       request: {
         kind: "live",
         functionName: "documents:read",
@@ -382,10 +363,8 @@ describe("server surface", () => {
           rowsSeen.push((args as { rows: unknown[] }).rows);
           return { members: [], changes: [], merge: [] };
         }
-        if (getFunctionName(reference as never) === "documents:read") {
-          return await (
-            read as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-          )._handler(ctx, args);
+        if (path(reference) === "documents:read") {
+          return await fn.invoke(read, ctx, args);
         }
         throw new Error("Unexpected query.");
       },
@@ -400,17 +379,15 @@ describe("server surface", () => {
         contractId: CURRENT_WIRE_CONTRACT_ID,
       },
     };
-    const pull = embedded.pull as unknown as {
-      _handler: (ctx: unknown, args: unknown) => Promise<unknown>;
-    };
+    const pull = (ctx: unknown, callArgs: unknown) => fn.invoke(embedded.pull, ctx, callArgs);
 
     let read = embedded.replicated.query({
       args: {},
       merge: { documents: [] },
       returns: v.any(),
-      handler: async (ctx) => await ctx.db.get("documents", document._id as never),
+      handler: async (ctx) => await ctx.db.get("documents", branded("documents", document._id)),
     });
-    await pull._handler(ctx, { request });
+    await pull(ctx, { request });
     expect(rowsSeen).toEqual([
       [expect.objectContaining({ mergeFields: ["body"], disclosedFields: [] })],
     ]);
@@ -419,9 +396,9 @@ describe("server surface", () => {
     read = embedded.replicated.query({
       args: {},
       returns: v.any(),
-      handler: async (ctx) => await ctx.db.get("documents", document._id as never),
+      handler: async (ctx) => await ctx.db.get("documents", branded("documents", document._id)),
     });
-    await pull._handler(ctx, { request });
+    await pull(ctx, { request });
     expect(rowsSeen).toEqual([[expect.objectContaining({ mergeFields: ["body"] })]]);
     expect(rowsSeen[0]).toEqual([
       expect.not.objectContaining({ disclosedFields: expect.anything() }),
@@ -433,11 +410,11 @@ describe("server surface", () => {
       merge: { documents: [] },
       returns: v.any(),
       handler: async (ctx) => {
-        await ctx.db.get("documents", document._id as never);
+        await ctx.db.get("documents", branded("documents", document._id));
         return { field: docField("documents", document._id, "body") };
       },
     });
-    await pull._handler(ctx, { request });
+    await pull(ctx, { request });
     expect(
       rowsSeen[0],
       "a capability the query hands out discloses its field for replication",
@@ -446,11 +423,7 @@ describe("server surface", () => {
 
   test("reports a causal read outside captured app-query membership as stale", async () => {
     const embedded = defineEmbedded({ component, schema });
-    const handler = (
-      embedded.pull as unknown as {
-        _handler: (ctx: unknown, args: unknown) => Promise<unknown>;
-      }
-    )._handler;
+    const handler = (ctx: unknown, callArgs: unknown) => fn.invoke(embedded.pull, ctx, callArgs);
     const probe = causalQueryProbe([]);
 
     await expect(
@@ -477,9 +450,7 @@ describe("server surface", () => {
 
   test("reports a causal read of an undeclared merge field as stale without reading effects", async () => {
     const embedded = defineEmbedded({ component, schema });
-    const handler = (
-      embedded.pull as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler;
+    const handler = (ctx: unknown, callArgs: unknown) => fn.invoke(embedded.pull, ctx, callArgs);
     const probe = causalQueryProbe([
       { table: "documents", rowId: "documents:1", fields: {}, mergeFields: ["body"] },
     ]);
@@ -508,9 +479,7 @@ describe("server surface", () => {
 
   test("reports a checkpoint read of an undeclared merge field as stale without reading effects", async () => {
     const embedded = defineEmbedded({ component, schema });
-    const handler = (
-      embedded.pull as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler;
+    const handler = (ctx: unknown, callArgs: unknown) => fn.invoke(embedded.pull, ctx, callArgs);
     let checkpointReads = 0;
 
     await expect(
@@ -521,7 +490,7 @@ describe("server surface", () => {
               checkpointReads += 1;
               return { effects: [], continueCursor: null, isDone: true };
             }
-            if (getFunctionName(reference as never) === "documents:read") {
+            if (path(reference) === "documents:read") {
               return {
                 embeddedResult: "eligible",
                 installation,
@@ -564,11 +533,7 @@ describe("server surface", () => {
 
   test("mints an upload URL only for an authenticated exact-current request", async () => {
     const embedded = defineEmbedded({ component, schema });
-    const handler = (
-      embedded.upload as unknown as {
-        _handler: (ctx: unknown, args: unknown) => Promise<unknown>;
-      }
-    )._handler;
+    const handler = (ctx: unknown, callArgs: unknown) => fn.invoke(embedded.upload, ctx, callArgs);
     let urls = 0;
     await expect(
       handler(
@@ -598,9 +563,7 @@ describe("server surface", () => {
 
   test("rejects a non-current upload request before authentication or URL allocation", async () => {
     const embedded = defineEmbedded({ component, schema });
-    const handler = (
-      embedded.upload as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler;
+    const handler = (ctx: unknown, callArgs: unknown) => fn.invoke(embedded.upload, ctx, callArgs);
     let auth = 0;
     let urls = 0;
     await expect(
@@ -633,9 +596,7 @@ describe("server surface", () => {
 
   test("does not allocate an upload URL for unauthenticated or malformed requests", async () => {
     const embedded = defineEmbedded({ component, schema });
-    const handler = (
-      embedded.upload as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler;
+    const handler = (ctx: unknown, callArgs: unknown) => fn.invoke(embedded.upload, ctx, callArgs);
     let urls = 0;
     const ctx = {
       auth: { getUserIdentity: async () => null },
@@ -689,8 +650,8 @@ describe("server surface", () => {
       handler: async (_ctx, args) => args.title,
     });
 
-    const queryArgs = (query as unknown as { exportArgs(): string }).exportArgs();
-    const mutationArgs = (mutation as unknown as { exportArgs(): string }).exportArgs();
+    const queryArgs = JSON.stringify(fn.args(query));
+    const mutationArgs = JSON.stringify(fn.args(mutation));
     expect(queryArgs).toContain("owner");
     expect(queryArgs).toContain("embeddedTransport");
     expect(mutationArgs).toContain("title");
@@ -734,12 +695,8 @@ describe("server surface", () => {
     ] as const;
 
     for (const [registered, handler, placement] of functions) {
-      const metadata = registered as unknown as {
-        __embeddedHandler?: unknown;
-        __embeddedPlacement?: string;
-      };
-      expect(metadata.__embeddedHandler).toBe(handler);
-      expect(metadata.__embeddedPlacement).toBe(placement);
+      expect(at(registered, "__embeddedHandler")).toBe(handler);
+      expect(at(registered, "__embeddedPlacement")).toBe(placement);
     }
   });
 
@@ -765,8 +722,8 @@ describe("server surface", () => {
       args: {},
       returns: v.any(),
       handler: async (ctx) => {
-        const returned = await ctx.db.get("documents", document._id as never);
-        await ctx.db.get("documents", authorization._id as never);
+        const returned = await ctx.db.get("documents", branded("documents", document._id));
+        await ctx.db.get("documents", branded("documents", authorization._id));
         return {
           copied: { ...returned },
           partial: { _id: authorization._id, _creationTime: authorization._creationTime },
@@ -777,9 +734,8 @@ describe("server surface", () => {
       [document._id, document],
       [authorization._id, authorization],
     ]);
-    const result = await (
-      query as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler(
+    const result = await fn.invoke(
+      query,
       {
         db: {
           get: async (_table: string, id: string) => rows.get(id) ?? null,
@@ -797,7 +753,7 @@ describe("server surface", () => {
           reference === component.protocol.materialize
             ? materializeOverlays((id) => rows.get(id), args)
             : "components/embedded",
-      } as never,
+      },
       {
         embeddedTransport: {
           kind: "capture",
@@ -859,13 +815,12 @@ describe("server surface", () => {
         args: {},
         returns: v.any(),
         handler: async (ctx) => {
-          const document = await ctx.db.get("documents", hosted._id as never);
+          const document = await ctx.db.get("documents", branded("documents", hosted._id));
           return readBody ? { body: document?.body } : document?.owner;
         },
       });
-      return await (
-        query as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-      )._handler(
+      return await fn.invoke(
+        query,
         {
           ...documentQueryContext(hosted),
           runQuery: async (reference: unknown, args: unknown) => {
@@ -884,7 +839,7 @@ describe("server surface", () => {
               ),
             }));
           },
-        } as never,
+        },
         {
           embeddedTransport: { kind: "capture", installation, stack: [], topLevel: true },
         },
@@ -919,9 +874,8 @@ describe("server surface", () => {
       title: `title-${index + 1}`,
       body: "body-history-".repeat(10_000),
     }));
-    const listResult = await (
-      listQuery as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler(
+    const listResult = await fn.invoke(
+      listQuery,
       {
         db: {
           get: async () => null,
@@ -958,8 +912,9 @@ describe("server surface", () => {
   test("a mutation discloses the merge fields it reads, and the rest never materialize", async () => {
     const embedded = defineEmbedded({ component, schema });
     const row = { _id: "documents:one", _creationTime: 1, owner: "owner-1", title: "t" };
-    const invoke = (value: unknown, materializeCalls: unknown[]) =>
-      (value as { _handler(ctx: unknown, args: unknown): Promise<unknown> })._handler(
+    const run = (value: unknown, materializeCalls: unknown[]) =>
+      fn.invoke(
+        value,
         {
           db: { get: async () => row, normalizeId: () => null },
           meta: {
@@ -981,12 +936,12 @@ describe("server surface", () => {
       );
 
     const none: unknown[] = [];
-    const owner = await invoke(
+    const owner = await run(
       embedded.replicated.mutation({
         args: {},
         merge: { documents: [] },
         handler: async (ctx) => {
-          const document = await ctx.db.get("documents", "documents:one" as never);
+          const document = await ctx.db.get("documents", branded("documents", "documents:one"));
           expect(() => (document as { body?: unknown })?.body).toThrow(/body/);
           return document?.owner;
         },
@@ -997,10 +952,11 @@ describe("server surface", () => {
     expect(none, "an undisclosed field is never hydrated").toEqual([]);
 
     const all: unknown[] = [];
-    const body = await invoke(
+    const body = await run(
       embedded.replicated.mutation({
         args: {},
-        handler: async (ctx) => (await ctx.db.get("documents", "documents:one" as never))?.body,
+        handler: async (ctx) =>
+          (await ctx.db.get("documents", branded("documents", "documents:one")))?.body,
       }),
       all,
     );
@@ -1024,9 +980,8 @@ describe("server surface", () => {
       handler: async () => "ready",
     });
     let componentCalls = 0;
-    const result = await (
-      query as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler(
+    const result = await fn.invoke(
+      query,
       {
         db: {
           get: async () => null,
@@ -1044,7 +999,7 @@ describe("server surface", () => {
           componentCalls += 1;
           throw new Error("Plain query results must not enter the component.");
         },
-      } as never,
+      },
       {
         embeddedTransport: {
           kind: "live",
@@ -1081,20 +1036,19 @@ describe("server surface", () => {
       args: {},
       returns: v.any(),
       handler: async (ctx) => {
-        const value = await ctx.db.get("documents", document._id as never);
+        const value = await ctx.db.get("documents", branded("documents", document._id));
         return { _id: value!._id, _creationTime: value!._creationTime, title: "Fabricated" };
       },
     });
-    const result = await (
-      query as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler(
+    const result = await fn.invoke(
+      query,
       {
         ...documentQueryContext(document),
         runQuery: async (reference: unknown, args: unknown) =>
           reference === component.protocol.materialize
             ? materializeOverlays(() => document, args)
             : "components/embedded",
-      } as never,
+      },
       {
         embeddedTransport: {
           kind: "capture",
@@ -1137,13 +1091,12 @@ describe("server surface", () => {
       args: {},
       returns: v.any(),
       handler: async (ctx) => {
-        const value = await ctx.db.get("documents", document._id as never);
+        const value = await ctx.db.get("documents", branded("documents", document._id));
         return { id: value!._id, headline: (value as unknown as { title: string }).title };
       },
     });
-    const result = (await (
-      query as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler(
+    const result = (await fn.invoke(
+      query,
       {
         ...documentQueryContext(document),
         runQuery: async (reference: unknown, args: unknown) => {
@@ -1151,18 +1104,15 @@ describe("server surface", () => {
             return materializeOverlays(() => document, args);
           }
           if (reference === component.protocol.pull) {
-            return await (
-              componentPull as unknown as {
-                _handler: (ctx: unknown, args: unknown) => Promise<unknown>;
-              }
-            )._handler(
+            return await fn.invoke(
+              componentPull,
               { db: { query: () => ({ withIndex: () => ({ unique: async () => null }) }) } },
               args,
             );
           }
           return "components/embedded";
         },
-      } as never,
+      },
       {
         embeddedTransport: {
           kind: "live",
@@ -1209,7 +1159,7 @@ describe("server surface", () => {
       args: {},
       returns: v.any(),
       handler: async (ctx) => {
-        const document = await ctx.db.get("documents", hosted._id as never);
+        const document = await ctx.db.get("documents", branded("documents", hosted._id));
         return document === null
           ? null
           : { body: document.body, slug: document.slug, title: document.title };
@@ -1217,9 +1167,8 @@ describe("server surface", () => {
     });
     const materializeCalls: unknown[] = [];
 
-    const result = await (
-      query as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler(
+    const result = await fn.invoke(
+      query,
       {
         ...documentQueryContext(hosted),
         runQuery: async (reference: unknown, args: unknown) => {
@@ -1233,7 +1182,7 @@ describe("server surface", () => {
             },
           ];
         },
-      } as never,
+      },
       {
         embeddedTransport: {
           kind: "capture",
@@ -1268,9 +1217,8 @@ describe("server surface", () => {
   test("reads merge metadata through one exact field index lookup", async () => {
     const equality: Array<[string, unknown]> = [];
     const queries: string[] = [];
-    const result = await (
-      componentPull as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler(
+    const result = await fn.invoke(
+      componentPull,
       {
         db: {
           query: (table: string) => {
@@ -1317,32 +1265,41 @@ describe("server surface", () => {
     expect(result).toMatchObject({ merge: [] });
   });
 
+  const pullChanges = (
+    result: unknown,
+  ): { changes: Array<{ plainHash: string; fields: unknown }> } => {
+    const changes = at(result, "changes");
+    if (!Array.isArray(changes)) throw new Error("component pull returned no changes");
+    return {
+      changes: changes.map((change) => {
+        const plainHash = at(change, "plainHash");
+        if (typeof plainHash !== "string") throw new Error("pull change has no plain hash");
+        return { plainHash, fields: at(change, "fields") };
+      }),
+    };
+  };
   const runComponentPull = async (
     rows: Array<{ table: string; rowId: string; fields: unknown; mergeFields: string[] }>,
-  ) =>
-    (
-      componentPull as unknown as {
-        _handler: (
-          ctx: unknown,
-          args: unknown,
-        ) => Promise<{ changes: Array<{ plainHash: string; fields: unknown }> }>;
-      }
-    )._handler(
-      {
-        db: {
-          query: () => ({
-            withIndex: () => ({ unique: async () => null }),
-          }),
+  ): Promise<{ changes: Array<{ plainHash: string; fields: unknown }> }> =>
+    pullChanges(
+      await fn.invoke(
+        componentPull,
+        {
+          db: {
+            query: () => ({
+              withIndex: () => ({ unique: async () => null }),
+            }),
+          },
         },
-      },
-      {
-        runtime: {
-          moduleGraphHash: "modules",
-          contractId: CURRENT_WIRE_CONTRACT_ID,
-          schemaHash: "schema",
+        {
+          runtime: {
+            moduleGraphHash: "modules",
+            contractId: CURRENT_WIRE_CONTRACT_ID,
+            schemaHash: "schema",
+          },
+          rows,
         },
-        rows,
-      },
+      ),
     );
 
   test("excludes declared merge materializations from the plain pull hash", async () => {
@@ -1535,8 +1492,8 @@ describe("server surface", () => {
     schemaDefinition: EmbeddedSchemaDefinition = schema,
     merge?: Record<string, string[]>,
   ) => {
-    const commit = { [Symbol.for("toReferencePath")]: "components/embedded/protocol:commit" };
-    const replayComponent = {
+    const commit = protocol("commit");
+    const replayComponent = componentApi({
       protocol: {
         installation: {},
         pull: componentPullReference,
@@ -1544,13 +1501,11 @@ describe("server surface", () => {
         materialize: componentMaterializeReference,
       },
       rev: {
-        create: {
-          [Symbol.for("toReferencePath")]: "_reference/childComponent/embedded/rev/create",
-        },
+        create: child("rev/create"),
         get: {},
       },
       merge: { remove: componentMergeRemoveReference },
-    } as unknown as ComponentApi<"embedded">;
+    });
     const rowId = "counters:1";
     const rows = new Map<string, Record<string, unknown>>(
       (seedRows ?? [{ _id: rowId, _creationTime: 1, owner: "o", value: 0 }]).map((seedRow) => [
@@ -1648,9 +1603,7 @@ describe("server surface", () => {
       ...(merge === undefined ? {} : { merge }),
       handler: handler as never,
     });
-    const result = await (
-      bump as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler(ctx, { embeddedReplay: envelope });
+    const result = await fn.invoke(bump, ctx, { embeddedReplay: envelope });
     return { result, patches, commits, materializes, rowId };
   };
 
@@ -1704,11 +1657,21 @@ describe("server surface", () => {
 
   test("requires a replay range index", () => {
     const embedded = defineEmbedded({ component, schema });
-    const args = JSON.parse((embedded.push as unknown as { exportArgs(): string }).exportArgs());
-    const replayReads = args.value.request.fieldType.value[0].value.reads.fieldType.value;
-    const replayRange = replayReads.value.find(
-      (member: { value: { kind: { fieldType: { value: string } } } }) =>
-        member.value.kind.fieldType.value === "range",
+    const replayReads = at(
+      fn.args(embedded.push),
+      "value",
+      "request",
+      "fieldType",
+      "value",
+      0,
+      "value",
+      "reads",
+      "fieldType",
+      "value",
+      "value",
+    );
+    const replayRange = (Array.isArray(replayReads) ? replayReads : []).find(
+      (member) => at(member, "value", "kind", "fieldType", "value") === "range",
     );
     expect(replayRange.value.index.optional).toBe(false);
   });
@@ -2127,11 +2090,9 @@ describe("server surface", () => {
         return null;
       }) as never,
     });
-    await expect(
-      (
-        create as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-      )._handler(hostedCtx, {}),
-    ).rejects.toThrow(/hosted insert cannot create the collaborative field documents\.body/);
+    await expect(fn.invoke(create, hostedCtx, {})).rejects.toThrow(
+      /hosted insert cannot create the collaborative field documents\.body/,
+    );
     expect(rows).toEqual([]);
   });
 
@@ -2557,7 +2518,7 @@ describe("server surface", () => {
       args: {},
       returns: v.any(),
       handler: async (ctx) => {
-        const document = await ctx.db.get("documents", childDocument._id as never);
+        const document = await ctx.db.get("documents", branded("documents", childDocument._id));
         return { owner: document?.owner, title: document?.title };
       },
     });
@@ -2567,7 +2528,7 @@ describe("server surface", () => {
       args: {},
       returns: v.any(),
       handler: async (ctx) => {
-        const document = await ctx.db.get("documents", parentDocument._id as never);
+        const document = await ctx.db.get("documents", branded("documents", parentDocument._id));
         return {
           child: await ctx.runQuery(childReference, {}),
           owner: document?.owner,
@@ -2594,7 +2555,7 @@ describe("server surface", () => {
         if (reference === component.protocol.materialize) {
           return materializeOverlays((id) => documents.get(id), args);
         }
-        if (getFunctionName(reference as never) === "documents:child") {
+        if (path(reference) === "documents:child") {
           return await registered(child)(context("documents:child", "internal"), args);
         }
         throw new Error("Unexpected nested query reference.");
@@ -2646,14 +2607,10 @@ describe("server surface", () => {
       handler: async (ctx, args) => await ctx.db.get(args.id as never),
     });
     const remoteId = "receipts:remote";
-    const invoke = (ctx: unknown, args: unknown) =>
-      (read as unknown as { _handler(ctx: unknown, args: unknown): Promise<unknown> })._handler(
-        ctx,
-        args,
-      );
+    const handle = (ctx: unknown, args: unknown) => fn.invoke(read, ctx, args);
 
     await expect(
-      invoke(
+      handle(
         {
           db: {
             get: async () => ({ _id: remoteId, _creationTime: 1, token: "secret" }),
@@ -2693,16 +2650,15 @@ describe("server surface", () => {
         },
       }),
     };
-    const invoke = (value: unknown) => (ctx: unknown, args: unknown) =>
-      (value as { _handler(ctx: unknown, args: unknown): Promise<unknown> })._handler(ctx, args);
+    const handle = (value: unknown) => (ctx: unknown, args: unknown) => fn.invoke(value, ctx, args);
     const meta = (visibility: "public" | "internal") => ({
       getFunctionMetadata: async () => ({ name: "documents:index", visibility }),
     });
 
-    await expect(invoke(query)({ db, meta: meta("public") }, {})).rejects.toThrow(
+    await expect(handle(query)({ db, meta: meta("public") }, {})).rejects.toThrow(
       /remote index documents\.by_secret/,
     );
-    await expect(invoke(mutation)({ db, meta: meta("internal") }, {})).rejects.toThrow(
+    await expect(handle(mutation)({ db, meta: meta("internal") }, {})).rejects.toThrow(
       /remote index documents\.by_secret/,
     );
   });
@@ -2723,14 +2679,10 @@ describe("server surface", () => {
       args: {},
       handler: async (ctx) => await ctx.runQuery(forged, {}),
     });
-    const invoke = (ctx: unknown, args: unknown) =>
-      (parent as unknown as { _handler(ctx: unknown, args: unknown): Promise<unknown> })._handler(
-        ctx,
-        args,
-      );
+    const handle = (ctx: unknown, args: unknown) => fn.invoke(parent, ctx, args);
 
     await expect(
-      invoke(
+      handle(
         {
           db: {},
           meta: {
@@ -2749,9 +2701,7 @@ describe("server surface", () => {
 
   test("fails closed on nested app mutations and projects component revisions", async () => {
     const nested = makeFunctionReference<"mutation">("documents:child");
-    const revCreate = {
-      [Symbol.for("toReferencePath")]: "_reference/childComponent/embedded/rev/create",
-    };
+    const revCreate = child("rev/create");
     const embedded = defineEmbedded({
       component,
       manifest: {
@@ -2776,20 +2726,19 @@ describe("server surface", () => {
           value: { owner: "owner", title: "title", body: "body", secret: "hidden" },
         }),
     });
-    const invoke = (value: unknown) => (ctx: unknown, args: unknown) =>
-      (value as { _handler(ctx: unknown, args: unknown): Promise<unknown> })._handler(ctx, args);
+    const handle = (value: unknown) => (ctx: unknown, args: unknown) => fn.invoke(value, ctx, args);
     const base = {
       db: {},
       meta: {
         getFunctionMetadata: async () => ({ name: "documents:test", visibility: "internal" }),
       },
     };
-    await expect(invoke(rejected)({ ...base, runMutation: async () => null }, {})).rejects.toThrow(
+    await expect(handle(rejected)({ ...base, runMutation: async () => null }, {})).rejects.toThrow(
       /cannot call nested app mutations/,
     );
 
     let forwarded: Record<string, unknown> | undefined;
-    const result = await invoke(revision)(
+    const result = await handle(revision)(
       {
         ...base,
         runMutation: async (_reference: unknown, args: Record<string, unknown>) => {
@@ -2839,15 +2788,11 @@ describe("server surface", () => {
     revisionCheckpoints: [],
   });
   const invokePush = (embedded: { push: unknown }, ctx: unknown, request: unknown) =>
-    (
-      embedded.push as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-    )._handler(ctx, { request });
+    fn.invoke(embedded.push, ctx, { request });
 
   test("exports replica progress without legacy client fields", () => {
     const embedded = defineEmbedded({ component, schema });
-    const push = JSON.parse(
-      (embedded.push as unknown as { exportArgs(): string }).exportArgs(),
-    ) as {
+    const push = fn.args(embedded.push) as {
       value: { request: { fieldType: { value: Array<{ value: Record<string, unknown> }> } } };
     };
     const variants = push.value.request.fieldType.value.map((variant) => variant.value);
@@ -2877,9 +2822,9 @@ describe("server surface", () => {
 
   test("rejects malformed replica IDs before invoking anything", async () => {
     const embedded = defineEmbedded({
-      component: {
+      component: componentApi({
         protocol: { installation: {}, pull: componentPullReference },
-      } as unknown as ComponentApi<"embedded">,
+      }),
       schema,
     });
     let staged = 0;
@@ -2908,9 +2853,9 @@ describe("server surface", () => {
   });
 
   test("recomputes the dedup logical fingerprint server-side and ignores the client value", async () => {
-    const pushComponent = {
+    const pushComponent = componentApi({
       protocol: { installation: {}, pull: componentPullReference },
-    } as unknown as ComponentApi<"embedded">;
+    });
     const embedded = defineEmbedded({ component: pushComponent, schema });
     const captured: Array<Record<string, unknown>> = [];
     const ctx = {
@@ -2942,12 +2887,10 @@ describe("server surface", () => {
   });
 
   test("settles a push to a target that became remote without invoking it", async () => {
-    const commit = {
-      [Symbol.for("toReferencePath")]: "components/embedded/protocol:commit",
-    };
-    const pushComponent = {
+    const commit = protocol("commit");
+    const pushComponent = componentApi({
       protocol: { commit, installation: {}, pull: componentPullReference },
-    } as unknown as ComponentApi<"embedded">;
+    });
     const embedded = defineEmbedded({
       component: pushComponent,
       manifest: {
@@ -2984,13 +2927,11 @@ describe("server surface", () => {
   });
 
   test("settles a push whose after-image includes a narrowed field", async () => {
-    const commit = {
-      [Symbol.for("toReferencePath")]: "components/embedded/protocol:commit",
-    };
+    const commit = protocol("commit");
     const embedded = defineEmbedded({
-      component: {
+      component: componentApi({
         protocol: { commit, installation: {}, pull: componentPullReference },
-      } as unknown as ComponentApi<"embedded">,
+      }),
       schema,
     });
     let targetInvocations = 0;
@@ -3023,12 +2964,10 @@ describe("server surface", () => {
   });
 
   test("settles a push whose deployed target no longer exists", async () => {
-    const commit = {
-      [Symbol.for("toReferencePath")]: "components/embedded/protocol:commit",
-    };
-    const pushComponent = {
+    const commit = protocol("commit");
+    const pushComponent = componentApi({
       protocol: { commit, installation: {}, pull: componentPullReference },
-    } as unknown as ComponentApi<"embedded">;
+    });
     const embedded = defineEmbedded({ component: pushComponent, schema });
     let committed: Record<string, unknown> | undefined;
     const ctx = {
@@ -3061,9 +3000,9 @@ describe("server surface", () => {
   });
 
   test("returns a cached failure settlement as the component stored it", async () => {
-    const pushComponent = {
+    const pushComponent = componentApi({
       protocol: { installation: {}, pull: componentPullReference },
-    } as unknown as ComponentApi<"embedded">;
+    });
     const embedded = defineEmbedded({ component: pushComponent, schema });
     const base = {
       mutationId: "mutation-1",
@@ -3097,12 +3036,10 @@ describe("server surface", () => {
   });
 
   test("bounds a rejection reason and drops an empty one before committing it", async () => {
-    const commit = {
-      [Symbol.for("toReferencePath")]: "components/embedded/protocol:commit",
-    };
-    const pushComponent = {
+    const commit = protocol("commit");
+    const pushComponent = componentApi({
       protocol: { commit, installation: {}, pull: componentPullReference },
-    } as unknown as ComponentApi<"embedded">;
+    });
     const embedded = defineEmbedded({ component: pushComponent, schema });
     const cases = [
       { reason: "x".repeat(2_000), expected: "x".repeat(512) },
@@ -3148,9 +3085,7 @@ describe("server surface", () => {
     };
 
     await expect(
-      (
-        embedded.pull as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
-      )._handler(ctx, {
+      fn.invoke(embedded.pull, ctx, {
         request: { kind: "live", functionName: "admin:peek", args: {}, runtime: pushRuntime },
       }),
     ).rejects.toThrow(/cannot invoke remote query admin:peek/);
@@ -3167,15 +3102,12 @@ describe("server surface", () => {
       type: string;
       value: { request: { fieldType: ExportedUnion; optional: boolean } };
     };
-    const push = JSON.parse(
-      (embedded.push as unknown as { exportArgs(): string }).exportArgs(),
-    ) as ExportedArgs;
-    const pull = JSON.parse(
-      (embedded.pull as unknown as { exportArgs(): string }).exportArgs(),
-    ) as ExportedArgs;
-    const upload = JSON.parse(
-      (embedded.upload as unknown as { exportArgs(): string }).exportArgs(),
-    ) as { type: string; value: Record<string, { optional: boolean }> };
+    const push = fn.args(embedded.push) as ExportedArgs;
+    const pull = fn.args(embedded.pull) as ExportedArgs;
+    const upload = fn.args(embedded.upload) as {
+      type: string;
+      value: Record<string, { optional: boolean }>;
+    };
     const pushRequest = push.value.request.fieldType;
     const pullRequest = pull.value.request.fieldType;
 
@@ -3222,24 +3154,12 @@ describe("server surface", () => {
     // a field-name approximation. Changing any nested type, optionality, literal, union member,
     // or return shape therefore changes the descriptor and its computed wire contract hash.
     expect({
-      pullArgs: digest(
-        JSON.parse((embedded.pull as unknown as { exportArgs(): string }).exportArgs()),
-      ),
-      pushArgs: digest(
-        JSON.parse((embedded.push as unknown as { exportArgs(): string }).exportArgs()),
-      ),
-      uploadArgs: digest(
-        JSON.parse((embedded.upload as unknown as { exportArgs(): string }).exportArgs()),
-      ),
-      pullReturns: digest(
-        JSON.parse((embedded.pull as unknown as { exportReturns(): string }).exportReturns()),
-      ),
-      pushReturns: digest(
-        JSON.parse((embedded.push as unknown as { exportReturns(): string }).exportReturns()),
-      ),
-      uploadReturns: digest(
-        JSON.parse((embedded.upload as unknown as { exportReturns(): string }).exportReturns()),
-      ),
+      pullArgs: digest(fn.args(embedded.pull)),
+      pushArgs: digest(fn.args(embedded.push)),
+      uploadArgs: digest(fn.args(embedded.upload)),
+      pullReturns: digest(fn.returns(embedded.pull)),
+      pushReturns: digest(fn.returns(embedded.push)),
+      uploadReturns: digest(fn.returns(embedded.upload)),
     }).toEqual(WIRE_SURFACE.validators);
   });
 
@@ -3250,9 +3170,9 @@ describe("server surface", () => {
       type: string;
       value?: ExportedType | Array<ExportedType> | Record<string, ExportedField>;
     };
-    const returns = JSON.parse(
-      (embedded.pull as unknown as { exportReturns(): string }).exportReturns(),
-    ) as { value: Array<{ value: Record<string, ExportedField> }> };
+    const returns = fn.returns(embedded.pull) as {
+      value: Array<{ value: Record<string, ExportedField> }>;
+    };
     const variant = (field: string) =>
       returns.value.find((member) => member.value[field] !== undefined)!;
     const array = variant("merge").value.merge!.fieldType.value as ExportedType;
@@ -3394,11 +3314,7 @@ describe("server surface", () => {
       },
     };
     const restore = (revId: string) =>
-      (
-        revisionRestore as unknown as {
-          _handler: (ctx: unknown, args: unknown) => Promise<unknown>;
-        }
-      )._handler({ db }, { table: "documents", rowId: "documents:1", revId });
+      fn.invoke(revisionRestore, { db }, { table: "documents", rowId: "documents:1", revId });
 
     await restore("r1");
     expect(revisions[0].status).toBe("active");
