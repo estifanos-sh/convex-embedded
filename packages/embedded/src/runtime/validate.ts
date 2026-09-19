@@ -227,7 +227,7 @@ function checkJsonFields(
 }
 
 function checkAnyValue(value: unknown, path: string): string | undefined {
-  if (checked(value)) return undefined;
+  if (checked(value) !== undefined) return undefined;
   try {
     assertValueWalk(value, path);
     return undefined;

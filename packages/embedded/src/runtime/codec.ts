@@ -14,11 +14,11 @@ const MAX_ARRAY_LENGTH = 8192;
 const MAX_OBJECT_FIELDS = 1024;
 const MAX_NESTING_DEPTH = 16;
 
-const HAS_IS_WELL_FORMED =
-  typeof (String.prototype as { isWellFormed?: () => boolean }).isWellFormed === "function";
+// Hermes has no isWellFormed; a string it cannot check is admitted.
+const HAS_IS_WELL_FORMED = typeof String.prototype.isWellFormed === "function";
 
 function assertWellFormed(value: string, path: string): void {
-  if (HAS_IS_WELL_FORMED && !(value as unknown as { isWellFormed(): boolean }).isWellFormed()) {
+  if (HAS_IS_WELL_FORMED && !value.isWellFormed()) {
     throw new Error(`${path}: string is not valid Unicode (contains an unpaired surrogate).`);
   }
 }
@@ -29,15 +29,14 @@ export interface FrozenNormalizedTree {
 }
 
 export function encode(value: unknown): string {
-  const ready = checked(value) ? value : check(value);
-  return JSON.stringify(convexToJson(ready as Value));
+  return JSON.stringify(convexToJson(checked(value) ?? check(value)));
 }
 
-export function decode(value: string): unknown {
+export function decode(value: string): Value {
   return fromJson(JSON.parse(value) as JSONValue);
 }
 
-export function fromJson(value: JSONValue): unknown {
+export function fromJson(value: JSONValue): Value {
   return jsonToConvex(value);
 }
 
@@ -45,7 +44,7 @@ export function encodeError(error: unknown): string {
   if (error instanceof ConvexError) {
     try {
       return JSON.stringify({
-        data: convexToJson(check(error.data) as Value),
+        data: convexToJson(check(error.data)),
         kind: "convex",
       });
     } catch {}
@@ -57,31 +56,34 @@ export function encodeError(error: unknown): string {
 }
 
 export function decodeError(encoded: string): Error {
-  let parsed: { data?: JSONValue; kind?: string; message?: string; name?: string };
+  let json: JSONValue;
   try {
-    parsed = JSON.parse(encoded) as typeof parsed;
+    json = JSON.parse(encoded) as JSONValue;
   } catch {
     return new Error(encoded);
   }
-  if (parsed.kind === "convex") {
-    return new ConvexError(fromJson(parsed.data ?? null) as string);
-  }
-  const error = new Error(parsed.message ?? encoded);
-  if (parsed.name) error.name = parsed.name;
+  const parsed = typeof json === "object" && json !== null && !Array.isArray(json) ? json : {};
+  if (parsed.kind === "convex") return new ConvexError(fromJson(parsed.data ?? null));
+  const error = new Error(typeof parsed.message === "string" ? parsed.message : encoded);
+  if (typeof parsed.name === "string" && parsed.name) error.name = parsed.name;
   return error;
 }
 
-export function checked(value: unknown): boolean {
-  if (value === null) return true;
-  if (value === commitTsPlaceholder) return true;
-  if (typeof value !== "object") return typeof value !== "bigint";
-  return checkedTrees.has(value);
+// A tree `check` has produced or `freezeChecked` has walked is a Convex value by construction;
+// these two are the only places that claim so.
+/** The value when it is already a checked Convex value, else `undefined`. */
+export function checked(value: unknown): Value | undefined {
+  if (value === null) return null;
+  if (value === commitTsPlaceholder) return commitTsPlaceholder;
+  if (typeof value === "object") return checkedTrees.has(value) ? (value as Value) : undefined;
+  return typeof value === "bigint" ? undefined : (value as Value);
 }
 
-export function check(value: unknown): unknown {
-  if (typeof value === "object" && value !== null && shareableChecked.has(value)) return value;
-  const out = checkInner(value, true, "value", 0);
-  return markChecked(out);
+export function check(value: unknown): Value {
+  if (typeof value === "object" && value !== null && shareableChecked.has(value)) {
+    return value as Value;
+  }
+  return markChecked(checkInner(value, true, "value", 0)) as Value;
 }
 
 function markChecked<T>(value: T): T {
@@ -152,7 +154,7 @@ function estimateFrozenBytes(value: unknown): number {
     subtreeShareable = false;
     return 24 + value.byteLength;
   }
-  return freezeNormalizedObjectWithEstimate(value as object);
+  return freezeNormalizedObjectWithEstimate(value);
 }
 
 function freezeNormalizedObjectWithEstimate(value: object): number {
@@ -391,8 +393,8 @@ export function equals(a: unknown, b: unknown): boolean {
 }
 
 export function compare(a: unknown, b: unknown): number {
-  const aPending = a === commitTsPlaceholder || pendingColumn(a as never) !== undefined;
-  const bPending = b === commitTsPlaceholder || pendingColumn(b as never) !== undefined;
+  const aPending = a === commitTsPlaceholder || pendingColumn(a) !== undefined;
+  const bPending = b === commitTsPlaceholder || pendingColumn(b) !== undefined;
   const maxInt64 = (1n << 63n) - 1n;
   if (aPending) {
     if (bPending) return 0;

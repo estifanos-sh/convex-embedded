@@ -10,9 +10,9 @@ export interface PendingCommitTs {
 export const PENDING_COMMIT_TS: PendingCommitTs = Object.freeze({ kind: "commitTs" });
 
 /** The column's pending commit timestamp marker, or `undefined` for a settled value. */
-export function pendingColumn(value: ColValue): PendingCommitTs | undefined {
-  return typeof value === "object" && value !== null && value.kind === "commitTs"
-    ? value
+export function pendingColumn(value: unknown): PendingCommitTs | undefined {
+  return typeof value === "object" && value !== null && "kind" in value && value.kind === "commitTs"
+    ? PENDING_COMMIT_TS
     : undefined;
 }
 
