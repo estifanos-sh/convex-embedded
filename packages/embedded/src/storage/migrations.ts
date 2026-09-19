@@ -31,15 +31,37 @@ interface MigrationBinding {
   migrationQueuePolicyStateRead?(generation: bigint | number): Promise<string> | string;
 }
 
-interface Candidate {
-  activeGeneration: number;
-  candidateGeneration: number;
-  cleanupGeneration?: number | null;
-  deletedGenerations: number[];
-  required: boolean;
-  resumed: boolean;
-  setupComplete: boolean;
-  sourceSchema: StoreSchema;
+const generation = (value: unknown, what: string): number => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value))
+    throw new Error(`storage candidate ${what} is not a generation`);
+  return value;
+};
+const flag = (value: unknown, what: string): boolean => {
+  if (typeof value !== "boolean") throw new Error(`storage candidate ${what} is not a flag`);
+  return value;
+};
+
+/** The candidate the binding prepared; its source schema is the schema the binding wrote. */
+function candidate(value: unknown): StoreSetupCandidate {
+  const prepared = record(value);
+  if (prepared === undefined) throw new Error("storage candidate is not an object");
+  const { cleanupGeneration, deletedGenerations, sourceSchema } = prepared;
+  if (!Array.isArray(deletedGenerations) || record(sourceSchema) === undefined)
+    throw new Error("storage candidate lacks its generations or source schema");
+  return {
+    activeGeneration: generation(prepared.activeGeneration, "active generation"),
+    generation: generation(prepared.candidateGeneration, "generation"),
+    cleanupGeneration:
+      cleanupGeneration === null || cleanupGeneration === undefined
+        ? undefined
+        : generation(cleanupGeneration, "cleanup generation"),
+    required: flag(prepared.required, "required"),
+    resumed: flag(prepared.resumed, "resumed"),
+    setupComplete: flag(prepared.setupComplete, "setup complete"),
+    // The schema is the binding's own StoreSchema JSON; it is not re-validated field by field.
+    sourceSchema: sourceSchema as StoreSchema,
+    deletedGenerations: deletedGenerations.map((entry) => generation(entry, "deleted generation")),
+  };
 }
 
 export interface StoreSetupCandidate {
@@ -63,17 +85,7 @@ export async function prepareStoreSetup(
   } catch (error) {
     throw storageError(error);
   }
-  const candidate = JSON.parse(encoded) as Candidate;
-  return {
-    activeGeneration: candidate.activeGeneration,
-    generation: candidate.candidateGeneration,
-    cleanupGeneration: candidate.cleanupGeneration ?? undefined,
-    required: candidate.required,
-    resumed: candidate.resumed,
-    setupComplete: candidate.setupComplete,
-    sourceSchema: candidate.sourceSchema,
-    deletedGenerations: candidate.deletedGenerations,
-  };
+  return candidate(JSON.parse(encoded));
 }
 
 export async function finalizeStoreSetup(
@@ -118,18 +130,73 @@ const LOCAL_FIELD_ORIGIN = 3;
 const PUSH_ENVELOPE_ORIGIN = 5;
 const ORIGIN_QUARANTINED_OR_DISCARDED = 3;
 
+interface OriginRecordJson {
+  identityKey: string;
+  kind: number;
+  recordKey: string;
+  flags: number;
+  payload: string;
+}
 interface OriginPageJson {
-  records: Array<{
-    identityKey: string;
-    kind: number;
-    recordKey: string;
-    flags: number;
-    payload: string;
-  }>;
+  records: OriginRecordJson[];
   cursor?: { identityKey: string; kind: number; recordKey: string } | null;
 }
 
-type LocalFieldOrigin = { table: string; id: string; field: string; value: unknown };
+const string = (value: unknown, what: string): string => {
+  if (typeof value !== "string") throw new Error(`storage origin ${what} is not text`);
+  return value;
+};
+const integer = (value: unknown, what: string): number => {
+  if (typeof value !== "number" || !Number.isSafeInteger(value))
+    throw new Error(`storage origin ${what} is not an integer`);
+  return value;
+};
+
+/** One origin page as the binding pages it. */
+function originPage(json: string): OriginPageJson {
+  const page = record(JSON.parse(json));
+  if (page === undefined || !Array.isArray(page.records))
+    throw new Error("storage origin page is not a page");
+  const cursor = record(page.cursor);
+  return {
+    records: page.records.map((entry) => {
+      const found = record(entry);
+      if (found === undefined) throw new Error("storage origin record is not an object");
+      return {
+        identityKey: string(found.identityKey, "identity key"),
+        kind: integer(found.kind, "kind"),
+        recordKey: string(found.recordKey, "record key"),
+        flags: integer(found.flags, "flags"),
+        payload: string(found.payload, "payload"),
+      };
+    }),
+    cursor:
+      cursor === undefined
+        ? null
+        : {
+            identityKey: string(cursor.identityKey, "cursor identity key"),
+            kind: integer(cursor.kind, "cursor kind"),
+            recordKey: string(cursor.recordKey, "cursor record key"),
+          },
+  };
+}
+
+/** A queued local field write as its origin record carries it. */
+function localFieldOrigin(payload: string): {
+  table: string;
+  id: string;
+  field: string;
+  value: unknown;
+} {
+  const origin = record(JSON.parse(decodeBase64Text(payload)));
+  if (origin === undefined) throw new Error("storage local field origin is not an object");
+  return {
+    table: string(origin.table, "table"),
+    id: string(origin.id, "id"),
+    field: string(origin.field, "field"),
+    value: origin.value,
+  };
+}
 
 export async function applyQueuedMutationPolicyStep(
   binding: MigrationBinding,
@@ -143,39 +210,35 @@ export async function applyQueuedMutationPolicyStep(
   ) {
     throw new Error("This storage binding does not support queued-mutation candidate policy.");
   }
-  const state = JSON.parse(await binding.migrationQueuePolicyStateRead(generation)) as {
-    cursor?: OriginPageJson["cursor"];
-    done: boolean;
-    state: string;
-  };
-  if (state.done) return { done: true, records: 0 };
+  const state = record(JSON.parse(await binding.migrationQueuePolicyStateRead(generation)));
+  if (state === undefined) throw new Error("storage queue policy state is not an object");
+  if (state.done === true) return { done: true, records: 0 };
   if (state.state === "collecting") {
     const thresholds = new Map<string, number>();
-    const page = JSON.parse(
+    const cursor = record(state.cursor);
+    const page = originPage(
       await binding.originPageRead(
         generation,
-        state.cursor === undefined || state.cursor === null
-          ? undefined
-          : JSON.stringify(state.cursor),
+        cursor === undefined ? undefined : JSON.stringify(cursor),
         256,
       ),
-    ) as OriginPageJson;
-    for (const record of page.records) {
+    );
+    for (const entry of page.records) {
       if (
-        record.kind !== PUSH_ENVELOPE_ORIGIN ||
-        (record.flags & ORIGIN_QUARANTINED_OR_DISCARDED) !== 0
+        entry.kind !== PUSH_ENVELOPE_ORIGIN ||
+        (entry.flags & ORIGIN_QUARANTINED_OR_DISCARDED) !== 0
       ) {
         continue;
       }
-      const envelope = JSON.parse(decodeBase64Text(record.payload)) as Record<string, unknown>;
+      const envelope = record(JSON.parse(decodeBase64Text(entry.payload))) ?? {};
       const commitSeq = envelope.commitSeq;
       if (typeof commitSeq !== "number" || !Number.isSafeInteger(commitSeq)) {
         throw new Error("Queued mutation has no valid durable commit sequence.");
       }
       if (!compatible(envelope, tables)) {
-        const previous = thresholds.get(record.identityKey);
+        const previous = thresholds.get(entry.identityKey);
         thresholds.set(
-          record.identityKey,
+          entry.identityKey,
           previous === undefined ? commitSeq : Math.min(previous, commitSeq),
         );
       }
@@ -218,7 +281,7 @@ function compatible(
       if (!("value" in candidate)) return false;
       if (table.document === undefined) continue;
       try {
-        validateJson(candidate.value, wireDocumentValidator(table), table.name);
+        validateJson(candidate.value, wireDocumentValidator(table, table.document), table.name);
       } catch {
         return false;
       }
@@ -241,8 +304,7 @@ function compatible(
   return true;
 }
 
-function wireDocumentValidator(table: TableDef): ValidatorJSON {
-  const document = table.document as ValidatorJSON;
+function wireDocumentValidator(table: TableDef, document: ValidatorJSON): ValidatorJSON {
   const relaxed = [
     ...(table.mergeFields ?? []).map(({ field }) => field),
     ...(table.localFields ?? []).map(({ field }) => field),
@@ -284,26 +346,26 @@ async function validateOriginatedLocalFields(
   const tables = new Map(schema.tables.map((table) => [table.name, table]));
   let cursor: OriginPageJson["cursor"];
   do {
-    const page = JSON.parse(
+    const page = originPage(
       await binding.originPageRead(
         generation,
         cursor === undefined || cursor === null ? undefined : JSON.stringify(cursor),
         512,
       ),
-    ) as OriginPageJson;
-    for (const record of page.records) {
+    );
+    for (const entry of page.records) {
       if (
-        record.kind !== LOCAL_FIELD_ORIGIN ||
-        (record.flags & ORIGIN_QUARANTINED_OR_DISCARDED) !== 0
+        entry.kind !== LOCAL_FIELD_ORIGIN ||
+        (entry.flags & ORIGIN_QUARANTINED_OR_DISCARDED) !== 0
       ) {
         continue;
       }
-      const origin = JSON.parse(decodeBase64Text(record.payload)) as LocalFieldOrigin;
+      const origin = localFieldOrigin(entry.payload);
       const table = tables.get(origin.table);
       const field = table?.localFields?.find((candidate) => candidate.field === origin.field);
       const reason = `target contract does not accept ${origin.table}.${origin.field}`;
       if (table?.placement !== "replicated" || field === undefined) {
-        await quarantineOrigin(binding, generation, record, reason);
+        await quarantineOrigin(binding, generation, entry, reason);
         continue;
       }
 
@@ -317,7 +379,7 @@ async function validateOriginatedLocalFields(
         await quarantineOrigin(
           binding,
           generation,
-          record,
+          entry,
           `${reason} without a base document: ${errorMessage(error)}`,
         );
       }
@@ -329,14 +391,14 @@ async function validateOriginatedLocalFields(
 async function quarantineOrigin(
   binding: MigrationBinding,
   generation: bigint | number,
-  record: OriginPageJson["records"][number],
+  origin: OriginRecordJson,
   reason: string,
 ): Promise<void> {
   await binding.migrationRecordDispositionWrite(
     generation,
-    record.identityKey,
-    record.kind,
-    decodeBase64(record.recordKey),
+    origin.identityKey,
+    origin.kind,
+    decodeBase64(origin.recordKey),
     "__embedded_target_contract__",
     reason,
     false,

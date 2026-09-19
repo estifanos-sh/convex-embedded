@@ -1,7 +1,7 @@
 import { storageError } from "../../src/lib/error";
 import { loadNativeModule } from "../../src/node/artifact";
 import type { StorageArtifactModule } from "../../src/storage/artifact";
-import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
+import { StoreAdapter } from "../../src/storage/binding";
 
 let cached: StorageArtifactModule | undefined;
 
@@ -31,9 +31,7 @@ export async function openNativeStore(
   const selectorKey = options.selectorKey ?? options.identityKey;
   const defaultIdentityKey = options.defaultIdentityKey ?? options.identityKey;
   try {
-    return new StoreAdapter(
-      (await Store.open(path, selectorKey, defaultIdentityKey)) as StoreBinding,
-    );
+    return new StoreAdapter(await Store.open(path, selectorKey, defaultIdentityKey));
   } catch (error) {
     throw storageError(error);
   }

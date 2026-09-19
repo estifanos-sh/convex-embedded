@@ -29,7 +29,6 @@ import type {
   BindingCountSpec,
   BindingReadSpec,
   BindingWriteBatch,
-  StoreBinding,
 } from "../../src/storage/binding";
 import { encodeColKeys } from "../../src/storage/keys";
 import type { OneDocWriteCommit, WriteBatch } from "../../src/storage/types";
@@ -837,7 +836,7 @@ function registerBindingOpenScenarios(): void {
   benchScenario("binding.open.cold", () =>
     Promise.resolve(
       bindingOpenCase(async (Store) => {
-        const binding = (await Store.open(temporaryStorePath())) as StoreBinding;
+        const binding = await Store.open(temporaryStorePath());
         await Promise.resolve(binding.close());
       }),
     ),
@@ -846,7 +845,7 @@ function registerBindingOpenScenarios(): void {
   benchScenario("binding.open.warm", async () => {
     const warmPath = await warmBindingStorePath();
     return bindingOpenCase(async (Store) => {
-      const binding = (await Store.open(warmPath)) as StoreBinding;
+      const binding = await Store.open(warmPath);
       await Promise.resolve(binding.close());
     });
   });
@@ -854,7 +853,7 @@ function registerBindingOpenScenarios(): void {
   benchScenario("binding.open_setup.cold", () =>
     Promise.resolve(
       bindingOpenCase(async (Store) => {
-        const binding = (await Store.open(temporaryStorePath())) as StoreBinding;
+        const binding = await Store.open(temporaryStorePath());
         try {
           await binding.setup(runtimeBenchStoreSchema);
         } finally {
@@ -867,7 +866,7 @@ function registerBindingOpenScenarios(): void {
   benchScenario("binding.open_setup.warm", async () => {
     const warmPath = await warmBindingStorePath();
     return bindingOpenCase(async (Store) => {
-      const binding = (await Store.open(warmPath)) as StoreBinding;
+      const binding = await Store.open(warmPath);
       try {
         await binding.setup(runtimeBenchStoreSchema);
       } finally {
@@ -935,7 +934,7 @@ function bindingOpenCase(run: (store: NativeStoreFactory) => Promise<void>): Ben
 
 async function warmBindingStorePath(): Promise<string> {
   const path = temporaryStorePath();
-  const binding = (await nativeModule().Store.open(path)) as StoreBinding;
+  const binding = await nativeModule().Store.open(path);
   await binding.setup(runtimeBenchStoreSchema);
   await Promise.resolve(binding.close());
   return path;

@@ -2,6 +2,7 @@ import type { UserIdentity } from "convex/server";
 import type { JSONValue, ValidatorJSON } from "convex/values";
 
 import type { EmbeddedMergeMeta } from "../schema/meta";
+import type { CandidateSurface } from "./candidate";
 
 export interface PendingCommitTs {
   readonly kind: "commitTs";
@@ -906,6 +907,7 @@ export interface StorageBackend extends RuntimeStorage {
   readonly schedule: ScheduleSurface;
   readonly wal: WalSurface;
   readonly remote: RemoteSurface;
+  readonly candidate?: CandidateSurface;
   dirtyHeadsDebugRead?(): Promise<DirtyHeadDebug[]>;
   remoteDocDebugRead?(table: string, localId: string): Promise<RemoteDocDebug | undefined>;
   remoteCursorDebugRead?(subscription: string): Promise<string | undefined>;

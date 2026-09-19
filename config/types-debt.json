@@ -289,25 +289,14 @@
     "as": 5
   },
   "packages/embedded/src/storage/artifact.ts": {
-    "as": 3
+    "as": 1
   },
   "packages/embedded/src/storage/binding.ts": {
     "as": 1
   },
-  "packages/embedded/src/storage/cache.ts": {
-    "nonNull": 12,
-    "as": 1
-  },
-  "packages/embedded/src/storage/candidate.ts": {
-    "nonNull": 4,
-    "as": 1
-  },
-  "packages/embedded/src/storage/file.ts": {
-    "as": 2
-  },
   "packages/embedded/src/storage/migrations.ts": {
     "nonNull": 1,
-    "as": 7
+    "as": 1
   },
   "packages/embedded/tests/bench/browser/hosted-reconnect.ts": {
     "asUnknown": 1,
@@ -392,7 +381,7 @@
   },
   "packages/embedded/tests/bench/runtime.bench.ts": {
     "nonNull": 39,
-    "as": 8
+    "as": 3
   },
   "packages/embedded/tests/bench/runtime.ts": {
     "nonNull": 2
@@ -690,9 +679,6 @@
   },
   "packages/embedded/tests/testkit/merge/workload.ts": {
     "nonNull": 1
-  },
-  "packages/embedded/tests/testkit/native.ts": {
-    "as": 1
   },
   "packages/embedded/tests/testkit/result.ts": {
     "asUnknown": 1,

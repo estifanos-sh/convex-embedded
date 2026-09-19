@@ -72,7 +72,7 @@ export async function openCandidate<R>(
   store: StorageBackend,
   dependencies: CandidateDependencies<R>,
 ): Promise<CandidateOpenResult<R>> {
-  const candidate = candidateSurface(store);
+  const candidate = store.candidate;
   if (dependencies.setup !== undefined && candidate === undefined) {
     throw new Error("This storage backend does not support candidate-bound setup.");
   }
@@ -104,16 +104,17 @@ export async function openCandidate<R>(
         dependencies.checkpoint,
       );
     }
-    for (const generation of prepared.deletedGenerations) deleted.add(generation);
+    for (const past of prepared.deletedGenerations) deleted.add(past);
     if (prepared.required) {
+      const { generation } = prepared;
       await advance(
-        () => candidate.copy(prepared!.generation),
+        () => candidate.copy(generation),
         "copy",
         dependencies.progress,
         dependencies.checkpoint,
       );
       await advance(
-        () => candidate.policy(dependencies.targetSchema, prepared!.generation),
+        () => candidate.policy(dependencies.targetSchema, generation),
         "policy",
         dependencies.progress,
         dependencies.checkpoint,
@@ -125,10 +126,10 @@ export async function openCandidate<R>(
           );
         }
         const workspace = setupWorkspaceSchema(prepared.sourceSchema, dependencies.targetSchema);
-        await candidate.bind(workspace, prepared.generation);
+        await candidate.bind(workspace, generation);
         bound = true;
         await advance(
-          () => candidate.materialize(prepared!.generation),
+          () => candidate.materialize(generation),
           "materialize",
           dependencies.progress,
           dependencies.checkpoint,
@@ -140,28 +141,28 @@ export async function openCandidate<R>(
         });
         await dependencies.localReady(setupRunner);
         await dependencies.setup.run(setupRunner);
-        await candidate.complete(prepared.generation);
+        await candidate.complete(generation);
         dependencies.progress?.();
         await dependencies.checkpoint?.("setup");
         await candidate.unbind();
         bound = false;
       }
-      await candidate.finalizePrepare(dependencies.targetSchema, prepared.generation);
+      await candidate.finalizePrepare(dependencies.targetSchema, generation);
       dependencies.progress?.();
       await dependencies.checkpoint?.("finalizePrepare");
-      await candidate.bind(dependencies.targetSchema, prepared.generation);
+      await candidate.bind(dependencies.targetSchema, generation);
       bound = true;
       await advance(
-        () => candidate.materialize(prepared!.generation),
+        () => candidate.materialize(generation),
         "materialize",
         dependencies.progress,
         dependencies.checkpoint,
       );
-      await candidate.validate(dependencies.targetSchema, prepared.generation);
+      await candidate.validate(dependencies.targetSchema, generation);
       await dependencies.checkpoint?.("validate");
       await candidate.unbind();
       bound = false;
-      await candidate.finalize(dependencies.targetSchema, prepared.generation);
+      await candidate.finalize(dependencies.targetSchema, generation);
       await dependencies.checkpoint?.("cutover");
       deleted.add(prepared.activeGeneration);
     } else {
@@ -195,10 +196,6 @@ export async function openCandidate<R>(
     },
     runner,
   };
-}
-
-export function candidateSurface(store: StorageBackend): CandidateSurface | undefined {
-  return (store as StorageBackend & { candidate?: CandidateSurface }).candidate;
 }
 
 async function advance(

@@ -434,11 +434,26 @@ describe("the storage FFI seam", () => {
    * `mutation.write` has no binding twin: the adapter composes it from `mutationCacheWrite` and
    * `mutationCacheRead`, which is why `mutationWrite` left the FFI. The second assertion is what
    * keeps this a named exception rather than a relaxed rule — restoring the twin makes the entry
-   * itself go red, so the list cannot outlive the reason for it.
+   * itself go red, so the list cannot outlive the reason for it. `candidate` is the setup
+   * driver's view of the migration bindings: each step composes `prepareStoreSetup` or one
+   * `migration*Step` call with its error mapping.
    */
   const COMPOSED_STORAGE_METHODS = [
     "mutation.write",
     "commitOneDocWrite",
+    ...[
+      "prepare",
+      "copy",
+      "bind",
+      "materialize",
+      "unbind",
+      "complete",
+      "policy",
+      "validate",
+      "delete",
+      "finalizePrepare",
+      "finalize",
+    ].map((step) => `candidate.${step}`),
     ...NATIVE_FIELD_OPERATIONS.map((operation) => `nativeField.${operation}`),
   ];
 

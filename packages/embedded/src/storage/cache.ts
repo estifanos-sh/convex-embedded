@@ -51,10 +51,7 @@ interface CachedValue<T> {
   value: T;
 }
 
-interface CacheLookup<T> {
-  found: boolean;
-  value: T;
-}
+type CacheLookup<T> = { found: true; value: T } | { found: false };
 
 interface CachedDocWrite {
   doc: StoredDoc;
@@ -92,18 +89,20 @@ export interface InsertedRow {
 }
 
 function compareEncoded(left: EncodedKey, right: EncodedKey): number {
-  const shared = Math.min(left.length, right.length);
-  for (let index = 0; index < shared; index += 1) {
-    const difference = left[index]! - right[index]!;
+  for (const [index, byte] of left.entries()) {
+    const other = right[index];
+    if (other === undefined) break;
+    const difference = byte - other;
     if (difference !== 0) return difference;
   }
   return left.length - right.length;
 }
 
 function compareOrderKeys(left: readonly EncodedKey[], right: readonly EncodedKey[]): number {
-  const shared = Math.min(left.length, right.length);
-  for (let index = 0; index < shared; index += 1) {
-    const difference = compareEncoded(left[index]!, right[index]!);
+  for (const [index, key] of left.entries()) {
+    const other = right[index];
+    if (other === undefined) break;
+    const difference = compareEncoded(key, other);
     if (difference !== 0) return difference;
   }
   return 0;
@@ -124,8 +123,7 @@ function orderKey(retention: PageRetention, row: InsertedRow): EncodedKey[] | un
 }
 
 function outsideBounds(retention: PageRetention, key: readonly EncodedKey[]): boolean {
-  for (let index = 0; index < retention.bounds.length; index += 1) {
-    const bound = retention.bounds[index]!;
+  for (const [index, bound] of retention.bounds.entries()) {
     const value = key[index];
     if (!value) return false;
     if (bound.kind === "eq") {
@@ -188,14 +186,13 @@ function retentionBounds(
   if (!bounds || bounds.length === 0) return [];
   if (bounds.length > columns.length) return undefined;
   const out: RetentionBound[] = [];
-  for (let index = 0; index < bounds.length; index += 1) {
-    const bound = bounds[index]!;
+  for (const [index, bound] of bounds.entries()) {
     const native = columns[index] === CREATION_TIME_COLUMN;
     if (bound.kind === "eq") {
       if (native && !nativeOrderValue(bound.value)) return undefined;
-      const encoded = encodedOrderKey([bound.value]);
+      const [encoded] = encodedOrderKey([bound.value]) ?? [];
       if (!encoded) return undefined;
-      out.push({ kind: "eq", value: encoded[0]! });
+      out.push({ kind: "eq", value: encoded });
       continue;
     }
     if (
@@ -204,16 +201,12 @@ function retentionBounds(
     ) {
       return undefined;
     }
-    const encoded = encodedOrderKey([bound.lower, bound.upper]);
-    if (!encoded) return undefined;
+    const [lower, upper] = encodedOrderKey([bound.lower, bound.upper]) ?? [];
+    if (!lower || !upper) return undefined;
     out.push({
       kind: "range",
-      ...(bound.lower === undefined
-        ? {}
-        : { lower: encoded[0]!, lowerInclusive: bound.lowerInclusive }),
-      ...(bound.upper === undefined
-        ? {}
-        : { upper: encoded[1]!, upperInclusive: bound.upperInclusive }),
+      ...(bound.lower === undefined ? {} : { lower, lowerInclusive: bound.lowerInclusive }),
+      ...(bound.upper === undefined ? {} : { upper, upperInclusive: bound.upperInclusive }),
     });
   }
   return out;
@@ -245,11 +238,15 @@ function insertedRow(docWrite: DocWrite): InsertedRow | undefined {
   const entries = Array.isArray(docWrite.cols) ? docWrite.cols : Object.entries(docWrite.cols);
   const encoded = encodedOrderKey([...entries.map(([, value]) => value), docWrite.creationTime]);
   if (!encoded) return undefined;
+  const creationTime = encoded[entries.length];
+  if (creationTime === undefined || encoded.length !== entries.length + 1) return undefined;
   const cols = new Map<string, EncodedKey>();
-  for (let index = 0; index < entries.length; index += 1) {
-    cols.set(entries[index]![0], encoded[index]!);
+  for (const [index, [name]] of entries.entries()) {
+    const key = encoded[index];
+    if (key === undefined) return undefined;
+    cols.set(name, key);
   }
-  return { cols, creationTime: encoded[entries.length]! };
+  return { cols, creationTime };
 }
 
 function encodedOrderKey(values: ColValue[]): EncodedKey[] | undefined {
@@ -636,7 +633,7 @@ export class ReadCache {
     const entry = store.read(slot.key);
     if (!entry) {
       this.misses[slot.kind] += 1;
-      return { found: false, value: undefined as T };
+      return { found: false };
     }
     this.hits[slot.kind] += 1;
     store.touch(slot.key, entry);

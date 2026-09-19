@@ -1,5 +1,6 @@
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { storageError } from "../lib/error";
+import { record } from "../lib/record";
 import { StoreAdapter, type StoreBinding } from "./binding";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "./contract";
 
@@ -7,34 +8,41 @@ export interface StorageArtifactModule {
   bindingContractId(): string;
   contractId(): string;
   Store: {
-    open(path: string, selectorKey?: string, defaultIdentityKey?: string): unknown;
+    open(path: string, selectorKey?: string, defaultIdentityKey?: string): Promise<StoreBinding>;
   };
 }
 
 export function validateStorageArtifact(value: unknown, source: string): StorageArtifactModule {
-  const module = value as Partial<StorageArtifactModule>;
-  if (typeof module.bindingContractId !== "function") {
+  const module = record(value);
+  if (module === undefined) throw new Error(`storage artifact is not a module: ${source}`);
+  const bindingContractId = module.bindingContractId;
+  if (typeof bindingContractId !== "function") {
     throw new Error(`storage artifact did not export bindingContractId: ${source}`);
   }
-  const bindingContractId = module.bindingContractId();
-  if (bindingContractId !== CURRENT_STORAGE_BINDING_CONTRACT_ID) {
+  const foundBinding: unknown = bindingContractId();
+  if (foundBinding !== CURRENT_STORAGE_BINDING_CONTRACT_ID) {
     throw new Error(
-      `storage artifact binding contract mismatch at ${source}: expected ${CURRENT_STORAGE_BINDING_CONTRACT_ID}, got ${bindingContractId}`,
+      `storage artifact binding contract mismatch at ${source}: expected ${CURRENT_STORAGE_BINDING_CONTRACT_ID}, got ${String(foundBinding)}`,
     );
   }
-  if (typeof module.contractId !== "function") {
+  const contractId = module.contractId;
+  if (typeof contractId !== "function") {
     throw new Error(`storage artifact did not export contractId: ${source}`);
   }
-  const contractId = module.contractId();
-  if (contractId !== CURRENT_WIRE_CONTRACT_ID) {
+  const foundWire: unknown = contractId();
+  if (foundWire !== CURRENT_WIRE_CONTRACT_ID) {
     throw new Error(
-      `storage artifact wire contract mismatch at ${source}: expected ${CURRENT_WIRE_CONTRACT_ID}, got ${contractId}`,
+      `storage artifact wire contract mismatch at ${source}: expected ${CURRENT_WIRE_CONTRACT_ID}, got ${String(foundWire)}`,
     );
   }
-  if (typeof module.Store?.open !== "function") {
+  const Store = module.Store;
+  const open = typeof Store === "function" ? Reflect.get(Store, "open") : record(Store)?.open;
+  if (typeof open !== "function") {
     throw new Error(`storage artifact did not export Store.open: ${source}`);
   }
-  return module as StorageArtifactModule;
+  // A loaded native or wasm module: both contract ids matched above, so its `Store` is the
+  // binding those contracts describe.
+  return value as StorageArtifactModule;
 }
 
 export async function openArtifactStore(
@@ -42,9 +50,7 @@ export async function openArtifactStore(
   path: string,
 ): Promise<StoreAdapter> {
   try {
-    return new StoreAdapter(
-      (await Store.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY)) as StoreBinding,
-    );
+    return new StoreAdapter(await Store.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY));
   } catch (error) {
     throw storageError(error);
   }
