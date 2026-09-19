@@ -277,7 +277,7 @@ const blockedHostedValue = Symbol("blockedHostedValue");
 
 async function mapHostedValue(store: RuntimeStorageWriter, value: unknown): Promise<unknown> {
   if (typeof value === "string") {
-    const table = tableFromId(value);
+    const table = owner(value);
     if (!table) return value;
     const mapping = await store.id.read(table, value);
     if (!mapping) return value;
@@ -299,7 +299,7 @@ async function mapHostedValue(store: RuntimeStorageWriter, value: unknown): Prom
   return Object.fromEntries(entries);
 }
 
-import { tableFromId } from "./doc";
+import { owner } from "./doc";
 
 export function validateArgs(
   fn: RunnableFunction,
@@ -317,7 +317,7 @@ export function validateArgs(
 
 function hostedIdArgs(fn: RunnableFunction, args: Record<string, unknown>): ValidatorIdValue[] {
   return validatorIdValues(fn.args ?? fn.argsJson, args).filter(
-    (ref) => tableFromId(ref.id) === undefined,
+    (ref) => owner(ref.id) === undefined,
   );
 }
 

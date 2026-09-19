@@ -2,7 +2,7 @@ import { jsonToConvex } from "convex/values";
 import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
 import { assertValueWalk, equals, checked, plain } from "./codec";
 import { commitTsPlaceholder } from "./pending";
-import { tableFromId } from "./doc";
+import { owner } from "./doc";
 
 export function validateFields(
   value: Record<string, unknown>,
@@ -89,7 +89,7 @@ const checkValueByKind = {
   ...scalarChecks,
   id(value, validator, path) {
     if (typeof value !== "string") return `${path} must be an id${received(value)}`;
-    if (validator.tableName && tableFromId(value) !== validator.tableName) {
+    if (validator.tableName && owner(value) !== validator.tableName) {
       return formatIdTableError(path, validator.tableName, value);
     }
     return undefined;
@@ -143,7 +143,7 @@ const checkJsonByType = {
   null: scalarChecks.null,
   id(value, validator, path) {
     if (typeof value !== "string") return `${path} must be an id${received(value)}`;
-    if (tableFromId(value) !== validator.tableName) {
+    if (owner(value) !== validator.tableName) {
       return formatIdTableError(path, validator.tableName, value);
     }
     return undefined;

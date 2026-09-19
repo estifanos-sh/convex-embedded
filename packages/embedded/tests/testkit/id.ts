@@ -4,14 +4,14 @@
  * @remarks
  * Every id here is either produced by the production constructor or checked against the production
  * grammar before it is handed out, so a fixture cannot mint something the discriminator under test
- * would classify as the other kind. Hand-rolled fixture ids that `tableFromId` silently rejected
+ * would classify as the other kind. Hand-rolled fixture ids that `owner` silently rejected
  * are how four tests came to assert hosted ids as the expected result.
  *
  * This module stays free of test-runner imports so browser-side harnesses can use it too.
  *
  * @internal
  */
-import { createId, tableFromId } from "../../src/runtime/doc";
+import { createId, owner } from "../../src/runtime/doc";
 
 export { createId };
 
@@ -37,7 +37,7 @@ export function localIdForKey(table: string, key: string): string {
 
 function localIdFromHex(table: string, hex: string): string {
   const id = `${table}|${hex.padStart(32, "0")}`;
-  if (tableFromId(id) !== table) {
+  if (owner(id) !== table) {
     throw new Error(`Fixture minted ${JSON.stringify(id)}, which is not a local id for ${table}.`);
   }
   return id;
@@ -78,7 +78,7 @@ export function hostedId(): string {
     digits = `${HOSTED_ALPHABET[rest % 32] ?? "0"}${digits}`;
   }
   const id = `k${digits.slice(1)}`;
-  if (tableFromId(id) !== undefined) {
+  if (owner(id) !== undefined) {
     throw new Error(`Fixture minted a hosted id that reads as local: ${id}`);
   }
   if (!isHostedIdShape(id)) {

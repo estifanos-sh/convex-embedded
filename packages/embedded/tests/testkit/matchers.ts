@@ -12,7 +12,7 @@
  */
 import { expect } from "vitest";
 
-import { tableFromId } from "../../src/runtime/doc";
+import { owner } from "../../src/runtime/doc";
 import { isHostedIdShape } from "./id";
 
 expect.extend({
@@ -31,15 +31,14 @@ expect.extend({
     if (typeof received !== "string") {
       return { pass: false, message: () => `expected a string id, received ${typeof received}` };
     }
-    const shaped =
-      table === undefined ? tableFromId(received) !== undefined : tableFromId(received) === table;
+    const shaped = table === undefined ? owner(received) !== undefined : owner(received) === table;
     return {
       pass: shaped,
       message: () =>
         `expected ${JSON.stringify(received)} ${shaped ? "not " : ""}to be a local id${
           table === undefined
             ? ""
-            : ` for ${table}, but its table is ${JSON.stringify(tableFromId(received))}`
+            : ` for ${table}, but its table is ${JSON.stringify(owner(received))}`
         }`,
     };
   },

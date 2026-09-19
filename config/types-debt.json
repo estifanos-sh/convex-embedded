@@ -882,7 +882,7 @@
     "as": 1
   },
   "packages/embedded/tests/unit/native.ts": {
-    "nonNull": 2,
+    "nonNull": 1,
     "as": 4
   },
   "packages/embedded/tests/unit/opfs.ts": {

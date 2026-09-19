@@ -2,11 +2,7 @@ import { expect, test } from "vitest";
 import { v } from "convex/values";
 
 import { createReader, tables } from "../../src/runtime/database";
-import {
-  runtimeStoreSchema,
-  defineEmbeddedSchema,
-  replicatedTable,
-} from "../../src/schema/define";
+import { runtimeStoreSchema, defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import type { StoredDoc } from "../../src/storage/types";
 import { localIdForKey } from "../testkit/id";

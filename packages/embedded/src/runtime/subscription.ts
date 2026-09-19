@@ -3,7 +3,7 @@ import { convexToJson, type JSONValue, type Value } from "convex/values";
 
 import { canonicalJson } from "../lib/hash";
 import type { RemoteSubscription, RuntimeStorageWriter } from "../storage/types";
-import { tableFromId } from "./doc";
+import { owner } from "./doc";
 import { pageCursor, pageCursorBoundary } from "./query";
 
 export async function hostedPullArgs(
@@ -18,7 +18,7 @@ export async function hostedPullArgs(
       throw new Error(`Validator-derived query ID path is missing: ${pointer}`);
     }
     const localId = slot.value;
-    const table = tableFromId(localId);
+    const table = owner(localId);
     if (!table) continue;
     const mapping = await store.id.read(table, localId);
     if (mapping?.mapping === "mapped") slot.write(mapping.convexId);
@@ -34,7 +34,7 @@ export async function hostedPullArgs(
   if (!cursor) return { args: encoded };
   const localBoundary = pageCursorBoundary(cursor.value);
   if (localBoundary === undefined) return undefined;
-  const table = tableFromId(localBoundary.rowId);
+  const table = owner(localBoundary.rowId);
   if (!table) throw new Error("Local pagination cursor boundary is not an Embedded document ID.");
   const mapping = await store.id.read(table, localBoundary.rowId);
   if (mapping?.mapping !== "mapped") return undefined;
@@ -43,7 +43,7 @@ export async function hostedPullArgs(
       .filter((entry) => entry.field !== "_creationTime")
       .map(async (entry) => {
         if (!("value" in entry) || typeof entry.value !== "string") return entry;
-        const valueTable = tableFromId(entry.value);
+        const valueTable = owner(entry.value);
         if (!valueTable) return entry;
         const valueMapping = await store.id.read(valueTable, entry.value);
         return valueMapping?.mapping === "mapped"

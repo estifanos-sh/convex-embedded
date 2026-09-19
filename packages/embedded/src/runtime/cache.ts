@@ -6,7 +6,7 @@ import type { ResultEntry, RuntimeStorageReader } from "../storage/types";
 import { capability } from "../schema/document";
 import { hashDocument } from "../lib/hash";
 import { pointerPart, validatorIdReferences } from "../schema/id";
-import { tableFromId } from "./doc";
+import { owner } from "./doc";
 
 export interface ResultRow {
   path: string;
@@ -127,7 +127,7 @@ async function localizeIds(
   const hosted: Array<{ path: string; id: string }> = [];
   for (const path of positions) {
     const id = readPointer(root, path);
-    if (typeof id === "string" && tableFromId(id) === undefined) hosted.push({ path, id });
+    if (typeof id === "string" && owner(id) === undefined) hosted.push({ path, id });
   }
   if (hosted.length === 0) return root;
   const pending = new Set(hosted.map((position) => position.id));
@@ -310,14 +310,14 @@ export async function outputAgrees(
   for (const member of disclosure.members) {
     if (
       !outputIds.has(member) &&
-      !(await optimistic(store, tableFromId(member) ?? "", member, mergeFields))
+      !(await optimistic(store, owner(member) ?? "", member, mergeFields))
     ) {
       return false;
     }
   }
   for (const id of outputIds) {
     if (disclosure.members.has(id)) continue;
-    if (!(await optimistic(store, tableFromId(id) ?? "", id, mergeFields))) return false;
+    if (!(await optimistic(store, owner(id) ?? "", id, mergeFields))) return false;
   }
   return true;
 }
@@ -330,7 +330,7 @@ export async function hasLocalOptimism(
 ): Promise<boolean> {
   if (disclosure.deletedMembers.size > 0) return true;
   for (const id of outputIds) {
-    if (await optimistic(store, tableFromId(id) ?? "", id, mergeFields)) return true;
+    if (await optimistic(store, owner(id) ?? "", id, mergeFields)) return true;
   }
   return false;
 }

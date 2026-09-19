@@ -3,13 +3,13 @@
  *
  * @remarks
  * These are the only tests whose subject is the test infrastructure itself, and they earn that
- * because the infrastructure was wrong: fixtures that minted ids `tableFromId` rejected made four
+ * because the infrastructure was wrong: fixtures that minted ids `owner` rejected made four
  * tests assert hosted ids as the expected result, and the discriminator they were written to cover
  * never ran. If a matcher and `createId` ever disagree, everything downstream of them is decorative.
  */
 import { describe, expect, test } from "vitest";
 
-import { tableFromId } from "../../src/runtime/doc";
+import { owner } from "../../src/runtime/doc";
 import { createId, hostedId, localIdForIndex, localIdForKey } from "../testkit/id";
 
 describe("id fixtures", () => {
@@ -23,7 +23,7 @@ describe("id fixtures", () => {
 
   test("stable local ids agree with the production predicate", () => {
     for (const id of [localIdForIndex("messages", 0), localIdForIndex("messages", 4_095)]) {
-      expect(tableFromId(id)).toBe("messages");
+      expect(owner(id)).toBe("messages");
       expect(id).toBeLocalId("messages");
     }
     expect(localIdForKey("documents", "second")).toBeLocalId("documents");
@@ -31,7 +31,7 @@ describe("id fixtures", () => {
 
   test("a hosted id can never read as local", () => {
     const id = hostedId();
-    expect(tableFromId(id)).toBeUndefined();
+    expect(owner(id)).toBeUndefined();
     expect(id).toBeHostedId();
     expect(id).not.toBeLocalId();
   });

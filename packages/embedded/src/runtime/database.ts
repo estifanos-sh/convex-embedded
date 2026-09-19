@@ -52,7 +52,7 @@ import {
   materialize,
   type RawDoc,
   type StagedDoc,
-  tableFromId,
+  owner,
 } from "./doc";
 import { assertNoPendingCommitTs, commitTsPlaceholder, hasPendingCommitTs } from "./pending";
 
@@ -373,7 +373,7 @@ export function createReader<DM extends GenericDataModel>(
       maybeId?: Id<T>,
     ): Promise<Doc<DM, T> | null> {
       const { table, id } = getArgs(tableOrId, maybeId);
-      if (table === "" && store.remote !== undefined && tableFromId(id) === undefined) {
+      if (table === "" && store.remote !== undefined && owner(id) === undefined) {
         tracker?.authority?.readPoint(false);
         return null;
       }
@@ -397,9 +397,9 @@ export function createReader<DM extends GenericDataModel>(
           await completePointRead(store, def, table, localId, stored, tracker, view, disclosure),
         );
       };
-      const owner = tableFromId(id);
-      if (owner === table) return readPoint(id);
-      if (owner !== undefined) {
+      const minted = owner(id);
+      if (minted === table) return readPoint(id);
+      if (minted !== undefined) {
         throw new Error(`get: id does not belong to table ${table}`);
       }
       if (store.remote !== undefined) {
@@ -576,7 +576,7 @@ export function createWriter<DM extends GenericDataModel>(
     witness: MergeWitnessing = OBSERVED,
     disclosed = false,
   ): Promise<RawDoc | null> => {
-    const table = tableFromId(id) ?? "";
+    const table = owner(id) ?? "";
     const def = tableDef(schema, table);
     assertViewTable(def, view);
     if (deletesByTable.get(table)?.has(id)) return null;
@@ -652,7 +652,7 @@ export function createWriter<DM extends GenericDataModel>(
     kind: "count" | "doc" | "set" | "text",
   ): TableDef => {
     if (view === "device") throw new Error("Local functions cannot write replicated merge fields.");
-    if (tableFromId(id) !== table) throw new Error(`${operation}: id is not in ${table}`);
+    if (owner(id) !== table) throw new Error(`${operation}: id is not in ${table}`);
     const def = tableDef(schema, table);
     assertMergeField(def, field, kind);
     return def;
@@ -675,7 +675,7 @@ export function createWriter<DM extends GenericDataModel>(
     change: { update: ArrayBuffer },
   ): Promise<void> => {
     if (view === "device") throw new Error("Local functions cannot write replicated merge fields.");
-    if (tableFromId(id) !== table) throw new Error(`${operation}: id is not in ${table}`);
+    if (owner(id) !== table) throw new Error(`${operation}: id is not in ${table}`);
     const def = tableDef(schema, table);
     const declared = explicitMergeField(def, field);
     if (!declared) throw new Error(`${table}.${field} is not an embedded merge field`);
@@ -737,7 +737,7 @@ export function createWriter<DM extends GenericDataModel>(
     id: string,
     partial: Record<string, unknown>,
   ): Promise<void> => {
-    if (tableFromId(id) !== table) throw new Error(`patch: id does not belong to table ${table}`);
+    if (owner(id) !== table) throw new Error(`patch: id does not belong to table ${table}`);
     const current = await read(id);
     if (!current) throw new Error(`patch: document not found: ${id}`);
     assertNoSystemFieldConflict("patch", partial, { creationTime: current._creationTime, id });
@@ -805,7 +805,7 @@ export function createWriter<DM extends GenericDataModel>(
     if (view === "device" && def.placement === "replicated") {
       throw new Error(`Local functions cannot delete replicated table ${table}.`);
     }
-    if (tableFromId(id) !== table) throw new Error(`delete: id does not belong to table ${table}`);
+    if (owner(id) !== table) throw new Error(`delete: id does not belong to table ${table}`);
     const current = await read(id);
     if (!current) throw new Error(`delete: document not found: ${id}`);
     const existingMapping = view === "replicated" ? await store.id.read(table, id) : undefined;
@@ -883,11 +883,11 @@ export function createWriter<DM extends GenericDataModel>(
       maybeId?: Id<T>,
     ): Promise<Doc<DM, T> | null> {
       const { table, id: parsedId } = getArgs(tableOrId, maybeId);
-      const owner = tableFromId(parsedId);
-      if (owner === table) {
+      const minted = owner(parsedId);
+      if (minted === table) {
         return typedDoc<DM, T>(await read(parsedId, OBSERVED, true));
       }
-      if (owner !== undefined) {
+      if (minted !== undefined) {
         throw new Error(`get: id does not belong to table ${table}`);
       }
       return null;
@@ -965,8 +965,7 @@ export function createWriter<DM extends GenericDataModel>(
       maybeValue?: WithoutSystemFields<Doc<DM, T>>,
     ): Promise<void> {
       const { table, id, value } = writeArgs(tableOrId, idOrValue, maybeValue);
-      if (tableFromId(id) !== table)
-        throw new Error(`replace: id does not belong to table ${table}`);
+      if (owner(id) !== table) throw new Error(`replace: id does not belong to table ${table}`);
       const current = await read(id);
       if (!current) throw new Error(`replace: document not found: ${id}`);
       assertNoSystemFieldConflict("replace", value, { creationTime: current._creationTime, id });
@@ -1029,7 +1028,7 @@ export function createWriter<DM extends GenericDataModel>(
     existingMapping?: IdMapping,
   ): void => {
     const def = tableDef(schema, table);
-    if (tableFromId(id) !== table) throw new Error(`restore: id does not belong to table ${table}`);
+    if (owner(id) !== table) throw new Error(`restore: id does not belong to table ${table}`);
     assertNoSystemFieldConflict("restore", value, { creationTime, id });
     stage(def, id, data(value), creationTime);
     const updatedTime = store.clock.read();
@@ -1259,7 +1258,7 @@ export interface WriterSnapshot {
 
 function getArgs(tableOrId: string, maybeId?: string): { table: string; id: string } {
   if (maybeId !== undefined) return { table: tableOrId, id: maybeId };
-  return { table: tableFromId(tableOrId) ?? "", id: tableOrId };
+  return { table: owner(tableOrId) ?? "", id: tableOrId };
 }
 
 function writeArgs<V extends Record<string, unknown>>(
@@ -1271,7 +1270,7 @@ function writeArgs<V extends Record<string, unknown>>(
     if (maybeValue === undefined) throw new Error("A table write needs the document value.");
     return { table: tableOrId, id: idOrValue, value: maybeValue };
   }
-  return { table: tableFromId(tableOrId) ?? "", id: tableOrId, value: idOrValue };
+  return { table: owner(tableOrId) ?? "", id: tableOrId, value: idOrValue };
 }
 
 function systemReader<DM extends GenericDataModel>(

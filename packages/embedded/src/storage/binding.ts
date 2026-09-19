@@ -323,29 +323,6 @@ function bindingCommitMutation(options?: CommitOptions): {
   };
 }
 
-function commitOptions(
-  options?: CommitOptions,
-  batchHasCommitTs = false,
-): BindingCommitOptions | undefined {
-  if (!options && !batchHasCommitTs) return undefined;
-  if (!options) return { commitTs: true };
-  const mutation = bindingCommitMutation(options);
-  const push =
-    options.source === "local" && (options.mutation === "terminal" || options.mutation === "push")
-      ? options.push
-      : undefined;
-  return {
-    ...(options.commitTs === true || batchHasCommitTs ? { commitTs: true } : {}),
-    includeChanges: options.changes === "include",
-    ...mutation,
-    ...(options.mutationResultCommitTs === true ? { mutationResultCommitTs: true as const } : {}),
-    pushEnvelopeJson: push?.json,
-    pushEnvelopeNowMs: push?.nowMs,
-    ...(push?.afterImagesCommitTs === true ? { pushAfterImagesCommitTs: true as const } : {}),
-    source: options.source,
-  };
-}
-
 export interface BindingCommitResult {
   changedTables: string[];
   changes?: BindingRowChange[];
@@ -981,7 +958,7 @@ export class StoreAdapter implements StorageBackend {
     effect: {
       read: async (table, rowId, field, effectId): Promise<MergeEffect | undefined> => {
         const effect = await this.inner.mergeEffectRead({ table, rowId, field, effectId });
-        return effect === null || effect === undefined ? undefined : fromBindingMergeEffect(effect);
+        return effect === null || effect === undefined ? undefined : unpack.mergeEffect(effect);
       },
       page: {
         read: async (request: MergeEffectPageRead): Promise<MergeEffectPage> => {
@@ -990,7 +967,7 @@ export class StoreAdapter implements StorageBackend {
             cursor: request.cursor,
           });
           return {
-            entries: page.entries.map(fromBindingMergeEffect),
+            entries: page.entries.map((entry) => unpack.mergeEffect(entry)),
             ...(page.cursor === null || page.cursor === undefined
               ? {}
               : {
@@ -1007,7 +984,13 @@ export class StoreAdapter implements StorageBackend {
     },
     materialize: {
       read: async (table, rowId, ops) =>
-        (await this.inner.mergeMaterializeRead(table, rowId, ops?.map(mergeOp))).map((value) => ({
+        (
+          await this.inner.mergeMaterializeRead(
+            table,
+            rowId,
+            ops?.map((entry) => pack.mergeOp(entry)),
+          )
+        ).map((value) => ({
           field: value.field,
           kind: value.kind,
           bytes: new Uint8Array(value.bytes).buffer,
@@ -1022,7 +1005,12 @@ export class StoreAdapter implements StorageBackend {
     },
     value: {
       read: async (table, rowId, field, ops) => {
-        const json = await this.inner.mergeValueRead(table, rowId, field, ops?.map(mergeOp));
+        const json = await this.inner.mergeValueRead(
+          table,
+          rowId,
+          field,
+          ops?.map((entry) => pack.mergeOp(entry)),
+        );
         return json === null || json === undefined ? undefined : decode(json);
       },
     },
@@ -1045,9 +1033,9 @@ export class StoreAdapter implements StorageBackend {
   readonly result: ResultSurface = {
     read: async (key) => {
       const entry = await this.inner.resultRead(key);
-      return entry ? fromBindingResultEntry(entry) : undefined;
+      return entry ? unpack.resultEntry(entry) : undefined;
     },
-    write: (entry) => this.inner.resultWrite(resultEntry(entry)),
+    write: (entry) => this.inner.resultWrite(pack.resultEntry(entry)),
     delete: (key) => this.inner.resultDelete(key),
   };
 
@@ -1081,9 +1069,9 @@ export class StoreAdapter implements StorageBackend {
         name: call.name,
       };
       if (options?.fresh) {
-        return fromBindingMutationRecord(await this.inner.mutationCacheWrite(bindingCall));
+        return unpack.mutationRecord(await this.inner.mutationCacheWrite(bindingCall));
       }
-      return fromBindingMutationRecord(await this.inner.mutationCacheRead(bindingCall));
+      return unpack.mutationRecord(await this.inner.mutationCacheRead(bindingCall));
     },
     fail: async (mutationId, error) => {
       await this.inner.mutationFail(mutationId, error);
@@ -1111,36 +1099,37 @@ export class StoreAdapter implements StorageBackend {
   };
 
   readonly id: IdSurface = {
-    write: (mapping) => this.inner.idWrite(idMapping(mapping)),
+    write: (mapping) => this.inner.idWrite(pack.idMapping(mapping)),
     read: async (table, localId) => {
       const row = await this.inner.idRead(table, localId);
-      return row ? fromBindingIdMapping(row) : undefined;
+      return row ? unpack.idMapping(row) : undefined;
     },
     page: {
-      read: async (table) => (await this.inner.idPageRead(table)).map(fromBindingIdMapping),
+      read: async (table) =>
+        (await this.inner.idPageRead(table)).map((entry) => unpack.idMapping(entry)),
     },
     delete: (table, localId) => this.inner.idDelete(table, localId),
   };
 
   readonly file: FileSurface = {
-    write: (input) => this.inner.fileWrite(fileStore(input)),
+    write: (input) => this.inner.fileWrite(pack.fileStore(input)),
     meta: {
-      write: (metadata) => this.inner.fileMetaWrite(fileMetadata(metadata)),
+      write: (metadata) => this.inner.fileMetaWrite(pack.fileMetadata(metadata)),
     },
     read: async (storageId) => {
       const row = await this.inner.fileRead(storageId);
-      return row ? fromBindingFileMetadata(row) : undefined;
+      return row ? unpack.fileMetadata(row) : undefined;
     },
     delete: (storageId) => this.inner.fileDelete(storageId),
   };
 
   readonly upload: UploadSurface = {
-    write: (upload) => this.inner.uploadWrite(pendingUpload(upload)),
-    read: async () => (await this.inner.uploadRead()).map(fromBindingPendingUpload),
+    write: (upload) => this.inner.uploadWrite(pack.pendingUpload(upload)),
+    read: async () => (await this.inner.uploadRead()).map((entry) => unpack.pendingUpload(entry)),
     lease: {
       write: async (args) => {
         const row = await this.inner.uploadLeaseWrite(args);
-        return row ? fromBindingPendingUpload(row) : undefined;
+        return row ? unpack.pendingUpload(row) : undefined;
       },
     },
     complete: (localStorageId, owner, convexId, nowMs) =>
@@ -1149,13 +1138,13 @@ export class StoreAdapter implements StorageBackend {
   };
 
   readonly schedule: ScheduleSurface = {
-    write: (job) => this.inner.scheduleWrite(scheduledJob(job)),
-    read: async () => (await this.inner.scheduleRead()).map(fromBindingScheduledJob),
+    write: (job) => this.inner.scheduleWrite(pack.scheduledJob(job)),
+    read: async () => (await this.inner.scheduleRead()).map((entry) => unpack.scheduledJob(entry)),
     wake: { read: async () => (await this.inner.scheduleWakeRead()) ?? undefined },
     lease: {
       write: async (nowMs) => {
         const row = await this.inner.scheduleLeaseWrite(nowMs);
-        return row ? fromBindingScheduledJob(row) : undefined;
+        return row ? unpack.scheduledJob(row) : undefined;
       },
     },
     complete: async (jobId, nowMs) => {
@@ -1187,7 +1176,7 @@ export class StoreAdapter implements StorageBackend {
       docWrites: batch.docWrites.map((docWrite) => {
         let pendingCommitTs =
           docWrite.pendingCommitTs === true || hasPendingCommitTs(docWrite.data);
-        const cols = columns(docWrite.cols, () => {
+        const cols = pack.columns(docWrite.cols, () => {
           pendingCommitTs = true;
         });
         if (pendingCommitTs) batchHasCommitTs = true;
@@ -1200,7 +1189,7 @@ export class StoreAdapter implements StorageBackend {
           ...(pendingCommitTs ? { pendingCommitTs: true as const } : {}),
         };
       }),
-      mergeOps: (batch.mergeOps ?? []).map(mergeOp),
+      mergeOps: (batch.mergeOps ?? []).map((entry) => pack.mergeOp(entry)),
       mergeRestores: (batch.mergeRestores ?? []).map((restore) =>
         "clear" in restore
           ? restore
@@ -1224,12 +1213,12 @@ export class StoreAdapter implements StorageBackend {
       localFieldDeletes: batch.localFieldDeletes ?? [],
       freshIds: batch.freshIds ?? [],
       dataOnlyIds: batch.dataOnlyIds ?? [],
-      idMappings: (batch.idMappings ?? []).map(idMapping),
-      schedules: (batch.schedules ?? []).map(scheduledJob),
+      idMappings: (batch.idMappings ?? []).map((entry) => pack.idMapping(entry)),
+      schedules: (batch.schedules ?? []).map((entry) => pack.scheduledJob(entry)),
     };
-    const bindingOptions = commitOptions(options, batchHasCommitTs);
+    const bindingOptions = pack.commitOptions(options, batchHasCommitTs);
     const result = await this.inner.commit(bindingBatch, bindingOptions);
-    const commit = fromBindingCommitResult(result);
+    const commit = unpack.commitResult(result);
     if (commit.commitTs !== undefined) resolveBatchCommitTs(batch, commit.commitTs);
     this.readCache.applyCommit(commit.changedTables, batch);
     return commit;
@@ -1310,12 +1299,12 @@ export class StoreAdapter implements StorageBackend {
 
   async dirtyHeadsDebugRead(): Promise<DirtyHeadDebug[]> {
     const heads = await this.inner.dirtyHeadsDebugRead();
-    return heads.map(fromBindingDirtyHeadDebug);
+    return heads.map((entry) => unpack.dirtyHead(entry));
   }
 
   async remoteDocDebugRead(table: string, localId: string): Promise<RemoteDocDebug | undefined> {
     const state = await this.inner.remoteDocDebugRead(table, localId);
-    return state ? fromBindingProjectionDebug(state) : undefined;
+    return state ? unpack.projection(state) : undefined;
   }
 
   async remoteCursorDebugRead(subscription: string): Promise<string | undefined> {
@@ -1343,7 +1332,7 @@ export class StoreAdapter implements StorageBackend {
       order: spec.order,
       pageSize: spec.pageSize,
       cursor: spec.cursor,
-      resumeAfterKey: spec.resumeAfterKey && spec.resumeAfterKey.map((value) => tagged(value)),
+      resumeAfterKey: spec.resumeAfterKey && spec.resumeAfterKey.map((value) => pack.tagged(value)),
       merge: spec.merge ? [...spec.merge] : undefined,
     };
   }
@@ -1364,9 +1353,9 @@ export class StoreAdapter implements StorageBackend {
     if (row === true) {
       const rows = await this.inner.scheduleRead();
       const found = rows.find((job) => job.jobId === jobId);
-      return found ? fromBindingScheduledJob(found) : undefined;
+      return found ? unpack.scheduledJob(found) : undefined;
     }
-    return fromBindingScheduledJob(row);
+    return unpack.scheduledJob(row);
   }
 
   private toBindingBounds(
@@ -1380,328 +1369,16 @@ export class StoreAdapter implements StorageBackend {
     }
     return bounds.map((bound) =>
       bound.kind === "eq"
-        ? { kind: "eq", value: tagged(bound.value) }
+        ? { kind: "eq", value: pack.tagged(bound.value) }
         : {
             kind: "range",
-            lower: bound.lower === undefined ? undefined : tagged(bound.lower),
+            lower: bound.lower === undefined ? undefined : pack.tagged(bound.lower),
             lowerInclusive: bound.lowerInclusive,
-            upper: bound.upper === undefined ? undefined : tagged(bound.upper),
+            upper: bound.upper === undefined ? undefined : pack.tagged(bound.upper),
             upperInclusive: bound.upperInclusive,
           },
     );
   }
-}
-
-function fromBindingMutationRecord(record: BindingMutationRecord): MutationRecord {
-  if (!record.mutationId) throw new Error("storage mutation record is missing mutationId");
-  const commitSeq = record.commitSeq ?? undefined;
-  return {
-    commitSeq: commitSeq === undefined ? undefined : safeCommitSeq(commitSeq),
-    error: record.error ?? undefined,
-    mutationId: record.mutationId,
-    result: record.result ?? undefined,
-    status: record.status,
-  };
-}
-
-function fromBindingCommitResult(result: BindingCommitResult): CommitResult {
-  const mergeOps = (result.mergeOps ?? []).map(fromBindingMergeWireOp);
-  return {
-    changedTables: result.changedTables,
-    changes: (result.changes ?? []).map(fromBindingRowChange),
-    commitSeq: safeCommitSeq(result.commitSeq),
-    ...(result.commitTs === undefined || result.commitTs === null
-      ? {}
-      : { commitTs: parseCommitTs(result.commitTs) }),
-    ...(mergeOps.length > 0 ? { mergeOps } : {}),
-  };
-}
-
-function fromBindingMergeWireOp(op: BindingMergeWireOp): CommitMergeWireOp {
-  if (op.kind !== "text" && op.kind !== "count" && op.kind !== "doc" && op.kind !== "set") {
-    throw new Error(`unknown merge wire op kind: ${op.kind}`);
-  }
-  let intent: CommitMergeWireOp["intent"];
-  try {
-    intent = JSON.parse(op.intentJson) as CommitMergeWireOp["intent"];
-  } catch {
-    throw new Error("merge wire intent is not JSON");
-  }
-  if (!intent || typeof intent !== "object" || !("op" in intent)) {
-    throw new Error("merge wire intent is not a canonical operation object");
-  }
-  return {
-    effectId: op.effectId,
-    actorId: requiredActorId(op.actorId, "merge wire operation actorId"),
-    table: op.table,
-    rowId: op.rowId,
-    field: op.field,
-    kind: op.kind,
-    payload: op.payload,
-    hash: op.hash,
-    intent,
-  };
-}
-
-function fromBindingRowChange(change: BindingRowChange): StorageRowChange {
-  if (change.op === "delete") return { id: change.id, op: "delete", table: change.table };
-  if (change.op !== "write") throw new Error(`unknown storage row change op: ${change.op}`);
-  const row =
-    typeof change.row === "string"
-      ? (JSON.parse(change.row) as Record<string, unknown>)
-      : change.row;
-  if (!row || typeof row !== "object") {
-    throw new Error(`storage row change for ${change.table}:${change.id} is missing row`);
-  }
-  reviveDoc(row);
-  assertNoPendingCommitTs(row, "persisted storage row");
-  return { id: change.id, op: "write", row, table: change.table };
-}
-
-function idMapping(mapping: IdMapping): BindingIdMapping {
-  return {
-    table: mapping.table,
-    localId: mapping.localId,
-    convexId: "convexId" in mapping ? mapping.convexId : undefined,
-    state: mapping.mapping,
-    createdTime: mapping.createdTime,
-    updatedTime: mapping.updatedTime,
-  };
-}
-
-function mergeOp(op: NonNullable<WriteBatch["mergeOps"]>[number]): BindingMergeOp {
-  switch (op.kind) {
-    case "count.add":
-      return { ...op, seedJson: encode(op.seed) };
-    case "field.merge":
-      return { ...op, seedJson: encode(op.seed), update: new Uint8Array(op.update) };
-    case "set.add":
-    case "set.delete":
-      return {
-        field: op.field,
-        id: op.id,
-        kind: op.kind,
-        seedJson: encode(op.seed),
-        table: op.table,
-        valueJson: encode(op.value),
-      };
-    case "text.splice":
-      return { ...op, seedJson: encode(op.seed) };
-  }
-}
-
-function fromBindingIdMapping(mapping: BindingIdMapping): IdMapping {
-  const base = {
-    table: mapping.table,
-    localId: requiredString(mapping.localId, "id mapping localId"),
-    createdTime: safeInteger(mapping.createdTime, "id mapping createdTime"),
-    updatedTime: safeInteger(mapping.updatedTime, "id mapping updatedTime"),
-  };
-  if (mapping.state === "local") {
-    if (mapping.convexId != null) throw new Error("local ID mapping cannot contain convexId");
-    return { ...base, mapping: "local" };
-  }
-  if (mapping.state === "mapped") {
-    if (mapping.convexId == null) throw new Error("mapped ID mapping requires convexId");
-    return { ...base, mapping: "mapped", convexId: mapping.convexId };
-  }
-  return {
-    ...base,
-    mapping: "deleted",
-    ...(mapping.convexId == null ? {} : { convexId: mapping.convexId }),
-  };
-}
-
-function fromBindingResultEntry(entry: BindingResultEntry): ResultEntry {
-  return {
-    key: entry.key,
-    function: entry.function,
-    args: entry.args,
-    schemaHash: entry.schemaHash,
-    moduleHash: entry.moduleHash,
-    skeleton: new Uint8Array(
-      entry.skeleton.buffer,
-      entry.skeleton.byteOffset,
-      entry.skeleton.byteLength,
-    ),
-    paths: new Uint8Array(entry.paths.buffer, entry.paths.byteOffset, entry.paths.byteLength),
-    skeletonHash: entry.skeletonHash,
-    clock: entry.clock,
-  };
-}
-
-function resultEntry(entry: ResultEntry): BindingResultEntry {
-  return {
-    key: entry.key,
-    function: entry.function,
-    args: entry.args,
-    schemaHash: entry.schemaHash,
-    moduleHash: entry.moduleHash,
-    skeleton: entry.skeleton,
-    paths: entry.paths,
-    skeletonHash: entry.skeletonHash,
-    clock: entry.clock,
-  };
-}
-
-function fromBindingDirtyHeadDebug(head: BindingDirtyHeadDebug): DirtyHeadDebug {
-  return {
-    table: head.table,
-    id: head.id,
-    op: head.op,
-    firstCommitSeq: safeInteger(head.firstCommitSeq, "dirty head firstCommitSeq"),
-    updatedCommitSeq: safeInteger(head.updatedCommitSeq, "dirty head updatedCommitSeq"),
-    createdTime: safeInteger(head.createdTime, "dirty head createdTime"),
-    updatedTime: safeInteger(head.updatedTime, "dirty head updatedTime"),
-    serverDocumentId: head.serverDocumentId ?? undefined,
-    baseProjectionHash: head.baseProjectionHash ?? undefined,
-    baseRootId: head.baseRootId ?? undefined,
-    baseNodeId: head.baseNodeId ?? undefined,
-    logicalClock: head.logicalClock,
-  };
-}
-
-function fromBindingProjectionDebug(state: BindingRemoteDocDebug): RemoteDocDebug {
-  return {
-    table: state.table,
-    localDocumentId: state.localDocumentId,
-    currentRevId: state.currentRevId,
-    serverDocumentId: state.serverDocumentId,
-    projectionHash: state.projectionHash,
-    currentRootId: state.currentRootId ?? undefined,
-    currentNodeId: state.currentNodeId ?? undefined,
-    serverBase: state.serverBase ?? undefined,
-    logicalClock: state.logicalClock,
-    updatedTime: safeInteger(state.updatedTime, "projection updatedTime"),
-  };
-}
-
-function fromBindingMergeEffect(effect: BindingMergeEffect): MergeEffect {
-  return {
-    effectId: effect.effectId,
-    ...(effect.actorId === null || effect.actorId === undefined
-      ? {}
-      : { actorId: requiredActorId(effect.actorId, "merge effect actorId") }),
-    table: effect.table,
-    rowId: effect.rowId,
-    field: effect.field,
-    kind: effect.kind,
-    epoch: safeInteger(effect.epoch, "merge effect epoch"),
-    hash: effect.hash,
-    ...(effect.intent === null || effect.intent === undefined
-      ? {}
-      : {
-          intent:
-            effect.intentJson === undefined || effect.intentJson === null
-              ? (effect.intent as MergeEffect["intent"])
-              : (JSON.parse(effect.intentJson) as MergeEffect["intent"]),
-        }),
-    status: effect.status,
-    ...(effect.cursor === null || effect.cursor === undefined ? {} : { cursor: effect.cursor }),
-    createdTime: safeInteger(effect.createdTime, "merge effect created time"),
-    bytes: effect.bytes,
-  };
-}
-
-function fileMetadata(metadata: FileMetadata): BindingFileMetadata {
-  return {
-    storageId: metadata.storageId,
-    sha256: metadata.sha256,
-    size: metadata.size,
-    contentType: metadata.contentType,
-    source: metadata.source,
-    createdTime: metadata.createdTime,
-    updatedTime: metadata.updatedTime,
-  };
-}
-
-function fileStore(input: FileStore): BindingFileStore {
-  return {
-    bytes: input.bytes,
-    metadata: fileMetadata(input.metadata),
-  };
-}
-
-function fromBindingFileMetadata(metadata: BindingFileMetadata): FileMetadata {
-  return {
-    storageId: requiredString(metadata.storageId, "file storageId"),
-    sha256: metadata.sha256,
-    size: safeInteger(metadata.size, "file size"),
-    contentType: metadata.contentType ?? undefined,
-    source: metadata.source ?? undefined,
-    createdTime: safeInteger(metadata.createdTime, "file createdTime"),
-    updatedTime: safeInteger(metadata.updatedTime, "file updatedTime"),
-  };
-}
-
-function pendingUpload(upload: PendingUpload): BindingPendingUpload {
-  const claimed = upload.lease === "claimed" ? upload : undefined;
-  return {
-    localStorageId: upload.localStorageId,
-    sha256: upload.sha256,
-    size: upload.size,
-    contentType: upload.contentType,
-    state: upload.lease,
-    owner: claimed?.owner,
-    leaseUntil: claimed?.leaseUntil,
-    createdTime: upload.createdTime,
-    updatedTime: upload.updatedTime,
-  };
-}
-
-function fromBindingPendingUpload(upload: BindingPendingUpload): PendingUpload {
-  const base = {
-    localStorageId: requiredString(upload.localStorageId, "upload localStorageId"),
-    sha256: upload.sha256,
-    size: safeInteger(upload.size, "upload size"),
-    contentType: upload.contentType ?? undefined,
-    createdTime: safeInteger(upload.createdTime, "upload createdTime"),
-    updatedTime: safeInteger(upload.updatedTime, "upload updatedTime"),
-  };
-  const owner = upload.owner ?? undefined;
-  const leaseUntil = optionalSafeInteger(upload.leaseUntil, "upload leaseUntil");
-  if (upload.state === "pending" && owner === undefined && leaseUntil === undefined) {
-    return { ...base, lease: "pending" };
-  }
-  if (upload.state === "claimed" && owner !== undefined && leaseUntil !== undefined) {
-    return { ...base, lease: "claimed", owner, leaseUntil };
-  }
-  throw new Error(`Invalid upload lease for state ${upload.state}.`);
-}
-
-function scheduledJob(job: ScheduledJob): BindingScheduledJob {
-  const leaseUntil = job.state === "running" ? job.leaseUntil : undefined;
-  return {
-    jobId: job.jobId,
-    kind: job.kind,
-    name: job.name,
-    args: job.args,
-    dueTime: job.dueTime,
-    state: job.state,
-    leaseUntil,
-    createdTime: job.createdTime,
-    updatedTime: job.updatedTime,
-  };
-}
-
-function fromBindingScheduledJob(job: BindingScheduledJob): ScheduledJob {
-  const base = {
-    jobId: requiredString(job.jobId, "scheduled jobId"),
-    kind: job.kind,
-    name: job.name,
-    args: job.args,
-    dueTime: safeInteger(job.dueTime, "scheduled dueTime"),
-    createdTime: safeInteger(job.createdTime, "scheduled createdTime"),
-    updatedTime: safeInteger(job.updatedTime, "scheduled updatedTime"),
-  };
-  const leaseUntil = optionalSafeInteger(job.leaseUntil, "scheduled leaseUntil");
-  if (job.state === "running" && leaseUntil !== undefined) {
-    return { ...base, state: "running", leaseUntil };
-  }
-  if (job.state !== "running" && leaseUntil === undefined) {
-    return { ...base, state: job.state };
-  }
-  throw new Error(`Invalid scheduled lease for state ${job.state}.`);
 }
 
 function requiredString(value: string | undefined, name: string): string {
@@ -1834,17 +1511,6 @@ function parseDoc(text: string): StoredDoc {
   assertNoPendingCommitTs(doc, "persisted storage document");
   return doc;
 }
-function column(name: string, value: ColValue): BindingColValue {
-  return { name, ...tagged(value, true) };
-}
-
-function columns(cols: ColValues, pending?: () => void): BindingColValue[] {
-  const entries = Array.isArray(cols) ? cols : Object.entries(cols);
-  return entries.map(([name, value]) => {
-    if (pendingColumn(value)) pending?.();
-    return column(name, value);
-  });
-}
 
 function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
   for (const write of batch.docWrites) {
@@ -1869,20 +1535,6 @@ function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {
   delete batch.pendingCommitTs;
 }
 
-function tagged(value: ColValue, allowPending = false): BindingTaggedValue {
-  if (pendingColumn(value)) {
-    if (!allowPending) return { int: ((1n << 63n) - 1n).toString() };
-    return { commitTs: true };
-  }
-  if (value === undefined) return { undef: true };
-  if (value === null) return {};
-  if (typeof value === "string") return { text: value };
-  if (typeof value === "boolean") return { bool: value };
-  if (typeof value === "bigint") return { int: checkedI64(value).toString() };
-  if (typeof value === "number") return { real: value };
-  throw new Error(`unsupported index value: ${String(value)}`);
-}
-
 function checkedI64(value: bigint): bigint {
   const min = -(1n << 63n);
   const max = (1n << 63n) - 1n;
@@ -1901,3 +1553,348 @@ function parseCommitTs(value: string): bigint {
     throw new Error(`storage returned an invalid commit timestamp: ${value}`);
   }
 }
+
+// The binding codec: TS shapes toward the native binding and back.
+const pack = {
+  commitOptions(
+    options?: CommitOptions,
+    batchHasCommitTs = false,
+  ): BindingCommitOptions | undefined {
+    if (!options && !batchHasCommitTs) return undefined;
+    if (!options) return { commitTs: true };
+    const mutation = bindingCommitMutation(options);
+    const push =
+      options.source === "local" && (options.mutation === "terminal" || options.mutation === "push")
+        ? options.push
+        : undefined;
+    return {
+      ...(options.commitTs === true || batchHasCommitTs ? { commitTs: true } : {}),
+      includeChanges: options.changes === "include",
+      ...mutation,
+      ...(options.mutationResultCommitTs === true ? { mutationResultCommitTs: true as const } : {}),
+      pushEnvelopeJson: push?.json,
+      pushEnvelopeNowMs: push?.nowMs,
+      ...(push?.afterImagesCommitTs === true ? { pushAfterImagesCommitTs: true as const } : {}),
+      source: options.source,
+    };
+  },
+  idMapping(mapping: IdMapping): BindingIdMapping {
+    return {
+      table: mapping.table,
+      localId: mapping.localId,
+      convexId: "convexId" in mapping ? mapping.convexId : undefined,
+      state: mapping.mapping,
+      createdTime: mapping.createdTime,
+      updatedTime: mapping.updatedTime,
+    };
+  },
+  mergeOp(op: NonNullable<WriteBatch["mergeOps"]>[number]): BindingMergeOp {
+    switch (op.kind) {
+      case "count.add":
+        return { ...op, seedJson: encode(op.seed) };
+      case "field.merge":
+        return { ...op, seedJson: encode(op.seed), update: new Uint8Array(op.update) };
+      case "set.add":
+      case "set.delete":
+        return {
+          field: op.field,
+          id: op.id,
+          kind: op.kind,
+          seedJson: encode(op.seed),
+          table: op.table,
+          valueJson: encode(op.value),
+        };
+      case "text.splice":
+        return { ...op, seedJson: encode(op.seed) };
+    }
+  },
+  resultEntry(entry: ResultEntry): BindingResultEntry {
+    return {
+      key: entry.key,
+      function: entry.function,
+      args: entry.args,
+      schemaHash: entry.schemaHash,
+      moduleHash: entry.moduleHash,
+      skeleton: entry.skeleton,
+      paths: entry.paths,
+      skeletonHash: entry.skeletonHash,
+      clock: entry.clock,
+    };
+  },
+  fileMetadata(metadata: FileMetadata): BindingFileMetadata {
+    return {
+      storageId: metadata.storageId,
+      sha256: metadata.sha256,
+      size: metadata.size,
+      contentType: metadata.contentType,
+      source: metadata.source,
+      createdTime: metadata.createdTime,
+      updatedTime: metadata.updatedTime,
+    };
+  },
+  fileStore(input: FileStore): BindingFileStore {
+    return {
+      bytes: input.bytes,
+      metadata: pack.fileMetadata(input.metadata),
+    };
+  },
+  pendingUpload(upload: PendingUpload): BindingPendingUpload {
+    const claimed = upload.lease === "claimed" ? upload : undefined;
+    return {
+      localStorageId: upload.localStorageId,
+      sha256: upload.sha256,
+      size: upload.size,
+      contentType: upload.contentType,
+      state: upload.lease,
+      owner: claimed?.owner,
+      leaseUntil: claimed?.leaseUntil,
+      createdTime: upload.createdTime,
+      updatedTime: upload.updatedTime,
+    };
+  },
+  scheduledJob(job: ScheduledJob): BindingScheduledJob {
+    const leaseUntil = job.state === "running" ? job.leaseUntil : undefined;
+    return {
+      jobId: job.jobId,
+      kind: job.kind,
+      name: job.name,
+      args: job.args,
+      dueTime: job.dueTime,
+      state: job.state,
+      leaseUntil,
+      createdTime: job.createdTime,
+      updatedTime: job.updatedTime,
+    };
+  },
+  column(name: string, value: ColValue): BindingColValue {
+    return { name, ...pack.tagged(value, true) };
+  },
+  columns(cols: ColValues, pending?: () => void): BindingColValue[] {
+    const entries = Array.isArray(cols) ? cols : Object.entries(cols);
+    return entries.map(([name, value]) => {
+      if (pendingColumn(value)) pending?.();
+      return pack.column(name, value);
+    });
+  },
+  tagged(value: ColValue, allowPending = false): BindingTaggedValue {
+    if (pendingColumn(value)) {
+      if (!allowPending) return { int: ((1n << 63n) - 1n).toString() };
+      return { commitTs: true };
+    }
+    if (value === undefined) return { undef: true };
+    if (value === null) return {};
+    if (typeof value === "string") return { text: value };
+    if (typeof value === "boolean") return { bool: value };
+    if (typeof value === "bigint") return { int: checkedI64(value).toString() };
+    if (typeof value === "number") return { real: value };
+    throw new Error(`unsupported index value: ${String(value)}`);
+  },
+};
+
+const unpack = {
+  mutationRecord(record: BindingMutationRecord): MutationRecord {
+    if (!record.mutationId) throw new Error("storage mutation record is missing mutationId");
+    const commitSeq = record.commitSeq ?? undefined;
+    return {
+      commitSeq: commitSeq === undefined ? undefined : safeCommitSeq(commitSeq),
+      error: record.error ?? undefined,
+      mutationId: record.mutationId,
+      result: record.result ?? undefined,
+      status: record.status,
+    };
+  },
+  commitResult(result: BindingCommitResult): CommitResult {
+    const mergeOps = (result.mergeOps ?? []).map((entry) => unpack.mergeWireOp(entry));
+    return {
+      changedTables: result.changedTables,
+      changes: (result.changes ?? []).map((entry) => unpack.rowChange(entry)),
+      commitSeq: safeCommitSeq(result.commitSeq),
+      ...(result.commitTs === undefined || result.commitTs === null
+        ? {}
+        : { commitTs: parseCommitTs(result.commitTs) }),
+      ...(mergeOps.length > 0 ? { mergeOps } : {}),
+    };
+  },
+  mergeWireOp(op: BindingMergeWireOp): CommitMergeWireOp {
+    if (op.kind !== "text" && op.kind !== "count" && op.kind !== "doc" && op.kind !== "set") {
+      throw new Error(`unknown merge wire op kind: ${op.kind}`);
+    }
+    let intent: CommitMergeWireOp["intent"];
+    try {
+      intent = JSON.parse(op.intentJson) as CommitMergeWireOp["intent"];
+    } catch {
+      throw new Error("merge wire intent is not JSON");
+    }
+    if (!intent || typeof intent !== "object" || !("op" in intent)) {
+      throw new Error("merge wire intent is not a canonical operation object");
+    }
+    return {
+      effectId: op.effectId,
+      actorId: requiredActorId(op.actorId, "merge wire operation actorId"),
+      table: op.table,
+      rowId: op.rowId,
+      field: op.field,
+      kind: op.kind,
+      payload: op.payload,
+      hash: op.hash,
+      intent,
+    };
+  },
+  rowChange(change: BindingRowChange): StorageRowChange {
+    if (change.op === "delete") return { id: change.id, op: "delete", table: change.table };
+    if (change.op !== "write") throw new Error(`unknown storage row change op: ${change.op}`);
+    const row =
+      typeof change.row === "string"
+        ? (JSON.parse(change.row) as Record<string, unknown>)
+        : change.row;
+    if (!row || typeof row !== "object") {
+      throw new Error(`storage row change for ${change.table}:${change.id} is missing row`);
+    }
+    reviveDoc(row);
+    assertNoPendingCommitTs(row, "persisted storage row");
+    return { id: change.id, op: "write", row, table: change.table };
+  },
+  idMapping(mapping: BindingIdMapping): IdMapping {
+    const base = {
+      table: mapping.table,
+      localId: requiredString(mapping.localId, "id mapping localId"),
+      createdTime: safeInteger(mapping.createdTime, "id mapping createdTime"),
+      updatedTime: safeInteger(mapping.updatedTime, "id mapping updatedTime"),
+    };
+    if (mapping.state === "local") {
+      if (mapping.convexId != null) throw new Error("local ID mapping cannot contain convexId");
+      return { ...base, mapping: "local" };
+    }
+    if (mapping.state === "mapped") {
+      if (mapping.convexId == null) throw new Error("mapped ID mapping requires convexId");
+      return { ...base, mapping: "mapped", convexId: mapping.convexId };
+    }
+    return {
+      ...base,
+      mapping: "deleted",
+      ...(mapping.convexId == null ? {} : { convexId: mapping.convexId }),
+    };
+  },
+  resultEntry(entry: BindingResultEntry): ResultEntry {
+    return {
+      key: entry.key,
+      function: entry.function,
+      args: entry.args,
+      schemaHash: entry.schemaHash,
+      moduleHash: entry.moduleHash,
+      skeleton: new Uint8Array(
+        entry.skeleton.buffer,
+        entry.skeleton.byteOffset,
+        entry.skeleton.byteLength,
+      ),
+      paths: new Uint8Array(entry.paths.buffer, entry.paths.byteOffset, entry.paths.byteLength),
+      skeletonHash: entry.skeletonHash,
+      clock: entry.clock,
+    };
+  },
+  dirtyHead(head: BindingDirtyHeadDebug): DirtyHeadDebug {
+    return {
+      table: head.table,
+      id: head.id,
+      op: head.op,
+      firstCommitSeq: safeInteger(head.firstCommitSeq, "dirty head firstCommitSeq"),
+      updatedCommitSeq: safeInteger(head.updatedCommitSeq, "dirty head updatedCommitSeq"),
+      createdTime: safeInteger(head.createdTime, "dirty head createdTime"),
+      updatedTime: safeInteger(head.updatedTime, "dirty head updatedTime"),
+      serverDocumentId: head.serverDocumentId ?? undefined,
+      baseProjectionHash: head.baseProjectionHash ?? undefined,
+      baseRootId: head.baseRootId ?? undefined,
+      baseNodeId: head.baseNodeId ?? undefined,
+      logicalClock: head.logicalClock,
+    };
+  },
+  projection(state: BindingRemoteDocDebug): RemoteDocDebug {
+    return {
+      table: state.table,
+      localDocumentId: state.localDocumentId,
+      currentRevId: state.currentRevId,
+      serverDocumentId: state.serverDocumentId,
+      projectionHash: state.projectionHash,
+      currentRootId: state.currentRootId ?? undefined,
+      currentNodeId: state.currentNodeId ?? undefined,
+      serverBase: state.serverBase ?? undefined,
+      logicalClock: state.logicalClock,
+      updatedTime: safeInteger(state.updatedTime, "projection updatedTime"),
+    };
+  },
+  mergeEffect(effect: BindingMergeEffect): MergeEffect {
+    return {
+      effectId: effect.effectId,
+      ...(effect.actorId === null || effect.actorId === undefined
+        ? {}
+        : { actorId: requiredActorId(effect.actorId, "merge effect actorId") }),
+      table: effect.table,
+      rowId: effect.rowId,
+      field: effect.field,
+      kind: effect.kind,
+      epoch: safeInteger(effect.epoch, "merge effect epoch"),
+      hash: effect.hash,
+      ...(effect.intent === null || effect.intent === undefined
+        ? {}
+        : {
+            intent:
+              effect.intentJson === undefined || effect.intentJson === null
+                ? (effect.intent as MergeEffect["intent"])
+                : (JSON.parse(effect.intentJson) as MergeEffect["intent"]),
+          }),
+      status: effect.status,
+      ...(effect.cursor === null || effect.cursor === undefined ? {} : { cursor: effect.cursor }),
+      createdTime: safeInteger(effect.createdTime, "merge effect created time"),
+      bytes: effect.bytes,
+    };
+  },
+  fileMetadata(metadata: BindingFileMetadata): FileMetadata {
+    return {
+      storageId: requiredString(metadata.storageId, "file storageId"),
+      sha256: metadata.sha256,
+      size: safeInteger(metadata.size, "file size"),
+      contentType: metadata.contentType ?? undefined,
+      source: metadata.source ?? undefined,
+      createdTime: safeInteger(metadata.createdTime, "file createdTime"),
+      updatedTime: safeInteger(metadata.updatedTime, "file updatedTime"),
+    };
+  },
+  pendingUpload(upload: BindingPendingUpload): PendingUpload {
+    const base = {
+      localStorageId: requiredString(upload.localStorageId, "upload localStorageId"),
+      sha256: upload.sha256,
+      size: safeInteger(upload.size, "upload size"),
+      contentType: upload.contentType ?? undefined,
+      createdTime: safeInteger(upload.createdTime, "upload createdTime"),
+      updatedTime: safeInteger(upload.updatedTime, "upload updatedTime"),
+    };
+    const owner = upload.owner ?? undefined;
+    const leaseUntil = optionalSafeInteger(upload.leaseUntil, "upload leaseUntil");
+    if (upload.state === "pending" && owner === undefined && leaseUntil === undefined) {
+      return { ...base, lease: "pending" };
+    }
+    if (upload.state === "claimed" && owner !== undefined && leaseUntil !== undefined) {
+      return { ...base, lease: "claimed", owner, leaseUntil };
+    }
+    throw new Error(`Invalid upload lease for state ${upload.state}.`);
+  },
+  scheduledJob(job: BindingScheduledJob): ScheduledJob {
+    const base = {
+      jobId: requiredString(job.jobId, "scheduled jobId"),
+      kind: job.kind,
+      name: job.name,
+      args: job.args,
+      dueTime: safeInteger(job.dueTime, "scheduled dueTime"),
+      createdTime: safeInteger(job.createdTime, "scheduled createdTime"),
+      updatedTime: safeInteger(job.updatedTime, "scheduled updatedTime"),
+    };
+    const leaseUntil = optionalSafeInteger(job.leaseUntil, "scheduled leaseUntil");
+    if (job.state === "running" && leaseUntil !== undefined) {
+      return { ...base, state: "running", leaseUntil };
+    }
+    if (job.state !== "running" && leaseUntil === undefined) {
+      return { ...base, state: job.state };
+    }
+    throw new Error(`Invalid scheduled lease for state ${job.state}.`);
+  },
+};

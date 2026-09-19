@@ -33,13 +33,13 @@ export function createId<T extends string>(table: T): GenericId<T> {
 const LOCAL_ID_SHAPE = /^[^|]+\|[0-9a-f]{32}$/;
 
 /** The table a local id was minted for, or `undefined` for anything that is not a local id. */
-export function tableFromId(id: string): string | undefined {
+export function owner(id: string): string | undefined {
   return LOCAL_ID_SHAPE.test(id) ? id.slice(0, id.indexOf(ID_SEP)) : undefined;
 }
 
 /** The id when `table` knows it, or `null` when it was minted for another table or is no local id. */
 export function known<T extends string>(table: T, id: string): GenericId<T> | null {
-  return tableFromId(id) === table ? (id as GenericId<T>) : null;
+  return owner(id) === table ? (id as GenericId<T>) : null;
 }
 
 function randomHex64(): string {
