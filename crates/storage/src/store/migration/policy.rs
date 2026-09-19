@@ -11,6 +11,14 @@ struct QueuePolicyCursor {
 const QUEUE_POLICY_PAGE_SIZE: usize = 256;
 const QUEUE_POLICY_MAX_REQUEST_BYTES: usize = 256 * 1024;
 
+/// Why a migration set one originated record aside, and whether its payload is discarded.
+#[derive(Clone, Copy)]
+struct Disposition<'a> {
+    migration_id: &'a str,
+    reason: &'a str,
+    discard: bool,
+}
+
 impl EmbeddedStore {
     #[allow(clippy::too_many_arguments)]
     pub fn migration_record_disposition_write(
@@ -25,30 +33,35 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
         self.ensure_candidate_unlocked(generation)?;
+        let disposition = Disposition {
+            migration_id,
+            reason,
+            discard,
+        };
         self.transaction_unlocked(|| {
             self.migration_record_disposition_write_unlocked(
                 generation,
                 identity_key,
                 kind,
                 record_key,
-                migration_id,
-                reason,
-                discard,
+                disposition,
             )
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn migration_record_disposition_write_unlocked(
         &self,
         generation: i64,
         identity_key: &str,
         kind: i64,
         record_key: &[u8],
-        migration_id: &str,
-        reason: &str,
-        discard: bool,
+        disposition: Disposition<'_>,
     ) -> Result<(), StorageError> {
+        let Disposition {
+            migration_id,
+            reason,
+            discard,
+        } = disposition;
         let record = self
             .origin_record_read_unlocked(generation, identity_key, kind, record_key)?
             .ok_or_else(|| {
@@ -331,10 +344,7 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         let mut value = origin_cursor_json(cursor);
         if let Some(offset) = association_offset {
-            value
-                .as_object_mut()
-                .expect("origin cursor JSON is an object")
-                .insert("associationOffset".to_owned(), serde_json::json!(offset));
+            value.insert("associationOffset".to_owned(), serde_json::json!(offset));
         }
         let encoded = serde_json::to_vec(&value)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
@@ -543,9 +553,12 @@ impl EmbeddedStore {
                         &record.identity_key,
                         record.kind,
                         &record.record_key,
-                        "__embedded_queue_contract__",
-                        "queued mutation depends on state rejected by the target contract",
-                        false,
+                        Disposition {
+                            migration_id: "__embedded_queue_contract__",
+                            reason:
+                                "queued mutation depends on state rejected by the target contract",
+                            discard: false,
+                        },
                     )?;
                 }
             }

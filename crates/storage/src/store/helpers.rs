@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 #[cfg(not(target_arch = "wasm32"))]
@@ -17,6 +18,7 @@ use crate::types::{
     RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, TableDef, UploadLease,
     WriteBatch,
 };
+pub(crate) use merge::bytes::hex;
 
 use super::{documents::TableRuntime, DirtyHead, PATH_LOCKS};
 
@@ -46,36 +48,29 @@ pub(crate) enum RecordOrder {
     Stale,
 }
 
-#[allow(
-    clippy::float_cmp,
-    reason = "logical clocks are persisted protocol values and equality identifies the same clock"
-)]
+// Persisted logical clocks are bit-identical when they are the same clock, so a total order fits.
 pub(crate) fn record_order(record: &AuthoritativeRow, existing: Option<&RowHead>) -> RecordOrder {
     let Some(existing) = existing else {
         return RecordOrder::Adopt;
     };
-    let Some(clock) = record.logical_clock.filter(|clock| clock.is_finite()) else {
-        return if record.projection_hash == existing.projection_hash {
+    let known = || {
+        if record.projection_hash == existing.projection_hash {
             RecordOrder::Known
         } else {
             RecordOrder::Adopt
-        };
+        }
     };
-    let existing_clock = finite_clock(existing.logical_clock);
+    let Some(clock) = record.logical_clock.filter(|clock| clock.is_finite()) else {
+        return known();
+    };
     if existing.server_base.is_none() {
         return RecordOrder::Adopt;
     }
-    if clock > existing_clock {
-        return RecordOrder::Adopt;
+    match clock.total_cmp(&finite_clock(existing.logical_clock)) {
+        Ordering::Greater => RecordOrder::Adopt,
+        Ordering::Equal => known(),
+        Ordering::Less => RecordOrder::Stale,
     }
-    if clock == existing_clock {
-        return if record.projection_hash == existing.projection_hash {
-            RecordOrder::Known
-        } else {
-            RecordOrder::Adopt
-        };
-    }
-    RecordOrder::Stale
 }
 
 pub(crate) fn path_lock(path: &str) -> Arc<Mutex<()>> {
@@ -96,16 +91,6 @@ pub(crate) fn commit_seq_key(path_key: &str, identity_key: &str) -> String {
 /// A `COUNT(*)` row as a count; a missing or negative value counts as nothing.
 pub(crate) fn count(value: Option<i64>) -> usize {
     usize::try_from(value.unwrap_or(0)).unwrap_or(0)
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    const LUT: &[u8; 16] = b"0123456789abcdef";
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        out.push(LUT[(byte >> 4) as usize] as char);
-        out.push(LUT[(byte & 0x0f) as usize] as char);
-    }
-    out
 }
 
 pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -302,11 +287,7 @@ pub(crate) fn remote_doc_id_encode(table: &str, server_document_id: &str) -> Str
     hash.update([0]);
     hash.update(server_document_id.as_bytes());
     let digest = hash.finalize();
-    let mut suffix = String::with_capacity(32);
-    for byte in &digest[..16] {
-        write!(&mut suffix, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    format!("{table}|{suffix}")
+    format!("{table}|{}", hex(&digest[..16]))
 }
 
 pub(crate) fn is_local_document_id_for_table(table: &str, document_id: &str) -> bool {

@@ -328,10 +328,7 @@ fn bounds_values(bounds: Option<&[Bound]>) -> String {
 }
 
 fn push_value_hex(out: &mut String, value: &ColValue) {
-    use std::fmt::Write as _;
-    for b in value.encode_key() {
-        write!(out, "{b:02x}").expect("writing to a String cannot fail");
-    }
+    out.push_str(&merge::bytes::hex(&value.encode_key()));
     out.push('.');
 }
 

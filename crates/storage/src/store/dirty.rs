@@ -295,15 +295,13 @@ impl EmbeddedStore {
         if fields.is_empty() {
             return Ok(stored.to_owned());
         }
-        let row = parse_json_row(stored)?;
-        if !row.is_object() {
+        let serde_json::Value::Object(mut object) = parse_json_row(stored)? else {
             return Err(StorageError::Decode {
                 expected: "stored document JSON object",
                 index: 0,
                 got: stored.chars().take(16).collect(),
             });
-        }
-        let mut row = crate::types::MergeProjectedValue::from_json(row);
+        };
         let by_field = manifests.get(id);
         for field in fields {
             let value = by_field
@@ -314,17 +312,16 @@ impl EmbeddedStore {
                 .transpose()?
                 .flatten();
             let Some(value) = value else {
-                let object = row.as_json().as_object().expect("row was checked");
-                if !field.optional && map_json_path(object, &field.field).is_none() {
+                if !field.optional && map_json_path(&object, &field.field).is_none() {
                     let empty = crate::field::merge_doc_value(&MergeField::default(), field.kind)?;
-                    let object = row.as_json_mut().as_object_mut().expect("row was checked");
-                    set_json_path(object, &field.field, empty);
+                    set_json_path(&mut object, &field.field, empty);
                 }
                 continue;
             };
-            let object = row.as_json_mut().as_object_mut().expect("row was checked");
-            set_json_path(object, &field.field, value);
+            set_json_path(&mut object, &field.field, value);
         }
-        Ok(row.into_json())
+        Ok(crate::field::encode_json_iteratively(
+            serde_json::Value::Object(object),
+        ))
     }
 }

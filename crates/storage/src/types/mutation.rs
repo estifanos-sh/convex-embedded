@@ -256,10 +256,6 @@ impl MergeProjectedValue {
         &self.value
     }
 
-    pub(crate) fn as_json_mut(&mut self) -> &mut JsonValue {
-        &mut self.value
-    }
-
     #[must_use]
     pub fn into_json(mut self) -> String {
         crate::field::encode_json_iteratively(std::mem::take(&mut self.value))

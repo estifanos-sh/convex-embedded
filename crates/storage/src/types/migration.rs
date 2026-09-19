@@ -1,7 +1,6 @@
 use crate::error::StorageError;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::fmt::Write;
 
 /// Permanent numeric identities for originated semantic records.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -278,12 +277,7 @@ fn manifest_hash<T: Serialize>(value: &T) -> String {
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .fold(String::with_capacity(64), |mut output, byte| {
-            write!(output, "{byte:02x}").expect("writing to a string cannot fail");
-            output
-        })
+    merge::bytes::hex(&Sha256::digest(bytes))
 }
 
 #[cfg(test)]

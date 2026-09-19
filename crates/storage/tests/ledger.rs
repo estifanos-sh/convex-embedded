@@ -97,7 +97,7 @@ fn remote_cursor_round_trips_and_clears_by_identity() {
     assert_eq!(store.remote_cursor_read("issues:list").unwrap(), None);
     assert!(!store.remote_progress_has().unwrap());
     store
-        .remote_cursor_write("issues:list", Some("c:1:1".into()), 100)
+        .remote_cursor_write("issues:list", Some("c:1:1"), 100)
         .unwrap();
     assert_eq!(
         store.remote_cursor_read("issues:list").unwrap(),

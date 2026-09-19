@@ -834,9 +834,10 @@ impl EmbeddedStore {
 
     #[cfg(any(test, feature = "testkit"))]
     #[doc(hidden)]
-    pub fn execute_sql_for_test(&self, sql: &str) {
-        self.driver.execute(sql, Vec::new()).unwrap();
+    pub fn execute_sql_for_test(&self, sql: &str) -> Result<(), StorageError> {
+        self.driver.execute(sql, Vec::new())?;
         self.driver.clear_statements();
+        Ok(())
     }
 
     #[cfg(any(test, feature = "testkit"))]

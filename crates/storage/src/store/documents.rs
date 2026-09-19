@@ -63,6 +63,16 @@ fn page_merge_fields(
         .collect()
 }
 
+/// One document write whose index keys arrive already encoded.
+#[derive(Clone, Copy)]
+pub(super) struct EncodedWrite<'a> {
+    pub(super) table: &'a str,
+    pub(super) id: &'a str,
+    pub(super) data: &'a str,
+    pub(super) cols: &'a [Vec<u8>],
+    pub(super) creation_time: f64,
+}
+
 impl EmbeddedStore {
     pub fn doc_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
         self.doc_read_fields(table, id, None)
@@ -433,18 +443,16 @@ impl EmbeddedStore {
                 "encoded one-document commits cannot carry db.vars.commitTs".to_owned(),
             ));
         }
+        let write = EncodedWrite {
+            table: &table,
+            id: &id,
+            data: &data,
+            cols: &encoded_cols,
+            creation_time,
+        };
         let _guard = lock(&self.operation_lock);
         self.transaction_begin_unlocked()?;
-        let written = self.commit_one_doc_write_encoded_unlocked(
-            &table,
-            &id,
-            &data,
-            &encoded_cols,
-            creation_time,
-            options,
-            fresh,
-            data_only,
-        );
+        let written = self.commit_one_doc_write_encoded_unlocked(&write, options, fresh, data_only);
 
         match written {
             Ok(mut result) => match self.transaction_commit_unlocked() {
@@ -483,18 +491,20 @@ impl EmbeddedStore {
         Ok(next)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn commit_one_doc_write_encoded_unlocked(
         &self,
-        table_name: &str,
-        id: &str,
-        data: &str,
-        encoded_cols: &[Vec<u8>],
-        creation_time: f64,
+        write: &EncodedWrite<'_>,
         options: &CommitOptions,
         fresh: bool,
         data_only: bool,
     ) -> Result<CommitResult, StorageError> {
+        let EncodedWrite {
+            table: table_name,
+            id,
+            data,
+            cols: encoded_cols,
+            creation_time,
+        } = *write;
         let table = self.runtime(table_name)?;
         validate_table_commit_source(&table.def, options)?;
         if fresh {
@@ -509,15 +519,7 @@ impl EmbeddedStore {
                 options,
             )?;
         }
-        self.doc_write_encoded_unlocked(
-            table_name,
-            id,
-            data,
-            encoded_cols,
-            creation_time,
-            &table,
-            data_only,
-        )?;
+        self.doc_write_encoded_unlocked(write, &table, data_only)?;
         let changes = if options.includes_changes() {
             vec![RowChange {
                 op: RowChangeOp::Write,
@@ -1057,17 +1059,19 @@ impl EmbeddedStore {
         self.driver.execute(&table.doc_write_sql, params)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn doc_write_encoded_unlocked(
         &self,
-        table_name: &str,
-        id: &str,
-        data: &str,
-        encoded_cols: &[Vec<u8>],
-        creation_time: f64,
+        write: &EncodedWrite<'_>,
         table: &TableRuntime,
         data_only: bool,
     ) -> Result<(), StorageError> {
+        let EncodedWrite {
+            table: table_name,
+            id,
+            data,
+            cols: encoded_cols,
+            creation_time,
+        } = *write;
         let data = durable_doc_data(&table.def, data, &[])?;
         if data_only {
             self.driver.execute(

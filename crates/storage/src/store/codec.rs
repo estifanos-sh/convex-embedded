@@ -758,10 +758,18 @@ pub(super) fn decode_base64_field(
     base64::decode(json_str(value, field)?).map_err(|error| json_decode(&error.to_string()))
 }
 
-pub(super) fn origin_cursor_json(cursor: &OriginCursor) -> serde_json::Value {
-    serde_json::json!({
-        "identityKey": cursor.identity_key,
-        "kind": cursor.kind,
-        "recordKey": base64::encode(&cursor.record_key),
-    })
+pub(super) fn origin_cursor_json(
+    cursor: &OriginCursor,
+) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::from_iter([
+        (
+            "identityKey".to_owned(),
+            serde_json::json!(cursor.identity_key),
+        ),
+        ("kind".to_owned(), serde_json::json!(cursor.kind)),
+        (
+            "recordKey".to_owned(),
+            serde_json::json!(base64::encode(&cursor.record_key)),
+        ),
+    ])
 }

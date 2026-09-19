@@ -365,17 +365,15 @@ impl EmbeddedStore {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Record one pulled effect as applied; whether this replica had already applied it.
     pub(super) fn merge_remote_effect_write_unlocked(
         &self,
-        table: &str,
+        change: &crate::types::RemoteMergeChange,
         row_id: &str,
-        field: &str,
-        kind: crate::types::MergeFieldKind,
-        epoch: i64,
         incoming: &crate::types::RemoteMergeEffect,
         now_ms: i64,
-    ) -> Result<(), StorageError> {
+    ) -> Result<bool, StorageError> {
+        let (table, field, kind, epoch) = (&change.table, &change.field, change.kind, change.epoch);
         let record = crate::types::MergeEffectRecord {
             effect_id: incoming.effect_id.clone(),
             actor_id: None,
@@ -394,17 +392,20 @@ impl EmbeddedStore {
         validate_merge_effect(&record)?;
         let existing =
             self.merge_effect_read_unlocked(table, row_id, field, &incoming.effect_id)?;
+        let applied = existing
+            .as_ref()
+            .is_some_and(|existing| existing.status == crate::types::MergeEffectStatus::Applied);
         match existing {
-            None => self.merge_effect_append_unlocked(&record),
+            None => self.merge_effect_append_unlocked(&record)?,
             Some(existing)
                 if existing.kind != kind
                     || existing.epoch != epoch
                     || existing.hash != incoming.hash
                     || existing.payload != incoming.payload =>
             {
-                Err(StorageError::Unsatisfiable(
+                return Err(StorageError::Unsatisfiable(
                     "remote merge effect ID was reused with different causal bytes".to_owned(),
-                ))
+                ));
             }
             Some(existing) if existing.status == crate::types::MergeEffectStatus::Applied => {
                 if existing.append_cursor.as_deref() != Some(incoming.cursor.as_str()) {
@@ -413,7 +414,6 @@ impl EmbeddedStore {
                             .to_owned(),
                     ));
                 }
-                Ok(())
             }
             Some(existing)
                 if matches!(
@@ -438,11 +438,14 @@ impl EmbeddedStore {
                         Value::from_i64(epoch),
                         text_value(existing.effect_id),
                     ],
-                )
+                )?;
             }
-            Some(_) => Err(StorageError::Unsatisfiable(
-                "remote merge effect was already rejected locally".to_owned(),
-            )),
+            Some(_) => {
+                return Err(StorageError::Unsatisfiable(
+                    "remote merge effect was already rejected locally".to_owned(),
+                ));
+            }
         }
+        Ok(applied)
     }
 }

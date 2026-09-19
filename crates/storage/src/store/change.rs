@@ -30,6 +30,22 @@ pub(super) struct MergeChangeField<'a> {
     pub(super) epoch: i64,
 }
 
+/// The field a change page is read from, with the scope its cursors are encoded in.
+#[derive(Clone, Copy)]
+struct ChangeSource<'a> {
+    table: &'a str,
+    row_id: &'a str,
+    field: &'a str,
+    manifest: &'a crate::types::MergeFieldManifest,
+    cursor_scope: merge::change::ChangeCursorScope<'a>,
+}
+
+fn stored_version(version: u64) -> Result<i64, StorageError> {
+    i64::try_from(version).map_err(|_| {
+        StorageError::Unsatisfiable("merge change cursor version exceeds storage".to_owned())
+    })
+}
+
 impl EmbeddedStore {
     pub(super) fn merge_tokenized_change_page_read_unlocked(
         &self,
@@ -98,69 +114,50 @@ impl EmbeddedStore {
             .map(|value| merge::change::decode_change_cursor(cursor_scope, value))
             .transpose()
             .map_err(StorageError::Unsatisfiable)?;
+        let source = ChangeSource {
+            table,
+            row_id,
+            field,
+            manifest: &manifest,
+            cursor_scope,
+        };
         match cursor {
-            None => self.merge_change_baseline_page_unlocked(
-                table,
-                row_id,
-                field,
-                &manifest,
-                manifest.version,
-                0,
-                limit,
-                cursor_scope,
-            ),
+            None => self.merge_change_baseline_page_unlocked(&source, manifest.version, 0, limit),
             Some(merge::change::ChangeCursor {
                 version,
                 phase: merge::change::ChangeCursorPhase::Baseline { materialized_key },
             }) => self.merge_change_baseline_page_unlocked(
-                table,
-                row_id,
-                field,
-                &manifest,
-                i64::try_from(version).map_err(|_| {
-                    StorageError::Unsatisfiable(
-                        "merge change cursor version exceeds storage".to_owned(),
-                    )
-                })?,
+                &source,
+                stored_version(version)?,
                 baseline_offset(&materialized_key)?,
                 limit,
-                cursor_scope,
             ),
             Some(merge::change::ChangeCursor {
                 version,
                 phase: merge::change::ChangeCursorPhase::Steady { ordinal },
             }) => self.merge_change_steady_page_unlocked(
-                table,
-                row_id,
-                field,
-                &manifest,
-                i64::try_from(version).map_err(|_| {
-                    StorageError::Unsatisfiable(
-                        "merge change cursor version exceeds storage".to_owned(),
-                    )
-                })?,
+                &source,
+                stored_version(version)?,
                 usize::from(ordinal),
                 limit,
-                cursor_scope,
             ),
         }
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the durable page key and cursor position cross the storage boundary together"
-    )]
     fn merge_change_baseline_page_unlocked(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-        manifest: &crate::types::MergeFieldManifest,
+        source: &ChangeSource<'_>,
         high_water: i64,
         offset: usize,
         limit: usize,
-        cursor_scope: merge::change::ChangeCursorScope<'_>,
     ) -> Result<MergeChangePage, StorageError> {
+        let ChangeSource {
+            table,
+            row_id,
+            field,
+            manifest,
+            cursor_scope,
+        } = *source;
         if high_water <= 0 || high_water > manifest.version {
             return Err(StorageError::Unsatisfiable(
                 "merge change baseline cursor is outside the current field".to_owned(),
@@ -192,14 +189,10 @@ impl EmbeddedStore {
             StorageError::Unsatisfiable("merge change version overflow".to_owned())
         })?;
         self.merge_change_steady_page_unlocked(
-            table,
-            row_id,
-            field,
-            manifest,
+            source,
             next_version,
             0,
             limit.saturating_sub(page.len()),
-            cursor_scope,
         )
         .map(|steady| MergeChangePage {
             page: page.into_iter().chain(steady.page).collect(),
@@ -208,21 +201,20 @@ impl EmbeddedStore {
         })
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the durable page key and cursor position cross the storage boundary together"
-    )]
     fn merge_change_steady_page_unlocked(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-        manifest: &crate::types::MergeFieldManifest,
+        source: &ChangeSource<'_>,
         version: i64,
         ordinal: usize,
         limit: usize,
-        cursor_scope: merge::change::ChangeCursorScope<'_>,
     ) -> Result<MergeChangePage, StorageError> {
+        let ChangeSource {
+            table,
+            row_id,
+            field,
+            manifest,
+            cursor_scope,
+        } = *source;
         if limit == 0 {
             return change_page_with_cursor(
                 Vec::new(),
@@ -364,11 +356,7 @@ impl EmbeddedStore {
             manifest.frontier = materialized.frontier();
             self.merge_manifest_write_unlocked(manifest)?;
             self.merge_change_transition_write_unlocked(
-                target.table,
-                target.row_id,
-                target.field,
-                target.kind,
-                target.epoch,
+                target,
                 manifest.version,
                 &before,
                 materialized,
@@ -379,17 +367,9 @@ impl EmbeddedStore {
         Ok(admitted)
     }
 
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the durable transition key and its before/after states must cross the transaction boundary together"
-    )]
     pub(super) fn merge_change_transition_write_unlocked(
         &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-        kind: crate::types::MergeFieldKind,
-        epoch: i64,
+        target: MergeChangeField<'_>,
         version: i64,
         before: &crate::field::MergeField,
         after: &crate::field::MergeField,
@@ -398,11 +378,18 @@ impl EmbeddedStore {
         if std::ptr::eq(before, after) {
             return Ok(false);
         }
-        let change = MergeChangeVersion::derive(before, after, kind, epoch, version, origin)?;
+        let change =
+            MergeChangeVersion::derive(before, after, target.kind, target.epoch, version, origin)?;
         if change.items.is_empty() {
             return Ok(false);
         }
-        self.merge_change_version_write_unlocked(table, row_id, field, kind, &change)?;
+        self.merge_change_version_write_unlocked(
+            target.table,
+            target.row_id,
+            target.field,
+            target.kind,
+            &change,
+        )?;
         Ok(true)
     }
 
@@ -1419,11 +1406,13 @@ mod tests {
         let field = MergeField::default();
         let wrote = store
             .merge_change_transition_write_unlocked(
-                "issues",
-                "one",
-                "body",
-                MergeFieldKind::Doc,
-                0,
+                MergeChangeField {
+                    table: "issues",
+                    row_id: "one",
+                    field: "body",
+                    kind: MergeFieldKind::Doc,
+                    epoch: 0,
+                },
                 9,
                 &field,
                 &field,

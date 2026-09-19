@@ -6,16 +6,25 @@ use super::{
     remote_cursor_key_encode, remote_doc_encode, remote_doc_id_encode,
     remote_member_projection_hash, result_disclosed_rows, result_disclosed_rows_from_paths,
     result_paths_encode, revision_checkpoint_blob_keys, row_to_id_mapping, sql, text_at,
-    text_value, validate_ident, ArchiveServerIds, AuthoritativeApplyResult, AuthoritativeRow,
-    BTreeMap, ColValue, CommitOptions, CommitResult, CommitSource, ControlFlow, DeleteIn, Digest,
-    EmbeddedStore, FxHashSet, IdMapping, IdMappingContent, MembershipRange, MergeChangeField,
-    OriginKind, PendingLocalEdit, ProjectionRemoteIdMapping, RecordOrder, RemoteMember,
+    text_value, validate_ident, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, BTreeMap,
+    ColValue, CommitOptions, CommitResult, CommitSource, ControlFlow, DeleteIn, Digest,
+    EmbeddedStore, FxHashSet, IdMapping, IdMappingContent, LocalEditBase, MembershipRange,
+    MergeChangeField, OriginKind, ProjectionRemoteIdMapping, RecordOrder, RemoteMember,
     RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSeedRecord,
     RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
     RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionStateDigest, TableDef,
     Value, WriteBatch, REMOTE_CURSOR_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX,
     REMOTE_PUSH_ENVELOPE_PREFIX_END, REMOTE_SEED_MIN_BATCH, REMOTE_SEED_PARAMETER_BUDGET,
 };
+
+/// What the retained result owning a subscription still discloses: the rows it keeps, the rows
+/// its previous version disclosed and this one no longer does, and its key.
+#[derive(Default)]
+pub(super) struct ResultDisclosure<'a> {
+    pub(super) retained: FxHashSet<RemoteMember>,
+    pub(super) released: FxHashSet<RemoteMember>,
+    pub(super) replacing_result_key: Option<&'a str>,
+}
 
 impl EmbeddedStore {
     pub(super) fn write_push_envelope_unlocked(
@@ -770,14 +779,10 @@ impl EmbeddedStore {
     }
 
     #[cfg(any(test, feature = "testkit"))]
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "testkit mirrors the owned binding cursor shape"
-    )]
     pub fn remote_cursor_write(
         &self,
         subscription: &str,
-        cursor: Option<String>,
+        cursor: Option<&str>,
         now_ms: i64,
     ) -> Result<(), StorageError> {
         let _guard = lock(&self.operation_lock);
@@ -788,11 +793,11 @@ impl EmbeddedStore {
                     text_value(&self.identity_key),
                     text_value(remote_cursor_key_encode(subscription)),
                     Value::from_i64(0),
-                    cursor.clone().map_or(Value::Null, text_value),
+                    cursor.map_or(Value::Null, text_value),
                     Value::from_i64(now_ms),
                 ],
             )?;
-            self.origin_remote_cursor_write_unlocked(subscription, cursor.as_deref(), None, now_ms)
+            self.origin_remote_cursor_write_unlocked(subscription, cursor, None, now_ms)
         })
     }
 
@@ -860,19 +865,18 @@ impl EmbeddedStore {
         let current_root_id = projection
             .as_ref()
             .and_then(|state| state.current_root_id.clone());
-        let base_root_id = dirty.base_root_id.or_else(|| current_root_id.clone());
-        let base_node_id = dirty.base_node_id;
+        let base_root_id = dirty.root_id.or_else(|| current_root_id.clone());
+        let base_node_id = dirty.node_id;
         let reroot = if retain {
             self.materialize_dirty_head_for_row_unlocked(table, local_id)?;
             self.archive_current_rev_unlocked(
                 table,
                 local_id,
-                ArchiveServerIds {
+                ArchivedRev {
                     server_rev_id: server_rev_id.map(str::to_owned),
-                    server_root_id: None,
-                    server_node_id: None,
                     base_root_id,
                     base_node_id,
+                    ..ArchivedRev::default()
                 },
                 now_ms,
             )?
@@ -1047,7 +1051,7 @@ impl EmbeddedStore {
             let existing = self.remote_doc_read_unlocked(&record.table, &local_id)?;
             let dirty_current = self.read_pending_local_edit_unlocked(&record.table, &local_id)?;
             let remote_matches_dirty_base = dirty_current.as_ref().is_some_and(|dirty| {
-                dirty.base_projection_hash.as_deref() == Some(record.plain_hash.as_str())
+                dirty.projection_hash.as_deref() == Some(record.plain_hash.as_str())
             });
             let order = if remote_matches_dirty_base {
                 RecordOrder::Stale
@@ -1142,22 +1146,18 @@ impl EmbeddedStore {
         &self,
         record: &AuthoritativeRow,
         local_id: &str,
-        dirty: PendingLocalEdit,
+        dirty: LocalEditBase,
         reroots: &mut Vec<crate::types::RetainedRevision>,
     ) -> Result<(), StorageError> {
         self.materialize_dirty_head_for_row_unlocked(&record.table, local_id)?;
-        let base_root_id = dirty
-            .base_root_id
-            .or_else(|| record.current_root_id.clone());
+        let base_root_id = dirty.root_id.or_else(|| record.current_root_id.clone());
         if let Some(archived_rev_id) = self.archive_current_rev_unlocked(
             &record.table,
             local_id,
-            ArchiveServerIds {
-                server_rev_id: None,
-                server_root_id: None,
-                server_node_id: None,
+            ArchivedRev {
                 base_root_id,
-                base_node_id: dirty.base_node_id,
+                base_node_id: dirty.node_id,
+                ..ArchivedRev::default()
             },
             record.received_time,
         )? {
@@ -1427,17 +1427,19 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn membership_snapshot_write_unlocked(
         &self,
         subscription: &str,
         members: &[RemoteMember],
-        retained: &FxHashSet<RemoteMember>,
-        released: &FxHashSet<RemoteMember>,
-        replacing_result_key: Option<&str>,
+        disclosure: &ResultDisclosure<'_>,
         now_ms: i64,
         projection: &mut AuthoritativeApplyResult,
     ) -> Result<usize, StorageError> {
+        let ResultDisclosure {
+            retained,
+            released,
+            replacing_result_key,
+        } = disclosure;
         let mut previous = FxHashSet::default();
         self.driver.run_rows(
             sql::projections::read_membership(),
@@ -1519,7 +1521,7 @@ impl EmbeddedStore {
         let result_edges = if exited.is_empty() {
             FxHashSet::default()
         } else {
-            self.result_edges_read_unlocked(replacing_result_key)?
+            self.result_edges_read_unlocked(*replacing_result_key)?
         };
         for exited in &exited {
             if retained.contains(exited)
@@ -1809,10 +1811,10 @@ impl EmbeddedStore {
             if let Some(archived_rev_id) = self.archive_current_rev_unlocked(
                 &member.table,
                 &local_id,
-                ArchiveServerIds {
-                    base_root_id: dirty.base_root_id.clone(),
-                    base_node_id: dirty.base_node_id,
-                    ..ArchiveServerIds::default()
+                ArchivedRev {
+                    base_root_id: dirty.root_id,
+                    base_node_id: dirty.node_id,
+                    ..ArchivedRev::default()
                 },
                 now_ms,
             )? {
@@ -2099,7 +2101,7 @@ impl EmbeddedStore {
             })
             .transpose()?;
         let retained = result_disclosed_rows(owning.as_ref())?;
-        let (released, replacing_result_key) = match owning.as_ref() {
+        let disclosure = match owning.as_ref() {
             Some(entry) => {
                 let previous = self
                     .result_read_unlocked(&entry.key)?
@@ -2107,22 +2109,21 @@ impl EmbeddedStore {
                     .map(|entry| result_disclosed_rows(Some(entry)))
                     .transpose()?
                     .unwrap_or_default();
-                (
-                    previous
-                        .difference(&retained)
-                        .cloned()
-                        .collect::<FxHashSet<_>>(),
-                    Some(entry.key.as_str()),
-                )
+                ResultDisclosure {
+                    released: previous.difference(&retained).cloned().collect(),
+                    retained,
+                    replacing_result_key: Some(entry.key.as_str()),
+                }
             }
-            None => (FxHashSet::default(), None),
+            None => ResultDisclosure {
+                retained,
+                ..ResultDisclosure::default()
+            },
         };
         let projection_deleted = self.membership_snapshot_write_unlocked(
             &pull.subscription,
             &pull.members,
-            &retained,
-            &released,
-            replacing_result_key,
+            &disclosure,
             pull.received_time,
             &mut projection,
         )?;
@@ -2220,9 +2221,7 @@ impl EmbeddedStore {
             let projection_deleted = self.membership_snapshot_write_unlocked(
                 subscription,
                 &[],
-                &FxHashSet::default(),
-                &FxHashSet::default(),
-                None,
+                &ResultDisclosure::default(),
                 now_ms,
                 &mut projection,
             )?;
@@ -2665,23 +2664,8 @@ impl EmbeddedStore {
                     "remote merge effects are not strictly ordered by append cursor".to_owned(),
                 ));
             }
-            let already_applied = self
-                .merge_effect_read_unlocked(
-                    &change.table,
-                    local_id,
-                    &change.field,
-                    &effect.effect_id,
-                )?
-                .is_some_and(|value| value.status == crate::types::MergeEffectStatus::Applied);
-            self.merge_remote_effect_write_unlocked(
-                &change.table,
-                local_id,
-                &change.field,
-                change.kind,
-                change.epoch,
-                effect,
-                now_ms,
-            )?;
+            let already_applied =
+                self.merge_remote_effect_write_unlocked(change, local_id, effect, now_ms)?;
             admit.push(!already_applied);
             *previous_cursor = Some(effect.cursor.as_str());
         }

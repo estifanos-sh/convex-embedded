@@ -143,7 +143,7 @@ fn large_subscription_cursor_and_candidate_upgrade_stay_within_native_budget() {
 
     let cursor_started = std::time::Instant::now();
     store
-        .remote_cursor_write("issues:large", Some("cursor:next".into()), 2)
+        .remote_cursor_write("issues:large", Some("cursor:next"), 2)
         .unwrap();
     let cursor_elapsed = cursor_started.elapsed();
     assert!(

@@ -35,7 +35,7 @@ pub enum RevLifecycle {
     Archived(ArchivedRev),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ArchivedRev {
     pub parent: String,
     pub server_rev_id: Option<String>,

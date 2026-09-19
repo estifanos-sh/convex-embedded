@@ -8,8 +8,10 @@
 //! their own lengths, so a checkpoint is exactly the groups it folds rather than a second encoding
 //! that could disagree with them.
 
+use std::cell::{Ref, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
+
+pub(crate) use merge::bytes::hex;
 
 use merge::{
     decode_group, encode_group,
@@ -48,7 +50,7 @@ pub struct MergeField {
     /// checkpoint nobody can verify.
     frames: Vec<Vec<u8>>,
     /// The engine is keyed by root kind so map and text reads cannot share incompatible state.
-    engine: std::cell::RefCell<Option<(MergeFieldKind, Engine)>>,
+    engine: RefCell<Option<(MergeFieldKind, Engine)>>,
 }
 
 impl std::fmt::Debug for MergeField {
@@ -386,10 +388,7 @@ impl MergeField {
     /// Only ever called with groups held: a field holding nothing reads as its kind's empty value
     /// without an engine at all.
     pub(crate) fn observation(&self, kind: MergeFieldKind) -> Result<JsonValue, StorageError> {
-        self.materialized(kind)?;
-        let slot = self.engine.borrow();
-        let (_, engine) = slot.as_ref().expect("engine installed above");
-        Ok(engine.observe())
+        Ok(self.materialized(kind)?.observe())
     }
 
     pub(crate) fn author_observation(
@@ -411,30 +410,37 @@ impl MergeField {
     /// Separate from [`Self::observation`] because a caller that only needs the merge state — the
     /// causal context an author commits to — would otherwise pay to materialize the whole value,
     /// which for text grows with the document and turns an edit into a linear read.
-    fn materialized(&self, kind: MergeFieldKind) -> Result<(), StorageError> {
-        let mut slot = self.engine.borrow_mut();
-        if matches!(slot.as_ref(), Some((cached, _)) if *cached == kind) {
-            return Ok(());
+    /// The engine reading this field as `kind`, built from the held groups on first use.
+    fn materialized(&self, kind: MergeFieldKind) -> Result<Ref<'_, Engine>, StorageError> {
+        {
+            let mut slot = self.engine.borrow_mut();
+            if !matches!(slot.as_ref(), Some((cached, _)) if *cached == kind) {
+                let epoch = self
+                    .groups
+                    .first()
+                    .map_or_else(|| "0".to_owned(), |group| group.epoch.clone());
+                let mut engine = Engine::new(&epoch, &[root_container(kind)])
+                    .map_err(|error| engine_error(&error))?;
+                for group in &self.groups {
+                    engine
+                        .deliver(group)
+                        .map_err(|error| engine_error(&error))?;
+                }
+                *slot = Some((kind, engine));
+            }
         }
-        let epoch = self
-            .groups
-            .first()
-            .map_or_else(|| "0".to_owned(), |group| group.epoch.clone());
-        let mut engine =
-            Engine::new(&epoch, &[root_container(kind)]).map_err(|error| engine_error(&error))?;
-        for group in &self.groups {
-            engine
-                .deliver(group)
-                .map_err(|error| engine_error(&error))?;
-        }
-        *slot = Some((kind, engine));
-        Ok(())
+        Ref::filter_map(self.engine.borrow(), |slot| {
+            slot.as_ref()
+                .filter(|(cached, _)| *cached == kind)
+                .map(|(_, engine)| engine)
+        })
+        .map_err(|_| StorageError::Unsatisfiable("merge engine was not installed".to_owned()))
     }
 
     /// Install the engine for `kind` on this field so every fork taken from it carries the
     /// engine along instead of replaying the groups; the cache calls this once per hydration.
     pub(crate) fn materialize(&self, kind: MergeFieldKind) -> Result<(), StorageError> {
-        self.materialized(kind)
+        self.materialized(kind).map(drop)
     }
 
     pub(crate) fn with_materialized_engine<T>(
@@ -442,10 +448,7 @@ impl MergeField {
         kind: MergeFieldKind,
         read: impl FnOnce(&Engine) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
-        self.materialized(kind)?;
-        let slot = self.engine.borrow();
-        let (_, engine) = slot.as_ref().expect("engine installed above");
-        read(engine)
+        read(&*self.materialized(kind)?)
     }
 
     pub(crate) fn validate_group(
@@ -496,7 +499,7 @@ impl MergeField {
                 ));
             }
         }
-        candidate.materialized(kind)
+        candidate.materialized(kind).map(drop)
     }
 
     /// Everything this field holds, as one comparable value.
@@ -781,14 +784,6 @@ pub(crate) fn empty_value(kind: MergeFieldKind) -> JsonValue {
         MergeFieldKind::Set => JsonValue::Array(Vec::new()),
         MergeFieldKind::Doc => JsonValue::Object(JsonMap::new()),
     }
-}
-
-pub(crate) fn hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(out, "{byte:02x}").expect("writing to a String cannot fail");
-    }
-    out
 }
 
 pub(crate) fn actor_id_bytes(actor_id: &str) -> Option<[u8; 16]> {

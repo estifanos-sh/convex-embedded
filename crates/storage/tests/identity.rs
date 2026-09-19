@@ -169,9 +169,11 @@ fn corrupt_cached_identity_fails_closed() {
         .unwrap();
         store.setup(&schema()).unwrap();
         store.identity_write("accepted", Some("{}")).unwrap();
-        store.execute_sql_for_test(
-            "UPDATE __embedded_meta SET value = 'not-json' WHERE identity_key = 'browser-storage' AND key = 'identity_state'",
-        );
+        store
+            .execute_sql_for_test(
+                "UPDATE __embedded_meta SET value = 'not-json' WHERE identity_key = 'browser-storage' AND key = 'identity_state'",
+            )
+            .unwrap();
         store.wal_write().unwrap();
     }
 

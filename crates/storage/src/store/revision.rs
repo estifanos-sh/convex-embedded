@@ -1,7 +1,7 @@
 use super::{
     blob_at, int_at, lock, origin_key, rev_lifecycle_at, row_to_rev_state, sql, text_at,
-    text_value, ArchiveServerIds, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    EmbeddedStore, FxHashSet, OriginKind, PendingLocalEdit, RevKey, RevState, RowKey, StorageError,
+    text_value, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
+    EmbeddedStore, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey, StorageError,
     Value, WriteBatch,
 };
 
@@ -98,7 +98,7 @@ impl EmbeddedStore {
         &self,
         table: &str,
         local_id: &str,
-        server_ids: ArchiveServerIds,
+        archived: ArchivedRev,
         now_ms: i64,
     ) -> Result<Option<String>, StorageError> {
         let current_key = RevKey {
@@ -120,13 +120,9 @@ impl EmbeddedStore {
                 },
                 snapshot: current.snapshot,
                 frontier: current.frontier,
-                lifecycle: crate::types::RevLifecycle::Archived(crate::types::ArchivedRev {
+                lifecycle: crate::types::RevLifecycle::Archived(ArchivedRev {
                     parent: current.key.rev_id,
-                    server_rev_id: server_ids.server_rev_id,
-                    server_root_id: server_ids.server_root_id,
-                    server_node_id: server_ids.server_node_id,
-                    base_root_id: server_ids.base_root_id,
-                    base_node_id: server_ids.base_node_id,
+                    ..archived
                 }),
                 updated_time: now_ms,
             },
@@ -149,7 +145,7 @@ impl EmbeddedStore {
             if let Some(archived_rev_id) = self.archive_current_rev_unlocked(
                 &record.table,
                 stale_id,
-                ArchiveServerIds::default(),
+                ArchivedRev::default(),
                 record.received_time,
             )? {
                 reroots.push(crate::types::RetainedRevision {
@@ -231,12 +227,12 @@ impl EmbeddedStore {
         &self,
         table: &str,
         document_id: &str,
-    ) -> Result<Option<PendingLocalEdit>, StorageError> {
+    ) -> Result<Option<LocalEditBase>, StorageError> {
         let head = self.read_dirty_head_unlocked(table, document_id)?;
-        Ok(head.map(|head| PendingLocalEdit {
-            base_root_id: head.base_root_id,
-            base_node_id: head.base_node_id,
-            base_projection_hash: head.base_projection_hash,
+        Ok(head.map(|head| LocalEditBase {
+            root_id: head.base_root_id,
+            node_id: head.base_node_id,
+            projection_hash: head.base_projection_hash,
         }))
     }
 

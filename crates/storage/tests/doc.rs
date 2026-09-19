@@ -434,7 +434,9 @@ fn setup_detects_missing_index_columns_without_mutating_the_store() {
         }]),
     );
 
-    store.execute_sql_for_test("ALTER TABLE doc__documents RENAME COLUMN idx_slug TO idx_wrong");
+    store
+        .execute_sql_for_test("ALTER TABLE doc__documents RENAME COLUMN idx_slug TO idx_wrong")
+        .unwrap();
 
     assert!(matches!(
         store.setup(&schema),
@@ -452,7 +454,9 @@ fn setup_detects_a_missing_physical_doc_table_without_recreating_it() {
         EmbeddedStore::open(tmp_path("rs_schema_missing_table.db").to_str().unwrap()).unwrap();
     let schema = current_document_schema();
     store.setup(&schema).unwrap();
-    store.execute_sql_for_test("DROP TABLE doc__documents");
+    store
+        .execute_sql_for_test("DROP TABLE doc__documents")
+        .unwrap();
 
     assert!(matches!(
         store.setup(&schema),

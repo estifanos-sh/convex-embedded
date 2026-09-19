@@ -20,9 +20,9 @@ use crate::sql::documents::{
 };
 use crate::sql::{DEFAULT_READ_PAGE, READ_CAP};
 use crate::types::{
-    origin_decode, origin_encode, AuthoritativeApplyResult, AuthoritativeRow, ColValue,
-    CommitMutation, CommitOptions, CommitResult, CommitSource, CountSpec, DeleteIn, DeleteResult,
-    DirtyHeadDebug, DocWrite, FileMetadata, FileStore, IdMapping, IdMappingContent,
+    origin_decode, origin_encode, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow,
+    ColValue, CommitMutation, CommitOptions, CommitResult, CommitSource, CountSpec, DeleteIn,
+    DeleteResult, DirtyHeadDebug, DocWrite, FileMetadata, FileStore, IdMapping, IdMappingContent,
     MembershipRange, MergeOp, MergeOperation, MigrationCandidate, MigrationStep, MutationCall,
     MutationRecord, MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord, Page,
     PendingUpload, ReadSpec, RemoteMember, RemotePageWrite, RemotePageWriteResult, RemotePending,
@@ -568,15 +568,9 @@ pub(crate) fn merge_writer_record_encode(
         actor,
         next_counter,
     });
-    let checksum = u32::from_be_bytes(
-        encoded[MERGE_WRITER_RECORD_BYTES..]
-            .try_into()
-            .expect("writer checksum has four bytes"),
-    );
-    (
-        encoded[..MERGE_WRITER_RECORD_BYTES].to_vec(),
-        format!("{checksum:08x}"),
-    )
+    let [record @ .., c0, c1, c2, c3] = encoded;
+    let checksum = u32::from_be_bytes([c0, c1, c2, c3]);
+    (record.to_vec(), format!("{checksum:08x}"))
 }
 
 fn merge_intent_needs_writer(intent: &crate::types::MergeRepositoryIntentKind) -> bool {
@@ -606,16 +600,6 @@ struct InitialMergeValue {
     field: String,
     kind: crate::types::MergeFieldKind,
     value: serde_json::Value,
-}
-
-#[allow(clippy::struct_field_names)]
-#[derive(Default)]
-struct ArchiveServerIds {
-    server_rev_id: Option<String>,
-    server_root_id: Option<String>,
-    server_node_id: Option<String>,
-    base_root_id: Option<String>,
-    base_node_id: Option<String>,
 }
 
 struct DirtyHead {
@@ -654,14 +638,11 @@ impl SubscriptionStateDigest {
     }
 }
 
-#[allow(
-    clippy::struct_field_names,
-    reason = "the base prefix distinguishes server-confirmed state from the visible local edit"
-)]
-struct PendingLocalEdit {
-    base_root_id: Option<String>,
-    base_node_id: Option<String>,
-    base_projection_hash: Option<String>,
+/// The server-confirmed state a visible local edit was made on.
+struct LocalEditBase {
+    root_id: Option<String>,
+    node_id: Option<String>,
+    projection_hash: Option<String>,
 }
 
 struct RemoteSeedRecord {

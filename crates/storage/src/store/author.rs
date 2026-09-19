@@ -29,33 +29,6 @@ impl EmbeddedStore {
         } else {
             None
         };
-        self.merge_field_intent_write_unlocked(
-            table,
-            id,
-            field,
-            kind,
-            op,
-            replica_id,
-            now_ms,
-            seed.as_ref(),
-        )
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "the parameters are the complete identity and causal state of one merge field write"
-    )]
-    pub(super) fn merge_field_intent_write_unlocked(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-        kind: crate::types::MergeFieldKind,
-        op: &MergeOperation,
-        replica_id: [u8; 16],
-        now_ms: i64,
-        seed: Option<&serde_json::Value>,
-    ) -> Result<Vec<u8>, StorageError> {
         let intent = (kind != crate::types::MergeFieldKind::Doc)
             .then_some(seed)
             .flatten()
@@ -63,7 +36,7 @@ impl EmbeddedStore {
                 || crate::types::MergeRepositoryIntentKind::Operation(op.clone()),
                 |seed| crate::types::MergeRepositoryIntentKind::SeededOperation {
                     operation: op.clone(),
-                    seed: seed.clone(),
+                    seed,
                 },
             );
         let request = crate::types::MergeRepositoryIntent {
@@ -366,11 +339,10 @@ impl EmbeddedStore {
             created_time: request.created_time,
         };
         let mut draft = self.merge_field_author_open_unlocked(field)?;
-        draft
-            .authority
-            .as_mut()
-            .expect("field author open retains store authority")
-            .publication = Some(publication);
+        let authority = draft.authority.as_mut().ok_or_else(|| {
+            StorageError::Unsatisfiable("merge draft capsule has no store authority".to_owned())
+        })?;
+        authority.publication = Some(publication);
         Ok(draft)
     }
 

@@ -5,13 +5,11 @@
 //! what it received: there is one encoding of a group, and the bytes a device hashed are the bytes
 //! every other device merges.
 
-use std::fmt::Write as _;
-
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
 use crate::error::StorageError;
-use crate::field::state::{actor_id_bytes, empty_value, scalar_bytes, MergeField, SEED_ACTOR};
+use crate::field::state::{actor_id_bytes, empty_value, hex, scalar_bytes, MergeField, SEED_ACTOR};
 use crate::types::{
     MergeCheckpoint, MergeEffectRecord, MergeEffectStatus, MergeFieldKind, MergeFieldManifest,
     MergeOperation, MergeRepositoryIntentKind,
@@ -38,7 +36,7 @@ pub(crate) fn hydrate_field(
     let mut bytes = 0usize;
     let mut field = MergeField::default();
     if let Some(checkpoint) = checkpoint {
-        if digest_hex(&Sha256::digest(&checkpoint.bytes)) != checkpoint.hash {
+        if hex(&Sha256::digest(&checkpoint.bytes)) != checkpoint.hash {
             return Err(StorageError::Unsatisfiable(
                 "merge checkpoint hash mismatch".to_owned(),
             ));
@@ -52,7 +50,7 @@ pub(crate) fn hydrate_field(
     for effect in effects {
         if effect.kind != manifest.kind
             || effect.epoch != manifest.epoch
-            || digest_hex(&Sha256::digest(&effect.payload)) != effect.hash
+            || hex(&Sha256::digest(&effect.payload)) != effect.hash
         {
             return Err(StorageError::Unsatisfiable(
                 "merge hydration effect metadata is invalid".to_owned(),
@@ -95,14 +93,6 @@ pub(crate) fn hydrate_field(
         field.admit(&effect.payload)?;
     }
     Ok(field)
-}
-
-fn digest_hex(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(out, "{byte:02x}").expect("writing to String cannot fail");
-    }
-    out
 }
 
 /// One canonical JSON value as the engine's value model.
@@ -437,7 +427,7 @@ pub(crate) fn update_actor(update: &[u8]) -> Result<String, StorageError> {
         let group = merge::decode_group(frame).map_err(|error| {
             StorageError::Unsatisfiable(format!("merge group is not canonical: {error:?}"))
         })?;
-        if group.actor_id == crate::field::state::hex(&SEED_ACTOR) {
+        if group.actor_id == hex(&SEED_ACTOR) {
             return Err(StorageError::Unsatisfiable(
                 "an authored group cannot use the reserved seed actor".to_owned(),
             ));

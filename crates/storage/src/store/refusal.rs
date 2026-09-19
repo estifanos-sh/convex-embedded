@@ -399,7 +399,10 @@ impl EmbeddedStore {
                 .max_by(|left, right| left.1.token.bytes.cmp(&right.1.token.bytes))
                 .map(|(group, _)| *group)
                 .ok_or_else(|| StorageError::Unsatisfiable("cyclic merge refusal graph".into()))?;
-            ordered.push(groups.remove(&next).expect("selected retained refusal"));
+            let group = groups.remove(&next).ok_or_else(|| {
+                StorageError::Unsatisfiable("selected merge refusal is not retained".into())
+            })?;
+            ordered.push(group);
         }
         Ok(ordered)
     }
