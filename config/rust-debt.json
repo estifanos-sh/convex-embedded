@@ -1,18 +1,11 @@
 {
   "crates/merge/src/author.rs": {
-    "clone": 32,
-    "waiver": 1,
-    "longFn": 1,
-    "cast": 1,
-    "unwrap": 6
+    "clone": 2
   },
   "crates/merge/src/bytes.rs": {
-    "cast": 1,
-    "unwrap": 1
+    "cast": 1
   },
   "crates/merge/src/change.rs": {
-    "waiver": 1,
-    "longFn": 1,
     "unwrap": 1
   },
   "crates/merge/src/checkpoint.rs": {
@@ -24,8 +17,8 @@
     "unwrap": 7
   },
   "crates/merge/src/engine.rs": {
-    "clone": 6,
-    "unwrap": 2
+    "clone": 5,
+    "unwrap": 1
   },
   "crates/merge/src/engine/bind.rs": {
     "clone": 7
@@ -38,41 +31,30 @@
     "unwrap": 1
   },
   "crates/merge/src/engine/fold.rs": {
-    "clone": 14,
-    "cast": 1,
-    "unwrap": 3
+    "clone": 12,
+    "cast": 1
   },
   "crates/merge/src/engine/sequence.rs": {
     "clone": 4
   },
   "crates/merge/src/engine/state.rs": {
-    "clone": 18,
-    "unwrap": 1
+    "clone": 18
   },
   "crates/merge/src/engine/text.rs": {
     "clone": 19,
-    "unwrap": 3
+    "unwrap": 1
   },
   "crates/merge/src/engine/tree.rs": {
-    "clone": 3,
-    "unwrap": 3
+    "clone": 3
   },
   "crates/merge/src/engine/view.rs": {
-    "clone": 12,
-    "unwrap": 3
+    "clone": 11
   },
   "crates/merge/src/hashing.rs": {
     "unwrap": 1
   },
-  "crates/merge/src/identity.rs": {
-    "unwrap": 2
-  },
   "crates/merge/src/wire.rs": {
-    "clone": 5,
-    "waiver": 1,
-    "longFn": 1,
-    "cast": 6,
-    "unwrap": 2
+    "clone": 5
   },
   "crates/mobile/src/convert.rs": {
     "cast": 1
@@ -197,7 +179,7 @@
     "unwrap": 2
   },
   "crates/storage/src/field/read.rs": {
-    "clone": 6,
+    "clone": 3,
     "waiver": 2,
     "longFn": 2,
     "cast": 4
