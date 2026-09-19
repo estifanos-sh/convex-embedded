@@ -14,7 +14,8 @@ import { badge, time } from "../dom";
 import { jsonViewer } from "../json";
 import { createViewSnapshot } from "../signal";
 
-type Filter = "all" | "ticks" | "errors";
+const FILTERS = ["all", "ticks", "errors"] as const;
+type Filter = (typeof FILTERS)[number];
 
 export function ReplicationTab(props: { source: EmbeddedDevtoolsSource }) {
   const snapshot = createViewSnapshot(props.source, "replication");
@@ -39,7 +40,7 @@ export function ReplicationTab(props: { source: EmbeddedDevtoolsSource }) {
     <section class="ce-page">
       <div class="ce-toolbar">
         <div class="ce-segmented">
-          <For each={["all", "ticks", "errors"] as Filter[]}>
+          <For each={FILTERS}>
             {(item) => (
               <button
                 class="ce-segment"

@@ -80,6 +80,6 @@ function EmbeddedDevtoolsApp(props: { source: EmbeddedDevtoolsSource }) {
 const ACTIVE_KEY = "convex-embedded-devtools-tab";
 
 function readActive(): EmbeddedDevtoolsView {
-  const stored = localStorage.getItem(ACTIVE_KEY) as EmbeddedDevtoolsView | null;
-  return stored && tabs.some((tab) => tab.id === stored) ? stored : "data";
+  const stored = localStorage.getItem(ACTIVE_KEY);
+  return tabs.find((tab) => tab.id === stored)?.id ?? "data";
 }

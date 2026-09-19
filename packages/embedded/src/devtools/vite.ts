@@ -3,21 +3,24 @@ import path from "node:path";
 
 import { devtools, type TanStackDevtoolsViteConfig } from "@tanstack/devtools-vite";
 
+import { record } from "../lib/record";
 import { EMBEDDED_DEVTOOLS_SINK_PATH } from "./sink";
 
 /**
- * Minimal Vite plugin shape returned by the embedded devtools adapter.
- *
- * @remarks The concrete plugin is intentionally structural so callers do not need Vite's type
- * package merely to compose a config.
+ * The diagnostic sink's plugin, structural so a caller composes a config without Vite's own
+ * type package.
  */
 export interface EmbeddedDevtoolsVitePlugin {
+  apply: "serve";
   name: string;
-  [key: string]: unknown;
+  configureServer(server: DevServerLike): void;
 }
 
-/** One plugin or a plugin array, matching Vite's accepted plugin return shape. */
-export type EmbeddedDevtoolsVitePlugins = EmbeddedDevtoolsVitePlugin | EmbeddedDevtoolsVitePlugin[];
+/** The TanStack panel's plugins and the sink; Vite flattens the nested list. */
+export type EmbeddedDevtoolsVitePlugins = readonly [
+  panel: ReturnType<typeof devtools>,
+  sink: EmbeddedDevtoolsVitePlugin,
+];
 
 const DEFAULT_SINK_FILE = ".convex-embedded/devtools.jsonl";
 
@@ -37,7 +40,7 @@ export interface EmbeddedDevtoolsSinkFileOptions {
   file?: string;
 }
 
-interface DevServerLike {
+export interface DevServerLike {
   config?: { root?: string };
   middlewares: {
     use: (
@@ -65,11 +68,7 @@ export function embeddedDevtools(
   config: EmbeddedDevtoolsSinkFileOptions & TanStackDevtoolsViteConfig = {},
 ): EmbeddedDevtoolsVitePlugins {
   const { file, ...shellConfig } = config;
-  const shell = devtools({
-    removeDevtoolsOnBuild: true,
-    ...shellConfig,
-  }) as unknown as EmbeddedDevtoolsVitePlugins;
-  return [...(Array.isArray(shell) ? shell : [shell]), embeddedDevtoolsSink(file)];
+  return [devtools({ removeDevtoolsOnBuild: true, ...shellConfig }), embeddedDevtoolsSink(file)];
 }
 
 function embeddedDevtoolsSink(file?: string): EmbeddedDevtoolsVitePlugin {
@@ -117,9 +116,9 @@ function embeddedDevtoolsSink(file?: string): EmbeddedDevtoolsVitePlugin {
             res.end();
             return;
           }
-          const envelope = (batch ?? {}) as { events?: unknown; session?: unknown };
-          const events = Array.isArray(envelope.events) ? envelope.events : [];
-          const session = typeof envelope.session === "string" ? envelope.session : "unknown";
+          const envelope = record(batch);
+          const events = Array.isArray(envelope?.events) ? envelope.events : [];
+          const session = typeof envelope?.session === "string" ? envelope.session : "unknown";
           if (events.length > 0) {
             write(
               `${events

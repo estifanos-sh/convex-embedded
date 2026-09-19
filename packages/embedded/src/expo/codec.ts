@@ -41,24 +41,30 @@ function hasKeys(value: object, expected: string[]): boolean {
   return keys.length === expected.length && expected.every((key) => keys.includes(key));
 }
 
+/** The native envelope, when the binding answered with exactly the shape the bridge contract names. */
+function envelope(value: unknown): NativeResponse | undefined {
+  const response = record(value);
+  if (response === undefined) return undefined;
+  if (!hasKeys(response, ["ok", "json", "buffers", "error", "bridgeContractId"])) return undefined;
+  const { ok, json, buffers, error, bridgeContractId } = response;
+  if (bridgeContractId !== CURRENT_MOBILE_BRIDGE_CONTRACT_ID) return undefined;
+  if (typeof ok !== "boolean" || typeof json !== "string" || !Array.isArray(buffers)) {
+    return undefined;
+  }
+  const bytes = buffers.flatMap((buffer) => (buffer instanceof Uint8Array ? [buffer] : []));
+  if (bytes.length !== buffers.length) return undefined;
+  if (error === null) return { ok, json, buffers: bytes, error: null, bridgeContractId };
+  const failure = record(error);
+  const code = failure?.code;
+  const message = failure?.message;
+  if (failure === undefined || !hasKeys(failure, ["code", "message"])) return undefined;
+  if (typeof code !== "string" || typeof message !== "string") return undefined;
+  return { ok, json, buffers: bytes, error: { code, message }, bridgeContractId };
+}
+
 export function decodeResponse<T>(bytes: Uint8Array): T {
-  const response = decodeMessage(bytes) as NativeResponse;
-  if (
-    !response ||
-    typeof response !== "object" ||
-    !hasKeys(response, ["ok", "json", "buffers", "error", "bridgeContractId"]) ||
-    response.bridgeContractId !== CURRENT_MOBILE_BRIDGE_CONTRACT_ID ||
-    typeof response.ok !== "boolean" ||
-    typeof response.json !== "string" ||
-    !Array.isArray(response.buffers) ||
-    !response.buffers.every((buffer) => buffer instanceof Uint8Array) ||
-    (response.error !== null &&
-      (!response.error ||
-        typeof response.error !== "object" ||
-        !hasKeys(response.error, ["code", "message"]) ||
-        typeof response.error.code !== "string" ||
-        typeof response.error.message !== "string"))
-  ) {
+  const response = envelope(decodeMessage(bytes));
+  if (response === undefined) {
     throw new Error("Convex Embedded native binding returned an invalid response envelope.");
   }
   if (!response.ok) {
@@ -66,7 +72,8 @@ export function decodeResponse<T>(bytes: Uint8Array): T {
     const message = response.error?.message ?? "Native operation failed.";
     throw new Error(`[convex-embedded:${code}] ${message}`);
   }
-  const parsed = JSON.parse(response.json) as unknown;
+  const parsed: unknown = JSON.parse(response.json);
+  // The FFI boundary: the caller names the shape the native operation it invoked answers with.
   return join(parsed, response.buffers) as T;
 }
 

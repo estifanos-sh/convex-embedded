@@ -413,7 +413,7 @@ function stringifyPrefill(fn: EmbeddedDevtoolsFunction): string {
 
 function readCollapsed(): Set<string> {
   try {
-    const value = JSON.parse(localStorage.getItem(FUNCTION_COLLAPSED_KEY) ?? "[]") as unknown;
+    const value: unknown = JSON.parse(localStorage.getItem(FUNCTION_COLLAPSED_KEY) ?? "[]");
     return new Set(Array.isArray(value) ? value.filter((entry) => typeof entry === "string") : []);
   } catch {
     return new Set();

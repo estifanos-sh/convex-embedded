@@ -43,6 +43,10 @@ export const EMBEDDED_ERROR_CODES = {
  */
 export type EmbeddedErrorCode = keyof typeof EMBEDDED_ERROR_CODES;
 
+/** The error code a marker names, or `undefined`. */
+export const embeddedErrorCode = (marker: unknown): EmbeddedErrorCode | undefined =>
+  Object.keys(EMBEDDED_ERROR_CODES).find((code): code is EmbeddedErrorCode => code === marker);
+
 export const EMBEDDED_RESIDUAL_ERROR_CODES = [
   "EMBEDDED_RUNTIME",
   "EMBEDDED_REPLICATION",
@@ -113,9 +117,8 @@ export class EmbeddedError extends Error {
 export function storageError(error: unknown): Error {
   const message = errorMessage(error);
   const marker = /\[convex-embedded:([A-Z_]+)\]/.exec(message)?.[1];
-  if (marker !== undefined && marker in EMBEDDED_ERROR_CODES) {
-    return new EmbeddedError(marker as EmbeddedErrorCode, message, { cause: error });
-  }
+  const code = embeddedErrorCode(marker);
+  if (code !== undefined) return new EmbeddedError(code, message, { cause: error });
   return error instanceof Error ? error : new EmbeddedError("EMBEDDED_STORAGE", message);
 }
 

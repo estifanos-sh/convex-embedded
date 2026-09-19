@@ -4,18 +4,19 @@ interface CryptoProvider {
   randomUUID(): string;
 }
 
+/** What a host may already provide: Hermes ships a partial Web Crypto, Node and browsers all of it. */
+interface PartialCrypto {
+  getRandomValues?: Crypto["getRandomValues"];
+  randomUUID?: Crypto["randomUUID"];
+  subtle?: { digest?: SubtleCrypto["digest"] };
+}
+
 interface CryptoTarget {
-  crypto?: Crypto;
+  crypto?: PartialCrypto;
 }
 
 export function installExpoCrypto(target: CryptoTarget, provider: CryptoProvider): void {
-  const current = target.crypto as unknown as
-    | {
-        getRandomValues?: Crypto["getRandomValues"];
-        randomUUID?: Crypto["randomUUID"];
-        subtle?: { digest?: SubtleCrypto["digest"] };
-      }
-    | undefined;
+  const current = target.crypto;
   const getRandomValues =
     current?.getRandomValues?.bind(current) ??
     (<T extends ArrayBufferView>(value: T): T => {
@@ -42,7 +43,7 @@ export function installExpoCrypto(target: CryptoTarget, provider: CryptoProvider
   } else if (!current.subtle.digest) {
     define(current.subtle, "digest", digest);
   }
-  if (!current) define(target, "crypto", installed as Crypto);
+  if (!current) define(target, "crypto", installed);
 }
 
 function define(target: object, property: PropertyKey, value: unknown): void {

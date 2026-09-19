@@ -1,6 +1,7 @@
 import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
+import { record } from "../lib/record";
 import { EmbeddedClient, validateLoadedSetupIdentity } from "../runtime/client";
 import { localGraphHash, localReferenceName } from "../local/internal";
 import { openExpoStore } from "./store";
@@ -91,9 +92,9 @@ async function localModuleMetadata(moduleLoaders: Record<string, () => Promise<u
 }> {
   const setupIdentities: Record<string, string> = {};
   for (const load of Object.values(moduleLoaders)) {
-    const module = await load();
-    if (typeof module !== "object" || module === null) continue;
-    for (const value of Object.values(module as Record<string, unknown>)) {
+    const module = record(await load());
+    if (module === undefined) continue;
+    for (const value of Object.values(module)) {
       const reference = localReferenceName(value);
       const graphHash = localGraphHash(value);
       if (reference !== undefined && graphHash !== undefined) {

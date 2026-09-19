@@ -31,7 +31,8 @@ export function MergeTab(props: { source: EmbeddedDevtoolsSource }) {
 
   createEffect(() => {
     if (!fields().some((entry) => key(entry) === selected())) {
-      setSelected(fields()[0] === undefined ? "" : key(fields()[0]!));
+      const [first] = fields();
+      setSelected(first === undefined ? "" : key(first));
     }
   });
 

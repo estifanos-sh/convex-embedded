@@ -18,7 +18,7 @@ export function splitHandle(options: SplitHandleOptions): HTMLElement {
     className: "ce-split-handle",
     on: {
       dblclick: () => options.reset(),
-      pointerdown: (event) => handleSplitPointerDown(event as PointerEvent, options),
+      pointerdown: (event) => handleSplitPointerDown(event, options),
     },
   });
   handle.type = "button";
@@ -40,9 +40,10 @@ export function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-export function handleSplitPointerDown(event: PointerEvent, options: SplitHandleOptions): void {
+export function handleSplitPointerDown(event: Event, options: SplitHandleOptions): void {
+  const target = event.currentTarget;
+  if (!(event instanceof PointerEvent) || !(target instanceof HTMLElement)) return;
   event.preventDefault();
-  const target = event.currentTarget as HTMLElement;
   target.setPointerCapture(event.pointerId);
   const startX = event.clientX;
   const start = options.read();

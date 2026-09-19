@@ -67,6 +67,8 @@ export async function resultCacheKey(key: ResultKey): Promise<string> {
 }
 
 export function canonicalJson(value: unknown): string {
+  // Callers hand over arguments and rows already validated as Convex values; convexToJson throws
+  // on anything else, so the claim is checked at runtime.
   return JSON.stringify(sortJson(convexToJson(value as never)));
 }
 

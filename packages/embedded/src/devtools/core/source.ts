@@ -1,3 +1,4 @@
+import { record } from "../../lib/record";
 import { errorMessage, reportListenerError } from "../../lib/error";
 import { deferred, type Deferred } from "../../lib/promise";
 import type { EmbeddedClient } from "../../runtime/client";
@@ -100,12 +101,14 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     table: string,
     options: { cursor?: string | null; limit?: number } = {},
   ): Promise<RunnerDevtoolsRows> {
-    return (await this.bridge.runtime({
+    const rows = await this.bridge.runtime({
       cursor: options.cursor ?? null,
       kind: "listRows",
       limit: options.limit,
       table,
-    })) as RunnerDevtoolsRows;
+    });
+    // The bridge answers across the worker boundary as `unknown`; the runner built this shape.
+    return rows as RunnerDevtoolsRows;
   }
 
   async runFunction(input: EmbeddedDevtoolsRunFunctionInput): Promise<unknown> {
@@ -232,6 +235,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
       .runtime({ kind: "snapshot" })
       .then((snapshot) => {
         if (generation !== this.runtimeGeneration) return;
+        // As above: the runner built the snapshot the bridge relays.
         this.runtime = snapshot as RunnerDevtoolsSnapshot;
         this.merge = mergeView(this.runtime.merge);
         this.runtimeError = null;
@@ -306,13 +310,14 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
       .runtime({ kind: "tableCounts", tables })
       .then((result) => {
         if (this.disposed || generation !== this.runtimeGeneration) return;
-        const counts = result as Record<string, number>;
+        const counts = record(result) ?? {};
         if (this.runtime) {
           this.runtime = {
             ...this.runtime,
-            data: this.runtime.data.map((table) =>
-              counts[table.name] === undefined ? table : { ...table, rowCount: counts[table.name] },
-            ),
+            data: this.runtime.data.map((table) => {
+              const rowCount = counts[table.name];
+              return typeof rowCount === "number" ? { ...table, rowCount } : table;
+            }),
           };
         }
         this.queueView("data");

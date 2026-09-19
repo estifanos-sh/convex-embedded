@@ -13,19 +13,12 @@ type Handler = (
 ) => void;
 
 function mountSink(root: string, file?: string): (method: string, body?: string) => number {
-  const plugins = embeddedDevtools({ file });
-  const sink = (Array.isArray(plugins) ? plugins : [plugins]).find(
-    (plugin) => plugin.name === "convex-embedded:devtools-sink",
-  );
-  if (!sink) throw new Error("Expected the devtools sink plugin.");
+  const [, sink] = embeddedDevtools({ file });
+  expect(sink.name).toBe("convex-embedded:devtools-sink");
 
   let mounted = "";
   let handler: Handler | undefined;
-  const configureServer = sink.configureServer as (server: {
-    config: { root: string };
-    middlewares: { use: (at: string, fn: Handler) => void };
-  }) => void;
-  configureServer({
+  sink.configureServer({
     config: { root },
     middlewares: {
       use(at, fn) {

@@ -21,7 +21,7 @@ export function el<K extends keyof HTMLElementTagNameMap>(
     if (value !== undefined) node.dataset[key] = String(value);
   }
   for (const [event, handler] of Object.entries(options.on ?? {})) {
-    node.addEventListener(event, handler as EventListener);
+    if (handler !== undefined) node.addEventListener(event, handler);
   }
   append(node, children);
   return node;
