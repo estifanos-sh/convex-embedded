@@ -515,7 +515,7 @@
     "nonNull": 1
   },
   "packages/embedded/tests/testkit/native.ts": {
-    "as": 1
+    "as": 2
   },
   "packages/embedded/tests/testkit/registered.ts": {
     "as": 2
@@ -588,10 +588,7 @@
     "as": 15
   },
   "packages/embedded/tests/unit/field-backend.ts": {
-    "any": 1,
-    "nonNull": 10,
-    "asNever": 40,
-    "as": 15
+    "nonNull": 7
   },
   "packages/embedded/tests/unit/fields.ts": {
     "nonNull": 5,

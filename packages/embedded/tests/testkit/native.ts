@@ -24,9 +24,13 @@ interface NativeStoreOptions {
  * Production opens carry the client's fixed selector and default identity keys, so
  * `openArtifactStore` takes neither. A storage test drives the binding itself and chooses both.
  */
-/** An adapter over a partial binding: each test supplies only the methods it exercises. */
-export const adapter = (inner: Partial<StoreBinding & NativeFieldSurface>): StoreAdapter =>
+/** An adapter over a partial binding or native surface: each test supplies what it exercises. */
+export const adapter = (inner: Partial<StoreBinding> | Partial<NativeFieldSurface>): StoreAdapter =>
   new StoreAdapter(inner as StoreBinding);
+
+/** A native merge surface a test fakes piecemeal: only the methods the test exercises. */
+export const surface = (partial: Partial<NativeFieldSurface>): NativeFieldSurface =>
+  partial as NativeFieldSurface;
 
 /** The native merge surface a store exposes; a store without one fails the test here. */
 export function native(store: StoreAdapter): NativeFieldSurface {

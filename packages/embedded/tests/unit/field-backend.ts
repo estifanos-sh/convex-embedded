@@ -1,21 +1,20 @@
 import { readFileSync } from "node:fs";
 
+import { makeFunctionReference } from "convex/server";
 import { expect, test, vi } from "vitest";
 
 import { bindField, type FieldStatus } from "../../src/merge/binding";
 import { openDocument, openNativeFieldBackend } from "../../src/runtime/field";
 import type { DiagnosticEvent } from "../../src/runtime/events";
-import { StoreAdapter } from "../../src/storage/binding";
+import { adapter, native, surface } from "../testkit/native";
+import { at, bytes, first, forged } from "../testkit/value";
 
-const contract = JSON.parse(
+const contract: unknown = JSON.parse(
   readFileSync(
     new URL("../../../../protocol/merge/binding/materialized-read.json", import.meta.url),
     "utf8",
   ),
-) as {
-  bounds: { maximumPageItems: number };
-  selectorShapes: { textMarkGetAndList: string[] };
-};
+);
 
 const token = (byte: number, key = `token-${byte}`) => ({
   bytes: Uint8Array.of(byte).buffer,
@@ -42,20 +41,20 @@ test("document fields apply an authored group through the replicated mutation bo
     result: null,
     update: Uint8Array.of(6, 7),
   }));
-  const capability = {} as never;
-  const apply = {} as never;
+  const capability = makeFunctionReference<"query">("documents:capability");
+  const apply = makeFunctionReference<"mutation">("documents:apply");
   const release = vi.fn();
   const watchQuery = vi.fn(() => ({ onUpdate: () => release }));
   const field = await openDocument(
-    { mutation, query, watchQuery } as never,
+    { mutation, query, watchQuery },
     { apply, args: { id: "documents:1" }, capability },
     async (resolved, commit) =>
       await openNativeFieldBackend(
-        {
+        surface({
           mergeFieldAuthorExecute: execute,
           mergeManifestRead: vi.fn(async () => ({ epoch: 1n })),
           mergeMaterializedRead: vi.fn(),
-        } as never,
+        }),
         resolved,
         commit,
       ),
@@ -79,10 +78,10 @@ test("document fields apply an authored group through the replicated mutation bo
 
 test("an authorized field opens at epoch zero before its first causal operation", async () => {
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeManifestRead: vi.fn(async () => undefined),
       mergeMaterializedRead: vi.fn(async () => "null"),
-    } as never,
+    }),
     address,
     async () => undefined,
   );
@@ -93,7 +92,7 @@ test("an authorized field opens at epoch zero before its first causal operation"
       address: { kind: "map", ref: null },
       args: { key: "title" },
       method: "get",
-    } as never),
+    }),
   ).resolves.toBe(null);
   await backend.close();
 });
@@ -102,11 +101,11 @@ test("native field status clears when an applied settlement arrives without tabl
   let pending = true;
   let settle!: (rejected: boolean) => void;
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeFieldHasPending: vi.fn(async () => pending),
       mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
       mergeMaterializedRead: vi.fn(async () => "null"),
-    } as never,
+    }),
     address,
     async () => undefined,
     undefined,
@@ -127,11 +126,11 @@ test("native field applied settlement preserves draft while durable work remains
   let settle!: (rejected: boolean) => void;
   const hasPending = vi.fn(async () => pending);
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeFieldHasPending: hasPending,
       mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
       mergeMaterializedRead: vi.fn(async () => "null"),
-    } as never,
+    }),
     address,
     async () => undefined,
     undefined,
@@ -162,11 +161,11 @@ test("native field settlement refreshes again when pending status is in flight",
     return pending;
   });
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeFieldHasPending: hasPending,
       mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
       mergeMaterializedRead: vi.fn(async () => "null"),
-    } as never,
+    }),
     address,
     async () => undefined,
     undefined,
@@ -190,11 +189,11 @@ test("native field rejection still refreshes pending without refusal APIs", asyn
   let settle!: (rejected: boolean) => void;
   const hasPending = vi.fn(async () => pending);
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeFieldHasPending: hasPending,
       mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
       mergeMaterializedRead: vi.fn(async () => "null"),
-    } as never,
+    }),
     address,
     async () => undefined,
     undefined,
@@ -217,12 +216,12 @@ test("native field settlement refreshes content and refusals on rejection", asyn
   let settle!: (rejected: boolean) => void;
   const events: string[] = [];
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeFieldHasPending: vi.fn(async () => pending),
       mergeRefusalCount: vi.fn(async () => refused),
       mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version })),
       mergeMaterializedRead: vi.fn(async () => "null"),
-    } as never,
+    }),
     address,
     async () => undefined,
     undefined,
@@ -249,7 +248,7 @@ test("native field committed change does not emit after close begins", async () 
   let manifestReads = 0;
   let emitEvent!: (event: DiagnosticEvent) => void;
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeFieldHasPending: vi.fn(async () => false),
       mergeManifestRead: vi.fn(async () => {
         manifestReads++;
@@ -259,7 +258,7 @@ test("native field committed change does not emit after close begins", async () 
         });
       }),
       mergeMaterializedRead: vi.fn(async () => "null"),
-    } as never,
+    }),
     address,
     async () => undefined,
     (listener) => {
@@ -294,7 +293,7 @@ test("a field close never reports ready again through a completed publication", 
     bothStarted = resolve;
   });
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeFieldAuthorExecute: async () => {
         started += 1;
         if (started === 2) bothStarted();
@@ -310,7 +309,7 @@ test("a field close never reports ready again through a completed publication", 
       mergeFieldHasPending: vi.fn(async () => false),
       mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
       mergeMaterializedRead: vi.fn(async () => "null"),
-    } as never,
+    }),
     address,
     async () => undefined,
   );
@@ -320,8 +319,8 @@ test("a field close never reports ready again through a completed publication", 
   });
 
   // Both groups are fenced by close, so the first to finish races the close that clears them.
-  const first = backend.execute({ commands: [], result: { type: "null" } } as never);
-  const second = backend.execute({ commands: [], result: { type: "null" } } as never);
+  const first = backend.execute({ commands: [], result: { type: "null" } });
+  const second = backend.execute({ commands: [], result: { type: "null" } });
   await startedBoth;
   const beforeClose = statuses.length;
   const closing = backend.close();
@@ -342,7 +341,7 @@ test("native field settlement refresh is silent after close", async () => {
   let resolvePending!: (value: boolean) => void;
   let reads = 0;
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeFieldHasPending: vi.fn(async () => {
         reads++;
         if (reads === 2) {
@@ -354,7 +353,7 @@ test("native field settlement refresh is silent after close", async () => {
       }),
       mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
       mergeMaterializedRead: vi.fn(async () => "null"),
-    } as never,
+    }),
     address,
     async () => undefined,
     undefined,
@@ -384,7 +383,7 @@ test("native field settlement cannot clear an active publication", async () => {
   }) => void;
   let settle!: (rejected: boolean) => void;
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeFieldAuthorExecute: () =>
         new Promise((resolve) => {
           resolveExecute = resolve;
@@ -392,7 +391,7 @@ test("native field settlement cannot clear an active publication", async () => {
       mergeFieldHasPending: vi.fn(async () => false),
       mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
       mergeMaterializedRead: vi.fn(async () => "null"),
-    } as never,
+    }),
     address,
     async () => undefined,
     undefined,
@@ -401,7 +400,7 @@ test("native field settlement cannot clear an active publication", async () => {
       return () => undefined;
     },
   );
-  const publishing = backend.execute({ commands: [], result: { type: "null" } } as never);
+  const publishing = backend.execute({ commands: [], result: { type: "null" } });
   await vi.waitFor(() => expect(backend.status().draft).toBe(true));
   settle(false);
   await Promise.resolve();
@@ -433,25 +432,25 @@ test("native field close rejects new work while an existing publication drains",
   );
   const read = vi.fn(async () => "null");
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeFieldAuthorExecute: execute,
       mergeFieldHasPending: vi.fn(async () => false),
       mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
       mergeMaterializedRead: read,
-      mergeFieldVisibilityEncode: vi.fn(async () => ({}) as never),
-    } as never,
+      mergeFieldVisibilityEncode: vi.fn(async () => forged({})),
+    }),
     address,
     async () => undefined,
   );
-  const existing = backend.execute({ commands: [], result: { type: "null" } } as never);
+  const existing = backend.execute({ commands: [], result: { type: "null" } });
   await vi.waitFor(() => expect(execute).toHaveBeenCalledTimes(1));
   const closing = backend.close();
 
+  await expect(backend.execute({ commands: [], result: { type: "null" } })).rejects.toThrow(
+    "Native field backend is closed",
+  );
   await expect(
-    backend.execute({ commands: [], result: { type: "null" } } as never),
-  ).rejects.toThrow("Native field backend is closed");
-  await expect(
-    backend.read({ address: { kind: "map", ref: null }, method: "get", args: {} } as never),
+    backend.read({ address: { kind: "map", ref: null }, method: "get", args: { key: "" } }),
   ).rejects.toThrow("Native field backend is closed");
   await expect(backend.flush()).rejects.toThrow("Native field backend is closed");
   await expect(
@@ -477,7 +476,7 @@ test("native field close rejects new work while an existing publication drains",
 test("native field status stays draft until its durable group settles", async () => {
   let pending = true;
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeFieldAuthorExecute: async () => ({
         groupId: { bytes: Uint8Array.of(1), key: "group" },
         result: null,
@@ -486,8 +485,8 @@ test("native field status stays draft until its durable group settles", async ()
       mergeFieldHasPending: async () => pending,
       mergeManifestRead: async () => ({ epoch: 1n, version: 1n }),
       mergeMaterializedRead: async () => "null",
-      mergeFieldVisibilityEncode: async () => ({}) as never,
-    },
+      mergeFieldVisibilityEncode: async () => forged({}),
+    }),
     address,
     async () => undefined,
   );
@@ -495,7 +494,7 @@ test("native field status stays draft until its durable group settles", async ()
   pending = false;
   const events: Array<{ type: string; value?: { draft: boolean } }> = [];
   backend.subscribe((event) => events.push(event));
-  await backend.execute({ commands: [], result: { type: "null" } } as never);
+  await backend.execute({ commands: [], result: { type: "null" } });
   expect(backend.status().draft).toBe(false);
   expect(events.some((event) => event.type === "status" && event.value?.draft === false)).toBe(
     true,
@@ -504,7 +503,7 @@ test("native field status stays draft until its durable group settles", async ()
 });
 
 test("native field reads use the registered materialized-read wire values", async () => {
-  expect(contract.bounds.maximumPageItems).toBe(64);
+  expect(at(contract, "bounds", "maximumPageItems")).toBe(64);
   const reads: string[] = [];
   const store = {
     mergeManifestRead: vi.fn(async () => ({ epoch: 7n })),
@@ -540,28 +539,29 @@ test("native field reads use the registered materialized-read wire values", asyn
       },
     ),
   };
-  const backend = await openNativeFieldBackend(store as never, address, async () => undefined);
+  const backend = await openNativeFieldBackend(surface(store), address, async () => undefined);
   const ref = { id: token(9), kind: "map" } as const;
-  const result = (await backend.read({
+  const result = await backend.read({
     address: { kind: "map", ref },
     method: "list",
     args: { paginationOpts: { numItems: 64, cursor: null } },
-  })) as any;
+  });
 
   expect(backend.epoch()).toBe(7n);
-  expect(JSON.parse(reads[0]!)).toEqual({
+  expect(JSON.parse(first(reads))).toEqual({
     address: { kind: "map", ref: { id: { bytes: [9], key: "token-9" }, kind: "map" } },
     method: "list",
     args: { paginationOpts: { numItems: 64, cursor: null } },
   });
-  expect(result.page[0].operationId).toEqual({
+  const entry = first(result.page);
+  expect(entry.operationId).toEqual({
     bytes: Uint8Array.from([1, 2]).buffer,
     key: "ci_operation",
   });
-  expect(result.page[0].value.count).toBe(9007199254740993n);
-  expect(Object.is(result.page[0].value.negativeZero, -0)).toBe(true);
-  expect(new Uint8Array(result.page[0].value.bytes)).toEqual(Uint8Array.of(0, 255));
-  expect(result.page[0].value.child).toEqual({
+  expect(at(entry.value, "count")).toBe(9007199254740993n);
+  expect(Object.is(at(entry.value, "negativeZero"), -0)).toBe(true);
+  expect(new Uint8Array(bytes(at(entry.value, "bytes")))).toEqual(Uint8Array.of(0, 255));
+  expect(at(entry.value, "child")).toEqual({
     id: { bytes: Uint8Array.from([3, 4]).buffer, key: "ci_container" },
     kind: "tree",
   });
@@ -572,12 +572,14 @@ test("native field input values and stable position indexes retain their exact t
   const responses = ["true", '"18446744073709551615"', '{"parentNodeId":null,"index":"9"}'];
   const store = {
     mergeManifestRead: vi.fn(async () => ({ epoch: 1 })),
-    mergeMaterializedRead: vi.fn(async (...args: unknown[]) => {
-      requests.push(JSON.parse(args[3] as string));
-      return responses.shift()!;
-    }),
+    mergeMaterializedRead: vi.fn(
+      async (_table: string, _rowId: string, _field: string, request: string) => {
+        requests.push(JSON.parse(request));
+        return first(responses.splice(0, 1));
+      },
+    ),
   };
-  const backend = await openNativeFieldBackend(store as never, address, async () => undefined);
+  const backend = await openNativeFieldBackend(surface(store), address, async () => undefined);
   const events: Array<{ type: string; value?: { draft: boolean; refused: number } }> = [];
   backend.subscribe((event) => events.push(event));
   await expect(
@@ -624,17 +626,22 @@ test("native field input values and stable position indexes retain their exact t
 });
 
 test("native text mark reads send selectors without scalar-identity fields", async () => {
-  expect(contract.selectorShapes.textMarkGetAndList).toEqual(["operationId", "scalarOffset"]);
+  expect(at(contract, "selectorShapes", "textMarkGetAndList")).toEqual([
+    "operationId",
+    "scalarOffset",
+  ]);
   const requests: unknown[] = [];
   const store = {
     mergeManifestRead: vi.fn(async () => ({ epoch: 1n })),
-    mergeMaterializedRead: vi.fn(async (...args: unknown[]) => {
-      requests.push(JSON.parse(args[3] as string));
-      return requests.length === 1 ? "null" : '{"page":[],"isDone":true,"continueCursor":""}';
-    }),
+    mergeMaterializedRead: vi.fn(
+      async (_table: string, _rowId: string, _field: string, request: string) => {
+        requests.push(JSON.parse(request));
+        return requests.length === 1 ? "null" : '{"page":[],"isDone":true,"continueCursor":""}';
+      },
+    ),
   };
   const backend = await openNativeFieldBackend(
-    store as never,
+    surface(store),
     { ...address, kind: "text" },
     async () => undefined,
   );
@@ -726,7 +733,7 @@ test("native change pages keep change tags distinct from tagged field values", a
       continueCursor: "",
     })),
   };
-  const backend = await openNativeFieldBackend(store as never, address, async () => undefined);
+  const backend = await openNativeFieldBackend(surface(store), address, async () => undefined);
 
   const result = await backend.changes({ numItems: 64, cursor: null });
 
@@ -765,7 +772,7 @@ test("native field container activity and close stay local to the authorized add
       .mockResolvedValueOnce('"dormant"')
       .mockResolvedValueOnce("null"),
   };
-  const backend = await openNativeFieldBackend(store as never, address, async () => undefined);
+  const backend = await openNativeFieldBackend(surface(store), address, async () => undefined);
   const activity = (byte: number) =>
     backend.read({
       address: { kind: "tree", ref: { id: token(byte), kind: "tree" } },
@@ -816,7 +823,7 @@ test("native field refusal recovery reads, removes, and publishes its durable co
     mergeRefusalList: vi.fn(async () => ({ page: [refusal], isDone: true, continueCursor: "" })),
     mergeRefusalRemove: vi.fn(async () => true),
   };
-  const backend = await openNativeFieldBackend(store as never, address, async () => undefined);
+  const backend = await openNativeFieldBackend(surface(store), address, async () => undefined);
   const events: Array<{ type: string; value?: { draft: boolean; refused: number } }> = [];
   backend.subscribe((event) => events.push(event));
 
@@ -874,7 +881,7 @@ test("missing and dependent refusal removal do not publish a change", async () =
     mergeRefusalRemove: vi.fn(async () => false),
   };
   const missingBackend = await openNativeFieldBackend(
-    missing as never,
+    surface(missing),
     address,
     async () => undefined,
   );
@@ -892,7 +899,7 @@ test("missing and dependent refusal removal do not publish a change", async () =
     }),
   };
   const dependentBackend = await openNativeFieldBackend(
-    dependent as never,
+    surface(dependent),
     address,
     async () => undefined,
   );
@@ -906,7 +913,7 @@ test("missing and dependent refusal removal do not publish a change", async () =
 });
 
 test("storage exposes native primitives only when both are available", async () => {
-  const capable = new StoreAdapter({
+  const capable = adapter({
     mergeFieldHasPending: vi.fn(async () => false),
     mergeManifestRead: vi.fn(async () => ({ epoch: 2n })),
     mergeMaterializedRead: vi.fn(async () => "null"),
@@ -917,16 +924,12 @@ test("storage exposes native primitives only when both are available", async () 
     mergeChangeList: vi.fn(async () => ({ page: [], isDone: true, continueCursor: "" })),
     mergeFieldAuthorExecute: vi.fn(),
     mergeFieldVisibilityEncode: vi.fn(),
-  } as never);
+  });
   expect(capable.nativeField).toBeDefined();
-  const backend = await openNativeFieldBackend(
-    capable.nativeField!,
-    address,
-    async () => undefined,
-  );
+  const backend = await openNativeFieldBackend(native(capable), address, async () => undefined);
   expect(backend.epoch()).toBe(2n);
 
-  const incomplete = new StoreAdapter({ mergeManifestRead: vi.fn() } as never);
+  const incomplete = adapter({ mergeManifestRead: vi.fn() });
   expect(incomplete.nativeField).toBeUndefined();
 });
 
@@ -949,11 +952,11 @@ test("native field publication drives the local status, flush, and change bounda
     update: Uint8Array.of(6, 7),
   }));
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeManifestRead: vi.fn(async () => ({ epoch: 4n, version })),
       mergeMaterializedRead: vi.fn(async () => materialized),
       mergeFieldAuthorExecute: execute,
-    } as never,
+    }),
     address,
     apply,
     (listener) => {
@@ -1020,11 +1023,11 @@ test("native field fallback change callbacks begin after local publication settl
     update: Uint8Array.of(6, 7),
   }));
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeManifestRead: vi.fn(async () => ({ epoch: 4n, version: 1n })),
       mergeMaterializedRead: vi.fn(async () => '"committed"'),
       mergeFieldAuthorExecute: execute,
-    } as never,
+    }),
     address,
     async () => undefined,
   );
@@ -1053,10 +1056,10 @@ test("native fields publish committed remote imports and restores for their tabl
   let epoch = 4n;
   let version = 1n;
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeManifestRead: vi.fn(async () => ({ epoch, version })),
       mergeMaterializedRead: vi.fn(async () => materialized),
-    } as never,
+    }),
     address,
     async () => undefined,
     (listener) => {
@@ -1131,18 +1134,17 @@ test("native fields publish committed remote imports and restores for their tabl
 });
 
 test("native position capture sends canonical exact unsigned indexes", async () => {
-  const requests: Array<{ args: { index: string } }> = [];
+  const requests: unknown[] = [];
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeManifestRead: vi.fn(async () => ({ epoch: 4n })),
       mergeMaterializedRead: vi.fn(
         async (_table: string, _rowId: string, _field: string, request: string) => {
-          const parsed = JSON.parse(request) as { args: { index: string } };
-          requests.push(parsed);
+          requests.push(JSON.parse(request));
           return JSON.stringify({ bytes: [7], key: "cp_position" });
         },
       ),
-    } as never,
+    }),
     { ...address, kind: "text" },
     async () => undefined,
   );
@@ -1156,7 +1158,10 @@ test("native position capture sends canonical exact unsigned indexes", async () 
   await expect(
     field.root.position.capture({ index: 0x1_0000_0000_0000_0000n, affinity: "left" }),
   ).rejects.toThrow("Position requires a bigint gap");
-  expect(requests.map(({ args }) => args.index)).toEqual(["0", "9007199254740993"]);
+  expect(requests.map((request) => at(request, "args", "index"))).toEqual([
+    "0",
+    "9007199254740993",
+  ]);
 });
 
 test("restore stales a text handle and a fresh handle uses the new epoch", async () => {
@@ -1169,7 +1174,7 @@ test("restore stales a text handle and a fresh handle uses the new epoch", async
     mergeManifestRead: vi.fn(async () => ({ epoch, version: 1n })),
     mergeMaterializedRead: vi.fn(
       async (_table: string, _rowId: string, _field: string, request: string) => {
-        const method = (JSON.parse(request) as { method: string }).method;
+        const method = at(JSON.parse(request), "method");
         if (method === "position.capture")
           return JSON.stringify({ bytes: [7], key: "cp_position" });
         if (method === "position.locate") return '"0"';
@@ -1180,7 +1185,7 @@ test("restore stales a text handle and a fresh handle uses the new epoch", async
   };
   const textAddress = { ...address, kind: "text" } as const;
   const backend = await openNativeFieldBackend(
-    native as never,
+    surface(native),
     textAddress,
     async () => undefined,
     (listener) => {
@@ -1191,7 +1196,7 @@ test("restore stales a text handle and a fresh handle uses the new epoch", async
     },
   );
   const field = bindField(backend, "text");
-  const position = token(7, "cp_position") as never;
+  const position = token(7, "cp_position");
   await expect(field.root.position.locate({ position })).resolves.toBe(0n);
 
   epoch = 5n;
@@ -1218,7 +1223,7 @@ test("restore stales a text handle and a fresh handle uses the new epoch", async
   expect(authorOpen).not.toHaveBeenCalled();
 
   const fresh = bindField(
-    await openNativeFieldBackend(native as never, textAddress, async () => undefined),
+    await openNativeFieldBackend(surface(native), textAddress, async () => undefined),
     "text",
   );
   await expect(fresh.root.position.locate({ position })).resolves.toBe(0n);
@@ -1229,10 +1234,10 @@ test("native field subscriptions stop idempotently and close detaches committed 
     | ((event: Parameters<import("../../src/runtime/events").DiagnosticEventListener>[0]) => void)
     | undefined;
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeManifestRead: vi.fn(async () => ({ epoch: 4n })),
       mergeMaterializedRead: vi.fn(async () => '"ready"'),
-    } as never,
+    }),
     address,
     async () => undefined,
     (listener) => {
@@ -1298,7 +1303,7 @@ test("native field serializes manifest refreshes across consecutive remote trans
     .mockReturnValueOnce(first)
     .mockResolvedValueOnce({ epoch: 4n, version: 3n });
   const backend = await openNativeFieldBackend(
-    { mergeManifestRead: manifests, mergeMaterializedRead: vi.fn(async () => '"latest"') } as never,
+    surface({ mergeManifestRead: manifests, mergeMaterializedRead: vi.fn(async () => '"latest"') }),
     address,
     async () => undefined,
     (listener) => {
@@ -1341,12 +1346,12 @@ test("visibility publication has an isolated authorized lifecycle", async () => 
     update: Uint8Array.of(13, 14),
   }));
   const backend = await openNativeFieldBackend(
-    {
+    surface({
       mergeManifestRead: vi.fn(async () => ({ epoch: 4n })),
       mergeMaterializedRead: vi.fn(),
       mergeFieldAuthorExecute: vi.fn(),
       mergeFieldVisibilityEncode: encode,
-    },
+    }),
     address,
     apply,
   );
