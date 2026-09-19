@@ -177,7 +177,7 @@ fn encode_revision_candidate(candidate: &RevisionCandidate) -> RemoteResult<Valu
 
 fn encode_revision_checkpoint(checkpoint: &RevisionCheckpoint) -> Value {
     Value::Object(BTreeMap::from([
-        entry("ordinal", Value::Float64(checkpoint.ordinal as f64)),
+        entry("ordinal", codec::number(checkpoint.ordinal)),
         entry(
             "operation",
             Value::String(
@@ -235,7 +235,7 @@ fn encode_runtime(runtime: &RuntimeWireIdentity) -> Value {
 fn encode_insert_ref(insert: &InsertRef) -> Value {
     Value::Object(BTreeMap::from([
         entry("mutationId", Value::String(insert.mutation_id.clone())),
-        entry("ordinal", Value::Float64(insert.ordinal as f64)),
+        entry("ordinal", codec::number(insert.ordinal)),
         entry("table", Value::String(insert.table.clone())),
     ]))
 }
@@ -243,14 +243,14 @@ fn encode_insert_ref(insert: &InsertRef) -> Value {
 fn encode_schedule_ref(reference: &ScheduleRef) -> Value {
     Value::Object(BTreeMap::from([
         entry("mutationId", Value::String(reference.mutation_id.clone())),
-        entry("ordinal", Value::Float64(reference.ordinal as f64)),
+        entry("ordinal", codec::number(reference.ordinal)),
     ]))
 }
 
 fn encode_upload_ref(reference: &UploadRef) -> Value {
     Value::Object(BTreeMap::from([
         entry("mutationId", Value::String(reference.mutation_id.clone())),
-        entry("ordinal", Value::Float64(reference.ordinal as f64)),
+        entry("ordinal", codec::number(reference.ordinal)),
     ]))
 }
 
@@ -306,7 +306,7 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
                 fields.insert("upper".to_owned(), encode_bound(upper)?);
             }
             if let Some(limit) = range.limit {
-                fields.insert("limit".to_owned(), Value::Float64(limit as f64));
+                fields.insert("limit".to_owned(), codec::number(limit));
             }
             fields
         }
@@ -319,7 +319,7 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
 fn encode_merge_read_witness(witness: &MergeReadWitness) -> Value {
     let mut fields = BTreeMap::from([
         entry("field", Value::String(witness.field.clone())),
-        entry("epoch", Value::Float64(witness.epoch as f64)),
+        entry("epoch", Value::Float64(codec::real(witness.epoch))),
     ]);
     if let Some(cursor) = &witness.cursor {
         fields.insert("cursor".to_owned(), Value::String(cursor.clone()));
@@ -1040,12 +1040,12 @@ fn decode_settled_insert(value: &Value) -> RemoteResult<SettledInsert> {
         ));
     };
     Ok(SettledInsert {
-        ordinal: codec::expect_integral_number(
+        ordinal: codec::expect_index(
             fields.get("ordinal").ok_or_else(|| {
                 RemoteError::Protocol("settled insert missing ordinal".to_owned())
             })?,
             "ordinal",
-        )? as usize,
+        )?,
         table: codec::expect_string(
             fields
                 .get("table")
@@ -1068,12 +1068,12 @@ fn decode_settled_schedule(value: &Value) -> RemoteResult<SettledSchedule> {
         ));
     };
     Ok(SettledSchedule {
-        ordinal: codec::expect_integral_number(
+        ordinal: codec::expect_index(
             fields.get("ordinal").ok_or_else(|| {
                 RemoteError::Protocol("settled schedule missing ordinal".to_owned())
             })?,
             "ordinal",
-        )? as usize,
+        )?,
         id: codec::expect_string(
             fields
                 .get("id")
@@ -1090,12 +1090,12 @@ fn decode_settled_upload(value: &Value) -> RemoteResult<SettledUpload> {
         ));
     };
     Ok(SettledUpload {
-        ordinal: codec::expect_integral_number(
+        ordinal: codec::expect_index(
             fields.get("ordinal").ok_or_else(|| {
                 RemoteError::Protocol("settled upload missing ordinal".to_owned())
             })?,
             "ordinal",
-        )? as usize,
+        )?,
         url: codec::expect_string(
             fields
                 .get("url")
@@ -1175,15 +1175,8 @@ fn json_number(
 }
 
 fn json_i64(fields: &serde_json::Map<String, serde_json::Value>, name: &str) -> RemoteResult<i64> {
-    let value = json_number(fields, name)?;
-    if !value.is_finite()
-        || value.fract() != 0.0
-        || value < i64::MIN as f64
-        || value > i64::MAX as f64
-    {
-        return Err(RemoteError::Protocol(format!("{name} must be an integer")));
-    }
-    Ok(value as i64)
+    codec::integral(json_number(fields, name)?)
+        .ok_or_else(|| RemoteError::Protocol(format!("{name} must be an integer")))
 }
 
 fn json_usize(

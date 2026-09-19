@@ -203,7 +203,7 @@ pub fn checkpoint_args(
             ("rowId", Value::String(row_id.to_owned())),
             ("field", Value::String(field.to_owned())),
             ("checkpointId", Value::String(checkpoint_id.to_owned())),
-            ("epoch", Value::Float64(epoch as f64)),
+            ("epoch", Value::Float64(codec::real(epoch))),
             ("cursor", optional_string(cursor)),
         ],
     )
@@ -229,7 +229,7 @@ pub fn causal_args(
             ("table", Value::String(table.to_owned())),
             ("rowId", Value::String(row_id.to_owned())),
             ("field", Value::String(field.to_owned())),
-            ("epoch", Value::Float64(epoch as f64)),
+            ("epoch", Value::Float64(codec::real(epoch))),
             ("cursor", optional_string(cursor)),
         ],
     )

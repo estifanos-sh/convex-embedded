@@ -3548,7 +3548,8 @@ fn checkpoint_chunks(bytes: &[u8], ordinal: usize) -> Vec<crate::pull::Checkpoin
 
 #[test]
 fn checkpoint_chunks_span_17_33_and_hosted_maximum_boundaries() {
-    let expected = (0..super::MAX_CHECKPOINT_CHUNKS as u8).collect::<Vec<_>>();
+    let chunks = u8::try_from(super::MAX_CHECKPOINT_CHUNKS).unwrap();
+    let expected = (0..chunks).collect::<Vec<_>>();
     let mut assembled = Vec::new();
     let mut ordinal = 0;
     let mut chunk_count = 0;
@@ -3586,7 +3587,7 @@ fn checkpoint_chunks_span_17_33_and_hosted_maximum_boundaries() {
     let mut overflow_count = 0;
     assert!(append_checkpoint_chunks(
         checkpoint_chunks(
-            &(0..=super::MAX_CHECKPOINT_CHUNKS as u8).collect::<Vec<_>>(),
+            &(0..=u8::try_from(super::MAX_CHECKPOINT_CHUNKS).unwrap()).collect::<Vec<_>>(),
             0,
         ),
         &mut overflow_bytes,
@@ -3603,7 +3604,7 @@ fn checkpoint_chunks_accept_the_full_hosted_compaction_limit() {
         .map(|ordinal| {
             let size = remaining.min(super::MAX_CHECKPOINT_CHUNK_BYTES);
             remaining -= size;
-            let bytes = vec![ordinal as u8; size];
+            let bytes = vec![u8::try_from(ordinal).unwrap(); size];
             crate::pull::CheckpointChunk {
                 ordinal,
                 hash: crate::codec::sha256_hex(&bytes),
@@ -5932,7 +5933,7 @@ async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
     let mut senders = Vec::new();
     for index in 0..super::REPLAY_INFLIGHT_LIMIT {
         let id = format!("hosted-{index}");
-        let seq = index as i64 + 1;
+        let seq = i64::try_from(index).unwrap() + 1;
         let (send, result) = oneshot::channel();
         senders.push(send);
         driver.inflight_remote_push.push_back(InflightRemotePush {

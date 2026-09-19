@@ -13,6 +13,15 @@
 //! metadata lives beside those document tables: id mappings, file metadata, pending upload leases,
 //! and scheduled jobs are all identity-scoped.
 
+// The storage stream removes this once its numeric casts are exact; the workspace enforces the
+// four cast lints everywhere else.
+#![allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    clippy::cast_possible_wrap
+)]
+
 pub mod clock;
 pub mod contract;
 mod driver;

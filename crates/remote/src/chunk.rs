@@ -104,10 +104,10 @@ impl TransitionChunkDecoder {
         total_parts: u32,
         transition_id: &str,
     ) -> RemoteResult<Option<ServerMessage>> {
-        let next_part = self
-            .pending
-            .as_ref()
-            .map_or(0, |pending| pending.parts.len() as u32);
+        let next_part = self.pending.as_ref().map_or(Ok(0), |pending| {
+            u32::try_from(pending.parts.len())
+                .map_err(|_| RemoteError::Protocol(INPUT_LIMIT.to_owned()))
+        })?;
         let continues = self.pending.as_ref().is_none_or(|pending| {
             pending.total_parts == total_parts && pending.transition_id == transition_id
         });
@@ -133,7 +133,7 @@ impl TransitionChunkDecoder {
         }
         pending.bytes += chunk.len();
         pending.parts.push(chunk);
-        if (pending.parts.len() as u32) < total_parts {
+        if u32::try_from(pending.parts.len()).is_ok_and(|parts| parts < total_parts) {
             return Ok(None);
         }
         let assembled = pending.parts.concat();
@@ -222,11 +222,12 @@ mod tests {
         pieces: &[String],
         transition_id: &str,
     ) -> Option<ServerMessage> {
-        let total = pieces.len() as u32;
+        let total = u32::try_from(pieces.len()).unwrap();
         let mut assembled = None;
         for (index, piece) in pieces.iter().enumerate() {
+            let part = u32::try_from(index).unwrap();
             assembled = decoder
-                .accept(&chunk_frame(piece, index as u32, total, transition_id))
+                .accept(&chunk_frame(piece, part, total, transition_id))
                 .unwrap();
         }
         assembled

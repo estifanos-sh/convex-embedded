@@ -818,7 +818,8 @@ fn remote_tick_should_drain_more(tick: &RemoteTick) -> bool {
 /// A Convex timestamp as the store's logical clock: milliseconds with sub-millisecond precision,
 /// which keeps every distinct commit distinct well within `f64`.
 fn server_ts_ms(ts: convex_sync_types::Timestamp) -> f64 {
-    u64::from(ts) as f64 / 1_000_000.0
+    let nanos = i64::try_from(u64::from(ts)).unwrap_or(i64::MAX);
+    crate::codec::real(nanos) / 1_000_000.0
 }
 
 #[cfg(test)]

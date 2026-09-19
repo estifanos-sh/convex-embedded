@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, future::Future, pin::Pin, time::Duration};
 use convex::Value;
 use storage::{PendingUpload, RuntimeWireIdentity};
 
-use crate::{ConvexArgs, RemoteError, RemoteResult};
+use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
 
 pub type RemoteUploadFuture<'a> =
     Pin<Box<dyn Future<Output = RemoteResult<RemoteUploadReceipt>> + Send + 'a>>;
@@ -122,7 +122,7 @@ pub(crate) fn args(
             Value::String(upload.local_storage_id.clone()),
         ),
         ("sha256".to_owned(), Value::String(upload.sha256.clone())),
-        ("size".to_owned(), Value::Float64(upload.size as f64)),
+        ("size".to_owned(), Value::Float64(codec::real(upload.size))),
     ]);
     if let Some(content_type) = &upload.content_type {
         args.insert(

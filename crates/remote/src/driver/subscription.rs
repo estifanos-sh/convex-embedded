@@ -622,7 +622,7 @@ where
             .fold(None, |acc, value| {
                 Some(acc.map_or(value, |current: f64| current.max(value)))
             })
-            .unwrap_or(pulled_at as f64);
+            .unwrap_or(codec::real(pulled_at));
         Ok(storage::ResultEntry {
             key,
             function: descriptor.pull_fn.clone(),
