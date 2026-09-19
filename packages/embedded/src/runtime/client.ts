@@ -1628,6 +1628,11 @@ function setupIdentity(setup: LocalSetupAction | undefined): string {
       "client.open() setup must declare empty arguments and a null return validator.",
     );
   }
+  const { reference, graphHash } = stamp(setup);
+  return `${reference}\u0000${graphHash}`;
+}
+
+function stamp(setup: LocalSetupAction): { reference: string; graphHash: string } {
   const reference = localReferenceName(setup);
   const graphHash = localGraphHash(setup);
   if (reference === undefined || graphHash === undefined) {
@@ -1635,7 +1640,7 @@ function setupIdentity(setup: LocalSetupAction | undefined): string {
       "client.open() setup must be imported from a bundled local module; callbacks and unstamped references are not supported.",
     );
   }
-  return `${reference}\u0000${graphHash}`;
+  return { reference, graphHash };
 }
 
 /** @internal */
@@ -1645,8 +1650,7 @@ export function validateLoadedSetupIdentity(
   moduleGraphHash?: string,
 ): void {
   if (setup === undefined) return;
-  const reference = localReferenceName(setup)!;
-  const graphHash = localGraphHash(setup)!;
+  const { reference, graphHash } = stamp(setup);
   if (loaded?.[reference] !== graphHash) {
     throw new Error(
       `Candidate setup ${reference} does not match the loaded local module graph. Import the setup action from this application build.`,

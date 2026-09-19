@@ -1,6 +1,6 @@
 {
   "packages/embedded/src/browser/artifact.ts": {
-    "as": 6
+    "as": 1
   },
   "packages/embedded/src/browser/client.ts": {
     "nonNull": 2,
@@ -81,9 +81,6 @@
   "packages/embedded/src/runtime/cache.ts": {
     "nonNull": 1,
     "as": 2
-  },
-  "packages/embedded/src/runtime/client.ts": {
-    "nonNull": 2
   },
   "packages/embedded/src/runtime/codec.ts": {
     "as": 4

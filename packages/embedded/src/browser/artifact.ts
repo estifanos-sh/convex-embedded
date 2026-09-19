@@ -7,6 +7,7 @@ import {
 import { OpfsDirectory, opfsImports, opfsStubImports } from "./opfs";
 import { validateStorageArtifact, type StorageArtifactModule } from "../storage/artifact";
 import { EmbeddedError } from "../lib/error";
+import { number, record, text } from "../lib/record";
 
 type BrowserWorker = {
   addEventListener(type: "message", callback: (event: unknown) => void): void;
@@ -80,16 +81,15 @@ export async function loadWasmModule(
   source: WasmSource | undefined,
   loadOptions: LoadWasmOptions = {},
 ): Promise<StorageArtifactModule> {
-  const explicit = explicitModule(source);
-  if (explicit !== undefined) {
-    const module = typeof explicit === "function" ? await explicit() : await explicit;
+  const options = byteSource(source);
+  if (options === undefined && source !== undefined) {
+    const module: unknown = typeof source === "function" ? await source() : await source;
     return validateStorageArtifact(module, "browser WASM artifact");
   }
-  const options = byteSource(source) ?? {};
   loadOptions.debug?.("worker:wasm:instantiate:start");
   const napiModule = await instantiateStorageModule(
-    options.bytes,
-    options.worker ?? (() => defaultWorker(loadOptions.debug)),
+    options?.bytes,
+    options?.worker ?? (() => defaultWorker(loadOptions.debug)),
     loadOptions.opfs,
     loadOptions.debug,
     loadOptions.registry,
@@ -127,6 +127,8 @@ async function instantiateStorageModule(
         return spawned;
       }
     : worker;
+  // The compiled-module brand stands in for `WebAssembly.Module`, which this package does not
+  // type; the loader accepts bytes or a compiled module either way.
   const { napiModule } = await instantiateNapiModule(
     program.source as Parameters<typeof instantiateNapiModule>[0],
     {
@@ -297,7 +299,7 @@ function skipLimits(leb: () => number): void {
 }
 
 function assertCrossOriginIsolated(): void {
-  if ((globalThis as { crossOriginIsolated?: boolean }).crossOriginIsolated === true) return;
+  if (record(globalThis)?.crossOriginIsolated === true) return;
   throw new Error(
     "ConvexEmbeddedClient browser storage requires cross-origin isolation. Serve the app with Cross-Origin-Opener-Policy: same-origin and Cross-Origin-Embedder-Policy: require-corp.",
   );
@@ -316,16 +318,16 @@ async function fetchPackagedMemoryPages(): Promise<number> {
   if (!response.ok) {
     throw new Error(`failed to load browser WASM memory metadata: ${response.status}`);
   }
-  const value = (await response.json()) as { initialMemoryPages?: unknown };
+  const pages = number(record(await response.json())?.initialMemoryPages);
   if (
-    typeof value.initialMemoryPages !== "number" ||
-    !Number.isSafeInteger(value.initialMemoryPages) ||
-    value.initialMemoryPages <= 0 ||
-    value.initialMemoryPages > MAX_MEMORY_PAGES - MEMORY_HEADROOM_PAGES
+    pages === undefined ||
+    !Number.isSafeInteger(pages) ||
+    pages <= 0 ||
+    pages > MAX_MEMORY_PAGES - MEMORY_HEADROOM_PAGES
   ) {
     throw new Error("browser WASM memory metadata is invalid");
   }
-  return value.initialMemoryPages + MEMORY_HEADROOM_PAGES;
+  return pages + MEMORY_HEADROOM_PAGES;
 }
 
 function defaultWorker(debug?: (phase: string, detail?: unknown) => void): BrowserWorker {
@@ -345,35 +347,16 @@ function defaultWorker(debug?: (phase: string, detail?: unknown) => void): Brows
 }
 
 function threadEventMessage(event: unknown): string {
-  const value = event as { error?: unknown; message?: unknown };
-  if (value.error instanceof Error) return value.error.message;
-  if (typeof value.message === "string" && value.message.length > 0) return value.message;
-  return "embedded storage worker thread crashed";
-}
-
-/** The source as a module, module promise, or module factory, or `undefined` for byte inputs. */
-function explicitModule(
-  source: WasmSource | undefined,
-):
-  | StorageArtifactModule
-  | Promise<StorageArtifactModule>
-  | (() => StorageArtifactModule | Promise<StorageArtifactModule>)
-  | undefined {
-  if (typeof source === "function") return source;
-  return source &&
-    ("Store" in source ||
-      "apiVersion" in source ||
-      "bindingContractId" in source ||
-      "contractId" in source ||
-      "then" in source)
-    ? (source as StorageArtifactModule | Promise<StorageArtifactModule>)
-    : undefined;
+  const fields = record(event);
+  if (fields?.error instanceof Error) return fields.error.message;
+  const message = text(fields?.message);
+  return message ? message : "embedded storage worker thread crashed";
 }
 
 function byteSource(
   source: WasmSource | undefined,
 ): { bytes?: ArrayBuffer | Uint8Array; worker?: () => BrowserWorker } | undefined {
   return source && typeof source === "object" && ("bytes" in source || "worker" in source)
-    ? (source as { bytes?: ArrayBuffer | Uint8Array; worker?: () => BrowserWorker })
+    ? source
     : undefined;
 }
