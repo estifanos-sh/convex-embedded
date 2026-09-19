@@ -40,9 +40,6 @@ export type OperationId<S> = Identity<S, "operation">;
 export type NodeId<S> = Identity<S, "node">;
 /** Identity of a sequence element. */
 export type ElementId<S> = Identity<S, "element">;
-declare const epochBrand: unique symbol;
-/** Monotonically increasing field generation; a changed value invalidates existing handles. */
-export type Epoch = bigint & { readonly [epochBrand]: true };
 /**
  * A stable boundary between merge elements, rather than a mutable numeric index.
  *
@@ -420,9 +417,8 @@ export function bindField<
   let control: Promise<unknown> | undefined;
   let closing: Promise<void> | undefined;
   let closed = false;
-  const epoch = backend.epoch() as Epoch;
-  if (typeof epoch !== "bigint" || epoch < 0n || epoch > 0xffffffffffffffffn)
-    throw new Error("Invalid field epoch");
+  const epoch = backend.epoch();
+  if (epoch < 0n || epoch > 0xffffffffffffffffn) throw new Error("Invalid field epoch");
   let status = copiedStatus(backend.status());
   const changes = new Set<() => void>();
   const statuses = new Set<(value: FieldStatus) => void>();
@@ -600,19 +596,21 @@ export function bindField<
         }
         const run = async () => {
           const planner = createPlanGroup<K, RootSetMember>(rootKind);
-          const result: unknown = operations(planner.group);
+          const result = operations(planner.group);
+          const returned: unknown = result;
           if (
-            result !== null &&
-            (typeof result === "object" || typeof result === "function") &&
-            typeof (result as { then?: unknown }).then === "function"
+            returned !== null &&
+            (typeof returned === "object" || typeof returned === "function") &&
+            "then" in returned &&
+            typeof returned.then === "function"
           )
             throw new Error("Group callback must be synchronous");
           ready();
-          const execution = await backend.execute(planner.plan(result as Result));
+          const execution = await backend.execute(planner.plan(result));
           ready(true);
           return Object.freeze({
             id: copiedToken<S, "group">(execution.id),
-            result: planner.resolve(result as Result, execution),
+            result: planner.resolve(result, execution),
           });
         };
         const publication = Promise.resolve()

@@ -228,8 +228,9 @@ export class ContextClock {
       clock.#leaves.set(actorId, leaf);
       clock.#trie = clock.#trie.with(leaf);
     }
-    for (const [index, height] of snapshot.heights.entries()) {
-      if (height !== null) clock.#heights.set(groupIds[index]!, BigInt(height));
+    for (const [index, id] of groupIds.entries()) {
+      const height = snapshot.heights[index];
+      if (height !== null && height !== undefined) clock.#heights.set(id, BigInt(height));
     }
     clock.#root = snapshot.root;
     clock.#usable = snapshot.usable;

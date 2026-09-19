@@ -751,7 +751,7 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
       return { type: "containerCreate", slot: ref(created).slot, kind: base.kind };
     const type = op
       .split(".")
-      .map((part, index) => (index === 0 ? part : part[0]!.toUpperCase() + part.slice(1)))
+      .map((part, index) => (index === 0 ? part : part.charAt(0).toUpperCase() + part.slice(1)))
       .join("");
     if (addressed !== undefined) base.target = target(addressed);
     if (payload !== undefined) base.value = authorValue(payload);

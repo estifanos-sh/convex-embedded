@@ -50,7 +50,11 @@ export type MergeValue =
     };
 
 /** Which bound a `limitExceeded` refusal hit, so the fault names itself rather than a category. */
-export type ValueMeter = "valueNesting" | "arrayItems" | "objectEntries";
+export type ValueMeter =
+  | "valueNesting"
+  | "arrayItems"
+  | "objectEntries"
+  | "referencedIdsPerOperation";
 
 /**
  * Thrown while decoding and caught at each codec's boundary, so refusals stay values.

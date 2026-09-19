@@ -7,14 +7,8 @@
  * for the typed ref the engine derives itself.
  */
 
-import {
-  ByteReader,
-  readBigint,
-  readValue,
-  refuse,
-  type MergeValue,
-  type ValueMeter,
-} from "./value.js";
+import { compareBytes } from "./identity.js";
+import { ByteReader, readBigint, readValue, refuse, type MergeValue } from "./value.js";
 
 const OPERATION_ID_BYTES = 25;
 const GROUP_ID_BYTES = 24;
@@ -193,7 +187,7 @@ const readScalarIds = (reader: ByteReader): Uint8Array[] => {
   // Checked on the declared count, before a single identity is read: a push must not be able to
   // make a decoder allocate for items it never carried.
   if (count > MAX_REFERENCED_IDS_PER_OPERATION) {
-    refuse("limitExceeded", "referencedIdsPerOperation" as ValueMeter);
+    refuse("limitExceeded", "referencedIdsPerOperation");
   }
   if (count === 0) refuse("nonCanonical");
   const scalars: Uint8Array[] = [];
@@ -202,15 +196,9 @@ const readScalarIds = (reader: ByteReader): Uint8Array[] => {
     const scalar = reader.take(SCALAR_ID_BYTES);
     scalars.push(scalar);
     if (scalar.subarray(0, ACTOR_BYTES).every((byte) => byte === 0)) refuse("zeroActor");
-    const offset = (scalar[OPERATION_ID_BYTES]! << 8) + scalar[OPERATION_ID_BYTES + 1]!;
+    const offset = new DataView(scalar.buffer, scalar.byteOffset).getUint16(OPERATION_ID_BYTES);
     if (offset > MAX_SCALAR_OFFSET) refuse("scalarOffsetOverflow");
-    if (previous !== undefined) {
-      let order = 0;
-      for (let at = 0; at < SCALAR_ID_BYTES && order === 0; at += 1) {
-        order = previous[at]! - scalar[at]!;
-      }
-      if (order >= 0) refuse("nonCanonical");
-    }
+    if (previous !== undefined && compareBytes(previous, scalar) >= 0) refuse("nonCanonical");
     previous = scalar;
   }
   return scalars;

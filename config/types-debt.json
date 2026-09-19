@@ -116,20 +116,7 @@
   "packages/embedded/src/local/types.ts": {
     "any": 1
   },
-  "packages/embedded/src/merge/binding.ts": {
-    "as": 4
-  },
-  "packages/embedded/src/merge/context.ts": {
-    "nonNull": 1
-  },
-  "packages/embedded/src/merge/hash.ts": {
-    "as": 2
-  },
-  "packages/embedded/src/merge/operation.ts": {
-    "nonNull": 4
-  },
   "packages/embedded/src/merge/plan.ts": {
-    "nonNull": 1,
     "as": 5
   },
   "packages/embedded/src/runtime/cache.ts": {
