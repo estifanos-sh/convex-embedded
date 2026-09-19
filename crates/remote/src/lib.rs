@@ -31,12 +31,6 @@ pub use driver::{
     RemoteSubscription,
 };
 pub use error::RemoteError;
-/// The clock the public [`RemoteDriver`] defaults its `C` parameter to, so it has to be nameable
-/// at the same visibility as the driver itself.
-#[cfg(not(target_arch = "wasm32"))]
-pub use store::SystemRemoteClock;
-#[cfg(target_arch = "wasm32")]
-pub use store::UnavailableRemoteClock;
 pub use store::{RemoteClock, RemoteStore, RemoteStoreFuture};
 pub use tick::{
     RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement, RemotePending, RemoteTick,
@@ -45,5 +39,5 @@ pub use transport::{
     host_ingress, ConnectRequest, HostIngress, HostIngressReceiver, RemoteTransport, TransportEvent,
 };
 
-pub type ConvexArgs = BTreeMap<String, convex::Value>;
+pub(crate) type ConvexArgs = BTreeMap<String, convex::Value>;
 pub type RemoteResult<T> = Result<T, RemoteError>;

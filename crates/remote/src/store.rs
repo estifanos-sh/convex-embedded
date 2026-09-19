@@ -110,7 +110,7 @@ pub trait RemoteClock {
 }
 
 #[cfg(target_arch = "wasm32")]
-pub struct UnavailableRemoteClock;
+pub(crate) struct UnavailableRemoteClock;
 
 #[cfg(target_arch = "wasm32")]
 impl RemoteClock for UnavailableRemoteClock {
@@ -126,7 +126,7 @@ impl RemoteClock for UnavailableRemoteClock {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub struct SystemRemoteClock {
+pub(crate) struct SystemRemoteClock {
     start: std::time::Instant,
 }
 

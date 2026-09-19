@@ -1,6 +1,7 @@
+#[cfg(test)]
+use std::sync::Arc;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
-    sync::Arc,
     time::Duration,
 };
 
@@ -208,14 +209,7 @@ pub fn remote_command_channel() -> (RemoteHandle, RemoteCommands) {
     )
 }
 
-type DefaultRemoteStore = Arc<storage::EmbeddedStore>;
-
-pub struct RemoteDriver<
-    T: RemoteTransport,
-    S = DefaultRemoteStore,
-    C = DefaultRemoteClock,
-    U = DefaultRemoteUploader,
-> {
+pub struct RemoteDriver<T: RemoteTransport, S, C, U> {
     auth_configured: bool,
     base: BaseConvexClient,
     clock: C,
@@ -464,12 +458,7 @@ struct ActiveRemoteWrite {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-type DefaultRemoteClock = crate::store::SystemRemoteClock;
-#[cfg(not(target_arch = "wasm32"))]
 type DefaultRemoteUploader = upload::HttpRemoteUploader;
-
-#[cfg(target_arch = "wasm32")]
-type DefaultRemoteClock = crate::store::UnavailableRemoteClock;
 #[cfg(target_arch = "wasm32")]
 type DefaultRemoteUploader = upload::UnavailableRemoteUploader;
 

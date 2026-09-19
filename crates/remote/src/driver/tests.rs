@@ -26,13 +26,21 @@ use super::{
 use crate::{
     config::{RemoteConfig, RemoteFunction},
     pull,
+    store::SystemRemoteClock,
     transport::{
         host_ingress, ConnectRequest, HostIngressReceiver, RemoteTransport, TransportEvent,
     },
-    RemoteError, RemotePending, RemoteResult, RemoteTick, SystemRemoteClock,
+    RemoteError, RemotePending, RemoteResult, RemoteTick,
 };
 use convex::{base_client::FunctionResult, ConvexError, Value};
 use storage::PushOutcome;
+
+type TraceDriver = RemoteDriver<
+    TraceTransport,
+    Arc<storage::EmbeddedStore>,
+    SystemRemoteClock,
+    crate::upload::HttpRemoteUploader,
+>;
 
 #[test]
 fn identity_response_preserves_authenticated_provenance_and_refuses_invalid_snapshots() {
@@ -4840,10 +4848,7 @@ fn causal_page(continue_cursor: Option<&str>, is_done: bool) -> Value {
 fn prefetch_driver(
     name: &str,
     query_results: VecDeque<Value>,
-) -> (
-    RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, SystemRemoteClock>,
-    Arc<Mutex<TransportTrace>>,
-) {
+) -> (TraceDriver, Arc<Mutex<TransportTrace>>) {
     let trace = Arc::new(Mutex::new(TransportTrace {
         query_results,
         state_version: Some(StateVersion::initial()),
@@ -5120,9 +5125,7 @@ async fn a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_ne
     assert!(again.settlements.is_empty(), "and its settlement once");
 }
 
-fn result_driver(
-    name: &str,
-) -> RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, SystemRemoteClock> {
+fn result_driver(name: &str) -> TraceDriver {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
@@ -5153,10 +5156,7 @@ fn live_result_value(skeleton: &serde_json::Value, rows: &serde_json::Value) -> 
     .unwrap()
 }
 
-fn assemble_result_pull(
-    driver: &mut RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, SystemRemoteClock>,
-    value: Value,
-) -> storage::RemotePageWrite {
+fn assemble_result_pull(driver: &mut TraceDriver, value: Value) -> storage::RemotePageWrite {
     let key = super::remote_subscription_key(&driver.scope.subscriptions[0]).unwrap();
     let page = crate::pull::decode(value.clone()).unwrap();
     let prepared = driver
@@ -5519,12 +5519,7 @@ async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_ac
     );
 }
 
-fn undisclosed_member_driver(
-    name: &str,
-) -> (
-    RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, SystemRemoteClock>,
-    String,
-) {
+fn undisclosed_member_driver(name: &str) -> (TraceDriver, String) {
     let store = documents_merge_store(name);
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
@@ -5886,7 +5881,7 @@ fn pull_lane_driver<C: crate::RemoteClock>(
     name: &str,
     clock: C,
 ) -> (
-    RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, C>,
+    RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, C, crate::upload::HttpRemoteUploader>,
     String,
 ) {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));

@@ -9,8 +9,16 @@ use crate::{
     driver::{RemoteCommand, RemoteDocPush, RemoteDriver, RemoteScope},
     store::{RemoteStore, SystemRemoteClock},
     transport::WebSocketTransport,
+    upload::HttpRemoteUploader,
     RemoteError, RemoteResult, RemoteTick,
 };
+
+type NativeDriver = RemoteDriver<
+    WebSocketTransport,
+    Box<dyn RemoteStore + Send>,
+    SystemRemoteClock,
+    HttpRemoteUploader,
+>;
 
 #[derive(Clone)]
 pub struct RemoteClient {
@@ -22,7 +30,7 @@ struct RemoteInner {
 }
 
 enum RemoteState {
-    NotStarted(Option<Box<RemoteDriver<WebSocketTransport, Box<dyn RemoteStore + Send>>>>),
+    NotStarted(Option<Box<NativeDriver>>),
     Running {
         commands: mpsc::Sender<RemoteCommand>,
         join: Option<std::thread::JoinHandle<RemoteResult<()>>>,
