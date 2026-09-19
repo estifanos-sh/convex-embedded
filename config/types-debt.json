@@ -230,7 +230,6 @@
     "as": 1
   },
   "packages/embedded/src/storage/migrations.ts": {
-    "nonNull": 1,
     "as": 1
   },
   "packages/embedded/tests/bench/browser/hosted-reconnect.ts": {

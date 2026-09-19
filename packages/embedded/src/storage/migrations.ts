@@ -319,16 +319,14 @@ function optionalValidatorPath(
   validator: ValidatorJSON,
   [head, ...tail]: readonly string[],
 ): ValidatorJSON {
-  if (head === undefined || validator.type !== "object" || validator.value[head] === undefined) {
-    return validator;
-  }
-  const fields = { ...validator.value };
-  const child = fields[head]!;
-  fields[head] =
+  if (head === undefined || validator.type !== "object") return validator;
+  const child = validator.value[head];
+  if (child === undefined) return validator;
+  const made =
     tail.length === 0
       ? { ...child, optional: true }
       : { ...child, fieldType: optionalValidatorPath(child.fieldType, tail) };
-  return { ...validator, value: fields };
+  return { ...validator, value: { ...validator.value, [head]: made } };
 }
 
 function arrayObjects(value: unknown): Array<Record<string, unknown>> {
