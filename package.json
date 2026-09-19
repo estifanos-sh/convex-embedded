@@ -10,7 +10,7 @@
     "test": "vp run @estifanos-sh/convex-embedded#test",
     "style": "node scripts/time.ts && node scripts/types.ts && node scripts/rust.ts && vp run dead",
     "dead": "vp exec fallow dead-code --unused-files --fail-on-issues && vp exec fallow dead-code --unused-files --production --fail-on-issues && vp exec fallow dead-code --unused-exports --fail-on-issues && vp exec fallow dead-code --unused-exports --production --fail-on-issues && vp exec fallow dead-code --unused-exports --include-entry-exports --production --type-aware --file convex/embedded.generated.ts --fail-on-issues && vp exec fallow dead-code --unused-types --fail-on-issues && vp exec fallow dead-code --boundary-violations --fail-on-issues",
-    "clippy": "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings",
+    "clippy": "cargo clippy --workspace --all-targets --all-features --locked -- -D warnings && cargo clippy --workspace --all-targets --locked -- -D warnings",
     "rust": "cargo test --workspace --all-features --locked",
     "test:unit": "vp run @estifanos-sh/convex-embedded#test:unit",
     "test:runtime": "vp run @estifanos-sh/convex-embedded#test:runtime",

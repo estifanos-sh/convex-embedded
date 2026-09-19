@@ -1,4 +1,3 @@
-#[cfg(any(test, feature = "testkit"))]
 use super::{blob_at, lock, real_at, sql, text_at, text_value, EmbeddedStore, OriginKind, Value};
 
 use rustc_hash::FxHashSet;
