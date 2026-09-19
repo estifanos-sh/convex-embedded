@@ -125,13 +125,13 @@ export function resolveFunctionAddress(
   if (currentScope.instancePath !== ROOT_INSTANCE) {
     throw new Error("Nested component calls are not supported by the local runtime.");
   }
-  const [instance, ...functionPath] = referencePath.slice(prefix.length).split("/");
-  if (instance !== "embedded" || functionPath.length < 2) {
+  const [instance, ...modulePath] = referencePath.slice(prefix.length).split("/");
+  const name = modulePath.pop();
+  if (instance !== "embedded" || name === undefined || modulePath.length === 0) {
     throw new Error(`Unsupported component function reference: ${referencePath}`);
   }
-  const name = functionPath.pop()!;
   return {
-    name: `${functionPath.join("/")}:${name}`,
+    name: `${modulePath.join("/")}:${name}`,
     scope: {
       instancePath: instance,
       modules: embeddedComponentModules,
@@ -194,29 +194,44 @@ export function runnable(
     }
   }
   if (typeof value !== "function") return undefined;
-  const record = value as unknown as Record<string, unknown>;
-  const handler = record.__embeddedHandler ?? record._handler;
+  // A Convex registration is the handler function carrying its metadata as own properties.
+  const field = (key: string): unknown => Reflect.get(value, key);
+  const handler = field("__embeddedHandler") ?? field("_handler");
   if (typeof handler !== "function") return undefined;
   const kind =
-    record.isQuery === true
+    field("isQuery") === true
       ? "query"
-      : record.isMutation === true
+      : field("isMutation") === true
         ? "mutation"
-        : record.isAction === true
+        : field("isAction") === true
           ? "action"
           : undefined;
   if (!kind) return undefined;
   return {
     kind,
-    placement: embeddedPlacement(record, builtInPlacement),
+    placement: embeddedPlacement(field("__embeddedPlacement"), builtInPlacement),
     handler: handler as RunnableFunction["handler"],
-    mergeDisclosure: record.__embeddedMergeDisclosure as
-      | Readonly<Record<string, readonly string[]>>
-      | undefined,
-    visibility: record.isInternal === true ? "internal" : "public",
-    argsJson: exportedValidator(record.exportArgs),
-    returnsJson: exportedReturns(record.exportReturns),
+    mergeDisclosure: disclosure(field("__embeddedMergeDisclosure")),
+    visibility: field("isInternal") === true ? "internal" : "public",
+    argsJson: exportedValidator(field("exportArgs")),
+    returnsJson: exportedReturns(field("exportReturns")),
   };
+}
+
+function disclosure(value: unknown): Readonly<Record<string, readonly string[]>> | undefined {
+  const fields = record(value);
+  if (fields === undefined) return undefined;
+  const out: Record<string, readonly string[]> = {};
+  for (const [table, names] of Object.entries(fields)) {
+    if (!Array.isArray(names)) return undefined;
+    const declared: string[] = [];
+    for (const name of names) {
+      if (typeof name !== "string") return undefined;
+      declared.push(name);
+    }
+    out[table] = declared;
+  }
+  return out;
 }
 
 export function ensureSamePlacement(
@@ -466,10 +481,9 @@ function loadModule(
 }
 
 function embeddedPlacement(
-  record: Record<string, unknown>,
+  placement: unknown,
   builtInPlacement?: FunctionPlacement,
 ): FunctionPlacement {
-  const placement = record.__embeddedPlacement;
   if (placement === "replicated" || placement === "remote" || placement === "local") {
     return placement;
   }

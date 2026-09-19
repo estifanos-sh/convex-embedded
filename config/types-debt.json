@@ -130,9 +130,8 @@
     "as": 6
   },
   "packages/embedded/src/runtime/registry.ts": {
-    "nonNull": 1,
-    "asUnknown": 2,
-    "as": 9
+    "asUnknown": 1,
+    "as": 7
   },
   "packages/embedded/src/runtime/scheduler.ts": {
     "nonNull": 1,
