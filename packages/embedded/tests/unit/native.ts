@@ -6,7 +6,7 @@ import { encodeGroup } from "../../src/merge/author";
 import { contextRoot, type ClockEntry } from "../../src/merge/clock";
 import type { AuthoredOperation } from "../../src/merge/operation";
 import { bytesHash } from "../../src/lib/hash";
-import { compareBytes, hex } from "../../src/merge/identity";
+import { compareBytes, hex, unhex } from "../../src/merge/identity";
 
 /**
  * The reserved seed actor, spelled here rather than imported.
@@ -19,9 +19,6 @@ const ACTOR = "aabbccddeeff00112233445566778899";
 const OTHER = "99887766554433221100ffeeddccbbaa";
 
 const encoder = new TextEncoder();
-
-const unhex = (text: string): Uint8Array =>
-  Uint8Array.from(text.match(/../g)!, (pair) => Number.parseInt(pair, 16));
 
 const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
   const out = new Uint8Array(24);
