@@ -361,7 +361,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               };
               settlement:
                 | {
-                    error: any;
+                    error: { code: "EMBEDDED_CONFLICT"; reason?: string };
                     inserts: Array<{
                       id: string;
                       ordinal: number;
@@ -378,7 +378,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     uploads: Array<{ ordinal: number; url: string }>;
                   }
                 | {
-                    error: any;
+                    error: {
+                      code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
+                      reason?: string;
+                    };
                     inserts: Array<{
                       id: string;
                       ordinal: number;
@@ -395,7 +398,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                     uploads: Array<{ ordinal: number; url: string }>;
                   }
                 | {
-                    error: any;
+                    error: { code: "EMBEDDED_REBASE" };
                     inserts: Array<{
                       id: string;
                       ordinal: number;
@@ -452,7 +455,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
-          error: any;
+          error: { code: "EMBEDDED_CONFLICT"; reason?: string };
           inserts: Array<{ id: string; ordinal: number; table: string }>;
           merge: Array<{
             effectId: string;
@@ -479,7 +482,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
-          error: any;
+          error: {
+            code: "EMBEDDED_REJECTED" | "EMBEDDED_DIVERGENCE";
+            reason?: string;
+          };
           inserts: Array<{ id: string; ordinal: number; table: string }>;
           merge: Array<{
             effectId: string;
@@ -506,7 +512,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }
             | { op: "del"; plainHash: string; rowId: string; table: string }
           >;
-          error: any;
+          error: { code: "EMBEDDED_REBASE" };
           inserts: Array<{ id: string; ordinal: number; table: string }>;
           merge: Array<{
             effectId: string;

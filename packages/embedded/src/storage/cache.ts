@@ -1,4 +1,4 @@
-import { cloneTree, freezeNormalizedTreeWithEstimate } from "../runtime/codec";
+import { cloneTree, freezeCheckedWithEstimate } from "../runtime/codec";
 import { encodeColKeys } from "./keys";
 import { extractColEntries } from "../runtime/doc";
 import { pendingColumn } from "./types";
@@ -702,7 +702,7 @@ function freezeCached<T>(
   table: string,
   retention: PageRetention | undefined,
 ): CachedValue<T> {
-  const frozen = freezeNormalizedTreeWithEstimate(value);
+  const frozen = freezeCheckedWithEstimate(value);
   return {
     bytes: frozen.bytes,
     ...(retention ? { retention } : {}),

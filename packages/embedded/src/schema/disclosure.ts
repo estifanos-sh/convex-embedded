@@ -1,11 +1,11 @@
 export type DisclosureMap = Readonly<Record<string, readonly string[]>>;
 
-export function normalizeDisclosure(
+export function checkedDisclosure(
   disclosure: DisclosureMap | undefined,
   fields: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
 ): DisclosureMap | undefined {
   if (disclosure === undefined) return undefined;
-  const normalized: Record<string, readonly string[]> = {};
+  const checked: Record<string, readonly string[]> = {};
   for (const table of Object.keys(disclosure).sort()) {
     const declared = fields.get(table);
     if (declared === undefined) {
@@ -18,9 +18,9 @@ export function normalizeDisclosure(
       }
       selected.add(field);
     }
-    normalized[table] = [...selected].sort();
+    checked[table] = [...selected].sort();
   }
-  return normalized;
+  return checked;
 }
 
 export function disclosedFields(

@@ -3060,7 +3060,7 @@ describe("server surface", () => {
     });
   });
 
-  test("normalizes cached failure payloads before returning a canonical push settlement", async () => {
+  test("returns a cached failure settlement as the component stored it", async () => {
     const pushComponent = {
       protocol: { installation: {}, pull: componentPullReference },
     } as unknown as ComponentApi<"embedded">;
@@ -3074,30 +3074,15 @@ describe("server surface", () => {
       merge: [],
       authoritative: [],
     };
-    const cases = [
-      {
-        settlement: { ...base, outcome: "conflict", error: { code: "CUT4_SEED", reason: "raw" } },
-        expected: "EMBEDDED_CONFLICT",
-      },
-      {
-        settlement: { ...base, outcome: "rebase", error: { code: "anything", reason: "raw" } },
-        expected: "EMBEDDED_REBASE",
-      },
-      {
-        settlement: {
-          ...base,
-          outcome: "rejected",
-          error: { code: "EMBEDDED_DIVERGENCE", reason: "raw" },
-        },
-        expected: "EMBEDDED_DIVERGENCE",
-      },
-      {
-        settlement: { ...base, outcome: "rejected", error: { code: "CUT4_SEED", reason: "raw" } },
-        expected: "EMBEDDED_REJECTED",
-      },
+    const errors = [
+      { outcome: "conflict", error: { code: "EMBEDDED_CONFLICT", reason: "witness" } },
+      { outcome: "rebase", error: { code: "EMBEDDED_REBASE" } },
+      { outcome: "rejected", error: { code: "EMBEDDED_DIVERGENCE", reason: "raw" } },
+      { outcome: "rejected", error: { code: "EMBEDDED_REJECTED" } },
     ];
 
-    for (const { settlement, expected } of cases) {
+    for (const stored of errors) {
+      const settlement = { ...base, ...stored };
       const ctx = {
         auth: { getUserIdentity: async () => null },
         meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
@@ -3105,49 +3090,44 @@ describe("server surface", () => {
           throw new ConvexError({ code: "EMBEDDED_DUPLICATE", settlement });
         },
       };
-      const response = await invokePush(embedded, ctx, mutationPushRequest("documents:write", {}));
-      expect(response).toMatchObject({ outcome: settlement.outcome, error: { code: expected } });
-      expect((response as { error: Record<string, unknown> }).error).toEqual(
-        settlement.outcome === "rejected" ? { code: expected, reason: "raw" } : { code: expected },
-      );
+      await expect(
+        invokePush(embedded, ctx, mutationPushRequest("documents:write", {})),
+      ).resolves.toEqual(settlement);
     }
   });
 
-  test("bounds a rejection reason and drops an empty one", async () => {
+  test("bounds a rejection reason and drops an empty one before committing it", async () => {
+    const commit = {
+      [Symbol.for("toReferencePath")]: "components/embedded/protocol:commit",
+    };
     const pushComponent = {
-      protocol: { installation: {}, pull: componentPullReference },
+      protocol: { commit, installation: {}, pull: componentPullReference },
     } as unknown as ComponentApi<"embedded">;
     const embedded = defineEmbedded({ component: pushComponent, schema });
-    const base = {
-      mutationId: "mutation-1",
-      inserts: [],
-      schedules: [],
-      uploads: [],
-      revisions: [],
-      merge: [],
-      authoritative: [],
-      outcome: "rejected",
-    };
     const cases = [
       { reason: "x".repeat(2_000), expected: "x".repeat(512) },
       { reason: "", expected: undefined },
-      { reason: 7, expected: undefined },
     ];
     for (const { reason, expected } of cases) {
-      const settlement = { ...base, error: { code: "EMBEDDED_REJECTED", reason } };
+      let committed: Record<string, unknown> | undefined;
       const ctx = {
         auth: { getUserIdentity: async () => null },
         meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
-        runMutation: async () => {
-          throw new ConvexError({ code: "EMBEDDED_DUPLICATE", settlement });
+        runMutation: async (reference: unknown, args: Record<string, unknown>) => {
+          if (reference === commit) {
+            committed = args;
+            return (args.request as { settlement: unknown }).settlement;
+          }
+          throw new Error(reason);
         },
       };
       const response = await invokePush(embedded, ctx, mutationPushRequest("documents:write", {}));
-      expect((response as { error: Record<string, unknown> }).error).toEqual(
+      const error =
         expected === undefined
           ? { code: "EMBEDDED_REJECTED" }
-          : { code: "EMBEDDED_REJECTED", reason: expected },
-      );
+          : { code: "EMBEDDED_REJECTED", reason: expected };
+      expect((response as { error: Record<string, unknown> }).error).toEqual(error);
+      expect(committed).toMatchObject({ request: { kind: "failure", settlement: { error } } });
     }
   });
 

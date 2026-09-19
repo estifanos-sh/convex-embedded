@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { equals, freezeNormalizedTreeWithEstimate, normalizeCopy } from "../../src/runtime/codec";
+import { equals, freezeCheckedWithEstimate, check } from "../../src/runtime/codec";
 
 describe("frozen tree sharing", () => {
   /**
@@ -12,36 +12,36 @@ describe("frozen tree sharing", () => {
   test("a subtree holding binary leaves its siblings shareable", () => {
     const binary = { blob: new Uint8Array([1, 2, 3]).buffer };
     const clean = { channel: "general", sequence: 1 };
-    const frozen = freezeNormalizedTreeWithEstimate({ binary, clean });
+    const frozen = freezeCheckedWithEstimate({ binary, clean });
 
     expect(frozen.shareable).toBe(false);
-    expect(normalizeCopy(clean)).toBe(clean);
-    expect(normalizeCopy(binary)).not.toBe(binary);
+    expect(check(clean)).toBe(clean);
+    expect(check(binary)).not.toBe(binary);
   });
 
   test("the sibling order does not decide who stays shareable", () => {
     const clean = { channel: "general", sequence: 1 };
     const binary = { blob: new Uint8Array([4, 5]).buffer };
-    freezeNormalizedTreeWithEstimate({ clean, binary });
+    freezeCheckedWithEstimate({ clean, binary });
 
-    expect(normalizeCopy(clean)).toBe(clean);
-    expect(normalizeCopy(binary)).not.toBe(binary);
+    expect(check(clean)).toBe(clean);
+    expect(check(binary)).not.toBe(binary);
   });
 
   test("a tree with no binary is shareable whole", () => {
     const tree = { rows: [{ body: "a" }, { body: "b" }] };
-    const frozen = freezeNormalizedTreeWithEstimate(tree);
+    const frozen = freezeCheckedWithEstimate(tree);
 
     expect(frozen.shareable).toBe(true);
     expect(frozen.bytes).toBeGreaterThan(0);
-    expect(normalizeCopy(tree)).toBe(tree);
+    expect(check(tree)).toBe(tree);
     expect(Object.isFrozen(tree.rows[0])).toBe(true);
   });
 });
 
 describe("normalized copies", () => {
   /**
-   * `normalizeCopy` exists so a caller cannot reach state anyone else holds. It
+   * `check` exists so a caller cannot reach state anyone else holds. It
    * declines to copy only a value that is already frozen, and only at the root:
    * an attempt to extend that shortcut into the inner walk was reverted, because
    * `validateReturn` normalizes a result before anything has frozen it, so the
@@ -50,7 +50,7 @@ describe("normalized copies", () => {
    */
   test("a value that is not frozen is copied rather than aliased", () => {
     const source = { count: 1, nested: { body: "a" } };
-    const copied = normalizeCopy(source) as typeof source;
+    const copied = check(source) as typeof source;
 
     expect(copied).not.toBe(source);
     expect(copied.nested).not.toBe(source.nested);
@@ -59,14 +59,11 @@ describe("normalized copies", () => {
   });
 
   test("a subtree holding binary is copied, because binary is never shareable", () => {
-    const holder = normalizeCopy({ blob: new Uint8Array([1, 2, 3]).buffer }) as Record<
-      string,
-      unknown
-    >;
-    const frozen = freezeNormalizedTreeWithEstimate(holder);
+    const holder = check({ blob: new Uint8Array([1, 2, 3]).buffer }) as Record<string, unknown>;
+    const frozen = freezeCheckedWithEstimate(holder);
 
     expect(frozen.shareable).toBe(false);
-    expect(normalizeCopy(holder)).not.toBe(holder);
+    expect(check(holder)).not.toBe(holder);
   });
 });
 

@@ -16,7 +16,6 @@ import type {
 import { getFunctionName, makeFunctionReference } from "convex/server";
 import {
   asObjectValidator,
-  ConvexError,
   v,
   type GenericValidator,
   type PropertyValidators,
@@ -27,11 +26,7 @@ import {
 
 import { pullChangeValidator, pullMergeValidator, resultRowValidator } from "../component/model";
 import { canonicalJson, hashDocument } from "../lib/hash";
-import {
-  EMBEDDED_PROTOCOL_MISMATCH,
-  CURRENT_WIRE_CONTRACT_ID,
-  isWireContractId,
-} from "../contract/wire";
+import { currentRuntime } from "../contract/wire";
 import { pointerPart } from "../schema/id";
 import {
   embeddedSourceTables,
@@ -41,7 +36,6 @@ import {
 } from "../schema/define";
 import { withEmptyMergeValues } from "../schema/field";
 import { capability } from "../schema/document";
-import type { WireContractId } from "../contract/wire";
 import {
   ProjectedQuery,
   ProjectedTable,
@@ -54,7 +48,7 @@ import {
   disclosedFields,
   guardDisclosure,
   hidesMergeFields,
-  normalizeDisclosure,
+  checkedDisclosure,
   type DisclosureMap,
 } from "../schema/disclosure";
 
@@ -224,7 +218,7 @@ export function buildQueryBuilder<
 ): EmbeddedQueryBuilder<DataModel, Visibility> {
   // The public builder types each definition by its validators; the wrapper only reads them.
   const build = (definition: QueryDefinition) => {
-    const disclosure = normalizeDisclosure(definition.merge, mergeFields);
+    const disclosure = checkedDisclosure(definition.merge, mergeFields);
     const args = asObjectValidator(definition.args ?? {}) as VObject<
       Record<string, unknown>,
       Record<string, GenericValidator>
@@ -830,17 +824,6 @@ async function plainLiveResult(rows: QueryRow[]) {
     ),
     merge: [],
   };
-}
-
-function currentRuntime<T extends { contractId: string }>(
-  runtime: T,
-): T & { contractId: WireContractId } {
-  if (isWireContractId(runtime.contractId)) return { ...runtime, contractId: runtime.contractId };
-  throw new ConvexError({
-    code: EMBEDDED_PROTOCOL_MISMATCH,
-    expected: [CURRENT_WIRE_CONTRACT_ID],
-    received: runtime.contractId,
-  });
 }
 
 function memberKey(table: string, rowId: string): string {

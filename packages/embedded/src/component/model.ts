@@ -50,10 +50,33 @@ export const appliedSettlementInputValidator = v.object({
   result: v.any(),
 });
 
+const conflictSettlementErrorValidator = v.object({
+  code: v.literal("EMBEDDED_CONFLICT"),
+  reason: v.optional(v.string()),
+});
+const rejectedSettlementErrorValidator = v.object({
+  code: v.union(v.literal("EMBEDDED_REJECTED"), v.literal("EMBEDDED_DIVERGENCE")),
+  /** Bounded diagnostic text; the durable disposition is the code alone. */
+  reason: v.optional(v.string()),
+});
+const rebaseSettlementErrorValidator = v.object({ code: v.literal("EMBEDDED_REBASE") });
+
 export const failureSettlementInputValidator = v.union(
-  v.object({ ...settlementInputFields, outcome: v.literal("conflict"), error: v.any() }),
-  v.object({ ...settlementInputFields, outcome: v.literal("rejected"), error: v.any() }),
-  v.object({ ...settlementInputFields, outcome: v.literal("rebase"), error: v.any() }),
+  v.object({
+    ...settlementInputFields,
+    outcome: v.literal("conflict"),
+    error: conflictSettlementErrorValidator,
+  }),
+  v.object({
+    ...settlementInputFields,
+    outcome: v.literal("rejected"),
+    error: rejectedSettlementErrorValidator,
+  }),
+  v.object({
+    ...settlementInputFields,
+    outcome: v.literal("rebase"),
+    error: rebaseSettlementErrorValidator,
+  }),
 );
 
 export const settlementFields = {
@@ -89,9 +112,21 @@ export const settlementFields = {
 
 export const settlementValidator = v.union(
   v.object({ ...settlementFields, outcome: v.literal("applied"), result: v.any() }),
-  v.object({ ...settlementFields, outcome: v.literal("conflict"), error: v.any() }),
-  v.object({ ...settlementFields, outcome: v.literal("rejected"), error: v.any() }),
-  v.object({ ...settlementFields, outcome: v.literal("rebase"), error: v.any() }),
+  v.object({
+    ...settlementFields,
+    outcome: v.literal("conflict"),
+    error: conflictSettlementErrorValidator,
+  }),
+  v.object({
+    ...settlementFields,
+    outcome: v.literal("rejected"),
+    error: rejectedSettlementErrorValidator,
+  }),
+  v.object({
+    ...settlementFields,
+    outcome: v.literal("rebase"),
+    error: rebaseSettlementErrorValidator,
+  }),
 );
 
 export function authoritativeChange(

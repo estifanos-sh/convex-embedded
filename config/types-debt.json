@@ -238,15 +238,9 @@
     "nonNull": 1,
     "as": 1
   },
-  "packages/embedded/src/runtime/emit.ts": {
-    "as": 1
-  },
   "packages/embedded/src/runtime/field.ts": {
     "nonNull": 1,
     "as": 5
-  },
-  "packages/embedded/src/runtime/file.ts": {
-    "as": 1
   },
   "packages/embedded/src/runtime/functions.ts": {
     "any": 4
@@ -275,14 +269,11 @@
   "packages/embedded/src/runtime/registry.ts": {
     "nonNull": 1,
     "asUnknown": 2,
-    "as": 17
-  },
-  "packages/embedded/src/runtime/runner.ts": {
-    "as": 5
+    "as": 16
   },
   "packages/embedded/src/runtime/scheduler.ts": {
     "nonNull": 1,
-    "as": 4
+    "as": 3
   },
   "packages/embedded/src/runtime/service.ts": {
     "as": 2
@@ -305,7 +296,7 @@
     "as": 7
   },
   "packages/embedded/src/runtime/watch.ts": {
-    "as": 3
+    "as": 2
   },
   "packages/embedded/src/schema/define.ts": {
     "any": 25,
@@ -339,7 +330,7 @@
     "any": 12,
     "nonNull": 2,
     "asUnknown": 2,
-    "as": 60
+    "as": 57
   },
   "packages/embedded/src/server/hosted.ts": {
     "as": 1

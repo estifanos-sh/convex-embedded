@@ -1,3 +1,5 @@
+import { ConvexError } from "convex/values";
+
 import {
   CURRENT_WIRE_CONTRACT_ID,
   WIRE_ERROR_PROTOCOL_MISMATCH,
@@ -6,8 +8,22 @@ import {
 
 export { CURRENT_WIRE_CONTRACT_ID, type WireContractId } from "./generated";
 
-export function isWireContractId(value: string): value is WireContractId {
-  return value === CURRENT_WIRE_CONTRACT_ID;
+/** The wire contract this build speaks; any other offered contract is a protocol mismatch. */
+export function wireContractId(value: string): WireContractId {
+  if (value === CURRENT_WIRE_CONTRACT_ID) return CURRENT_WIRE_CONTRACT_ID;
+  throw new ConvexError({
+    code: EMBEDDED_PROTOCOL_MISMATCH,
+    expected: [CURRENT_WIRE_CONTRACT_ID],
+    message: `Embedded wire contract ${value} is not supported.`,
+    received: value,
+  });
+}
+
+/** A replica's runtime stamp with its contract id proven current. */
+export function currentRuntime<T extends { contractId: string }>(
+  runtime: T,
+): T & { contractId: WireContractId } {
+  return { ...runtime, contractId: wireContractId(runtime.contractId) };
 }
 
 /** Selects an explicitly offered, exact contract. */

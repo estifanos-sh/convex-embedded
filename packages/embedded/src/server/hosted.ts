@@ -22,8 +22,8 @@ export async function rowById(
   table: string,
   id: string,
 ): Promise<GenericDocument | null> {
-  const normalized = db.normalizeId(table, id);
-  return normalized === null ? null : db.get(table, normalized);
+  const known = db.normalizeId(table, id);
+  return known === null ? null : db.get(table, known);
 }
 
 /** The table one of `tables` an unqualified id belongs to, or `undefined`. */

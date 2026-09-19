@@ -71,7 +71,7 @@ export const EMBEDDED_SETTLEMENT_CODES = {
   EMBEDDED_CONFLICT: "a plain point, range, or target witness moved",
   EMBEDDED_REJECTED: "authoritative app code rejected a locally committed mutation",
   EMBEDDED_DIVERGENCE:
-    "normalized local and authoritative execution differed; server writes rolled back",
+    "canonical local and authoritative execution differed; server writes rolled back",
 } as const;
 
 /**
@@ -111,7 +111,7 @@ export class EmbeddedError extends Error {
 }
 
 /** @internal */
-export function normalizeStorageError(error: unknown): Error {
+export function storageError(error: unknown): Error {
   const message = errorMessage(error);
   const marker = /\[convex-embedded:([A-Z_]+)\]/.exec(message)?.[1];
   if (marker !== undefined && marker in EMBEDDED_ERROR_CODES) {

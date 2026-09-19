@@ -11,7 +11,7 @@ import { decodeSkeleton, reconstruct } from "../../src/runtime/cache";
 import { defineFunctions } from "../testkit/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
 import { createRunner, type Runner } from "../../src/runtime/runner";
-import { normalizeMutationResult } from "../../src/contract/result";
+import { canonicalResult } from "../../src/contract/result";
 import { toRuntimeStoreSchema } from "../../src/schema/define";
 import { pointerPart, validatorIdKinds, validatorIdReferences } from "../../src/schema/id";
 import { hostedId, isHostedIdShape, localIdForIndex, localIdForKey } from "../testkit/id";
@@ -722,7 +722,7 @@ describe("the result seam", () => {
   test("a result id under a v.record is compared exactly as one under a v.object", () => {
     const hosted = hostedId();
     const value = { ref: hosted };
-    const asObject = normalizeMutationResult(
+    const asObject = canonicalResult(
       value,
       "mutation-1",
       [],
@@ -730,7 +730,7 @@ describe("the result seam", () => {
       [],
       validatorIdReferences(v.object({ ref: v.id("messages") }), value),
     );
-    const asRecord = normalizeMutationResult(
+    const asRecord = canonicalResult(
       value,
       "mutation-1",
       [],
@@ -745,15 +745,9 @@ describe("the result seam", () => {
     const hosted = hostedId();
     const value = [{ refs: { "a/b": hosted } }];
     const normalize = (validator: GenericValidator): unknown =>
-      normalizeMutationResult(
-        value,
-        "mutation-1",
-        [],
-        [],
-        [],
-        validatorIdReferences(validator, value),
-        { "/0/refs/a~1b": hosted },
-      );
+      canonicalResult(value, "mutation-1", [], [], [], validatorIdReferences(validator, value), {
+        "/0/refs/a~1b": hosted,
+      });
     expect(normalize(v.array(v.object({ refs: v.record(v.string(), v.id("messages")) })))).toEqual(
       normalize(v.array(v.object({ refs: v.object({ "a/b": v.id("messages") }) }))),
     );

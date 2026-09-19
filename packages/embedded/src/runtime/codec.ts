@@ -3,8 +3,8 @@ import type { JSONValue, Value } from "convex/values";
 import { commitTsPlaceholder, hasPendingCommitTs, markPendingTree } from "./pending";
 import { pendingColumn } from "../storage/types";
 
-const normalizedTrees = new WeakSet<object>();
-const shareableNormalized = new WeakSet<object>();
+const checkedTrees = new WeakSet<object>();
+const shareableChecked = new WeakSet<object>();
 
 const MAX_FIELD_NAME_LENGTH = 1024;
 const MIN_INT64 = -(1n << 63n);
@@ -28,7 +28,7 @@ export interface FrozenNormalizedTree {
 }
 
 export function encode(value: unknown): string {
-  const ready = normalized(value) ? value : normalizeCopy(value);
+  const ready = checked(value) ? value : check(value);
   return JSON.stringify(convexToJson(ready as Value));
 }
 
@@ -44,7 +44,7 @@ export function encodeError(error: unknown): string {
   if (error instanceof ConvexError) {
     try {
       return JSON.stringify({
-        data: convexToJson(normalizeCopy(error.data) as Value),
+        data: convexToJson(check(error.data) as Value),
         kind: "convex",
       });
     } catch {}
@@ -70,41 +70,41 @@ export function decodeError(encoded: string): Error {
   return error;
 }
 
-export function normalized(value: unknown): boolean {
+export function checked(value: unknown): boolean {
   if (value === null) return true;
   if (value === commitTsPlaceholder) return true;
   if (typeof value !== "object") return typeof value !== "bigint";
-  return normalizedTrees.has(value);
+  return checkedTrees.has(value);
 }
 
-export function normalizeCopy(value: unknown): unknown {
-  if (typeof value === "object" && value !== null && shareableNormalized.has(value)) return value;
-  const out = normalizeCopyInner(value, true, "value", 0);
-  return markNormalized(out);
+export function check(value: unknown): unknown {
+  if (typeof value === "object" && value !== null && shareableChecked.has(value)) return value;
+  const out = checkInner(value, true, "value", 0);
+  return markChecked(out);
 }
 
-function markNormalized<T>(value: T): T {
-  if (typeof value === "object" && value !== null) normalizedTrees.add(value);
+function markChecked<T>(value: T): T {
+  if (typeof value === "object" && value !== null) checkedTrees.add(value);
   return value;
 }
 
-export function freezeNormalizedTree(value: unknown): boolean {
+export function freezeChecked(value: unknown): boolean {
   if (value === null || typeof value !== "object") return true;
   if (value === commitTsPlaceholder) return true;
-  markNormalized(value);
+  markChecked(value);
   if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) return false;
   let shareable = true;
   if (Array.isArray(value)) {
     for (const entry of value) {
-      if (!freezeNormalizedTree(entry)) shareable = false;
+      if (!freezeChecked(entry)) shareable = false;
     }
   } else {
     for (const entry of Object.values(value)) {
-      if (!freezeNormalizedTree(entry)) shareable = false;
+      if (!freezeChecked(entry)) shareable = false;
     }
   }
   Object.freeze(value);
-  if (shareable) shareableNormalized.add(value);
+  if (shareable) shareableChecked.add(value);
   return shareable;
 }
 
@@ -118,7 +118,7 @@ export function freezeNormalizedTree(value: unknown): boolean {
  */
 let subtreeShareable = true;
 
-export function freezeNormalizedTreeWithEstimate(value: unknown): FrozenNormalizedTree {
+export function freezeCheckedWithEstimate(value: unknown): FrozenNormalizedTree {
   subtreeShareable = true;
   const bytes = estimateFrozenBytes(value);
   return { bytes, shareable: subtreeShareable };
@@ -142,12 +142,12 @@ function estimateFrozenBytes(value: unknown): number {
   }
   if (value === commitTsPlaceholder) return 16;
   if (value instanceof ArrayBuffer) {
-    markNormalized(value);
+    markChecked(value);
     subtreeShareable = false;
     return 24 + value.byteLength;
   }
   if (ArrayBuffer.isView(value)) {
-    markNormalized(value);
+    markChecked(value);
     subtreeShareable = false;
     return 24 + value.byteLength;
   }
@@ -155,7 +155,7 @@ function estimateFrozenBytes(value: unknown): number {
 }
 
 function freezeNormalizedObjectWithEstimate(value: object): number {
-  markNormalized(value);
+  markChecked(value);
   const enclosing = subtreeShareable;
   subtreeShareable = true;
   let bytes: number;
@@ -169,17 +169,12 @@ function freezeNormalizedObjectWithEstimate(value: object): number {
     }
   }
   Object.freeze(value);
-  if (subtreeShareable) shareableNormalized.add(value);
+  if (subtreeShareable) shareableChecked.add(value);
   subtreeShareable = enclosing && subtreeShareable;
   return bytes;
 }
 
-function normalizeCopyInner(
-  value: unknown,
-  topLevel: boolean,
-  path: string,
-  depth: number,
-): unknown {
+function checkInner(value: unknown, topLevel: boolean, path: string, depth: number): unknown {
   if (value === undefined) return topLevel ? null : undefined;
   if (value === null) return null;
   if (value === commitTsPlaceholder) return value;
@@ -203,9 +198,9 @@ function normalizeCopyInner(
   if (depth > MAX_NESTING_DEPTH) {
     throw new Error(`${path}: value nests deeper than the maximum ${MAX_NESTING_DEPTH} levels.`);
   }
-  if (value instanceof ArrayBuffer) return markNormalized(value.slice(0));
+  if (value instanceof ArrayBuffer) return markChecked(value.slice(0));
   if (ArrayBuffer.isView(value)) {
-    return markNormalized(
+    return markChecked(
       new Uint8Array(value.buffer, value.byteOffset, value.byteLength).slice().buffer,
     );
   }
@@ -218,11 +213,11 @@ function normalizeCopyInner(
     let pending = false;
     const out = value.map((entry, index) => {
       if (entry === undefined) throw new Error(`undefined array element at ${path}[${index}]`);
-      const normalized = normalizeCopyInner(entry, false, `${path}[${index}]`, depth + 1);
-      pending ||= hasPendingCommitTs(normalized);
-      return normalized;
+      const checked = checkInner(entry, false, `${path}[${index}]`, depth + 1);
+      pending ||= hasPendingCommitTs(checked);
+      return checked;
     });
-    return markPendingTree(markNormalized(out), pending);
+    return markPendingTree(markChecked(out), pending);
   }
   const object = record(value);
   if (!object) throw new Error(`${path} must be a plain Convex object`);
@@ -230,15 +225,15 @@ function normalizeCopyInner(
   const out: Record<string, unknown> = {};
   let pending = false;
   forEachObjectField(object, path, (key, v) => {
-    const normalized = normalizeCopyInner(v, false, `${path}.${key}`, depth + 1);
-    pending ||= hasPendingCommitTs(normalized);
-    out[key] = normalized;
+    const checked = checkInner(v, false, `${path}.${key}`, depth + 1);
+    pending ||= hasPendingCommitTs(checked);
+    out[key] = checked;
   });
-  return markPendingTree(markNormalized(out), pending);
+  return markPendingTree(markChecked(out), pending);
 }
 
 export function assertValueWalk(value: unknown, path: string): void {
-  if (normalized(value)) return;
+  if (checked(value)) return;
   assertValueInner(value, true, path, 0);
 }
 
@@ -363,16 +358,16 @@ function reviveValue(value: unknown): unknown {
 }
 
 export function cloneTree<T>(value: T): T {
-  return markNormalized(cloneTreeInner(value)) as T;
+  return markChecked(cloneTreeInner(value)) as T;
 }
 
 function cloneTreeInner(value: unknown): unknown {
   if (value === null || typeof value !== "object") return value;
   if (value === commitTsPlaceholder) return value;
-  if (value instanceof ArrayBuffer) return markNormalized(value.slice(0));
+  if (value instanceof ArrayBuffer) return markChecked(value.slice(0));
   if (Array.isArray(value)) {
     const out = value.map(cloneTreeInner);
-    return markPendingTree(markNormalized(out), value.some(hasPendingCommitTs));
+    return markPendingTree(markChecked(out), value.some(hasPendingCommitTs));
   }
   const out: Record<string, unknown> = {};
   let pending = false;
@@ -381,11 +376,11 @@ function cloneTreeInner(value: unknown): unknown {
     pending ||= hasPendingCommitTs(copied);
     out[key] = copied;
   }
-  return markPendingTree(markNormalized(out), pending);
+  return markPendingTree(markChecked(out), pending);
 }
 
-export function normalizeObject(value: object): Record<string, unknown> {
-  const out = record(normalizeCopy(value));
+export function checkObject(value: object): Record<string, unknown> {
+  const out = record(check(value));
   if (!out) throw new Error("expected a Convex object");
   return out;
 }

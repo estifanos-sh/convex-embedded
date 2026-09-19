@@ -18,7 +18,7 @@ import {
 } from "./cache";
 import { callSafely } from "./call";
 import { Change } from "./change";
-import { equals, normalizeCopy } from "./codec";
+import { checkObject, equals } from "./codec";
 import { invalidationKey } from "./components";
 import type { Core, InvalidationKey, Stop } from "./core";
 import type { RawDoc } from "./doc";
@@ -459,7 +459,7 @@ export function createWatch(core: Core, query: QueryExecutor): Watch {
     },
     invalidate,
     open(ref, args, callback, onError, options = {}) {
-      const detached = normalizeCopy(args) as Record<string, unknown>;
+      const detached = checkObject(args);
       const key = watchKey(functionName(ref), { ...detached, __auth: options.auth ?? null });
       const subscriber: Subscriber = { callback, onError };
       let watcher = watchers.get(key);

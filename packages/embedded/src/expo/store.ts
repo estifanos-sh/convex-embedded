@@ -1,5 +1,5 @@
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { normalizeStorageError } from "../lib/error";
+import { storageError } from "../lib/error";
 import { StoreAdapter, type StoreBinding } from "../storage/binding";
 import type {
   NativeFieldAuthorExecution,
@@ -20,7 +20,7 @@ export async function openExpoStore(path: string): Promise<StoreAdapter> {
     const store = await native.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY);
     return new StoreAdapter(new ExpoStoreBinding(store));
   } catch (error) {
-    throw normalizeStorageError(error);
+    throw storageError(error);
   }
 }
 

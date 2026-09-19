@@ -1,5 +1,5 @@
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import { normalizeStorageError } from "../lib/error";
+import { storageError } from "../lib/error";
 import { StoreAdapter, type StoreBinding } from "./binding";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "./contract";
 
@@ -46,6 +46,6 @@ export async function openArtifactStore(
       (await Store.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY)) as StoreBinding,
     );
   } catch (error) {
-    throw normalizeStorageError(error);
+    throw storageError(error);
   }
 }

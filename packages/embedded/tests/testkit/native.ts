@@ -1,4 +1,4 @@
-import { normalizeStorageError } from "../../src/lib/error";
+import { storageError } from "../../src/lib/error";
 import { loadNativeModule } from "../../src/node/artifact";
 import type { StorageArtifactModule } from "../../src/storage/artifact";
 import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
@@ -35,6 +35,6 @@ export async function openNativeStore(
       (await Store.open(path, selectorKey, defaultIdentityKey)) as StoreBinding,
     );
   } catch (error) {
-    throw normalizeStorageError(error);
+    throw storageError(error);
   }
 }

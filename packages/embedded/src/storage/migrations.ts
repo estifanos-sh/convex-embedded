@@ -1,7 +1,7 @@
 import type { ValidatorJSON } from "convex/values";
 
 import { validateJson } from "../runtime/validate";
-import { errorMessage, normalizeStorageError } from "../lib/error";
+import { errorMessage, storageError } from "../lib/error";
 import type { DocSurface, StoreSchema, StoredDoc, TableDef } from "./types";
 
 type SetupReader = { readonly doc: Pick<DocSurface, "page" | "read"> };
@@ -60,7 +60,7 @@ export async function prepareStoreSetup(
   try {
     encoded = await binding.migrationPrepare(schema);
   } catch (error) {
-    throw normalizeStorageError(error);
+    throw storageError(error);
   }
   const candidate = JSON.parse(encoded) as Candidate;
   return {
@@ -83,7 +83,7 @@ export async function finalizeStoreSetup(
   try {
     await binding.migrationCutover(schema, generation);
   } catch (error) {
-    throw normalizeStorageError(error);
+    throw storageError(error);
   }
 }
 

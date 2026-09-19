@@ -5,7 +5,7 @@ import {
   type StoredDoc,
   type TableDef,
 } from "../storage/types";
-import { normalizeObject } from "./codec";
+import { checkObject } from "./codec";
 import { commitTsPlaceholder } from "./pending";
 
 export type RawDoc = StoredDoc;
@@ -94,7 +94,7 @@ export function dataOf(value: Record<string, unknown>): Record<string, unknown> 
   for (const [key, v] of Object.entries(value)) {
     if (key !== "_id" && key !== "_creationTime") data[key] = v;
   }
-  return normalizeObject(data);
+  return checkObject(data);
 }
 
 function toColValue(value: unknown): ColValue {

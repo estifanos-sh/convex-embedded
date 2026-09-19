@@ -1,7 +1,7 @@
 import { convexToJson, jsonToConvex, v } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import { normalizeCopy, reviveDoc } from "../../src/runtime/codec";
+import { check, reviveDoc } from "../../src/runtime/codec";
 import {
   assertNoPendingCommitTs,
   commitTsPlaceholder,
@@ -16,7 +16,7 @@ describe("pending commit timestamps", () => {
     expect(jsonToConvex({ $commitTs: null })).toBe(commitTsPlaceholder);
     validateValue(commitTsPlaceholder, v.commitTs(), "timestamp");
 
-    const normalized = normalizeCopy({ nested: [commitTsPlaceholder] });
+    const normalized = check({ nested: [commitTsPlaceholder] });
     expect(hasPendingCommitTs(normalized)).toBe(true);
     expect(convexToJson(normalized as never)).toEqual({ nested: [{ $commitTs: null }] });
 

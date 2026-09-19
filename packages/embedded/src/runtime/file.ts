@@ -4,7 +4,7 @@ import { getTimerTime } from "../lib/time";
 import { createUploadUrl, readUploadToken } from "./upload";
 import { randomId } from "../lib/random";
 import { copyArrayBuffer, localStorageId, sha256Hex } from "../storage/file";
-import { normalizeCopy } from "./codec";
+import { checkObject } from "./codec";
 import { emitFileStore } from "./emit";
 import { fullStore } from "./service";
 
@@ -129,7 +129,7 @@ export function createStorageService(
             {
               id: `_storage|${storageId}`,
               row: {
-                ...(normalizeCopy(mapping) as Record<string, unknown>),
+                ...checkObject(mapping),
                 id: `_storage|${storageId}`,
               },
               table: "_id_mappings",

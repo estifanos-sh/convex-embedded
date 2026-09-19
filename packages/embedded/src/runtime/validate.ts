@@ -1,5 +1,5 @@
 import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
-import { assertValueWalk, equals, fromJson, normalized, record } from "./codec";
+import { assertValueWalk, equals, fromJson, checked, record } from "./codec";
 import { commitTsPlaceholder } from "./pending";
 import { tableFromId } from "./doc";
 
@@ -225,7 +225,7 @@ function checkJsonFields(
 }
 
 function checkAnyValue(value: unknown, path: string): string | undefined {
-  if (normalized(value)) return undefined;
+  if (checked(value)) return undefined;
   try {
     assertValueWalk(value, path);
     return undefined;

@@ -1,6 +1,6 @@
 import { StoreAdapter, type StoreBinding } from "../storage/binding";
 import type { RemoteTransportIngress } from "../storage/types";
-import { normalizeStorageError } from "../lib/error";
+import { storageError } from "../lib/error";
 
 interface WasmStoreBinding extends StoreBinding {
   mergeFieldAuthorExecute(
@@ -86,7 +86,7 @@ export class WasmStore extends StoreAdapter {
         )) as WasmStoreBinding,
       );
     } catch (error) {
-      throw normalizeStorageError(error);
+      throw storageError(error);
     }
   }
 }

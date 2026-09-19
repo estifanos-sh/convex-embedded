@@ -9,7 +9,7 @@ export type ResultInsert = {
 export type ResultIdReference = { path: string; table: string };
 export type ResultArgumentId = ResultIdReference & { id: string };
 
-export function normalizeMutationResult(
+export function canonicalResult(
   value: unknown,
   mutationId: string,
   inserts: readonly ResultInsert[],
@@ -27,7 +27,7 @@ export function normalizeMutationResult(
   for (const argument of argumentIds) {
     if (!argumentIdsById.has(argument.id)) argumentIdsById.set(argument.id, argument);
   }
-  return normalize(
+  return canonical(
     value,
     mutationId,
     byId,
@@ -44,7 +44,7 @@ export function normalizeMutationResult(
 
 type ResultDocument = { table: string; path: string };
 
-function normalize(
+function canonical(
   value: unknown,
   mutationId: string,
   byId: ReadonlyMap<string, ResultInsert>,
@@ -87,7 +87,7 @@ function normalize(
   }
   if (Array.isArray(value)) {
     return value.map((item, index) =>
-      normalize(
+      canonical(
         item,
         mutationId,
         byId,
@@ -126,7 +126,7 @@ function normalize(
                 table,
                 id: hostedIds[`${path}/_id`] ?? object._id,
               }
-          : normalize(
+          : canonical(
               child,
               mutationId,
               byId,

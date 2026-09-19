@@ -29,7 +29,7 @@ import {
   omitHiddenFields,
 } from "../schema/disclosure";
 import type { ReadAuthority } from "./cache";
-import { compare as compareConvex, equals as equalsConvex, freezeNormalizedTree } from "./codec";
+import { compare as compareConvex, equals as equalsConvex, freezeChecked } from "./codec";
 import { compileFieldPath, readFieldPath, type RawDoc } from "./doc";
 import { commitTsPlaceholder } from "./pending";
 
@@ -601,7 +601,7 @@ export class QueryBuilder<
       docs.push(...this.deviceDocs(page.docs, page.deviceFields));
       cursor = page.cursor ?? undefined;
     } while (cursor !== undefined);
-    freezeNormalizedTree(docs);
+    freezeChecked(docs);
     return docs;
   }
 
@@ -643,7 +643,7 @@ export class QueryBuilder<
       const withFields = local === undefined && !hidden ? doc : { ...doc, ...local };
       return guardDisclosure(this.def.name, withFields, all, selected) as RawDoc;
     });
-    if (!hidden) freezeNormalizedTree(projected);
+    if (!hidden) freezeChecked(projected);
     return projected;
   }
 

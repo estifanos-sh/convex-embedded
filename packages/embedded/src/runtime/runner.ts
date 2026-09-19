@@ -9,7 +9,7 @@ import type {
 import { getTimerTime } from "../lib/time";
 import { callSafely } from "./call";
 import { Change } from "./change";
-import { normalizeCopy } from "./codec";
+import { checkObject } from "./codec";
 import { namespaceStore, ROOT_INSTANCE } from "./components";
 import { createCore, type CoreOptions } from "./core";
 import { createDevtools, type RunnerDevtoolsRequest } from "./devtools";
@@ -280,9 +280,9 @@ export function createRunner(
     action: (ref, args = {}) => action(ref, args, core.scope, system),
     mutation: (ref, args = {}) =>
       core.queue(() =>
-        mutation.run(ref, normalizeCopy(args) as Record<string, unknown>, {
+        mutation.run(ref, checkObject(args), {
           ...system,
-          normalized: true,
+          argsChecked: true,
         }),
       ),
     query: (ref, args = {}) => query.run(ref, args, system),
@@ -357,7 +357,7 @@ export function createRunner(
     local: core.registry.local,
     close: () => pump.stop(),
     async route(ref, args, kind) {
-      const detached = normalizeCopy(args) as Record<string, unknown>;
+      const detached = checkObject(args);
       if (kind !== "action") {
         const resolved = resolveFunctionAddress(ref, core.scope);
         const local = resolved.name.startsWith(LOCAL_FUNCTION_PREFIX);
@@ -396,14 +396,14 @@ export function createRunner(
         : { execution: "hosted", args: hosted };
     },
     async query(ref, args = {}, options = {}) {
-      return query.run(ref, normalizeCopy(args) as Record<string, unknown>, options);
+      return query.run(ref, checkObject(args), options);
     },
     async mutation(ref, args = {}, options = {}) {
-      const detached = normalizeCopy(args) as Record<string, unknown>;
-      return core.queue(() => mutation.run(ref, detached, { ...options, normalized: true }));
+      const detached = checkObject(args);
+      return core.queue(() => mutation.run(ref, detached, { ...options, argsChecked: true }));
     },
     async action(ref, args = {}, options = {}) {
-      return action(ref, normalizeCopy(args) as Record<string, unknown>, core.scope, options);
+      return action(ref, checkObject(args), core.scope, options);
     },
     async upload(url, blob) {
       return core.span("runtime.upload", async () =>

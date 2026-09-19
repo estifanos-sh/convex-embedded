@@ -1,7 +1,7 @@
 import { decode, encode, reviveDoc } from "../runtime/codec";
 import { ReadCache, type ReadCacheStats } from "./cache";
 import { EMPTY_ENCODED_COL_KEYS, encodeColKeys } from "./keys";
-import { normalizeStorageError } from "../lib/error";
+import { storageError } from "../lib/error";
 import {
   assertNoPendingCommitTs,
   hasPendingCommitTs,
@@ -681,14 +681,14 @@ export class StoreAdapter implements StorageBackend {
           records: number;
         };
       } catch (error) {
-        throw normalizeStorageError(error);
+        throw storageError(error);
       }
     },
     bind: async (schema: StoreSchema, generation: bigint | number) => {
       try {
         await this.inner.migrationBindPrepare(schema, generation);
       } catch (error) {
-        throw normalizeStorageError(error);
+        throw storageError(error);
       }
       this.adoptSchema(schema);
     },
@@ -699,35 +699,35 @@ export class StoreAdapter implements StorageBackend {
           records: number;
         };
       } catch (error) {
-        throw normalizeStorageError(error);
+        throw storageError(error);
       }
     },
     unbind: async () => {
       try {
         await this.inner.migrationUnbind();
       } catch (error) {
-        throw normalizeStorageError(error);
+        throw storageError(error);
       }
     },
     complete: async (generation: bigint | number) => {
       try {
         await this.inner.migrationSetupComplete(generation);
       } catch (error) {
-        throw normalizeStorageError(error);
+        throw storageError(error);
       }
     },
     policy: async (schema: StoreSchema, generation: bigint | number) => {
       try {
         return await applyQueuedMutationPolicyStep(this.inner, schema, generation);
       } catch (error) {
-        throw normalizeStorageError(error);
+        throw storageError(error);
       }
     },
     validate: async (schema: StoreSchema, generation: bigint | number) => {
       try {
         await validateStoreSetup(this, schema, this.inner, generation);
       } catch (error) {
-        throw normalizeStorageError(error);
+        throw storageError(error);
       }
     },
     delete: async (generation: bigint | number) => {
@@ -737,14 +737,14 @@ export class StoreAdapter implements StorageBackend {
           records: number;
         };
       } catch (error) {
-        throw normalizeStorageError(error);
+        throw storageError(error);
       }
     },
     finalizePrepare: async (schema: StoreSchema, generation: bigint | number) => {
       try {
         await this.inner.migrationFinalizePrepare(schema, generation);
       } catch (error) {
-        throw normalizeStorageError(error);
+        throw storageError(error);
       }
     },
     finalize: async (schema: StoreSchema, generation: number) => {

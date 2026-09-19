@@ -2,7 +2,7 @@ import { expect, test } from "vitest";
 
 import {
   guardDisclosure,
-  normalizeDisclosure,
+  checkedDisclosure,
   omitHiddenFields,
   type DisclosureMap,
 } from "../../src/schema/disclosure";
@@ -30,16 +30,16 @@ const fields: ReadonlyMap<string, ReadonlyMap<string, unknown>> = new Map([
 
 test("normalizes disclosure as a closed-world, sorted field list", () => {
   expect(
-    normalizeDisclosure(
+    checkedDisclosure(
       { users: ["name"], documents: ["body.style", "body.heading", "body.heading"] },
       fields,
     ),
   ).toEqual({ documents: ["body.heading", "body.style"], users: ["name"] });
-  expect(normalizeDisclosure({ users: [] }, fields)).toEqual({ users: [] });
-  expect(() => normalizeDisclosure({ documents: ["body.missing"] }, fields)).toThrow(
+  expect(checkedDisclosure({ users: [] }, fields)).toEqual({ users: [] });
+  expect(() => checkedDisclosure({ documents: ["body.missing"] }, fields)).toThrow(
     "Unknown merge field",
   );
-  expect(() => normalizeDisclosure({ comments: [] }, fields)).toThrow("Unknown replicated table");
+  expect(() => checkedDisclosure({ comments: [] }, fields)).toThrow("Unknown replicated table");
 });
 
 test("guards nested merge paths while preserving plain siblings", () => {

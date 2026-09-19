@@ -7,7 +7,7 @@ import { describe, expect, test } from "vitest";
 import { WIRE_SURFACE } from "../../src/contract/generated";
 import {
   CURRENT_WIRE_CONTRACT_ID,
-  isWireContractId,
+  wireContractId,
   selectWireContractId,
 } from "../../src/contract/wire";
 import { defineEmbedded } from "../../src/server/define";
@@ -87,7 +87,7 @@ describe("remote parity corpus", () => {
   test("pins the generated compatibility authority", () => {
     expect(corpus.contractId).toBe(CURRENT_WIRE_CONTRACT_ID);
     expect(selectWireContractId([corpus.contractId])).toBe(CURRENT_WIRE_CONTRACT_ID);
-    expect(isWireContractId(corpus.contractId)).toBe(true);
+    expect(wireContractId(corpus.contractId)).toBe(CURRENT_WIRE_CONTRACT_ID);
   });
 
   test("covers every generated request variant", () => {
@@ -220,7 +220,9 @@ describe("remote parity corpus", () => {
       ).toBe(false);
     }
     const wrongContract = corpus.rejections.find(({ name }) => name === "wrong-contract")!;
-    expect(isWireContractId((wrongContract.json as { contractId: string }).contractId)).toBe(false);
+    expect(() => wireContractId((wrongContract.json as { contractId: string }).contractId)).toThrow(
+      "is not supported",
+    );
   });
 
   test("uses the public component endpoints to consume requests and produce responses", async () => {

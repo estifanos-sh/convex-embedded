@@ -391,8 +391,8 @@ async function createEmbeddedBundleInner(
       } catch {
         continue;
       }
-      const normalized = target === undefined ? undefined : path.normalize(target);
-      if (normalized !== undefined && localDirs.some((dir) => isInside(normalized, dir))) {
+      const checked = target === undefined ? undefined : path.normalize(target);
+      if (checked !== undefined && localDirs.some((dir) => isInside(checked, dir))) {
         throw new Error(
           `Convex module ${file} must not import device-only module ${target}; device-only code never deploys`,
         );
@@ -512,16 +512,16 @@ async function createEmbeddedBundleInner(
   ) as Record<string, string[]>;
   const localSetups = readLocalSetupDescriptors(localModules, sources);
   const artifactModules = graph.map((file) => {
-    const normalized = path.normalize(file);
-    const localModuleId = localModuleByFile.get(normalized);
+    const checked = path.normalize(file);
+    const localModuleId = localModuleByFile.get(checked);
     const id =
       localModuleId === undefined
-        ? `app/${normalizePath(path.relative(root, normalized))}`
+        ? `app/${posixPath(path.relative(root, checked))}`
         : localModuleId;
     const exports = (localModuleId === undefined ? [] : (localExports[localModuleId] ?? [])).map(
       (name) => ({ name, reference: `${localModuleId}:${name}` }),
     );
-    return { contentHash: hashBytes(sources.get(normalized)!), exports, id };
+    return { contentHash: hashBytes(sources.get(checked)!), exports, id };
   });
   const executionHash = hashJson({ manifest, modules: artifactModules });
   const schemaHash = toEmbeddedGeneratedSchema(input.analysis).runtimeStoreSchema.hash;
@@ -754,7 +754,7 @@ async function readDeviceImportGraph(options: {
         if (hasUseNodeDirective(targetSource)) {
           placement = "node";
         } else if (isInside(target, convexDir)) {
-          const moduleId = normalizePath(path.relative(root, target)).replace(/\.[^.]+$/, "");
+          const moduleId = posixPath(path.relative(root, target)).replace(/\.[^.]+$/, "");
           const registrations = readCanonicalRegistrations(moduleId, target, targetSource);
           const placements = new Set(Object.values(registrations).map((entry) => entry.placement));
           if (placements.size > 1) {
@@ -766,7 +766,7 @@ async function readDeviceImportGraph(options: {
       }
       if (placement === "remote" || placement === "node") {
         throw new Error(
-          `device function ${normalizePath(path.relative(root, entry))} imports ${
+          `device function ${posixPath(path.relative(root, entry))} imports ${
             placement === "node" ? "a Node-only" : "a remote"
           } module: ${target}`,
         );
@@ -1284,7 +1284,7 @@ async function readModuleRegistrations(
  * @public
  */
 export function toModuleId(convexDir: string, filePath: string): string {
-  return normalizePath(path.relative(convexDir, filePath)).replace(/\.[^.]+$/, "");
+  return posixPath(path.relative(convexDir, filePath)).replace(/\.[^.]+$/, "");
 }
 
 function resolveInputPath(root: string, value: string): string {
@@ -1315,7 +1315,7 @@ async function listSourceFiles(root: string): Promise<string[]> {
   return files.flat().sort();
 }
 
-function normalizePath(value: string): string {
+function posixPath(value: string): string {
   return value.split(path.sep).join("/");
 }
 

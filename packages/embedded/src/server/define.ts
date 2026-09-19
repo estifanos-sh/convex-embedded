@@ -65,13 +65,12 @@ import {
 } from "../schema/field";
 import { bytesHash, canonicalJson, hashDocument, hashValue } from "../lib/hash";
 import { validatorIdReferences, validatorIdValues } from "../schema/id";
-import { disclosedFields, guardDisclosure, normalizeDisclosure } from "../schema/disclosure";
+import { disclosedFields, guardDisclosure, checkedDisclosure } from "../schema/disclosure";
 import {
   EMBEDDED_PROTOCOL_MISMATCH,
   CURRENT_WIRE_CONTRACT_ID,
-  isWireContractId,
+  currentRuntime,
   selectWireContractId,
-  type WireContractId,
 } from "../contract/wire";
 import { withEntropy } from "../lib/entropy";
 import {
@@ -85,7 +84,7 @@ import {
   pullMergeValidator,
   resultRowValidator,
   revisionCheckpointValidator,
-  settlementFields,
+  settlementValidator,
 } from "../component/model";
 import {
   analyzeEmbeddedSchema,
@@ -99,7 +98,7 @@ import {
   type ReplicatedDataModel,
   type ServerDataModel,
 } from "../schema/define";
-import { normalizeMutationResult } from "../contract/result";
+import { canonicalResult } from "../contract/result";
 import {
   assertReplicatedReference,
   assertReplicatedTarget,
@@ -243,7 +242,6 @@ type Settlement = SettlementInput & {
     field: string;
     kind: MergeKind;
     hash: string;
-    cursor: string;
   }>;
   authoritative: Array<
     | {
@@ -518,7 +516,7 @@ function buildMutationBuilder<
       Record<string, unknown>,
       Record<string, GenericValidator>
     >;
-    const disclosure = normalizeDisclosure(definition.merge, mergeFields);
+    const disclosure = checkedDisclosure(definition.merge, mergeFields);
     if (Object.hasOwn(args.fields, REPLAY_FIELD)) {
       throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
     }
@@ -562,7 +560,7 @@ function buildMutationBuilder<
           throw new Error("Embedded replay envelope does not belong to this request.");
         }
 
-        const runtime = normalizeRuntime(replay.runtime);
+        const runtime = currentRuntime(replay.runtime);
         const authoredArgs = { ...received };
         delete authoredArgs[REPLAY_FIELD];
         const fingerprint = replay.fingerprint;
@@ -622,7 +620,7 @@ function buildMutationBuilder<
           (change) => !mergeOnlyRows.has(`${change.table}\u0000${change.rowId}`),
         );
         if (replay) {
-          const normalizedResult = normalizeMutationResult(
+          const canonical = canonicalResult(
             result ?? null,
             mutationId,
             capture.inserts(),
@@ -633,7 +631,7 @@ function buildMutationBuilder<
             new Map(Array.from(mergeFields, ([table, fields]) => [table, new Set(fields.keys())])),
             validatorIdValues(definition.args, authoredArgs),
           );
-          const authoritativeResultHash = await hashValue(normalizedResult);
+          const authoritativeResultHash = await hashValue(canonical);
           if (authoritativeResultHash !== replay.resultHash) {
             throw replayFailure(
               witnessState.conflict ? "EMBEDDED_CONFLICT" : "EMBEDDED_DIVERGENCE",
@@ -753,35 +751,6 @@ const replayEnvelopeValidator = v.object({
   fingerprint: v.string(),
   tokenHash: v.string(),
 });
-
-const conflictSettlementErrorValidator = v.object({
-  code: v.literal("EMBEDDED_CONFLICT"),
-  reason: v.optional(v.string()),
-});
-const rejectedSettlementErrorValidator = v.object({
-  code: v.union(v.literal("EMBEDDED_REJECTED"), v.literal("EMBEDDED_DIVERGENCE")),
-  reason: v.optional(v.string()),
-});
-const rebaseSettlementErrorValidator = v.object({ code: v.literal("EMBEDDED_REBASE") });
-
-const settlementValidator = v.union(
-  v.object({ ...settlementFields, outcome: v.literal("applied"), result: v.any() }),
-  v.object({
-    ...settlementFields,
-    outcome: v.literal("conflict"),
-    error: conflictSettlementErrorValidator,
-  }),
-  v.object({
-    ...settlementFields,
-    outcome: v.literal("rejected"),
-    error: rejectedSettlementErrorValidator,
-  }),
-  v.object({
-    ...settlementFields,
-    outcome: v.literal("rebase"),
-    error: rebaseSettlementErrorValidator,
-  }),
-);
 
 const wireSettlementValidator = settlementValidator;
 
@@ -1173,7 +1142,7 @@ function buildUpload() {
     args: uploadRequestValidator,
     returns: v.object({ uploadUrl: v.string() }),
     handler: async (ctx, args) => {
-      normalizeRuntime(args.runtime);
+      currentRuntime(args.runtime);
       if ((await ctx.auth.getUserIdentity()) === null) {
         throw new ConvexError("UNAUTHENTICATED");
       }
@@ -1280,7 +1249,7 @@ function buildPull(
           contractId,
         };
       }
-      const runtime = normalizeRuntime(args.runtime);
+      const runtime = currentRuntime(args.runtime);
       assertReplicatedTarget(manifest, args.functionName, "query");
       if (args.kind === "cursor") {
         const queryArgs = paginationArgs(args.args, args.path, args.cursor);
@@ -1422,7 +1391,7 @@ function buildPush(
     handler: async (ctx, { request: args }): Promise<WireSettlement | null> => {
       if (args.kind === "progress") {
         assertReplicaId(args.replicaId);
-        normalizeRuntime(args.runtime);
+        currentRuntime(args.runtime);
         const identity = await identityAttributeOf(ctx);
         await ctx.runMutation(component.protocol.progress, {
           replicaId: args.replicaId,
@@ -1431,7 +1400,7 @@ function buildPush(
         });
         return null;
       }
-      const runtime = normalizeRuntime(args.runtime);
+      const runtime = currentRuntime(args.runtime);
       if (args.kind === "mutation") {
         assertReplicaId(args.replicaId);
         const identity = await identityAttributeOf(ctx);
@@ -1498,25 +1467,13 @@ function buildPush(
               message: "Only mutations created by defineEmbedded can be replayed.",
             });
           }
-          return encodeSettlement(
-            withCarriedEffectRows(args.merge, normalizeSettlement(result.settlement)),
-          );
+          return withCarriedEffectRows(args.merge, result.settlement);
         } catch (error) {
           const duplicate = duplicateSettlement(error);
           if (duplicate !== null) {
-            return encodeSettlement(
-              withCarriedEffectRows(
-                args.merge,
-                normalizeSettlement(
-                  await refreshAppliedSettlement(
-                    ctx,
-                    duplicate,
-                    tableNames,
-                    mergeFields,
-                    placements,
-                  ),
-                ),
-              ),
+            return withCarriedEffectRows(
+              args.merge,
+              await refreshAppliedSettlement(ctx, duplicate, tableNames, mergeFields, placements),
             );
           }
           const failure = embeddedFailure(error) ?? {
@@ -1555,54 +1512,28 @@ function buildPush(
                   mergeFields,
                 );
           const settlement = failureSettlement(args.mutationId, failure.code, failure.reason);
-          return encodeSettlement(
-            normalizeSettlement(
-              (await ctx.runMutation(component.protocol.commit, {
-                request: {
-                  kind: "failure",
-                  replicaId: args.replicaId,
-                  commitSeq: args.commitSeq,
-                  consumedSeq: args.consumedSeq,
-                  replayId: args.replayId,
-                  fingerprint,
-                  logicalFingerprint,
-                  tokenHash,
-                  runtime,
-                  ...(identity === null ? {} : { identity }),
-                  settlement,
-                  changes,
-                  revisions,
-                },
-              })) as Settlement,
-            ),
-          );
+          return await ctx.runMutation(component.protocol.commit, {
+            request: {
+              kind: "failure",
+              replicaId: args.replicaId,
+              commitSeq: args.commitSeq,
+              consumedSeq: args.consumedSeq,
+              replayId: args.replayId,
+              fingerprint,
+              logicalFingerprint,
+              tokenHash,
+              runtime,
+              ...(identity === null ? {} : { identity }),
+              settlement,
+              changes,
+              revisions,
+            },
+          });
         }
       }
       throw new Error("Unknown Embedded protocol push.");
     },
   });
-}
-
-function normalizeSettlement(settlement: Settlement): Settlement {
-  switch (settlement.outcome) {
-    case "applied":
-      return settlement;
-    case "conflict":
-      return { ...settlement, error: { code: "EMBEDDED_CONFLICT" } };
-    case "rebase":
-      return { ...settlement, error: { code: "EMBEDDED_REBASE" } };
-    case "rejected": {
-      const code = readSettlementErrorCode(settlement.error);
-      const reason = readSettlementErrorReason(settlement.error);
-      return {
-        ...settlement,
-        error: {
-          code: code === "EMBEDDED_DIVERGENCE" ? "EMBEDDED_DIVERGENCE" : "EMBEDDED_REJECTED",
-          ...(reason === undefined ? {} : { reason }),
-        },
-      };
-    }
-  }
 }
 
 function withCarriedEffectRows(
@@ -1618,10 +1549,6 @@ function withCarriedEffectRows(
       rowId: rows.get(effect.effectId) ?? effect.rowId,
     })),
   };
-}
-
-function encodeSettlement(settlement: Settlement): WireSettlement {
-  return settlement;
 }
 
 function failureSettlement(
@@ -1662,18 +1589,6 @@ function failureSettlement(
 function boundedRejectionReason(reason: string | undefined): string | undefined {
   if (reason === undefined || reason.length === 0) return undefined;
   return Array.from(reason).slice(0, REJECTION_REASON_MAX).join("");
-}
-
-function readSettlementErrorCode(error: unknown): string | undefined {
-  if (error === null || typeof error !== "object" || Array.isArray(error)) return undefined;
-  const code = (error as Record<string, unknown>).code;
-  return typeof code === "string" ? code : undefined;
-}
-
-function readSettlementErrorReason(error: unknown): string | undefined {
-  if (error === null || typeof error !== "object" || Array.isArray(error)) return undefined;
-  const reason = (error as Record<string, unknown>).reason;
-  return boundedRejectionReason(typeof reason === "string" ? reason : undefined);
 }
 
 function assertWireAfterImages(
@@ -2899,26 +2814,6 @@ async function identityAttributeOf(
   return identity ? await hashValue(identity.tokenIdentifier) : null;
 }
 
-function normalizeRuntime(runtime: {
-  schemaHash: string;
-  moduleGraphHash: string;
-  contractId: string;
-}): { schemaHash: string; moduleGraphHash: string; contractId: WireContractId } {
-  if (isWireContractId(runtime.contractId)) {
-    return {
-      schemaHash: runtime.schemaHash,
-      moduleGraphHash: runtime.moduleGraphHash,
-      contractId: runtime.contractId,
-    };
-  }
-  throw new ConvexError({
-    code: EMBEDDED_PROTOCOL_MISMATCH,
-    expected: [CURRENT_WIRE_CONTRACT_ID],
-    message: "Embedded wire contract is not supported.",
-    received: runtime.contractId,
-  });
-}
-
 function replayFailure(
   code: "EMBEDDED_CONFLICT" | "EMBEDDED_REJECTED" | "EMBEDDED_REBASE" | "EMBEDDED_DIVERGENCE",
   changes: Array<{ table: string; rowId: string }>,
@@ -3031,9 +2926,9 @@ async function authoritativeChanges(
   > = [];
   for (const { table, rowId } of targets) {
     if (!allowed.has(table)) throw new Error(`Unknown Embedded table ${table}.`);
-    const normalized = ctx.db.normalizeId(table, rowId);
-    if (normalized === null) throw new Error(`Invalid Embedded row ID for ${table}.`);
-    const row = await ctx.db.get(table, normalized);
+    const known = ctx.db.normalizeId(table, rowId);
+    if (known === null) throw new Error(`Invalid Embedded row ID for ${table}.`);
+    const row = await ctx.db.get(table, known);
     if (row === null) {
       changes.push({ op: "del", table, rowId, contentHash: await hashValue(null) });
     } else {

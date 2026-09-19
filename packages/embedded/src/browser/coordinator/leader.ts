@@ -13,7 +13,7 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "../protocol";
-import { normalizeObject } from "../../runtime/codec";
+import { checkObject } from "../../runtime/codec";
 import type { RunMutationTiming, StopOnUpdate, WatchUpdateInfo } from "../../runtime/runner";
 import type { RemoteMutationSettlement } from "../../storage/types";
 import { remoteConfigKey } from "../remote";
@@ -480,7 +480,7 @@ export async function closeLeader(leader: LeaderState): Promise<void> {
 
 function watchKey(name: string, args: Record<string, unknown>): string {
   return JSON.stringify({
-    args: convexToJson(normalizeObject(args) as Value),
+    args: convexToJson(checkObject(args) as Value),
     context: "auth:null",
     name,
   });

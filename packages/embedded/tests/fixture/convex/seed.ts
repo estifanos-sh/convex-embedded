@@ -99,17 +99,17 @@ export const commit = remote.mutation({
         }),
       });
     }
-    const code =
+    const settlement =
       args.outcome === "conflict"
-        ? "EMBEDDED_CONFLICT"
+        ? { ...common, outcome: args.outcome, error: { code: "EMBEDDED_CONFLICT" as const } }
         : args.outcome === "rebase"
-          ? "EMBEDDED_REBASE"
-          : "EMBEDDED_REJECTED";
+          ? { ...common, outcome: args.outcome, error: { code: "EMBEDDED_REBASE" as const } }
+          : { ...common, outcome: args.outcome, error: { code: "EMBEDDED_REJECTED" as const } };
     return await ctx.runMutation(components.embedded.protocol.commit as any, {
       request: commitRequest({
         ...identity,
         kind: "failure",
-        settlement: { ...common, outcome: args.outcome, error: { code } },
+        settlement,
         changes: [],
         revisions: args.revisions,
       }),

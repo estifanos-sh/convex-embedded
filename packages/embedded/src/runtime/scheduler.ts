@@ -3,7 +3,7 @@ import type { Core } from "./core";
 import type { DiagnosticEvent, DiagnosticEventListener } from "./events";
 import type { RuntimeStorageWriter, ScheduleSurface, ScheduledJob } from "../storage/types";
 import { getTimerTime } from "../lib/time";
-import { decode, encode, normalizeCopy } from "./codec";
+import { checkObject, decode, encode } from "./codec";
 import { assertNoPendingCommitTs } from "./pending";
 import { createId } from "./doc";
 import { emitSchedulerUpsert } from "./emit";
@@ -66,9 +66,9 @@ function scheduleTime(store: Pick<RuntimeStorageWriter, "clock">): number {
 }
 
 function scheduleArgs(args: Record<string, unknown>): Record<string, unknown> {
-  const normalized = normalizeCopy(args) as Record<string, unknown>;
-  assertNoPendingCommitTs(normalized, "scheduled function arguments");
-  return normalized;
+  const checked = checkObject(args);
+  assertNoPendingCommitTs(checked, "scheduled function arguments");
+  return checked;
 }
 
 export function createSchedulerService(

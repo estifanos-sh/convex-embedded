@@ -2,7 +2,7 @@ import { convexToJson } from "convex/values";
 import type { Value } from "convex/values";
 import { readPointer } from "../lib/pointer";
 import { hashValue } from "../lib/hash";
-import { normalizeMutationResult } from "../contract/result";
+import { canonicalResult } from "../contract/result";
 import { validatorIdReferences, validatorIdValues, type ValidatorIdReference } from "../schema/id";
 import type { RuntimeStorageWriter, TableDef, WriteBatch } from "../storage/types";
 import type { BaseVersion, ReadBound, ReadTracker } from "./query";
@@ -77,7 +77,7 @@ export async function resultHash(
     if (mapping?.mapping === "mapped") hostedIds[reference.path] = mapping.convexId;
   }
   return await hashValue(
-    normalizeMutationResult(
+    canonicalResult(
       value,
       mutationId,
       inserts,

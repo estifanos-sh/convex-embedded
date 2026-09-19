@@ -35,11 +35,7 @@ import {
 import schema from "./schema";
 import { read as readTime } from "./time";
 import { bytesHash, hashDocument, hashValue } from "../lib/hash";
-import {
-  EMBEDDED_PROTOCOL_MISMATCH,
-  CURRENT_WIRE_CONTRACT_ID,
-  isWireContractId,
-} from "../contract/wire";
+import { CURRENT_WIRE_CONTRACT_ID, currentRuntime } from "../contract/wire";
 import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../contract/generated";
 import { internal } from "./_generated/api";
 import { clockDecode, clockEncode, decodeUpdate, FieldEngine } from "./merge/engine";
@@ -641,7 +637,7 @@ export const pull = query({
     if (args.rows.length > MAX_ROWS) {
       throw new Error("Embedded pull exceeds its bounded row window.");
     }
-    assertRuntime(args.runtime);
+    currentRuntime(args.runtime);
     const current = new Map(
       args.rows.map((row) => [memberKey(row.table, row.rowId), row] as const),
     );
@@ -1922,21 +1918,6 @@ async function fieldMaterialize(
 function engineCache(): () => FieldEngine {
   let engine: FieldEngine | undefined;
   return () => (engine ??= new FieldEngine());
-}
-
-function assertRuntime(runtime: {
-  schemaHash: string;
-  moduleGraphHash: string;
-  contractId: string;
-}): void {
-  if (!isWireContractId(runtime.contractId)) {
-    throw new ConvexError({
-      code: EMBEDDED_PROTOCOL_MISMATCH,
-      expected: [CURRENT_WIRE_CONTRACT_ID],
-      message: `Embedded wire contract ${runtime.contractId} is not supported.`,
-      received: runtime.contractId,
-    });
-  }
 }
 
 function memberKey(table: string, rowId: string): string {

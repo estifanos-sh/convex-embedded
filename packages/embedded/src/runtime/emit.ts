@@ -13,7 +13,7 @@ import type {
   WriteBatch,
 } from "../storage/types";
 import { getTimerTime } from "../lib/time";
-import { normalizeCopy } from "./codec";
+import { checkObject } from "./codec";
 
 function commitRowChanges(commit: CommitResult, batch: WriteBatch): StorageRowChange[] {
   const changes = commit.changes.length ? [...commit.changes] : batchRowChanges(batch);
@@ -157,7 +157,7 @@ export function emitFileStore(emit: DiagnosticEventListener, metadata: FileMetad
 }
 
 export function emitSchedulerUpsert(emit: DiagnosticEventListener, job: ScheduledJob): void {
-  const row = normalizeCopy(job) as Record<string, unknown>;
+  const row = checkObject(job);
   const docWrites = [{ id: job.jobId, row, table: "_scheduled_jobs" }];
   const at = getTimerTime();
   emit({

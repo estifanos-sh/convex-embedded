@@ -7,7 +7,7 @@ import type {
   UserIdentity,
 } from "convex/server";
 import { ConvexClient, type AuthTokenFetcher } from "convex/browser";
-import { equals, freezeNormalizedTree, normalizeObject } from "./codec";
+import { equals, freezeChecked, checkObject } from "./codec";
 import type { FunctionReference as RuntimeReference } from "./functions";
 import { functionName } from "./service";
 import {
@@ -591,15 +591,15 @@ export class EmbeddedClient {
     const runner = await this.runner();
     const reference = toReference(query, runner.local.configured);
     const name = functionName(reference);
-    const normalized = toArgs(args[0]);
-    return await this.record("query", name, normalized, async () => {
-      const route = await this.route(runner, name, normalized, "query");
+    const checked = toArgs(args[0]);
+    return await this.record("query", name, checked, async () => {
+      const route = await this.route(runner, name, checked, "query");
       if (route.execution === "hosted") {
         return this.runHosted((client) =>
           client.query(makeFunctionReference<"query">(name), route.args),
         );
       }
-      return runner.query(reference, normalized, { auth: await this.currentAuth() });
+      return runner.query(reference, checked, { auth: await this.currentAuth() });
     });
   }
 
@@ -627,14 +627,14 @@ export class EmbeddedClient {
     const runner = await this.runner();
     const reference = toReference(mutation, runner.local.configured);
     const name = functionName(reference);
-    const normalized = toArgs(args[0]);
+    const checked = toArgs(args[0]);
     let timing: RunMutationTiming | undefined;
     return await this.record(
       "mutation",
       name,
-      normalized,
+      checked,
       async (observed) => {
-        const route = await this.route(runner, name, normalized, "mutation");
+        const route = await this.route(runner, name, checked, "mutation");
         if (route.execution === "hosted") {
           return this.runHosted(
             (client) => client.mutation(makeFunctionReference<"mutation">(name), route.args),
@@ -652,7 +652,7 @@ export class EmbeddedClient {
           options.mutationId = `${this.runnerId}:${this.nextMutationId++}`;
           options.pushCall = { fn: name, rngSeed: randomId("rng") };
         }
-        return runner.mutation(reference, normalized, options);
+        return runner.mutation(reference, checked, options);
       },
       (operation) => {
         if (timing) operation.timing = timing;
@@ -679,9 +679,9 @@ export class EmbeddedClient {
   ): Promise<unknown> {
     const runner = await this.runner();
     const name = functionName(action);
-    const normalized = toArgs(args[0]);
-    return await this.record("action", name, normalized, async () => {
-      const route = await this.route(runner, name, normalized, "action");
+    const checked = toArgs(args[0]);
+    return await this.record("action", name, checked, async () => {
+      const route = await this.route(runner, name, checked, "action");
       if (route.execution !== "hosted") {
         throw new Error("Actions must resolve to hosted execution.");
       }
@@ -743,11 +743,11 @@ export class EmbeddedClient {
     ...args: [Record<string, Value>?]
   ): Watch<unknown> {
     this.ensureOpen();
-    const normalized = toArgs(args[0]);
+    const checked = toArgs(args[0]);
     const name = referenceKey(query);
-    const key = JSON.stringify({ name, args: convexToJson(normalized as Value) });
+    const key = JSON.stringify({ name, args: convexToJson(checked as Value) });
     return {
-      onUpdate: (callback) => this.listen(query, key, name, normalized, callback),
+      onUpdate: (callback) => this.listen(query, key, name, checked, callback),
       localQueryResult: () => {
         const state = this.queries.get(key);
         if (state?.error) throw state.error;
@@ -1572,9 +1572,9 @@ function remoteTickEvent(tick: RemoteTick): EmbeddedRemoteEvent {
 }
 
 function toArgs(args: Record<string, Value> | undefined): Record<string, unknown> {
-  const normalized = normalizeObject(args ?? {});
-  freezeNormalizedTree(normalized);
-  return normalized;
+  const checked = checkObject(args ?? {});
+  freezeChecked(checked);
+  return checked;
 }
 
 function referenceKey(ref: FunctionReference<FunctionKind> | LocalFunction): string {

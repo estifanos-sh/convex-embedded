@@ -80,7 +80,7 @@ export type RunMutationTiming = import("./events").EmbeddedMutationTiming;
 export interface MutationRun extends RunMutationOptions {
   scope?: RuntimeScope;
   tx?: ScopedMutationTransaction;
-  normalized?: boolean;
+  argsChecked?: boolean;
 }
 
 export interface MutationExecutor {
@@ -104,7 +104,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
   const { query, watch, wake } = deps;
   const tables = new Map(core.schema.tables.map((table) => [table.name, table]));
   const run: MutationExecutor["run"] = async (ref, args, options = {}) => {
-    const { scope = core.scope, tx, normalized = false } = options;
+    const { scope = core.scope, tx, argsChecked = false } = options;
     const timing =
       !tx && options.onTiming
         ? {
@@ -190,7 +190,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
       namespaceStore(store, resolved.scope.instancePath),
       fn,
       args,
-      normalized,
+      argsChecked,
       tx !== undefined,
     );
     if (componentRevision === "create") {
@@ -199,7 +199,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
       return await run(
         embeddedComponentReference("rev/createLocal"),
         { ...checked, snapshots },
-        { ...options, scope: core.scope, allowInternal: true, normalized: false },
+        { ...options, scope: core.scope, allowInternal: true, argsChecked: false },
       );
     } else if (componentRevision === "retain") {
       const snapshots = await captureRevisionSnapshots(checked);
@@ -216,7 +216,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
       return await run(
         embeddedComponentReference("rev/retainLocal"),
         { ...checked, snapshots },
-        { ...options, scope: core.scope, allowInternal: true, normalized: false },
+        { ...options, scope: core.scope, allowInternal: true, argsChecked: false },
       );
     }
     const displaced =
@@ -237,7 +237,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
         await run(
           embeddedComponentReference("rev/retain"),
           { ...displaced, origin: "displaced" },
-          { ...options, scope: core.scope, tx: root, allowInternal: true, normalized: false },
+          { ...options, scope: core.scope, tx: root, allowInternal: true, argsChecked: false },
         );
       }
     }
@@ -333,7 +333,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
                     ...options,
                     scope: resolved.scope,
                     tx: root,
-                    normalized: false,
+                    argsChecked: false,
                     allowInternal: true,
                     callerPlacement: fn.placement,
                     revisionReplay,
@@ -352,7 +352,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
                         ...options,
                         scope: resolved.scope,
                         tx: undefined,
-                        normalized: false,
+                        argsChecked: false,
                         allowInternal: true,
                         callerPlacement: fn.placement,
                       }),

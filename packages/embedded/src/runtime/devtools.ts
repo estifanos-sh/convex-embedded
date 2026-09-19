@@ -11,7 +11,7 @@ import type {
 import { errorMessage } from "../lib/error";
 import { decodeFrame } from "../merge/frame";
 import { hex } from "../merge/identity";
-import { normalizeObject } from "./codec";
+import { checkObject } from "./codec";
 import { createWriter } from "./database";
 import { Change } from "./change";
 import type { Core } from "./core";
@@ -281,7 +281,7 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
       return {
         cursor: page.cursor,
         isDone: page.cursor === null,
-        rows: page.docs.map((doc) => normalizeObject(doc)),
+        rows: page.docs.map((doc) => checkObject(doc)),
         table,
       };
     }
@@ -294,7 +294,7 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
           : table === "_pending_uploads"
             ? snapshot.storage.uploads
             : table === "_scheduled_jobs"
-              ? snapshot.scheduler.jobs.map((job) => normalizeObject(job))
+              ? snapshot.scheduler.jobs.map((job) => checkObject(job))
               : undefined;
     if (!rows) throw new Error(`unknown table: ${table}`);
     return pageRows(table, rows, cursor, pageSize);
@@ -316,7 +316,7 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
       undefined,
       rootScope.schema.get(table)?.placement === "device" ? "device" : "replicated",
     );
-    await root.rows.patch(table, id, normalizeObject(fields));
+    await root.rows.patch(table, id, checkObject(fields));
     await commitDirectWrite(table, root.toBatch());
   }
 
@@ -392,11 +392,11 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
     const mapped = appTables.filter((def) => def.placement === "replicated").map((def) => def.name);
     for (const table of [...mapped, "_storage"]) {
       for (const mapping of await service.id.page.read(table)) {
-        idMappings.push(normalizeObject(mapping));
+        idMappings.push(checkObject(mapping));
       }
     }
     const uploads = service.upload
-      ? (await service.upload.read()).map((upload) => normalizeObject(upload))
+      ? (await service.upload.read()).map((upload) => checkObject(upload))
       : [];
     const dirtyHeads = service.dirtyHeadsDebugRead ? await service.dirtyHeadsDebugRead() : [];
     const projections: Record<string, unknown>[] = [];
@@ -404,7 +404,7 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
       for (const mapping of idMappings) {
         if (typeof mapping.table !== "string" || typeof mapping.localId !== "string") continue;
         const projection = await service.remoteDocDebugRead(mapping.table, mapping.localId);
-        if (projection) projections.push(normalizeObject(projection));
+        if (projection) projections.push(checkObject(projection));
       }
     }
     const storageIds = new Set<string>();
@@ -420,7 +420,7 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
     if (service.file) {
       for (const storageId of storageIds) {
         const metadata = await service.file.read(storageId);
-        if (metadata) files.push(normalizeObject(metadata));
+        if (metadata) files.push(checkObject(metadata));
       }
     }
     return { dirtyHeads, files, idMappings, projections, uploads };

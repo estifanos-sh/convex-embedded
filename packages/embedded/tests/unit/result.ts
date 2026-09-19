@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 import { v } from "convex/values";
 
 import { validatorIdReferences } from "../../src/schema/id";
-import { normalizeMutationResult } from "../../src/contract/result";
+import { canonicalResult } from "../../src/contract/result";
 
 describe("mutation result normalization", () => {
   test("discovers only validator-proven ID paths with their tables", () => {
@@ -20,7 +20,7 @@ describe("mutation result normalization", () => {
 
   test("normalizes inserted IDs and their creation times by ordinal", () => {
     expect(
-      normalizeMutationResult(
+      canonicalResult(
         {
           _id: "local-id",
           _creationTime: 123,
@@ -49,14 +49,7 @@ describe("mutation result normalization", () => {
   test("does not rewrite unrelated strings or existing document creation times", () => {
     const value = { _id: "existing", _creationTime: 123, title: "local-id" };
     expect(
-      normalizeMutationResult(
-        value,
-        "mutation-1",
-        [],
-        [],
-        [],
-        [{ path: "/_id", table: "documents" }],
-      ),
+      canonicalResult(value, "mutation-1", [], [], [], [{ path: "/_id", table: "documents" }]),
     ).toEqual({
       _id: { kind: "hosted", table: "documents", id: "existing" },
       _creationTime: {
@@ -70,7 +63,7 @@ describe("mutation result normalization", () => {
 
   test("normalizes mapped document creation times by hosted ID", () => {
     expect(
-      normalizeMutationResult(
+      canonicalResult(
         { _id: "local-id", _creationTime: 1 },
         "mutation-1",
         [],
@@ -90,7 +83,7 @@ describe("mutation result normalization", () => {
   });
 
   test("normalizes an existing returned document through its argument ID", () => {
-    const local = normalizeMutationResult(
+    const local = canonicalResult(
       { _id: "documents|local", _creationTime: 1, body: "local", title: "kept" },
       "mutation-1",
       [],
@@ -101,7 +94,7 @@ describe("mutation result normalization", () => {
       new Map([["documents", new Set(["body"])]]),
       [{ id: "documents|local", path: "/id", table: "documents" }],
     );
-    const hosted = normalizeMutationResult(
+    const hosted = canonicalResult(
       { _id: "hosted-id", _creationTime: 2, body: "hosted", title: "kept" },
       "mutation-1",
       [],
@@ -123,7 +116,7 @@ describe("mutation result normalization", () => {
 
   test("normalizes mapped IDs nested under generic return values", () => {
     expect(
-      normalizeMutationResult(
+      canonicalResult(
         { revision: { rowId: "documents|0123456789abcdef0123456789abcdef" } },
         "mutation-1",
         [],
@@ -137,7 +130,7 @@ describe("mutation result normalization", () => {
 
   test("normalizes scheduled function IDs by ordinal", () => {
     expect(
-      normalizeMutationResult(
+      canonicalResult(
         "local-schedule",
         "mutation-1",
         [],
@@ -150,7 +143,7 @@ describe("mutation result normalization", () => {
 
   test("normalizes generated upload URLs by ordinal", () => {
     expect(
-      normalizeMutationResult(
+      canonicalResult(
         { url: "embedded://upload/local" },
         "mutation-1",
         [],
@@ -163,7 +156,7 @@ describe("mutation result normalization", () => {
 
   test("normalizes declared merge materializations inside returned documents", () => {
     expect(
-      normalizeMutationResult(
+      canonicalResult(
         { _id: "document-id", body: "merged text", title: "kept" },
         "mutation-1",
         [],

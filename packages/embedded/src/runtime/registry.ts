@@ -6,7 +6,7 @@ import { isLocalFunction, stampLocal } from "../local/internal";
 import { validatorIdReferences, validatorIdValues, type ValidatorIdValue } from "../schema/id";
 import type { RuntimeStorageWriter, StoreSchema, WriteBatch } from "../storage/types";
 import { assertNoPendingCommitTs, pendingCommitTsRead } from "./pending";
-import { assertValueWalk, cloneTree, normalizeCopy } from "./codec";
+import { assertValueWalk, cloneTree, check, checkObject } from "./codec";
 import { hostedToLocal, toSchema, type Schema } from "./database";
 import { ROOT_INSTANCE, type ComponentInstancePath } from "./components";
 import type { FunctionPlacement, FunctionReference, RegisteredFunction } from "./functions";
@@ -304,10 +304,10 @@ import { tableFromId } from "./doc";
 export function validateArgs(
   fn: RunnableFunction,
   args: Record<string, unknown>,
-  argsAreNormalized = false,
+  argsChecked = false,
   allowPending = false,
 ): Record<string, unknown> {
-  const checked = argsAreNormalized ? args : (normalizeCopy(args) as Record<string, unknown>);
+  const checked = argsChecked ? args : checkObject(args);
   if (!allowPending) assertNoPendingCommitTs(checked, "function arguments");
   if (fn.args) validateFields(checked, fn.args, "args");
   else if (fn.argsJson) validateJson(checked, fn.argsJson, "args");
@@ -352,12 +352,12 @@ export async function resolveMutationArgs(
   store: RuntimeStorageWriter,
   fn: RunnableFunction,
   args: Record<string, unknown>,
-  argsAreNormalized: boolean,
+  argsChecked: boolean,
   allowPending = false,
 ): Promise<Record<string, unknown>> {
-  if (store.remote === undefined) return validateArgs(fn, args, argsAreNormalized, allowPending);
+  if (store.remote === undefined) return validateArgs(fn, args, argsChecked, allowPending);
   const hosted = hostedIdArgs(fn, args);
-  if (hosted.length === 0) return validateArgs(fn, args, argsAreNormalized, allowPending);
+  if (hosted.length === 0) return validateArgs(fn, args, argsChecked, allowPending);
   const resolved = cloneTree(args) as Record<string, unknown>;
   for (const ref of hosted) {
     const localId = await hostedToLocal(store, ref.table, ref.id);
@@ -376,11 +376,11 @@ export function validateReturn(
   value: unknown,
   allowPending = false,
 ): unknown {
-  const normalized = normalizeCopy(value);
-  if (!allowPending) assertNoPendingCommitTs(normalized, "function return value");
-  if (fn.returns) validateValue(normalized, fn.returns, "return value");
-  else if (fn.returnsJson) validateJson(normalized, fn.returnsJson, "return value");
-  return normalized;
+  const checked = check(value);
+  if (!allowPending) assertNoPendingCommitTs(checked, "function return value");
+  if (fn.returns) validateValue(checked, fn.returns, "return value");
+  else if (fn.returnsJson) validateJson(checked, fn.returnsJson, "return value");
+  return checked;
 }
 
 export function resolveBatchCommitTs(batch: WriteBatch, timestamp: bigint): void {

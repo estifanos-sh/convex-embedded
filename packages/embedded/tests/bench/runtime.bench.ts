@@ -35,11 +35,7 @@ import { encodeColKeys } from "../../src/storage/keys";
 import type { OneDocWriteCommit, WriteBatch } from "../../src/storage/types";
 import type { RunMutationOptions, RunMutationTiming } from "../../src/runtime/runner";
 import type { StorageArtifactModule } from "../../src/storage/artifact";
-import {
-  freezeNormalizedTree,
-  freezeNormalizedTreeWithEstimate,
-  reviveDoc,
-} from "../../src/runtime/codec";
+import { freezeChecked, freezeCheckedWithEstimate, reviveDoc } from "../../src/runtime/codec";
 
 type MutationTimingPhase = Exclude<keyof RunMutationTiming, "mutationId">;
 type NativeStoreFactory = StorageArtifactModule["Store"];
@@ -630,7 +626,7 @@ function registerBindingScenarios(): void {
     let sequence = 0;
     return bindingCase(harness, () => {
       const docs = parseReviveDocs(samples[sequence++ % samples.length]!);
-      freezeNormalizedTreeWithEstimate({ cursor: null, docs });
+      freezeCheckedWithEstimate({ cursor: null, docs });
       return docs.length;
     });
   });
@@ -640,7 +636,7 @@ function registerBindingScenarios(): void {
     let sequence = 0;
     return bindingCase(harness, () => {
       const docs = parseReviveDocs(samples[sequence++ % samples.length]!);
-      freezeNormalizedTree({ cursor: null, docs });
+      freezeChecked({ cursor: null, docs });
       return docs.length;
     });
   });
@@ -1098,7 +1094,7 @@ function bindingCommitOneDocWrite(
 }
 
 /**
- * The same traversal `freezeNormalizedTree` performs, minus `Object.freeze` and
+ * The same traversal `freezeChecked` performs, minus `Object.freeze` and
  * the shareable bookkeeping. Subtracting this from the freeze scenarios says
  * how much of their cost is the walk — which folding into `reviveDoc` could
  * remove — and how much is the freeze itself, which folding cannot.
