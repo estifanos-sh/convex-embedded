@@ -71,6 +71,7 @@ import {
   foldRead,
   foldWrite,
   materialize,
+  pull,
 } from "../../src/component/protocol";
 import { getFunctionName } from "convex/server";
 import { commitTsPlaceholder } from "../../src/runtime/pending";
@@ -197,6 +198,7 @@ function database(seed: Record<string, Row[]>, options: DatabaseOptions = {}) {
   let sequence = 0;
   let transactionBytes = 0;
   let effectIteratorCalls = 0;
+  const queried = new Map<string, number>();
   let effectIteratorRows = 0;
   // Every write in one fake transaction resolves `db.vars.commitTs` to the same timestamp; a test
   // that commits again calls `beginCommit` so the next writes land later in the log.
@@ -251,6 +253,7 @@ function database(seed: Record<string, Row[]>, options: DatabaseOptions = {}) {
     },
     query: (table: string) => ({
       withIndex: (index: string, range?: (q: unknown) => unknown) => {
+        queried.set(table, (queried.get(table) ?? 0) + 1);
         const { fields, values, bounds } = constraints(table, index, range);
         const matched = ordered(
           rows(table).filter(
@@ -314,6 +317,7 @@ function database(seed: Record<string, Row[]>, options: DatabaseOptions = {}) {
     patched,
     effectIteratorCalls: () => effectIteratorCalls,
     effectIteratorRows: () => effectIteratorRows,
+    queries: (table: string) => queried.get(table) ?? 0,
     beginCommit: () => {
       commitTs += 1n;
     },
@@ -1652,6 +1656,83 @@ describe("CRDT maintenance", () => {
     await expect(materializeBody(store)).resolves.toEqual([
       { table: "documents", rowId: "documents:1", values: { body: { sources: 4, bytes: 5 } } },
     ]);
+  });
+
+  test("pulls an undisclosed field as a lazy manifest without reading its history", async () => {
+    const payloads = Array.from({ length: 3 }, (_, index) => ({
+      _id: `payload:${index}`,
+      state: "applied",
+      fieldId: "field:1",
+      epoch: 1,
+      table: "documents",
+      rowId: "documents:1",
+      field: "body",
+      kind: "text",
+      effectId: `effect:${index}`,
+      actorId: SEED_ACTOR,
+      hash: `hash:${index}`,
+      appendCursor: BigInt(index + 1),
+      _creationTime: Date.now(),
+      bytes: new Uint8Array([index % 251]).buffer,
+    }));
+    const store = materializeStore({
+      effects: payloads,
+      checkpoint: {
+        _id: "checkpoint:1",
+        fieldId: "field:1",
+        epoch: 1,
+        state: "ready",
+        throughCursor: 1n,
+        blobId: "blob:1",
+        bytes: 2,
+        hash: "checkpoint-hash",
+      },
+      chunks: [
+        { _id: "chunk:1", blobId: "blob:1", ordinal: 0, bytes: new Uint8Array([7, 7]).buffer },
+      ],
+    });
+    const request = (disclosedFields?: string[]) => ({
+      runtime: {
+        schemaHash: "schema",
+        moduleGraphHash: "modules",
+        contractId: CURRENT_WIRE_CONTRACT_ID,
+      },
+      rows: [
+        {
+          table: "documents",
+          rowId: "documents:1",
+          fields: { _id: "documents:1" },
+          crdtFields: ["body"],
+          ...(disclosedFields === undefined ? {} : { disclosedFields }),
+        },
+      ],
+    });
+
+    const disclosed = (await handler<{ crdt: unknown[] }>(pull)({ db: store.db }, request())).crdt;
+    expect(disclosed).toEqual([
+      expect.objectContaining({
+        field: "body",
+        epoch: 1,
+        latestCursor: expect.any(String),
+        recent: expect.anything(),
+      }),
+    ]);
+    expect(disclosed[0]).not.toHaveProperty("lazy");
+
+    const effectQueries = store.queries("effects");
+    const lazy = (await handler<{ crdt: unknown[] }>(pull)({ db: store.db }, request([]))).crdt;
+    expect(lazy).toEqual([
+      {
+        table: "documents",
+        rowId: "documents:1",
+        field: "body",
+        kind: "text",
+        epoch: 1,
+        lazy: true,
+      },
+    ]);
+    expect(store.queries("effects")).toBe(effectQueries);
+    expect(store.queries("checkpoints")).toBe(1);
   });
 
   test("imports a checkpoint spanning several chunks as one source, not one import per chunk", async () => {

@@ -6099,6 +6099,7 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
         field: "body".to_owned(),
         kind: storage::CrdtFieldKind::Text,
         epoch: 4,
+        lazy: false,
         checkpoint: Some(pull::PullCheckpoint {
             id: "blob".to_owned(),
             epoch: 4,
@@ -6143,6 +6144,150 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
         "a field never held starts from the fold"
     );
     assert!(fresh.cursor.is_none());
+}
+
+/// A lazy manifest lets a replica hold a field it has never seen and never fetches history: a
+/// field already held, at whatever epoch, is left to the subscription that discloses it.
+#[test]
+fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
+    let store = documents_crdt_store("remote-crdt-lazy-manifest.db");
+    store
+        .remote_page_write(&documents_page_write("srv1"))
+        .unwrap();
+    let local_id = storage::testkit::parse_docs(
+        &store
+            .doc_page_read(&storage::ReadSpec {
+                table: "documents".to_owned(),
+                ..storage::ReadSpec::default()
+            })
+            .unwrap(),
+    )[0]["_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let hosted = pull::PullCrdt {
+        table: "documents".to_owned(),
+        id: "srv1".to_owned(),
+        field: "body".to_owned(),
+        kind: storage::CrdtFieldKind::Text,
+        epoch: 4,
+        lazy: true,
+        checkpoint: None,
+        latest_cursor: None,
+        recent: None,
+    };
+    let driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        TraceTransport {
+            trace: Arc::new(Mutex::new(TransportTrace::default())),
+        },
+        SystemRemoteClock::default(),
+    );
+
+    let CrdtPlan::Inline(unheld) = driver.plan_crdt(&hosted).unwrap() else {
+        panic!("a field never held takes the lazy manifest inline");
+    };
+    let change = unheld.change.expect("the lazy manifest is written");
+    assert_eq!(change.epoch, 4);
+    assert!(change.checkpoint.is_none());
+    assert!(change.effects.is_empty());
+    assert!(change.accepted_cursor.is_none());
+
+    store
+        .crdt_manifest_write(&storage::CrdtFieldManifest {
+            table: "documents".to_owned(),
+            row_id: local_id,
+            field: "body".to_owned(),
+            kind: storage::CrdtFieldKind::Text,
+            epoch: 3,
+            version: 1,
+            frontier: Vec::new(),
+            accepted_frontier: Vec::new(),
+            accepted_cursor: Some("cursor-5".to_owned()),
+            checkpoint: None,
+        })
+        .unwrap();
+    assert!(
+        matches!(driver.plan_crdt(&hosted).unwrap(), CrdtPlan::Converged),
+        "a held field, even behind the hosted epoch, is left to the disclosing subscription"
+    );
+}
+
+/// A field held only through a lazy manifest has observed nothing; the subscription that
+/// discloses it brings the whole history: the window when it starts at the first effect, else a
+/// fetch from the start.
+#[test]
+fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
+    let store = documents_crdt_store("remote-crdt-lazy-then-disclosed.db");
+    store
+        .remote_page_write(&documents_page_write("srv1"))
+        .unwrap();
+    let local_id = storage::testkit::parse_docs(
+        &store
+            .doc_page_read(&storage::ReadSpec {
+                table: "documents".to_owned(),
+                ..storage::ReadSpec::default()
+            })
+            .unwrap(),
+    )[0]["_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    store
+        .crdt_manifest_write(&storage::CrdtFieldManifest {
+            table: "documents".to_owned(),
+            row_id: local_id,
+            field: "body".to_owned(),
+            kind: storage::CrdtFieldKind::Text,
+            epoch: 4,
+            version: 1,
+            frontier: Vec::new(),
+            accepted_frontier: Vec::new(),
+            accepted_cursor: None,
+            checkpoint: None,
+        })
+        .unwrap();
+    let effect = |cursor: &str, byte: u8| pull::PullEffect {
+        effect_id: format!("effect-{cursor}"),
+        cursor: cursor.to_owned(),
+        bytes: vec![byte],
+        hash: crate::push::sha256_hex(&[byte]),
+    };
+    let hosted = |after: Option<&str>| pull::PullCrdt {
+        table: "documents".to_owned(),
+        id: "srv1".to_owned(),
+        field: "body".to_owned(),
+        kind: storage::CrdtFieldKind::Text,
+        epoch: 4,
+        lazy: false,
+        checkpoint: None,
+        latest_cursor: Some("cursor-9".to_owned()),
+        recent: Some(pull::PullRecent {
+            after: after.map(str::to_owned),
+            effects: vec![effect("cursor-8", 8), effect("cursor-9", 9)],
+        }),
+    };
+    let driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        TraceTransport {
+            trace: Arc::new(Mutex::new(TransportTrace::default())),
+        },
+        SystemRemoteClock::default(),
+    );
+
+    let CrdtPlan::Inline(inline) = driver.plan_crdt(&hosted(None)).unwrap() else {
+        panic!("a window starting at the first effect is the whole history");
+    };
+    let change = inline.change.expect("the inline page carries a change");
+    assert_eq!(change.effects.len(), 2);
+    assert_eq!(change.accepted_cursor.as_deref(), Some("cursor-9"));
+
+    let CrdtPlan::Fetch(fetch) = driver.plan_crdt(&hosted(Some("cursor-7"))).unwrap() else {
+        panic!("a trimmed window leaves history to fetch");
+    };
+    assert!(fetch.cursor.is_none() && fetch.checkpoint.is_none());
 }
 
 /// A causal tail that overruns one page is a replica far behind; when a fold is offered, the
@@ -6229,6 +6374,7 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
         field: "body".to_owned(),
         kind: storage::CrdtFieldKind::Text,
         epoch: 4,
+        lazy: false,
         checkpoint: None,
         latest_cursor: Some("cursor-9".to_owned()),
         recent: Some(pull::PullRecent {

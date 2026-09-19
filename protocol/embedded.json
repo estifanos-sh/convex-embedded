@@ -81,7 +81,7 @@
       "pullArgs": "sha256:a0205f62a5df47be4f2d4122c5277d550f64031ecf29f8d306e01339c01a1158",
       "pushArgs": "sha256:1260fa348e9aab03195344f37a89d2141d8fea5f2c156e141963725f3e39625a",
       "uploadArgs": "sha256:f9f72a6eccc11a1a71248996c02345459dfe1cf72659efe102d4f27a9d871ede",
-      "pullReturns": "sha256:df85b6a6b938157b0a5d339ca2cfbf84e7e3658acf6da13889be505bab23c6d9",
+      "pullReturns": "sha256:80235d73275bd924de28f282e97a013eb43996c9feff7e6a556e32e9cc8cbb20",
       "pushReturns": "sha256:d7c8e97d4eba2cf46305911ac3ba047628614a6da31a6e3fae6499b93cab3ed7",
       "uploadReturns": "sha256:c05bca28b5c0c0f682a56982774d482fc0647d009e429e3f452e2337c5782986"
     },

@@ -3833,6 +3833,12 @@ where
                 return Ok(CrdtPlan::Converged);
             }
         }
+        // A lazy manifest only lets a replica hold a field it has never seen; a field it holds is
+        // left to the subscription that discloses it, including across an epoch it has not yet
+        // followed, so a list of rows never fetches the history of every field on them.
+        if crdt.lazy {
+            return Ok(lazy_crdt_plan(crdt, local.is_some()));
+        }
         // A hosted checkpoint is history, not a better spelling of history this replica already
         // holds. A replica with any base at this epoch — a checkpoint or an observed tail — is
         // brought up to date by the tail it lacks: the window on the result, or a causal fetch
@@ -4557,6 +4563,24 @@ fn fetch_absorbs(
             .change
             .as_ref()
             .is_some_and(|change| newer.latest_cursor <= change.accepted_cursor)
+}
+
+fn lazy_crdt_plan(crdt: &pull::PullCrdt, held: bool) -> CrdtPlan {
+    if held {
+        return CrdtPlan::Converged;
+    }
+    CrdtPlan::Inline(PreparedCrdt {
+        change: Some(storage::RemoteCrdtChange {
+            table: crdt.table.clone(),
+            document_id: crdt.id.clone(),
+            field: crdt.field.clone(),
+            kind: crdt.kind,
+            epoch: crdt.epoch,
+            checkpoint: None,
+            effects: Vec::new(),
+            accepted_cursor: None,
+        }),
+    })
 }
 
 fn prepared_crdt(crdt: &pull::PullCrdt, fetch: CrdtFetch) -> PreparedCrdt {

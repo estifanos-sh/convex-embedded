@@ -37,6 +37,7 @@ import { embeddedFieldMeta, type EmbeddedCrdtKind } from "../schema/meta";
 import {
   disclosedFields,
   guardDisclosure,
+  hidesCrdtFields,
   normalizeDisclosure,
   type DisclosureMap,
 } from "../schema/disclosure";
@@ -67,6 +68,12 @@ export type QueryRow = {
   rowId: string;
   fields: unknown;
   crdtFields: string[];
+  /**
+   * The CRDT fields the query disclosed, when narrower than `crdtFields`. A field outside it is
+   * replicated as a manifest only: its epoch and kind travel, its history and its live cursor do
+   * not, so a keystroke in it never re-executes this query.
+   */
+  disclosedFields?: string[];
 };
 
 type QueryTransport =
@@ -148,6 +155,7 @@ const trackedRowValidator = v.object({
   rowId: v.string(),
   fields: v.any(),
   crdtFields: v.array(v.string()),
+  disclosedFields: v.optional(v.array(v.string())),
 });
 
 const transportResultValidator = v.union(
@@ -680,8 +688,10 @@ class QueryCapture {
         fields: visible,
         // Replication scope: a client that subscribes to this table replicates every declared CRDT
         // field, so a second client holds the body manifest without any query asking for it. The
-        // disclosed `fields` above govern only what this query returns and materialises.
+        // disclosed `fields` above govern what this query returns and materialises, and which
+        // fields' history the pull carries.
         crdtFields: declared,
+        ...(hidesCrdtFields(declared, fields) ? { disclosedFields: fields } : {}),
       });
       this.assertBound();
       return visible;

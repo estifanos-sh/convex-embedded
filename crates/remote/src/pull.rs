@@ -35,6 +35,9 @@ pub struct PullCrdt {
     pub field: String,
     pub kind: CrdtFieldKind,
     pub epoch: i64,
+    /// The query did not disclose this field: the manifest names its epoch and kind so the
+    /// replica can hold the field, and carries no checkpoint, cursor, or recent effects.
+    pub lazy: bool,
     pub checkpoint: Option<PullCheckpoint>,
     pub latest_cursor: Option<String>,
     pub recent: Option<PullRecent>,
@@ -491,6 +494,15 @@ fn decode_crdt(value: &Value) -> RemoteResult<Vec<PullCrdt>> {
         .get("epoch")
         .ok_or_else(|| RemoteError::Protocol("embedded:pull crdt missing epoch".to_owned()))
         .and_then(|value| codec::expect_integral_number(value, "epoch"))?;
+    let lazy = match fields.get("lazy") {
+        None | Some(Value::Null) => false,
+        Some(Value::Boolean(true)) => true,
+        _ => {
+            return Err(RemoteError::Protocol(
+                "embedded:pull crdt lazy is invalid".to_owned(),
+            ));
+        }
+    };
     let checkpoint = match fields.get("checkpoint") {
         None | Some(Value::Null) => None,
         Some(value) => Some(decode_checkpoint(Some(value))?),
@@ -504,8 +516,31 @@ fn decode_crdt(value: &Value) -> RemoteResult<Vec<PullCrdt>> {
             ));
         }
     };
-    let recent = match fields.get("recent") {
-        None | Some(Value::Null) => None,
+    let recent = decode_recent(fields, latest_cursor.as_deref())?;
+    if lazy && (checkpoint.is_some() || latest_cursor.is_some() || recent.is_some()) {
+        return Err(RemoteError::Protocol(
+            "embedded:pull crdt lazy manifest carries history".to_owned(),
+        ));
+    }
+    Ok(vec![PullCrdt {
+        table,
+        id,
+        field,
+        kind,
+        epoch,
+        lazy,
+        checkpoint,
+        latest_cursor,
+        recent,
+    }])
+}
+
+fn decode_recent(
+    fields: &BTreeMap<String, Value>,
+    latest_cursor: Option<&str>,
+) -> RemoteResult<Option<PullRecent>> {
+    match fields.get("recent") {
+        None | Some(Value::Null) => Ok(None),
         Some(Value::Object(recent)) => {
             let after = match recent.get("after") {
                 None | Some(Value::Null) => None,
@@ -532,31 +567,19 @@ fn decode_crdt(value: &Value) -> RemoteResult<Vec<PullCrdt>> {
                     .first()
                     .zip(after.as_deref())
                     .is_some_and(|(first, after)| first.cursor.as_str() <= after)
-                || effects.last().map(|last| &last.cursor) != latest_cursor.as_ref()
+                || effects.last().map(|last| last.cursor.as_str()) != latest_cursor
             {
                 return Err(RemoteError::Protocol(
                     "embedded:pull crdt recent window is not ordered up to the latest cursor"
                         .to_owned(),
                 ));
             }
-            Some(PullRecent { after, effects })
+            Ok(Some(PullRecent { after, effects }))
         }
-        _ => {
-            return Err(RemoteError::Protocol(
-                "embedded:pull crdt recent must be an object".to_owned(),
-            ));
-        }
-    };
-    Ok(vec![PullCrdt {
-        table,
-        id,
-        field,
-        kind,
-        epoch,
-        checkpoint,
-        latest_cursor,
-        recent,
-    }])
+        _ => Err(RemoteError::Protocol(
+            "embedded:pull crdt recent must be an object".to_owned(),
+        )),
+    }
 }
 
 fn decode_effect(value: &Value, label: &str) -> RemoteResult<PullEffect> {
@@ -906,6 +929,32 @@ mod tests {
         let PullChangeBody::Row(second) = &page.changes[1].body;
         assert_eq!(second.op, RowChangeOp::Delete);
         assert!(second.row.is_none());
+    }
+
+    #[test]
+    fn decode_reads_a_lazy_manifest_and_refuses_one_carrying_history() {
+        let value = Value::try_from(serde_json::json!({
+            "members": [{ "table": "documents", "rowId": "d1" }],
+            "changes": [],
+            "crdt": [
+                { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+                  "epoch": 2, "lazy": true },
+            ],
+        }))
+        .unwrap();
+        let page = decode(value).unwrap();
+        assert!(page.crdt[0].lazy);
+        assert!(page.crdt[0].latest_cursor.is_none());
+
+        let carrying = Value::try_from(serde_json::json!({
+            "members": [], "changes": [],
+            "crdt": [
+                { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+                  "epoch": 2, "lazy": true, "latestCursor": "cursor-9" },
+            ],
+        }))
+        .unwrap();
+        assert!(decode(carrying).is_err());
     }
 
     #[test]

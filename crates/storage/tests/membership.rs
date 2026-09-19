@@ -1034,6 +1034,59 @@ fn crdt_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
         .is_some());
 }
 
+/// A list subscription that does not disclose a field lands its manifest alone; the subscription
+/// that discloses it then brings the field's effects into that held, empty field.
+#[test]
+fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
+    let checkpoint = text_checkpoint("remote");
+    let update = text_increment(&checkpoint);
+
+    let store = EmbeddedStore::open(tmp_path("membership_crdt_lazy.db").to_str().unwrap()).unwrap();
+    store.setup(&crdt_schema()).unwrap();
+    let mut lazy = crdt_pull(SERVER_ID, &checkpoint, 1.0);
+    lazy.subscription = "issues:list:{}".into();
+    lazy.crdt = vec![RemoteCrdtChange {
+        table: "issues".into(),
+        document_id: SERVER_ID.into(),
+        field: "body".into(),
+        kind: CrdtFieldKind::Text,
+        epoch: 1,
+        checkpoint: None,
+        effects: Vec::new(),
+        accepted_cursor: None,
+    }];
+    store.remote_page_write(&lazy).unwrap();
+    let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
+    let manifest = store
+        .crdt_manifest_read("issues", &local_id, "body")
+        .unwrap()
+        .expect("the lazy manifest is held");
+    assert_eq!(manifest.epoch, 1);
+    assert!(manifest.accepted_cursor.is_none() && manifest.checkpoint.is_none());
+
+    let mut disclosed = crdt_pull(SERVER_ID, &checkpoint, 2.0);
+    disclosed.cursor = Some("cursor:disclosed".into());
+    disclosed.received_time = 20;
+    disclosed.crdt = vec![RemoteCrdtChange {
+        table: "issues".into(),
+        document_id: SERVER_ID.into(),
+        field: "body".into(),
+        kind: CrdtFieldKind::Text,
+        epoch: 1,
+        checkpoint: Some(checkpoint.clone()),
+        effects: vec![update],
+        accepted_cursor: Some("cursor:incremental".to_owned()),
+    }];
+    store.remote_page_write(&disclosed).unwrap();
+    assert_eq!(rows(&store)[0]["body"], "remoteA");
+
+    let mut again = lazy.clone();
+    again.cursor = Some("cursor:lazy-again".into());
+    again.received_time = 30;
+    store.remote_page_write(&again).unwrap();
+    assert_eq!(rows(&store)[0]["body"], "remoteA");
+}
+
 #[test]
 fn duplicate_and_stale_crdt_heads_are_idempotent_and_divergence_fails_closed() {
     let checkpoint = text_checkpoint("remote");

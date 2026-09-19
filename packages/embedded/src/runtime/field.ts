@@ -744,6 +744,10 @@ export async function openNativeFieldBackend(
 interface CrdtFieldClient {
   query(reference: FunctionReference<"query">, args: Record<string, Value>): Promise<unknown>;
   mutation(reference: FunctionReference<"mutation">, args: Record<string, Value>): Promise<unknown>;
+  watchQuery(
+    reference: FunctionReference<"query">,
+    args: Record<string, Value>,
+  ): { onUpdate(callback: () => void): () => void };
 }
 
 type FieldCapability =
@@ -803,7 +807,20 @@ async function openField<
       update: update.slice(0),
     });
   });
-  return backend;
+  // The capability query is the subscription that discloses this field: a query that merely
+  // lists the row replicates the field as a manifest only, so the field's history flows while
+  // the handle holds this watch and stops with it.
+  const release = client
+    .watchQuery(options.capability as FunctionReference<"query">, args)
+    .onUpdate(() => undefined);
+  const close = backend.close;
+  return {
+    ...backend,
+    close: async () => {
+      release();
+      await close();
+    },
+  };
 }
 
 export async function openDocument<

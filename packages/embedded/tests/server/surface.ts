@@ -362,6 +362,72 @@ describe("server surface", () => {
     expect(componentQueries).toEqual(["materialize", "pull"]);
   });
 
+  test("hands the component pull the fields a query disclosed so the rest replicate lazily", async () => {
+    const embedded = defineEmbedded({
+      component,
+      manifest: {
+        documents: { read: { kind: "query", placement: "replicated", visibility: "public" } },
+      },
+      schema,
+    });
+    const document = { _id: "documents:1", _creationTime: 1, owner: "o", title: "T", body: "" };
+    const rowsSeen: unknown[] = [];
+    const ctx = {
+      ...documentQueryContext(document),
+      runQuery: async (reference: unknown, args: unknown): Promise<unknown> => {
+        if (reference === component.protocol.materialize) {
+          return materializeOverlays(() => document, args);
+        }
+        if (reference === component.protocol.pull) {
+          rowsSeen.push((args as { rows: unknown[] }).rows);
+          return { members: [], changes: [], crdt: [] };
+        }
+        if (getFunctionName(reference as never) === "documents:read") {
+          return await (
+            read as unknown as { _handler: (ctx: unknown, args: unknown) => Promise<unknown> }
+          )._handler(ctx, args);
+        }
+        throw new Error("Unexpected query.");
+      },
+    };
+    const request = {
+      kind: "live",
+      functionName: "documents:read",
+      args: {},
+      runtime: {
+        schemaHash: "schema",
+        moduleGraphHash: "modules",
+        contractId: CURRENT_WIRE_CONTRACT_ID,
+      },
+    };
+    const pull = embedded.pull as unknown as {
+      _handler: (ctx: unknown, args: unknown) => Promise<unknown>;
+    };
+
+    let read = embedded.replicated.query({
+      args: {},
+      crdt: { documents: [] },
+      returns: v.any(),
+      handler: async (ctx) => await ctx.db.get("documents", document._id as never),
+    });
+    await pull._handler(ctx, { request });
+    expect(rowsSeen).toEqual([
+      [expect.objectContaining({ crdtFields: ["body"], disclosedFields: [] })],
+    ]);
+
+    rowsSeen.length = 0;
+    read = embedded.replicated.query({
+      args: {},
+      returns: v.any(),
+      handler: async (ctx) => await ctx.db.get("documents", document._id as never),
+    });
+    await pull._handler(ctx, { request });
+    expect(rowsSeen).toEqual([[expect.objectContaining({ crdtFields: ["body"] })]]);
+    expect(rowsSeen[0]).toEqual([
+      expect.not.objectContaining({ disclosedFields: expect.anything() }),
+    ]);
+  });
+
   test("reports a causal read outside captured app-query membership as stale", async () => {
     const embedded = defineEmbedded({ component, schema });
     const handler = (
@@ -2538,8 +2604,10 @@ describe("server surface", () => {
           _creationTime: parentDocument._creationTime,
           owner: parentDocument.owner,
         },
-        // A query that discloses no field still replicates the table's declared fields.
+        // A query that discloses no field still replicates the table's declared fields, as lazy
+        // manifests.
         crdtFields: ["body", "title"],
+        disclosedFields: [],
       },
       {
         table: "documents",
@@ -2551,6 +2619,7 @@ describe("server surface", () => {
           title: childDocument.title,
         },
         crdtFields: ["body", "title"],
+        disclosedFields: ["title"],
       },
     ]);
   });

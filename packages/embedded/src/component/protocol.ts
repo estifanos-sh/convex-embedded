@@ -997,7 +997,7 @@ function mutationIdReuse(priorOutcome: "applied" | "conflict" | "rejected" | "re
 
 async function crdtRead(
   ctx: QueryCtx,
-  rows: Array<{ table: string; rowId: string; crdtFields: string[] }>,
+  rows: Array<{ table: string; rowId: string; crdtFields: string[]; disclosedFields?: string[] }>,
 ) {
   const result: Array<{
     table: string;
@@ -1005,6 +1005,7 @@ async function crdtRead(
     field: string;
     kind: "text" | "count" | "doc" | "set";
     epoch: number;
+    lazy?: true;
     checkpoint?: { id: string; epoch: number; bytes: number; hash: string; throughCursor?: string };
     latestCursor?: string;
     recent?: {
@@ -1029,24 +1030,35 @@ async function crdtRead(
           )
           .unique();
         if (!field || field.detached) return undefined;
+        if (row.disclosedFields !== undefined && !row.disclosedFields.includes(fieldName)) {
+          return { field, lazy: true as const };
+        }
         const [checkpoint, tail] = await Promise.all([
           readyCheckpointRead(ctx, field),
           recentTailRead(ctx, field),
         ]);
-        return { field, checkpoint, ...tail };
+        return { field, lazy: undefined, checkpoint, ...tail };
       }),
     ),
   );
   for (const entry of fields) {
     if (entry === undefined) continue;
-    const { field, checkpoint, latestCursor, recent } = entry;
-    const manifest = checkpoint === undefined ? undefined : checkpointWire(checkpoint);
-    result.push({
+    const { field } = entry;
+    const address = {
       table: field.table,
       rowId: field.rowId,
       field: field.field,
       kind: field.kind,
       epoch: field.epoch,
+    };
+    if (entry.lazy) {
+      result.push({ ...address, lazy: true });
+      continue;
+    }
+    const { checkpoint, latestCursor, recent } = entry;
+    const manifest = checkpoint === undefined ? undefined : checkpointWire(checkpoint);
+    result.push({
+      ...address,
       ...(manifest === undefined ? {} : { checkpoint: manifest }),
       ...(latestCursor === undefined ? {} : { latestCursor }),
       ...(recent === undefined ? {} : { recent }),

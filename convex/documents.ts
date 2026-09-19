@@ -187,6 +187,8 @@ export const write = replicated.mutation({
  * The capability addresses exactly one authorized field.
  */
 export const body = replicated.query({
+  // The open editor holds this query live; it is what carries the body's history to the replica.
+  crdt: { documents: ["body"] },
   args: { id: v.id("documents") },
   returns: capabilityValidator,
   handler: async (ctx, args) => {

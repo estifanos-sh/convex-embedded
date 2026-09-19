@@ -120,6 +120,7 @@ export const rowInputValidator = v.object({
   rowId: v.string(),
   fields: v.any(),
   crdtFields: v.array(v.string()),
+  disclosedFields: v.optional(v.array(v.string())),
 });
 
 export const changeInputValidator = v.union(
@@ -180,12 +181,19 @@ export const pullRecentValidator = v.object({
   ),
 });
 
+/**
+ * A field's manifest as a pull carries it. A `lazy` entry is a field the query did not disclose:
+ * it names the field's epoch and kind so a replica can hold the field, and carries neither its
+ * checkpoint, its live cursor, nor its recent effects — a subscription that discloses the field
+ * brings those.
+ */
 export const pullCrdtValidator = v.object({
   table: v.string(),
   rowId: v.string(),
   field: v.string(),
   kind: crdtKindValidator,
   epoch: v.number(),
+  lazy: v.optional(v.literal(true)),
   checkpoint: v.optional(crdtCheckpointManifestValidator),
   latestCursor: v.optional(v.string()),
   recent: v.optional(pullRecentValidator),

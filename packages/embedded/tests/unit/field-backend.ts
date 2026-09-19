@@ -44,8 +44,10 @@ test("document fields apply an authored group through the replicated mutation bo
   }));
   const capability = {} as never;
   const apply = {} as never;
+  const release = vi.fn();
+  const watchQuery = vi.fn(() => ({ onUpdate: () => release }));
   const field = await openDocument(
-    { mutation, query } as never,
+    { mutation, query, watchQuery } as never,
     { apply, args: { id: "documents:1" }, capability },
     async (resolved, commit) =>
       await openNativeFieldBackend(
@@ -69,7 +71,10 @@ test("document fields apply an authored group through the replicated mutation bo
     id: "documents:1",
     update: Uint8Array.of(6, 7).buffer,
   });
+  expect(watchQuery).toHaveBeenCalledWith(capability, { id: "documents:1" });
+  expect(release).not.toHaveBeenCalled();
   await field.close();
+  expect(release).toHaveBeenCalledOnce();
 });
 
 test("an authorized field opens at epoch zero before its first causal operation", async () => {
