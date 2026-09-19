@@ -151,7 +151,7 @@
   },
   "packages/embedded/src/local/internal.ts": {
     "asUnknown": 1,
-    "as": 7
+    "as": 6
   },
   "packages/embedded/src/local/types.ts": {
     "any": 18
@@ -314,10 +314,10 @@
     "as": 3
   },
   "packages/embedded/src/schema/define.ts": {
-    "any": 32,
+    "any": 25,
     "nonNull": 4,
-    "asUnknown": 5,
-    "as": 43
+    "asUnknown": 4,
+    "as": 34
   },
   "packages/embedded/src/schema/disclosure.ts": {
     "as": 2

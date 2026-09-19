@@ -438,7 +438,7 @@ export interface EmbeddedSchemaAnalysis {
 export function embeddedSchemaMeta(schema: AnalyzableSchema): EmbeddedSchemaPlacements {
   return analyzePlacement(
     embeddedSourceTables(schema),
-    hasEmbeddedSchemaMeta(schema) ? "remote" : "replicated",
+    embeddedMeta(schema) === undefined ? "replicated" : "remote",
   );
 }
 
@@ -524,7 +524,7 @@ type MarkedTable = TableDefinition & {
   readonly [EMBEDDED_TABLE]?: EmbeddedTablePlacement;
 };
 
-function markTable<T extends TableDefinition>(table: T, placement: EmbeddedTablePlacement): any {
+function markTable<T extends TableDefinition>(table: T, placement: EmbeddedTablePlacement): T {
   validateTableFields(table, placement);
   Object.defineProperty(table, EMBEDDED_TABLE, {
     configurable: false,
@@ -541,18 +541,14 @@ function tablePlacement(table: TableDefinition | undefined): EmbeddedTablePlacem
 
 /** @internal */
 export function embeddedSourceTables(schema: AnalyzableSchema): GenericSchema {
-  const meta = (schema as unknown as { [EMBEDDED_SCHEMA]?: EmbeddedSchemaRuntimeMeta })[
-    EMBEDDED_SCHEMA
-  ];
-  return meta?.tables ?? schema.tables;
+  return embeddedMeta(schema)?.tables ?? schema.tables;
 }
 
-/** @internal */
-export function hasEmbeddedSchemaMeta(schema: unknown): schema is ConvexEmbeddedSchema {
-  if (typeof schema !== "object" || schema === null) return false;
-  return (
-    (schema as { [EMBEDDED_SCHEMA]?: EmbeddedSchemaRuntimeMeta })[EMBEDDED_SCHEMA] !== undefined
-  );
+/** The runtime metadata `defineEmbeddedSchema` stamps on its schema, or `undefined`. @internal */
+export function embeddedMeta(schema: unknown): EmbeddedSchemaRuntimeMeta | undefined {
+  if (typeof schema !== "object" || schema === null) return undefined;
+  const stamped: { [EMBEDDED_SCHEMA]?: EmbeddedSchemaRuntimeMeta } = schema;
+  return stamped[EMBEDDED_SCHEMA];
 }
 
 function projectTableForServer(name: string, table: TableDefinition): TableDefinition {
@@ -567,11 +563,14 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
   const exported = exportTable(table);
   for (const index of exported.indexes) {
     assertStoredIndex(name, index.indexDescriptor, index.fields, fields);
-    result = (result as any).index(index.indexDescriptor, index.fields);
+    result = result.index(index.indexDescriptor, indexFields(name, index));
   }
   for (const index of exported.stagedDbIndexes) {
     assertStoredIndex(name, index.indexDescriptor, index.fields, fields);
-    result = (result as any).index(index.indexDescriptor, { fields: index.fields, staged: true });
+    result = result.index(index.indexDescriptor, {
+      fields: indexFields(name, index),
+      staged: true,
+    });
   }
   for (const index of exported.searchIndexes) {
     assertStoredIndex(
@@ -580,7 +579,7 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
       [index.searchField, ...index.filterFields],
       fields,
     );
-    result = (result as any).searchIndex(index.indexDescriptor, {
+    result = result.searchIndex(index.indexDescriptor, {
       filterFields: index.filterFields,
       searchField: index.searchField,
     });
@@ -592,7 +591,7 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
       [index.searchField, ...index.filterFields],
       fields,
     );
-    result = (result as any).searchIndex(index.indexDescriptor, {
+    result = result.searchIndex(index.indexDescriptor, {
       filterFields: index.filterFields,
       searchField: index.searchField,
       staged: true,
@@ -605,7 +604,7 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
       [index.vectorField, ...index.filterFields],
       fields,
     );
-    result = (result as any).vectorIndex(index.indexDescriptor, {
+    result = result.vectorIndex(index.indexDescriptor, {
       dimensions: index.dimensions,
       filterFields: index.filterFields,
       vectorField: index.vectorField,
@@ -618,7 +617,7 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
       [index.vectorField, ...index.filterFields],
       fields,
     );
-    result = (result as any).vectorIndex(index.indexDescriptor, {
+    result = result.vectorIndex(index.indexDescriptor, {
       dimensions: index.dimensions,
       filterFields: index.filterFields,
       staged: true,
@@ -626,6 +625,17 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
     });
   }
   return result;
+}
+
+// A stored index always names at least one field; Convex types that as a non-empty tuple.
+function indexFields(
+  table: string,
+  index: { indexDescriptor: string; fields: string[] },
+): [string, ...string[]] {
+  const [first, ...rest] = index.fields;
+  if (first === undefined)
+    throw new Error(`Index ${table}.${index.indexDescriptor} has no fields.`);
+  return [first, ...rest];
 }
 
 function validateTableFields(table: TableDefinition, placement: EmbeddedTablePlacement): void {
@@ -853,7 +863,7 @@ export function analyzeEmbeddedSchema(schema: AnalyzableSchema): EmbeddedSchemaA
   const tables = embeddedSourceTables(schema);
   const placements = analyzePlacement(
     tables,
-    hasEmbeddedSchemaMeta(schema) ? "remote" : "replicated",
+    embeddedMeta(schema) === undefined ? "replicated" : "remote",
   );
   const storageIdPaths: Record<string, string[]> = {};
   const localNames = new Set([...placements.replicatedTables, ...placements.localTables]);

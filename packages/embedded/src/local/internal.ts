@@ -2,7 +2,7 @@ import type { GenericValidator, PropertyValidators } from "convex/values";
 
 import type { LocalBuilders } from "./types";
 import {
-  hasEmbeddedSchemaMeta,
+  embeddedMeta,
   type ConvexEmbeddedSchema,
   type DeviceDataModel,
   type EmbeddedSchemaDefinition,
@@ -106,7 +106,7 @@ export function stampLocal(
 export function defineLocal<Schema extends EmbeddedSchemaDefinition>(
   schema: Schema,
 ): LocalBuilders<DeviceDataModel<Schema>> {
-  if (!hasEmbeddedSchemaMeta(schema as ConvexEmbeddedSchema)) {
+  if (embeddedMeta(schema) === undefined) {
     throw new Error("defineLocal requires the schema exported by defineEmbeddedSchema.");
   }
   return {
