@@ -922,7 +922,7 @@ impl<'a> MergeMaterializedReader<'a> {
                     .materialized_sequence(container)
                     .ok_or_else(|| read_error("sequence is not active"))?;
                 capture_anchor(&entries, index, affinity, |entry| {
-                    let id = required(entry.production_position_id.clone(), &entry.position_id)?;
+                    let id = required(entry.production_position_id, &entry.position_id)?;
                     self.position_capture_anchor(&id)
                 })
             }
@@ -931,7 +931,7 @@ impl<'a> MergeMaterializedReader<'a> {
                     .materialized_plain_text(container)
                     .ok_or_else(|| read_error("text is not active"))?;
                 capture_anchor(&entries, index, affinity, |entry| {
-                    let id = required(entry.production_scalar_id.clone(), &entry.scalar_id)?;
+                    let id = required(entry.production_scalar_id, &entry.scalar_id)?;
                     self.scalar_capture_anchor(&id)
                 })
             }
@@ -952,7 +952,7 @@ impl<'a> MergeMaterializedReader<'a> {
                     .filter(|entry| entry.production_parent_node_id.as_ref() == parent_id)
                     .collect::<Vec<_>>();
                 capture_anchor(&entries, index, affinity, |entry| {
-                    let id = required(entry.production_position_id.clone(), &entry.position_id)?;
+                    let id = required(entry.production_position_id, &entry.position_id)?;
                     self.position_capture_anchor(&id)
                 })
             }
