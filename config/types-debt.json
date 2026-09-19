@@ -361,10 +361,7 @@
     "as": 18
   },
   "packages/embedded/tests/runtime/embedded.ts": {
-    "nonNull": 3,
-    "asNever": 29,
-    "asUnknown": 4,
-    "as": 161
+    "as": 3
   },
   "packages/embedded/tests/runtime/keep.ts": {
     "as": 1
@@ -486,7 +483,7 @@
   },
   "packages/embedded/tests/testkit/context.ts": {
     "asUnknown": 2,
-    "as": 4
+    "as": 7
   },
   "packages/embedded/tests/testkit/declarations.ts": {
     "nonNull": 2

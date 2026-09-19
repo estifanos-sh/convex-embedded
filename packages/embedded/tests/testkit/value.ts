@@ -36,6 +36,12 @@ export function text(value: unknown): string {
   return value;
 }
 
+/** The bigint a result is, for tests that compare exact counts and stamps. */
+export function big(value: unknown): bigint {
+  if (typeof value !== "bigint") throw new Error(`expected a bigint, got ${typeof value}`);
+  return value;
+}
+
 /** The rows a result lists, for tests that read a list; anything else fails loudly. */
 export function rows(value: unknown): unknown[] {
   if (!Array.isArray(value)) throw new Error(`expected an array, got ${typeof value}`);
