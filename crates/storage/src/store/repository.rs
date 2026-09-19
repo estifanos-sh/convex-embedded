@@ -428,7 +428,7 @@ impl EmbeddedStore {
         field: &str,
         limit: usize,
         cursor: Option<&str>,
-    ) -> Result<crate::MergeChangePage, StorageError> {
+    ) -> Result<crate::field::MergeChangePage, StorageError> {
         validate_merge_repository_key(table, row_id, field)?;
         let _guard = lock(&self.operation_lock);
         self.transaction_unlocked(|| {

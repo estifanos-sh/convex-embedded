@@ -741,32 +741,32 @@ fn tokenized_change_page_bytes(
 fn tokenized_change_item(
     scope: merge::checkpoint::CausalScope,
     item: &merge::change::ChangeItem,
-) -> Result<crate::MergeChangeItem, StorageError> {
+) -> Result<crate::field::MergeChangeItem, StorageError> {
     use merge::change::ChangeItem;
 
     let (kind, version, is_last, origin, container, owners, data) = match item {
         ChangeItem::Reset(change) => (
-            crate::MergeChangeKind::Reset,
+            crate::field::MergeChangeKind::Reset,
             &change.version,
             change.is_last,
             &change.origin,
             &change.container,
             &change.owners,
-            crate::MergeChangeData::Empty {},
+            crate::field::MergeChangeData::Empty {},
         ),
         ChangeItem::Register(change) => (
-            crate::MergeChangeKind::Register,
+            crate::field::MergeChangeKind::Register,
             &change.version,
             change.is_last,
             &change.origin,
             &change.container,
             &change.owners,
-            crate::MergeChangeData::Register {
+            crate::field::MergeChangeData::Register {
                 value: change
                     .value
                     .as_ref()
                     .map(|entry| {
-                        Ok::<_, StorageError>(crate::MergeChangeValueEntry {
+                        Ok::<_, StorageError>(crate::field::MergeChangeValueEntry {
                             operation_id: native_identity_token(
                                 scope,
                                 &entry.operation_id,
@@ -779,42 +779,42 @@ fn tokenized_change_item(
             },
         ),
         ChangeItem::Count(change) => (
-            crate::MergeChangeKind::Count,
+            crate::field::MergeChangeKind::Count,
             &change.version,
             change.is_last,
             &change.origin,
             &change.container,
             &change.owners,
-            crate::MergeChangeData::Count {
+            crate::field::MergeChangeData::Count {
                 value: change.value.clone(),
             },
         ),
         ChangeItem::Set(change) => (
-            crate::MergeChangeKind::Set,
+            crate::field::MergeChangeKind::Set,
             &change.version,
             change.is_last,
             &change.origin,
             &change.container,
             &change.owners,
-            crate::MergeChangeData::Set {
+            crate::field::MergeChangeData::Set {
                 value: native_change_value(scope, &change.value)?,
                 present: change.present,
             },
         ),
         ChangeItem::Map(change) => (
-            crate::MergeChangeKind::Map,
+            crate::field::MergeChangeKind::Map,
             &change.version,
             change.is_last,
             &change.origin,
             &change.container,
             &change.owners,
-            crate::MergeChangeData::Map {
+            crate::field::MergeChangeData::Map {
                 key: change.key.clone(),
                 value: change
                     .value
                     .as_ref()
                     .map(|entry| {
-                        Ok::<_, StorageError>(crate::MergeChangeMapEntry {
+                        Ok::<_, StorageError>(crate::field::MergeChangeMapEntry {
                             key: entry.key.clone(),
                             operation_id: native_identity_token(
                                 scope,
@@ -828,13 +828,13 @@ fn tokenized_change_item(
             },
         ),
         ChangeItem::Sequence(change) => (
-            crate::MergeChangeKind::Sequence,
+            crate::field::MergeChangeKind::Sequence,
             &change.version,
             change.is_last,
             &change.origin,
             &change.container,
             &change.owners,
-            crate::MergeChangeData::Sequence {
+            crate::field::MergeChangeData::Sequence {
                 left: change
                     .left
                     .as_deref()
@@ -854,7 +854,7 @@ fn tokenized_change_item(
                     .values
                     .iter()
                     .map(|entry| {
-                        Ok(crate::MergeChangeSequenceEntry {
+                        Ok(crate::field::MergeChangeSequenceEntry {
                             id: native_identity_token(
                                 scope,
                                 &entry.id,
@@ -872,13 +872,13 @@ fn tokenized_change_item(
             },
         ),
         ChangeItem::Text(change) => (
-            crate::MergeChangeKind::Text,
+            crate::field::MergeChangeKind::Text,
             &change.version,
             change.is_last,
             &change.origin,
             &change.container,
             &change.owners,
-            crate::MergeChangeData::Text {
+            crate::field::MergeChangeData::Text {
                 left: change
                     .left
                     .as_deref()
@@ -898,7 +898,7 @@ fn tokenized_change_item(
                     .values
                     .iter()
                     .map(|entry| {
-                        Ok(crate::MergeChangeTextRun {
+                        Ok(crate::field::MergeChangeTextRun {
                             text: entry.text.clone(),
                             scalar_ids: entry
                                 .scalar_ids
@@ -911,13 +911,13 @@ fn tokenized_change_item(
             },
         ),
         ChangeItem::TextMark(change) => (
-            crate::MergeChangeKind::TextMark,
+            crate::field::MergeChangeKind::TextMark,
             &change.version,
             change.is_last,
             &change.origin,
             &change.container,
             &change.owners,
-            crate::MergeChangeData::TextMark {
+            crate::field::MergeChangeData::TextMark {
                 key: change.key.clone(),
                 scalar_ids: change
                     .scalar_ids
@@ -928,7 +928,7 @@ fn tokenized_change_item(
                     .value
                     .as_ref()
                     .map(|entry| {
-                        Ok::<_, StorageError>(crate::MergeChangeValueEntry {
+                        Ok::<_, StorageError>(crate::field::MergeChangeValueEntry {
                             operation_id: native_identity_token(
                                 scope,
                                 &entry.operation_id,
@@ -941,13 +941,13 @@ fn tokenized_change_item(
             },
         ),
         ChangeItem::Tree(change) => (
-            crate::MergeChangeKind::Tree,
+            crate::field::MergeChangeKind::Tree,
             &change.version,
             change.is_last,
             &change.origin,
             &change.container,
             &change.owners,
-            crate::MergeChangeData::Tree {
+            crate::field::MergeChangeData::Tree {
                 node_id: native_identity_token(
                     scope,
                     &change.node_id,
@@ -966,18 +966,18 @@ fn tokenized_change_item(
             },
         ),
         ChangeItem::Container(change) => (
-            crate::MergeChangeKind::Container,
+            crate::field::MergeChangeKind::Container,
             &change.version,
             change.is_last,
             &change.origin,
             &change.container,
             &change.owners,
-            crate::MergeChangeData::Container {
+            crate::field::MergeChangeData::Container {
                 state: change.state,
             },
         ),
     };
-    Ok(crate::MergeChangeItem {
+    Ok(crate::field::MergeChangeItem {
         kind,
         version: version.clone(),
         is_last,
@@ -994,46 +994,46 @@ fn tokenized_change_item(
 fn native_change_origin(
     scope: merge::checkpoint::CausalScope,
     origin: &merge::change::ChangeOrigin,
-) -> Result<crate::MergeChangeOrigin, StorageError> {
+) -> Result<crate::field::MergeChangeOrigin, StorageError> {
     Ok(match origin {
         merge::change::ChangeOrigin::Ordinary(value) => match value.source {
-            merge::change::OriginSource::Authoring => crate::MergeChangeOrigin::Authoring {
+            merge::change::OriginSource::Authoring => crate::field::MergeChangeOrigin::Authoring {
                 group_kind: value.group_kind,
                 group_id: native_group_token(scope, &value.group_id)?,
             },
-            merge::change::OriginSource::Import => crate::MergeChangeOrigin::Import {
+            merge::change::OriginSource::Import => crate::field::MergeChangeOrigin::Import {
                 group_kind: value.group_kind,
                 group_id: native_group_token(scope, &value.group_id)?,
             },
         },
         merge::change::ChangeOrigin::Visibility(value) => match value.source {
             merge::change::OriginSource::Authoring => {
-                crate::MergeChangeOrigin::AuthoringVisibility {
+                crate::field::MergeChangeOrigin::AuthoringVisibility {
                     group_kind: value.group_kind,
                     group_id: native_group_token(scope, &value.group_id)?,
                     target_group_id: native_group_token(scope, &value.target_group_id)?,
                     visible: value.visible,
                 }
             }
-            merge::change::OriginSource::Import => crate::MergeChangeOrigin::ImportVisibility {
+            merge::change::OriginSource::Import => crate::field::MergeChangeOrigin::ImportVisibility {
                 group_kind: value.group_kind,
                 group_id: native_group_token(scope, &value.group_id)?,
                 target_group_id: native_group_token(scope, &value.target_group_id)?,
                 visible: value.visible,
             },
         },
-        merge::change::ChangeOrigin::Recovery(value) => crate::MergeChangeOrigin::Recovery {
+        merge::change::ChangeOrigin::Recovery(value) => crate::field::MergeChangeOrigin::Recovery {
             tag: value.tag,
             group_id: native_group_token(scope, &value.group_id)?,
             action: value.action,
         },
-        merge::change::ChangeOrigin::Restore(value) => crate::MergeChangeOrigin::Restore {
+        merge::change::ChangeOrigin::Restore(value) => crate::field::MergeChangeOrigin::Restore {
             tag: value.tag,
             previous_epoch: value.previous_epoch.clone(),
             epoch: value.epoch.clone(),
         },
         merge::change::ChangeOrigin::Baseline(value) => {
-            crate::MergeChangeOrigin::Baseline { tag: value.tag }
+            crate::field::MergeChangeOrigin::Baseline { tag: value.tag }
         }
     })
 }
@@ -1041,8 +1041,8 @@ fn native_change_origin(
 fn native_change_address_token(
     scope: merge::checkpoint::CausalScope,
     address: &merge::change::ChangeAddress,
-) -> Result<crate::MergeChangeAddress, StorageError> {
-    Ok(crate::MergeChangeAddress {
+) -> Result<crate::field::MergeChangeAddress, StorageError> {
+    Ok(crate::field::MergeChangeAddress {
         kind: address.kind,
         reference: address
             .reference
@@ -1055,8 +1055,8 @@ fn native_change_address_token(
 fn native_tree_entry(
     scope: merge::checkpoint::CausalScope,
     entry: &merge::change::TreeEntry,
-) -> Result<crate::MergeChangeTreeEntry, StorageError> {
-    Ok(crate::MergeChangeTreeEntry {
+) -> Result<crate::field::MergeChangeTreeEntry, StorageError> {
+    Ok(crate::field::MergeChangeTreeEntry {
         id: native_identity_token(scope, &entry.id, merge::token::IdentityKind::Node)?,
         parent_node_id: entry
             .parent_node_id
@@ -1075,36 +1075,36 @@ fn native_tree_entry(
 fn native_change_value(
     scope: merge::checkpoint::CausalScope,
     value: &merge::protocol::CanonicalValue,
-) -> Result<crate::MergeReadValue, StorageError> {
+) -> Result<crate::field::MergeReadValue, StorageError> {
     use merge::protocol::CanonicalValue;
     Ok(match value {
-        CanonicalValue::Null => crate::MergeReadValue::Null,
-        CanonicalValue::Boolean { value } => crate::MergeReadValue::Boolean { value: *value },
-        CanonicalValue::String { value } => crate::MergeReadValue::String {
+        CanonicalValue::Null => crate::field::MergeReadValue::Null,
+        CanonicalValue::Boolean { value } => crate::field::MergeReadValue::Boolean { value: *value },
+        CanonicalValue::String { value } => crate::field::MergeReadValue::String {
             value: value.clone(),
         },
-        CanonicalValue::Integer { value } => crate::MergeReadValue::Integer {
+        CanonicalValue::Integer { value } => crate::field::MergeReadValue::Integer {
             value: value.clone(),
         },
-        CanonicalValue::Float { bits } => crate::MergeReadValue::Float { bits: bits.clone() },
-        CanonicalValue::Bytes { base64 } => crate::MergeReadValue::Bytes {
+        CanonicalValue::Float { bits } => crate::field::MergeReadValue::Float { bits: bits.clone() },
+        CanonicalValue::Bytes { base64 } => crate::field::MergeReadValue::Bytes {
             base64: base64.clone(),
         },
-        CanonicalValue::Container { container_id, kind } => crate::MergeReadValue::Container {
+        CanonicalValue::Container { container_id, kind } => crate::field::MergeReadValue::Container {
             id: native_identity_token(scope, container_id, merge::token::IdentityKind::Container)?,
             kind: *kind,
         },
-        CanonicalValue::Array { items } => crate::MergeReadValue::Array {
+        CanonicalValue::Array { items } => crate::field::MergeReadValue::Array {
             items: items
                 .iter()
                 .map(|item| native_change_value(scope, item))
                 .collect::<Result<_, _>>()?,
         },
-        CanonicalValue::Object { entries } => crate::MergeReadValue::Object {
+        CanonicalValue::Object { entries } => crate::field::MergeReadValue::Object {
             entries: entries
                 .iter()
                 .map(|entry| {
-                    Ok(crate::MergeReadObjectEntry {
+                    Ok(crate::field::MergeReadObjectEntry {
                         key: entry.key.clone(),
                         value: native_change_value(scope, &entry.value)?,
                     })
@@ -1173,7 +1173,7 @@ fn native_identity_token(
 fn native_scalar_token(
     scope: merge::checkpoint::CausalScope,
     value: &str,
-) -> Result<crate::MergeChangeScalar, StorageError> {
+) -> Result<crate::field::MergeChangeScalar, StorageError> {
     let (operation, offset) = value
         .split_once('/')
         .ok_or_else(|| invalid_native_change("scalar"))?;
@@ -1186,7 +1186,7 @@ fn native_scalar_token(
         .map_err(StorageError::Unsatisfiable)?;
     let key = merge::token::scalar_identity_key(&operation_id.bytes, scalar_offset)
         .map_err(StorageError::Unsatisfiable)?;
-    Ok(crate::MergeChangeScalar {
+    Ok(crate::field::MergeChangeScalar {
         bytes,
         key,
         operation_id,
@@ -1577,27 +1577,27 @@ mod tests {
         );
     }
 
-    fn sized_tokenized_item(value: String) -> crate::MergeChangeItem {
-        crate::MergeChangeItem {
-            kind: crate::MergeChangeKind::Set,
+    fn sized_tokenized_item(value: String) -> crate::field::MergeChangeItem {
+        crate::field::MergeChangeItem {
+            kind: crate::field::MergeChangeKind::Set,
             version: "1".to_owned(),
             is_last: true,
-            origin: crate::MergeChangeOrigin::Baseline {
+            origin: crate::field::MergeChangeOrigin::Baseline {
                 tag: merge::change::BaselineTag::Baseline,
             },
-            container: crate::MergeChangeAddress {
+            container: crate::field::MergeChangeAddress {
                 kind: merge::protocol::ContainerKind::Map,
                 reference: None,
             },
             owners: Vec::new(),
-            data: crate::MergeChangeData::Set {
-                value: crate::MergeReadValue::String { value },
+            data: crate::field::MergeChangeData::Set {
+                value: crate::field::MergeReadValue::String { value },
                 present: true,
             },
         }
     }
 
-    fn tokenized_page(items: Vec<crate::MergeChangeItem>) -> crate::MergeTokenizedChangePage {
+    fn tokenized_page(items: Vec<crate::field::MergeChangeItem>) -> crate::MergeTokenizedChangePage {
         crate::MergeTokenizedChangePage {
             page: items,
             is_done: false,

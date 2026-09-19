@@ -11,28 +11,23 @@ mod state;
 
 pub(crate) use author::{decode_group_token, group_token, operation_token};
 pub use author::{
-    MergeAuthorExecution, MergeAuthorPlan, MergeAuthorValue, MergeCreatedContainer, MergeEncodedGroup,
-    MergeFieldAuthorRequest, MergeFieldDraft, MergePositionWrite, MergeScalarSelector,
-    MergeSequenceInsertion, MergeTextInsertion, MergeToken, MergeTreeInsertion, MergeVisibilityGroup,
+    MergeAuthorExecution, MergeAuthorPlan, MergeAuthorValue, MergeFieldAuthorRequest,
+    MergeFieldDraft, MergeScalarSelector, MergeToken, MergeVisibilityGroup,
 };
+pub(crate) use author::MergeEncodedGroup;
 pub use merge::protocol::{
-    ContainerKind as MergeContainerKind, MarkBoundaryAffinity as MergeMarkBoundaryAffinity,
-    TextMarkAffinity as MergeTextMarkAffinity,
+    MarkBoundaryAffinity as MergeMarkBoundaryAffinity, TextMarkAffinity as MergeTextMarkAffinity,
 };
-pub use merge::token::{
-    PositionAffinity as MergePositionAffinity, PositionKind as MergePositionKind,
-};
+pub use merge::token::PositionAffinity as MergePositionAffinity;
 pub(crate) use state::{actor_id_bytes, SEED_ACTOR};
 pub use state::{MergeField, SEED_ACTOR_ID};
 
 pub(crate) use cache::{HydratedFieldCache, HydratedFieldKey};
-pub use change::{
-    MergeChangeAddress, MergeChangeData, MergeChangeItem, MergeChangeKind, MergeChangeMapEntry,
-    MergeChangeOrigin, MergeChangePage, MergeChangeScalar, MergeChangeSequenceEntry, MergeChangeTextRun,
-    MergeChangeTreeEntry, MergeChangeValueEntry, MergeTokenizedChangePage,
-};
+pub use change::MergeTokenizedChangePage;
 pub(crate) use change::{
-    MergeChangeVersion, CHANGE_PAGE_ITEM_LIMIT, CHANGE_RETAINED_BYTE_LIMIT,
+    MergeChangeAddress, MergeChangeData, MergeChangeItem, MergeChangeKind, MergeChangeMapEntry,
+    MergeChangeOrigin, MergeChangePage, MergeChangeScalar, MergeChangeSequenceEntry,
+    MergeChangeTextRun, MergeChangeTreeEntry, MergeChangeValueEntry, MergeChangeVersion, CHANGE_PAGE_ITEM_LIMIT, CHANGE_RETAINED_BYTE_LIMIT,
     CHANGE_RETAINED_VERSION_LIMIT, CHANGE_VERSION_BYTE_LIMIT,
 };
 pub(crate) use cursor::ScopedCursor;
@@ -44,9 +39,8 @@ pub(crate) use hydrate::{
 
 pub(crate) use project::{drop_json_iteratively, encode_json_iteratively, json_equal_iteratively};
 pub(crate) use read::MergeMaterializedReader;
-pub use read::{
-    MergeMaterializedReadRequest, MergeMaterializedReadResult, MergeReadObjectEntry, MergeReadValue,
-};
+pub use read::{MergeMaterializedReadRequest, MergeMaterializedReadResult};
+pub(crate) use read::{MergeReadObjectEntry, MergeReadValue};
 pub use refusal::{
     MergeGroupRejectionCode, MergeRecoveryCause, MergeRefusal, MergeRefusalPage, MergeRejection,
 };
