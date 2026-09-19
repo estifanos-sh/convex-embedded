@@ -27,6 +27,7 @@ import {
   type DisclosureMap,
 } from "../schema/disclosure";
 import { cloneTree, equals, plain } from "./codec";
+import { record } from "../lib/record";
 import {
   assertFiniteDelta,
   assertIntentField,
@@ -47,6 +48,7 @@ import {
   createId,
   dataOf,
   extractColEntries,
+  idOf,
   materialize,
   type RawDoc,
   type StagedDoc,
@@ -370,7 +372,7 @@ export function createReader<DM extends GenericDataModel>(
       tableOrId: T | Id<T>,
       maybeId?: Id<T>,
     ): Promise<Doc<DM, T> | null> {
-      const { table, id } = getArgs(tableOrId as string, maybeId as string | undefined);
+      const { table, id } = getArgs(tableOrId, maybeId);
       if (table === "" && store.remote !== undefined && tableFromId(id) === undefined) {
         tracker?.authority?.readPoint(false);
         return null;
@@ -410,7 +412,7 @@ export function createReader<DM extends GenericDataModel>(
       return null;
     },
     normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
-      return tableFromId(id) === table ? (id as Id<T>) : null;
+      return idOf(table, id);
     },
     query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
       const def = tableDef(schema, table);
@@ -880,7 +882,7 @@ export function createWriter<DM extends GenericDataModel>(
       tableOrId: T | Id<T>,
       maybeId?: Id<T>,
     ): Promise<Doc<DM, T> | null> {
-      const { table, id: parsedId } = getArgs(tableOrId as string, maybeId as string | undefined);
+      const { table, id: parsedId } = getArgs(tableOrId, maybeId);
       const owner = tableFromId(parsedId);
       if (owner === table) {
         return typedDoc<DM, T>(await read(parsedId, OBSERVED, true));
@@ -891,7 +893,7 @@ export function createWriter<DM extends GenericDataModel>(
       return null;
     },
     normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
-      return tableFromId(id) === table ? (id as Id<T>) : null;
+      return idOf(table, id);
     },
     query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
       const def = tableDef(schema, table);
@@ -927,13 +929,14 @@ export function createWriter<DM extends GenericDataModel>(
       value: WithoutSystemFields<Doc<DM, T>>,
     ): Promise<Id<T>> {
       const id = createId(table);
-      assertNoSystemFieldConflict("insert", value as Record<string, unknown>);
+      const fields = record(value) ?? {};
+      assertNoSystemFieldConflict("insert", fields);
       const def = tableDef(schema, table);
       assertViewTable(def, view);
       if (view === "device" && def.placement !== "device") {
         throw new Error(`Local functions cannot insert replicated table ${String(table)}.`);
       }
-      assertMergeInitialValues(def, value as Record<string, unknown>);
+      assertMergeInitialValues(def, fields);
       const creationTime = store.clock.read();
       if (view === "replicated") {
         freshIds.push({ table, id });
@@ -945,8 +948,8 @@ export function createWriter<DM extends GenericDataModel>(
           updatedTime: creationTime,
         });
       }
-      stage(def, id, dataOf(value as Record<string, unknown>), creationTime);
-      return Promise.resolve(id as Id<T>);
+      stage(def, id, dataOf(fields), creationTime);
+      return Promise.resolve(id);
     },
     async patch<T extends TableNamesInDataModel<DM>>(
       tableOrId: T | Id<T>,
@@ -974,9 +977,7 @@ export function createWriter<DM extends GenericDataModel>(
       }
       const restore = revisionRestores.get(`${table}\u0000${id}`);
       const allowedRestore =
-        restore !== undefined &&
-        !restore.deleted &&
-        equals(dataOf(value), restore.value as Record<string, unknown>);
+        restore !== undefined && !restore.deleted && equals(dataOf(value), restore.value ?? {});
       if (!allowedRestore) assertNoExplicitMergeWrite(def, "replace", value);
       stage(def, id, dataOf(value), current._creationTime);
       if (allowedRestore) revisionRestores.delete(`${table}\u0000${id}`);
@@ -1205,10 +1206,7 @@ function assertMergeInitialValues(def: TableDef, value: Record<string, unknown>)
 
 function valueAtPath(value: Record<string, unknown>, field: string): unknown {
   let cursor: unknown = value;
-  for (const segment of field.split(".")) {
-    if (typeof cursor !== "object" || cursor === null) return undefined;
-    cursor = (cursor as Record<string, unknown>)[segment];
-  }
+  for (const segment of field.split(".")) cursor = record(cursor)?.[segment];
   return cursor;
 }
 
@@ -1284,7 +1282,7 @@ function systemReader<DM extends GenericDataModel>(
       tableOrId: T | Id<T>,
       maybeId?: Id<T>,
     ): Promise<Doc<DM, T> | null> {
-      const { table, id } = getArgs(tableOrId as string, maybeId as string | undefined);
+      const { table, id } = getArgs(tableOrId, maybeId);
       if (table !== "_storage") {
         throw new Error(`Convex embedded runtime does not support system table ${table}.`);
       }
@@ -1302,7 +1300,7 @@ function systemReader<DM extends GenericDataModel>(
       });
     },
     normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
-      return table === "_storage" && tableFromId(id) === table ? (id as Id<T>) : null;
+      return String(table) === "_storage" ? idOf(table, id) : null;
     },
     query: () => {
       throw new Error("Convex embedded runtime does not support system tables yet.");
@@ -1311,7 +1309,7 @@ function systemReader<DM extends GenericDataModel>(
       return this;
     },
     table<T extends TableNamesInDataModel<DM>>(table: T) {
-      if (table !== ("_storage" as T)) {
+      if (String(table) !== "_storage") {
         throw new Error(`Convex embedded runtime does not support system table ${String(table)}.`);
       }
       return {

@@ -1,3 +1,4 @@
+import type { GenericId } from "convex/values";
 import { record } from "../lib/record";
 import {
   PENDING_COMMIT_TS,
@@ -21,11 +22,12 @@ const ID_SEP = "|";
 let localIdPrefix: string | undefined;
 let localIdCounter = 0;
 
-export function createId(table: string): string {
+// Minting is the one place a local id string becomes a branded id for its table.
+export function createId<T extends string>(table: T): GenericId<T> {
   localIdPrefix ??= randomHex64();
   const counter = localIdCounter;
   localIdCounter += 1;
-  return `${table}${ID_SEP}${localIdPrefix}${counter.toString(16).padStart(16, "0")}`;
+  return `${table}${ID_SEP}${localIdPrefix}${counter.toString(16).padStart(16, "0")}` as GenericId<T>;
 }
 
 const LOCAL_ID_SHAPE = /^[^|]+\|[0-9a-f]{32}$/;
@@ -35,14 +37,17 @@ export function tableFromId(id: string): string | undefined {
   return LOCAL_ID_SHAPE.test(id) ? id.slice(0, id.indexOf(ID_SEP)) : undefined;
 }
 
+/** The id as one of `table`'s, or `null` when it was minted for another table or is no local id. */
+export function idOf<T extends string>(table: T, id: string): GenericId<T> | null {
+  return tableFromId(id) === table ? (id as GenericId<T>) : null;
+}
+
 function randomHex64(): string {
-  const crypto = globalThis.crypto as
-    | { getRandomValues?: (array: Uint32Array) => Uint32Array }
-    | undefined;
   const words = new Uint32Array(2);
-  crypto?.getRandomValues?.(words);
-  if (words[0] !== 0 || words[1] !== 0) {
-    return `${words[0]!.toString(16).padStart(8, "0")}${words[1]!.toString(16).padStart(8, "0")}`;
+  globalThis.crypto.getRandomValues(words);
+  const [high = 0, low = 0] = words;
+  if (high !== 0 || low !== 0) {
+    return `${high.toString(16).padStart(8, "0")}${low.toString(16).padStart(8, "0")}`;
   }
   return Math.floor(Math.random() * Number.MAX_SAFE_INTEGER)
     .toString(16)

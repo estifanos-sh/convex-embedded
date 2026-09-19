@@ -216,14 +216,15 @@
   },
   "packages/embedded/src/runtime/database.ts": {
     "nonNull": 14,
-    "as": 17
+    "as": 2
   },
   "packages/embedded/src/runtime/devtools.ts": {
     "asUnknown": 1,
     "as": 5
   },
   "packages/embedded/src/runtime/doc.ts": {
-    "nonNull": 1
+    "nonNull": 1,
+    "as": 1
   },
   "packages/embedded/src/runtime/field.ts": {
     "nonNull": 1,
