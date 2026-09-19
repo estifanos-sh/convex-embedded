@@ -1,3 +1,4 @@
+import { record } from "../../lib/record";
 import {
   WorkerCommand,
   WorkerEvent,
@@ -333,12 +334,6 @@ function serializedError(value: unknown): SerializedError | undefined {
   const error = record(value);
   return error && typeof error.message === "string"
     ? (error as unknown as SerializedError)
-    : undefined;
-}
-
-function record(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null
-    ? (value as Record<string, unknown>)
     : undefined;
 }
 

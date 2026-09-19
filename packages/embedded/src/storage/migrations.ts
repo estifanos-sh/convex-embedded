@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import type { ValidatorJSON } from "convex/values";
 
 import { validateJson } from "../runtime/validate";
@@ -271,11 +272,7 @@ function optionalValidatorPath(
 function arrayObjects(value: unknown): Array<Record<string, unknown>> {
   if (value === undefined) return [];
   if (!Array.isArray(value)) return [{}];
-  return value.map((entry) =>
-    entry !== null && typeof entry === "object" && !Array.isArray(entry)
-      ? (entry as Record<string, unknown>)
-      : {},
-  );
+  return value.map((entry) => record(entry) ?? {});
 }
 
 async function validateOriginatedLocalFields(

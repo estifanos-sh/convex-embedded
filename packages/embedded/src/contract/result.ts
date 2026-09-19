@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import { pointerPart } from "../schema/id";
 
 export type ResultInsert = {
@@ -102,9 +103,9 @@ function canonical(
       ),
     );
   }
-  if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return value;
+  const object = record(value);
+  if (object === undefined || value instanceof ArrayBuffer) return value;
 
-  const object = value as Record<string, unknown>;
   const table = idReferences.get(`${path}/_id`);
   const currentDocument = table === undefined ? document : { table, path };
   const documentInsert =

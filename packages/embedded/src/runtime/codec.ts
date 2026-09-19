@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import { compareValues, ConvexError, convexToJson, jsonToConvex } from "convex/values";
 import type { JSONValue, Value } from "convex/values";
 import { commitTsPlaceholder, hasPendingCommitTs, markPendingTree } from "./pending";
@@ -164,8 +165,8 @@ function freezeNormalizedObjectWithEstimate(value: object): number {
     for (const entry of value) bytes += estimateFrozenBytes(entry);
   } else {
     bytes = 48;
-    for (const key of Object.keys(value)) {
-      bytes += 24 + key.length * 2 + estimateFrozenBytes((value as Record<string, unknown>)[key]);
+    for (const [key, entry] of Object.entries(value)) {
+      bytes += 24 + key.length * 2 + estimateFrozenBytes(entry);
     }
   }
   Object.freeze(value);
@@ -219,7 +220,7 @@ function checkInner(value: unknown, topLevel: boolean, path: string, depth: numb
     });
     return markPendingTree(markChecked(out), pending);
   }
-  const object = record(value);
+  const object = plain(value);
   if (!object) throw new Error(`${path} must be a plain Convex object`);
 
   const out: Record<string, unknown> = {};
@@ -277,7 +278,7 @@ function assertValueInner(value: unknown, topLevel: boolean, path: string, depth
     });
     return;
   }
-  const object = record(value);
+  const object = plain(value);
   if (!object) throw new Error(`${path} must be a plain Convex object`);
   forEachObjectField(object, path, (key, v) => {
     assertValueInner(v, false, `${path}.${key}`, depth + 1);
@@ -333,7 +334,6 @@ export function reviveDoc(doc: Record<string, unknown>): void {
 }
 
 function reviveValue(value: unknown): unknown {
-  if (value === null || typeof value !== "object") return value;
   if (Array.isArray(value)) {
     let pending = false;
     for (let i = 0; i < value.length; i += 1) {
@@ -343,7 +343,8 @@ function reviveValue(value: unknown): unknown {
     }
     return markPendingTree(value, pending);
   }
-  const record = value as Record<string, unknown>;
+  const record = plain(value);
+  if (record === undefined) return value;
   const keys = Object.keys(record);
   if (keys.length === 1 && keys[0].startsWith("$")) {
     return fromJson(record as JSONValue);
@@ -380,7 +381,7 @@ function cloneTreeInner(value: unknown): unknown {
 }
 
 export function checkObject(value: object): Record<string, unknown> {
-  const out = record(check(value));
+  const out = plain(check(value));
   if (!out) throw new Error("expected a Convex object");
   return out;
 }
@@ -406,12 +407,13 @@ export function compare(a: unknown, b: unknown): number {
 }
 
 /** The value as a plain object, or `undefined` for anything with another prototype. */
-export function record(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const prototype = Object.getPrototypeOf(value) as { constructor?: { name?: string } } | null;
+export function plain(value: unknown): Record<string, unknown> | undefined {
+  const fields = record(value);
+  if (fields === undefined) return undefined;
+  const prototype: { constructor?: { name?: string } } | null = Object.getPrototypeOf(fields);
   return prototype === null ||
     prototype === Object.prototype ||
     prototype.constructor?.name === "Object"
-    ? (value as Record<string, unknown>)
+    ? fields
     : undefined;
 }

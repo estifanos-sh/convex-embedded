@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import type { GenericValidator, PropertyValidators } from "convex/values";
 
 import type { LocalBuilders } from "./types";
@@ -148,8 +149,7 @@ export function stampLocalGraph(value: Record<string, unknown>, graphHash: strin
 }
 
 export function localGraphHash(value: unknown): string | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const hash = (value as Record<string, unknown>)[EMBEDDED_LOCAL_GRAPH_HASH];
+  const hash = record(value)?.[EMBEDDED_LOCAL_GRAPH_HASH];
   return typeof hash === "string" ? hash : undefined;
 }
 

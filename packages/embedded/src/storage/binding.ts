@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import { decode, encode, reviveDoc } from "../runtime/codec";
 import { ReadCache, type ReadCacheStats } from "./cache";
 import { EMPTY_ENCODED_COL_KEYS, encodeColKeys } from "./keys";
@@ -1745,11 +1746,10 @@ function safeInteger(value: bigint | number | undefined, name: string): number {
 }
 
 function mergeObservation(json: string): MergeObservation {
-  const value: unknown = JSON.parse(json);
-  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+  const envelope = record(JSON.parse(json));
+  if (envelope === undefined) {
     throw new Error("storage merge observation is not an object");
   }
-  const envelope = value as Record<string, unknown>;
   if (
     envelope.kind !== "text" &&
     envelope.kind !== "count" &&
@@ -1758,18 +1758,15 @@ function mergeObservation(json: string): MergeObservation {
   ) {
     throw new Error(`storage merge observation kind is invalid: ${String(envelope.kind)}`);
   }
-  if (
-    envelope.observation === null ||
-    typeof envelope.observation !== "object" ||
-    Array.isArray(envelope.observation)
-  ) {
+  const observation = record(envelope.observation);
+  if (observation === undefined) {
     throw new Error("storage merge observation table is not an object");
   }
-  for (const [id, container] of Object.entries(envelope.observation)) {
-    if (container === null || typeof container !== "object" || Array.isArray(container)) {
+  for (const [id, container] of Object.entries(observation)) {
+    const kind = record(container)?.kind;
+    if (kind === undefined) {
       throw new Error(`storage merge observation container ${id} is not an object`);
     }
-    const kind = (container as Record<string, unknown>).kind;
     if (
       kind !== "register" &&
       kind !== "count" &&
@@ -1789,7 +1786,7 @@ function mergeObservation(json: string): MergeObservation {
       envelope.version as number | bigint | undefined,
       "merge observation version",
     ),
-    observation: structuredClone(envelope.observation as Record<string, unknown>),
+    observation: structuredClone(observation),
   };
 }
 

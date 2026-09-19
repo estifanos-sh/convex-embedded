@@ -26,7 +26,7 @@ import {
   omitHiddenFields,
   type DisclosureMap,
 } from "../schema/disclosure";
-import { cloneTree, equals, record } from "./codec";
+import { cloneTree, equals, plain } from "./codec";
 import {
   assertFiniteDelta,
   assertIntentField,
@@ -1221,7 +1221,7 @@ function withValueAtPath(
   const root = cloneTree(value);
   let cursor = root;
   for (const segment of segments.slice(0, -1)) {
-    const child = record(cursor[segment]) ?? {};
+    const child = plain(cursor[segment]) ?? {};
     const next = cloneTree(child);
     cursor[segment] = next;
     cursor = next;

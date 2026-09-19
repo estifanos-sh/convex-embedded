@@ -1,3 +1,4 @@
+import { record } from "./record";
 import { convexToJson } from "convex/values";
 
 import { sha256Bytes } from "./sha";
@@ -19,12 +20,9 @@ export async function hashDocument(
   value: unknown,
   omittedFields: Iterable<string> = [],
 ): Promise<string> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return hashValue(value);
-  const {
-    _id: _localOrHostedId,
-    _creationTime: _localOrHostedCreationTime,
-    ...rest
-  } = value as Record<string, unknown>;
+  const fields = record(value);
+  if (fields === undefined) return hashValue(value);
+  const { _id: _localOrHostedId, _creationTime: _localOrHostedCreationTime, ...rest } = fields;
   const omitted = [...omittedFields];
   if (omitted.length === 0) return hashValue(rest);
   return hashValue(omitFields(rest, omitted));
@@ -46,10 +44,8 @@ function deletePath(value: Record<string, unknown>, path: string[]): void {
     delete value[head];
     return;
   }
-  const child = value[head];
-  if (child !== null && typeof child === "object" && !Array.isArray(child)) {
-    deletePath(child as Record<string, unknown>, tail);
-  }
+  const child = record(value[head]);
+  if (child !== undefined) deletePath(child, tail);
 }
 
 export interface ResultKey {
@@ -76,9 +72,10 @@ export function canonicalJson(value: unknown): string {
 
 export function sortJson(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(sortJson);
-  if (value === null || typeof value !== "object") return value;
+  const fields = record(value);
+  if (fields === undefined) return value;
   return Object.fromEntries(
-    Object.entries(value as Record<string, unknown>)
+    Object.entries(fields)
       .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
       .map(([key, child]) => [key, sortJson(child)]),
   );

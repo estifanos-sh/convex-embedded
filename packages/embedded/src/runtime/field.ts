@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import type {
   NativeFieldPageRequest,
   NativeFieldSurface,
@@ -176,16 +177,16 @@ const nativeToken = (value: Token): NativeFieldToken => {
 
 function nativeAuthorResult(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(nativeAuthorResult);
-  if (!value || typeof value !== "object") return value;
-  const record = value as Record<string, unknown>;
+  const fields = record(value);
+  if (fields === undefined) return value;
   if (
-    Array.isArray(record.bytes) &&
-    record.bytes.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255) &&
-    typeof record.key === "string"
+    Array.isArray(fields.bytes) &&
+    fields.bytes.every((byte) => Number.isInteger(byte) && byte >= 0 && byte <= 255) &&
+    typeof fields.key === "string"
   )
-    return { bytes: Uint8Array.from(record.bytes).buffer, key: record.key };
+    return { bytes: Uint8Array.from(fields.bytes).buffer, key: fields.key };
   return Object.fromEntries(
-    Object.entries(record).map(([key, item]) => [key, nativeAuthorResult(item)]),
+    Object.entries(fields).map(([key, item]) => [key, nativeAuthorResult(item)]),
   );
 }
 function errorStatus(error: unknown): NonNullable<FieldStatus["error"]> {

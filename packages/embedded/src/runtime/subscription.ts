@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import { convexToJson, type JSONValue, type Value } from "convex/values";
 
 import { canonicalJson } from "../lib/hash";
@@ -71,16 +72,16 @@ function paginationCursors(value: unknown, path = ""): Array<{ path: string; val
   if (Array.isArray(value)) {
     return value.flatMap((entry, index) => paginationCursors(entry, `${path}/${index}`));
   }
-  if (value === null || typeof value !== "object") return [];
-  const record = value as Record<string, unknown>;
-  const cursor = pageCursor(record.cursor);
+  const fields = record(value);
+  if (fields === undefined) return [];
+  const cursor = pageCursor(fields.cursor);
   const found =
-    cursor !== undefined && typeof record.numItems === "number"
+    cursor !== undefined && typeof fields.numItems === "number"
       ? [{ path: `${path}/cursor`, value: cursor }]
       : [];
   return [
     ...found,
-    ...Object.entries(record).flatMap(([key, entry]) =>
+    ...Object.entries(fields).flatMap(([key, entry]) =>
       paginationCursors(entry, `${path}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`),
     ),
   ];
@@ -98,18 +99,20 @@ export function jsonPointerSlot(
   let parent = value;
   for (const part of parts.slice(0, -1)) {
     if (Array.isArray(parent)) parent = parent[Number(part)];
-    else if (parent !== null && typeof parent === "object") {
-      parent = (parent as Record<string, unknown>)[part];
-    } else return undefined;
+    else {
+      const fields = record(parent);
+      if (fields === undefined) return undefined;
+      parent = fields[part];
+    }
   }
   const last = parts.at(-1)!;
   if (Array.isArray(parent)) {
     const index = Number(last);
     return { value: parent[index], write: (value) => (parent[index] = value) };
   }
-  if (parent === null || typeof parent !== "object") return undefined;
-  const record = parent as Record<string, unknown>;
-  return { value: record[last], write: (value) => (record[last] = value) };
+  const fields = record(parent);
+  if (fields === undefined) return undefined;
+  return { value: fields[last], write: (value) => (fields[last] = value) };
 }
 
 export function compareSubscription(

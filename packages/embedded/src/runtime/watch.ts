@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import type { UserIdentity } from "convex/server";
 import { convexToJson } from "convex/values";
 import type { Value } from "convex/values";
@@ -524,9 +525,9 @@ function visibleDocIds(value: unknown): Set<string> {
       for (const item of entry) walk(item);
       return;
     }
-    const record = entry as Record<string, unknown>;
-    if (typeof record._id === "string") out.add(record._id);
-    for (const item of Object.values(record)) walk(item);
+    const fields = record(entry) ?? {};
+    if (typeof fields._id === "string") out.add(fields._id);
+    for (const item of Object.values(fields)) walk(item);
   };
   walk(value);
   return out;

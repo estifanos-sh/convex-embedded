@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import type { GenericDataModel } from "convex/server";
 import type { ValidatorJSON } from "convex/values";
 import type {
@@ -246,12 +247,12 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
   }
 
   function argsFromJson(args: ValidatorJSON | undefined): RunnerDevtoolsFunctionArg[] {
-    const record = asRecord(args);
-    if (record?.type !== "object") return [];
-    const fields = asRecord(record.value);
+    const shape = record(args);
+    if (shape?.type !== "object") return [];
+    const fields = record(shape.value);
     if (!fields) return [];
     return Object.entries(fields).flatMap(([name, field]) => {
-      const fieldRecord = asRecord(field);
+      const fieldRecord = record(field);
       const fieldType = fieldRecord?.fieldType as ValidatorJSON | undefined;
       if (!fieldRecord || !fieldType) return [];
       return [
@@ -638,30 +639,24 @@ async function clearDeletes(
   return deletes;
 }
 
-function asRecord(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === "object" && value !== null
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 function formatValidator(validator: ValidatorJSON | undefined): string {
-  const record = asRecord(validator);
-  if (!record) return "unknown";
-  const type = typeof record.type === "string" ? record.type : "unknown";
-  if (type === "array") return `${formatValidator(record.value as ValidatorJSON)}[]`;
-  if (type === "id" && typeof record.tableName === "string") return `Id<${record.tableName}>`;
-  if (type === "literal") return JSON.stringify(record.value);
+  const shape = record(validator);
+  if (!shape) return "unknown";
+  const type = typeof shape.type === "string" ? shape.type : "unknown";
+  if (type === "array") return `${formatValidator(shape.value as ValidatorJSON)}[]`;
+  if (type === "id" && typeof shape.tableName === "string") return `Id<${shape.tableName}>`;
+  if (type === "literal") return JSON.stringify(shape.value);
   if (type === "union") {
-    const value = Array.isArray(record.value) ? record.value : [];
+    const value = Array.isArray(shape.value) ? shape.value : [];
     return value.map((entry) => formatValidator(entry as ValidatorJSON)).join(" | ");
   }
   return type;
 }
 
 function placeholderForValidator(validator: ValidatorJSON | undefined): unknown {
-  const record = asRecord(validator);
-  if (!record) return null;
-  switch (record.type) {
+  const shape = record(validator);
+  if (!shape) return null;
+  switch (shape.type) {
     case "string":
       return "";
     case "number":
@@ -676,22 +671,22 @@ function placeholderForValidator(validator: ValidatorJSON | undefined): unknown 
     case "bytes":
       return "";
     case "id":
-      return typeof record.tableName === "string" ? `${record.tableName}|...` : "";
+      return typeof shape.tableName === "string" ? `${shape.tableName}|...` : "";
     case "array":
       return [];
     case "object": {
-      const fields = asRecord(record.value);
+      const fields = record(shape.value);
       if (!fields) return {};
       return Object.fromEntries(
         Object.entries(fields).flatMap(([name, field]) => {
-          const fieldRecord = asRecord(field);
+          const fieldRecord = record(field);
           if (fieldRecord?.optional === true) return [];
           return [[name, placeholderForValidator(fieldRecord?.fieldType as ValidatorJSON)]];
         }),
       );
     }
     case "literal":
-      return record.value;
+      return shape.value;
     default:
       return null;
   }

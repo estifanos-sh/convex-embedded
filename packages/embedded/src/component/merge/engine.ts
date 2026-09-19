@@ -1,3 +1,4 @@
+import { record } from "../../lib/record";
 import { hex, compareBytes, fromHex } from "../../merge/identity.js";
 
 /**
@@ -102,7 +103,7 @@ const valueOf = (json: unknown): MergeValue => {
     return { kind: "number", bits: view.getBigUint64(0, false) };
   }
   if (Array.isArray(json)) return { kind: "array", items: json.map(valueOf) };
-  const entries = Object.entries(json as Record<string, unknown>)
+  const entries = Object.entries(record(json) ?? {})
     .map(([key, value]) => ({ key, value: valueOf(value) }))
     // Ordered by the key's raw UTF-8 bytes, because that is the only order the decoder accepts and
     // the order the client's own map gives it.
@@ -216,8 +217,9 @@ const seedOperations = (kind: MergeKind, seed: unknown): AuthoredOperation[] | n
     if (!Array.isArray(seed)) return [];
     return seed.map((member) => ({ type: "setAdd", address: null, value: valueOf(member) }));
   }
-  if (typeof seed !== "object" || seed === null || Array.isArray(seed)) return null;
-  return Object.entries(seed as Record<string, unknown>)
+  const fields = record(seed);
+  if (fields === undefined) return null;
+  return Object.entries(fields)
     .sort(([left], [right]) => compareBytes(encoder.encode(left), encoder.encode(right)))
     .map(([key, value]) => ({
       type: "mapAssign",

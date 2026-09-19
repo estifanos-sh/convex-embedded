@@ -1,5 +1,6 @@
 /// <reference lib="dom" />
 
+import { record } from "../../lib/record";
 import { json as jsonLanguage, jsonParseLinter } from "@codemirror/lang-json";
 import { linter, lintGutter } from "@codemirror/lint";
 import { basicSetup, EditorView } from "codemirror";
@@ -156,11 +157,9 @@ export function stringify(value: unknown): string {
 }
 
 export function parseObject(value: string): Record<string, unknown> {
-  const parsed = JSON.parse(value) as unknown;
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw new Error("Expected a JSON object.");
-  }
-  return parsed as Record<string, unknown>;
+  const parsed = record(JSON.parse(value));
+  if (parsed === undefined) throw new Error("Expected a JSON object.");
+  return parsed;
 }
 
 function highlightJson(text: string): HTMLElement {

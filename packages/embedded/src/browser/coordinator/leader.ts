@@ -1,3 +1,4 @@
+import { record } from "../../lib/record";
 import { convexToJson, type Value } from "convex/values";
 import type { DiagnosticEvent } from "../../runtime/events";
 import { getTimerTime } from "../../lib/time";
@@ -1108,8 +1109,7 @@ function arrayRowsPatch(
 }
 
 function rowId(value: unknown): string | undefined {
-  if (typeof value !== "object" || value === null) return undefined;
-  const id = (value as { _id?: unknown })._id;
+  const id = record(value)?._id;
   return typeof id === "string" ? id : undefined;
 }
 

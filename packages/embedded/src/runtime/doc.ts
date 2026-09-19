@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import {
   PENDING_COMMIT_TS,
   type ColEntries,
@@ -125,10 +126,7 @@ export function compileFieldPath(fieldPath: string): readonly string[] {
 
 export function readFieldPath(doc: Record<string, unknown>, segments: readonly string[]): unknown {
   let current: unknown = doc;
-  for (const segment of segments) {
-    if (typeof current !== "object" || current === null) return undefined;
-    current = (current as Record<string, unknown>)[segment];
-  }
+  for (const segment of segments) current = record(current)?.[segment];
   return current;
 }
 

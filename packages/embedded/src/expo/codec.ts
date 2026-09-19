@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID } from "./contract";
 const BUFFER = "$buffer";
 const FLOAT = "$float";
@@ -93,18 +94,18 @@ function split(value: unknown, buffers: Uint8Array[]): unknown {
 
 function join(value: unknown, buffers: Uint8Array[]): unknown {
   if (Array.isArray(value)) return value.map((child) => join(child, buffers));
-  if (value && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    if (Object.keys(record).length === 1 && typeof record[BUFFER] === "number") {
-      const bytes = buffers[record[BUFFER]];
+  const fields = record(value);
+  if (fields !== undefined) {
+    if (Object.keys(fields).length === 1 && typeof fields[BUFFER] === "number") {
+      const bytes = buffers[fields[BUFFER]];
       if (!bytes) throw new Error("Convex Embedded native response referenced a missing buffer.");
       return bytes;
     }
-    if (Object.keys(record).length === 1 && typeof record[INTEGER] === "string") {
-      return BigInt(record[INTEGER]);
+    if (Object.keys(fields).length === 1 && typeof fields[INTEGER] === "string") {
+      return BigInt(fields[INTEGER]);
     }
-    if (Object.keys(record).length === 1 && typeof record[FLOAT] === "string") {
-      const bits = record[FLOAT];
+    if (Object.keys(fields).length === 1 && typeof fields[FLOAT] === "string") {
+      const bits = fields[FLOAT];
       if (!/^[0-9a-f]{16}$/i.test(bits)) {
         throw new Error("Convex Embedded native response returned an invalid float marker.");
       }
@@ -112,7 +113,7 @@ function join(value: unknown, buffers: Uint8Array[]): unknown {
       return FLOAT_VIEW.getFloat64(0, false);
     }
     return Object.fromEntries(
-      Object.entries(record).map(([key, child]) => [key, join(child, buffers)]),
+      Object.entries(fields).map(([key, child]) => [key, join(child, buffers)]),
     );
   }
   return value;

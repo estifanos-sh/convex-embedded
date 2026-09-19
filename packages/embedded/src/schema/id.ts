@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import { readPointer } from "../lib/pointer";
 const CARRIES_IDS = ["array", "id", "object", "record", "union"] as const;
 
@@ -147,13 +148,6 @@ function jsonFields(value: unknown): Record<string, unknown> {
       fieldType(descriptor),
     ]),
   );
-}
-
-/** A plain object's fields, or `undefined` for anything else. */
-function record(value: unknown): Record<string, unknown> | undefined {
-  return value !== null && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
 }
 
 export function pointerPart(value: string): string {

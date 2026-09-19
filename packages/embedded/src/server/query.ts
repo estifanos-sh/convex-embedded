@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import type { ComponentApi } from "../component/_generated/component";
 import type {
   ArgsArrayForOptionalValidator,
@@ -549,22 +550,20 @@ export function projectRevision(
   revision: unknown,
 ): unknown {
   if (revision === null) return null;
-  if (typeof revision !== "object" || Array.isArray(revision)) {
+  const fields = record(revision);
+  if (fields === undefined) {
     throw new Error("Embedded revision returned a malformed result.");
   }
-  const record = revision as Record<string, unknown>;
-  const table = String(record.table);
+  const table = String(fields.table);
   if (!tableNames.includes(table)) {
     throw new Error(
       `Replicated functions cannot access revisions for non-replicated table ${table}.`,
     );
   }
-  return record.deleted === true || typeof record.value !== "object" || record.value === null
-    ? record
-    : {
-        ...record,
-        value: projectWireDoc(placements, table, record.value as Record<string, unknown>),
-      };
+  const value = fields.deleted === true ? undefined : record(fields.value);
+  return value === undefined
+    ? fields
+    : { ...fields, value: projectWireDoc(placements, table, value) };
 }
 
 class QueryCapture implements Projection {
@@ -779,12 +778,12 @@ function matchResult(
   const resultRows: ResultRow[] = [];
   const encode = (value: unknown, path: string): unknown => {
     if (Array.isArray(value)) return value.map((child, index) => encode(child, `${path}/${index}`));
-    if (typeof value !== "object" || value === null || value instanceof ArrayBuffer) return value;
-    const record = value as Record<string, unknown>;
-    if (typeof record._id === "string" && typeof record._creationTime === "number") {
-      const candidate = byId.get(record._id);
-      if (candidate !== undefined && canonicalJson(record) === candidate.canonical) {
-        resultRows.push({ path, table: candidate.table, rowId: record._id });
+    const fields = record(value);
+    if (fields === undefined || value instanceof ArrayBuffer) return value;
+    if (typeof fields._id === "string" && typeof fields._creationTime === "number") {
+      const candidate = byId.get(fields._id);
+      if (candidate !== undefined && canonicalJson(fields) === candidate.canonical) {
+        resultRows.push({ path, table: candidate.table, rowId: fields._id });
         if (resultRows.length > MAX_CAPTURED_ROWS) {
           throw new Error(`Embedded query returned more than ${MAX_CAPTURED_ROWS} documents.`);
         }
@@ -792,7 +791,7 @@ function matchResult(
       }
     }
     return Object.fromEntries(
-      Object.entries(record).map(([key, child]) => [
+      Object.entries(fields).map(([key, child]) => [
         key,
         encode(child, `${path}/${pointerPart(key)}`),
       ]),

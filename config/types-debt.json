@@ -12,11 +12,11 @@
   "packages/embedded/src/browser/coordinator/leader.ts": {
     "nonNull": 2,
     "asNever": 5,
-    "as": 8
+    "as": 7
   },
   "packages/embedded/src/browser/coordinator/protocol.ts": {
     "asUnknown": 7,
-    "as": 17
+    "as": 16
   },
   "packages/embedded/src/browser/coordinator/runtime.ts": {
     "as": 3
@@ -25,9 +25,6 @@
     "as": 1
   },
   "packages/embedded/src/browser/lifecycle.ts": {
-    "as": 1
-  },
-  "packages/embedded/src/browser/opfs.ts": {
     "as": 1
   },
   "packages/embedded/src/browser/proxy.ts": {
@@ -58,7 +55,7 @@
     "nonNull": 7
   },
   "packages/embedded/src/bundler/metro.ts": {
-    "as": 2
+    "as": 1
   },
   "packages/embedded/src/bundler/unplugin.ts": {
     "nonNull": 1
@@ -78,7 +75,7 @@
   },
   "packages/embedded/src/component/merge/engine.ts": {
     "nonNull": 15,
-    "as": 15
+    "as": 13
   },
   "packages/embedded/src/component/merge/field.ts": {
     "nonNull": 1
@@ -95,17 +92,11 @@
     "nonNull": 28,
     "as": 5
   },
-  "packages/embedded/src/contract/result.ts": {
-    "as": 1
-  },
   "packages/embedded/src/devtools/core/source.ts": {
     "as": 3
   },
   "packages/embedded/src/devtools/ui/dom.ts": {
     "as": 1
-  },
-  "packages/embedded/src/devtools/ui/json.ts": {
-    "as": 2
   },
   "packages/embedded/src/devtools/ui/split.ts": {
     "as": 2
@@ -118,7 +109,7 @@
     "as": 1
   },
   "packages/embedded/src/expo/codec.ts": {
-    "as": 4
+    "as": 3
   },
   "packages/embedded/src/expo/cryptography.ts": {
     "asUnknown": 1,
@@ -135,12 +126,12 @@
   },
   "packages/embedded/src/lib/hash.ts": {
     "asNever": 1,
-    "as": 4
-  },
-  "packages/embedded/src/lib/pointer.ts": {
     "as": 1
   },
   "packages/embedded/src/lib/random.ts": {
+    "as": 1
+  },
+  "packages/embedded/src/lib/record.ts": {
     "as": 1
   },
   "packages/embedded/src/lib/sha.ts": {
@@ -151,7 +142,7 @@
   },
   "packages/embedded/src/local/internal.ts": {
     "asUnknown": 1,
-    "as": 5
+    "as": 4
   },
   "packages/embedded/src/local/types.ts": {
     "any": 18
@@ -190,7 +181,7 @@
   },
   "packages/embedded/src/merge/project.ts": {
     "asUnknown": 1,
-    "as": 8
+    "as": 7
   },
   "packages/embedded/src/merge/state.ts": {
     "nonNull": 1,
@@ -206,12 +197,9 @@
     "nonNull": 4,
     "as": 8
   },
-  "packages/embedded/src/merge/wire.ts": {
-    "as": 1
-  },
   "packages/embedded/src/runtime/cache.ts": {
     "nonNull": 1,
-    "as": 7
+    "as": 2
   },
   "packages/embedded/src/runtime/client.ts": {
     "any": 20,
@@ -221,7 +209,7 @@
   "packages/embedded/src/runtime/codec.ts": {
     "asNever": 2,
     "asUnknown": 1,
-    "as": 21
+    "as": 17
   },
   "packages/embedded/src/runtime/components.ts": {
     "as": 1
@@ -232,15 +220,14 @@
   },
   "packages/embedded/src/runtime/devtools.ts": {
     "asUnknown": 1,
-    "as": 6
+    "as": 5
   },
   "packages/embedded/src/runtime/doc.ts": {
-    "nonNull": 1,
-    "as": 1
+    "nonNull": 1
   },
   "packages/embedded/src/runtime/field.ts": {
     "nonNull": 1,
-    "as": 5
+    "as": 4
   },
   "packages/embedded/src/runtime/functions.ts": {
     "any": 4
@@ -259,7 +246,7 @@
     "as": 3
   },
   "packages/embedded/src/runtime/push-envelope.ts": {
-    "as": 3
+    "as": 2
   },
   "packages/embedded/src/runtime/query.ts": {
     "nonNull": 11,
@@ -280,7 +267,7 @@
   },
   "packages/embedded/src/runtime/subscription.ts": {
     "nonNull": 1,
-    "as": 4
+    "as": 1
   },
   "packages/embedded/src/runtime/transaction.ts": {
     "asNever": 2,
@@ -293,10 +280,10 @@
   "packages/embedded/src/runtime/validate.ts": {
     "any": 2,
     "asNever": 2,
-    "as": 7
+    "as": 4
   },
   "packages/embedded/src/runtime/watch.ts": {
-    "as": 2
+    "as": 1
   },
   "packages/embedded/src/schema/define.ts": {
     "any": 25,
@@ -305,16 +292,16 @@
     "as": 34
   },
   "packages/embedded/src/schema/disclosure.ts": {
-    "as": 2
+    "as": 1
   },
   "packages/embedded/src/schema/document.ts": {
     "as": 2
   },
   "packages/embedded/src/schema/field.ts": {
-    "as": 4
+    "as": 3
   },
   "packages/embedded/src/schema/id.ts": {
-    "as": 3
+    "as": 2
   },
   "packages/embedded/src/schema/meta.ts": {
     "any": 3,
@@ -330,7 +317,7 @@
     "any": 12,
     "nonNull": 2,
     "asUnknown": 2,
-    "as": 55
+    "as": 43
   },
   "packages/embedded/src/server/hosted.ts": {
     "as": 1
@@ -339,14 +326,14 @@
     "any": 5,
     "nonNull": 1,
     "asUnknown": 2,
-    "as": 22
+    "as": 19
   },
   "packages/embedded/src/storage/artifact.ts": {
     "as": 3
   },
   "packages/embedded/src/storage/binding.ts": {
     "nonNull": 9,
-    "as": 22
+    "as": 19
   },
   "packages/embedded/src/storage/cache.ts": {
     "nonNull": 12,
@@ -359,12 +346,9 @@
   "packages/embedded/src/storage/file.ts": {
     "as": 2
   },
-  "packages/embedded/src/storage/id.ts": {
-    "as": 1
-  },
   "packages/embedded/src/storage/migrations.ts": {
     "nonNull": 1,
-    "as": 8
+    "as": 7
   },
   "packages/embedded/tests/bench/browser/hosted-reconnect.ts": {
     "asUnknown": 1,

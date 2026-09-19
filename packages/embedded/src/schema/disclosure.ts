@@ -1,3 +1,5 @@
+import { record } from "../lib/record";
+
 export type DisclosureMap = Readonly<Record<string, readonly string[]>>;
 
 export function checkedDisclosure(
@@ -118,8 +120,10 @@ function nestedValue(
   selectedFields: ReadonlySet<string>,
 ): unknown {
   if (!hasMergeDescendant(path, mergeFields)) return value;
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return value;
-  return guardObject(table, value as Record<string, unknown>, path, mergeFields, selectedFields);
+  const fields = record(value);
+  return fields === undefined
+    ? value
+    : guardObject(table, fields, path, mergeFields, selectedFields);
 }
 
 function assertAllowed(

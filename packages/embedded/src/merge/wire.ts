@@ -22,6 +22,7 @@ import type {
 import { containerKind, type ContainerKind } from "./operation";
 import { compareBytes } from "./identity";
 import { base64, unbase64 } from "../lib/base64";
+import { record } from "../lib/record";
 
 /**
  * The materialized-read wire: what a bound field asks its backend and what comes back. Every
@@ -107,12 +108,8 @@ type Decoder<T> = (value: unknown) => T;
 const invalid = (what: string): never => {
   throw new Error(`Invalid ${what}`);
 };
-// The one untyped step: a parsed JSON object is indexable by any key, and every field read from
-// it goes through a decoder below.
-const record = (input: unknown, what: string): { readonly [key: string]: unknown } =>
-  input !== null && typeof input === "object" && !Array.isArray(input)
-    ? (input as { readonly [key: string]: unknown })
-    : invalid(what);
+const fields = (input: unknown, what: string): Record<string, unknown> =>
+  record(input) ?? invalid(what);
 
 // Application input toward the wire: each encoder is the runtime check behind the TypeScript
 // brand, so a value from another field, epoch, or kind is refused before it reaches the reader.
@@ -197,7 +194,7 @@ function value(input: unknown): Json {
   }
   if (input instanceof ArrayBuffer) return { type: "bytes", base64: base64(new Uint8Array(input)) };
   if (Array.isArray(input)) return { type: "array", items: input.map(value) };
-  const object = record(input, "field value");
+  const object = fields(input, "field value");
   const ref = containerRef(object);
   if (ref !== undefined) return { type: "container", id: token(ref.id), kind: ref.kind };
   return {
@@ -297,7 +294,7 @@ const list =
 const page =
   <T>(decode: Decoder<T>): Decoder<Page<T>> =>
   (input) => {
-    const object = record(input, "page");
+    const object = fields(input, "page");
     return Object.freeze({
       page: list(decode, "page")(object.page),
       isDone: boolean(object.isDone, "page"),
@@ -306,14 +303,14 @@ const page =
   };
 
 export function identity<S, K>(input: unknown): Identity<S, K> {
-  const object = record(input, "causal identity");
+  const object = fields(input, "causal identity");
   return Object.freeze({
     bytes: bytes(object.bytes, "causal identity"),
     key: string(object.key, "causal identity"),
   });
 }
 const scalarId = <S>(input: unknown): ScalarId<S> => {
-  const object = record(input, "scalar identity");
+  const object = fields(input, "scalar identity");
   const offset = object.scalarOffset;
   return Object.freeze({
     bytes: bytes(object.bytes, "scalar identity"),
@@ -328,7 +325,7 @@ const scalarId = <S>(input: unknown): ScalarId<S> => {
 const kind = (input: unknown): ContainerKind => containerKind(input) ?? invalid("container kind");
 
 function fieldValue<S>(input: unknown): FieldValue<S> {
-  const object = record(input, "field value");
+  const object = fields(input, "field value");
   switch (object.type) {
     case "null":
       return null;
@@ -355,7 +352,7 @@ function fieldValue<S>(input: unknown): FieldValue<S> {
       return Object.freeze(
         Object.fromEntries(
           array(object.entries, "object value").map((entry) => {
-            const item = record(entry, "object entry");
+            const item = fields(entry, "object entry");
             return [string(item.key, "object key"), fieldValue<S>(item.value)];
           }),
         ),
@@ -366,14 +363,14 @@ function fieldValue<S>(input: unknown): FieldValue<S> {
 }
 
 const registerEntry = <S>(input: unknown): RegisterEntry<S, FieldValue<S>> => {
-  const object = record(input, "register entry");
+  const object = fields(input, "register entry");
   return Object.freeze({
     operationId: identity<S, "operation">(object.operationId),
     value: fieldValue<S>(object.value),
   });
 };
 const mapEntry = <S>(input: unknown): MapEntry<S, FieldValue<S>> => {
-  const object = record(input, "map entry");
+  const object = fields(input, "map entry");
   return Object.freeze({
     key: string(object.key, "map key"),
     operationId: identity<S, "operation">(object.operationId),
@@ -381,7 +378,7 @@ const mapEntry = <S>(input: unknown): MapEntry<S, FieldValue<S>> => {
   });
 };
 const sequenceEntry = <S>(input: unknown): SequenceEntry<S, FieldValue<S>> => {
-  const object = record(input, "sequence entry");
+  const object = fields(input, "sequence entry");
   return Object.freeze({
     id: identity<S, "element">(object.id),
     positionId: identity<S, "position:sequence">(object.positionId),
@@ -389,7 +386,7 @@ const sequenceEntry = <S>(input: unknown): SequenceEntry<S, FieldValue<S>> => {
   });
 };
 const treeEntry = <S>(input: unknown): TreeEntry<S, FieldValue<S>> => {
-  const object = record(input, "tree entry");
+  const object = fields(input, "tree entry");
   return Object.freeze({
     id: identity<S, "node">(object.id),
     parentNodeId: nullable(identity<S, "node">)(object.parentNodeId),
@@ -398,11 +395,11 @@ const treeEntry = <S>(input: unknown): TreeEntry<S, FieldValue<S>> => {
   });
 };
 const textScalar = <S>(input: unknown): TextScalar<S> => {
-  const object = record(input, "text scalar");
+  const object = fields(input, "text scalar");
   return Object.freeze({ id: scalarId<S>(object.id), value: string(object.value, "text") });
 };
 const textRun = <S>(input: unknown): TextRun<S> => {
-  const object = record(input, "text run");
+  const object = fields(input, "text run");
   return Object.freeze({
     text: string(object.text, "text"),
     scalarIds: list(scalarId<S>, "scalar identities")(object.scalarIds),
@@ -412,14 +409,14 @@ const textMark = <S>(input: unknown): TextMark<S> => mapEntry<S>(input);
 const activity = (input: unknown): Activity =>
   input === null || input === "active" || input === "dormant" ? input : invalid("activity");
 const visibility = <S>(input: unknown): Visibility<S> => {
-  const object = record(input, "group visibility");
+  const object = fields(input, "group visibility");
   return Object.freeze({
     id: identity<S, "group">(object.id),
     visible: boolean(object.visible, "group visibility"),
   });
 };
 const treePlacement = <S>(input: unknown): TreePlacement<S> => {
-  const object = record(input, "tree placement");
+  const object = fields(input, "tree placement");
   return Object.freeze({
     parentNodeId: nullable(identity<S, "node">)(object.parentNodeId),
     index: integer(object.index, "placement index"),
@@ -436,7 +433,7 @@ const REJECTIONS: readonly Refusal<unknown>["code"][] = [
 ];
 /** A failure cause as a listener may keep it: a bounded message and an optional code. */
 export function cause(input: unknown): { code?: string; message: string } {
-  const object = record(input, "cause");
+  const object = fields(input, "cause");
   const message = string(object.message, "cause message");
   return Object.freeze({
     message: Array.from(message).slice(0, 512).join(""),
@@ -444,7 +441,7 @@ export function cause(input: unknown): { code?: string; message: string } {
   });
 }
 export function refusal<S>(input: unknown): Refusal<S> {
-  const object = record(input, "refusal");
+  const object = fields(input, "refusal");
   return Object.freeze({
     id: identity<S, "group">(object.id),
     code:
@@ -453,7 +450,7 @@ export function refusal<S>(input: unknown): Refusal<S> {
   });
 }
 const changedContainer = <S>(input: unknown): ChangedContainer<S> => {
-  const object = record(input, "changed container");
+  const object = fields(input, "changed container");
   const containerKind = kind(object.kind);
   const ref = nullable(identity<S, never>)(object.ref);
   return Object.freeze({
@@ -462,7 +459,7 @@ const changedContainer = <S>(input: unknown): ChangedContainer<S> => {
   });
 };
 const origin = <S>(input: unknown): MaterializedChange<S>["origin"] => {
-  const object = record(input, "change origin");
+  const object = fields(input, "change origin");
   switch (object.type) {
     case "authoring":
     case "import": {
@@ -500,7 +497,7 @@ const origin = <S>(input: unknown): MaterializedChange<S>["origin"] => {
 export const changes = <S>(input: unknown): Page<MaterializedChange<S>> => page(change<S>)(input);
 export const refusals = <S>(input: unknown): Page<Refusal<S>> => page(refusal<S>)(input);
 function change<S>(input: unknown): MaterializedChange<S> {
-  const object = record(input, "change");
+  const object = fields(input, "change");
   const base = {
     version: integer(object.version, "change version"),
     isLast: boolean(object.isLast, "change"),

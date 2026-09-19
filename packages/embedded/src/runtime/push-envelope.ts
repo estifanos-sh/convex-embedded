@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import { convexToJson } from "convex/values";
 import type { Value } from "convex/values";
 import { readPointer } from "../lib/pointer";
@@ -113,9 +114,9 @@ function deleteFieldPath(value: Record<string, unknown>, [head, ...tail]: readon
     delete value[head];
     return;
   }
-  const child = value[head];
-  if (typeof child === "object" && child !== null && !Array.isArray(child)) {
-    const branch = { ...(child as Record<string, unknown>) };
+  const child = record(value[head]);
+  if (child !== undefined) {
+    const branch = { ...child };
     deleteFieldPath(branch, tail);
     value[head] = branch;
   }

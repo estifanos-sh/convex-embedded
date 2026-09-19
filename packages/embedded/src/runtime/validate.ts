@@ -1,5 +1,5 @@
 import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
-import { assertValueWalk, equals, fromJson, checked, record } from "./codec";
+import { assertValueWalk, equals, fromJson, checked, plain } from "./codec";
 import { commitTsPlaceholder } from "./pending";
 import { tableFromId } from "./doc";
 
@@ -102,9 +102,10 @@ const checkValueByKind = {
     return checkArray(value, validator.element, path, checkValue);
   },
   object(value, validator, path) {
-    const shape = checkRecordObject(value, path);
-    if (shape !== undefined) return shape;
-    return checkFields(value as Record<string, unknown>, validator.fields, path);
+    const fields = plain(value);
+    return fields === undefined
+      ? checkRecordObject(value, path)
+      : checkFields(fields, validator.fields, path);
   },
   record(value, validator, path) {
     return checkRecord(value, validator.key, validator.value, path, checkValue);
@@ -155,9 +156,10 @@ const checkJsonByType = {
     return checkArray(value, validator.value, path, checkJson);
   },
   object(value, validator, path) {
-    const shape = checkRecordObject(value, path);
-    if (shape !== undefined) return shape;
-    return checkJsonFields(value as Record<string, unknown>, validator.value, path);
+    const fields = plain(value);
+    return fields === undefined
+      ? checkRecordObject(value, path)
+      : checkJsonFields(fields, validator.value, path);
   },
   record(value, validator, path) {
     return checkRecord(value, validator.keys, validator.values.fieldType, path, checkJson);
@@ -191,9 +193,9 @@ function checkRecord<Validator>(
   path: string,
   check: (value: unknown, validator: Validator, path: string) => string | undefined,
 ): string | undefined {
-  const shape = checkRecordObject(value, path);
-  if (shape !== undefined) return shape;
-  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+  const fields = plain(value);
+  if (fields === undefined) return checkRecordObject(value, path);
+  for (const [key, entry] of Object.entries(fields)) {
     const nameError = recordKeyError(key, path);
     if (nameError !== undefined) return nameError;
     const keyError = check(key, keys, `${path}.${key} key`);
@@ -235,7 +237,7 @@ function checkAnyValue(value: unknown, path: string): string | undefined {
 }
 
 function checkRecordObject(value: unknown, path: string): string | undefined {
-  return record(value) ? undefined : `${path} must be an object${received(value)}`;
+  return plain(value) ? undefined : `${path} must be an object${received(value)}`;
 }
 
 function recordKeyError(key: string, path: string): string | undefined {

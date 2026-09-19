@@ -1,3 +1,5 @@
+import { record } from "../lib/record";
+
 type StorageIdPathSegment =
   | { kind: "array" }
   | { kind: "field"; name: string }
@@ -77,13 +79,13 @@ function walkStorageIdPath(
     for (const element of value) walkStorageIdPath(element, path, index + 1, out);
     return;
   }
+  const fields = record(value);
+  if (fields === undefined) return;
   if (segment.kind === "record") {
-    if (typeof value !== "object" || value === null || Array.isArray(value)) return;
-    for (const element of Object.values(value)) walkStorageIdPath(element, path, index + 1, out);
+    for (const element of Object.values(fields)) walkStorageIdPath(element, path, index + 1, out);
     return;
   }
-  if (typeof value !== "object" || value === null || Array.isArray(value)) return;
-  walkStorageIdPath((value as Record<string, unknown>)[segment.name], path, index + 1, out);
+  walkStorageIdPath(fields[segment.name], path, index + 1, out);
 }
 
 export function diffStorageIds(before: readonly string[], after: readonly string[]): StorageIdDiff {

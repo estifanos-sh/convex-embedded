@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -50,10 +51,6 @@ interface MetroConfigShape {
     resolveRequest?: MetroResolveRequest;
     [key: string]: unknown;
   };
-}
-
-interface MetroResolution {
-  filePath?: string;
 }
 
 /**
@@ -187,8 +184,7 @@ function resolveSourceImport(
 }
 
 function resolvedMetroSourcePath(resolution: unknown): string | undefined {
-  if (typeof resolution !== "object" || resolution === null) return undefined;
-  const filePath = (resolution as MetroResolution).filePath;
+  const filePath = record(resolution)?.filePath;
   return typeof filePath === "string" ? path.normalize(filePath) : undefined;
 }
 

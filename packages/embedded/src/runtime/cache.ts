@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import { readPointer } from "../lib/pointer";
 import type { JSONValue } from "convex/values";
 import type { ResultEntry, RuntimeStorageReader } from "../storage/types";
@@ -24,12 +25,12 @@ interface ResultPaths {
 
 function decodeResultPaths(bytes: Uint8Array): ResultPaths {
   const parsed = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
-  const fields = record(parsed, "retained result paths");
-  const rows = array(fields.rows, "retained result paths.rows");
-  const shipped = array(fields.members, "retained result paths.members");
+  const paths = fields(parsed, "retained result paths");
+  const rows = array(paths.rows, "retained result paths.rows");
+  const shipped = array(paths.members, "retained result paths.members");
   const members = new Map<string, string>();
   for (const entry of shipped) {
-    const member = record(entry, "retained result paths.members entry");
+    const member = fields(entry, "retained result paths.members entry");
     const table = string(member.table, "retained result paths.members entry.table");
     const rowId = string(member.rowId, "retained result paths.members entry.rowId");
     if (members.has(rowId)) {
@@ -39,7 +40,7 @@ function decodeResultPaths(bytes: Uint8Array): ResultPaths {
   }
   return {
     rows: rows.map((entry) => {
-      const row = record(entry, "retained result paths.rows entry");
+      const row = fields(entry, "retained result paths.rows entry");
       return {
         path: string(row.path, "retained result paths.rows entry.path"),
         table: string(row.table, "retained result paths.rows entry.table"),
@@ -50,11 +51,10 @@ function decodeResultPaths(bytes: Uint8Array): ResultPaths {
   };
 }
 
-function record(value: unknown, name: string): Record<string, unknown> {
-  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
-    return value as Record<string, unknown>;
-  }
-  throw new Error(`${name} must be an object`);
+function fields(value: unknown, name: string): Record<string, unknown> {
+  const found = record(value);
+  if (found === undefined) throw new Error(`${name} must be an object`);
+  return found;
 }
 
 function array(value: unknown, name: string): unknown[] {
@@ -165,10 +165,10 @@ function collectIdPositions(root: unknown): Set<string> {
       value.forEach((child, index) => walk(child, `${pointer}/${index}`));
       return;
     }
-    const record = value as Record<string, unknown>;
-    if (capability(record, "docField")) positions.add(`${pointer}/rowId`);
-    if (typeof record._id === "string") positions.add(`${pointer}/_id`);
-    for (const [key, child] of Object.entries(record)) {
+    const fields = record(value) ?? {};
+    if (capability(fields, "docField")) positions.add(`${pointer}/rowId`);
+    if (typeof fields._id === "string") positions.add(`${pointer}/_id`);
+    for (const [key, child] of Object.entries(fields)) {
       walk(child, `${pointer}/${pointerPart(key)}`);
     }
   };
@@ -198,13 +198,14 @@ export function splicePointer(root: unknown, pointer: string, value: unknown): u
     .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
   let parent = root;
   for (const part of parts.slice(0, -1)) {
-    parent = Array.isArray(parent)
-      ? parent[Number(part)]
-      : (parent as Record<string, unknown>)[part];
+    parent = Array.isArray(parent) ? parent[Number(part)] : record(parent)?.[part];
   }
   const last = parts.at(-1)!;
   if (Array.isArray(parent)) parent[Number(last)] = value;
-  else (parent as Record<string, unknown>)[last] = value;
+  else {
+    const target = record(parent);
+    if (target !== undefined) target[last] = value;
+  }
   return root;
 }
 
@@ -359,9 +360,9 @@ function uncoveredId(value: unknown, pointer: string, covered: ReadonlySet<strin
   if (Array.isArray(value)) {
     return value.some((child, index) => uncoveredId(child, `${pointer}/${index}`, covered));
   }
-  const record = value as Record<string, unknown>;
-  if (typeof record._id === "string") return !covered.has(pointer);
-  return Object.entries(record).some(([key, child]) =>
+  const fields = record(value) ?? {};
+  if (typeof fields._id === "string") return !covered.has(pointer);
+  return Object.entries(fields).some(([key, child]) =>
     uncoveredId(child, `${pointer}/${pointerPart(key)}`, covered),
   );
 }

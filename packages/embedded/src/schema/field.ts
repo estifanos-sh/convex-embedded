@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import { hashValue } from "../lib/hash";
 import type { EmbeddedMergeKind } from "./meta";
 
@@ -5,10 +6,7 @@ const STALE_TEXT_BASE_ERROR_NAME = "ConvexEmbeddedStaleTextBaseError";
 
 export function fieldValue(document: unknown, field: string): unknown {
   let cursor: unknown = document;
-  for (const segment of field.split(".")) {
-    if (typeof cursor !== "object" || cursor === null) return undefined;
-    cursor = (cursor as Record<string, unknown>)[segment];
-  }
+  for (const segment of field.split(".")) cursor = record(cursor)?.[segment];
   return cursor;
 }
 

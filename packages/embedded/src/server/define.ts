@@ -75,6 +75,7 @@ import {
   selectWireContractId,
 } from "../contract/wire";
 import { withEntropy } from "../lib/entropy";
+import { record } from "../lib/record";
 import {
   authoritativeChange,
   mergeCheckpointManifestValidator,
@@ -1012,10 +1013,7 @@ function revisionArgs(
 
 function valueAtPath(value: unknown, path: string): unknown {
   let current = value;
-  for (const part of path.split(".")) {
-    if (current === null || typeof current !== "object" || Array.isArray(current)) return undefined;
-    current = (current as Record<string, unknown>)[part];
-  }
+  for (const part of path.split(".")) current = record(current)?.[part];
   return current;
 }
 
@@ -1322,14 +1320,12 @@ function paginationArgs(args: unknown, path: string, cursor: string | null) {
     if (parent === null || typeof parent !== "object") {
       throw new Error("Embedded cursor resolution path is missing.");
     }
-    parent = Array.isArray(parent)
-      ? parent[Number(segment)]
-      : (parent as Record<string, unknown>)[segment];
+    parent = Array.isArray(parent) ? parent[Number(segment)] : record(parent)?.[segment];
   }
-  if (parent === null || typeof parent !== "object" || Array.isArray(parent)) {
+  const pagination = record(parent);
+  if (pagination === undefined) {
     throw new Error("Embedded cursor resolution target is not pagination options.");
   }
-  const pagination = parent as Record<string, unknown>;
   if (typeof pagination.numItems !== "number") {
     throw new Error("Embedded cursor resolution requires standard pagination options.");
   }
@@ -1343,24 +1339,27 @@ function paginationResult(result: unknown): {
   continueCursor: string;
   isDone: boolean;
 } {
-  if (result === null || typeof result !== "object" || Array.isArray(result)) {
+  const value = record(result);
+  if (value === undefined) {
     throw new Error("Embedded cursor target must return a pagination result.");
   }
-  const value = result as Record<string, unknown>;
+  const { page, continueCursor, isDone } = value;
+  const rows = Array.isArray(page)
+    ? page.flatMap((row) => {
+        const id = record(row)?._id;
+        return typeof id === "string" ? [{ _id: id }] : [];
+      })
+    : [];
   if (
-    !Array.isArray(value.page) ||
-    value.page.length > 1 ||
-    typeof value.continueCursor !== "string" ||
-    typeof value.isDone !== "boolean" ||
-    value.page.some((row) => row === null || typeof row !== "object" || typeof row._id !== "string")
+    !Array.isArray(page) ||
+    rows.length !== page.length ||
+    rows.length > 1 ||
+    typeof continueCursor !== "string" ||
+    typeof isDone !== "boolean"
   ) {
     throw new Error("Embedded cursor target changed the standard pagination result.");
   }
-  return value as {
-    page: Array<{ _id: string }>;
-    continueCursor: string;
-    isDone: boolean;
-  };
+  return { page: rows, continueCursor, isDone };
 }
 
 function jsonPointerSegments(pointer: string): string[] {
@@ -2746,10 +2745,7 @@ async function inspectWitnesses(
 
 function readField(value: unknown, path: string): unknown {
   let current = value;
-  for (const segment of path.split(".")) {
-    if (current === null || typeof current !== "object") return undefined;
-    current = (current as Record<string, unknown>)[segment];
-  }
+  for (const segment of path.split(".")) current = record(current)?.[segment];
   return current;
 }
 
@@ -2761,15 +2757,12 @@ function assignFieldPath(value: Record<string, unknown>, path: string, written: 
   if (!last) return;
   let current: Record<string, unknown> = value;
   for (const part of parts) {
-    const child = current[part];
+    const child = record(current[part]);
     if (written === DELETE_FIELD) {
-      if (child === null || typeof child !== "object" || Array.isArray(child)) return;
-      current = child as Record<string, unknown>;
+      if (child === undefined) return;
+      current = child;
     } else {
-      const next =
-        child === null || typeof child !== "object" || Array.isArray(child)
-          ? {}
-          : { ...(child as Record<string, unknown>) };
+      const next = { ...child };
       current[part] = next;
       current = next;
     }
@@ -2851,10 +2844,7 @@ function componentFailure(error: unknown): {
 }
 
 function convexErrorData(error: unknown): Record<string, unknown> | null {
-  if (!(error instanceof ConvexError)) return null;
-  return error.data !== null && typeof error.data === "object" && !Array.isArray(error.data)
-    ? (error.data as Record<string, unknown>)
-    : null;
+  return error instanceof ConvexError ? (record(error.data) ?? null) : null;
 }
 
 function replayFailureData(data: Record<string, unknown>): {
@@ -2873,8 +2863,7 @@ function replayFailureData(data: Record<string, unknown>): {
   }
   const targets = Array.isArray(data.targets)
     ? data.targets.flatMap((target) => {
-        if (target === null || typeof target !== "object" || Array.isArray(target)) return [];
-        const { table, rowId } = target as Record<string, unknown>;
+        const { table, rowId } = record(target) ?? {};
         return typeof table === "string" && typeof rowId === "string" ? [{ table, rowId }] : [];
       })
     : [];
@@ -2941,12 +2930,8 @@ async function authoritativeChanges(
 
 /** The settlement a duplicate commit carried, when `error` is one. */
 function duplicateSettlement(error: unknown): Settlement | null {
-  const failure = error instanceof ConvexError ? (error.data as Record<string, unknown>) : null;
-  const nested =
-    failure === null && error instanceof Error && error.cause instanceof ConvexError
-      ? (error.cause.data as Record<string, unknown>)
-      : null;
-  const data = failure ?? nested;
+  const data =
+    convexErrorData(error) ?? (error instanceof Error ? convexErrorData(error.cause) : null);
   if (data === null || data.code !== "EMBEDDED_DUPLICATE") return null;
   return data.settlement as Settlement;
 }

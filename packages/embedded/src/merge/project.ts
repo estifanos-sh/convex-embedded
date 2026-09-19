@@ -1,3 +1,4 @@
+import { record } from "../lib/record";
 import type { MergeScalar } from "./engine.js";
 import { buildTree } from "./tree.js";
 import { refuse } from "./value.js";
@@ -39,9 +40,7 @@ const container = (table: ObservationTable, id: string, path: readonly string[])
   // that broke that rule, and it is refused rather than walked until the depth bound catches it.
   if (path.includes(id)) refuse("ownershipCycle");
   if (path.length > OWNER_PATH_LIMIT) refuse("limitExceeded");
-  const observed = table[id];
-  if (typeof observed !== "object" || observed === null) refuse("unknownReference");
-  const view = observed as Record<string, unknown>;
+  const view = record(table[id]) ?? refuse("unknownReference");
   const owners = [...path, id];
   switch (view["kind"]) {
     case "text":

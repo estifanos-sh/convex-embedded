@@ -10,7 +10,7 @@ import type {
   ScheduledJob,
 } from "../storage/types";
 import { callSafely } from "./call";
-import { decode, decodeError, encode, encodeError, equals, record } from "./codec";
+import { decode, decodeError, encode, encodeError, equals, plain } from "./codec";
 import { namespaceStore } from "./components";
 import type { createWriter } from "./database";
 
@@ -616,7 +616,7 @@ async function validateRevisionCreate(rows: Rows, args: Record<string, unknown>)
     table: String(args.table),
     rowId: String(args.rowId),
     deleted: args.deleted === true,
-    ...(args.deleted === true ? {} : { value: record(args.value) }),
+    ...(args.deleted === true ? {} : { value: plain(args.value) }),
   };
   if (
     current.deleted !== expected.deleted ||
