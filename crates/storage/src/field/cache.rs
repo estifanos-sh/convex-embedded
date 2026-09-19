@@ -1,6 +1,5 @@
 use rustc_hash::FxHashMap;
 
-#[allow(dead_code)]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct HydratedFieldKey {
     pub table: String,
@@ -9,7 +8,6 @@ pub(crate) struct HydratedFieldKey {
     pub version: i64,
 }
 
-#[allow(dead_code)]
 #[derive(Debug)]
 struct Entry<T> {
     value: T,
@@ -19,7 +17,6 @@ struct Entry<T> {
 
 /// Strictly bounded transient cache for hydrated field documents. It is deliberately generic so
 /// the repository layer can test eviction independently of the merge engine.
-#[allow(dead_code)]
 #[derive(Debug)]
 pub(crate) struct HydratedFieldCache<T> {
     entries: FxHashMap<HydratedFieldKey, Entry<T>>,
@@ -29,7 +26,6 @@ pub(crate) struct HydratedFieldCache<T> {
     clock: u64,
 }
 
-#[allow(dead_code)]
 impl<T> HydratedFieldCache<T> {
     #[must_use]
     pub(crate) fn new(max_entries: usize, max_bytes: usize) -> Self {
@@ -111,11 +107,6 @@ impl<T> HydratedFieldCache<T> {
     }
 
     #[must_use]
-    pub(crate) fn used_bytes(&self) -> usize {
-        self.used_bytes
-    }
-
-    #[must_use]
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
     }
@@ -144,7 +135,7 @@ mod tests {
         assert!(cache.get_mut(&key("b", 1)).is_none());
         assert_eq!(cache.get_mut(&key("a", 1)), Some(&mut 1));
         assert_eq!(cache.get_mut(&key("c", 1)), Some(&mut 3));
-        assert_eq!(cache.used_bytes(), 4);
+        assert_eq!(cache.used_bytes, 4);
     }
 
     #[test]
@@ -166,6 +157,6 @@ mod tests {
         assert!(cache.get_mut(&key("body", 1)).is_none());
         assert!(cache.get_mut(&key("body", 2)).is_none());
         assert_eq!(cache.get_mut(&key("title", 1)), Some(&mut 3));
-        assert_eq!(cache.used_bytes(), 2);
+        assert_eq!(cache.used_bytes, 2);
     }
 }

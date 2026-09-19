@@ -2,10 +2,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use criterion::{black_box, criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion};
 use storage::{
-    CommitOptions, CommitPush, MergeAuthorPlan, MergeAuthorValue, MergeFieldAuthorRequest,
-    MergeFieldDef, MergeFieldKind, MergeMaterializedReadRequest, MergeOp, MergeOperation,
-    MergePositionAffinity, MergeTextMarkAffinity, EmbeddedStore, IdMapping, IdMappingContent,
-    MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
+    CommitOptions, CommitPush, EmbeddedStore, IdMapping, IdMappingContent, MergeAuthorPlan,
+    MergeAuthorValue, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind,
+    MergeMaterializedReadRequest, MergeOp, MergeOperation, MergePositionAffinity,
+    MergeTextMarkAffinity, MutationCall, RowKey, StoreSchema, TableDef, TablePlacement, WriteBatch,
 };
 
 static NEXT_STORE: AtomicUsize = AtomicUsize::new(0);

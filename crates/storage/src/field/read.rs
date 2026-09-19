@@ -346,7 +346,6 @@ impl<'a> MergeMaterializedReader<'a> {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(crate) fn execute(
         &self,
         request: MergeMaterializedReadRequest,
@@ -360,84 +359,6 @@ impl<'a> MergeMaterializedReader<'a> {
                     ContainerActivity::Dormant => "dormant".to_owned(),
                 });
                 MergeMaterializedReadOutput::Activity(activity)
-            }
-            (ContainerKind::Register, "get") => {
-                decode_args::<EmptyArgs>(args)?;
-                MergeMaterializedReadOutput::Register(self.register_get(&address)?)
-            }
-            (ContainerKind::Count, "get") => {
-                decode_args::<EmptyArgs>(args)?;
-                MergeMaterializedReadOutput::Count(self.count_get(&address)?)
-            }
-            (ContainerKind::Set, "has") => {
-                let args = decode_args::<ValueArgs>(args)?;
-                let value = self.with_engine(|engine| self.input_value(engine, args.value, 0))?;
-                MergeMaterializedReadOutput::Present(self.set_has(&address, &value)?)
-            }
-            (ContainerKind::Set, "list") => {
-                let args = decode_list_args(args)?;
-                MergeMaterializedReadOutput::SetPage(self.set_list(&address, args.pagination_opts)?)
-            }
-            (ContainerKind::Map, "get") => {
-                let args = decode_args::<KeyArgs>(args)?;
-                MergeMaterializedReadOutput::Map(self.map_get(&address, &args.key)?)
-            }
-            (ContainerKind::Map, "list") => {
-                let args = decode_list_args(args)?;
-                MergeMaterializedReadOutput::MapPage(self.map_list(&address, args.pagination_opts)?)
-            }
-            (ContainerKind::Sequence, "get") => {
-                let args = decode_args::<IdentityArgs>(args)?;
-                MergeMaterializedReadOutput::Sequence(self.sequence_get(&address, &args.id)?)
-            }
-            (ContainerKind::Sequence, "list") => {
-                let args = decode_list_args(args)?;
-                MergeMaterializedReadOutput::SequencePage(self.sequence_list(
-                    &address,
-                    args.position.as_ref(),
-                    args.pagination_opts,
-                )?)
-            }
-            (ContainerKind::Tree, "get") => {
-                let args = decode_args::<IdentityArgs>(args)?;
-                MergeMaterializedReadOutput::Tree(self.tree_get(&address, &args.id)?)
-            }
-            (ContainerKind::Tree, "list") => {
-                let args = decode_args::<TreeListArgs>(args)?;
-                MergeMaterializedReadOutput::TreePage(self.tree_list(
-                    &address,
-                    args.parent_node_id.as_ref(),
-                    args.position.as_ref(),
-                    args.pagination_opts,
-                )?)
-            }
-            (ContainerKind::Text, "get") => {
-                let args = decode_args::<TextIdentityArgs>(args)?;
-                MergeMaterializedReadOutput::Text(self.text_get(&address, &args.id)?)
-            }
-            (ContainerKind::Text, "list") => {
-                let args = decode_list_args(args)?;
-                MergeMaterializedReadOutput::TextPage(self.text_list(
-                    &address,
-                    args.position.as_ref(),
-                    args.pagination_opts,
-                )?)
-            }
-            (ContainerKind::Text, "mark.get") => {
-                let args = decode_args::<TextMarkArgs>(args)?;
-                MergeMaterializedReadOutput::TextMark(self.text_mark_get(
-                    &address,
-                    &args.scalar_id,
-                    &args.key,
-                )?)
-            }
-            (ContainerKind::Text, "mark.list") => {
-                let args = decode_args::<TextMarkListArgs>(args)?;
-                MergeMaterializedReadOutput::TextMarkPage(self.text_mark_list(
-                    &address,
-                    &args.scalar_id,
-                    args.pagination_opts,
-                )?)
             }
             (_, "visibility.get") => {
                 let args = decode_args::<VisibilityArgs>(args)?;
@@ -453,9 +374,99 @@ impl<'a> MergeMaterializedReader<'a> {
                 kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
                 "position.locate",
             ) => self.position_output(&address, args, kind)?,
-            _ => return Err(read_error(format!("unsupported read {kind:?}.{method}"))),
+            (kind, method) => self.container(kind, &address, method, args)?,
         };
         output.encode()
+    }
+
+    fn container(
+        &self,
+        kind: ContainerKind,
+        address: &MergeReadContainer,
+        method: &str,
+        args: serde_json::Value,
+    ) -> Result<MergeMaterializedReadOutput, StorageError> {
+        Ok(match (kind, method) {
+            (ContainerKind::Register, "get") => {
+                decode_args::<EmptyArgs>(args)?;
+                MergeMaterializedReadOutput::Register(self.register_get(address)?)
+            }
+            (ContainerKind::Count, "get") => {
+                decode_args::<EmptyArgs>(args)?;
+                MergeMaterializedReadOutput::Count(self.count_get(address)?)
+            }
+            (ContainerKind::Set, "has") => {
+                let args = decode_args::<ValueArgs>(args)?;
+                let value = self.with_engine(|engine| self.input_value(engine, args.value, 0))?;
+                MergeMaterializedReadOutput::Present(self.set_has(address, &value)?)
+            }
+            (ContainerKind::Set, "list") => {
+                let args = decode_list_args(args)?;
+                MergeMaterializedReadOutput::SetPage(self.set_list(address, args.pagination_opts)?)
+            }
+            (ContainerKind::Map, "get") => {
+                let args = decode_args::<KeyArgs>(args)?;
+                MergeMaterializedReadOutput::Map(self.map_get(address, &args.key)?)
+            }
+            (ContainerKind::Map, "list") => {
+                let args = decode_list_args(args)?;
+                MergeMaterializedReadOutput::MapPage(self.map_list(address, args.pagination_opts)?)
+            }
+            (ContainerKind::Sequence, "get") => {
+                let args = decode_args::<IdentityArgs>(args)?;
+                MergeMaterializedReadOutput::Sequence(self.sequence_get(address, &args.id)?)
+            }
+            (ContainerKind::Sequence, "list") => {
+                let args = decode_list_args(args)?;
+                MergeMaterializedReadOutput::SequencePage(self.sequence_list(
+                    address,
+                    args.position.as_ref(),
+                    args.pagination_opts,
+                )?)
+            }
+            (ContainerKind::Tree, "get") => {
+                let args = decode_args::<IdentityArgs>(args)?;
+                MergeMaterializedReadOutput::Tree(self.tree_get(address, &args.id)?)
+            }
+            (ContainerKind::Tree, "list") => {
+                let args = decode_args::<TreeListArgs>(args)?;
+                MergeMaterializedReadOutput::TreePage(self.tree_list(
+                    address,
+                    args.parent_node_id.as_ref(),
+                    args.position.as_ref(),
+                    args.pagination_opts,
+                )?)
+            }
+            (ContainerKind::Text, "get") => {
+                let args = decode_args::<TextIdentityArgs>(args)?;
+                MergeMaterializedReadOutput::Text(self.text_get(address, &args.id)?)
+            }
+            (ContainerKind::Text, "list") => {
+                let args = decode_list_args(args)?;
+                MergeMaterializedReadOutput::TextPage(self.text_list(
+                    address,
+                    args.position.as_ref(),
+                    args.pagination_opts,
+                )?)
+            }
+            (ContainerKind::Text, "mark.get") => {
+                let args = decode_args::<TextMarkArgs>(args)?;
+                MergeMaterializedReadOutput::TextMark(self.text_mark_get(
+                    address,
+                    &args.scalar_id,
+                    &args.key,
+                )?)
+            }
+            (ContainerKind::Text, "mark.list") => {
+                let args = decode_args::<TextMarkListArgs>(args)?;
+                MergeMaterializedReadOutput::TextMarkPage(self.text_mark_list(
+                    address,
+                    &args.scalar_id,
+                    args.pagination_opts,
+                )?)
+            }
+            _ => return Err(read_error(format!("unsupported read {kind:?}.{method}"))),
+        })
     }
 
     fn position_output(
@@ -819,7 +830,6 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
-    #[allow(clippy::too_many_lines)]
     fn position_capture(
         &self,
         address: &MergeReadContainer,
@@ -858,59 +868,16 @@ impl<'a> MergeMaterializedReader<'a> {
             .unwrap_or((None, None));
         let anchor = self.with_engine(|engine| {
             let (container, _) = self.resolve_kind(engine, address, container_kind)?;
-            match position_kind {
-                PositionKind::Sequence => {
-                    let entries = engine
-                        .materialized_sequence(container)
-                        .ok_or_else(|| read_error("sequence is not active"))?;
-                    capture_anchor(&entries, index, affinity, |entry| {
-                        let id =
-                            required(entry.production_position_id, &entry.position_id)?;
-                        self.position_capture_anchor(&id)
-                    })
-                }
-                PositionKind::Text => {
-                    let entries = engine
-                        .materialized_plain_text(container)
-                        .ok_or_else(|| read_error("text is not active"))?;
-                    capture_anchor(&entries, index, affinity, |entry| {
-                        let id = required(entry.production_scalar_id, &entry.scalar_id)?;
-                        self.scalar_capture_anchor(&id)
-                    })
-                }
-                PositionKind::Tree => {
-                    let _parent_name = parent_id
-                        .as_ref()
-                        .map(|parent| {
-                            engine
-                                .production_node_name(parent)
-                                .ok_or_else(|| read_error("unknown tree parent"))
-                        })
-                        .transpose()?;
-                    let entries = engine
-                        .materialized_tree(container)
-                        .map_err(engine_error)?
-                        .ok_or_else(|| read_error("tree is not active"))?
-                        .into_iter()
-                        .filter(|entry| {
-                            entry.production_parent_node_id.as_ref() == parent_id.as_ref()
-                        })
-                        .collect::<Vec<_>>();
-                    capture_anchor(&entries, index, affinity, |entry| {
-                        let id =
-                            required(entry.production_position_id, &entry.position_id)?;
-                        self.position_capture_anchor(&id)
-                    })
-                }
-            }
+            self.capture_anchor(
+                engine,
+                container,
+                position_kind,
+                parent_id.as_ref(),
+                index,
+                affinity,
+            )
         })?;
-        let container = match address {
-            MergeReadContainer::Root { .. } => PositionContainer::Root,
-            MergeReadContainer::Dynamic { id, .. } => PositionContainer::Dynamic(
-                self.checked_identity(id, IdentityKind::Container)?
-                    .raw_identity,
-            ),
-        };
+        let container = self.position_container(address)?;
         let bytes = encode_position_token(&PositionTokenValue {
             field_lineage_key: self.scope.lineage_key,
             epoch: self.scope.epoch,
@@ -925,6 +892,71 @@ impl<'a> MergeMaterializedReader<'a> {
             key: position_token_key(&bytes),
             bytes,
         })
+    }
+
+    fn position_container(
+        &self,
+        address: &MergeReadContainer,
+    ) -> Result<PositionContainer, StorageError> {
+        Ok(match address {
+            MergeReadContainer::Root { .. } => PositionContainer::Root,
+            MergeReadContainer::Dynamic { id, .. } => PositionContainer::Dynamic(
+                self.checked_identity(id, IdentityKind::Container)?
+                    .raw_identity,
+            ),
+        })
+    }
+
+    fn capture_anchor(
+        &self,
+        engine: &Engine,
+        container: &str,
+        position_kind: PositionKind,
+        parent_id: Option<&NodeId>,
+        index: u64,
+        affinity: PositionAffinity,
+    ) -> Result<PositionAnchor, StorageError> {
+        match position_kind {
+            PositionKind::Sequence => {
+                let entries = engine
+                    .materialized_sequence(container)
+                    .ok_or_else(|| read_error("sequence is not active"))?;
+                capture_anchor(&entries, index, affinity, |entry| {
+                    let id = required(entry.production_position_id.clone(), &entry.position_id)?;
+                    self.position_capture_anchor(&id)
+                })
+            }
+            PositionKind::Text => {
+                let entries = engine
+                    .materialized_plain_text(container)
+                    .ok_or_else(|| read_error("text is not active"))?;
+                capture_anchor(&entries, index, affinity, |entry| {
+                    let id = required(entry.production_scalar_id.clone(), &entry.scalar_id)?;
+                    self.scalar_capture_anchor(&id)
+                })
+            }
+            PositionKind::Tree => {
+                let _parent_name = parent_id
+                    .as_ref()
+                    .map(|parent| {
+                        engine
+                            .production_node_name(parent)
+                            .ok_or_else(|| read_error("unknown tree parent"))
+                    })
+                    .transpose()?;
+                let entries = engine
+                    .materialized_tree(container)
+                    .map_err(engine_error)?
+                    .ok_or_else(|| read_error("tree is not active"))?
+                    .into_iter()
+                    .filter(|entry| entry.production_parent_node_id.as_ref() == parent_id)
+                    .collect::<Vec<_>>();
+                capture_anchor(&entries, index, affinity, |entry| {
+                    let id = required(entry.production_position_id.clone(), &entry.position_id)?;
+                    self.position_capture_anchor(&id)
+                })
+            }
+        }
     }
 
     fn position_capture_anchor(&self, id: &PositionId) -> Result<PositionAnchor, StorageError> {
@@ -960,13 +992,7 @@ impl<'a> MergeMaterializedReader<'a> {
             return Err(read_error("forged position token"));
         }
         let value = decode_position_token(&token.bytes).map_err(read_error)?;
-        let expected_container = match address {
-            MergeReadContainer::Root { .. } => PositionContainer::Root,
-            MergeReadContainer::Dynamic { id, .. } => PositionContainer::Dynamic(
-                self.checked_identity(id, IdentityKind::Container)?
-                    .raw_identity,
-            ),
-        };
+        let expected_container = self.position_container(address)?;
         validate_position_token_scope(
             &value,
             &self.scope.lineage_key,
@@ -992,13 +1018,7 @@ impl<'a> MergeMaterializedReader<'a> {
             return Err(read_error("forged position token"));
         }
         let value = decode_position_token(&token.bytes).map_err(read_error)?;
-        let expected_container = match address {
-            MergeReadContainer::Root { .. } => PositionContainer::Root,
-            MergeReadContainer::Dynamic { id, .. } => PositionContainer::Dynamic(
-                self.checked_identity(id, IdentityKind::Container)?
-                    .raw_identity,
-            ),
-        };
+        let expected_container = self.position_container(address)?;
         validate_position_token_scope(
             &value,
             &self.scope.lineage_key,
