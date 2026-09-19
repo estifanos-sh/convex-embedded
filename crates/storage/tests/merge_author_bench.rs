@@ -232,6 +232,67 @@ fn a_container_created_by_the_previous_group_is_addressable_from_the_cached_fiel
     assert!(rendered.contains("\"y\""), "{rendered}");
 }
 
+/// Opening a field cold — its frames hydrated from the store and its engine rebuilt — must cost
+/// each group once, not a context root derivation per group: the roots were verified when the
+/// frames were first held. Measured on a fresh thread, which holds none of the trie chains this
+/// thread derived while authoring.
+#[test]
+fn a_cold_open_replays_the_history_without_deriving_its_roots_again() {
+    storage::testkit::set_merge_actor_draws(vec![[0x77; 16]]);
+    let store = store("crdt-cold-open-bench.db");
+    let created = store
+        .merge_field_author_execute(
+            request(),
+            plan(json!({"commands": [
+                {"type": "containerCreate", "slot": 0, "kind": "text"},
+                {"type": "mapAssign", "slot": 1, "target": {"type": "root"}, "key": "text",
+                 "value": {"type": "container", "kind": "text", "ref": {"type": "slot", "slot": 0, "output": "container"}}},
+            ], "result": {"type": "slot", "slot": 0, "output": "container"}})),
+        )
+        .expect("create text");
+    let text = created.result.clone();
+    commit(&store, created.update, "create");
+    for index in 0..1500 {
+        let executed = store
+            .merge_field_author_execute(
+                request(),
+                plan(json!({"commands": [{
+                    "type": "textInsert",
+                    "slot": 0,
+                    "target": {"type": "external", "token": text},
+                    "anchor": {"type": "end"},
+                    "text": "x",
+                }]})),
+            )
+            .expect("insert");
+        commit(&store, executed.update, &format!("m{index}"));
+    }
+    let elapsed = std::thread::spawn(move || {
+        storage::testkit::merge_hydrated_cache_clear(&store);
+        let started = Instant::now();
+        store
+            .merge_field_author_execute(
+                request(),
+                plan(json!({"commands": [{
+                    "type": "textInsert",
+                    "slot": 0,
+                    "target": {"type": "external", "token": text},
+                    "anchor": {"type": "end"},
+                    "text": "x",
+                }]})),
+            )
+            .expect("author after a cold open");
+        started.elapsed()
+    })
+    .join()
+    .expect("cold open thread");
+    println!("cold open of 1501 groups: {elapsed:?}");
+    assert!(
+        elapsed.as_millis() < 60,
+        "a cold open derived the history's roots again: {elapsed:?}"
+    );
+}
+
 /// Authoring reserves the field's actor counter in memory and writes nothing; the commit that
 /// appends the group's effect makes the counter durable, and a reopen continues from it.
 #[test]

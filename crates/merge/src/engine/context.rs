@@ -62,8 +62,14 @@ impl ContextClock {
     }
 
     /// Resolve the context a group claims: its leaves must all be applied at the heights they
-    /// name and digest to `root`.
-    pub(super) fn resolve(&self, root: &[u8; 32], claimed: &[ActorClockLeaf]) -> Option<Context> {
+    /// name and, when `verify` is set, digest to `root`. A group replayed from frames this replica
+    /// already verified once skips the digest; its placement still comes from the leaves.
+    pub(super) fn resolve(
+        &self,
+        root: &[u8; 32],
+        claimed: &[ActorClockLeaf],
+        verify: bool,
+    ) -> Option<Context> {
         if !self.usable {
             return None;
         }
@@ -76,13 +82,15 @@ impl ContextClock {
             }
         }
         let prefix_closed = leaves == self.leaves;
-        let derived = if prefix_closed {
-            self.current_root()
-        } else {
-            digest(&self.scope, &leaves)
-        };
-        if derived != *root {
-            return None;
+        if verify {
+            let derived = if prefix_closed {
+                self.current_root()
+            } else {
+                digest(&self.scope, &leaves)
+            };
+            if derived != *root {
+                return None;
+            }
         }
         Some(Context {
             prefix_closed,

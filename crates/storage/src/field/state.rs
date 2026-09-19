@@ -60,6 +60,10 @@ pub struct MergeField {
     /// The counters held per actor, sorted, kept as groups arrive so the frontier is read off
     /// them rather than off every group; `None` once a counter is not numeric.
     counters: Option<BTreeMap<String, Vec<u64>>>,
+    /// Groups no engine has verified: admitted while none was materialized, or withheld by the
+    /// one that was. A rebuild verifies these and trusts the rest — every other group was
+    /// either applied live or hydrated from frames this replica or the deployment verified.
+    unverified: std::cell::RefCell<std::collections::HashSet<String>>,
 }
 
 impl Default for MergeField {
@@ -72,6 +76,7 @@ impl Default for MergeField {
             engine: std::cell::RefCell::new(None),
             history: std::cell::RefCell::new(None),
             counters: Some(BTreeMap::new()),
+            unverified: std::cell::RefCell::new(std::collections::HashSet::new()),
         }
     }
 }
@@ -114,9 +119,18 @@ impl MergeField {
     /// Admit one canonical frame, or a container of them.
     pub fn admit(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
         if decode_group(bytes).is_ok() {
-            return self.admit_frame(bytes);
+            return self.admit_frame(bytes, false);
         }
-        self.admit_container(bytes)
+        self.admit_container(bytes, false)
+    }
+
+    /// Admit frames this replica already held — a hydration from its own store — whose context
+    /// roots were verified when they were first admitted or by the deployment that folded them.
+    pub(crate) fn admit_hydrated(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
+        if decode_group(bytes).is_ok() {
+            return self.admit_frame(bytes, true);
+        }
+        self.admit_container(bytes, true)
     }
 
     fn established_epoch(&self) -> Option<&str> {
@@ -154,7 +168,7 @@ impl MergeField {
         })
     }
 
-    fn admit_frame(&mut self, frame: &[u8]) -> Result<(), StorageError> {
+    fn admit_frame(&mut self, frame: &[u8], trusted: bool) -> Result<(), StorageError> {
         let group = decode_group(frame).map_err(|error| {
             StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
         })?;
@@ -163,14 +177,25 @@ impl MergeField {
             return Ok(());
         }
         let cache = self.engine.get_mut();
+        let mut verified = trusted;
         if self.groups.is_empty() {
             *cache = None;
         } else if let Some((_, engine)) = cache.as_mut() {
             // A group the engine refuses leaves it half-extended, so the cache is dropped and the
             // next read rebuilds from the groups, which stay the record of what this field holds.
-            if engine.deliver(&group).is_err() {
+            let delivered = if trusted {
+                engine.deliver_trusted(&group)
+            } else {
+                engine.deliver(&group)
+            };
+            if delivered.is_err() {
                 *cache = None;
+            } else {
+                verified |= engine.applied(&group.id);
             }
+        }
+        if !verified {
+            self.unverified.get_mut().insert(group.id.clone());
         }
         if let Some(history) = self.history.get_mut().as_mut() {
             let history = std::sync::Arc::make_mut(history);
@@ -370,11 +395,12 @@ impl MergeField {
         out
     }
 
+    /// Admit a checkpoint: frames the deployment folded and verified.
     pub fn admit_checkpoint(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
-        self.admit_container(bytes)
+        self.admit_container(bytes, true)
     }
 
-    fn admit_container(&mut self, bytes: &[u8]) -> Result<(), StorageError> {
+    fn admit_container(&mut self, bytes: &[u8], trusted: bool) -> Result<(), StorageError> {
         let mut at = 0usize;
         let mut frames = Vec::new();
         let mut by_id = BTreeMap::new();
@@ -422,7 +448,7 @@ impl MergeField {
             at = end;
         }
         for frame in frames {
-            self.admit_frame(frame)?;
+            self.admit_frame(frame, trusted)?;
         }
         Ok(())
     }
@@ -469,10 +495,15 @@ impl MergeField {
         let mut engine =
             Engine::new(&epoch, &[root_container(kind)]).map_err(|error| engine_error(&error))?;
         for group in &self.groups {
-            engine
-                .deliver(group)
-                .map_err(|error| engine_error(&error))?;
+            if self.unverified.borrow().contains(&group.id) {
+                engine.deliver(group)
+            } else {
+                engine.deliver_trusted(group)
+            }
+            .map_err(|error| engine_error(&error))?;
         }
+        let mut unverified = self.unverified.borrow_mut();
+        unverified.retain(|id| !engine.applied(id));
         *slot = Some((kind, engine));
         Ok(())
     }

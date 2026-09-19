@@ -111,7 +111,13 @@ fn engine() -> Engine {
 }
 
 /// A document of `blocks` paragraphs of `chars` scalars each, written by `a` alone.
-fn document(engine: &mut Engine, a: &mut Writer, blocks: usize, chars: usize) -> Vec<String> {
+fn document(
+    engine: &mut Engine,
+    a: &mut Writer,
+    blocks: usize,
+    chars: usize,
+    history: &mut Vec<Group>,
+) -> Vec<String> {
     let mut paragraphs = Vec::new();
     for block in 0..blocks {
         let create = a.group(
@@ -142,6 +148,7 @@ fn document(engine: &mut Engine, a: &mut Writer, blocks: usize, chars: usize) ->
             ..create
         };
         engine.deliver(&create).expect("create block");
+        history.push(create);
         let text = a.group(
             engine,
             vec![Operation::TextInsert {
@@ -152,6 +159,7 @@ fn document(engine: &mut Engine, a: &mut Writer, blocks: usize, chars: usize) ->
             }],
         );
         engine.deliver(&text).expect("fill block");
+        history.push(text);
         paragraphs.push(container);
     }
     paragraphs
@@ -176,7 +184,7 @@ fn concurrent_marks_cost(blocks: usize, chars: usize) -> u128 {
         actor: B,
         counter: 0,
     };
-    let paragraphs = document(&mut engine, &mut a, blocks, chars);
+    let paragraphs = document(&mut engine, &mut a, blocks, chars, &mut Vec::new());
     let last = paragraphs.last().expect("a paragraph").clone();
     let first_scalar = |engine: &Engine, container: &str| {
         engine
@@ -245,5 +253,55 @@ fn a_concurrent_mark_costs_the_same_in_a_document_eight_times_larger() {
     assert!(
         large <= small.max(20) * 2,
         "a concurrent mark grew with the document: {small}us at 25 blocks, {large}us at 200"
+    );
+}
+
+#[test]
+fn replaying_a_history_costs_its_groups() {
+    let mut engine = engine();
+    let mut a = Writer {
+        actor: A,
+        counter: 0,
+    };
+    let mut groups = Vec::new();
+    let paragraphs = document(&mut engine, &mut a, 1, 1, &mut groups);
+    let mut anchor = engine
+        .materialized_plain_text(&paragraphs[0])
+        .expect("text")[0]
+        .scalar_id
+        .clone();
+    for _ in 0..3000 {
+        let typed = a.group(
+            &engine,
+            vec![Operation::TextInsert {
+                id: String::new(),
+                container_id: paragraphs[0].clone(),
+                after_scalar_id: Some(anchor.clone()),
+                text: "y".to_owned(),
+            }],
+        );
+        engine.deliver(&typed).expect("type");
+        anchor = format!("{}/0", typed.operations[0].id());
+        groups.push(typed);
+    }
+    // A fresh thread has none of the trie chains this thread derived while authoring: what a
+    // replica opening the field cold pays.
+    let elapsed = std::thread::spawn(move || {
+        let started = Instant::now();
+        let mut replay = self::engine();
+        for group in &groups {
+            replay.deliver(group).expect("replay");
+        }
+        (started.elapsed(), groups.len())
+    })
+    .join()
+    .expect("replay thread");
+    let (elapsed, count) = elapsed;
+    let groups = vec![(); count];
+    println!(
+        "replay of {} groups: {:?} ({:?}/group)",
+        groups.len(),
+        elapsed,
+        elapsed / u32::try_from(groups.len()).unwrap_or(u32::MAX)
     );
 }

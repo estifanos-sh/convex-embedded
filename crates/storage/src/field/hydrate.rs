@@ -90,7 +90,7 @@ pub(crate) fn hydrate_field(
                 "merge hydration exceeds its byte bound".to_owned(),
             ));
         }
-        field.admit(&effect.payload)?;
+        field.admit_hydrated(&effect.payload)?;
     }
     Ok(field)
 }

@@ -11,8 +11,11 @@ use super::{view, Closure, Engine, GroupRecord, KindState, OpRef, Operation};
 use crate::protocol::{CanonicalValue, ContainerKind, Group, TextMarkAffinity};
 
 impl Engine {
-    pub(super) fn enqueue(&mut self, group: &Group) {
+    pub(super) fn enqueue(&mut self, group: &Group, trusted: bool) {
         self.withheld.insert(group.id.clone(), group.clone());
+        if trusted {
+            self.trusted.insert(group.id.clone());
+        }
         self.schedule(&group.id);
     }
 
@@ -39,7 +42,8 @@ impl Engine {
                 }
             }
             if unmet.is_empty() {
-                let Some(context) = self.context.resolve(&root, &group.context) else {
+                let verify = !self.trusted.contains(id);
+                let Some(context) = self.context.resolve(&root, &group.context, verify) else {
                     self.unresolved.push(id.to_owned());
                     return;
                 };
@@ -152,10 +156,11 @@ impl Engine {
         // spelling its reachability the oracle's way is placed by dependency labels. `schedule`
         // withholds a root this clock cannot resolve and keeps the resolution of one it can, so
         // a rooted group here always resolves.
+        let trusted = self.trusted.remove(&group.id);
         let context = group.context_root.and_then(|root| {
             self.resolved
                 .remove(&group.id)
-                .or_else(|| self.context.resolve(&root, &group.context))
+                .or_else(|| self.context.resolve(&root, &group.context, !trusted))
         });
         let (height, prefix_closed) = match context {
             Some(context) => (
@@ -200,6 +205,10 @@ impl Engine {
             counter: Arc::from(group.counter.as_str()),
             actor_key: actor_bytes(&group.actor_id),
             counter_number: group.counter.parse().ok(),
+            identity: actor_bytes(&group.actor_id)
+                .and_then(|actor| crate::identity::ActorId::decode(&actor).ok())
+                .zip(group.counter.parse().ok())
+                .map(|(actor, counter)| crate::GroupId::from_parts(actor, counter)),
             height,
             sequence: self.order.len(),
             dependencies: group.dependency_group_ids.clone(),

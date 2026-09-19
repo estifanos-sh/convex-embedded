@@ -34,7 +34,7 @@
     "unwrap": 1
   },
   "crates/merge/src/engine/fold.rs": {
-    "clone": 14,
+    "clone": 15,
     "cast": 1,
     "unwrap": 3
   },
@@ -175,7 +175,7 @@
     "clone": 10
   },
   "crates/storage/src/field/state.rs": {
-    "clone": 20,
+    "clone": 21,
     "cast": 1,
     "unwrap": 3
   },

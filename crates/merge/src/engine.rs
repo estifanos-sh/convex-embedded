@@ -22,7 +22,7 @@ use crate::protocol::{
     CanonicalValue, Container, ContainerKind, Group, MarkBoundaryAffinity, Operation,
 };
 use crate::token::{PositionAffinity, PositionAnchor, PositionKind, PositionTokenValue};
-use crate::{identity::ActorId, ContainerId, ElementId, NodeId, OperationId, PositionId, ScalarId};
+use crate::{ContainerId, ElementId, NodeId, OperationId, PositionId, ScalarId};
 
 mod bind;
 mod change;
@@ -195,6 +195,7 @@ struct GroupRecord {
     /// The wire identity behind `actor` and `counter`, when they spell one.
     actor_key: Option<[u8; 16]>,
     counter_number: Option<u64>,
+    identity: Option<crate::GroupId>,
     height: usize,
     sequence: usize,
     dependencies: Vec<String>,
@@ -228,16 +229,9 @@ impl GroupRecord {
     }
 
     fn operation_id(&self, ordinal: usize) -> Option<OperationId> {
-        let actor: [u8; 16] = crate::bytes::decode_hex(&self.actor)
-            .ok()?
-            .try_into()
-            .ok()?;
-        let actor = ActorId::decode(&actor).ok()?;
-        let counter = self.counter.parse().ok()?;
-        let ordinal = u8::try_from(ordinal).ok()?;
         Some(OperationId::from_parts(
-            crate::GroupId::from_parts(actor, counter),
-            ordinal,
+            self.identity?,
+            u8::try_from(ordinal).ok()?,
         ))
     }
 }
@@ -427,6 +421,8 @@ pub struct Engine {
     unresolved: Vec<String>,
     /// What a ready group's context root resolved to when it was scheduled, for its promotion.
     resolved: HashMap<String, context::Context>,
+    /// Withheld groups delivered as trusted, whose roots are not derived when they resolve.
+    trusted: HashSet<String>,
     context: ContextClock,
     ready: Vec<String>,
     reachable: HashMap<String, Arc<GroupRecord>>,
@@ -465,6 +461,7 @@ impl Engine {
             waiters: HashMap::new(),
             unresolved: Vec::new(),
             resolved: HashMap::new(),
+            trusted: HashSet::new(),
             context: ContextClock::new(epoch.parse().unwrap_or(0)),
             ready: Vec::new(),
             reachable: HashMap::new(),
@@ -565,15 +562,32 @@ impl Engine {
     /// than a guess: placing a group whose author's view cannot be resolved would order it one way
     /// on this replica and another on one that could resolve it.
     pub fn deliver(&mut self, group: &Group) -> Result<(), EngineError> {
+        self.deliver_as(group, false);
+        Ok(())
+    }
+
+    /// Deliver a group whose context root this replica verified when it first held it, so the
+    /// root is not derived again: what rebuilding an engine from the frames a field keeps costs.
+    pub fn deliver_trusted(&mut self, group: &Group) -> Result<(), EngineError> {
+        self.deliver_as(group, true);
+        Ok(())
+    }
+
+    fn deliver_as(&mut self, group: &Group, trusted: bool) {
         if group.epoch != self.epoch
             || self.reachable.contains_key(&group.id)
             || self.withheld.contains_key(&group.id)
         {
-            return Ok(());
+            return;
         }
-        self.enqueue(group);
+        self.enqueue(group, trusted);
         self.drain();
-        Ok(())
+    }
+
+    /// Whether a delivered group is applied rather than withheld.
+    #[must_use]
+    pub fn applied(&self, group_id: &str) -> bool {
+        self.reachable.contains_key(group_id)
     }
 
     /// The materialized value of every active container.
