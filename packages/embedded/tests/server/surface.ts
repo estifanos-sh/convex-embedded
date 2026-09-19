@@ -1527,9 +1527,7 @@ describe("server surface", () => {
       consumedSeq: 0n,
       mutationId: "mutation-1",
       replayId: "replay-1",
-      fingerprint: "fingerprint",
-      logicalFingerprint: "logical-fingerprint",
-      tokenHash: await hashValue({ requestId: "request-1", functionName: "counters:bump" }),
+      logicalFingerprint: "client-supplied-forged",
       runtime: {
         moduleGraphHash: "modules",
         contractId: CURRENT_WIRE_CONTRACT_ID,
@@ -1544,6 +1542,7 @@ describe("server surface", () => {
       uploads: [],
       merge: effects,
       revisionCheckpoints: [],
+      afterImages: [],
     };
     const settlementStub = {
       mutationId: "mutation-1",
@@ -1684,7 +1683,7 @@ describe("server surface", () => {
   test("accepts range witnesses up to the per-mutation cap", async () => {
     const reads = Array.from({ length: 1_024 }, rangeWitness);
     const { result } = await replayHarness([], async () => null, null, undefined, reads);
-    expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
+    expect(result).toMatchObject({ outcome: "applied", mutationId: "mutation-1" });
   });
 
   test("rejects range witnesses past the per-mutation cap", async () => {
@@ -1705,7 +1704,7 @@ describe("server surface", () => {
         return null;
       },
     );
-    expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
+    expect(result).toMatchObject({ outcome: "applied", mutationId: "mutation-1" });
     expect(patches).toEqual([]);
     expect(commits).toHaveLength(1);
     const request = fields(at(commits, 0, "request"));
@@ -1850,7 +1849,7 @@ describe("server surface", () => {
       [],
       [{ mutationId: "mutation-1", ordinal: 0, table: "documents" }],
     );
-    expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
+    expect(result).toMatchObject({ outcome: "applied", mutationId: "mutation-1" });
     const request = fields(at(commits, 0, "request"));
     const committed = at(request, "merge");
     const inserted = at(request, "settlement", "inserts");
@@ -1874,7 +1873,7 @@ describe("server surface", () => {
       [],
       [{ mutationId: "mutation-1", ordinal: 0, table: "counters" }],
     );
-    expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
+    expect(result).toMatchObject({ outcome: "applied", mutationId: "mutation-1" });
     const request = fields(at(commits, 0, "request"));
     expect(request.merge).toMatchObject([{ field: "members", rowId: expect.any(String) }]);
     expect(at(request, "settlement", "inserts")).toHaveLength(1);
@@ -2164,7 +2163,7 @@ describe("server surface", () => {
     expect(caught).toBeInstanceOf(Error);
     expect(errorMessage(caught)).toBe("count.add: counters.value delta must be a finite number");
     expect(at(caught, "data")).toBeUndefined();
-    expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
+    expect(result).toMatchObject({ outcome: "applied", mutationId: "mutation-1" });
     expect(patches).toEqual([]);
     expect(commits).toHaveLength(1);
     const request = fields(at(commits, 0, "request"));
@@ -2238,7 +2237,7 @@ describe("server surface", () => {
       [documentRow("hi")],
     );
     expect(errorMessage(caught)).toBe("text.splice: change range is outside the current value");
-    expect(result).toMatchObject({ kind: "embeddedReplay", result: null });
+    expect(result).toMatchObject({ outcome: "applied", mutationId: "mutation-1" });
     expect(patches).toEqual([]);
     const request = fields(at(commits, 0, "request"));
     expect(request.merge).toHaveLength(0);
@@ -2846,38 +2845,16 @@ describe("server surface", () => {
     expect(staged).toBe(0);
   });
 
-  test("recomputes the dedup logical fingerprint server-side and ignores the client value", async () => {
-    const pushComponent = componentApi({
-      protocol: { installation: {}, pull: componentPullReference },
-    });
-    const embedded = defineEmbedded({ component: pushComponent, schema });
-    const captured: Array<Record<string, unknown>> = [];
-    const ctx = {
-      auth: { getUserIdentity: async () => null },
-      meta: { getRequestMetadata: async () => ({ requestId: "request-1" }) },
-      runMutation: async (_reference: unknown, args: Record<string, unknown>) => {
-        captured.push(fields(args.embeddedReplay));
-        return {
-          kind: "embeddedReplay",
-          settlement: { outcome: "applied", mutationId: "mutation-1" },
-        };
-      },
-    };
-
-    await invokePush(embedded, ctx, mutationPushRequest("documents:write", { title: "A" }));
-    await invokePush(embedded, ctx, mutationPushRequest("documents:write", { title: "B" }));
-
-    const serverA = await hashValue({
-      functionName: "documents:write",
-      args: { title: "A" },
-    });
-    const serverB = await hashValue({
-      functionName: "documents:write",
-      args: { title: "B" },
-    });
-    expect(captured.map((entry) => entry.logicalFingerprint)).toEqual([serverA, serverB]);
-    expect(at(captured, 0, "logicalFingerprint")).not.toBe("client-supplied-forged");
-    expect(serverA).not.toBe(serverB);
+  test("derives the replay's fingerprints and request token itself and ignores the client value", async () => {
+    const { commits } = await replayHarness([], async () => null);
+    const request = fields(at(commits, 0, "request"));
+    expect(request.logicalFingerprint).toBe(
+      await hashValue({ functionName: "counters:bump", args: {} }),
+    );
+    expect(request.tokenHash).toBe(
+      await hashValue({ requestId: "request-1", functionName: "counters:bump" }),
+    );
+    expect(request.fingerprint).not.toBe("client-supplied-forged");
   });
 
   test("settles a push to a target that became remote without invoking it", async () => {
@@ -2899,10 +2876,7 @@ describe("server surface", () => {
       runMutation: async (reference: unknown, args: Record<string, unknown>) => {
         if (reference === commit) return at(args, "request", "settlement");
         targetInvocations += 1;
-        return {
-          kind: "embeddedReplay",
-          settlement: { outcome: "applied", mutationId: "mutation-1" },
-        };
+        return { outcome: "applied", mutationId: "mutation-1" };
       },
     };
 

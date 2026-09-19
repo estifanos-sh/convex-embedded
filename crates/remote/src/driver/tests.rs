@@ -1543,6 +1543,85 @@ async fn a_progress_report_on_the_wire_never_holds_up_a_push_settlement() {
     assert_eq!(driver.last_reported_consumed_seq, Some(0));
 }
 
+/// A replay goes straight to its replicated mutation, which settles it in one hosted call. When
+/// that call fails it settled nothing, so the same envelope is re-sent through the push endpoint,
+/// whose call survives the failure and settles it; the hosted round trip spans both.
+#[tokio::test]
+async fn a_direct_replay_that_fails_is_settled_through_the_push_endpoint() {
+    let store = test_store("remote-direct-replay-fallback.db");
+    store
+        .remote_push_envelope_write("settled", 1, &replay_envelope_json("settled", 1), 1)
+        .unwrap();
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        auto_respond_to_mutations: true,
+        mutation_settlements: VecDeque::from([
+            FunctionResult::ConvexError(convex::ConvexError {
+                message: "witness moved".to_owned(),
+                data: Value::Null,
+            }),
+            applied_push_result("settled"),
+        ]),
+        ..TransportTrace::default()
+    }));
+    let clock = StepClock::default();
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        store,
+        TraceTransport {
+            trace: Arc::clone(&trace),
+        },
+        clock.clone(),
+    );
+    driver.connected = true;
+    let pushed = driver.doc_push().await.unwrap();
+    assert_eq!(pushed.tick.push_attempted, 1);
+    clock.advance(40);
+
+    let tick = driver
+        .pull_ready_interruptible(false, || false)
+        .await
+        .unwrap();
+    assert_eq!(tick.push_accepted, 1);
+    assert_eq!(tick.settlements.len(), 1);
+    assert!(
+        tick.push_hosted_ms_max >= 40,
+        "the round trip is measured from the direct dispatch"
+    );
+
+    let sent = trace
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .sent
+        .iter()
+        .filter_map(|message| match message {
+            ClientMessage::Mutation {
+                request_id,
+                udf_path,
+                args,
+                ..
+            } => Some((
+                *request_id,
+                udf_path.to_string(),
+                serde_json::from_str::<serde_json::Value>(args.get()).unwrap(),
+            )),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(sent.len(), 2);
+    assert_eq!(sent[0].0, 0);
+    assert_eq!(sent[0].1, "documents:write");
+    let replay = &sent[0].2[0]["embeddedReplay"];
+    assert!(
+        replay.is_object(),
+        "the direct call carries the replay under the reserved argument"
+    );
+    assert!(replay.get("kind").is_none() && replay.get("functionName").is_none());
+    assert!(replay.get("args").is_none() && replay.get("afterImages").is_some());
+    assert_eq!(sent[1].0, 1);
+    assert_eq!(sent[1].1, "embedded:push");
+    assert_eq!(sent[1].2[0]["request"]["kind"], "mutation");
+}
+
 #[tokio::test]
 async fn a_failed_consumed_progress_report_is_retried() {
     let trace = Arc::new(Mutex::new(TransportTrace {
@@ -1946,6 +2025,7 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
         InflightRemotePush {
             request_id: 0,
             envelope: Box::new(first),
+            direct: false,
             result: first_result,
             sent_at: 0,
             consumed_seq: 0,
@@ -1953,6 +2033,7 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
         InflightRemotePush {
             request_id: 0,
             envelope: Box::new(second),
+            direct: false,
             result: second_result,
             sent_at: 0,
             consumed_seq: 0,
@@ -2099,6 +2180,7 @@ async fn changed_durable_prefix_drains_then_replays_without_deleting_local_work(
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
         envelope: Box::new(second),
+        direct: false,
         result: second_result,
         sent_at: 0,
         consumed_seq: 0,
@@ -2153,6 +2235,7 @@ async fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
         envelope: Box::new(second),
+        direct: false,
         result: second_result,
         sent_at: 0,
         consumed_seq: 0,
@@ -2422,6 +2505,7 @@ async fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lan
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
         envelope: Box::new(staged),
+        direct: false,
         result: edit_result,
         sent_at: 0,
         consumed_seq: 0,
@@ -2471,6 +2555,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
         envelope: Box::new(staged),
+        direct: false,
         result: edit_result,
         sent_at: 0,
         consumed_seq: 0,
@@ -2507,6 +2592,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
         envelope: Box::new(staged),
+        direct: false,
         result,
         sent_at: 0,
         consumed_seq: 0,
@@ -2545,6 +2631,7 @@ async fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_agai
         driver.inflight_remote_push.push_back(InflightRemotePush {
             request_id: 0,
             envelope: Box::new(staged),
+            direct: false,
             result,
             sent_at: 0,
             consumed_seq: 0,
@@ -2600,6 +2687,7 @@ fn retained_replay_pauses_the_remote_write_lane() {
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
         envelope: Box::new(envelope),
+        direct: false,
         result,
         sent_at: 0,
         consumed_seq: 0,
@@ -3197,6 +3285,7 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
         InflightRemotePush {
             request_id: 0,
             envelope: Box::new(edit),
+            direct: false,
             result: edit_result,
             sent_at: 0,
             consumed_seq: 0,
@@ -3204,6 +3293,7 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
         InflightRemotePush {
             request_id: 0,
             envelope: Box::new(suffix),
+            direct: false,
             result: suffix_result,
             sent_at: 0,
             consumed_seq: 0,
@@ -3267,6 +3357,7 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
         InflightRemotePush {
             request_id: 0,
             envelope: Box::new(first),
+            direct: false,
             result: first_result,
             sent_at: 0,
             consumed_seq: 0,
@@ -3274,6 +3365,7 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
         InflightRemotePush {
             request_id: 0,
             envelope: Box::new(suffix),
+            direct: false,
             result: suffix_result,
             sent_at: 0,
             consumed_seq: 0,
@@ -3339,6 +3431,7 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
         InflightRemotePush {
             request_id: 0,
             envelope: Box::new(front),
+            direct: false,
             result: front_result,
             sent_at: 0,
             consumed_seq: 0,
@@ -3346,6 +3439,7 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
         InflightRemotePush {
             request_id: 0,
             envelope: Box::new(suffix),
+            direct: false,
             result: suffix_result,
             sent_at: 0,
             consumed_seq: 0,
@@ -3404,6 +3498,7 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
         envelope: Box::new(envelope),
+        direct: false,
         result,
         sent_at: 0,
         consumed_seq: 0,
@@ -4070,6 +4165,7 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
         envelope: Box::new(staged),
+        direct: false,
         result: edit_result,
         sent_at: 0,
         consumed_seq: 0,
@@ -5941,6 +6037,7 @@ async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
             envelope: Box::new(
                 crate::push::decode_envelope(&replay_envelope_json(&id, seq)).unwrap(),
             ),
+            direct: false,
             result,
             sent_at: 0,
             consumed_seq: 0,

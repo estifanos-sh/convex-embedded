@@ -144,7 +144,7 @@ type RevisionCheckpoint = {
   }>;
 };
 
-type ReplayEnvelope = Infer<typeof replayEnvelopeValidator>;
+type ReplayRequest = Infer<typeof replayRequestValidator>;
 
 type RevisionCandidate =
   | { content: "value"; table: string; rowId: string; value: unknown }
@@ -444,14 +444,14 @@ function buildMutationBuilder<
       throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
     }
     const registered = base({
-      args: args.extend({ [REPLAY_FIELD]: v.optional(replayEnvelopeValidator) }),
+      args: args.extend({ [REPLAY_FIELD]: v.optional(replayRequestValidator) }),
       returns: mutationReturnsValidator(definition.returns),
       handler: async (
         ctx: GenericMutationCtx<GenericDataModel>,
         {
           [REPLAY_FIELD]: replay,
           ...authoredArgs
-        }: Record<string, unknown> & { [REPLAY_FIELD]?: ReplayEnvelope },
+        }: Record<string, unknown> & { [REPLAY_FIELD]?: ReplayRequest },
       ) => {
         const capture = new WriteCapture(
           ctx.db,
@@ -480,13 +480,16 @@ function buildMutationBuilder<
             authoredArgs,
           );
         }
-        const { requestId } = await ctx.meta.getRequestMetadata();
-        if (replay.tokenHash !== (await hashValue({ requestId, functionName }))) {
-          throw new Error("Embedded replay envelope does not belong to this request.");
-        }
-
+        assertReplicaId(replay.replicaId);
+        assertReplicatedTarget(manifest, functionName, "mutation");
+        assertWireAfterImages(replay.afterImages, placements);
         const runtime = currentRuntime(replay.runtime);
-        const fingerprint = replay.fingerprint;
+        const { fingerprint, logicalFingerprint, tokenHash } = await replayHashes(
+          ctx,
+          functionName,
+          authoredArgs,
+          replay,
+        );
         const witnessState = await inspectWitnesses(
           ctx,
           tableNames,
@@ -582,8 +585,8 @@ function buildMutationBuilder<
               consumedSeq: replay.consumedSeq,
               replayId: replay.replayId,
               fingerprint,
-              logicalFingerprint: replay.logicalFingerprint,
-              tokenHash: replay.tokenHash,
+              logicalFingerprint,
+              tokenHash,
               runtime,
               ...(identity === null ? {} : { identity }),
               verification: witnessState.unsupported
@@ -611,7 +614,7 @@ function buildMutationBuilder<
             if (!failure) throw error;
             throw replayFailure(failure.code, failure.targets, failure.reason);
           });
-        return { kind: "embeddedReplay", result: result ?? null, settlement: committed };
+        return withCarriedEffectRows(replay.merge, committed);
       },
     });
     return Object.assign(registered, {
@@ -668,11 +671,30 @@ const replayValidator = v.object({
   revisionCheckpoints: v.array(revisionCheckpointValidator),
 });
 
-/** What the push hands its replicated mutation: the client's replay plus what the push derived. */
-const replayEnvelopeValidator = v.object({
+const afterImagesValidator = v.array(
+  v.union(
+    v.object({
+      content: v.literal("value"),
+      table: v.string(),
+      rowId: v.string(),
+      value: v.any(),
+    }),
+    v.object({
+      content: v.literal("deleted"),
+      table: v.string(),
+      rowId: v.string(),
+    }),
+  ),
+);
+
+/**
+ * A client's replay of one local mutation, as the replicated mutation receives it under the
+ * reserved argument: everything but the mutation's own name and arguments, which the call
+ * itself carries.
+ */
+const replayRequestValidator = v.object({
   ...replayValidator.fields,
-  fingerprint: v.string(),
-  tokenHash: v.string(),
+  afterImages: afterImagesValidator,
 });
 
 const wireSettlementValidator = settlementValidator;
@@ -721,7 +743,7 @@ class RevisionCapture {
     private readonly invoke: RevisionRunMutation,
     private readonly inspect: RevisionRunQuery,
     component: EmbeddedComponent,
-    private readonly replay: ReplayEnvelope | null,
+    private readonly replay: ReplayRequest | null,
     private readonly tableNames: string[],
     private readonly placements: EmbeddedSchemaPlacements,
     private readonly manifest?: FunctionManifest,
@@ -1016,22 +1038,7 @@ const pushRequestValidator = v.union(
     kind: v.literal("mutation"),
     functionName: v.string(),
     args: v.any(),
-    afterImages: v.array(
-      v.union(
-        v.object({
-          content: v.literal("value"),
-          table: v.string(),
-          rowId: v.string(),
-          value: v.any(),
-        }),
-        v.object({
-          content: v.literal("deleted"),
-          table: v.string(),
-          rowId: v.string(),
-        }),
-      ),
-    ),
-    ...replayValidator.fields,
+    ...replayRequestValidator.fields,
   }),
   v.object({
     kind: v.literal("progress"),
@@ -1316,64 +1323,26 @@ function buildPush(
       if (args.kind === "mutation") {
         assertReplicaId(args.replicaId);
         const identity = await identityAttribute(ctx);
-        const { requestId } = await ctx.meta.getRequestMetadata();
-        const fingerprint = await hashValue({
-          functionName: args.functionName,
-          args: args.args,
-          resultHash: args.resultHash,
-          inserts: args.inserts,
-          reads: args.reads,
-          mutationTime: args.mutationTime,
-          randomSeed: args.randomSeed,
-          schedules: args.schedules,
-          uploads: args.uploads,
-          merge: args.merge,
-          revisionCheckpoints: args.revisionCheckpoints,
-          afterImages: args.afterImages,
-        });
-        const logicalFingerprint = await hashValue({
-          functionName: args.functionName,
-          args: args.args,
-        });
-        const tokenHash = await hashValue({ requestId, functionName: args.functionName });
-        // The envelope rides in the replicated mutation's own arguments: the wrapper reads it,
-        // replays the mutation under it, and commits it in one component call. Nothing is
-        // staged ahead of the mutation and nothing is consumed after it.
-        const envelope: ReplayEnvelope = {
-          replicaId: args.replicaId,
-          commitSeq: args.commitSeq,
-          consumedSeq: args.consumedSeq,
-          mutationId: args.mutationId,
-          replayId: args.replayId,
-          fingerprint,
-          logicalFingerprint,
-          tokenHash,
-          runtime,
-          resultHash: args.resultHash,
-          mutationTime: args.mutationTime,
-          randomSeed: args.randomSeed,
-          reads: args.reads,
-          inserts: args.inserts,
-          schedules: args.schedules,
-          uploads: args.uploads,
-          merge: args.merge,
-          revisionCheckpoints: args.revisionCheckpoints,
-        };
-
-        const target = makeFunctionReference<"mutation", Record<string, unknown>, unknown>(
-          args.functionName,
+        const { kind: _kind, functionName, args: authoredArgs, ...replay } = args;
+        const { fingerprint, logicalFingerprint, tokenHash } = await replayHashes(
+          ctx,
+          functionName,
+          authoredArgs,
+          replay,
         );
+        const target = makeFunctionReference<"mutation", Record<string, unknown>, unknown>(
+          functionName,
+        );
+        // The replicated mutation replays the request itself and returns the wire settlement;
+        // this call only survives its failure, which rolls the replay back and settles here.
         try {
-          assertReplicatedTarget(manifest, args.functionName, "mutation");
-          assertWireAfterImages(args.afterImages, placements);
-          if (Object.hasOwn(args.args, REPLAY_FIELD)) {
+          assertReplicatedTarget(manifest, functionName, "mutation");
+          assertWireAfterImages(replay.afterImages, placements);
+          if (Object.hasOwn(authoredArgs, REPLAY_FIELD)) {
             throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
           }
           const settlement = replayedSettlement(
-            await ctx.runMutation(target, {
-              ...args.args,
-              [REPLAY_FIELD]: envelope,
-            }),
+            await ctx.runMutation(target, { ...authoredArgs, [REPLAY_FIELD]: replay }),
           );
           if (settlement === undefined) {
             throw new ConvexError({
@@ -1381,12 +1350,12 @@ function buildPush(
               message: "Only mutations created by defineEmbedded can be replayed.",
             });
           }
-          return withCarriedEffectRows(args.merge, settlement);
+          return settlement;
         } catch (error) {
           const duplicate = duplicateSettlement(error);
           if (duplicate !== null) {
             return withCarriedEffectRows(
-              args.merge,
+              replay.merge,
               await refreshAppliedSettlement(ctx, duplicate, tableNames, mergeFields, placements),
             );
           }
@@ -1404,7 +1373,7 @@ function buildPush(
           const targets = outcome === "rejected" ? [] : uniqueTargets(failure.targets);
           if (outcome === "conflict") {
             console.warn(
-              `embedded push ${args.mutationId} (${args.functionName}) conflicted: ${failure.reason ?? "no witness detail"}`,
+              `embedded push ${replay.mutationId} (${functionName}) conflicted: ${failure.reason ?? "no witness detail"}`,
             );
           }
           const changes = await authoritativeChanges(
@@ -1425,7 +1394,7 @@ function buildPush(
                   changes,
                   mergeFields,
                 );
-          const settlement = failureSettlement(args.mutationId, failure.code, failure.reason);
+          const settlement = failureSettlement(replay.mutationId, failure.code, failure.reason);
           return await ctx.runMutation(component.protocol.commit, {
             request: {
               kind: "failure",
@@ -1540,14 +1509,7 @@ function mutationReturnsValidator(
   returns: PropertyValidators | GenericValidator | undefined,
 ): GenericValidator | undefined {
   if (returns === undefined) return undefined;
-  return v.union(
-    asObjectValidator(returns),
-    v.object({
-      kind: v.literal("embeddedReplay"),
-      result: v.any(),
-      settlement: settlementValidator,
-    }),
-  );
+  return v.union(asObjectValidator(returns), wireSettlementValidator);
 }
 
 class WriteCapture implements Projection {
@@ -2792,15 +2754,49 @@ function replayFailureData(data: Record<string, unknown>): {
  * The settlement `carrier` brought back from the component, whose return validator already
  * checked its shape on the wire.
  */
-function carriedSettlement(carrier: Record<string, unknown>): Settlement | undefined {
-  const settlement = record(carrier.settlement);
-  return settlement === undefined ? undefined : (settlement as Settlement);
-}
-
-/** The settlement a replayed target returned, or `undefined` when the target was not embedded. */
+/** A wire settlement, or `undefined` for anything else; both hosted paths return it bare. */
 function replayedSettlement(value: unknown): Settlement | undefined {
   const replayed = record(value);
-  return replayed?.kind === "embeddedReplay" ? carriedSettlement(replayed) : undefined;
+  return typeof replayed?.mutationId === "string" && typeof replayed.outcome === "string"
+    ? (replayed as Settlement)
+    : undefined;
+}
+
+function carriedSettlement(carrier: Record<string, unknown>): Settlement | undefined {
+  return replayedSettlement(carrier.settlement);
+}
+
+/**
+ * The identities a replay carries into the component: the request's full fingerprint, its
+ * logical one, and the token that ties it to this hosted request. A replicated mutation and the
+ * push that forwards to it share the request, so both derive the same token.
+ */
+async function replayHashes(
+  ctx: { meta: { getRequestMetadata(): Promise<{ requestId: string }> } },
+  functionName: string,
+  args: Record<string, unknown>,
+  replay: ReplayRequest,
+): Promise<{ fingerprint: string; logicalFingerprint: string; tokenHash: string }> {
+  const { requestId } = await ctx.meta.getRequestMetadata();
+  const [fingerprint, logicalFingerprint, tokenHash] = await Promise.all([
+    hashValue({
+      functionName,
+      args,
+      resultHash: replay.resultHash,
+      inserts: replay.inserts,
+      reads: replay.reads,
+      mutationTime: replay.mutationTime,
+      randomSeed: replay.randomSeed,
+      schedules: replay.schedules,
+      uploads: replay.uploads,
+      merge: replay.merge,
+      revisionCheckpoints: replay.revisionCheckpoints,
+      afterImages: replay.afterImages,
+    }),
+    hashValue({ functionName, args }),
+    hashValue({ requestId, functionName }),
+  ]);
+  return { fingerprint, logicalFingerprint, tokenHash };
 }
 
 function uniqueTargets(

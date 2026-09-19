@@ -395,6 +395,10 @@ impl ReplayLane {
 
 struct InflightRemotePush {
     envelope: Box<PushEnvelope>,
+    /// Sent straight to the replicated mutation, which replays and settles it in one hosted call.
+    /// A direct call that fails rolled its replay back and settled nothing; the push endpoint then
+    /// replays it again under a call that survives the failure and settles it.
+    direct: bool,
     request_id: convex_sync_types::SessionRequestSeqNumber,
     result: oneshot::Receiver<FunctionResult>,
     /// Monotonic milliseconds at dispatch, so a settlement can report its hosted round trip.

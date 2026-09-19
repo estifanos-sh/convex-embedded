@@ -11,6 +11,8 @@ use storage::{
     SettledSchedule, SettledUpload, UploadRef,
 };
 
+use convex_sync_types::UdfPath;
+
 use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
 
 pub fn mutation_args(
@@ -113,6 +115,35 @@ fn effects(envelope: &PushEnvelope) -> RemoteResult<[(String, Value); 7]> {
 fn entry(name: &str, value: Value) -> (String, Value) {
     (name.to_owned(), value)
 }
+
+/// The replay as the replicated mutation itself takes it: the mutation's own arguments with the
+/// replay request under the reserved argument, addressed to the mutation rather than the push.
+pub fn direct_args(
+    envelope: &PushEnvelope,
+    replica_id: &str,
+    consumed_seq: i64,
+) -> RemoteResult<(UdfPath, ConvexArgs)> {
+    let mut args = mutation_args(envelope, replica_id, consumed_seq)?;
+    let Some(Value::Object(mut request)) = args.remove("request") else {
+        unreachable!("mutation_args wraps its request in an object")
+    };
+    request.remove("kind");
+    request.remove("functionName");
+    let Some(Value::Object(mut authored)) = request.remove("args") else {
+        unreachable!("mutation_args checked the arguments are an object")
+    };
+    if authored.contains_key(REPLAY_FIELD) {
+        return Err(RemoteError::Protocol(format!(
+            "Embedded mutation argument {REPLAY_FIELD} is reserved"
+        )));
+    }
+    authored.insert(REPLAY_FIELD.to_owned(), Value::Object(request));
+    let path = crate::config::RemoteFunction::parse(&envelope.function)?.into_udf_path();
+    Ok((path, authored))
+}
+
+/// The reserved argument a replicated mutation reads its replay from.
+const REPLAY_FIELD: &str = "embeddedReplay";
 
 pub(crate) fn progress_args(
     replica_id: &str,

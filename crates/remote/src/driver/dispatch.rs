@@ -49,6 +49,11 @@ where
             if self.replay_lane.is_discarding() {
                 continue;
             }
+            if inflight.direct && !matches!(result, FunctionResult::Value(_)) {
+                self.mutation_ts.remove(&inflight.request_id);
+                self.settle_through_push(inflight)?;
+                continue;
+            }
             let settled_at = self.clock.monotonic_ms();
             let hosted_ms = settled_at.saturating_sub(inflight.sent_at);
             tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
@@ -74,6 +79,25 @@ where
             self.replay_lane = self.replay_lane.settle_window();
         }
         Ok(tick)
+    }
+
+    /// Re-send a failed direct replay through the push endpoint, which settles the failure. The
+    /// re-sent request keeps its place at the window's front and its original dispatch time.
+    fn settle_through_push(&mut self, inflight: InflightRemotePush) -> RemoteResult<()> {
+        let replica_id = push::replica_id_hex(self.store.replica_id()?);
+        let args = push::mutation_args(&inflight.envelope, &replica_id, inflight.consumed_seq)?;
+        let (request_id, result) = self
+            .base
+            .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
+        self.inflight_remote_push.push_front(InflightRemotePush {
+            envelope: inflight.envelope,
+            direct: false,
+            request_id,
+            result,
+            sent_at: inflight.sent_at,
+            consumed_seq: inflight.consumed_seq,
+        });
+        Ok(())
     }
 
     fn remote_push_result_read(
@@ -265,12 +289,11 @@ where
             if !self.prepare_pending_envelope(&mut envelope)? {
                 break;
             }
-            let args = push::mutation_args(&envelope, &replica_id, consumed_seq)?;
-            let (request_id, result) = self
-                .base
-                .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
+            let (path, args) = push::direct_args(&envelope, &replica_id, consumed_seq)?;
+            let (request_id, result) = self.base.mutation_with_request_id(path, args);
             self.inflight_remote_push.push_back(InflightRemotePush {
                 envelope: Box::new(envelope),
+                direct: true,
                 request_id,
                 result,
                 sent_at: self.clock.monotonic_ms(),
