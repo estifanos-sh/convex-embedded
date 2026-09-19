@@ -346,12 +346,6 @@
   "packages/embedded/tests/runtime/keep.ts": {
     "as": 1
   },
-  "packages/embedded/tests/runtime/placement.ts": {
-    "nonNull": 1,
-    "asNever": 21,
-    "asUnknown": 5,
-    "as": 21
-  },
   "packages/embedded/tests/runtime/schema.ts": {
     "nonNull": 3,
     "asUnknown": 2,

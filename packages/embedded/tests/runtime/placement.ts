@@ -21,6 +21,8 @@ import { setupWorkspaceSchema } from "../../src/storage/workspace";
 import { e } from "../../src/schema/values";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { nextUpdate, temporaryPath } from "../testkit/runtime";
+import { branded } from "../testkit/id";
+import { at, text } from "../testkit/value";
 
 const schema: StoreSchema = {
   hash: "0".repeat(64),
@@ -46,12 +48,12 @@ test("device writer merges and stages local fields without touching the wire row
   const writer = createWriter(store, tables(schema), undefined, "device");
   const id = "documents|00000000000040008000000000000001";
 
-  await expect(writer.db.get("documents" as never, id as never)).resolves.toMatchObject({
+  await expect(writer.db.get("documents", branded("documents", id))).resolves.toMatchObject({
     _id: id,
     title: "wire",
     expanded: true,
   });
-  await writer.db.patch("documents" as never, id as never, { expanded: false } as never);
+  await writer.db.patch("documents", branded("documents", id), { expanded: false });
 
   const batch = writer.batch();
   expect(batch.docWrites).toEqual([]);
@@ -60,10 +62,10 @@ test("device writer merges and stages local fields without touching the wire row
   ]);
   expect(batch.localFieldDeletes).toEqual([]);
   await expect(
-    writer.db.patch("documents" as never, id as never, { title: "forbidden" } as never),
+    writer.db.patch("documents", branded("documents", id), { title: "forbidden" }),
   ).rejects.toThrow(/cannot write replicated field documents\.title/);
   await expect(
-    writer.db.patch("documents" as never, id as never, { expanded: "not boolean" } as never),
+    writer.db.patch("documents", branded("documents", id), { expanded: "not boolean" }),
   ).rejects.toThrow(/documents\.expanded/);
 });
 
@@ -87,19 +89,19 @@ test("setup patches a local field the source manifest recorded without a validat
   const writer = createWriter(fakeStore(), tables(workspace), undefined, "device");
   const id = "documents|00000000000040008000000000000001";
 
-  await writer.db.patch("documents" as never, id as never, { expanded: false } as never);
+  await writer.db.patch("documents", branded("documents", id), { expanded: false });
 
   expect(writer.batch().localFieldWrites).toEqual([
     { table: "documents", id, field: "expanded", value: false },
   ]);
   await expect(
-    writer.db.patch("documents" as never, id as never, { title: "forbidden" } as never),
+    writer.db.patch("documents", branded("documents", id), { title: "forbidden" }),
   ).rejects.toThrow(/cannot write replicated field documents\.title/);
 });
 
 test("device writer uses ordinary document batches for local tables", async () => {
   const writer = createWriter(fakeStore(), tables(schema), undefined, "device");
-  const id = await writer.db.insert("preferences" as never, { compact: true } as never);
+  const id = await writer.db.insert("preferences", { compact: true });
   const batch = writer.batch();
   expect(batch.docWrites).toHaveLength(1);
   expect(batch.docWrites[0]).toMatchObject({ table: "preferences", id, data: { compact: true } });
@@ -112,7 +114,7 @@ test("replicated writer rejects device fields before staging a base row", async 
 
   await expect(
     Promise.resolve().then(() =>
-      writer.db.insert("documents" as never, { expanded: true, title: "must stay local" } as never),
+      writer.db.insert("documents", { expanded: true, title: "must stay local" }),
     ),
   ).rejects.toThrow(/device-only field documents\.expanded/);
   expect(writer.batch().docWrites).toEqual([]);
@@ -141,11 +143,7 @@ test("routes a remote function from the trusted manifest without loading a devic
 test("the devtools snapshot reads id mappings only for replicated tables", async () => {
   const runner = createRunner({ docs }, await deviceStore(), deviceStoreSchema);
 
-  const snapshot = (await runner.devtools({ kind: "snapshot" })) as {
-    storage: { idMappings: unknown[] };
-  };
-
-  expect(snapshot.storage.idMappings).toEqual([]);
+  expect(at(await runner.devtools({ kind: "snapshot" }), "storage", "idMappings")).toEqual([]);
 });
 
 describe("device-only function modules", () => {
@@ -153,12 +151,10 @@ describe("device-only function modules", () => {
     const module = draftsModule();
     const runner = await localRunner({ "local/sync/drafts": () => Promise.resolve(module) });
 
-    expect((module.setCompact as unknown as Record<string, unknown>).__embeddedLocalReference).toBe(
-      "local/sync/drafts:setCompact",
+    expect(at(module.setCompact, "__embeddedLocalReference")).toBe("local/sync/drafts:setCompact");
+    expect(at(module.readCompact, "__embeddedLocalReference")).toBe(
+      "local/sync/drafts:readCompact",
     );
-    expect(
-      (module.readCompact as unknown as Record<string, unknown>).__embeddedLocalReference,
-    ).toBe("local/sync/drafts:readCompact");
     await expect(runner.route(module.setCompact, { compact: true }, "mutation")).resolves.toEqual({
       execution: "local",
       placement: "local",
@@ -175,9 +171,7 @@ describe("device-only function modules", () => {
 
     expect(module.helper).toBe(helper);
     expect(module.label).toBe("drafts");
-    expect((module.helper as unknown as Record<string, unknown>).__embeddedLocalReference).toBe(
-      undefined,
-    );
+    expect(at(module.helper, "__embeddedLocalReference")).toBe(undefined);
     await runner.mutation(module.setCompact, { compact: true });
     await expect(runner.query(module.readCompact, {})).resolves.toEqual([true]);
     await expect(runner.query("local/sync/drafts:label", {})).rejects.toThrow(
@@ -280,11 +274,11 @@ describe("device-only function modules", () => {
     const module = {
       read: device.query({
         args: {},
-        handler: async (ctx) => Boolean((ctx as unknown as { storage: unknown }).storage),
+        handler: async (ctx) => Boolean(at(ctx, "storage")),
       }),
       write: device.mutation({
         args: {},
-        handler: async (ctx) => Boolean((ctx as unknown as { storage: unknown }).storage),
+        handler: async (ctx) => Boolean(at(ctx, "storage")),
       }),
     };
     const runner = await localRunner({ "local/sync/files": () => Promise.resolve(module) });
@@ -347,7 +341,7 @@ describe("device-only function modules", () => {
         order.push(`identity:${source}:identity-b`);
         identityKey = "identity-b";
       };
-      const store = {
+      const store: RuntimeStorageWriter = {
         ...base,
         commit: async (batch: Parameters<RuntimeStorageWriter["commit"]>[0]) => {
           order.push(`commit:${identityKey}:${batch.localFieldDeletes?.length ?? 0}`);
@@ -368,7 +362,7 @@ describe("device-only function modules", () => {
           doc: { push: () => Promise.reject(new Error("placement remote does not push")) },
           scope: { write: async () => undefined },
         },
-      } as RuntimeStorageWriter;
+      };
       const runner = createRunner({}, store, deviceStoreSchema, {
         localModules: { "local/identity": () => Promise.resolve(module) },
       });
@@ -379,7 +373,7 @@ describe("device-only function modules", () => {
       const switched =
         source === "local"
           ? runner.identity.write("identity-b")
-          : runner.remote!.identity.read().then(() => undefined);
+          : runner.remote?.identity.read().then(() => undefined);
       await Promise.resolve();
       expect(order).toEqual([]);
 
@@ -405,9 +399,9 @@ describe("device overlay reactivity", () => {
   test("reruns a watching local query when a local mutation patches an overlay field", async () => {
     const module = viewModule();
     const runner = await localRunner({ "local/view": () => Promise.resolve(module) });
-    const documentId = (await runner.mutation("docs:seed", { title: "wire" })) as string;
-    const updates: string[][] = [];
-    const off = runner.watch(module.expanded, {}, (value) => updates.push(value as string[]));
+    const documentId = text(await runner.mutation("docs:seed", { title: "wire" }));
+    const updates: unknown[] = [];
+    const off = runner.watch(module.expanded, {}, (value) => updates.push(value));
     expect(await nextUpdate(updates, 0)).toEqual([]);
 
     await runner.mutation(module.toggleExpanded, { documentId });
@@ -419,9 +413,9 @@ describe("device overlay reactivity", () => {
   test("reruns the overlay watcher when the same batch also writes a device row", async () => {
     const module = viewModule();
     const runner = await localRunner({ "local/view": () => Promise.resolve(module) });
-    const documentId = (await runner.mutation("docs:seed", { title: "wire" })) as string;
-    const updates: string[][] = [];
-    const off = runner.watch(module.expanded, {}, (value) => updates.push(value as string[]));
+    const documentId = text(await runner.mutation("docs:seed", { title: "wire" }));
+    const updates: unknown[] = [];
+    const off = runner.watch(module.expanded, {}, (value) => updates.push(value));
     expect(await nextUpdate(updates, 0)).toEqual([]);
 
     await runner.mutation(module.expandWithPreference, { compact: true, documentId });
