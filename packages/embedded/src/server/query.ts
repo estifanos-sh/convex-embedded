@@ -657,15 +657,18 @@ class ProjectedReader implements HostedReader {
     return this.real.normalizeId(table, id);
   }
 
-  async get(tableOrId: string, maybeId?: GenericId<string>): Promise<GenericDocument | null> {
-    if (maybeId !== undefined) {
-      assertReplicatedTable(this.capture.tableNames, tableOrId);
-      return this.capture.project(tableOrId, await this.real.get(tableOrId, maybeId));
+  async get(
+    ...address: [id: GenericId<string>] | [table: string, id: GenericId<string>]
+  ): Promise<GenericDocument | null> {
+    if (address.length === 2) {
+      const [table, id] = address;
+      assertReplicatedTable(this.capture.tableNames, table);
+      return this.capture.project(table, await this.real.get(table, id));
     }
-    const known = locate(this.real, this.tables, tableOrId);
+    const known = locate(this.real, this.tables, address[0]);
     if (known === undefined) {
       // An id no replicated table claims must not exist anywhere the function can see.
-      if ((await this.real.get(tableOrId as GenericId<string>)) !== null) {
+      if ((await this.real.get(address[0])) !== null) {
         throw new Error("Replicated functions cannot read an unresolved document ID.");
       }
       return null;

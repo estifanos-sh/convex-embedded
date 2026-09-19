@@ -1562,7 +1562,10 @@ class WriteCapture implements Projection {
     }
   >();
   private readonly insertOrder: Array<{ table: string; id: string }> = [];
-  private readonly initialMerge = new Map<string, Map<string, unknown>>();
+  private readonly initialMerge = new Map<
+    string,
+    { table: string; rowId: string; fields: Map<string, unknown> }
+  >();
   private readonly materialized = new Map<string, GenericDocument>();
   private readonly restoreGrants = new Map<string, RevisionExpectation>();
   private hostedOnly = false;
@@ -1595,7 +1598,7 @@ class WriteCapture implements Projection {
     const initial = this.initialMerge.get(`${table}\u0000${id}`);
     if (!initial) return row;
     const merged: T = { ...row };
-    for (const [field, value] of initial) assignFieldPath(merged, field, value);
+    for (const [field, value] of initial.fields) assignFieldPath(merged, field, value);
     return merged;
   }
 
@@ -1664,10 +1667,8 @@ class WriteCapture implements Projection {
 
   initializers(): Array<{ table: string; rowId: string; field: string; value: unknown }> {
     const result: Array<{ table: string; rowId: string; field: string; value: unknown }> = [];
-    for (const [row, fields] of this.initialMerge) {
-      const [table, rowId] = row.split("\u0000");
-      for (const [field, value] of fields)
-        result.push({ table: table!, rowId: rowId!, field, value });
+    for (const { table, rowId, fields } of this.initialMerge.values()) {
+      for (const [field, value] of fields) result.push({ table, rowId, field, value });
     }
     return result;
   }
@@ -1822,7 +1823,9 @@ class WriteCapture implements Projection {
         initial.set(field, initialValue);
       }
     }
-    if (initial.size > 0) this.initialMerge.set(`${table}\u0000${id}`, initial);
+    if (initial.size > 0) {
+      this.initialMerge.set(`${table}\u0000${id}`, { table, rowId: id, fields: initial });
+    }
   }
 
   private assertReplicatedWrite(table: string, value: PatchValue<GenericDocument>): void {
