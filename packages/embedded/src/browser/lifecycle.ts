@@ -333,7 +333,7 @@ interface PageLifecycleGlobal {
 export function installPageLifecycle(
   suspend: () => void,
   resume: () => void,
-  global: PageLifecycleGlobal = globalThis as typeof globalThis & PageLifecycleGlobal,
+  global: PageLifecycleGlobal = globalThis,
 ): () => void {
   if (
     typeof global.addEventListener !== "function" ||

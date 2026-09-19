@@ -5,26 +5,11 @@
   "packages/embedded/src/browser/coordinator/protocol.ts": {
     "as": 2
   },
-  "packages/embedded/src/browser/embedded.ts": {
-    "as": 1
-  },
-  "packages/embedded/src/browser/lifecycle.ts": {
-    "as": 1
-  },
   "packages/embedded/src/browser/proxy.ts": {
-    "as": 1
-  },
-  "packages/embedded/src/browser/recovery.ts": {
-    "as": 1
-  },
-  "packages/embedded/src/browser/storage.ts": {
     "as": 1
   },
   "packages/embedded/src/browser/store.ts": {
     "as": 1
-  },
-  "packages/embedded/src/browser/worker.ts": {
-    "as": 2
   },
   "packages/embedded/src/bundler/metro.ts": {
     "as": 1
@@ -67,21 +52,13 @@
   "packages/embedded/src/merge/plan.ts": {
     "as": 5
   },
-  "packages/embedded/src/runtime/cache.ts": {
-    "nonNull": 1,
-    "as": 2
-  },
   "packages/embedded/src/runtime/codec.ts": {
     "as": 4
   },
   "packages/embedded/src/runtime/components.ts": {
     "as": 1
   },
-  "packages/embedded/src/runtime/database.ts": {
-    "as": 2
-  },
   "packages/embedded/src/runtime/doc.ts": {
-    "nonNull": 1,
     "as": 1
   },
   "packages/embedded/src/runtime/field.ts": {
@@ -93,18 +70,6 @@
   "packages/embedded/src/runtime/ledger.ts": {
     "any": 2
   },
-  "packages/embedded/src/runtime/mutation.ts": {
-    "as": 4
-  },
-  "packages/embedded/src/runtime/native.ts": {
-    "as": 1
-  },
-  "packages/embedded/src/runtime/pending.ts": {
-    "as": 3
-  },
-  "packages/embedded/src/runtime/push-envelope.ts": {
-    "as": 2
-  },
   "packages/embedded/src/runtime/query.ts": {
     "nonNull": 1,
     "asUnknown": 3,
@@ -114,22 +79,11 @@
     "asUnknown": 1,
     "as": 7
   },
-  "packages/embedded/src/runtime/scheduler.ts": {
-    "nonNull": 1,
-    "as": 3
-  },
   "packages/embedded/src/runtime/service.ts": {
-    "as": 2
-  },
-  "packages/embedded/src/runtime/subscription.ts": {
-    "nonNull": 1,
     "as": 1
   },
   "packages/embedded/src/runtime/validate.ts": {
     "any": 1,
-    "as": 1
-  },
-  "packages/embedded/src/runtime/watch.ts": {
     "as": 1
   },
   "packages/embedded/src/schema/define.ts": {
@@ -735,7 +689,7 @@
     "nonNull": 5,
     "asNever": 2,
     "asUnknown": 1,
-    "as": 4
+    "as": 3
   },
   "packages/embedded/tests/unit/remote-parity.ts": {
     "any": 14,

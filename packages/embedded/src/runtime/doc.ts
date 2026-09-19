@@ -37,7 +37,10 @@ export function owner(id: string): string | undefined {
   return LOCAL_ID_SHAPE.test(id) ? id.slice(0, id.indexOf(ID_SEP)) : undefined;
 }
 
-/** The id when `table` knows it, or `null` when it was minted for another table or is no local id. */
+/**
+ * The id when `table` knows it, or `null` when it was minted for another table or is no local id.
+ * The one place a string earns the table's id brand: the table name is minted into the id.
+ */
 export function known<T extends string>(table: T, id: string): GenericId<T> | null {
   return owner(id) === table ? (id as GenericId<T>) : null;
 }
@@ -64,12 +67,10 @@ export function materialize(staged: StagedDoc): RawDoc {
 }
 
 export function extractColEntries(def: TableDef, data: Record<string, unknown>): ColEntries {
-  const cols: ColEntries = [];
-  for (let index = 0; index < def.columns.length; index += 1) {
-    const col = def.columns[index]!;
-    cols.push([col.name, column(readFieldPath(data, compileFieldPath(col.field ?? col.name)))]);
-  }
-  return cols;
+  return def.columns.map((col) => [
+    col.name,
+    column(readFieldPath(data, compileFieldPath(col.field ?? col.name))),
+  ]);
 }
 
 export function assertNoSystemFieldConflict(

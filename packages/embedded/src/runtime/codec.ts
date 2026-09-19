@@ -35,7 +35,12 @@ export interface FrozenNormalizedTree {
 }
 
 export function encode(value: unknown): string {
-  return JSON.stringify(convexToJson(checked(value) ?? check(value)));
+  return JSON.stringify(jsonValue(value));
+}
+
+/** The value's Convex JSON; an unchecked tree is checked on the way. */
+export function jsonValue(value: unknown): JSONValue {
+  return convexToJson(checked(value) ?? check(value));
 }
 
 export function decode(value: string): Value {

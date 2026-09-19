@@ -1,7 +1,5 @@
 import { record } from "../lib/record";
 import type { UserIdentity } from "convex/server";
-import { convexToJson } from "convex/values";
-import type { Value } from "convex/values";
 import { canonicalJson, resultCacheKey } from "../lib/hash";
 import { errorMessage } from "../lib/error";
 import { getTimerTime } from "../lib/time";
@@ -19,7 +17,7 @@ import {
 } from "./cache";
 import { callSafely } from "./call";
 import { Change } from "./change";
-import { checkObject, equals } from "./codec";
+import { checkObject, equals, jsonValue } from "./codec";
 import { invalidationKey } from "./components";
 import type { Core, InvalidationKey, Stop } from "./core";
 import type { RawDoc } from "./doc";
@@ -504,7 +502,7 @@ export function createWatch(core: Core, query: QueryExecutor): Watch {
 }
 
 function watchKey(name: string, args: Record<string, unknown>): string {
-  return JSON.stringify({ name, args: convexToJson(args as Value) });
+  return JSON.stringify({ name, args: jsonValue(args) });
 }
 
 function remoteScopePredicate(

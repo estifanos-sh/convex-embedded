@@ -5,6 +5,7 @@ import {
   type ConvexModules,
   validateLoadedSetupIdentity,
 } from "./client";
+import { record } from "../lib/record";
 import { localGraphHash, localReferenceName } from "../local/internal";
 import type { ConvexEmbeddedSchema } from "../schema/define";
 import {
@@ -78,9 +79,9 @@ async function namespaceLocalModules(local: NonNullable<NativeClientOptions["loc
   const setupIdentities: Record<string, string> = {};
   const entries = await Promise.all(
     Object.entries(local).map(async ([modulePath, load]) => {
-      const loaded = await load();
-      if (typeof loaded === "object" && loaded !== null) {
-        for (const value of Object.values(loaded as Record<string, unknown>)) {
+      const loaded = record(await load());
+      if (loaded !== undefined) {
+        for (const value of Object.values(loaded)) {
           const reference = localReferenceName(value);
           const graphHash = localGraphHash(value);
           if (reference !== undefined && graphHash !== undefined) {

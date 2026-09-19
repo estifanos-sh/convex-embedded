@@ -1,5 +1,6 @@
 import { record } from "../lib/record";
-import { convexToJson, type JSONValue, type Value } from "convex/values";
+import type { JSONValue } from "convex/values";
+import { jsonValue } from "./codec";
 
 import { canonicalJson } from "../lib/hash";
 import type { RemoteSubscription, RuntimeStorageWriter } from "../storage/types";
@@ -11,7 +12,7 @@ export async function hostedPullArgs(
   idPaths: readonly string[],
   args: Record<string, unknown>,
 ): Promise<Pick<RemoteSubscription, "args" | "cursor"> | undefined> {
-  const encoded = convexToJson(args as Value);
+  const encoded = jsonValue(args);
   for (const pointer of idPaths) {
     const slot = jsonPointerSlot(encoded, pointer);
     if (!slot || typeof slot.value !== "string") {
@@ -95,9 +96,10 @@ export function jsonPointerSlot(
     .split("/")
     .slice(1)
     .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
-  if (parts.length === 0) return undefined;
+  const last = parts.pop();
+  if (last === undefined) return undefined;
   let parent = value;
-  for (const part of parts.slice(0, -1)) {
+  for (const part of parts) {
     if (Array.isArray(parent)) parent = parent[Number(part)];
     else {
       const fields = record(parent);
@@ -105,7 +107,6 @@ export function jsonPointerSlot(
       parent = fields[part];
     }
   }
-  const last = parts.at(-1)!;
   if (Array.isArray(parent)) {
     const index = Number(last);
     return { value: parent[index], write: (value) => (parent[index] = value) };

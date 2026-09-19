@@ -8,19 +8,21 @@ export type WatchdogLane = "push" | "pull" | "remote-start" | "wal-write";
 
 export interface RecoveryTimer {
   now(): number;
-  setInterval(callback: () => void, ms: number): unknown;
-  clearInterval(handle: unknown): void;
+  /** Starts a repeating callback and returns what stops it. */
+  interval(callback: () => void, ms: number): () => void;
 }
 
 const defaultTimer: RecoveryTimer = {
   now: () => performance.now(),
-  setInterval: (callback, ms) => setInterval(callback, ms),
-  clearInterval: (handle) => clearInterval(handle as ReturnType<typeof setInterval>),
+  interval: (callback, ms) => {
+    const handle = setInterval(callback, ms);
+    return () => clearInterval(handle);
+  },
 };
 
 export class Watchdog {
   private nextToken = 1;
-  private ticker: unknown;
+  private ticker: (() => void) | undefined;
   private suspected = false;
   private disposed = false;
   private readonly active = new Map<
@@ -48,7 +50,7 @@ export class Watchdog {
     const armedAt = this.timer.now();
     this.active.set(token, { armedAt, lane, lastProgressAt: armedAt });
     if (this.ticker === undefined) {
-      this.ticker = this.timer.setInterval(() => this.check(), this.pollMs);
+      this.ticker = this.timer.interval(() => this.check(), this.pollMs);
     }
     return () => {
       this.active.delete(token);
@@ -85,7 +87,7 @@ export class Watchdog {
 
   private stopTickingIfIdle(): void {
     if (this.active.size > 0 || this.ticker === undefined) return;
-    this.timer.clearInterval(this.ticker);
+    this.ticker();
     this.ticker = undefined;
   }
 
@@ -171,7 +173,7 @@ export class StoreRecovery {
   private readonly walWriteIdleMs: number;
   private readonly walWritePollMs: number;
   private readonly idleMs: number;
-  private walWriteTicker: unknown;
+  private walWriteTicker: (() => void) | undefined;
   private terminating = false;
   private remoteBusy = false;
   private disposed = false;
@@ -323,12 +325,12 @@ export class StoreRecovery {
 
   private armWalWriteTicker(): void {
     if (this.disposed || this.walWriteTicker !== undefined) return;
-    this.walWriteTicker = this.timer.setInterval(() => void this.walWrite(), this.walWritePollMs);
+    this.walWriteTicker = this.timer.interval(() => void this.walWrite(), this.walWritePollMs);
   }
 
   private stopWalWriteTicker(): void {
     if (this.walWriteTicker === undefined) return;
-    this.timer.clearInterval(this.walWriteTicker);
+    this.walWriteTicker();
     this.walWriteTicker = undefined;
   }
 }

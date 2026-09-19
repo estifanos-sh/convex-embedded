@@ -364,12 +364,8 @@ async function completePointRead(
       : undefined;
   const allFields = (def.mergeFields ?? []).map(({ field }) => field);
   const disclosed = disclosedFields(disclosure, def.name, allFields);
-  return guardDisclosure(
-    table,
-    { ...stored, ...omitHiddenFields(fields, allFields, disclosed) },
-    allFields,
-    disclosed,
-  ) as RawDoc;
+  const shown: RawDoc = { ...stored, ...omitHiddenFields(fields, allFields, disclosed) };
+  return guardDisclosure(table, shown, allFields, disclosed);
 }
 
 export function createReader<DM extends GenericDataModel>(
@@ -638,12 +634,8 @@ export function createWriter<DM extends GenericDataModel>(
   ): RawDoc => {
     const allFields = (def.mergeFields ?? []).map(({ field }) => field);
     const selected = disclosedFields(disclosure, def.name, allFields);
-    return guardDisclosure(
-      table,
-      { ...stored, ...omitHiddenFields(fields, allFields, selected) },
-      allFields,
-      selected,
-    ) as RawDoc;
+    const shown: RawDoc = { ...stored, ...omitHiddenFields(fields, allFields, selected) };
+    return guardDisclosure(table, shown, allFields, selected);
   };
 
   const overlayFor = (table: string): QueryOverlay => ({

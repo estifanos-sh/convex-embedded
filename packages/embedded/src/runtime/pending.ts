@@ -1,9 +1,11 @@
 import { CommitTsPlaceholder, jsonToConvex } from "convex/values";
-import type { JSONValue } from "convex/values";
 
-export const commitTsPlaceholder = jsonToConvex({
-  $commitTs: null,
-} as JSONValue) as CommitTsPlaceholder;
+// Convex decodes every `$commitTs` to one shared instance; identity comparisons rely on that.
+const placeholder = jsonToConvex({ $commitTs: null });
+if (!(placeholder instanceof CommitTsPlaceholder)) {
+  throw new Error("convex/values did not decode $commitTs to its placeholder");
+}
+export const commitTsPlaceholder: CommitTsPlaceholder = placeholder;
 
 const pendingTrees = new WeakSet<object>();
 const MAX_INT64 = (1n << 63n) - 1n;
@@ -30,13 +32,23 @@ export function assertNoPendingCommitTs(value: unknown, surface: string): void {
   throw new Error(`${surface} cannot contain db.vars.commitTs outside a mutation write.`);
 }
 
-export function pendingCommitTsRead<T>(value: T, timestamp: bigint): T {
+export function pendingCommitTsRead(
+  value: Record<string, unknown>,
+  timestamp: bigint,
+): Record<string, unknown>;
+export function pendingCommitTsRead(value: unknown, timestamp: bigint): unknown;
+export function pendingCommitTsRead(value: unknown, timestamp: bigint): unknown {
   if (!hasPendingCommitTs(value)) return value;
-  return resolve(value, timestamp) as T;
+  return resolve(value, timestamp);
 }
 
-export function knownPendingCommitTsRead<T>(value: T, timestamp: bigint): T {
-  return resolveKnown(value, timestamp) as T;
+export function knownPendingCommitTsRead(
+  value: Record<string, unknown>,
+  timestamp: bigint,
+): Record<string, unknown>;
+export function knownPendingCommitTsRead(value: unknown, timestamp: bigint): unknown;
+export function knownPendingCommitTsRead(value: unknown, timestamp: bigint): unknown {
+  return resolveKnown(value, timestamp);
 }
 
 function resolve(value: unknown, timestamp: bigint): unknown {

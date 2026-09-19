@@ -30,8 +30,10 @@ function writeStorageId(storage: StorageLike | undefined, value: string): void {
   } catch {}
 }
 
+declare const localStorage: StorageLike | undefined;
+
 function localStorageLike(): StorageLike | undefined {
-  return (globalThis as { localStorage?: StorageLike }).localStorage;
+  return typeof localStorage === "undefined" ? undefined : localStorage;
 }
 
 interface StorageLike {

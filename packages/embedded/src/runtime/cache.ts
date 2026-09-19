@@ -1,7 +1,7 @@
 import { record } from "../lib/record";
 import { readPointer } from "../lib/pointer";
 import { jsonToConvex } from "convex/values";
-import type { JSONValue } from "convex/values";
+import { json } from "./codec";
 import type { ResultEntry, RuntimeStorageReader } from "../storage/types";
 import { capability } from "../schema/document";
 import { hashDocument } from "../lib/hash";
@@ -15,7 +15,7 @@ export interface ResultRow {
 }
 
 export function decodeSkeleton(bytes: Uint8Array): unknown {
-  return jsonToConvex(JSON.parse(new TextDecoder().decode(bytes)) as JSONValue);
+  return jsonToConvex(json(new TextDecoder().decode(bytes)));
 }
 
 interface ResultPaths {
@@ -24,7 +24,7 @@ interface ResultPaths {
 }
 
 function decodeResultPaths(bytes: Uint8Array): ResultPaths {
-  const parsed = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
+  const parsed: unknown = json(new TextDecoder().decode(bytes));
   const paths = fields(parsed, "retained result paths");
   const rows = array(paths.rows, "retained result paths.rows");
   const shipped = array(paths.members, "retained result paths.members");
@@ -196,11 +196,12 @@ export function splicePointer(root: unknown, pointer: string, value: unknown): u
     .split("/")
     .slice(1)
     .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
+  const last = parts.pop();
+  if (last === undefined) return root;
   let parent = root;
-  for (const part of parts.slice(0, -1)) {
+  for (const part of parts) {
     parent = Array.isArray(parent) ? parent[Number(part)] : record(parent)?.[part];
   }
-  const last = parts.at(-1)!;
   if (Array.isArray(parent)) parent[Number(last)] = value;
   else {
     const target = record(parent);

@@ -3,7 +3,7 @@ import type { Core } from "./core";
 import type { DiagnosticEvent, DiagnosticEventListener } from "./events";
 import type { RuntimeStorageWriter, ScheduleSurface, ScheduledJob } from "../storage/types";
 import { getTimerTime } from "../lib/time";
-import { checkObject, decode, encode } from "./codec";
+import { checkObject, decode, encode, plain } from "./codec";
 import { assertNoPendingCommitTs } from "./pending";
 import { createId } from "./doc";
 import { emitSchedulerUpsert } from "./emit";
@@ -46,7 +46,7 @@ export interface SchedulerOptions {
   pendingRows?: ScheduledJob[];
 }
 
-type SchedulerTimer = ReturnType<typeof setTimeout> & { unref?(): void };
+type SchedulerTimer = ReturnType<typeof setTimeout>;
 
 const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
 const SCHEDULER_RETRY_MS = 1_000;
@@ -150,8 +150,8 @@ export function createSchedulerService(
 
 export function createSchedulerPump(core: Core, calls: RuntimeCalls): SchedulerPump {
   const { store, emit } = core;
-  const service = fullStore(store);
-  if (!service.schedule) return { stop: () => undefined, wake: () => undefined };
+  const surface = fullStore(store).schedule;
+  if (!surface) return { stop: () => undefined, wake: () => undefined };
   let running = false;
   let dirty = false;
   let stopped = false;
@@ -169,8 +169,8 @@ export function createSchedulerPump(core: Core, calls: RuntimeCalls): SchedulerP
       timer = undefined;
       timerAt = Number.POSITIVE_INFINITY;
       void pump();
-    }, delay) as SchedulerTimer;
-    timer.unref?.();
+    }, delay);
+    timer.unref();
   };
 
   const pump = async (): Promise<void> => {
@@ -182,10 +182,10 @@ export function createSchedulerPump(core: Core, calls: RuntimeCalls): SchedulerP
     try {
       do {
         dirty = false;
-        await runScheduledDue(store, calls, emit, () => stopped);
+        await runScheduledDue(store, surface, calls, emit, () => stopped);
       } while (dirty && !stopped);
       if (stopped) return;
-      const nextDelay = await nextSchedulerDelay(store, service.schedule!);
+      const nextDelay = await nextSchedulerDelay(store, surface);
       if (nextDelay !== undefined) schedule(nextDelay);
     } catch {
       schedule(SCHEDULER_RETRY_MS);
@@ -214,29 +214,30 @@ export function createSchedulerPump(core: Core, calls: RuntimeCalls): SchedulerP
 
 async function runScheduledDue(
   store: RuntimeStorageWriter,
+  schedule: NonNullable<ServiceStore["schedule"]>,
   calls: RuntimeCalls,
   emit: DiagnosticEventListener,
   stopped: () => boolean,
 ): Promise<void> {
-  const service = fullStore(store);
-  if (!service.schedule) return;
   for (;;) {
     if (stopped()) return;
-    const job = await service.schedule.lease.write(scheduleTime(store));
+    const job = await schedule.lease.write(scheduleTime(store));
     if (!job) break;
     emitSchedulerUpsert(emit, job);
     try {
+      const args = plain(decode(job.args));
+      if (args === undefined) throw new Error("scheduled job arguments must be an object");
       if (job.kind === "mutation") {
-        await calls.mutation(job.name, decode(job.args) as Record<string, unknown>);
+        await calls.mutation(job.name, args);
       } else if (calls.action) {
-        await calls.action(job.name, decode(job.args) as Record<string, unknown>);
+        await calls.action(job.name, args);
       } else {
         throw new Error("scheduled action runner is unavailable");
       }
-      const completed = await service.schedule.complete(job.jobId, scheduleTime(store));
+      const completed = await schedule.complete(job.jobId, scheduleTime(store));
       if (completed) emitSchedulerUpsert(emit, completed);
     } catch {
-      const failed = await service.schedule.fail(job.jobId, scheduleTime(store));
+      const failed = await schedule.fail(job.jobId, scheduleTime(store));
       if (failed) emitSchedulerUpsert(emit, failed);
     }
   }

@@ -1,6 +1,5 @@
 import { record } from "../lib/record";
-import { convexToJson } from "convex/values";
-import type { Value } from "convex/values";
+import { jsonValue } from "./codec";
 import { readPointer } from "../lib/pointer";
 import { hashValue } from "../lib/hash";
 import { canonicalResult } from "../contract/result";
@@ -102,10 +101,10 @@ function wireAfterImage(table: TableDef | undefined, data: Record<string, unknow
     ...(table?.mergeFields ?? []).map(({ field }) => field),
     ...(table?.localFields ?? []).map(({ field }) => field),
   ];
-  if (omitted.length === 0) return convexToJson(data as Value);
+  if (omitted.length === 0) return jsonValue(data);
   const projected = { ...data };
   for (const field of omitted) deleteFieldPath(projected, field.split("."));
-  return convexToJson(projected as Value);
+  return jsonValue(projected);
 }
 
 function deleteFieldPath(value: Record<string, unknown>, [head, ...tail]: readonly string[]): void {

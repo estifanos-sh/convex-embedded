@@ -30,14 +30,10 @@ class FakeTimer implements RecoveryTimer {
     return this.clock;
   }
 
-  setInterval(callback: () => void, ms: number): unknown {
+  interval(callback: () => void, ms: number): () => void {
     const handle = this.nextHandle++;
     this.intervals.set(handle, { callback, ms });
-    return handle;
-  }
-
-  clearInterval(handle: unknown): void {
-    this.intervals.delete(handle as number);
+    return () => this.intervals.delete(handle);
   }
 
   /** Advances the clock and fires every registered interval once per elapsed period. */

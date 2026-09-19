@@ -1,7 +1,7 @@
 import type { UserIdentity } from "convex/server";
 import { convexToJson } from "convex/values";
-import type { Value } from "convex/values";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
+import { record, text } from "../lib/record";
 import { getTimerTime } from "../lib/time";
 import type {
   CommitOptions,
@@ -10,7 +10,7 @@ import type {
   ScheduledJob,
 } from "../storage/types";
 import { callSafely } from "./call";
-import { decode, decodeError, encode, encodeError, equals, plain } from "./codec";
+import { decode, decodeError, encode, encodeError, equals, jsonValue, plain } from "./codec";
 import { namespaceStore } from "./components";
 import type { createWriter } from "./database";
 
@@ -224,12 +224,14 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
         ? await revisionCurrent(root.writer(core.scope).rows, checked)
         : undefined;
     if (componentRevision === "restore" && displaced !== undefined) {
-      const target = (await query.run(embeddedComponentReference("rev/get"), checked, {
-        ...options,
-        scope: core.scope,
-        tx: root,
-        allowInternal: true,
-      })) as RevisionRestoreExpectation | null;
+      const target = revision(
+        await query.run(embeddedComponentReference("rev/get"), checked, {
+          ...options,
+          scope: core.scope,
+          tx: root,
+          allowInternal: true,
+        }),
+      );
       if (
         target &&
         (target.deleted !== displaced.deleted || !equals(target.value, displaced.value))
@@ -394,33 +396,36 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
         : runHandler());
       validated = validateReturn(fn, result, true);
       if (componentRevision === "restore") {
-        const revision = validated as RevisionRestoreExpectation;
-        const snapshots = (await query.run(embeddedComponentReference("rev/restoreRead"), checked, {
-          ...options,
-          scope: core.scope,
-          tx: root,
-          allowInternal: true,
-        })) as MergeRevisionSnapshot[];
+        const restored = revision(validated);
+        if (restored === undefined) throw new Error("rev.restore must return the revision.");
+        const snapshots = revisionSnapshots(
+          await query.run(embeddedComponentReference("rev/restoreRead"), checked, {
+            ...options,
+            scope: core.scope,
+            tx: root,
+            allowInternal: true,
+          }),
+        );
         const restoredFields = new Set(snapshots.map((snapshot) => snapshot.field));
         for (const snapshot of snapshots) {
           root.writer(core.scope).mergeRestore({
-            table: revision.table,
-            id: revision.rowId,
+            table: restored.table,
+            id: restored.rowId,
             ...snapshot,
           });
         }
-        for (const field of core.table(revision.table)?.mergeFields ?? []) {
+        for (const field of core.table(restored.table)?.mergeFields ?? []) {
           if (restoredFields.has(field.field)) continue;
           root.writer(core.scope).mergeRestore({
-            table: revision.table,
-            id: revision.rowId,
+            table: restored.table,
+            id: restored.rowId,
             field: field.field,
             kind: field.kind,
             clear: true,
           });
         }
-        root.writer(core.scope).revisionRestore(revision);
-        root.revisionRestore(revision);
+        root.writer(core.scope).revisionRestore(restored);
+        root.revisionRestore(restored);
       }
       if (timing) {
         timing.handlerMs = getTimerTime() - timingPhaseStartedAt;
@@ -502,7 +507,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
           localSchedules: scheduledJobs,
           idPaths: idPathsForArgs(fn, checked),
           functionName: options.pushCall.fn,
-          args: convexToJson(checked as Value),
+          args: jsonValue(checked),
           resultHash: await resultHash(
             store,
             fn,
@@ -649,6 +654,35 @@ async function revisionCurrent(
     ? { table, rowId, deleted: true }
     : { table, rowId, deleted: false, value: documentValue(current) };
 }
+
+// What the component's `rev` functions return, as their `returns` validators shape it.
+function revision(value: unknown): RevisionRestoreExpectation | undefined {
+  const fields = record(value);
+  const table = fields && text(fields.table);
+  const rowId = fields && text(fields.rowId);
+  if (fields === undefined || table === undefined || rowId === undefined) return undefined;
+  const deleted = fields.deleted === true;
+  return { table, rowId, deleted, ...(deleted ? {} : { value: plain(fields.value) }) };
+}
+
+function revisionSnapshots(value: unknown): MergeRevisionSnapshot[] {
+  if (!Array.isArray(value)) throw new Error("rev.restoreRead must return snapshots.");
+  return value.map((entry: unknown) => {
+    const fields = record(entry);
+    const field = fields && text(fields.field);
+    const hash = fields && text(fields.hash);
+    const kind = MERGE_KINDS.find((candidate) => candidate === fields?.kind);
+    if (!fields || field === undefined || hash === undefined || kind === undefined) {
+      throw new Error("rev.restoreRead returned a malformed snapshot.");
+    }
+    if (!(fields.bytes instanceof ArrayBuffer)) {
+      throw new Error("rev.restoreRead returned a malformed snapshot.");
+    }
+    return { field, kind, bytes: fields.bytes, hash };
+  });
+}
+
+const MERGE_KINDS: readonly MergeRevisionSnapshot["kind"][] = ["text", "count", "doc", "set"];
 
 function documentValue(document: Record<string, unknown>): Record<string, unknown> {
   const { _id, _creationTime, ...value } = document;

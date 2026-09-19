@@ -38,5 +38,6 @@ export function functionName(ref: FunctionReference): string {
   const local = localReferenceName(ref);
   if (local !== undefined) return local;
   if (typeof ref === "string") return ref;
-  return getFunctionName(ref as Parameters<typeof getFunctionName>[0]);
+  if ("kind" in ref) throw new Error("Expected a registered local function reference.");
+  return getFunctionName(ref);
 }
