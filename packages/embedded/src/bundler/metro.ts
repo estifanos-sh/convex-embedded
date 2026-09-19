@@ -45,12 +45,11 @@ type MetroResolveRequest = (
   platform: string | null,
 ) => unknown;
 
+// What this adapter reads from a Metro config. Metro's own types are not a dependency, so the
+// resolver it may already carry is only known to be a function here.
 interface MetroConfigShape {
   projectRoot?: string;
-  resolver?: {
-    resolveRequest?: MetroResolveRequest;
-    [key: string]: unknown;
-  };
+  resolver?: { resolveRequest?: unknown; [key: string]: unknown };
 }
 
 /**
@@ -125,7 +124,7 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
     [VIRTUAL_MODULE_ID, registryPath],
     [VIRTUAL_IDENTITY_MODULE_ID, identityPath],
   ]);
-  const previous = config.resolver?.resolveRequest;
+  const previous = installedResolver(config.resolver?.resolveRequest);
   const resolveMapped = (
     context: MetroResolverContext,
     moduleName: string,
@@ -165,6 +164,11 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
       resolveRequest,
     },
   };
+}
+
+/** A resolver Metro already carries, typed by the contract every Metro resolver honors. */
+function installedResolver(value: unknown): MetroResolveRequest | undefined {
+  return typeof value === "function" ? (value as MetroResolveRequest) : undefined;
 }
 
 function resolveSourceImport(

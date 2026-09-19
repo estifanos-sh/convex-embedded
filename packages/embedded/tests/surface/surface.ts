@@ -161,7 +161,7 @@ const ENTRYPOINTS = {
   vite: {
     class: "version-coupled tooling",
     signatures: [
-      'declare function convexEmbedded(options: ConvexEmbeddedPluginOptions): Array<VitePlugin | ReturnType<ConvexEmbeddedUnplugin["vite"]>>;',
+      "declare function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin[];",
     ],
   },
   "package.json": { class: "version-coupled tooling" },

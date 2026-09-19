@@ -1,5 +1,5 @@
 import { convexEmbeddedUnplugin } from "./unplugin";
-import type { ConvexEmbeddedPluginOptions, ConvexEmbeddedUnplugin } from "./unplugin";
+import type { ConvexEmbeddedPluginOptions } from "./unplugin";
 
 export type { ConvexEmbeddedPluginOptions };
 
@@ -25,11 +25,11 @@ type VitePlugin = {
  * Install the returned array in both the main Vite config and any worker graph
  * Vite creates for the client runtime.
  */
-export function convexEmbedded(
-  options: ConvexEmbeddedPluginOptions,
-): Array<VitePlugin | ReturnType<ConvexEmbeddedUnplugin["vite"]>> {
+export function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin[] {
   if (options.disabled) return [];
-  return [convexEmbeddedViteConfig(options), convexEmbeddedUnplugin.vite(options)];
+  // unplugin's Vite output is a Vite plugin; it declares its own copy of the plugin type.
+  const plugin: VitePlugin = convexEmbeddedUnplugin.vite(options) as VitePlugin;
+  return [convexEmbeddedViteConfig(options), plugin];
 }
 
 export default convexEmbedded;

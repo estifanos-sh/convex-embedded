@@ -18,7 +18,7 @@ export interface EmbeddedDevtoolsVitePlugin {
 }
 
 /** The TanStack panel's plugins and the sink; Vite flattens the nested list. */
-export type EmbeddedDevtoolsVitePlugins = readonly [
+export type EmbeddedDevtoolsVitePlugins = [
   panel: ReturnType<typeof devtools>,
   sink: EmbeddedDevtoolsVitePlugin,
 ];
