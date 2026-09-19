@@ -85,7 +85,7 @@ const cursorParse = (cursor: string): bigint => {
   return BigInt(cursor);
 };
 /** Every group placed at a multiple of this height asks the deployment to fold the field. */
-const FOLD_EVERY_HEIGHT = 16n;
+const FOLD_EVERY_HEIGHT = 32n;
 const MAX_WITNESS_TAIL = 256;
 const MAX_CHANGES = 1_024;
 const MAX_FILES = 1_024;
@@ -239,6 +239,15 @@ export const commit = mutation({
       }
     }
 
+    // The fields the effects address are independent of the replay checks, so their rows are
+    // read in the same round as the ledger rather than one round later, effect by effect.
+    const fields = new Map<string, Promise<MergeField | null>>();
+    if (request.kind === "apply") {
+      for (const effect of request.merge) {
+        const key = fieldKey(effect);
+        if (!fields.has(key)) fields.set(key, fieldRead(ctx, effect));
+      }
+    }
     const [, replayPrior, logicalPrior, token] = await Promise.all([
       replicaProgress(
         ctx,
@@ -253,6 +262,7 @@ export const commit = mutation({
         .query("replays")
         .withIndex("by_tokenhash", (q) => q.eq("tokenHash", request.tokenHash))
         .unique(),
+      ...fields.values(),
     ]);
     if (token && token.fingerprint !== request.fingerprint) {
       throw new ConvexError({
@@ -355,10 +365,11 @@ export const commit = mutation({
         { fieldId: DataModel["fields"]["document"]["_id"]; epoch: number }
       >();
       const ordinals = new Map<string, number>();
+      const created = new Map<string, MergeField>();
       for (const effect of request.merge) {
-        const fieldKey = `${effect.table}\u0000${effect.rowId}\u0000${effect.field}`;
-        const ordinal = ordinals.get(fieldKey) ?? 0;
-        ordinals.set(fieldKey, ordinal + 1);
+        const key = fieldKey(effect);
+        const ordinal = ordinals.get(key) ?? 0;
+        ordinals.set(key, ordinal + 1);
         const written = await mergeWrite(
           ctx,
           effect,
@@ -366,7 +377,9 @@ export const commit = mutation({
           engines,
           request.settlement,
           request.changes,
+          created.get(key) ?? (await fields.get(key)),
         );
+        created.set(key, written.field);
         if (written.fold)
           folds.set(written.fieldId, { fieldId: written.fieldId, epoch: written.epoch });
       }
@@ -1157,11 +1170,13 @@ async function recentTailRead(
         q.eq("fieldId", field._id).eq("epoch", field.epoch),
       )
       .order("desc");
-  const latest = await tail().first();
-  if (latest === null) return {};
+  // One read serves both the field's cursor and its window: the newest effect heads the page,
+  // and a quiet field's page costs the same as its head alone.
+  const newest = await tail().take(RECENT_TAIL_EFFECTS + 1);
+  const latest = newest[0];
+  if (latest === undefined) return {};
   const latestCursor = cursorWire(appliedCursor(latest));
   if (readTime() - latest._creationTime > RECENT_TAIL_ACTIVE_MS) return { latestCursor };
-  const newest = await tail().take(RECENT_TAIL_EFFECTS + 1);
   let window: MergePayload[] = [];
   let bytes = 0;
   let after: string | null = null;
@@ -1328,6 +1343,22 @@ async function mergeDetach(
   }
 }
 
+function fieldKey(effect: { table: string; rowId: string; field: string }): string {
+  return `${effect.table}\u0000${effect.rowId}\u0000${effect.field}`;
+}
+
+function fieldRead(
+  ctx: QueryCtx | MutationCtx,
+  effect: { table: string; rowId: string; field: string },
+): Promise<MergeField | null> {
+  return ctx.db
+    .query("fields")
+    .withIndex("by_table_and_rowid_and_field", (q) =>
+      q.eq("table", effect.table).eq("rowId", effect.rowId).eq("field", effect.field),
+    )
+    .unique();
+}
+
 async function mergeWrite(
   ctx: MutationCtx,
   effect: Infer<typeof mergeEffectValidator>,
@@ -1338,7 +1369,8 @@ async function mergeWrite(
     inserts: readonly { ordinal: number; table: string; id: string }[];
   },
   targets: readonly { table: string; rowId: string }[] = [],
-): Promise<{ fieldId: MergeField["_id"]; epoch: number; fold: boolean }> {
+  found?: MergeField | null,
+): Promise<{ fieldId: MergeField["_id"]; epoch: number; fold: boolean; field: MergeField }> {
   if (
     effect.effectId.length === 0 ||
     effect.payload.byteLength === 0 ||
@@ -1360,13 +1392,7 @@ async function mergeWrite(
   if (initialize && effect.actorId !== SEED_ACTOR) {
     throw new Error("merge initialization must use the reserved seed actor.");
   }
-  const found = await ctx.db
-    .query("fields")
-    .withIndex("by_table_and_rowid_and_field", (q) =>
-      q.eq("table", effect.table).eq("rowId", effect.rowId).eq("field", effect.field),
-    )
-    .unique();
-  let field = found;
+  let field = found === undefined ? await fieldRead(ctx, effect) : found;
   if (field && (field.kind !== effect.kind || field.detached)) {
     throw new Error("merge field kind or epoch does not match the active field.");
   }
@@ -1411,7 +1437,7 @@ async function mergeWrite(
     ) {
       throw new Error("merge effect ID was reused with different causal bytes.");
     }
-    return { fieldId: field._id, epoch: field.epoch, fold: false };
+    return { fieldId: field._id, epoch: field.epoch, fold: false, field };
   }
   if (!("frames" in placement)) throw placement.error;
   await ctx.db.insert("effects", {
@@ -1435,6 +1461,7 @@ async function mergeWrite(
     fieldId: field._id,
     epoch: field.epoch,
     fold: placement.frames.some((frame) => frame.height % FOLD_EVERY_HEIGHT === 0n),
+    field,
   };
 }
 
@@ -1690,19 +1717,16 @@ export const foldRead = internalQuery({
     const field = await ctx.db.get("fields", args.fieldId);
     if (!field || field.detached || field.epoch !== args.epoch) return null;
     const checkpoint = await readyCheckpointRead(ctx, field);
-    const folded = await fieldStateFold(ctx, field, {
-      chunks: MAX_VERIFY_CHECKPOINT_CHUNKS,
-      effects: MAX_VERIFY_EFFECTS,
-    });
+    const folded = await fieldStateFold(
+      ctx,
+      field,
+      { chunks: MAX_VERIFY_CHECKPOINT_CHUNKS, effects: MAX_VERIFY_EFFECTS },
+      foldDue,
+    );
     if (
       folded.bytes === null ||
       folded.through === undefined ||
-      folded.through === checkpoint?.throughCursor ||
-      !foldDue({
-        checkpointBytes: checkpoint?.bytes ?? 0,
-        tail: folded.tail,
-        tailBytes: folded.tailBytes,
-      })
+      folded.through === checkpoint?.throughCursor
     )
       return null;
     return {

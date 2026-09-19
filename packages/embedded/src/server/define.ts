@@ -463,7 +463,16 @@ function buildMutationBuilder<
           async (rows) => await ctx.runQuery(component.protocol.materialize, { rows }),
           disclosure,
         );
-        const metadata = await ctx.meta.getFunctionMetadata();
+        // Each of these is a round trip to the host; a replay needs all three, so they travel
+        // together.
+        const [metadata, identity, requestMetadata] =
+          replay === undefined
+            ? [await ctx.meta.getFunctionMetadata(), null, undefined]
+            : await Promise.all([
+                ctx.meta.getFunctionMetadata(),
+                identityAttribute(ctx),
+                ctx.meta.getRequestMetadata(),
+              ]);
         const functionName = metadata.name;
         if (metadata.visibility !== "public") {
           capture.rejectHostedMerge();
@@ -472,8 +481,7 @@ function buildMutationBuilder<
             authoredArgs,
           );
         }
-        const identity = await identityAttribute(ctx);
-        if (replay === undefined) {
+        if (replay === undefined || requestMetadata === undefined) {
           capture.rejectHostedMerge();
           return await definition.handler(
             hostedIntentCtx(ctx, capture.db, tableNames, placements, manifest),
@@ -485,13 +493,14 @@ function buildMutationBuilder<
         assertWireAfterImages(replay.afterImages, placements);
         const runtime = currentRuntime(replay.runtime);
         const { fingerprint, logicalFingerprint, tokenHash } = await replayHashes(
-          ctx,
+          requestMetadata.requestId,
           functionName,
           authoredArgs,
           replay,
         );
         const witnessState = await inspectWitnesses(
           ctx,
+          capture,
           tableNames,
           mergeFields,
           replay.reads,
@@ -1324,8 +1333,9 @@ function buildPush(
         assertReplicaId(args.replicaId);
         const identity = await identityAttribute(ctx);
         const { kind: _kind, functionName, args: authoredArgs, ...replay } = args;
+        const { requestId } = await ctx.meta.getRequestMetadata();
         const { fingerprint, logicalFingerprint, tokenHash } = await replayHashes(
-          ctx,
+          requestId,
           functionName,
           authoredArgs,
           replay,
@@ -1530,6 +1540,12 @@ class WriteCapture implements Projection {
   >();
   private readonly materialized = new Map<string, GenericDocument>();
   private readonly restoreGrants = new Map<string, RevisionExpectation>();
+  /**
+   * Rows read in this transaction, by table and id. One replay reads the same row for its
+   * witness, its handler, its merge write, and its change set; each read is a database round
+   * trip, so a row is read once and dropped when this capture writes it.
+   */
+  private readonly rows = new Map<string, GenericDocument | null>();
   private hostedOnly = false;
   readonly db: CapturedWriter;
 
@@ -1596,7 +1612,7 @@ class WriteCapture implements Projection {
       | { op: "del"; table: string; rowId: string; contentHash: string }
     > = [];
     for (const touched of this.touched.values()) {
-      const current = await row(this.real, touched.table, touched.id);
+      const current = await this.known(touched.table, touched.id);
       if (current === null) {
         if (touched.inserted) continue;
         changes.push({
@@ -1644,7 +1660,7 @@ class WriteCapture implements Projection {
     for (const touched of this.touched.values()) {
       const paths = this.storageIdPaths.get(touched.table);
       if (!paths) continue;
-      const after = await row(this.real, touched.table, touched.id);
+      const after = await this.known(touched.table, touched.id);
       const diff = diffStorageIds(
         readStorageIds(touched.before, paths),
         readStorageIds(after, paths),
@@ -1681,6 +1697,7 @@ class WriteCapture implements Projection {
     this.assertReplicatedWrite(table, value);
     await this.track(table, id, true);
     await this.real.patch(table, id, this.plainValue(table, value));
+    this.rows.delete(`${table}\u0000${id}`);
   }
 
   async replace(table: string, id: GenericId<string>, value: GenericDocument): Promise<void> {
@@ -1692,8 +1709,9 @@ class WriteCapture implements Projection {
     await this.track(table, id, true);
     const replaced = restore
       ? value
-      : this.withPreservedRemoteMerge(table, value, await this.real.get(table, id));
+      : this.withPreservedRemoteMerge(table, value, await this.row(table, id));
     await this.real.replace(table, id, this.plainValue(table, replaced));
+    this.rows.delete(`${table}\u0000${id}`);
     if (restore) this.restoreGrants.delete(`${table}\u0000${id}`);
   }
 
@@ -1701,11 +1719,28 @@ class WriteCapture implements Projection {
     const restore = this.revisionRestores("delete", table, id, undefined);
     await this.track(table, id, true);
     await this.real.delete(table, id);
+    this.rows.delete(`${table}\u0000${id}`);
     if (restore) this.restoreGrants.delete(`${table}\u0000${id}`);
   }
 
   async read(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
-    return this.project(table, await this.real.get(table, id));
+    return this.project(table, await this.row(table, id));
+  }
+
+  /** The row as the deployment holds it, read once per transaction until this capture writes it. */
+  async row(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
+    const key = `${table}\u0000${id}`;
+    const cached = this.rows.get(key);
+    if (cached !== undefined) return cached === null ? null : structuredClone(cached);
+    const current = await this.real.get(table, id);
+    this.rows.set(key, current);
+    return current === null ? null : structuredClone(current);
+  }
+
+  /** `row` for an id that arrived on the wire and may not name a document. */
+  async known(table: string, id: string): Promise<GenericDocument | null> {
+    const found = this.real.normalizeId(table, id);
+    return found === null ? null : this.row(table, found);
   }
 
   query(table: string): ProjectedQuery {
@@ -1839,7 +1874,7 @@ class WriteCapture implements Projection {
       if (plain) existing.plain = true;
       return;
     }
-    const before = await row(this.real, table, id);
+    const before = await this.known(table, id);
     this.touched.set(key, { table, id, inserted: false, before, plain });
   }
 
@@ -2457,6 +2492,7 @@ function bytesEqual(left: ArrayBuffer, right: ArrayBuffer): boolean {
 
 async function inspectWitnesses(
   ctx: GenericMutationCtx<GenericDataModel>,
+  capture: WriteCapture,
   tableNames: string[],
   mergeFields: Map<string, Map<string, MergeKind>>,
   witnesses: ReadWitness[],
@@ -2509,7 +2545,7 @@ async function inspectWitnesses(
         message: "Point witness contains an invalid app-row address.",
       });
     }
-    const serverCurrent = await row(ctx.db, witness.table, witness.rowId);
+    const serverCurrent = await capture.known(witness.table, witness.rowId);
     const current =
       serverCurrent === null ? null : projectWireDoc(placements, witness.table, serverCurrent);
     const currentHash = await hashDocument(current, mergeFields.get(witness.table)?.keys());
@@ -2772,12 +2808,11 @@ function carriedSettlement(carrier: Record<string, unknown>): Settlement | undef
  * push that forwards to it share the request, so both derive the same token.
  */
 async function replayHashes(
-  ctx: { meta: { getRequestMetadata(): Promise<{ requestId: string }> } },
+  requestId: string,
   functionName: string,
   args: Record<string, unknown>,
   replay: ReplayRequest,
 ): Promise<{ fingerprint: string; logicalFingerprint: string; tokenHash: string }> {
-  const { requestId } = await ctx.meta.getRequestMetadata();
   const [fingerprint, logicalFingerprint, tokenHash] = await Promise.all([
     hashValue({
       functionName,

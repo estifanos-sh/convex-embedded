@@ -2576,7 +2576,7 @@ describe("merge fold", () => {
     };
     const actor = "00000000000000000000000000000042";
     let context: Array<{ actorId: string; counter: bigint; height: bigint }> = [];
-    for (let counter = 0n; counter < 16n; counter += 1n) {
+    for (let counter = 0n; counter < 32n; counter += 1n) {
       store.beginCommit();
       await fn.invoke(commit, ctx, {
         request: {
