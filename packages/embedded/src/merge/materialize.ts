@@ -14,11 +14,11 @@ import {
   observeSequence,
   observeSet,
   observeTree,
+  type Observation,
 } from "./observe.js";
 import {
   activeContainers,
   deriveCoverage,
-  field,
   referencesAreActive,
   scoped,
   type Scenario,
@@ -34,7 +34,7 @@ import { observeText } from "./text.js";
 export const materialize = (
   scenario: Scenario,
   delivery: readonly string[],
-): Record<string, unknown> => {
+): Record<string, Observation> => {
   const coverage = deriveCoverage(scenario);
   const delivered = visibleOperations(
     { epoch: scenario.epoch, groups: scenario.groups },
@@ -48,15 +48,14 @@ export const materialize = (
   const kinds = new Map<string, ContainerKind>(
     scenario.containers.map((container) => [container.id, container.kind]),
   );
-  for (const item of delivered) {
-    if (item.operation.type !== "containerCreate") continue;
-    if (active.has(item.operation.id)) {
-      kinds.set(item.operation.id, field<ContainerKind>(item.operation, "kind"));
+  for (const { operation } of delivered) {
+    if (operation.type === "containerCreate" && active.has(operation.id)) {
+      kinds.set(operation.id, operation.kind);
     }
   }
 
   const operations = delivered.filter((item) => referencesAreActive(item.operation, active));
-  const output: Record<string, unknown> = {};
+  const output: Record<string, Observation> = {};
   for (const [id, kind] of kinds) {
     if (!active.has(id)) continue;
     const own = scoped(operations, id);

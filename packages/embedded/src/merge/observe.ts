@@ -7,37 +7,61 @@
  */
 
 import { compareBytes } from "./identity.js";
-import { comparePriority, type MergeScalar, type Located } from "./engine.js";
-import { field, maxByPriority, retractedIds, scalarKey, type Coverage } from "./state.js";
-import { buildTree } from "./tree.js";
+import { comparePriority, type MergeScalar, type Located, type OperationOf } from "./engine.js";
+import { mapAssigns, maxByPriority, retractedIds, scalarKey, type Coverage } from "./state.js";
+import { buildTree, type TreeNode } from "./tree.js";
 
 const encoder = new TextEncoder();
 
 const byBytes = (left: string, right: string): number =>
   compareBytes(encoder.encode(left), encoder.encode(right));
 
-export const observeRegister = (operations: readonly Located[]): unknown => {
-  const winner = maxByPriority(operations.filter((i) => i.operation.type === "registerAssign"));
+export type Entry = { readonly key: string; readonly value: MergeScalar };
+export type Element = { readonly id: string; readonly value: MergeScalar };
+export type Mark = { readonly item: string; readonly key: string; readonly value: MergeScalar };
+
+/** One container's materialized state, in the spelling the corpus and the projection read. */
+export type Observation =
+  | { readonly kind: "register"; readonly assigned: false }
+  | { readonly kind: "register"; readonly assigned: true; readonly value: MergeScalar }
+  | { readonly kind: "count"; readonly value: string }
+  | { readonly kind: "set"; readonly values: readonly MergeScalar[] }
+  | { readonly kind: "map"; readonly entries: readonly Entry[] }
+  | { readonly kind: "sequence"; readonly elements: readonly Element[] }
+  | {
+      readonly kind: "text";
+      readonly text: string;
+      readonly scalars: readonly string[];
+      readonly marks: readonly Mark[];
+    }
+  | { readonly kind: "tree"; readonly roots: readonly TreeNode<MergeScalar>[] };
+
+export const observeRegister = (operations: readonly Located[]): Observation => {
+  const winner = maxByPriority(
+    operations.flatMap((item) =>
+      item.operation.type === "registerAssign" ? [{ ...item, operation: item.operation }] : [],
+    ),
+  );
   return winner === undefined
     ? { kind: "register", assigned: false }
-    : { kind: "register", assigned: true, value: field(winner.operation, "value") };
+    : { kind: "register", assigned: true, value: winner.operation.value };
 };
 
-export const observeCount = (operations: readonly Located[]): unknown => {
+export const observeCount = (operations: readonly Located[]): Observation => {
   let value = 0n;
   for (const { operation } of operations) {
-    if (operation.type === "countAdd") value += BigInt(field<string>(operation, "delta"));
+    if (operation.type === "countAdd") value += BigInt(operation.delta);
   }
   // Exact: a count is a sum of signed integers, never a float, so it has no rounding to disagree on.
   return { kind: "count", value: value.toString() };
 };
 
-export const observeSet = (operations: readonly Located[], coverage: Coverage): unknown => {
+export const observeSet = (operations: readonly Located[], coverage: Coverage): Observation => {
   const retracted = retractedIds(operations, coverage);
   const byValue = new Map<string, MergeScalar>();
   for (const { operation } of operations) {
     if (operation.type !== "setAdd" || retracted.has(operation.id)) continue;
-    byValue.set(scalarKey(field<MergeScalar>(operation, "value")), field(operation, "value"));
+    byValue.set(scalarKey(operation.value), operation.value);
   }
   return {
     kind: "set",
@@ -45,22 +69,30 @@ export const observeSet = (operations: readonly Located[], coverage: Coverage): 
   };
 };
 
-export const observeMap = (operations: readonly Located[], coverage: Coverage): unknown => {
+export const observeMap = (operations: readonly Located[], coverage: Coverage): Observation => {
   const retracted = retractedIds(operations, coverage);
-  const assigns = operations.filter((i) => i.operation.type === "mapAssign");
-  const keys = [...new Set(assigns.map((i) => field<string>(i.operation, "key")))].sort(byBytes);
-  const entries = keys.flatMap((key) => {
+  const assigns = mapAssigns(operations);
+  const keys = [...new Set(assigns.map(({ operation }) => operation.key))].sort(byBytes);
+  const entries = keys.flatMap((key): Entry[] => {
     const winner = maxByPriority(
-      assigns.filter(
-        (i) => field<string>(i.operation, "key") === key && !retracted.has(i.operation.id),
-      ),
+      assigns.filter(({ operation }) => operation.key === key && !retracted.has(operation.id)),
     );
-    return winner === undefined ? [] : [{ key, value: field(winner.operation, "value") }];
+    return winner === undefined ? [] : [{ key, value: winner.operation.value }];
   });
   return { kind: "map", entries };
 };
 
-type Placement = Located & { readonly anchor: string | null; readonly item: string };
+type Placement = Located<OperationOf<"sequenceInsert" | "sequenceMove">> & {
+  readonly anchor: string | null;
+  readonly item: string;
+};
+
+/** A value a placement walk names is one its own insert recorded; anything else is a walk bug. */
+const valueOf = (values: ReadonlyMap<string, MergeScalar>, id: string): MergeScalar => {
+  const value = values.get(id);
+  if (value === undefined) throw new Error(`no value was inserted for ${id}`);
+  return value;
+};
 
 /**
  * Depth-first from the absent anchor, siblings in descending priority.
@@ -135,13 +167,15 @@ export const sequenceState = (
   const retracted = new Set<string>();
   for (const item of operations) {
     const { operation } = item;
-    const elementId = field<string>(operation, "elementId");
-    if (operation.type === "sequenceInsert") {
-      values.set(elementId, field(operation, "value"));
-      placements.push({ ...item, anchor: field(operation, "afterPositionId"), item: elementId });
-    } else if (operation.type === "sequenceMove") {
-      placements.push({ ...item, anchor: field(operation, "afterPositionId"), item: elementId });
-    } else if (operation.type === "sequenceRetract") retracted.add(elementId);
+    if (operation.type === "sequenceInsert") values.set(operation.elementId, operation.value);
+    if (operation.type === "sequenceInsert" || operation.type === "sequenceMove") {
+      placements.push({
+        ...item,
+        operation,
+        anchor: operation.afterPositionId,
+        item: operation.elementId,
+      });
+    } else if (operation.type === "sequenceRetract") retracted.add(operation.elementId);
   }
   const winners = new Map<string, Placement>();
   for (const placement of placements) {
@@ -154,13 +188,13 @@ export const sequenceState = (
   return { values, placements, winners, retracted };
 };
 
-export const observeSequence = (operations: readonly Located[]): unknown => {
+export const observeSequence = (operations: readonly Located[]): Observation => {
   const { values, placements, winners, retracted } = sequenceState(operations);
   return {
     kind: "sequence",
     elements: placementOrder(placements, winners, retracted).map((id) => ({
       id,
-      value: values.get(id),
+      value: valueOf(values, id),
     })),
   };
 };
@@ -168,7 +202,10 @@ export const observeSequence = (operations: readonly Located[]): unknown => {
 export { placementOrder, placementWalk, byBytes };
 export type { Placement };
 
-type TreePlacement = Located & { readonly node: string; readonly parent: string | null };
+type TreePlacement = Located<OperationOf<"treeInsert" | "treeMove">> & {
+  readonly node: string;
+  readonly parent: string | null;
+};
 
 /**
  * A tree, with cycles broken by demoting the lowest-priority placement in the cycle.
@@ -200,13 +237,12 @@ export const treeState = (
   const retracted = new Set<string>();
   for (const item of operations) {
     const { operation } = item;
-    const node = field<string>(operation, "nodeId");
-    if (operation.type === "treeInsert") values.set(node, field(operation, "value"));
+    if (operation.type === "treeInsert") values.set(operation.nodeId, operation.value);
     if (operation.type === "treeInsert" || operation.type === "treeMove") {
-      const bucket = candidates.get(node) ?? [];
-      bucket.push({ ...item, node, parent: field(operation, "parentNodeId") });
-      candidates.set(node, bucket);
-    } else if (operation.type === "treeRetract") retracted.add(node);
+      const bucket = candidates.get(operation.nodeId) ?? [];
+      bucket.push({ ...item, operation, node: operation.nodeId, parent: operation.parentNodeId });
+      candidates.set(operation.nodeId, bucket);
+    } else if (operation.type === "treeRetract") retracted.add(operation.nodeId);
   }
   for (const bucket of candidates.values()) {
     bucket.sort((left, right) => comparePriority(right.priority, left.priority));
@@ -235,14 +271,18 @@ export const treeState = (
       if (cycle !== undefined) break;
     }
     if (cycle === undefined) break;
-    const members = cycle
-      .map((node) => ({ node, placement: selected(node) }))
-      .filter(
-        (item): item is { node: string; placement: TreePlacement } => item.placement !== undefined,
-      );
-    const loser = members.reduce((left, right) =>
-      comparePriority(left.placement.priority, right.placement.priority) <= 0 ? left : right,
-    );
+    let loser: { node: string; placement: TreePlacement } | undefined;
+    for (const node of cycle) {
+      const placement = selected(node);
+      if (placement === undefined) continue;
+      if (
+        loser === undefined ||
+        comparePriority(loser.placement.priority, placement.priority) > 0
+      ) {
+        loser = { node, placement };
+      }
+    }
+    if (loser === undefined) break;
     selectedIndex.set(loser.node, (selectedIndex.get(loser.node) ?? 0) + 1);
   }
 
@@ -254,7 +294,7 @@ export const treeState = (
     for (const bucket of candidates.values()) {
       for (const placement of bucket) {
         if (placement.parent !== parent) continue;
-        const anchor = field<string | null>(placement.operation, "afterPositionId");
+        const anchor = placement.operation.afterPositionId;
         const list = byAnchor.get(anchor) ?? [];
         list.push(placement);
         byAnchor.set(anchor, list);
@@ -313,7 +353,7 @@ export const treeState = (
   };
 };
 
-export const observeTree = (operations: readonly Located[]): unknown => {
+export const observeTree = (operations: readonly Located[]): Observation => {
   const { values, orderChildren, hidden } = treeState(operations);
   const roots = orderChildren(null).filter((node) => !hidden(node));
   return {
@@ -322,7 +362,7 @@ export const observeTree = (operations: readonly Located[]): unknown => {
       roots,
       (node) => node,
       (node) => orderChildren(node).filter((child) => !hidden(child)),
-      (node) => values.get(node),
+      (node) => valueOf(values, node),
     ),
   };
 };

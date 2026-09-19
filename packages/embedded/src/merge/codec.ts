@@ -40,15 +40,6 @@ export type GroupPreludeResult =
   | ({ readonly status: "valid" } & GroupPrelude)
   | { readonly status: "rejected"; readonly code: GroupPreludeRejection };
 
-const readU32 = (bytes: Uint8Array, at: number): number =>
-  ((bytes[at]! << 24) >>> 0) + (bytes[at + 1]! << 16) + (bytes[at + 2]! << 8) + bytes[at + 3]!;
-
-const readU64 = (bytes: Uint8Array, at: number): bigint => {
-  let value = 0n;
-  for (let index = at; index < at + 8; index += 1) value = (value << 8n) | BigInt(bytes[index]!);
-  return value;
-};
-
 const rejected = (code: GroupPreludeRejection): GroupPreludeResult => ({
   status: "rejected",
   code,
@@ -83,12 +74,13 @@ export function decodeGroupPrelude(
 
   // Length is judged only once the whole prelude is present, so incomplete bytes are reported as
   // the truncation they are rather than as a length the sender never finished stating.
-  const declaredBytes = readU32(bytes, 0);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const declaredBytes = view.getUint32(0);
   if (declaredBytes < GROUP_PRELUDE_BYTES || declaredBytes !== enclosingFrameBytes) {
     return rejected("declaredLengthMismatch");
   }
 
-  const operationCount = (bytes[CONTEXT_ROOT_END]! << 8) + bytes[CONTEXT_ROOT_END + 1]!;
+  const operationCount = view.getUint16(CONTEXT_ROOT_END);
   if (operationCount === 0) return rejected("emptyGroup");
   if (operationCount > MAX_OPERATIONS) return rejected("limitExceeded");
 
@@ -96,7 +88,7 @@ export function decodeGroupPrelude(
     status: "valid",
     declaredBytes,
     groupIdHex: hex(groupId),
-    epoch: readU64(bytes, GROUP_ID_END).toString(10),
+    epoch: view.getBigUint64(GROUP_ID_END).toString(10),
     authorContextRootHex: hex(bytes.subarray(EPOCH_END, CONTEXT_ROOT_END)),
     operationCount,
   };

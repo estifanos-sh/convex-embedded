@@ -3,13 +3,14 @@ import { readFileSync } from "node:fs";
 import { convexToJson } from "convex/values";
 import { describe, expect, test } from "vitest";
 
+import type { Group, MergeScalar, Operation } from "../../../src/merge/engine.js";
 import { materialize } from "../../../src/merge/materialize.js";
-import { projectContainer } from "../../../src/merge/project";
+import { projectContainer, type ObservationTable } from "../../../src/merge/project";
 import { type Scenario } from "../../../src/merge/state.js";
 import { Refusal } from "../../../src/merge/value";
 import { StoreAdapter, type StoreBinding } from "../../../src/storage/binding.js";
 
-const reference = (id: string, kind: "text" | "count" | "map" = "text") => ({
+const reference = (id: string, kind: "text" | "count" | "map" = "text"): MergeScalar => ({
   type: "container",
   containerId: id,
   kind,
@@ -27,7 +28,7 @@ const codeOf = (run: () => unknown): string => {
 
 describe("observation projection", () => {
   test("resolves a reference from the observation of the container it names", () => {
-    const table = {
+    const table: ObservationTable = {
       "": {
         kind: "map",
         entries: [
@@ -54,7 +55,7 @@ describe("observation projection", () => {
   });
 
   test("reads a register through the same walk, and an unassigned one as null", () => {
-    const table = {
+    const table: ObservationTable = {
       "": { kind: "register", assigned: true, value: reference("a:1:0") },
       "a:1:0": { kind: "register", assigned: false },
     };
@@ -62,12 +63,14 @@ describe("observation projection", () => {
   });
 
   test("refuses a reference to a container the table does not hold", () => {
-    const table = { "": { kind: "map", entries: [{ key: "b", value: reference("gone") }] } };
+    const table: ObservationTable = {
+      "": { kind: "map", entries: [{ key: "b", value: reference("gone") }] },
+    };
     expect(codeOf(() => projectContainer(table, ""))).toBe("unknownReference");
   });
 
   test("refuses a cycle rather than walking it to the depth bound", () => {
-    const table = {
+    const table: ObservationTable = {
       "": { kind: "map", entries: [{ key: "a", value: reference("a:1:0", "map") }] },
       "a:1:0": { kind: "map", entries: [{ key: "back", value: reference("", "map") }] },
     };
@@ -76,7 +79,7 @@ describe("observation projection", () => {
 
   test("refuses nesting past the owner-path bound of sixty-four", () => {
     const id = (level: number) => `a:1:${level}`;
-    const table: Record<string, unknown> = {
+    const table: Record<string, ObservationTable[string]> = {
       "": { kind: "map", entries: [{ key: "next", value: reference(id(0), "map") }] },
     };
     for (let level = 0; level < 70; level += 1) {
@@ -142,12 +145,12 @@ const treeScenario = (
 ): Scenario & {
   readonly deliveries: readonly string[][];
 } => {
-  const groups = [];
+  const groups: Group[] = [];
   let parentNodeId: string | null = null;
   for (let offset = 0; offset < depth; offset += operationsPerGroup) {
     const counter = Math.floor(offset / operationsPerGroup) + 1;
     const groupId = `generated:${counter}`;
-    const operations = [];
+    const operations: Operation[] = [];
     for (let ordinal = 0; ordinal < Math.min(operationsPerGroup, depth - offset); ordinal += 1) {
       const id = `${groupId}:${ordinal}`;
       operations.push({

@@ -147,8 +147,8 @@ describe("what the corpus exercises", () => {
       }
     }
     expect([...operations].sort()).toEqual([...OPERATION_TYPES].sort());
-    // The corpus spells a value by its canonical domain rather than its runtime
-    // representation, so `integer` and `float` here are `bigint` and `number`.
+    // The corpus spells a value by its canonical domain, which the readable model shares: the
+    // wire's `bigint` and `number` become `integer` and `float` once decoded.
     expect([...values].sort()).toEqual(
       [
         "array",

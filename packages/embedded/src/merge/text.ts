@@ -6,9 +6,18 @@
  * decision is made against the topology that author could see, never the one that exists now.
  */
 
-import { comparePriority, ordinal, visibleOperations, type Group, type Located } from "./engine.js";
-import { field, type Scenario } from "./state.js";
-import { byBytes } from "./observe.js";
+import {
+  comparePriority,
+  ordinal,
+  visibleOperations,
+  type Group,
+  type Located,
+  type OperationOf,
+} from "./engine.js";
+import { type Scenario } from "./state.js";
+import { byBytes, type Mark, type Observation } from "./observe.js";
+
+type TextMark = Located<OperationOf<"textMarkAssign" | "textMarkRetract">>;
 
 type Scalar = {
   readonly id: string;
@@ -24,9 +33,9 @@ export const textTopology = (operations: readonly Located[]): Scalar[] => {
   const scalars: Scalar[] = [];
   for (const item of operations) {
     if (item.operation.type !== "textInsert") continue;
-    let after = field<string | null>(item.operation, "afterScalarId");
+    let after = item.operation.afterScalarId;
     let offset = 0;
-    for (const value of field<string>(item.operation, "text")) {
+    for (const value of item.operation.text) {
       const id = `${item.operation.id}/${offset}`;
       scalars.push({
         id,
@@ -64,8 +73,7 @@ const transitiveDependencies = (scenario: Scenario, group: Group): Set<string> =
   const definitions = new Map(scenario.groups.map((candidate) => [candidate.id, candidate]));
   const result = new Set<string>();
   const pending = [...group.dependencyGroupIds];
-  while (pending.length > 0) {
-    const id = pending.pop()!;
+  for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
     if (result.has(id)) continue;
     result.add(id);
     pending.push(...(definitions.get(id)?.dependencyGroupIds ?? []));
@@ -100,11 +108,11 @@ export const authorView = (scenario: Scenario, source: Located): Located[] => {
  */
 export const markCoversScalar = (
   scenario: Scenario,
-  mark: Located,
+  mark: TextMark,
   scalar: Scalar,
   topology: readonly Scalar[],
 ): boolean => {
-  const scalarIds = field<readonly string[]>(mark.operation, "scalarIds");
+  const { scalarIds, affinity } = mark.operation;
   if (new Set(scalarIds).has(scalar.id)) return true;
 
   const authorOperations = authorView(scenario, mark);
@@ -120,19 +128,22 @@ export const markCoversScalar = (
 
   const authorRetracted = new Set(
     authorOperations.flatMap(({ operation }) =>
-      operation.type === "textRetract" ? field<string[]>(operation, "scalarIds") : [],
+      operation.type === "textRetract" ? operation.scalarIds : [],
     ),
   );
   const authorVisible = authorTopology.filter(({ id }) => !authorRetracted.has(id));
   const first = authorVisible.findIndex(({ id }) => id === scalarIds[0]);
-  const last = authorVisible.findIndex(({ id }) => id === scalarIds[scalarIds.length - 1]);
-  if (first < 0 || last < first) throw new Error(`invalid text mark range ${mark.operation.id}`);
+  const last = authorVisible.findIndex(({ id }) => id === scalarIds.at(-1));
+  const firstScalar = authorVisible[first];
+  const lastScalar = authorVisible[last];
+  if (firstScalar === undefined || lastScalar === undefined || last < first) {
+    throw new Error(`invalid text mark range ${mark.operation.id}`);
+  }
 
-  const affinity = field<{ start: string; end: string }>(mark.operation, "affinity");
   const before = affinity.start === "expand" ? authorVisible[first - 1]?.id : undefined;
   const after = affinity.end === "expand" ? authorVisible[last + 1]?.id : undefined;
-  const startAnchor = affinity.start === "fixed" ? authorVisible[first]!.id : before;
-  const endAnchor = affinity.end === "fixed" ? authorVisible[last]!.id : after;
+  const startAnchor = affinity.start === "fixed" ? firstScalar.id : before;
+  const endAnchor = affinity.end === "fixed" ? lastScalar.id : after;
   const index = topology.findIndex(({ id }) => id === scalar.id);
   const startIndex =
     affinity.start === "fixed"
@@ -153,12 +164,12 @@ export const observeText = (
   scenario: Scenario,
   all: readonly Located[],
   visible: readonly Located[],
-): unknown => {
+): Observation => {
   // Ordered over every scalar, including hidden ones: they still anchor what came after them.
   const topology = textTopology(all);
   const retracted = new Set(
     visible.flatMap(({ operation }) =>
-      operation.type === "textRetract" ? field<string[]>(operation, "scalarIds") : [],
+      operation.type === "textRetract" ? operation.scalarIds : [],
     ),
   );
   const contributors = new Set(visible.map(({ group }) => group.id));
@@ -166,18 +177,17 @@ export const observeText = (
     ({ id, contributor }) => contributors.has(contributor) && !retracted.has(id),
   );
 
-  const winners = new Map<string, Map<string, Located>>();
+  const winners = new Map<string, Map<string, TextMark>>();
   for (const item of visible) {
-    if (item.operation.type !== "textMarkAssign" && item.operation.type !== "textMarkRetract") {
-      continue;
-    }
+    const { operation } = item;
+    if (operation.type !== "textMarkAssign" && operation.type !== "textMarkRetract") continue;
+    const mark = { ...item, operation };
     for (const scalar of topology) {
-      if (!markCoversScalar(scenario, item, scalar, topology)) continue;
-      const keys = winners.get(scalar.id) ?? new Map<string, Located>();
-      const key = field<string>(item.operation, "key");
-      const previous = keys.get(key);
-      if (previous === undefined || comparePriority(previous.priority, item.priority) < 0) {
-        keys.set(key, item);
+      if (!markCoversScalar(scenario, mark, scalar, topology)) continue;
+      const keys = winners.get(scalar.id) ?? new Map<string, TextMark>();
+      const previous = keys.get(operation.key);
+      if (previous === undefined || comparePriority(previous.priority, mark.priority) < 0) {
+        keys.set(operation.key, mark);
       }
       winners.set(scalar.id, keys);
     }
@@ -186,10 +196,8 @@ export const observeText = (
   const shownIds = new Set(shown.map(({ id }) => id));
   const marks = [...winners.entries()]
     .flatMap(([scalar, keys]) =>
-      [...keys.entries()].flatMap(([key, item]) =>
-        item.operation.type === "textMarkAssign"
-          ? [{ item: scalar, key, value: field(item.operation, "value") }]
-          : [],
+      [...keys.entries()].flatMap(([key, { operation }]): Mark[] =>
+        operation.type === "textMarkAssign" ? [{ item: scalar, key, value: operation.value }] : [],
       ),
     )
     .filter(({ item }) => shownIds.has(item))

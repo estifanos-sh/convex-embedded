@@ -87,8 +87,10 @@ describe("one complete group frame", () => {
   });
 });
 
-const ownerOf = (operation: Operation): string =>
-  (operation["owner"] as { readonly operationId: string }).operationId;
+const ownerOf = (operation: Operation): string => {
+  if (operation.type !== "containerCreate") throw new Error(`${operation.type} owns nothing`);
+  return operation.owner.operationId;
+};
 
 describe("the container owner a frame does not carry", () => {
   for (const vector of corpus.semanticCases) {

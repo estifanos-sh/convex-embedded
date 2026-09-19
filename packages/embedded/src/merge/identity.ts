@@ -38,9 +38,10 @@ export const concat = (...parts: readonly Uint8Array[]): Uint8Array => {
 };
 
 export const compareBytes = (left: Uint8Array, right: Uint8Array): number => {
-  const shared = Math.min(left.length, right.length);
-  for (let index = 0; index < shared; index += 1) {
-    if (left[index] !== right[index]) return left[index]! - right[index]!;
+  for (const [index, byte] of left.entries()) {
+    const other = right[index];
+    if (other === undefined) break;
+    if (byte !== other) return byte - other;
   }
   return left.length - right.length;
 };

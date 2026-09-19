@@ -12,7 +12,7 @@
  */
 
 import * as domain from "./domain.js";
-import { concat, hex, IdentityError, ACTOR_BYTES } from "./identity.js";
+import { ACTOR_BYTES, compareBytes, concat, hex, IdentityError } from "./identity.js";
 import { sha256Sync } from "./hash.js";
 
 const DEPTH = ACTOR_BYTES * 8;
@@ -35,36 +35,31 @@ export type ClockEntry = {
 
 type Node = { readonly hash: Uint8Array; readonly max: bigint };
 
-const bit = (actor: Uint8Array, depth: number): number =>
-  (actor[depth >> 3]! >> (7 - (depth & 7))) & 1;
-
-const compareActor = (left: Uint8Array, right: Uint8Array): number => {
-  for (let index = 0; index < ACTOR_BYTES; index += 1) {
-    if (left[index] !== right[index]) return left[index]! - right[index]!;
-  }
-  return 0;
+const bit = (actor: Uint8Array, depth: number): number => {
+  const byte = actor[depth >> 3];
+  if (byte === undefined) throw new IdentityError("invalidLength");
+  return (byte >> (7 - (depth & 7))) & 1;
 };
 
 /**
  * One hash per depth, and only 129 of them, because an empty subtree's contents are known: it has
  * none. Depth is hashed in so an empty subtree at one level cannot be substituted for another.
  */
-let emptyHashes: Uint8Array[] | undefined;
+const emptyHashes = new Map<number, Uint8Array>();
 const emptyHash = (depth: number): Uint8Array => {
-  if (emptyHashes === undefined) {
-    emptyHashes = [];
-    for (let level = 0; level <= DEPTH; level += 1) {
-      emptyHashes.push(sha256Sync(Uint8Array.of(2, level)));
-    }
+  let hash = emptyHashes.get(depth);
+  if (hash === undefined) {
+    hash = sha256Sync(Uint8Array.of(2, depth));
+    emptyHashes.set(depth, hash);
   }
-  return emptyHashes[depth]!;
+  return hash;
 };
 
-const trie = (entries: readonly ClockEntry[], depth: number, start: number, end: number): Node => {
-  if (start === end) return { hash: emptyHash(depth), max: 0n };
+const trie = (entries: readonly ClockEntry[], depth: number): Node => {
+  const [entry] = entries;
+  if (entry === undefined) return { hash: emptyHash(depth), max: 0n };
   if (depth === DEPTH) {
-    if (end - start !== 1) throw new IdentityError("nonCanonicalText");
-    const entry = entries[start]!;
+    if (entries.length !== 1) throw new IdentityError("nonCanonicalText");
     return {
       hash: sha256Sync(
         concat(Uint8Array.of(0), entry.actor, u64(entry.counter), u64(entry.height)),
@@ -72,11 +67,11 @@ const trie = (entries: readonly ClockEntry[], depth: number, start: number, end:
       max: entry.height,
     };
   }
-  // Entries are sorted by actor bytes, so one scan splits this depth's zero and one halves.
-  let split = start;
-  while (split < end && bit(entries[split]!.actor, depth) === 0) split += 1;
-  const left = trie(entries, depth + 1, start, split);
-  const right = trie(entries, depth + 1, split, end);
+  // Entries are sorted by actor bytes, so the first one bit at this depth splits the halves.
+  const ones = entries.findIndex((candidate) => bit(candidate.actor, depth) === 1);
+  const zeros = ones < 0 ? entries.length : ones;
+  const left = trie(entries.slice(0, zeros), depth + 1);
+  const right = trie(entries.slice(zeros), depth + 1);
   const max = left.max > right.max ? left.max : right.max;
   return {
     hash: sha256Sync(concat(Uint8Array.of(1, depth), left.hash, right.hash, u64(max))),
@@ -86,14 +81,16 @@ const trie = (entries: readonly ClockEntry[], depth: number, start: number, end:
 
 /** The clock's own root, and the greatest height any leaf beneath it proves. */
 export const clockRoot = (entries: readonly ClockEntry[]): Node => {
-  const sorted = [...entries].sort((left, right) => compareActor(left.actor, right.actor));
-  for (let index = 1; index < sorted.length; index += 1) {
+  const sorted = [...entries].sort((left, right) => compareBytes(left.actor, right.actor));
+  let previous: ClockEntry | undefined;
+  for (const entry of sorted) {
     // One actor, one leaf: two leaves for one actor would make membership ambiguous.
-    if (compareActor(sorted[index - 1]!.actor, sorted[index]!.actor) === 0) {
+    if (previous !== undefined && compareBytes(previous.actor, entry.actor) === 0) {
       throw new IdentityError("nonCanonicalText");
     }
+    previous = entry;
   }
-  return trie(sorted, 0, 0, sorted.length);
+  return trie(sorted, 0);
 };
 
 /**

@@ -5,7 +5,7 @@ import { base64 } from "../lib/base64";
 
 import { decodeGroupPrelude } from "./codec.js";
 import { decodeGroupBody, type ContextLeaf } from "./author.js";
-import type { ContainerKind, MergeScalar, Group, Operation } from "./engine.js";
+import type { ContainerKind, MergeScalar, Group, Operation, OwnerPath } from "./engine.js";
 import { CONTAINER_KINDS, type AuthoredOperation } from "./operation.js";
 import type { MergeValue } from "./value.js";
 
@@ -33,7 +33,7 @@ export const operationText = (bytes: Uint8Array): string =>
 
 /** `actor:counter:ordinal/offset` — one text scalar. */
 const scalarText = (bytes: Uint8Array): string => {
-  const offset = (bytes[OPERATION_ID_BYTES]! << 8) + bytes[OPERATION_ID_BYTES + 1]!;
+  const offset = new DataView(bytes.buffer, bytes.byteOffset).getUint16(OPERATION_ID_BYTES);
   return `${operationText(bytes.subarray(0, OPERATION_ID_BYTES))}/${offset}`;
 };
 
@@ -42,12 +42,6 @@ const address = (container: Uint8Array | null): string =>
 
 const optionalOperation = (id: Uint8Array | null): string | null =>
   id === null ? null : operationText(id);
-
-const float = (bits: bigint): number => {
-  const view = new DataView(new ArrayBuffer(8));
-  view.setBigUint64(0, bits, false);
-  return view.getFloat64(0, false);
-};
 
 /**
  * One decoded value as the merge engine's scalar.
@@ -65,13 +59,9 @@ const scalar = (value: MergeValue): MergeScalar => {
     case "string":
       return { type: "string", value: value.value };
     case "bigint":
-      return { type: "bigint", value: value.value.toString(10) };
+      return { type: "integer", value: value.value.toString(10) };
     case "number":
-      return {
-        type: "number",
-        value: float(value.bits),
-        bits: value.bits.toString(16).padStart(16, "0"),
-      };
+      return { type: "float", bits: value.bits.toString(16).padStart(16, "0") };
     case "bytes":
       return { type: "bytes", base64: base64(value.value) };
     case "container":
@@ -140,23 +130,19 @@ const withKind = (value: MergeScalar, creates: ReadonlyMap<string, ContainerKind
 const withDerivedContainers = (operations: readonly Operation[]): Operation[] => {
   const creates = new Map<string, ContainerKind>();
   for (const operation of operations) {
-    if (operation.type === "containerCreate") {
-      creates.set(operation.id, operation.kind as ContainerKind);
-    }
+    if (operation.type === "containerCreate") creates.set(operation.id, operation.kind);
   }
   const derived = operations.map((operation) =>
-    "value" in operation
-      ? ({ ...operation, value: withKind(operation.value as MergeScalar, creates) } as Operation)
-      : operation,
+    "value" in operation ? { ...operation, value: withKind(operation.value, creates) } : operation,
   );
   for (const [index, operation] of derived.entries()) {
     if (operation.type !== "containerCreate") continue;
-    let found: { operationId: string; path: ValuePath } | undefined;
+    let found: { operationId: string; path: OwnerPath } | undefined;
     let publications = 0;
     for (const candidate of derived) {
       const value = publishedValue(candidate);
       if (value === undefined) continue;
-      const path: ValuePath = [];
+      const path: OwnerPath[number][] = [];
       const occurrences = publicationsIn(value, operation.id, path);
       if (occurrences === 0) continue;
       publications += occurrences;
@@ -168,8 +154,6 @@ const withDerivedContainers = (operations: readonly Operation[]): Operation[] =>
   return derived;
 };
 
-type ValuePath = ({ readonly key: string } | { readonly index: string })[];
-
 /**
  * The value an operation publishes, for the operations that may own a container.
  *
@@ -177,18 +161,18 @@ type ValuePath = ({ readonly key: string } | { readonly index: string })[];
  * value but cannot own what it names. `wire.rs` admits exactly these too, or the two decoders can
  * disagree about which operation owns a container in one frame.
  */
-const OWNING_OPERATIONS = new Set([
-  "registerAssign",
-  "setAdd",
-  "mapAssign",
-  "sequenceInsert",
-  "treeInsert",
-]);
-
-const publishedValue = (operation: Operation): MergeScalar | undefined =>
-  OWNING_OPERATIONS.has(operation.type) && "value" in operation
-    ? (operation.value as MergeScalar)
-    : undefined;
+const publishedValue = (operation: Operation): MergeScalar | undefined => {
+  switch (operation.type) {
+    case "registerAssign":
+    case "setAdd":
+    case "mapAssign":
+    case "sequenceInsert":
+    case "treeInsert":
+      return operation.value;
+    default:
+      return undefined;
+  }
+};
 
 /**
  * How many times `value` names `container`, recording the path to the first occurrence.
@@ -196,11 +180,15 @@ const publishedValue = (operation: Operation): MergeScalar | undefined =>
  * Counted rather than short-circuited: two references inside one array would otherwise look like
  * one publication and take an owner the law refuses.
  */
-const publicationsIn = (value: MergeScalar, container: string, path: ValuePath): number => {
+const publicationsIn = (
+  value: MergeScalar,
+  container: string,
+  path: OwnerPath[number][],
+): number => {
   if (value.type === "container") return value.containerId === container ? 1 : 0;
   if (value.type === "array") {
     return value.items.reduce((total, item, index) => {
-      const here: ValuePath = [{ index: String(index) }];
+      const here: OwnerPath[number][] = [{ index: String(index) }];
       const found = publicationsIn(item, container, here);
       if (found > 0 && path.length === 0) path.push(...here);
       return total + found;
@@ -208,7 +196,7 @@ const publicationsIn = (value: MergeScalar, container: string, path: ValuePath):
   }
   if (value.type === "object") {
     return value.entries.reduce((total, entry) => {
-      const here: ValuePath = [{ key: entry.key }];
+      const here: OwnerPath[number][] = [{ key: entry.key }];
       const found = publicationsIn(entry.value, container, here);
       if (found > 0 && path.length === 0) path.push(...here);
       return total + found;
@@ -219,13 +207,11 @@ const publicationsIn = (value: MergeScalar, container: string, path: ValuePath):
 
 const readable = (authored: AuthoredOperation, id: string): Operation => {
   switch (authored.type) {
-    case "containerCreate":
-      return {
-        type: "containerCreate",
-        id,
-        kind: CONTAINER_KINDS[authored.kind] as ContainerKind,
-        owner: { operationId: id, path: [] },
-      };
+    case "containerCreate": {
+      const kind = CONTAINER_KINDS[authored.kind];
+      if (kind === undefined) throw new Error(`unknown container kind ${authored.kind}`);
+      return { type: "containerCreate", id, kind, owner: { operationId: id, path: [] } };
+    }
     case "groupVisibilityAssign":
       return {
         type: "groupVisibilityAssign",
@@ -420,16 +406,20 @@ export const readableGroup = (
 export const scalarBytes = (text: string): Uint8Array | null => {
   const slash = text.lastIndexOf("/");
   if (slash < 0) return null;
-  const parts = text.slice(0, slash).split(":");
-  if (parts.length !== 3 || !/^[0-9a-f]{32}$/.test(parts[0]!)) return null;
-  const counter = Number(parts[1]);
-  const ordinal = Number(parts[2]);
+  const [actor, counterText, ordinalText, ...more] = text.slice(0, slash).split(":");
+  if (actor === undefined || more.length > 0 || !/^[0-9a-f]{32}$/.test(actor)) return null;
+  const counter = Number(counterText);
+  const ordinal = Number(ordinalText);
   const offset = Number(text.slice(slash + 1));
   if (!Number.isSafeInteger(counter) || !Number.isInteger(ordinal) || !Number.isInteger(offset)) {
     return null;
   }
   const out = new Uint8Array(SCALAR_ID_BYTES);
-  out.set(Uint8Array.from(parts[0]!.match(/../g)!, (pair) => Number.parseInt(pair, 16)));
+  out.set(
+    Uint8Array.from({ length: ACTOR_BYTES }, (_, index) =>
+      Number.parseInt(actor.slice(index * 2, index * 2 + 2), 16),
+    ),
+  );
   new DataView(out.buffer).setBigUint64(ACTOR_BYTES, BigInt(counter), false);
   out[OPERATION_ID_BYTES - 1] = ordinal & 0xff;
   out[OPERATION_ID_BYTES] = (offset >> 8) & 0xff;

@@ -16,6 +16,7 @@ import {
   type Group,
   type Located,
   type Operation,
+  type OperationOf,
 } from "./engine.js";
 
 export type Scenario = {
@@ -23,8 +24,6 @@ export type Scenario = {
   readonly containers: readonly Container[];
   readonly groups: readonly Group[];
 };
-
-const field = <T>(operation: Operation, name: string): T => operation[name] as T;
 
 /** The diagnostic rendering used to compare scalars; equality is by these bytes, not by reference. */
 export const scalarKey = (value: MergeScalar): string => {
@@ -34,10 +33,10 @@ export const scalarKey = (value: MergeScalar): string => {
     case "boolean":
     case "string":
       return `${value.type}:${String(value.value)}`;
-    case "bigint":
-      return `bigint:${value.value}`;
-    case "number":
-      return `number:${value.bits ?? value.value}`;
+    case "integer":
+      return `integer:${value.value}`;
+    case "float":
+      return `float:${value.bits}`;
     case "bytes":
       return `bytes:${value.base64}`;
     case "container":
@@ -49,15 +48,23 @@ export const scalarKey = (value: MergeScalar): string => {
   }
 };
 
-const maxByPriority = (items: readonly Located[]): Located | undefined =>
-  items.reduce<Located | undefined>(
+const maxByPriority = <T extends Located>(items: readonly T[]): T | undefined =>
+  items.reduce<T | undefined>(
     (best, item) =>
       best === undefined || comparePriority(best.priority, item.priority) < 0 ? item : best,
     undefined,
   );
 
+/** The map assignments among `operations`, narrowed so a caller can read their keys. */
+export const mapAssigns = (operations: readonly Located[]): Located<OperationOf<"mapAssign">>[] =>
+  operations.flatMap((item) =>
+    item.operation.type === "mapAssign" ? [{ ...item, operation: item.operation }] : [],
+  );
+
 const scoped = (operations: readonly Located[], containerId: string): Located[] =>
-  operations.filter((item) => field<string>(item.operation, "containerId") === containerId);
+  operations.filter(
+    ({ operation }) => "containerId" in operation && operation.containerId === containerId,
+  );
 
 export type Coverage = ReadonlyMap<string, ReadonlySet<string>>;
 
@@ -80,7 +87,7 @@ export const deriveCoverage = (scenario: Scenario): Coverage => {
     .flatMap((group) =>
       group.operations
         .filter((operation) => operation.type !== "groupVisibilityAssign")
-        .map((operation) => ({
+        .map((operation): Located => ({
           group,
           operation,
           priority: [
@@ -88,18 +95,17 @@ export const deriveCoverage = (scenario: Scenario): Coverage => {
             group.actorId,
             BigInt(group.counter),
             ordinal(operation),
-          ] as const,
+          ],
         })),
     )
-    .sort((left, right) => comparePriority(left.priority, right.priority)) as Located[];
+    .sort((left, right) => comparePriority(left.priority, right.priority));
 
   for (const source of ordered) {
-    const type = source.operation.type;
-    if (type !== "setRetract" && type !== "mapRetract") continue;
+    const retraction = source.operation;
+    if (retraction.type !== "setRetract" && retraction.type !== "mapRetract") continue;
     const cut = new Map<string, Group>();
     const pending = [...source.group.dependencyGroupIds];
-    while (pending.length > 0) {
-      const id = pending.pop()!;
+    for (let id = pending.pop(); id !== undefined; id = pending.pop()) {
       if (cut.has(id)) continue;
       const group = definitions.get(id);
       if (group === undefined) continue;
@@ -128,21 +134,18 @@ export const deriveCoverage = (scenario: Scenario): Coverage => {
     for (const { operation } of visible) {
       if (alreadyRetracted.has(operation.id)) continue;
       if (
-        type === "setRetract" &&
+        retraction.type === "setRetract" &&
         operation.type === "setAdd" &&
-        field<string>(operation, "containerId") ===
-          field<string>(source.operation, "containerId") &&
-        scalarKey(field<MergeScalar>(operation, "value")) ===
-          scalarKey(field<MergeScalar>(source.operation, "value"))
+        operation.containerId === retraction.containerId &&
+        scalarKey(operation.value) === scalarKey(retraction.value)
       ) {
         covered.push(operation.id);
       }
       if (
-        type === "mapRetract" &&
+        retraction.type === "mapRetract" &&
         operation.type === "mapAssign" &&
-        field<string>(operation, "containerId") ===
-          field<string>(source.operation, "containerId") &&
-        field<string>(operation, "key") === field<string>(source.operation, "key")
+        operation.containerId === retraction.containerId &&
+        operation.key === retraction.key
       ) {
         covered.push(operation.id);
       }
@@ -162,10 +165,8 @@ const valueReferencesAreActive = (value: MergeScalar, active: ReadonlySet<string
 };
 
 const referencesAreActive = (operation: Operation, active: ReadonlySet<string>): boolean => {
-  const containerId = field<string | undefined>(operation, "containerId");
-  if (containerId !== undefined && !active.has(containerId)) return false;
-  const value = field<MergeScalar | undefined>(operation, "value");
-  return value === undefined ? true : valueReferencesAreActive(value, active);
+  if ("containerId" in operation && !active.has(operation.containerId)) return false;
+  return "value" in operation ? valueReferencesAreActive(operation.value, active) : true;
 };
 
 /** The operation ids a container's own state actually publishes, which is what owns a child. */
@@ -189,14 +190,12 @@ const materializedOwners = (
     }
     case "map": {
       const retracted = retractedIds(operations, coverage);
-      const assigns = operations.filter((i) => i.operation.type === "mapAssign");
-      const keys = new Set(assigns.map((i) => field<string>(i.operation, "key")));
+      const assigns = mapAssigns(operations);
+      const keys = new Set(assigns.map(({ operation }) => operation.key));
       const winners: string[] = [];
       for (const key of keys) {
         const winner = maxByPriority(
-          assigns.filter(
-            (i) => field<string>(i.operation, "key") === key && !retracted.has(i.operation.id),
-          ),
+          assigns.filter(({ operation }) => operation.key === key && !retracted.has(operation.id)),
         );
         if (winner !== undefined) winners.push(winner.operation.id);
       }
@@ -239,11 +238,11 @@ export const activeContainers = (
   const kinds = new Map<string, ContainerKind>(
     scenario.containers.map((container) => [container.id, container.kind]),
   );
-  const creates = new Map<string, Located>();
-  for (const item of delivered) {
-    if (item.operation.type === "containerCreate") {
-      creates.set(item.operation.id, item);
-      kinds.set(item.operation.id, field<ContainerKind>(item.operation, "kind"));
+  const creates = new Map<string, OperationOf<"containerCreate">>();
+  for (const { operation } of delivered) {
+    if (operation.type === "containerCreate") {
+      creates.set(operation.id, operation);
+      kinds.set(operation.id, operation.kind);
     }
   }
   const active = new Set(scenario.containers.map((container) => container.id));
@@ -254,8 +253,7 @@ export const activeContainers = (
       if (!active.has(containerId)) continue;
       const owners = materializedOwners(kind, scoped(delivered, containerId), coverage);
       for (const [id, create] of creates) {
-        const owner = field<{ operationId: string }>(create.operation, "owner");
-        if (active.has(id) || !owners.has(owner.operationId)) continue;
+        if (active.has(id) || !owners.has(create.owner.operationId)) continue;
         active.add(id);
         changed = true;
       }
@@ -264,4 +262,4 @@ export const activeContainers = (
   return active;
 };
 
-export { maxByPriority, scoped, field, referencesAreActive, materializedOwners, retractedIds };
+export { maxByPriority, scoped, referencesAreActive, materializedOwners, retractedIds };

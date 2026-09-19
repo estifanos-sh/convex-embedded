@@ -46,7 +46,11 @@ function reject(code: SemanticCode): never {
   throw new Rejected(code);
 }
 
-const field = <T>(operation: Operation, name: string): T => operation[name] as T;
+const containerOf = (operation: Operation): string | undefined =>
+  "containerId" in operation ? operation.containerId : undefined;
+
+const valueOf = (operation: Operation): MergeScalar | undefined =>
+  "value" in operation ? operation.value : undefined;
 
 const OWNED_VALUE_OPERATIONS = new Set([
   "registerAssign",
@@ -155,7 +159,7 @@ function check(scenario: Scenario): void {
   for (const group of scenario.groups) {
     for (const operation of group.operations) {
       if (operation.type !== "groupVisibilityAssign") continue;
-      const targetId = field<string>(operation, "groupId");
+      const targetId = operation.groupId;
       const target = definitions.get(targetId);
       if (target === undefined) reject("unknownReference");
       if (target.operations.every((o) => o.type === "groupVisibilityAssign")) {
@@ -198,7 +202,7 @@ function checkReferences(
 ): void {
   const kinds = new Map(rootKinds);
   for (const { operation } of operations.values()) {
-    if (operation.type === "containerCreate") kinds.set(operation.id, field(operation, "kind"));
+    if (operation.type === "containerCreate") kinds.set(operation.id, operation.kind);
   }
 
   const reference = (
@@ -215,10 +219,7 @@ function checkReferences(
     source: { operation: Operation },
     target: { operation: Operation },
   ): void => {
-    if (
-      field<string>(target.operation, "containerId") !==
-      field<string>(source.operation, "containerId")
-    ) {
+    if (containerOf(target.operation) !== containerOf(source.operation)) {
       reject("crossContainerReference");
     }
   };
@@ -228,7 +229,7 @@ function checkReferences(
     if (operation.type === "groupVisibilityAssign" || operation.type === "containerCreate")
       continue;
 
-    const containerId = field<string>(operation, "containerId");
+    const { containerId } = operation;
     const kind = kinds.get(containerId);
     if (kind === undefined) {
       // The same split the ownership pass makes: an id naming a real operation of another kind is
@@ -241,14 +242,14 @@ function checkReferences(
     switch (operation.type) {
       case "sequenceMove":
       case "sequenceRetract": {
-        const target = reference(source, field(operation, "elementId"));
+        const target = reference(source, operation.elementId);
         sameContainer(source, target);
         if (target.operation.type !== "sequenceInsert") reject("referenceKindMismatch");
         break;
       }
       case "treeMove":
       case "treeRetract": {
-        const target = reference(source, field(operation, "nodeId"));
+        const target = reference(source, operation.nodeId);
         sameContainer(source, target);
         if (target.operation.type !== "treeInsert") reject("referenceKindMismatch");
         break;
@@ -258,27 +259,27 @@ function checkReferences(
     }
 
     if (operation.type === "treeInsert" || operation.type === "treeMove") {
-      const parent = field<string | null>(operation, "parentNodeId");
+      const parent = operation.parentNodeId;
       if (parent !== null) {
         const target = reference(source, parent);
         sameContainer(source, target);
         if (target.operation.type !== "treeInsert") reject("referenceKindMismatch");
       }
-      const anchor = field<string | null>(operation, "afterPositionId");
+      const anchor = operation.afterPositionId;
       if (anchor !== null) {
         const target = reference(source, anchor);
         sameContainer(source, target);
         if (target.operation.type !== "treeInsert" && target.operation.type !== "treeMove") {
           reject("referenceKindMismatch");
         }
-        if (field<string | null>(target.operation, "parentNodeId") !== parent) {
+        if (target.operation.parentNodeId !== parent) {
           reject("crossContainerReference");
         }
       }
     }
 
     if (operation.type === "sequenceInsert" || operation.type === "sequenceMove") {
-      const anchor = field<string | null>(operation, "afterPositionId");
+      const anchor = operation.afterPositionId;
       if (anchor !== null) {
         const target = reference(source, anchor);
         sameContainer(source, target);
@@ -292,7 +293,7 @@ function checkReferences(
     }
 
     if (operation.type === "textInsert") {
-      const anchor = field<string | null>(operation, "afterScalarId");
+      const anchor = operation.afterScalarId;
       if (anchor !== null) requireScalar(source, anchor, reference, sameContainer);
     }
     if (
@@ -300,7 +301,7 @@ function checkReferences(
       operation.type === "textMarkAssign" ||
       operation.type === "textMarkRetract"
     ) {
-      for (const scalar of field<readonly string[]>(operation, "scalarIds")) {
+      for (const scalar of operation.scalarIds) {
         requireScalar(source, scalar, reference, sameContainer);
       }
     }
@@ -322,7 +323,7 @@ const requireScalar = (
   sameContainer(source, target);
   if (target.operation.type !== "textInsert") reject("referenceKindMismatch");
   const offset = Number(scalarId.slice(scalarId.lastIndexOf("/") + 1));
-  const length = Array.from(field<string>(target.operation, "text")).length;
+  const length = Array.from(target.operation.text).length;
   if (offset > MAX_SCALAR_OFFSET) reject("scalarOutOfRange");
   if (offset >= length) reject("scalarOutOfRange");
 };
@@ -368,13 +369,13 @@ function checkOwnership(
     if (value.type === "object") for (const entry of value.entries) collect(source, entry.value);
   };
   for (const { operation } of operations.values()) {
-    collect(operation, field<MergeScalar | undefined>(operation, "value"));
+    collect(operation, valueOf(operation));
   }
 
   const ownership = new Map<string, string>();
   for (const { operation } of operations.values()) {
     if (operation.type !== "containerCreate") continue;
-    const owner = field<{ operationId: string; path: readonly unknown[] }>(operation, "owner");
+    const { owner } = operation;
     const ownerOperation = operations.get(owner.operationId);
     if (ownerOperation === undefined) reject("ownerInvalid");
     if (!OWNED_VALUE_OPERATIONS.has(ownerOperation.operation.type)) reject("ownerInvalid");
@@ -386,14 +387,13 @@ function checkOwnership(
     // The path is where inside the owner's value the reference sits. Naming the right operation is
     // not enough: a container is owned by one exact position, so a path that resolves elsewhere —
     // or nowhere — leaves the ownership ambiguous rather than merely misdescribed.
-    const at = valueAtPath(
-      field<MergeScalar | undefined>(ownerOperation.operation, "value"),
-      owner.path,
-    );
+    const at = valueAtPath(valueOf(ownerOperation.operation), owner.path);
     if (at === undefined || at.type !== "container" || at.containerId !== operation.id) {
       reject("ownerPathMismatch");
     }
-    ownership.set(operation.id, field<string>(ownerOperation.operation, "containerId"));
+    const ownerContainer = containerOf(ownerOperation.operation);
+    if (ownerContainer === undefined) reject("ownerInvalid");
+    ownership.set(operation.id, ownerContainer);
   }
 
   for (const child of ownership.keys()) {
@@ -429,8 +429,8 @@ function checkOwnership(
 function requireAuthorAcyclicTrees(scenario: Scenario): void {
   const heightOf = heights(new Map(scenario.groups.map((group) => [group.id, group])));
   for (const group of scenario.groups) {
-    const placements = group.operations.filter(
-      (operation) => operation.type === "treeInsert" || operation.type === "treeMove",
+    const placements = group.operations.flatMap((operation) =>
+      operation.type === "treeInsert" || operation.type === "treeMove" ? [operation] : [],
     );
     if (placements.length === 0) continue;
 
@@ -442,14 +442,11 @@ function requireAuthorAcyclicTrees(scenario: Scenario): void {
     const parents = new Map<string, string | null>();
     for (const item of authorView(scenario, located as never)) {
       if (item.operation.type !== "treeInsert" && item.operation.type !== "treeMove") continue;
-      parents.set(
-        field<string>(item.operation, "nodeId"),
-        field<string | null>(item.operation, "parentNodeId"),
-      );
+      parents.set(item.operation.nodeId, item.operation.parentNodeId);
     }
     for (const operation of placements) {
-      const node = field<string>(operation, "nodeId");
-      parents.set(node, field<string | null>(operation, "parentNodeId"));
+      const node = operation.nodeId;
+      parents.set(node, operation.parentNodeId);
       const seen = new Set<string>();
       let cursor: string | null | undefined = node;
       while (cursor !== null && cursor !== undefined) {
@@ -476,7 +473,7 @@ function requireContiguousMarkRanges(
   for (const source of operations.values()) {
     const { operation } = source;
     if (operation.type !== "textMarkAssign" && operation.type !== "textMarkRetract") continue;
-    const scalarIds = field<readonly string[]>(operation, "scalarIds");
+    const { scalarIds } = operation;
     if (scalarIds.length === 0) reject("invalidTextMarkRange");
     if (new Set(scalarIds).size !== scalarIds.length) reject("invalidTextMarkRange");
 
@@ -493,7 +490,7 @@ function requireContiguousMarkRanges(
     const view = authorView(scenario, located as never);
     const retracted = new Set(
       view.flatMap((item) =>
-        item.operation.type === "textRetract" ? field<string[]>(item.operation, "scalarIds") : [],
+        item.operation.type === "textRetract" ? item.operation.scalarIds : [],
       ),
     );
     const visible = textTopology(view)
@@ -523,21 +520,20 @@ function requireLiveStructuralIdentities(
   for (const source of operations.values()) {
     const naming =
       source.operation.type === "sequenceMove" || source.operation.type === "sequenceRetract"
-        ? field<string>(source.operation, "elementId")
+        ? source.operation.elementId
         : source.operation.type === "treeMove" || source.operation.type === "treeRetract"
-          ? field<string>(source.operation, "nodeId")
+          ? source.operation.nodeId
           : undefined;
     if (naming === undefined) continue;
     const seen = transitiveDependencies(source.group, definitions);
     for (const candidate of operations.values()) {
-      const retracts =
-        candidate.operation.type === "sequenceRetract" ||
-        candidate.operation.type === "treeRetract";
-      if (!retracts) continue;
       const target =
         candidate.operation.type === "sequenceRetract"
-          ? field<string>(candidate.operation, "elementId")
-          : field<string>(candidate.operation, "nodeId");
+          ? candidate.operation.elementId
+          : candidate.operation.type === "treeRetract"
+            ? candidate.operation.nodeId
+            : undefined;
+      if (target === undefined) continue;
       if (target !== naming) continue;
       const visible =
         candidate.group.id === source.group.id

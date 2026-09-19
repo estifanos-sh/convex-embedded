@@ -96,8 +96,10 @@ export class ByteReader {
   }
 
   byte(): number {
-    if (this.#at >= this.bytes.length) refuse("truncated");
-    return this.bytes[this.#at++]!;
+    const byte = this.bytes[this.#at];
+    if (byte === undefined) refuse("truncated");
+    this.#at += 1;
+    return byte;
   }
 
   take(count: number): Uint8Array {
@@ -233,39 +235,43 @@ export const readValue = (reader: ByteReader, depth = 0): MergeValue => {
  * the decoded values instead.
  */
 export function valuesEqual(left: MergeValue, right: MergeValue): boolean {
-  if (left.kind !== right.kind) return false;
   switch (left.kind) {
     case "null":
-      return true;
+      return right.kind === "null";
     case "boolean":
-      return left.value === (right as typeof left).value;
+      return right.kind === "boolean" && left.value === right.value;
     case "string":
-      return left.value === (right as typeof left).value;
+      return right.kind === "string" && left.value === right.value;
     case "bigint":
-      return left.value === (right as typeof left).value;
+      return right.kind === "bigint" && left.value === right.value;
     case "number":
       // Raw bits, so +0 and -0 stay distinct and the one canonical NaN equals itself.
-      return left.bits === (right as typeof left).bits;
+      return right.kind === "number" && left.bits === right.bits;
     case "bytes":
-      return compareBytes(left.value, (right as typeof left).value) === 0;
+      return right.kind === "bytes" && compareBytes(left.value, right.value) === 0;
     case "container":
-      return compareBytes(left.operationId, (right as typeof left).operationId) === 0;
-    case "array": {
-      const other = (right as typeof left).items;
+      return right.kind === "container" && compareBytes(left.operationId, right.operationId) === 0;
+    case "array":
+      return right.kind === "array" && sameList(left.items, right.items, valuesEqual);
+    case "object":
       return (
-        left.items.length === other.length &&
-        left.items.every((item, index) => valuesEqual(item, other[index]!))
-      );
-    }
-    case "object": {
-      const other = (right as typeof left).entries;
-      return (
-        left.entries.length === other.length &&
-        left.entries.every(
-          (entry, index) =>
-            entry.key === other[index]!.key && valuesEqual(entry.value, other[index]!.value),
+        right.kind === "object" &&
+        sameList(
+          left.entries,
+          right.entries,
+          (mine, theirs) => mine.key === theirs.key && valuesEqual(mine.value, theirs.value),
         )
       );
-    }
   }
 }
+
+const sameList = <T>(
+  left: readonly T[],
+  right: readonly T[],
+  same: (left: T, right: T) => boolean,
+): boolean =>
+  left.length === right.length &&
+  left.every((item, index) => {
+    const other = right[index];
+    return other !== undefined && same(item, other);
+  });

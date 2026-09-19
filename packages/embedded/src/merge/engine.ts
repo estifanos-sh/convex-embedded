@@ -13,14 +13,14 @@ export type MergeScalar =
   | { readonly type: "null" }
   | { readonly type: "boolean"; readonly value: boolean }
   | { readonly type: "string"; readonly value: string }
-  | { readonly type: "bigint"; readonly value: string }
+  | { readonly type: "integer"; readonly value: string }
   /**
-   * A float, and — when it was read from the wire — the raw bits it was carried as.
+   * A float as the raw bits it was carried as, in hex.
    *
    * Equality is over the value currency's own bytes, and `+0` and `-0` are one number but two
-   * values. A scenario written by hand carries no bits and compares by the number alone.
+   * values; the number itself is derived only when a projection renders it.
    */
-  | { readonly type: "number"; readonly value: number; readonly bits?: string }
+  | { readonly type: "float"; readonly bits: string }
   | { readonly type: "bytes"; readonly base64: string }
   | { readonly type: "container"; readonly containerId: string; readonly kind: ContainerKind }
   | { readonly type: "array"; readonly items: readonly MergeScalar[] }
@@ -31,10 +31,82 @@ export type MergeScalar =
 
 export type { ContainerKind } from "./operation.js";
 
-export type Operation = Readonly<Record<string, unknown>> & {
-  readonly type: string;
-  readonly id: string;
-};
+/** Where inside its owner's value a published container sits. */
+export type OwnerPath = readonly ({ readonly key: string } | { readonly index: string })[];
+
+export type MarkAffinity = { readonly start: string; readonly end: string };
+
+type Contribution = { readonly containerId: string };
+
+/**
+ * One readable operation. `id` is `actor:counter:ordinal`; every field beyond the discriminant is
+ * exactly what `frame.ts` reads off the wire, spelled as the scenario corpus spells it.
+ */
+export type Operation = { readonly id: string } & (
+  | {
+      readonly type: "containerCreate";
+      readonly kind: ContainerKind;
+      readonly owner: { readonly operationId: string; readonly path: OwnerPath };
+    }
+  | { readonly type: "groupVisibilityAssign"; readonly groupId: string; readonly visible: boolean }
+  | (Contribution & { readonly type: "registerAssign"; readonly value: MergeScalar })
+  | (Contribution & { readonly type: "setAdd"; readonly value: MergeScalar })
+  | (Contribution & { readonly type: "setRetract"; readonly value: MergeScalar })
+  | (Contribution & { readonly type: "countAdd"; readonly delta: string })
+  | (Contribution & {
+      readonly type: "mapAssign";
+      readonly key: string;
+      readonly value: MergeScalar;
+    })
+  | (Contribution & { readonly type: "mapRetract"; readonly key: string })
+  | (Contribution & {
+      readonly type: "sequenceInsert";
+      readonly elementId: string;
+      readonly afterPositionId: string | null;
+      readonly value: MergeScalar;
+    })
+  | (Contribution & {
+      readonly type: "sequenceMove";
+      readonly elementId: string;
+      readonly afterPositionId: string | null;
+    })
+  | (Contribution & { readonly type: "sequenceRetract"; readonly elementId: string })
+  | (Contribution & {
+      readonly type: "textInsert";
+      readonly afterScalarId: string | null;
+      readonly text: string;
+    })
+  | (Contribution & { readonly type: "textRetract"; readonly scalarIds: readonly string[] })
+  | (Contribution & {
+      readonly type: "textMarkAssign";
+      readonly scalarIds: readonly string[];
+      readonly key: string;
+      readonly value: MergeScalar;
+      readonly affinity: MarkAffinity;
+    })
+  | (Contribution & {
+      readonly type: "textMarkRetract";
+      readonly scalarIds: readonly string[];
+      readonly key: string;
+      readonly affinity: MarkAffinity;
+    })
+  | (Contribution & {
+      readonly type: "treeInsert";
+      readonly nodeId: string;
+      readonly parentNodeId: string | null;
+      readonly afterPositionId: string | null;
+      readonly value: MergeScalar;
+    })
+  | (Contribution & {
+      readonly type: "treeMove";
+      readonly nodeId: string;
+      readonly parentNodeId: string | null;
+      readonly afterPositionId: string | null;
+    })
+  | (Contribution & { readonly type: "treeRetract"; readonly nodeId: string })
+);
+
+export type OperationOf<T extends Operation["type"]> = Extract<Operation, { type: T }>;
 
 export type Group = {
   readonly id: string;
@@ -50,9 +122,9 @@ export type Container = { readonly id: string; readonly kind: ContainerKind };
 /** `[causalHeight, actor, counter, ordinal]`, compared in that order and height-major. */
 type Priority = readonly [bigint, string, bigint, bigint];
 
-export type Located = {
+export type Located<O extends Operation = Operation> = {
   readonly group: Group;
-  readonly operation: Operation;
+  readonly operation: O;
   readonly priority: Priority;
 };
 
@@ -155,10 +227,10 @@ export const visibleOperationsFromGroups = (
     for (const operation of group.operations) {
       if (operation.type !== "groupVisibilityAssign") continue;
       const candidate = priority(group, operation);
-      const target = operation.groupId as string;
+      const target = operation.groupId;
       const previous = controls.get(target);
       if (previous === undefined || comparePriority(previous.priority, candidate) < 0) {
-        controls.set(target, { priority: candidate, visible: operation.visible as boolean });
+        controls.set(target, { priority: candidate, visible: operation.visible });
       }
     }
   }

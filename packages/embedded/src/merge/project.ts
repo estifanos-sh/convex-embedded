@@ -1,17 +1,10 @@
-import { record } from "../lib/record";
 import type { MergeScalar } from "./engine.js";
+import type { Observation } from "./observe.js";
 import { buildTree } from "./tree.js";
 import { refuse } from "./value.js";
 
 /** Every active container's observation, keyed by container id. */
-export type ObservationTable = Readonly<Record<string, unknown>>;
-
-type ObservedSequenceElement = { readonly value: MergeScalar };
-type ObservedTreeNode = {
-  readonly id: string;
-  readonly value: MergeScalar;
-  readonly children: readonly ObservedTreeNode[];
-};
+export type ObservationTable = Readonly<Record<string, Observation>>;
 
 const assignOwn = (object: Record<string, unknown>, key: string, value: unknown): void => {
   Object.defineProperty(object, key, {
@@ -40,54 +33,33 @@ const container = (table: ObservationTable, id: string, path: readonly string[])
   // that broke that rule, and it is refused rather than walked until the depth bound catches it.
   if (path.includes(id)) refuse("ownershipCycle");
   if (path.length > OWNER_PATH_LIMIT) refuse("limitExceeded");
-  const view = record(table[id]) ?? refuse("unknownReference");
+  const view = table[id] ?? refuse("unknownReference");
   const owners = [...path, id];
-  switch (view["kind"]) {
+  switch (view.kind) {
     case "text":
-      return typeof view["text"] === "string" ? view["text"] : "";
+      return view.text;
     case "count":
-      return Number(view["value"] ?? "0");
-    case "register": {
-      const assigned = view["value"];
-      return view["assigned"] === true && assigned !== undefined
-        ? scalar(table, assigned as MergeScalar, owners)
-        : null;
-    }
-    case "set": {
-      const values = view["values"];
-      return Array.isArray(values)
-        ? values.map((value) => scalar(table, value as MergeScalar, owners))
-        : [];
-    }
+      return Number(view.value);
+    case "register":
+      return view.assigned ? scalar(table, view.value, owners) : null;
+    case "set":
+      return view.values.map((value) => scalar(table, value, owners));
     case "map": {
-      const entries = view["entries"];
       const object: Record<string, unknown> = {};
-      if (!Array.isArray(entries)) return object;
-      for (const entry of entries as { key?: unknown; value?: MergeScalar }[]) {
-        if (typeof entry.key !== "string") continue;
-        assignOwn(
-          object,
-          entry.key,
-          entry.value === undefined ? null : scalar(table, entry.value, owners),
-        );
+      for (const entry of view.entries) {
+        assignOwn(object, entry.key, scalar(table, entry.value, owners));
       }
       return object;
     }
     case "sequence":
-      return (view["elements"] as readonly ObservedSequenceElement[]).map(({ value }) =>
-        scalar(table, value, owners),
-      );
-    case "tree": {
-      const roots = view["roots"] as readonly ObservedTreeNode[];
+      return view.elements.map(({ value }) => scalar(table, value, owners));
+    case "tree":
       return buildTree(
-        roots,
+        view.roots,
         (node) => node.id,
         (node) => node.children,
         (node) => scalar(table, node.value, owners),
       );
-    }
-    default:
-      return refuse("unknownReference");
   }
 };
 
@@ -98,20 +70,6 @@ const container = (table: ObservationTable, id: string, path: readonly string[])
  * metadata resolved from its container creation, while the observation is the projection source.
  */
 const scalar = (table: ObservationTable, value: MergeScalar, path: readonly string[]): unknown => {
-  const canonical = value as unknown as {
-    readonly bits?: string;
-    readonly type: string;
-    readonly value?: unknown;
-  };
-  if (canonical.type === "float" && canonical.bits !== undefined) {
-    const bytes = new ArrayBuffer(8);
-    const view = new DataView(bytes);
-    view.setBigUint64(0, BigInt(`0x${canonical.bits}`), false);
-    return view.getFloat64(0, false);
-  }
-  if (canonical.type === "integer") {
-    return Number(canonical.value);
-  }
   switch (value.type) {
     case "container":
       return container(table, value.containerId, path);
@@ -129,11 +87,14 @@ const scalar = (table: ObservationTable, value: MergeScalar, path: readonly stri
     case "boolean":
     case "string":
       return value.value;
-    case "bigint":
+    case "integer":
       return Number(value.value);
-    case "number":
-      return value.value;
-    default:
+    case "float": {
+      const view = new DataView(new ArrayBuffer(8));
+      view.setBigUint64(0, BigInt(`0x${value.bits}`), false);
+      return view.getFloat64(0, false);
+    }
+    case "bytes":
       // Bytes have no plain rendering; they cross as themselves, which is what the client's own
       // reader does with them.
       return value;

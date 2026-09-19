@@ -1,29 +1,37 @@
-export function buildTree<Node>(
+export type TreeNode<Value> = {
+  readonly id: string;
+  readonly value: Value;
+  readonly children: readonly TreeNode<Value>[];
+};
+
+/** Nodes as a forest, built bottom-up without recursion so a deep tree cannot overflow the stack. */
+export function buildTree<Node, Value>(
   roots: readonly Node[],
   id: (node: Node) => string,
   branches: (node: Node) => readonly Node[],
-  value: (node: Node) => unknown,
-): unknown[] {
-  const children = new Map<string, readonly Node[]>();
-  const built = new Map<string, unknown>();
-  const pending = roots.map((node) => ({ node, expanded: false })).reverse();
-  while (pending.length > 0) {
-    const step = pending.pop()!;
-    const key = id(step.node);
-    if (!step.expanded) {
-      const nodeChildren = branches(step.node);
-      children.set(key, nodeChildren);
-      pending.push({ node: step.node, expanded: true });
-      for (let index = nodeChildren.length - 1; index >= 0; index -= 1) {
-        pending.push({ node: nodeChildren[index]!, expanded: false });
-      }
+  value: (node: Node) => Value,
+): TreeNode<Value>[] {
+  const built = new Map<string, TreeNode<Value>>();
+  const node = (key: string): TreeNode<Value> => {
+    const found = built.get(key);
+    if (found === undefined) throw new Error(`tree node ${key} was never built`);
+    return found;
+  };
+  const pending: { node: Node; branches?: readonly Node[] }[] = roots
+    .map((node) => ({ node }))
+    .reverse();
+  for (let step = pending.pop(); step !== undefined; step = pending.pop()) {
+    if (step.branches === undefined) {
+      const found = branches(step.node);
+      pending.push({ node: step.node, branches: found });
+      for (const child of found.toReversed()) pending.push({ node: child });
       continue;
     }
-    built.set(key, {
-      id: key,
+    built.set(id(step.node), {
+      id: id(step.node),
       value: value(step.node),
-      children: children.get(key)!.map((child) => built.get(id(child))),
+      children: step.branches.map((child) => node(id(child))),
     });
   }
-  return roots.map((node) => built.get(id(node)));
+  return roots.map((root) => node(id(root)));
 }
