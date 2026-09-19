@@ -110,7 +110,7 @@ impl IdentityTokenValue {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PositionContainer {
     Root,
     Dynamic([u8; 25]),
@@ -129,7 +129,7 @@ pub enum PositionAffinity {
     Right,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PositionAnchor {
     Start,
     End,

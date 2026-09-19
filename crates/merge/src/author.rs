@@ -6,7 +6,8 @@ use crate::bytes::{decode_hex_array, hex};
 use crate::encode::{encode_group, AuthoredOperation, EncodeError, GroupHeader};
 use crate::identity::{ActorId, EncodedScalarId};
 use crate::protocol::{
-    CanonicalValue, ContainerKind, Operation as ProtocolOperation, TextMarkAffinity,
+    canonical_integer, CanonicalValue, ContainerKind, Operation as ProtocolOperation,
+    TextMarkAffinity,
 };
 use crate::token::{
     encode_position_token, PositionAffinity, PositionAnchor, PositionContainer, PositionKind,
@@ -14,10 +15,12 @@ use crate::token::{
 };
 use crate::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, ScalarId};
 
-const MAX_SCALAR_OFFSET: usize = 32_767;
+const MAX_SCALAR_OFFSET: u16 = 32_767;
 type RawPosition = [u8; 25];
 type RawScalar = [u8; 27];
-type TreeScope = (String, Option<RawPosition>);
+/// A container's operation bytes; `None` is the root.
+type Scope = Option<RawPosition>;
+type TreeScope = (Scope, Option<RawPosition>);
 type TreeOrder = HashMap<TreeScope, Vec<RawPosition>>;
 
 pub struct TextInsertion {
@@ -40,11 +43,11 @@ impl GroupPosition {
         encode_position_token(&PositionTokenValue {
             field_lineage_key,
             epoch,
-            container: self.container.clone(),
+            container: self.container,
             kind: self.kind,
             parent: self.parent,
             affinity: self.affinity,
-            anchor: self.anchor.clone(),
+            anchor: self.anchor,
         })
     }
 }
@@ -57,11 +60,11 @@ pub struct AuthoredGroup {
 
 pub struct GroupAuthorView {
     root_kind: ContainerKind,
-    containers: HashMap<String, ContainerKind>,
-    nodes: HashMap<String, HashSet<RawPosition>>,
-    sequence_order: HashMap<String, Vec<RawPosition>>,
+    containers: HashMap<RawPosition, ContainerKind>,
+    nodes: HashMap<Scope, HashSet<RawPosition>>,
+    sequence_order: HashMap<Scope, Vec<RawPosition>>,
     tree_order: TreeOrder,
-    scalars: HashMap<String, Vec<RawScalar>>,
+    scalars: HashMap<Scope, Vec<RawScalar>>,
     capsule_observation: Option<serde_json::Value>,
 }
 
@@ -120,24 +123,26 @@ impl GroupAuthorView {
         };
         for (container_id, value) in entries {
             let kind = observed_kind(value).ok_or(EncodeError::InvalidReference)?;
-            if container_id.is_empty() {
+            let scope = if container_id.is_empty() {
                 if kind != root_kind {
                     return Err(EncodeError::InvalidReference);
                 }
+                None
             } else {
-                parse_operation_text(container_id)?;
-                view.containers.insert(container_id.clone(), kind);
-            }
+                let raw = parse_operation_text(container_id)?;
+                view.containers.insert(raw, kind);
+                Some(raw)
+            };
             match kind {
                 ContainerKind::Tree => {
                     let mut nodes = HashSet::new();
                     collect_observed_tree(
-                        container_id,
+                        scope,
                         value.get("roots"),
                         &mut nodes,
                         &mut view.tree_order,
                     )?;
-                    view.nodes.insert(container_id.clone(), nodes);
+                    view.nodes.insert(scope, nodes);
                 }
                 ContainerKind::Sequence => {
                     let elements = value
@@ -153,7 +158,7 @@ impl GroupAuthorView {
                                 .and_then(parse_operation_text)
                         })
                         .collect::<Result<_, _>>()?;
-                    view.sequence_order.insert(container_id.clone(), elements);
+                    view.sequence_order.insert(scope, elements);
                 }
                 ContainerKind::Text => {
                     let scalars = value
@@ -168,7 +173,7 @@ impl GroupAuthorView {
                                 .and_then(parse_scalar_text)
                         })
                         .collect::<Result<_, _>>()?;
-                    view.scalars.insert(container_id.clone(), scalars);
+                    view.scalars.insert(scope, scalars);
                 }
                 ContainerKind::Register
                 | ContainerKind::Count
@@ -215,68 +220,54 @@ pub fn author_visibility_group(
 pub struct GroupAuthor {
     header: GroupHeader,
     group_id: GroupId,
+    root_kind: ContainerKind,
     operations: Vec<AuthoredOperation>,
     operation_ids: Vec<OperationId>,
+    observed: HashMap<RawPosition, ContainerKind>,
     containers: HashMap<ContainerId, ContainerKind>,
-    container_text: HashMap<String, ContainerId>,
     publications: HashMap<ContainerId, usize>,
     owners: HashMap<ContainerId, Option<ContainerId>>,
-    nodes: HashMap<String, HashSet<NodeId>>,
-    sequence_order: HashMap<String, Vec<RawPosition>>,
-    sequence_placements: HashMap<String, HashMap<RawPosition, RawPosition>>,
+    nodes: HashMap<Scope, HashSet<RawPosition>>,
+    sequence_order: HashMap<Scope, Vec<RawPosition>>,
+    sequence_placements: HashMap<Scope, HashMap<RawPosition, RawPosition>>,
     tree_order: TreeOrder,
-    tree_placements: HashMap<String, HashMap<RawPosition, RawPosition>>,
-    scalar_order: HashMap<String, Vec<RawScalar>>,
-    view: GroupAuthorView,
+    tree_placements: HashMap<Scope, HashMap<RawPosition, RawPosition>>,
+    scalar_order: HashMap<Scope, Vec<RawScalar>>,
+    capsule_observation: Option<serde_json::Value>,
 }
 
 impl GroupAuthor {
     pub fn new(header: GroupHeader, view: GroupAuthorView) -> Result<Self, EncodeError> {
         let actor = ActorId::decode(&header.actor).map_err(|_| EncodeError::InvalidReference)?;
-        let nodes = view
-            .nodes
+        let GroupAuthorView {
+            root_kind,
+            containers: observed,
+            nodes,
+            mut sequence_order,
+            mut tree_order,
+            scalars: mut scalar_order,
+            capsule_observation,
+        } = view;
+        let sequence_placements = sequence_order
             .iter()
-            .map(|(container, nodes)| {
-                let nodes = nodes
-                    .iter()
-                    .map(|raw| {
-                        OperationId::decode(raw)
-                            .map(NodeId::from_operation)
-                            .map_err(|_| EncodeError::InvalidReference)
-                    })
-                    .collect::<Result<_, _>>()?;
-                Ok((container.clone(), nodes))
-            })
-            .collect::<Result<_, EncodeError>>()?;
-        let mut sequence_order = view.sequence_order.clone();
-        let mut tree_order = view.tree_order.clone();
-        let mut scalar_order = view.scalars.clone();
-        let mut sequence_placements = HashMap::new();
-        for (container, order) in &sequence_order {
-            sequence_placements.insert(
-                container.clone(),
-                order
-                    .iter()
-                    .map(|position| (*position, *position))
-                    .collect(),
-            );
-        }
-        let mut tree_placements = HashMap::new();
-        for ((container, _), order) in &tree_order {
+            .map(|(scope, order)| (*scope, order.iter().map(|at| (*at, *at)).collect()))
+            .collect();
+        let mut tree_placements: HashMap<Scope, HashMap<RawPosition, RawPosition>> = HashMap::new();
+        for ((scope, _), order) in &tree_order {
             tree_placements
-                .entry(container.clone())
-                .or_insert_with(HashMap::new)
-                .extend(order.iter().map(|position| (*position, *position)));
+                .entry(*scope)
+                .or_default()
+                .extend(order.iter().map(|at| (*at, *at)));
         }
-        match view.root_kind {
+        match root_kind {
             ContainerKind::Sequence => {
-                sequence_order.entry(String::new()).or_default();
+                sequence_order.entry(None).or_default();
             }
             ContainerKind::Text => {
-                scalar_order.entry(String::new()).or_default();
+                scalar_order.entry(None).or_default();
             }
             ContainerKind::Tree => {
-                tree_order.entry((String::new(), None)).or_default();
+                tree_order.entry((None, None)).or_default();
             }
             ContainerKind::Register
             | ContainerKind::Count
@@ -287,10 +278,11 @@ impl GroupAuthor {
         Ok(Self {
             header,
             group_id,
+            root_kind,
             operations: Vec::new(),
             operation_ids: Vec::new(),
+            observed,
             containers: HashMap::new(),
-            container_text: HashMap::new(),
             publications: HashMap::new(),
             owners: HashMap::new(),
             nodes,
@@ -299,7 +291,7 @@ impl GroupAuthor {
             tree_order,
             tree_placements,
             scalar_order,
-            view,
+            capsule_observation,
         })
     }
 
@@ -322,9 +314,8 @@ impl GroupAuthor {
                     terminal_height: leaf.terminal_height,
                 })
                 .collect(),
-            root_kind: self.view.root_kind,
+            root_kind: self.root_kind,
             observation: self
-                .view
                 .capsule_observation
                 .clone()
                 .ok_or(EncodeError::InvalidReference)?,
@@ -355,10 +346,6 @@ impl GroupAuthor {
         )
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the exhaustive protocol operation replay keeps every admitted variant in one audit table"
-    )]
     pub fn validate_frame(mut self, frame: &[u8]) -> Result<AuthoredGroup, EncodeError> {
         let decoded = crate::decode_group(frame).map_err(|_| EncodeError::InvalidReference)?;
         let expected_group = format!("{}:{}", hex(&self.header.actor), self.header.counter);
@@ -374,201 +361,7 @@ impl GroupAuthor {
         }
         for operation in decoded.operations {
             let expected_id = operation.id().to_owned();
-            let actual_id = match operation {
-                ProtocolOperation::ContainerCreate { kind, .. } => {
-                    operation_text(self.container_create(kind)?.operation())
-                }
-                ProtocolOperation::RegisterAssign {
-                    container_id,
-                    value,
-                    ..
-                } => operation_text(
-                    &self.register_assign(container(&container_id)?.as_ref(), value)?,
-                ),
-                ProtocolOperation::CountAdd {
-                    container_id,
-                    delta,
-                    ..
-                } => operation_text(&self.count_add(container(&container_id)?.as_ref(), delta)?),
-                ProtocolOperation::SetAdd {
-                    container_id,
-                    value,
-                    ..
-                } => operation_text(&self.set_add(container(&container_id)?.as_ref(), value)?),
-                ProtocolOperation::SetRetract {
-                    container_id,
-                    value,
-                    ..
-                } => operation_text(&self.set_retract(container(&container_id)?.as_ref(), value)?),
-                ProtocolOperation::MapAssign {
-                    container_id,
-                    key,
-                    value,
-                    ..
-                } => operation_text(&self.map_assign(
-                    container(&container_id)?.as_ref(),
-                    key,
-                    value,
-                )?),
-                ProtocolOperation::MapRetract {
-                    container_id, key, ..
-                } => operation_text(&self.map_retract(container(&container_id)?.as_ref(), key)?),
-                ProtocolOperation::SequenceInsert {
-                    container_id,
-                    element_id,
-                    after_position_id,
-                    value,
-                    ..
-                } => {
-                    let container = container(&container_id)?;
-                    let after = after_position_id.as_deref().map(element).transpose()?;
-                    let position = self.replay_position(
-                        container.as_ref(),
-                        PositionKind::Sequence,
-                        None,
-                        after.as_ref().map(operation_bytes_from_element),
-                    );
-                    let inserted = self.sequence_insert_at(container.as_ref(), &position, value)?;
-                    if operation_text(inserted.operation()) != element_id {
-                        return Err(EncodeError::InvalidReference);
-                    }
-                    operation_text(inserted.operation())
-                }
-                ProtocolOperation::SequenceMove {
-                    container_id,
-                    element_id,
-                    after_position_id,
-                    ..
-                } => {
-                    let container = container(&container_id)?;
-                    let selected_element = element(&element_id)?;
-                    let after = after_position_id.as_deref().map(element).transpose()?;
-                    let position = self.replay_position(
-                        container.as_ref(),
-                        PositionKind::Sequence,
-                        None,
-                        after.as_ref().map(operation_bytes_from_element),
-                    );
-                    operation_text(&self.sequence_move_at(
-                        container.as_ref(),
-                        &selected_element,
-                        &position,
-                    )?)
-                }
-                ProtocolOperation::SequenceRetract {
-                    container_id,
-                    element_id,
-                    ..
-                } => operation_text(&self.sequence_retract(
-                    container(&container_id)?.as_ref(),
-                    &element(&element_id)?,
-                )?),
-                ProtocolOperation::TextInsert {
-                    container_id,
-                    after_scalar_id,
-                    text,
-                    ..
-                } => operation_text(
-                    &self
-                        .text_insert_raw(
-                            container(&container_id)?.as_ref(),
-                            after_scalar_id.as_deref().map(scalar).transpose()?.as_ref(),
-                            text,
-                        )?
-                        .operation_id,
-                ),
-                ProtocolOperation::TextRetract {
-                    container_id,
-                    scalar_ids,
-                    ..
-                } => operation_text(
-                    &self
-                        .text_retract(container(&container_id)?.as_ref(), &scalars(&scalar_ids)?)?,
-                ),
-                ProtocolOperation::TextMarkAssign {
-                    container_id,
-                    scalar_ids,
-                    key,
-                    value,
-                    affinity,
-                    ..
-                } => operation_text(&self.text_mark_assign(
-                    container(&container_id)?.as_ref(),
-                    &scalars(&scalar_ids)?,
-                    key,
-                    value,
-                    affinity.ok_or(EncodeError::InvalidReference)?,
-                )?),
-                ProtocolOperation::TextMarkRetract {
-                    container_id,
-                    scalar_ids,
-                    key,
-                    affinity,
-                    ..
-                } => operation_text(&self.text_mark_retract(
-                    container(&container_id)?.as_ref(),
-                    &scalars(&scalar_ids)?,
-                    key,
-                    affinity.ok_or(EncodeError::InvalidReference)?,
-                )?),
-                ProtocolOperation::TreeInsert {
-                    container_id,
-                    node_id,
-                    parent_node_id,
-                    after_position_id,
-                    value,
-                    ..
-                } => {
-                    let container = container(&container_id)?;
-                    let parent = parent_node_id.as_deref().map(node).transpose()?;
-                    let after = after_position_id.as_deref().map(node).transpose()?;
-                    let position = self.replay_position(
-                        container.as_ref(),
-                        PositionKind::Tree,
-                        parent.as_ref().map(node_bytes),
-                        after.as_ref().map(node_bytes),
-                    );
-                    let inserted = self.tree_insert_at(container.as_ref(), &position, value)?;
-                    if operation_text(inserted.operation()) != node_id {
-                        return Err(EncodeError::InvalidReference);
-                    }
-                    operation_text(inserted.operation())
-                }
-                ProtocolOperation::TreeMove {
-                    container_id,
-                    node_id,
-                    parent_node_id,
-                    after_position_id,
-                    ..
-                } => {
-                    let container = container(&container_id)?;
-                    let selected_node = node(&node_id)?;
-                    let parent = parent_node_id.as_deref().map(node).transpose()?;
-                    let after = after_position_id.as_deref().map(node).transpose()?;
-                    let position = self.replay_position(
-                        container.as_ref(),
-                        PositionKind::Tree,
-                        parent.as_ref().map(node_bytes),
-                        after.as_ref().map(node_bytes),
-                    );
-                    operation_text(&self.tree_move_at(
-                        container.as_ref(),
-                        &selected_node,
-                        &position,
-                    )?)
-                }
-                ProtocolOperation::TreeRetract {
-                    container_id,
-                    node_id,
-                    ..
-                } => operation_text(
-                    &self.tree_retract(container(&container_id)?.as_ref(), &node(&node_id)?)?,
-                ),
-                ProtocolOperation::GroupVisibilityAssign { .. } => {
-                    return Err(EncodeError::InvalidReference);
-                }
-            };
-            if actual_id != expected_id {
+            if self.replay(operation)? != expected_id {
                 return Err(EncodeError::InvalidReference);
             }
         }
@@ -577,6 +370,215 @@ impl GroupAuthor {
             return Err(EncodeError::InvalidReference);
         }
         Ok(authored)
+    }
+
+    /// Re-authors one decoded operation and returns the id it produced.
+    fn replay(&mut self, operation: ProtocolOperation) -> Result<String, EncodeError> {
+        let id = match operation {
+            ProtocolOperation::ContainerCreate { kind, .. } => {
+                *self.container_create(kind)?.operation()
+            }
+            ProtocolOperation::RegisterAssign {
+                container_id,
+                value,
+                ..
+            } => self.register_assign(container(&container_id)?.as_ref(), value)?,
+            ProtocolOperation::CountAdd {
+                container_id,
+                delta,
+                ..
+            } => self.count_add(container(&container_id)?.as_ref(), delta)?,
+            ProtocolOperation::SetAdd {
+                container_id,
+                value,
+                ..
+            } => self.set_add(container(&container_id)?.as_ref(), value)?,
+            ProtocolOperation::SetRetract {
+                container_id,
+                value,
+                ..
+            } => self.set_retract(container(&container_id)?.as_ref(), value)?,
+            ProtocolOperation::MapAssign {
+                container_id,
+                key,
+                value,
+                ..
+            } => self.map_assign(container(&container_id)?.as_ref(), key, value)?,
+            ProtocolOperation::MapRetract {
+                container_id, key, ..
+            } => self.map_retract(container(&container_id)?.as_ref(), key)?,
+            other => return self.replay_sequence(other),
+        };
+        Ok(operation_text(&id))
+    }
+
+    fn replay_sequence(&mut self, operation: ProtocolOperation) -> Result<String, EncodeError> {
+        let id = match operation {
+            ProtocolOperation::SequenceInsert {
+                container_id,
+                element_id,
+                after_position_id,
+                value,
+                ..
+            } => {
+                let container = container(&container_id)?;
+                let position = self
+                    .replay_sequence_position(container.as_ref(), after_position_id.as_deref())?;
+                let inserted = self.sequence_insert_at(container.as_ref(), &position, value)?;
+                if operation_text(inserted.operation()) != element_id {
+                    return Err(EncodeError::InvalidReference);
+                }
+                *inserted.operation()
+            }
+            ProtocolOperation::SequenceMove {
+                container_id,
+                element_id,
+                after_position_id,
+                ..
+            } => {
+                let container = container(&container_id)?;
+                let position = self
+                    .replay_sequence_position(container.as_ref(), after_position_id.as_deref())?;
+                self.sequence_move_at(container.as_ref(), &element(&element_id)?, &position)?
+            }
+            ProtocolOperation::SequenceRetract {
+                container_id,
+                element_id,
+                ..
+            } => {
+                self.sequence_retract(container(&container_id)?.as_ref(), &element(&element_id)?)?
+            }
+            other => return self.replay_text(other),
+        };
+        Ok(operation_text(&id))
+    }
+
+    fn replay_text(&mut self, operation: ProtocolOperation) -> Result<String, EncodeError> {
+        let id = match operation {
+            ProtocolOperation::TextInsert {
+                container_id,
+                after_scalar_id,
+                text,
+                ..
+            } => {
+                self.text_insert_raw(
+                    container(&container_id)?.as_ref(),
+                    after_scalar_id.as_deref().map(scalar).transpose()?.as_ref(),
+                    text,
+                )?
+                .operation_id
+            }
+            ProtocolOperation::TextRetract {
+                container_id,
+                scalar_ids,
+                ..
+            } => self.text_retract(container(&container_id)?.as_ref(), &scalars(&scalar_ids)?)?,
+            ProtocolOperation::TextMarkAssign {
+                container_id,
+                scalar_ids,
+                key,
+                value,
+                affinity,
+                ..
+            } => self.text_mark_assign(
+                container(&container_id)?.as_ref(),
+                &scalars(&scalar_ids)?,
+                key,
+                value,
+                affinity.ok_or(EncodeError::InvalidReference)?,
+            )?,
+            ProtocolOperation::TextMarkRetract {
+                container_id,
+                scalar_ids,
+                key,
+                affinity,
+                ..
+            } => self.text_mark_retract(
+                container(&container_id)?.as_ref(),
+                &scalars(&scalar_ids)?,
+                key,
+                affinity.ok_or(EncodeError::InvalidReference)?,
+            )?,
+            other => return self.replay_tree(other),
+        };
+        Ok(operation_text(&id))
+    }
+
+    fn replay_tree(&mut self, operation: ProtocolOperation) -> Result<String, EncodeError> {
+        let id = match operation {
+            ProtocolOperation::TreeInsert {
+                container_id,
+                node_id,
+                parent_node_id,
+                after_position_id,
+                value,
+                ..
+            } => {
+                let container = container(&container_id)?;
+                let position = self.replay_tree_position(
+                    container.as_ref(),
+                    parent_node_id.as_deref(),
+                    after_position_id.as_deref(),
+                )?;
+                let inserted = self.tree_insert_at(container.as_ref(), &position, value)?;
+                if operation_text(inserted.operation()) != node_id {
+                    return Err(EncodeError::InvalidReference);
+                }
+                *inserted.operation()
+            }
+            ProtocolOperation::TreeMove {
+                container_id,
+                node_id,
+                parent_node_id,
+                after_position_id,
+                ..
+            } => {
+                let container = container(&container_id)?;
+                let position = self.replay_tree_position(
+                    container.as_ref(),
+                    parent_node_id.as_deref(),
+                    after_position_id.as_deref(),
+                )?;
+                self.tree_move_at(container.as_ref(), &node(&node_id)?, &position)?
+            }
+            ProtocolOperation::TreeRetract {
+                container_id,
+                node_id,
+                ..
+            } => self.tree_retract(container(&container_id)?.as_ref(), &node(&node_id)?)?,
+            _ => return Err(EncodeError::InvalidReference),
+        };
+        Ok(operation_text(&id))
+    }
+
+    fn replay_sequence_position(
+        &self,
+        container: Option<&ContainerId>,
+        after: Option<&str>,
+    ) -> Result<GroupPosition, EncodeError> {
+        let after = after.map(element).transpose()?;
+        Ok(self.replay_position(
+            container,
+            PositionKind::Sequence,
+            None,
+            after.as_ref().map(operation_bytes_from_element),
+        ))
+    }
+
+    fn replay_tree_position(
+        &self,
+        container: Option<&ContainerId>,
+        parent: Option<&str>,
+        after: Option<&str>,
+    ) -> Result<GroupPosition, EncodeError> {
+        let parent = parent.map(node).transpose()?;
+        let after = after.map(node).transpose()?;
+        Ok(self.replay_position(
+            container,
+            PositionKind::Tree,
+            parent.as_ref().map(node_bytes),
+            after.as_ref().map(node_bytes),
+        ))
     }
 
     fn replay_position(
@@ -618,24 +620,20 @@ impl GroupAuthor {
         })?;
         let container = ContainerId::from_operation(operation);
         self.containers.insert(container, kind);
-        self.container_text
-            .insert(operation_text(container.operation()), container);
         self.publications.insert(container, 0);
-        let key = operation_text(container.operation());
+        let scope = Some(operation_bytes(&container));
         match kind {
             ContainerKind::Sequence => {
-                self.sequence_order.insert(key, Vec::new());
-                self.sequence_placements
-                    .insert(operation_text(container.operation()), HashMap::new());
+                self.sequence_order.insert(scope, Vec::new());
+                self.sequence_placements.insert(scope, HashMap::new());
             }
             ContainerKind::Text => {
-                self.scalar_order.insert(key, Vec::new());
+                self.scalar_order.insert(scope, Vec::new());
             }
             ContainerKind::Tree => {
-                self.nodes.entry(key.clone()).or_default();
-                self.tree_order.insert((key, None), Vec::new());
-                self.tree_placements
-                    .insert(operation_text(container.operation()), HashMap::new());
+                self.nodes.entry(scope).or_default();
+                self.tree_order.insert((scope, None), Vec::new());
+                self.tree_placements.insert(scope, HashMap::new());
             }
             ContainerKind::Register
             | ContainerKind::Count
@@ -698,11 +696,9 @@ impl GroupAuthor {
     ) -> Result<OperationId, EncodeError> {
         self.require_container_kind(container, ContainerKind::Count)?;
         let delta = delta.into();
-        CanonicalValue::Integer {
-            value: delta.clone(),
+        if !canonical_integer(&delta) {
+            return Err(EncodeError::InvalidReference);
         }
-        .validate()
-        .map_err(|_| EncodeError::InvalidReference)?;
         self.push(AuthoredOperation::CountAdd {
             container: container.map(operation_bytes),
             delta,
@@ -770,14 +766,12 @@ impl GroupAuthor {
         value: CanonicalValue,
     ) -> Result<NodeId, EncodeError> {
         self.require_container_kind(container, ContainerKind::Tree)?;
-        let container_text = container.map_or_else(String::new, |container| {
-            operation_text(container.operation())
-        });
-        if parent.is_some_and(|node| !self.node_belongs(&container_text, node)) {
+        let key = scope(container);
+        if parent.is_some_and(|node| !self.node_belongs(key, node)) {
             return Err(EncodeError::InvalidReference);
         }
         let parent_raw = parent.map(node_bytes);
-        let scope = (container_text.clone(), parent_raw);
+        let scope = (key, parent_raw);
         let insertion_index = match after {
             Some(node) => self
                 .tree_order
@@ -801,21 +795,17 @@ impl GroupAuthor {
         })?;
         self.record_publications(&publications, owner.as_ref());
         let node = NodeId::from_operation(operation);
-        self.nodes
-            .entry(container_text.clone())
-            .or_default()
-            .insert(node);
+        let raw = node_bytes(&node);
+        self.nodes.entry(key).or_default().insert(raw);
         self.tree_placements
-            .entry(container_text.clone())
+            .entry(key)
             .or_default()
-            .insert(node_bytes(&node), node_bytes(&node));
+            .insert(raw, raw);
         self.tree_order
             .entry(scope)
             .or_default()
-            .insert(insertion_index, node_bytes(&node));
-        self.tree_order
-            .entry((container_text, Some(node_bytes(&node))))
-            .or_default();
+            .insert(insertion_index, raw);
+        self.tree_order.entry((key, Some(raw))).or_default();
         Ok(node)
     }
 
@@ -842,9 +832,7 @@ impl GroupAuthor {
         })?;
         self.record_publications(&publications, owner.as_ref());
         let element = crate::ElementId::from_operation(operation);
-        let key = container.map_or_else(String::new, |container| {
-            operation_text(container.operation())
-        });
+        let key = scope(container);
         let order = self
             .sequence_order
             .get_mut(&key)
@@ -881,9 +869,7 @@ impl GroupAuthor {
                 return Err(EncodeError::InvalidReference);
             }
         };
-        let key = container.map_or_else(String::new, |container| {
-            operation_text(container.operation())
-        });
+        let key = scope(container);
         let element_raw = *element.operation().as_bytes();
         let order = self
             .sequence_order
@@ -908,7 +894,7 @@ impl GroupAuthor {
         let order = self
             .sequence_order
             .get_mut(&key)
-            .expect("validated sequence order");
+            .ok_or(EncodeError::InvalidReference)?;
         order.remove(current);
         let insertion_index = after
             .map_or(Some(0), |anchor| {
@@ -933,9 +919,7 @@ impl GroupAuthor {
         element: &ElementId,
     ) -> Result<OperationId, EncodeError> {
         self.require_container_kind(container, ContainerKind::Sequence)?;
-        let key = container.map_or_else(String::new, |container| {
-            operation_text(container.operation())
-        });
+        let key = scope(container);
         let element_raw = *element.operation().as_bytes();
         let order = self
             .sequence_order
@@ -944,7 +928,6 @@ impl GroupAuthor {
         let placements = self
             .sequence_placements
             .get(&key)
-            .cloned()
             .ok_or(EncodeError::InvalidReference)?;
         if !order
             .iter()
@@ -956,10 +939,10 @@ impl GroupAuthor {
             container: container.map(operation_bytes),
             element: element_raw,
         })?;
-        self.sequence_order
-            .get_mut(&key)
-            .expect("validated sequence order")
-            .retain(|placement| placements.get(placement) != Some(&element_raw));
+        let placements = &self.sequence_placements[&key];
+        if let Some(order) = self.sequence_order.get_mut(&key) {
+            order.retain(|placement| placements.get(placement) != Some(&element_raw));
+        }
         Ok(operation)
     }
 
@@ -987,12 +970,10 @@ impl GroupAuthor {
         text: impl Into<String>,
     ) -> Result<TextInsertion, EncodeError> {
         self.require_container_kind(container, ContainerKind::Text)?;
-        let container_text = container.map_or_else(String::new, |container| {
-            operation_text(container.operation())
-        });
+        let key = scope(container);
         let insertion_index = match after {
             Some(scalar) => self
-                .scalar_position(&container_text, scalar)
+                .scalar_position(key, scalar)
                 .map(|position| position + 1)
                 .ok_or(EncodeError::InvalidReference)?,
             None => 0,
@@ -1002,26 +983,25 @@ impl GroupAuthor {
         if scalar_count == 0 {
             return Err(EncodeError::EmptyText);
         }
-        if scalar_count - 1 > MAX_SCALAR_OFFSET {
-            return Err(EncodeError::ScalarOffsetOverflow);
-        }
+        let last = u16::try_from(scalar_count - 1)
+            .ok()
+            .filter(|offset| *offset <= MAX_SCALAR_OFFSET)
+            .ok_or(EncodeError::ScalarOffsetOverflow)?;
         let after = after.map(scalar_bytes).transpose()?;
         let operation_id = self.push(AuthoredOperation::TextInsert {
             container: container.map(operation_bytes),
             after,
             text,
         })?;
-        let scalars = (0..scalar_count)
+        let scalars = (0..=last)
             .map(|scalar_offset| ScalarId {
                 operation_id,
-                scalar_offset: u16::try_from(scalar_offset).expect("bounded scalar offset"),
+                scalar_offset,
             })
             .collect::<Vec<_>>();
-        self.scalar_order.entry(container_text).or_default().splice(
+        self.scalar_order.entry(key).or_default().splice(
             insertion_index..insertion_index,
-            scalars
-                .iter()
-                .map(|scalar| scalar_bytes(scalar).expect("bounded scalar")),
+            scalars.iter().map(scalar_raw),
         );
         Ok(TextInsertion {
             operation_id,
@@ -1086,10 +1066,8 @@ impl GroupAuthor {
         position: &GroupPosition,
     ) -> Result<OperationId, EncodeError> {
         self.require_container_kind(container, ContainerKind::Tree)?;
-        let key = container.map_or_else(String::new, |container| {
-            operation_text(container.operation())
-        });
-        if !self.node_belongs(&key, node) {
+        let key = scope(container);
+        if !self.node_belongs(key, node) {
             return Err(EncodeError::InvalidReference);
         }
         let after = self.resolve_position(container, position, PositionKind::Tree)?;
@@ -1104,7 +1082,6 @@ impl GroupAuthor {
         let placements = self
             .tree_placements
             .get(&key)
-            .cloned()
             .ok_or(EncodeError::InvalidReference)?;
         if position.parent == Some(node_raw)
             || after.is_some_and(|anchor| placements.get(&anchor) == Some(&node_raw))
@@ -1117,14 +1094,15 @@ impl GroupAuthor {
             parent: position.parent,
             after,
         })?;
+        let placements = &self.tree_placements[&key];
         for ((container_key, _), order) in &mut self.tree_order {
-            if container_key == &key {
+            if *container_key == key {
                 order.retain(|candidate| placements.get(candidate) != Some(&node_raw));
             }
         }
         let order = self
             .tree_order
-            .get_mut(&(key.clone(), position.parent))
+            .get_mut(&(key, position.parent))
             .ok_or(EncodeError::InvalidReference)?;
         let insertion_index = after
             .map_or(Some(0), |anchor| {
@@ -1149,24 +1127,18 @@ impl GroupAuthor {
         node: &NodeId,
     ) -> Result<OperationId, EncodeError> {
         self.require_container_kind(container, ContainerKind::Tree)?;
-        let key = container.map_or_else(String::new, |container| {
-            operation_text(container.operation())
-        });
-        if !self.node_belongs(&key, node) {
+        let key = scope(container);
+        if !self.node_belongs(key, node) || !self.tree_placements.contains_key(&key) {
             return Err(EncodeError::InvalidReference);
         }
         let node_raw = node_bytes(node);
-        let placements = self
-            .tree_placements
-            .get(&key)
-            .cloned()
-            .ok_or(EncodeError::InvalidReference)?;
         let operation = self.push(AuthoredOperation::TreeRetract {
             container: container.map(operation_bytes),
             node: node_raw,
         })?;
+        let placements = &self.tree_placements[&key];
         for ((container_key, _), order) in &mut self.tree_order {
-            if container_key == &key {
+            if *container_key == key {
                 order.retain(|placement| placements.get(placement) != Some(&node_raw));
             }
         }
@@ -1182,10 +1154,7 @@ impl GroupAuthor {
         affinity: TextMarkAffinity,
     ) -> Result<OperationId, EncodeError> {
         self.require_container_kind(container, ContainerKind::Text)?;
-        let container_text = container.map_or_else(String::new, |container| {
-            operation_text(container.operation())
-        });
-        self.validate_scalar_range(&container_text, scalars)?;
+        self.validate_scalar_range(scope(container), scalars)?;
         if !self.value_publications(&value)?.is_empty() {
             return Err(EncodeError::InvalidOwnership);
         }
@@ -1211,10 +1180,7 @@ impl GroupAuthor {
         affinity: TextMarkAffinity,
     ) -> Result<OperationId, EncodeError> {
         self.require_container_kind(container, ContainerKind::Text)?;
-        let container_text = container.map_or_else(String::new, |container| {
-            operation_text(container.operation())
-        });
-        self.validate_scalar_range(&container_text, scalars)?;
+        self.validate_scalar_range(scope(container), scalars)?;
         let mut encoded_scalars = scalars
             .iter()
             .map(scalar_bytes)
@@ -1234,20 +1200,16 @@ impl GroupAuthor {
         scalars: &[ScalarId],
     ) -> Result<OperationId, EncodeError> {
         self.require_container_kind(container, ContainerKind::Text)?;
-        let container_text = container.map_or_else(String::new, |container| {
-            operation_text(container.operation())
-        });
-        self.validate_scalar_range(&container_text, scalars)?;
+        self.validate_scalar_range(scope(container), scalars)?;
         let mut encoded_scalars = scalars
             .iter()
             .map(scalar_bytes)
             .collect::<Result<Vec<_>, _>>()?;
         encoded_scalars.sort_unstable();
-        let operation = self.push(AuthoredOperation::TextRetract {
+        self.push(AuthoredOperation::TextRetract {
             container: container.map(operation_bytes),
-            scalars: encoded_scalars.clone(),
-        })?;
-        Ok(operation)
+            scalars: encoded_scalars,
+        })
     }
 
     pub fn finish(self) -> Result<AuthoredGroup, EncodeError> {
@@ -1280,9 +1242,7 @@ impl GroupAuthor {
         affinity: PositionAffinity,
     ) -> Result<GroupPosition, EncodeError> {
         let index = usize::try_from(index).map_err(|_| EncodeError::InvalidReference)?;
-        let container_key = container.map_or_else(String::new, |container| {
-            operation_text(container.operation())
-        });
+        let container_key = scope(container);
         let container_scope = container.map_or(PositionContainer::Root, |container| {
             PositionContainer::Dynamic(operation_bytes(container))
         });
@@ -1295,7 +1255,7 @@ impl GroupAuthor {
         if kind != PositionKind::Tree && parent.is_some() {
             return Err(EncodeError::InvalidReference);
         }
-        if parent.is_some_and(|node| !self.node_belongs(&container_key, node)) {
+        if parent.is_some_and(|node| !self.node_belongs(container_key, node)) {
             return Err(EncodeError::InvalidReference);
         }
         let parent = parent.map(node_bytes);
@@ -1386,13 +1346,11 @@ impl GroupAuthor {
                 self.require_container_kind(container, ContainerKind::Tree)?;
             }
         }
-        let container_key = container.map_or_else(String::new, |container| {
-            operation_text(container.operation())
-        });
+        let container_key = scope(container);
         if kind != PositionKind::Tree && parent.is_some() {
             return Err(EncodeError::InvalidReference);
         }
-        if parent.is_some_and(|node| !self.node_belongs(&container_key, node)) {
+        if parent.is_some_and(|node| !self.node_belongs(container_key, node)) {
             return Err(EncodeError::InvalidReference);
         }
         let parent = parent.map(node_bytes);
@@ -1414,7 +1372,7 @@ impl GroupAuthor {
             PositionKind::Tree => match anchor {
                 PositionAnchor::Position(raw) => self
                     .tree_order
-                    .get(&(container_key.clone(), parent))
+                    .get(&(container_key, parent))
                     .is_some_and(|order| order.contains(&raw)),
                 _ => false,
             },
@@ -1451,16 +1409,12 @@ impl GroupAuthor {
                 self.require_container_kind(container, ContainerKind::Tree)?;
             }
         }
-        let container_key = container.map_or_else(String::new, |container| {
-            operation_text(container.operation())
-        });
+        let container_key = scope(container);
         let parent = parent.map(node_bytes);
         let present = match kind {
             PositionKind::Sequence => self.sequence_order.contains_key(&container_key),
             PositionKind::Text => self.scalar_order.contains_key(&container_key),
-            PositionKind::Tree => self
-                .tree_order
-                .contains_key(&(container_key.clone(), parent)),
+            PositionKind::Tree => self.tree_order.contains_key(&(container_key, parent)),
         };
         if !present {
             return Err(EncodeError::InvalidReference);
@@ -1492,9 +1446,7 @@ impl GroupAuthor {
         {
             return Err(EncodeError::InvalidReference);
         }
-        let container_key = container.map_or_else(String::new, |container| {
-            operation_text(container.operation())
-        });
+        let container_key = scope(container);
         match expected_kind {
             PositionKind::Sequence => resolve_anchor(
                 self.sequence_order
@@ -1534,13 +1486,11 @@ impl GroupAuthor {
     }
 
     fn container_kind(&self, container: Option<&ContainerId>) -> Option<ContainerKind> {
-        container.map_or(Some(self.view.root_kind), |container| {
-            self.containers.get(container).copied().or_else(|| {
-                self.view
-                    .containers
-                    .get(&operation_text(container.operation()))
-                    .copied()
-            })
+        container.map_or(Some(self.root_kind), |container| {
+            self.containers
+                .get(container)
+                .or_else(|| self.observed.get(&operation_bytes(container)))
+                .copied()
         })
     }
 
@@ -1560,14 +1510,11 @@ impl GroupAuthor {
     ) -> Result<(), EncodeError> {
         match value {
             CanonicalValue::Container { container_id, kind } => {
-                if let Some(container) = self.container_text.get(container_id) {
-                    if self.containers.get(container) != Some(kind) {
-                        return Err(EncodeError::InvalidReference);
-                    }
-                    publications.push(*container);
-                } else {
+                let created = container(container_id)?.ok_or(EncodeError::InvalidReference)?;
+                if self.containers.get(&created) != Some(kind) {
                     return Err(EncodeError::InvalidReference);
                 }
+                publications.push(created);
             }
             CanonicalValue::Array { items } => {
                 for item in items {
@@ -1591,10 +1538,9 @@ impl GroupAuthor {
 
     fn record_publications(&mut self, publications: &[ContainerId], owner: Option<&ContainerId>) {
         for container in publications {
-            *self
-                .publications
-                .get_mut(container)
-                .expect("validated created container") += 1;
+            if let Some(count) = self.publications.get_mut(container) {
+                *count += 1;
+            }
             self.owners
                 .entry(*container)
                 .or_insert_with(|| owner.copied());
@@ -1607,23 +1553,23 @@ impl GroupAuthor {
             .copied()
     }
 
-    fn node_belongs(&self, container: &str, node: &NodeId) -> bool {
+    fn node_belongs(&self, container: Scope, node: &NodeId) -> bool {
         self.nodes
-            .get(container)
-            .is_some_and(|nodes| nodes.contains(node))
+            .get(&container)
+            .is_some_and(|nodes| nodes.contains(&node_bytes(node)))
     }
 
-    fn scalar_position(&self, container: &str, scalar: &ScalarId) -> Option<usize> {
+    fn scalar_position(&self, container: Scope, scalar: &ScalarId) -> Option<usize> {
         let scalar = scalar_bytes(scalar).ok()?;
         self.scalar_order
-            .get(container)?
+            .get(&container)?
             .iter()
             .position(|candidate| candidate == &scalar)
     }
 
     fn validate_scalar_range(
         &self,
-        container: &str,
+        container: Scope,
         scalars: &[ScalarId],
     ) -> Result<(), EncodeError> {
         let positions = scalars
@@ -1650,8 +1596,19 @@ fn container_kind_tag(kind: ContainerKind) -> u8 {
     }
 }
 
-fn operation_bytes(container: &ContainerId) -> [u8; 25] {
+fn operation_bytes(container: &ContainerId) -> RawPosition {
     *container.operation().as_bytes()
+}
+
+fn scope(container: Option<&ContainerId>) -> Scope {
+    container.map(operation_bytes)
+}
+
+fn scalar_raw(scalar: &ScalarId) -> RawScalar {
+    let mut raw = [0; 27];
+    raw[..25].copy_from_slice(scalar.operation_id.as_bytes());
+    raw[25..].copy_from_slice(&scalar.scalar_offset.to_be_bytes());
+    raw
 }
 
 fn node_bytes(node: &NodeId) -> [u8; 25] {
@@ -1747,7 +1704,7 @@ fn parse_scalar_text(value: &str) -> Result<RawScalar, EncodeError> {
     let offset = offset
         .parse::<u16>()
         .map_err(|_| EncodeError::InvalidReference)?;
-    if offset > MAX_SCALAR_OFFSET as u16 {
+    if offset > MAX_SCALAR_OFFSET {
         return Err(EncodeError::InvalidReference);
     }
     let mut raw = [0; 27];
@@ -1771,7 +1728,7 @@ fn scalars(values: &[String]) -> Result<Vec<ScalarId>, EncodeError> {
 }
 
 fn collect_observed_tree(
-    container: &str,
+    container: Scope,
     value: Option<&serde_json::Value>,
     nodes: &mut HashSet<RawPosition>,
     order: &mut TreeOrder,
@@ -1798,7 +1755,7 @@ fn collect_observed_tree(
                 .ok_or(EncodeError::InvalidReference)?;
             pending.push((Some(id), children));
         }
-        order.insert((container.to_owned(), parent), sibling_order);
+        order.insert((container, parent), sibling_order);
     }
     Ok(())
 }
@@ -1828,7 +1785,7 @@ fn resolve_anchor<T: Copy>(
     match position.affinity {
         PositionAffinity::Left => match &position.anchor {
             PositionAnchor::Start => Ok(PositionAnchor::Start),
-            anchor if order.iter().any(|item| identity(*item) == *anchor) => Ok(anchor.clone()),
+            anchor if order.iter().any(|item| identity(*item) == *anchor) => Ok(*anchor),
             _ => Err(EncodeError::InvalidReference),
         },
         PositionAffinity::Right => match &position.anchor {

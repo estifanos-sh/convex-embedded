@@ -305,7 +305,7 @@ impl CanonicalValue {
             Self::Null | Self::Boolean { .. } | Self::String { .. } => Ok(()),
             Self::Container { container_id, .. } if !container_id.is_empty() => Ok(()),
             Self::Container { .. } => Err(ProtocolError::new("container reference is empty")),
-            Self::Integer { value } if is_canonical_integer(value) => Ok(()),
+            Self::Integer { value } if canonical_integer(value) => Ok(()),
             Self::Integer { .. } => Err(ProtocolError::new("integer value is not canonical")),
             Self::Float { bits } => {
                 let raw = u64::from_str_radix(bits, 16)
@@ -395,7 +395,7 @@ fn is_decimal(value: &str) -> bool {
             .is_some_and(|rest| is_unsigned_decimal(rest) && rest != "0")
 }
 
-fn is_canonical_integer(value: &str) -> bool {
+pub(crate) fn canonical_integer(value: &str) -> bool {
     is_decimal(value)
         && value
             .parse::<BigInt>()
