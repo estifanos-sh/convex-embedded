@@ -1,5 +1,4 @@
 #[cfg(any(test, feature = "testkit"))]
-use super::combine_rollback;
 use super::{blob_at, lock, real_at, sql, text_at, text_value, EmbeddedStore, OriginKind, Value};
 
 use rustc_hash::FxHashSet;
@@ -112,22 +111,7 @@ impl EmbeddedStore {
     #[doc(hidden)]
     pub fn result_write_in_page_for_test(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.transaction_begin_unlocked()?;
-        match self.result_write_unlocked(entry) {
-            Ok(written) => match self.transaction_commit_unlocked() {
-                Ok(()) => Ok(written),
-                Err(error) => {
-                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    self.rolled_back_unlocked();
-                    Err(combine_rollback(error, rolled))
-                }
-            },
-            Err(error) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.rolled_back_unlocked();
-                Err(combine_rollback(error, rolled))
-            }
-        }
+        self.transaction_unlocked(|| self.result_write_unlocked(entry))
     }
 
     pub fn result_read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {

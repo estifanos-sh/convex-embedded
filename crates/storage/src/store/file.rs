@@ -1,7 +1,7 @@
 use super::{
-    combine_rollback, lock, row_to_file_metadata, row_to_id_mapping, sql, text_value, wall_ms,
-    EmbeddedStore, FileMetadata, FileStore, IdMapping, IdMappingContent, OriginKind, PendingUpload,
-    StorageError, UploadLease, Value,
+    lock, row_to_file_metadata, row_to_id_mapping, sql, text_value, wall_ms, EmbeddedStore,
+    FileMetadata, FileStore, IdMapping, IdMappingContent, OriginKind, PendingUpload, StorageError,
+    UploadLease, Value,
 };
 
 impl EmbeddedStore {
@@ -66,8 +66,7 @@ impl EmbeddedStore {
                 .map_or(now, |mapping| mapping.created_time),
             updated_time: now,
         };
-        self.transaction_begin_unlocked()?;
-        let written: Result<(), StorageError> = (|| {
+        self.transaction_unlocked(|| {
             self.driver.execute(
                 sql::ledger::delete_blob(),
                 vec![text_value(&self.identity_key), text_value(storage_id)],
@@ -84,20 +83,7 @@ impl EmbeddedStore {
             self.origin_delete_unlocked(OriginKind::Blob, storage_id.as_bytes())?;
             self.origin_delete_unlocked(OriginKind::Upload, storage_id.as_bytes())?;
             self.origin_id_mapping_write_unlocked(&deleted)
-        })();
-        match written {
-            Ok(()) => match self.transaction_commit_unlocked() {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    Err(combine_rollback(e, rolled))
-                }
-            },
-            Err(e) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                Err(combine_rollback(e, rolled))
-            }
-        }
+        })
     }
 
     pub fn file_write(&self, input: &FileStore) -> Result<(), StorageError> {
@@ -120,8 +106,7 @@ impl EmbeddedStore {
         };
 
         let _guard = lock(&self.operation_lock);
-        self.transaction_begin_unlocked()?;
-        let written: Result<(), StorageError> = (|| {
+        self.transaction_unlocked(|| {
             self.driver.execute(
                 sql::ledger::write_blob(),
                 vec![
@@ -136,19 +121,6 @@ impl EmbeddedStore {
             self.origin_blob_write_unlocked(input)?;
             self.origin_id_mapping_write_unlocked(&mapping)?;
             self.origin_upload_write_unlocked(&upload)
-        })();
-        match written {
-            Ok(()) => match self.transaction_commit_unlocked() {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    Err(combine_rollback(e, rolled))
-                }
-            },
-            Err(e) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                Err(combine_rollback(e, rolled))
-            }
-        }
+        })
     }
 }

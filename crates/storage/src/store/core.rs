@@ -1053,8 +1053,7 @@ impl EmbeddedStore {
         let replica_id = create_replica_id()?;
         self.driver
             .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
-        self.transaction_begin_unlocked()?;
-        let cleared: Result<(), StorageError> = (|| {
+        self.transaction_unlocked(|| {
             let names: Vec<String> = lock(&self.tables).keys().cloned().collect();
             for name in names {
                 debug_assert!(is_valid_ident(&name));
@@ -1096,26 +1095,10 @@ impl EmbeddedStore {
             )?;
             self.write_replica_for_identity_unlocked(&identity_key, replica_id)?;
             Ok(())
-        })();
-        match cleared {
-            Ok(()) => match self.transaction_commit_unlocked() {
-                Ok(()) => {
-                    *lock(&self.replica_id) = Some(replica_id);
-                    self.reset_commit_seq_cache(0);
-                    Ok(())
-                }
-                Err(e) => {
-                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    self.rolled_back_unlocked();
-                    Err(combine_rollback(e, rolled))
-                }
-            },
-            Err(e) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.rolled_back_unlocked();
-                Err(combine_rollback(e, rolled))
-            }
-        }
+        })?;
+        *lock(&self.replica_id) = Some(replica_id);
+        self.reset_commit_seq_cache(0);
+        Ok(())
     }
 
     pub fn wal_write(&self) -> Result<(), StorageError> {

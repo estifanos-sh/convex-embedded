@@ -1,7 +1,7 @@
 use super::{
-    combine_rollback, lock, row_to_id_mapping, row_to_pending_upload, sql, text_value,
-    EmbeddedStore, IdMapping, IdMappingContent, OriginKind, PendingUpload, StorageError,
-    UploadLease, UploadLeaseWrite, Value,
+    lock, row_to_id_mapping, row_to_pending_upload, sql, text_value, EmbeddedStore, IdMapping,
+    IdMappingContent, OriginKind, PendingUpload, StorageError, UploadLease, UploadLeaseWrite,
+    Value,
 };
 
 impl EmbeddedStore {
@@ -200,8 +200,7 @@ impl EmbeddedStore {
         }
 
         let _guard = lock(&self.operation_lock);
-        self.transaction_begin_unlocked()?;
-        let written: Result<bool, StorageError> = (|| {
+        self.transaction_unlocked(|| {
             let existing = self.driver.run_row(
                 sql::replication::read_id_mapping(),
                 vec![
@@ -238,19 +237,6 @@ impl EmbeddedStore {
                 self.origin_delete_unlocked(OriginKind::Upload, local_storage_id.as_bytes())?;
             }
             Ok(completed)
-        })();
-        match written {
-            Ok(completed) => match self.transaction_commit_unlocked() {
-                Ok(()) => Ok(completed),
-                Err(e) => {
-                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    Err(combine_rollback(e, rolled))
-                }
-            },
-            Err(e) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                Err(combine_rollback(e, rolled))
-            }
-        }
+        })
     }
 }

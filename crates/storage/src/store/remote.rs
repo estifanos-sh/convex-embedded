@@ -1,5 +1,5 @@
 use super::{
-    blob_at, cols_are_in_table_order, combine_rollback, durable_doc_data, hex, int_at,
+    blob_at, cols_are_in_table_order, durable_doc_data, hex, int_at,
     is_local_document_id_for_table, is_sha256_hex, json_array_values_mut, json_bytes, json_decode,
     json_map_str, json_str, lock, merge_effect_reference_encode, merge_hydrated_field_key,
     optional_text_at, origin_key, projection_logical_clock, real_at, record_order,
@@ -524,31 +524,15 @@ impl EmbeddedStore {
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
         self.validate_remote_push_settlement(settlement)?;
         let _guard = lock(&self.operation_lock);
-        self.transaction_begin_unlocked()?;
-        let written = self.remote_settlement_write_unlocked(settlement);
-        match written {
-            Ok(result) => match self.transaction_commit_unlocked() {
-                Ok(()) => {
-                    self.observe_commit_results(&result.projection.committed);
-                    let projections = match &settlement.outcome {
-                        RemoteSettlementOutcome::Applied { projections, .. }
-                        | RemoteSettlementOutcome::Rejected { projections, .. } => projections,
-                    };
-                    self.observe_authoritative_clocks(projections);
-                    Ok(result)
-                }
-                Err(error) => {
-                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    self.rolled_back_unlocked();
-                    Err(combine_rollback(error, rolled))
-                }
-            },
-            Err(error) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.rolled_back_unlocked();
-                Err(combine_rollback(error, rolled))
-            }
-        }
+        let result =
+            self.transaction_unlocked(|| self.remote_settlement_write_unlocked(settlement))?;
+        self.observe_commit_results(&result.projection.committed);
+        let projections = match &settlement.outcome {
+            RemoteSettlementOutcome::Applied { projections, .. }
+            | RemoteSettlementOutcome::Rejected { projections, .. } => projections,
+        };
+        self.observe_authoritative_clocks(projections);
+        Ok(result)
     }
 
     pub(super) fn remote_settlement_write_unlocked(
@@ -2090,29 +2074,12 @@ impl EmbeddedStore {
         }
         let _guard = lock(&self.operation_lock);
         self.validate_remote_pull_unlocked(pull)?;
-        self.transaction_begin_unlocked()?;
-        let applied = self.remote_page_write_unlocked(pull);
-        match applied {
-            Ok(result) => match self.transaction_commit_unlocked() {
-                Ok(()) => {
-                    self.observe_commit_results(&result.projection.committed);
-                    self.observe_authoritative_clocks(&pull.projections);
-                    #[cfg(debug_assertions)]
-                    self.debug_assert_rev_invariants();
-                    Ok(result)
-                }
-                Err(e) => {
-                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    self.rolled_back_unlocked();
-                    Err(combine_rollback(e, rolled))
-                }
-            },
-            Err(e) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.rolled_back_unlocked();
-                Err(combine_rollback(e, rolled))
-            }
-        }
+        let result = self.transaction_unlocked(|| self.remote_page_write_unlocked(pull))?;
+        self.observe_commit_results(&result.projection.committed);
+        self.observe_authoritative_clocks(&pull.projections);
+        #[cfg(debug_assertions)]
+        self.debug_assert_rev_invariants();
+        Ok(result)
     }
 
     pub(super) fn remote_page_write_unlocked(
@@ -2245,8 +2212,7 @@ impl EmbeddedStore {
         now_ms: i64,
     ) -> Result<RemotePageWriteResult, StorageError> {
         let _guard = lock(&self.operation_lock);
-        self.transaction_begin_unlocked()?;
-        let removed: Result<RemotePageWriteResult, StorageError> = (|| {
+        let result = self.transaction_unlocked(|| {
             self.materialize_dirty_heads_in_tx_unlocked()?;
             let mut projection = AuthoritativeApplyResult {
                 committed: Vec::new(),
@@ -2275,25 +2241,9 @@ impl EmbeddedStore {
                 merge: Vec::new(),
                 result_changed: None,
             })
-        })();
-        match removed {
-            Ok(result) => match self.transaction_commit_unlocked() {
-                Ok(()) => {
-                    self.observe_commit_results(&result.projection.committed);
-                    Ok(result)
-                }
-                Err(error) => {
-                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    self.rolled_back_unlocked();
-                    Err(combine_rollback(error, rolled))
-                }
-            },
-            Err(error) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.rolled_back_unlocked();
-                Err(combine_rollback(error, rolled))
-            }
-        }
+        })?;
+        self.observe_commit_results(&result.projection.committed);
+        Ok(result)
     }
 
     pub(super) fn remote_settle_applied_unlocked(

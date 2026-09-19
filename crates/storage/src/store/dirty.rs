@@ -1,8 +1,7 @@
 use super::{
-    combine_rollback, durable_doc_data, is_fresh_id, lock, map_json_path, parse_json_row,
-    row_to_dirty_head, set_json_path, sql, text_value, wall_ms, ControlFlow, DirtyHead,
-    DirtyHeadDebug, EmbeddedStore, MergeField, RevKey, RowChangeOp, RowKey, StorageError, TableDef,
-    Value, WriteBatch,
+    durable_doc_data, is_fresh_id, lock, map_json_path, parse_json_row, row_to_dirty_head,
+    set_json_path, sql, text_value, wall_ms, ControlFlow, DirtyHead, DirtyHeadDebug, EmbeddedStore,
+    MergeField, RevKey, RowChangeOp, RowKey, StorageError, TableDef, Value, WriteBatch,
 };
 
 impl EmbeddedStore {
@@ -162,21 +161,7 @@ impl EmbeddedStore {
         if !self.dirty_heads_has_unlocked()? {
             return Ok(());
         }
-        self.transaction_begin_unlocked()?;
-        let materialized = self.materialize_dirty_heads_in_tx_unlocked();
-        match materialized {
-            Ok(()) => match self.transaction_commit_unlocked() {
-                Ok(()) => Ok(()),
-                Err(e) => {
-                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    Err(combine_rollback(e, rolled))
-                }
-            },
-            Err(e) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                Err(combine_rollback(e, rolled))
-            }
-        }
+        self.transaction_unlocked(|| self.materialize_dirty_heads_in_tx_unlocked())
     }
 
     pub(super) fn materialize_dirty_heads_in_tx_unlocked(&self) -> Result<(), StorageError> {
