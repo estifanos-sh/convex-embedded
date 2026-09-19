@@ -50,6 +50,11 @@ pub(crate) fn row_json_string(
         .map_err(|e| RemoteError::Protocol(format!("invalid projection JSON: {e}")))
 }
 
+pub(crate) fn json_to_convex(value: serde_json::Value) -> RemoteResult<Value> {
+    Value::try_from(value)
+        .map_err(|error| RemoteError::Protocol(format!("not a Convex value: {error}")))
+}
+
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     hex(&Sha256::digest(bytes))
 }

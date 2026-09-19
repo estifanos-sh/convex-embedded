@@ -394,17 +394,13 @@ impl ReplayLane {
 }
 
 struct InflightRemotePush {
-    kind: InflightRemotePushKind,
+    envelope: Box<PushEnvelope>,
     request_id: convex_sync_types::SessionRequestSeqNumber,
     result: oneshot::Receiver<FunctionResult>,
     /// Monotonic milliseconds at dispatch, so a settlement can report its hosted round trip.
     sent_at: u64,
     /// The consumed sequence the request carried; a settled push has reported it.
     consumed_seq: i64,
-}
-
-enum InflightRemotePushKind {
-    Mutation { envelope: Box<PushEnvelope> },
 }
 
 /// A consumed-progress report on the wire, settled by a later receive like a push is.
@@ -572,9 +568,7 @@ where
         }
         if should_yield() {
             tick.sent += self.flush_outbound().await?;
-            self.record_store_jobs(&mut tick, store_jobs_before);
-            self.tick_release(&mut tick)?;
-            return Ok(tick);
+            return self.released(tick, store_jobs_before);
         }
 
         for _ in 0..RECEIVE_DRAIN_LIMIT {
@@ -584,23 +578,13 @@ where
                 .await?;
             let received_message = remote_tick_should_drain_more(&received);
             tick.merge(received);
-            let received_at = self.clock.monotonic_ms();
-            tick.receive_ms += received_at.saturating_sub(started);
-            tick.merge(self.remote_settlement_write()?);
-            let settled = self.clock.monotonic_ms();
-            tick.settle_ms += settled.saturating_sub(received_at);
-            tick.merge(self.dispatch_ready_remote_pushes().await?);
-            let dispatched = self.clock.monotonic_ms();
-            tick.dispatch_ms += dispatched.saturating_sub(settled);
-            // Queue before yielding, not after: a subscription result that landed while a push
+            tick.receive_ms += self.clock.monotonic_ms().saturating_sub(started);
+            // Plan before yielding, not after: a subscription result that landed while a push
             // was in flight is only planned here, and a settlement that has just emptied the
             // window is what lets its page write start. A turn that yielded between the two left
             // the result unplanned with nothing left on the wire to wake the next turn.
-            tick.merge(
-                self.queue_changed_subscription_results(WriteAdmission::Next)
-                    .await?,
-            );
-            tick.plan_ms += self.clock.monotonic_ms().saturating_sub(dispatched);
+            self.settle_dispatch_plan(&mut tick, WriteAdmission::Next)
+                .await?;
             if should_yield() || !received_message {
                 break;
             }
@@ -623,9 +607,7 @@ where
         }
 
         tick.sent += self.flush_outbound().await?;
-        self.record_store_jobs(&mut tick, store_jobs_before);
-        self.tick_release(&mut tick)?;
-        Ok(tick)
+        self.released(tick, store_jobs_before)
     }
 
     async fn pull_with_receive_interruptible<F>(
@@ -651,12 +633,19 @@ where
             tick.merge(self.ensure_live_subscription().await?);
         }
         if should_yield() {
-            self.record_store_jobs(&mut tick, store_jobs_before);
-            self.tick_release(&mut tick)?;
-            return Ok(tick);
+            return self.released(tick, store_jobs_before);
         }
         tick.merge(self.drain_ready_messages(should_yield).await?);
         tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
+        self.released(tick, store_jobs_before)
+    }
+
+    /// The tick a pull returns: its store jobs counted and the carried work merged in.
+    fn released(
+        &mut self,
+        mut tick: RemoteTick,
+        store_jobs_before: usize,
+    ) -> RemoteResult<RemoteTick> {
         self.record_store_jobs(&mut tick, store_jobs_before);
         self.tick_release(&mut tick)?;
         Ok(tick)

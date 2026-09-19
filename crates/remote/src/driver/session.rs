@@ -90,16 +90,6 @@ where
     C: RemoteClock,
     U: RemoteUploader,
 {
-    pub(super) async fn query(
-        &mut self,
-        path: RemoteFunction,
-        args: ConvexArgs,
-    ) -> RemoteResult<FunctionResult> {
-        self.query_with_tick(path, args)
-            .await
-            .map(|(result, _tick)| result)
-    }
-
     pub(super) async fn query_with_tick(
         &mut self,
         path: RemoteFunction,
@@ -137,8 +127,8 @@ where
 
     pub(crate) async fn identity(&mut self) -> RemoteResult<String> {
         self.refresh_auth().await?;
-        let result = self
-            .query(
+        let (result, _) = self
+            .query_with_tick(
                 protocol::pull_function()?,
                 protocol::identity_args(&[CURRENT_WIRE_CONTRACT_ID]),
             )
@@ -200,7 +190,9 @@ where
     }
 
     pub(super) async fn ensure_connected(&mut self) -> RemoteResult<usize> {
-        self.ensure_auth_configured().await?;
+        if !self.auth_configured {
+            self.refresh_auth().await?;
+        }
         let mut sent = 0;
         if !self.connected {
             self.connect_transport().await?;
@@ -223,13 +215,6 @@ where
         self.transport.connect(request).await?;
         self.connected = true;
         Ok(())
-    }
-
-    async fn ensure_auth_configured(&mut self) -> RemoteResult<()> {
-        if self.auth_configured {
-            return Ok(());
-        }
-        self.refresh_auth().await
     }
 
     async fn refresh_auth(&mut self) -> RemoteResult<()> {
@@ -289,13 +274,8 @@ where
         let event = match event {
             Ok(event) => event,
             Err(e) => {
-                tick.reconnected = self
-                    .reconnect(format!("TransportReceiveError: {e}"))
+                self.reconnect_into(&mut tick, format!("TransportReceiveError: {e}"))
                     .await?;
-                tick.connected = Some(tick.reconnected);
-                if tick.reconnected {
-                    tick.sent += self.flush_outbound().await?;
-                }
                 return Ok(tick);
             }
         };
@@ -331,26 +311,24 @@ where
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .push(trace_step);
                     }
-                    Err(reason) => {
-                        tick.reconnected = self.reconnect(reason).await?;
-                        tick.connected = Some(tick.reconnected);
-                        if tick.reconnected {
-                            tick.sent += self.flush_outbound().await?;
-                        }
-                    }
+                    Err(reason) => self.reconnect_into(&mut tick, reason).await?,
                 }
             }
             TransportEvent::Timeout => {}
             TransportEvent::Wake => self.reconnect_wake_armed = false,
-            TransportEvent::Closed(reason) => {
-                tick.reconnected = self.reconnect(reason).await?;
-                tick.connected = Some(tick.reconnected);
-                if tick.reconnected {
-                    tick.sent += self.flush_outbound().await?;
-                }
-            }
+            TransportEvent::Closed(reason) => self.reconnect_into(&mut tick, reason).await?,
         }
         Ok(tick)
+    }
+
+    /// Reconnect after `reason` closed the socket, recording the transition on `tick`.
+    async fn reconnect_into(&mut self, tick: &mut RemoteTick, reason: String) -> RemoteResult<()> {
+        tick.reconnected = self.reconnect(reason).await?;
+        tick.connected = Some(tick.reconnected);
+        if tick.reconnected {
+            tick.sent += self.flush_outbound().await?;
+        }
+        Ok(())
     }
 
     pub(super) async fn reconnect(&mut self, reason: String) -> RemoteResult<bool> {
@@ -446,13 +424,6 @@ fn convex_error_code(data: &Value) -> Option<&str> {
     }
 }
 
-fn cached_first_token_fetcher(
-    token: AuthenticationToken,
-    fetcher: Arc<AuthTokenFetcher>,
-) -> AuthTokenFetcher {
-    cached_first_token_fetcher_inner(token, fetcher)
-}
-
 /// A fetcher that serves a freshly validated reconnect token to the immediate replay — the
 /// `set_auth_fetcher` install (`force_refresh=false`, cloned) and the resend restart
 /// (`force_refresh=true`, consumed) — so neither re-fetches; later refreshes delegate to the app
@@ -490,7 +461,7 @@ fn reconnect_token_fetcher(
     })
 }
 
-fn cached_first_token_fetcher_inner(
+fn cached_first_token_fetcher(
     token: AuthenticationToken,
     fetcher: Arc<AuthTokenFetcher>,
 ) -> AuthTokenFetcher {

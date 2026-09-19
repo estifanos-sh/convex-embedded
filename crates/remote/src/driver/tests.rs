@@ -19,9 +19,8 @@ use super::{
     },
     session::{function_result_error, parse_identity_response},
     verdict::{rejected_target_should_retain, rejected_write_targets, AuthoritativeLocalAddress},
-    ActiveRemoteWrite, InflightRemotePush, InflightRemotePushKind, PendingRemoteWrite,
-    PullSubscription, RemoteCommand, RemoteDriver, RemoteScope, RemoteSubscription, RemoteWrite,
-    ReplayLane, WriteAdmission,
+    ActiveRemoteWrite, InflightRemotePush, PendingRemoteWrite, PullSubscription, RemoteCommand,
+    RemoteDriver, RemoteScope, RemoteSubscription, RemoteWrite, ReplayLane, WriteAdmission,
 };
 use crate::{
     config::{RemoteConfig, RemoteFunction},
@@ -973,7 +972,7 @@ async fn authored_watch_change_adds_before_remove_and_rebase_retains_subscriptio
         .sent
         .clear();
     let retained = driver.pull_subscriptions[0].subscriber_id;
-    driver.wait_for_rebase_remote_write();
+    driver.replay_lane = driver.replay_lane.wait_for_remote_write();
     driver.flush_outbound().await.unwrap();
     assert_eq!(driver.pull_subscriptions[0].subscriber_id, retained);
     assert!(trace
@@ -1946,18 +1945,14 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
     driver.inflight_remote_push.extend([
         InflightRemotePush {
             request_id: 0,
-            kind: InflightRemotePushKind::Mutation {
-                envelope: Box::new(first),
-            },
+            envelope: Box::new(first),
             result: first_result,
             sent_at: 0,
             consumed_seq: 0,
         },
         InflightRemotePush {
             request_id: 0,
-            kind: InflightRemotePushKind::Mutation {
-                envelope: Box::new(second),
-            },
+            envelope: Box::new(second),
             result: second_result,
             sent_at: 0,
             consumed_seq: 0,
@@ -2103,9 +2098,7 @@ async fn changed_durable_prefix_drains_then_replays_without_deleting_local_work(
     let (second_send, second_result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
-        kind: InflightRemotePushKind::Mutation {
-            envelope: Box::new(second),
-        },
+        envelope: Box::new(second),
         result: second_result,
         sent_at: 0,
         consumed_seq: 0,
@@ -2129,9 +2122,7 @@ async fn changed_durable_prefix_drains_then_replays_without_deleting_local_work(
     let replay_ids = driver
         .inflight_remote_push
         .iter()
-        .map(|inflight| match &inflight.kind {
-            InflightRemotePushKind::Mutation { envelope, .. } => envelope.replay_id.as_str(),
-        })
+        .map(|inflight| inflight.envelope.replay_id.as_str())
         .collect::<Vec<_>>();
     assert_eq!(replay_ids, ["first", "second"]);
 }
@@ -2161,9 +2152,7 @@ async fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
     let (second_send, second_result) = oneshot::channel::<FunctionResult>();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
-        kind: InflightRemotePushKind::Mutation {
-            envelope: Box::new(second),
-        },
+        envelope: Box::new(second),
         result: second_result,
         sent_at: 0,
         consumed_seq: 0,
@@ -2432,9 +2421,7 @@ async fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lan
     let (edit_send, edit_result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
-        kind: InflightRemotePushKind::Mutation {
-            envelope: Box::new(staged),
-        },
+        envelope: Box::new(staged),
         result: edit_result,
         sent_at: 0,
         consumed_seq: 0,
@@ -2483,9 +2470,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
     let (edit_send, edit_result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
-        kind: InflightRemotePushKind::Mutation {
-            envelope: Box::new(staged),
-        },
+        envelope: Box::new(staged),
         result: edit_result,
         sent_at: 0,
         consumed_seq: 0,
@@ -2521,9 +2506,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
     let (send, result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
-        kind: InflightRemotePushKind::Mutation {
-            envelope: Box::new(staged),
-        },
+        envelope: Box::new(staged),
         result,
         sent_at: 0,
         consumed_seq: 0,
@@ -2561,9 +2544,7 @@ async fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_agai
         let (send, result) = oneshot::channel();
         driver.inflight_remote_push.push_back(InflightRemotePush {
             request_id: 0,
-            kind: InflightRemotePushKind::Mutation {
-                envelope: Box::new(staged),
-            },
+            envelope: Box::new(staged),
             result,
             sent_at: 0,
             consumed_seq: 0,
@@ -2618,9 +2599,7 @@ fn retained_replay_pauses_the_remote_write_lane() {
     let envelope = crate::push::decode_envelope(&replay_envelope_json("inflight", 1)).unwrap();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
-        kind: InflightRemotePushKind::Mutation {
-            envelope: Box::new(envelope),
-        },
+        envelope: Box::new(envelope),
         result,
         sent_at: 0,
         consumed_seq: 0,
@@ -3217,18 +3196,14 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
     driver.inflight_remote_push.extend([
         InflightRemotePush {
             request_id: 0,
-            kind: InflightRemotePushKind::Mutation {
-                envelope: Box::new(edit),
-            },
+            envelope: Box::new(edit),
             result: edit_result,
             sent_at: 0,
             consumed_seq: 0,
         },
         InflightRemotePush {
             request_id: 0,
-            kind: InflightRemotePushKind::Mutation {
-                envelope: Box::new(suffix),
-            },
+            envelope: Box::new(suffix),
             result: suffix_result,
             sent_at: 0,
             consumed_seq: 0,
@@ -3291,18 +3266,14 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
     driver.inflight_remote_push.extend([
         InflightRemotePush {
             request_id: 0,
-            kind: InflightRemotePushKind::Mutation {
-                envelope: Box::new(first),
-            },
+            envelope: Box::new(first),
             result: first_result,
             sent_at: 0,
             consumed_seq: 0,
         },
         InflightRemotePush {
             request_id: 0,
-            kind: InflightRemotePushKind::Mutation {
-                envelope: Box::new(suffix),
-            },
+            envelope: Box::new(suffix),
             result: suffix_result,
             sent_at: 0,
             consumed_seq: 0,
@@ -3367,18 +3338,14 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
     driver.inflight_remote_push.extend([
         InflightRemotePush {
             request_id: 0,
-            kind: InflightRemotePushKind::Mutation {
-                envelope: Box::new(front),
-            },
+            envelope: Box::new(front),
             result: front_result,
             sent_at: 0,
             consumed_seq: 0,
         },
         InflightRemotePush {
             request_id: 0,
-            kind: InflightRemotePushKind::Mutation {
-                envelope: Box::new(suffix),
-            },
+            envelope: Box::new(suffix),
             result: suffix_result,
             sent_at: 0,
             consumed_seq: 0,
@@ -3412,7 +3379,7 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
     assert_eq!(driver.inflight_remote_push.len(), 2);
     assert_eq!(sent_mutation_frames(&trace), 2);
 
-    let InflightRemotePushKind::Mutation { envelope, .. } = &driver.inflight_remote_push[0].kind;
+    let envelope = &driver.inflight_remote_push[0].envelope;
     assert_eq!(envelope.mutation_id, "edit");
     assert_eq!(envelope.replay_id, rotated_front.replay_id);
 }
@@ -3436,9 +3403,7 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
     let (send, result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
-        kind: InflightRemotePushKind::Mutation {
-            envelope: Box::new(envelope),
-        },
+        envelope: Box::new(envelope),
         result,
         sent_at: 0,
         consumed_seq: 0,
@@ -3734,9 +3699,7 @@ async fn a_dispatched_push_carries_the_queued_merge_read_witness_to_the_hosted_w
     );
     driver.connected = true;
     driver.dispatch_ready_remote_pushes().await.unwrap();
-    let InflightRemotePushKind::Mutation {
-        envelope: prepared, ..
-    } = &driver.inflight_remote_push[0].kind;
+    let prepared = &driver.inflight_remote_push[0].envelope;
     let storage::BaseVersion::Point { id, merge, .. } = &prepared.read_set[0] else {
         panic!("the queued witness is a point read");
     };
@@ -3842,9 +3805,7 @@ async fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
     );
     driver.connected = true;
     driver.dispatch_ready_remote_pushes().await.unwrap();
-    let InflightRemotePushKind::Mutation {
-        envelope: prepared, ..
-    } = &driver.inflight_remote_push[0].kind;
+    let prepared = &driver.inflight_remote_push[0].envelope;
     let storage::BaseVersion::Point { merge, .. } = &prepared.read_set[0] else {
         panic!("the queued witness is a point read");
     };
@@ -4107,9 +4068,7 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
     let (edit_send, edit_result) = oneshot::channel();
     driver.inflight_remote_push.push_back(InflightRemotePush {
         request_id: 0,
-        kind: InflightRemotePushKind::Mutation {
-            envelope: Box::new(staged),
-        },
+        envelope: Box::new(staged),
         result: edit_result,
         sent_at: 0,
         consumed_seq: 0,
@@ -4150,9 +4109,7 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
     driver.dispatch_ready_remote_pushes().await.unwrap();
 
     assert_eq!(driver.inflight_remote_push.len(), 1);
-    let InflightRemotePushKind::Mutation {
-        envelope: prepared, ..
-    } = &driver.inflight_remote_push[0].kind;
+    let prepared = &driver.inflight_remote_push[0].envelope;
     assert_eq!(prepared.mutation_id, "edit");
     assert_eq!(prepared.commit_seq, 1);
     assert_eq!(prepared.merge.len(), 1);
@@ -4312,9 +4269,7 @@ async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_he
     );
     driver.connected = true;
     driver.dispatch_ready_remote_pushes().await.unwrap();
-    let InflightRemotePushKind::Mutation {
-        envelope: prepared, ..
-    } = &driver.inflight_remote_push[0].kind;
+    let prepared = &driver.inflight_remote_push[0].envelope;
     let row_id = prepared.merge[0].row_id.clone();
     let effect_id = prepared.merge[0].effect_id.clone();
     let request_id = trace
@@ -5982,11 +5937,9 @@ async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
         senders.push(send);
         driver.inflight_remote_push.push_back(InflightRemotePush {
             request_id: 0,
-            kind: InflightRemotePushKind::Mutation {
-                envelope: Box::new(
-                    crate::push::decode_envelope(&replay_envelope_json(&id, seq)).unwrap(),
-                ),
-            },
+            envelope: Box::new(
+                crate::push::decode_envelope(&replay_envelope_json(&id, seq)).unwrap(),
+            ),
             result,
             sent_at: 0,
             consumed_seq: 0,

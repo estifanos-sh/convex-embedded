@@ -150,7 +150,7 @@ pub fn args(
     runtime: &RuntimeWireIdentity,
     pull_args: &serde_json::Value,
 ) -> RemoteResult<ConvexArgs> {
-    let Value::Object(mut args) = json_to_convex(pull_args)? else {
+    let Value::Object(mut args) = codec::json_to_convex(pull_args.clone())? else {
         return Err(RemoteError::Protocol(
             "retained query arguments must be an object".to_owned(),
         ));
@@ -250,7 +250,7 @@ pub fn cursor_args(
         pull_args,
         [
             ("path", Value::String(path.to_owned())),
-            ("boundary", json_to_convex(boundary)?),
+            ("boundary", codec::json_to_convex(boundary.clone())?),
             ("cursor", optional_string(cursor)),
         ],
     )
@@ -267,7 +267,7 @@ fn request(
     let mut request = BTreeMap::from([
         ("kind".to_owned(), Value::String(kind.to_owned())),
         ("functionName".to_owned(), Value::String(pull_fn.to_owned())),
-        ("args".to_owned(), json_to_convex(pull_args)?),
+        ("args".to_owned(), codec::json_to_convex(pull_args.clone())?),
         ("runtime".to_owned(), encode_runtime(runtime)),
     ]);
     request.extend(
@@ -300,11 +300,6 @@ fn encode_runtime(runtime: &RuntimeWireIdentity) -> Value {
             Value::String(runtime.contract_id.clone()),
         ),
     ]))
-}
-
-fn json_to_convex(value: &serde_json::Value) -> RemoteResult<Value> {
-    Value::try_from(value.clone())
-        .map_err(|e| RemoteError::Protocol(format!("pull args were not a Convex value: {e}")))
 }
 
 /// Decode an authoritative pull result. Wire shape:

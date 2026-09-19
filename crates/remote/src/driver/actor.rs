@@ -45,12 +45,8 @@ where
                 .await?;
             let should_drain_more = remote_tick_should_drain_more(&received);
             tick.merge(received);
-            tick.merge(self.remote_settlement_write()?);
-            tick.merge(self.dispatch_ready_remote_pushes().await?);
-            tick.merge(
-                self.queue_changed_subscription_results(WriteAdmission::Next)
-                    .await?,
-            );
+            self.settle_dispatch_plan(&mut tick, WriteAdmission::Next)
+                .await?;
             if !should_drain_more || should_yield() {
                 break;
             }
@@ -96,7 +92,7 @@ where
             if self.remote_write_active.is_none()
                 && deferred_commands.is_empty()
                 && self.connected
-                && self.has_deferred_pull_work()
+                && !self.remote_write_pending.is_empty()
             {
                 self.turn_begin();
                 if let Some(tick) = self.advance_deferred_pull_work().await? {
@@ -241,10 +237,6 @@ where
         pending_changed || tick.has_observable_progress()
     }
 
-    fn has_deferred_pull_work(&self) -> bool {
-        !self.remote_write_pending.is_empty()
-    }
-
     /// Advances one round of the work the driver owes itself, or reports that it could not.
     ///
     /// `None` means nothing was started — the lane is paused, or an inflight push holds it — so the
@@ -274,14 +266,34 @@ where
 
     async fn complete_actor_io(&mut self, mut tick: RemoteTick) -> RemoteResult<RemoteTick> {
         tick.sent += self.flush_outbound().await?;
+        self.settle_and_dispatch(&mut tick).await?;
+        tick.sent += self.flush_outbound().await?;
+        Ok(tick)
+    }
+
+    /// Settle what the socket delivered and let the push lane extend its window, timed on the tick.
+    async fn settle_and_dispatch(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         let started = self.clock.monotonic_ms();
         tick.merge(self.remote_settlement_write()?);
         let settled = self.clock.monotonic_ms();
         tick.settle_ms += settled.saturating_sub(started);
         tick.merge(self.dispatch_ready_remote_pushes().await?);
         tick.dispatch_ms += self.clock.monotonic_ms().saturating_sub(settled);
-        tick.sent += self.flush_outbound().await?;
-        Ok(tick)
+        Ok(())
+    }
+
+    /// One step of the drive loop after ingress: settle, dispatch, then plan the page writes the
+    /// new results call for, timed on the tick.
+    pub(super) async fn settle_dispatch_plan(
+        &mut self,
+        tick: &mut RemoteTick,
+        admission: WriteAdmission,
+    ) -> RemoteResult<()> {
+        self.settle_and_dispatch(tick).await?;
+        let started = self.clock.monotonic_ms();
+        tick.merge(self.queue_changed_subscription_results(admission).await?);
+        tick.plan_ms += self.clock.monotonic_ms().saturating_sub(started);
+        Ok(())
     }
 
     pub(super) async fn run_command(
@@ -292,17 +304,13 @@ where
         self.turn_begin();
         match command {
             RemoteCommand::PullOnce { response } => {
-                let result = match self.pull_interruptible(|| !commands.is_empty()).await {
-                    Ok(mut tick) => match self.subscription_ready_write().await {
-                        Ok(ready) => {
-                            tick.merge(ready);
-                            self.tick_release(&mut tick)?;
-                            Ok(tick)
-                        }
-                        Err(error) => Err(error),
-                    },
-                    Err(error) => Err(error),
-                };
+                let result = async {
+                    let mut tick = self.pull_interruptible(|| !commands.is_empty()).await?;
+                    tick.merge(self.subscription_ready_write().await?);
+                    self.tick_release(&mut tick)?;
+                    Ok(tick)
+                }
+                .await;
                 response.send(result).ok();
             }
             RemoteCommand::PullReady {
@@ -357,16 +365,8 @@ where
                     let received = self.receive_event(received).await?;
                     tick.merge(received);
                     tick.sent += self.flush_outbound().await?;
-                    let received_at = self.clock.monotonic_ms();
-                    tick.receive_ms += received_at.saturating_sub(started);
-                    tick.merge(self.remote_settlement_write()?);
-                    let settled = self.clock.monotonic_ms();
-                    tick.settle_ms += settled.saturating_sub(received_at);
-                    tick.merge(self.dispatch_ready_remote_pushes().await?);
-                    let dispatched = self.clock.monotonic_ms();
-                    tick.dispatch_ms += dispatched.saturating_sub(settled);
-                    tick.merge(self.queue_changed_subscription_results(admission).await?);
-                    tick.plan_ms += self.clock.monotonic_ms().saturating_sub(dispatched);
+                    tick.receive_ms += self.clock.monotonic_ms().saturating_sub(started);
+                    self.settle_dispatch_plan(&mut tick, admission).await?;
                 }
                 ActorEvent::RemoteWrite(applied) => {
                     tick.page_write_ms += self

@@ -183,16 +183,7 @@ where
                         &mut effects,
                     )?;
                     return Ok(MergePlan::Inline(PreparedMerge {
-                        change: Some(storage::RemoteMergeChange {
-                            table: merge.table.clone(),
-                            document_id: merge.id.clone(),
-                            field: merge.field.clone(),
-                            kind: merge.kind,
-                            epoch: merge.epoch,
-                            checkpoint: None,
-                            effects,
-                            accepted_cursor: merge.latest_cursor.clone(),
-                        }),
+                        change: Some(change(merge, None, effects, merge.latest_cursor.clone())),
                     }));
                 }
             }
@@ -467,16 +458,7 @@ fn lazy_merge_plan(merge: &pull::PullMerge, held: bool) -> MergePlan {
         return MergePlan::Converged;
     }
     MergePlan::Inline(PreparedMerge {
-        change: Some(storage::RemoteMergeChange {
-            table: merge.table.clone(),
-            document_id: merge.id.clone(),
-            field: merge.field.clone(),
-            kind: merge.kind,
-            epoch: merge.epoch,
-            checkpoint: None,
-            effects: Vec::new(),
-            accepted_cursor: None,
-        }),
+        change: Some(change(merge, None, Vec::new(), None)),
     })
 }
 
@@ -506,16 +488,25 @@ fn prepared_merge(merge: &pull::PullMerge, fetch: MergeFetch) -> PreparedMerge {
         (latest, fetched) => latest.or(fetched),
     };
     PreparedMerge {
-        change: Some(storage::RemoteMergeChange {
-            table: merge.table.clone(),
-            document_id: merge.id.clone(),
-            field: merge.field.clone(),
-            kind: merge.kind,
-            epoch: merge.epoch,
-            checkpoint,
-            effects,
-            accepted_cursor,
-        }),
+        change: Some(change(merge, checkpoint, effects, accepted_cursor)),
+    }
+}
+
+fn change(
+    merge: &pull::PullMerge,
+    checkpoint: Option<storage::RemoteMergeCheckpoint>,
+    effects: Vec<storage::RemoteMergeEffect>,
+    accepted_cursor: Option<String>,
+) -> storage::RemoteMergeChange {
+    storage::RemoteMergeChange {
+        table: merge.table.clone(),
+        document_id: merge.id.clone(),
+        field: merge.field.clone(),
+        kind: merge.kind,
+        epoch: merge.epoch,
+        checkpoint,
+        effects,
+        accepted_cursor,
     }
 }
 

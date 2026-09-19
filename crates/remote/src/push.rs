@@ -24,7 +24,7 @@ pub fn mutation_args(
             "replica progress does not precede the mutation commit sequence".to_owned(),
         ));
     }
-    let args = json_to_convex(envelope.args.clone())?;
+    let args = codec::json_to_convex(envelope.args.clone())?;
     if !matches!(args, Value::Object(_)) {
         return Err(RemoteError::Protocol(
             "Embedded mutation arguments must be an object".to_owned(),
@@ -166,7 +166,7 @@ fn encode_revision_candidate(candidate: &RevisionCandidate) -> RemoteResult<Valu
     match &candidate.content {
         RevisionContent::Value(value) => {
             fields.insert("content".to_owned(), Value::String("value".to_owned()));
-            fields.insert("value".to_owned(), json_to_convex(value.clone())?);
+            fields.insert("value".to_owned(), codec::json_to_convex(value.clone())?);
         }
         RevisionContent::Deleted => {
             fields.insert("content".to_owned(), Value::String("deleted".to_owned()));
@@ -330,7 +330,7 @@ fn encode_merge_read_witness(witness: &MergeReadWitness) -> Value {
 fn encode_read_equality(equality: &ReadEquality) -> RemoteResult<Value> {
     let mut fields = BTreeMap::from([
         entry("field", Value::String(equality.field.clone())),
-        entry("value", json_to_convex(equality.value.clone())?),
+        entry("value", codec::json_to_convex(equality.value.clone())?),
     ]);
     if equality.commit_ts {
         fields.insert("commitTs".to_owned(), Value::Boolean(true));
@@ -340,7 +340,7 @@ fn encode_read_equality(equality: &ReadEquality) -> RemoteResult<Value> {
 
 fn encode_bound(bound: &ReadBound) -> RemoteResult<Value> {
     let mut fields = BTreeMap::from([
-        entry("value", json_to_convex(bound.value.clone())?),
+        entry("value", codec::json_to_convex(bound.value.clone())?),
         entry("field", Value::String(bound.field.clone())),
         entry("inclusive", Value::Boolean(bound.inclusive)),
     ]);
@@ -371,7 +371,7 @@ fn encode_merge_effect(effect: &MergeEffect) -> RemoteResult<Value> {
         ),
         entry("payload", Value::Bytes(effect.payload.clone())),
         entry("hash", Value::String(effect.hash.clone())),
-        entry("intent", json_to_convex(effect.intent.clone())?),
+        entry("intent", codec::json_to_convex(effect.intent.clone())?),
     ]);
     Ok(Value::Object(fields))
 }
@@ -1140,15 +1140,7 @@ fn required_json_string_array(
     fields: &serde_json::Map<String, serde_json::Value>,
     name: &str,
 ) -> RemoteResult<Vec<String>> {
-    json_array(fields, name)?
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| RemoteError::Protocol(format!("{name} entries must be strings")))
-        })
-        .collect()
+    json_strings(json_array(fields, name)?, name)
 }
 
 fn json_array<'a>(
@@ -1206,9 +1198,14 @@ fn json_string_array(value: Option<&serde_json::Value>, name: &str) -> RemoteRes
     let Some(value) = value else {
         return Ok(Vec::new());
     };
-    value
+    let entries = value
         .as_array()
-        .ok_or_else(|| RemoteError::Protocol(format!("{name} must be an array")))?
+        .ok_or_else(|| RemoteError::Protocol(format!("{name} must be an array")))?;
+    json_strings(entries, name)
+}
+
+fn json_strings(entries: &[serde_json::Value], name: &str) -> RemoteResult<Vec<String>> {
+    entries
         .iter()
         .map(|value| {
             value
@@ -1226,11 +1223,6 @@ fn json_bytes(value: Option<&serde_json::Value>, name: &str) -> RemoteResult<Vec
             "{name} must be Convex bytes"
         ))),
     }
-}
-
-fn json_to_convex(value: serde_json::Value) -> RemoteResult<Value> {
-    Value::try_from(value)
-        .map_err(|error| RemoteError::Protocol(format!("invalid push value: {error}")))
 }
 
 #[cfg(test)]

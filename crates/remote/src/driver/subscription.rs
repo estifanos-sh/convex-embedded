@@ -322,17 +322,9 @@ where
         if self.pull_result_already_failed(subscription, &result) {
             return Ok(RemoteTick::default());
         }
-        let descriptor = self
-            .scope
-            .subscriptions
-            .iter()
-            .find(|candidate| {
-                remote_subscription_key(candidate).ok().as_deref() == Some(subscription)
-            })
-            .cloned()
-            .ok_or_else(|| {
-                RemoteError::Protocol("pull result has no active descriptor".to_owned())
-            })?;
+        let descriptor = self.descriptor(subscription).cloned().ok_or_else(|| {
+            RemoteError::Protocol("pull result has no active descriptor".to_owned())
+        })?;
         match self
             .stage_prepared_pull_result(result.clone(), subscription, &descriptor)
             .await
@@ -367,34 +359,51 @@ where
         Ok(())
     }
 
+    fn active(&self, key: &str) -> Option<&PullSubscription> {
+        self.pull_subscriptions
+            .iter()
+            .find(|active| active.key == key)
+    }
+
+    fn active_mut(&mut self, key: &str) -> Option<&mut PullSubscription> {
+        self.pull_subscriptions
+            .iter_mut()
+            .find(|active| active.key == key)
+    }
+
+    /// The scope entry a subscription key was published from.
+    fn descriptor(&self, key: &str) -> Option<&RemoteSubscription> {
+        self.scope
+            .subscriptions
+            .iter()
+            .find(|candidate| remote_subscription_key(candidate).is_ok_and(|found| found == key))
+    }
+
+    /// The newest hosted result the sync session holds for a subscription.
+    fn latest_result(&self, key: &str) -> Option<FunctionResult> {
+        self.active(key)
+            .and_then(|active| self.base.latest_results().get(&active.subscriber_id))
+            .cloned()
+    }
+
     /// A retained result whose application already failed permanently is not re-attempted until the
     /// live manifest changes. Without this gate a checkpoint prefix the server can no longer supply
     /// (e.g. after a component wipe) re-issues a fresh one-shot pull on every tick — an unbounded hot
     /// loop with no convergence.
     fn pull_result_already_failed(&self, subscription: &str, result: &FunctionResult) -> bool {
-        self.pull_subscriptions
-            .iter()
-            .find(|active| active.key == subscription)
+        self.active(subscription)
             .and_then(|active| active.last_failed_result.as_ref())
             .is_some_and(|failed| failed == result)
     }
 
     fn record_pull_failure(&mut self, subscription: &str, result: FunctionResult) {
-        if let Some(active) = self
-            .pull_subscriptions
-            .iter_mut()
-            .find(|active| active.key == subscription)
-        {
+        if let Some(active) = self.active_mut(subscription) {
             active.last_failed_result = Some(result);
         }
     }
 
     fn clear_pull_failure(&mut self, subscription: &str) {
-        if let Some(active) = self
-            .pull_subscriptions
-            .iter_mut()
-            .find(|active| active.key == subscription)
-        {
+        if let Some(active) = self.active_mut(subscription) {
             active.last_failed_result = None;
         }
     }
@@ -449,13 +458,10 @@ where
                 }
                 Err(error) => return Err(error),
             };
-            let latest = self
-                .pull_subscriptions
-                .iter()
-                .find(|active| active.key == subscription)
-                .and_then(|active| self.base.latest_results().get(&active.subscriber_id))
-                .cloned();
-            if let Some(latest) = latest.filter(|latest| latest != &result) {
+            if let Some(latest) = self
+                .latest_result(subscription)
+                .filter(|latest| latest != &result)
+            {
                 // A newer result is prepared instead, so the page written is the freshest one
                 // known — the next push witnesses its rows. The history already fetched carries
                 // over: a field whose tail the fetch already read past is not fetched again, and
@@ -479,13 +485,10 @@ where
         descriptor: &RemoteSubscription,
         current: &FunctionResult,
     ) -> RemoteResult<FunctionResult> {
-        let latest = self
-            .pull_subscriptions
-            .iter()
-            .find(|active| active.key == subscription)
-            .and_then(|active| self.base.latest_results().get(&active.subscriber_id))
-            .cloned();
-        if let Some(latest) = latest.filter(|latest| latest != current) {
+        if let Some(latest) = self
+            .latest_result(subscription)
+            .filter(|latest| latest != current)
+        {
             return Ok(latest);
         }
         let args = pull::live_args(
@@ -493,7 +496,10 @@ where
             &descriptor.pull_fn,
             &descriptor.pull_args,
         )?;
-        self.query(protocol::pull_function()?, args).await
+        let (result, _) = self
+            .query_with_tick(protocol::pull_function()?, args)
+            .await?;
+        Ok(result)
     }
 
     pub(super) fn prepare_remote_write(
@@ -537,9 +543,7 @@ where
             .filter_map(|prepared| prepared.change)
             .collect::<Vec<_>>();
         let cursor = self
-            .pull_subscriptions
-            .iter()
-            .find(|active| active.key == subscription)
+            .active(subscription)
             .and_then(|active| active.cursor.clone());
         let result_entry = page
             .result
@@ -574,18 +578,9 @@ where
         projections: &[storage::AuthoritativeRow],
         pulled_at: i64,
     ) -> RemoteResult<storage::ResultEntry> {
-        let descriptor = self
-            .scope
-            .subscriptions
-            .iter()
-            .find(|candidate| {
-                remote_subscription_key(candidate).is_ok_and(|key| key == subscription)
-            })
-            .ok_or_else(|| {
-                RemoteError::Protocol(
-                    "retained result has no live subscription descriptor".to_owned(),
-                )
-            })?;
+        let descriptor = self.descriptor(subscription).ok_or_else(|| {
+            RemoteError::Protocol("retained result has no live subscription descriptor".to_owned())
+        })?;
         let args_key = serde_json::to_string(&codec::canonical_json(&descriptor.pull_args))
             .map_err(|error| {
                 RemoteError::Protocol(format!("result args encode failed: {error}"))
@@ -683,9 +678,7 @@ where
                     .and_then(|active| active.result.as_ref())
             })
             .or_else(|| {
-                self.pull_subscriptions
-                    .iter()
-                    .find(|active| active.key == subscription)
+                self.active(subscription)
                     .and_then(|active| active.last_result.as_ref())
             })
     }
@@ -798,24 +791,12 @@ where
         result: Option<FunctionResult>,
         error: storage::StorageError,
     ) -> RemoteResult<RemoteTick> {
-        let descriptor = result.as_ref().and_then(|_| {
-            self.scope
-                .subscriptions
-                .iter()
-                .find(|candidate| {
-                    remote_subscription_key(candidate).ok().as_deref() == Some(&subscription)
-                })
-                .cloned()
-        });
+        let descriptor = self.descriptor(&subscription).cloned();
         let (Some(result), Some(descriptor)) = (result, descriptor) else {
             return Err(error.into());
         };
         if self.desync_reprocessing.insert(subscription.clone()) {
-            if let Some(active) = self
-                .pull_subscriptions
-                .iter_mut()
-                .find(|active| active.key == subscription)
-            {
+            if let Some(active) = self.active_mut(&subscription) {
                 active.last_result = None;
                 active.last_failed_result = None;
             }
@@ -838,11 +819,7 @@ where
     }
 
     fn commit_remote_result(&mut self, subscription: &str, result: FunctionResult) {
-        if let Some(active) = self
-            .pull_subscriptions
-            .iter_mut()
-            .find(|active| active.key == subscription)
-        {
+        if let Some(active) = self.active_mut(subscription) {
             active.last_result = Some(result);
         }
     }

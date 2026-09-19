@@ -148,7 +148,7 @@ where
             return Ok((tick, PushOutcome::Rejected));
         }
         self.replay_rebase_retried = Some(key);
-        self.wait_for_rebase_remote_write();
+        self.replay_lane = self.replay_lane.wait_for_remote_write();
         tick.merge(result_tick);
         Ok((tick, PushOutcome::Rebase))
     }
@@ -383,18 +383,31 @@ where
             })
     }
 
+    /// The local id of the offered after-image that maps to a hosted row, if one does.
+    fn after_image_local_id(
+        &self,
+        envelope: &PushEnvelope,
+        table: &str,
+        server_id: &str,
+    ) -> RemoteResult<Option<String>> {
+        for candidate in &envelope.after_images {
+            if candidate.table == table
+                && self.hosted_id_of(&candidate.row_id)?.as_deref() == Some(server_id)
+            {
+                return Ok(Some(candidate.row_id.clone()));
+            }
+        }
+        Ok(None)
+    }
+
     fn authoritative_hosted_local_id(
         &self,
         queued: &PushEnvelope,
         table: &str,
         server_id: &str,
     ) -> RemoteResult<Option<String>> {
-        for candidate in &queued.after_images {
-            if candidate.table == table
-                && self.hosted_id_of(&candidate.row_id)?.as_deref() == Some(server_id)
-            {
-                return Ok(Some(candidate.row_id.clone()));
-            }
+        if let Some(local_id) = self.after_image_local_id(queued, table, server_id)? {
+            return Ok(Some(local_id));
         }
         for witness in &queued.read_set {
             if let storage::BaseVersion::Point {
@@ -531,22 +544,14 @@ where
                 ));
             }
 
-            let mut local_id = None;
-            for candidate in &envelope.after_images {
-                if candidate.table != receipt.table {
-                    continue;
-                }
-                if self.hosted_id_of(&candidate.row_id)?.as_deref() == Some(receipt.row_id.as_str())
-                {
-                    local_id = Some(candidate.row_id.clone());
-                    break;
-                }
-            }
-            let local_id = local_id.ok_or_else(|| {
-                RemoteError::Protocol(
-                    "retained revision receipt does not address an offered after-image".to_owned(),
-                )
-            })?;
+            let local_id = self
+                .after_image_local_id(envelope, &receipt.table, &receipt.row_id)?
+                .ok_or_else(|| {
+                    RemoteError::Protocol(
+                        "retained revision receipt does not address an offered after-image"
+                            .to_owned(),
+                    )
+                })?;
             if settled
                 .insert((receipt.table.clone(), local_id), receipt.rev_id.clone())
                 .is_some()
@@ -678,6 +683,49 @@ fn absorb_settlement(
     retained
 }
 
+/// The settled entries an applied verdict must return: one per declaration, in ordinal order,
+/// and none at all for any other verdict. Each declaration must be an ordinal this mutation owns.
+fn settled_in_order<'a, D, S>(
+    envelope: &PushEnvelope,
+    declared: &[D],
+    settled: &'a [S],
+    applied: bool,
+    what: &str,
+    declaration: impl Fn(&D) -> (&str, usize),
+    ordinal: impl Fn(&S) -> usize,
+) -> RemoteResult<&'a [S]> {
+    for (expected, reference) in declared.iter().enumerate() {
+        if declaration(reference) != (envelope.mutation_id.as_str(), expected) {
+            return Err(RemoteError::Protocol(format!(
+                "queued push {what} must be contiguous ordinals owned by the mutation"
+            )));
+        }
+    }
+    if !applied {
+        if !settled.is_empty() {
+            return Err(RemoteError::Protocol(format!(
+                "a non-applied push settlement cannot contain hosted {what}"
+            )));
+        }
+        return Ok(&[]);
+    }
+    if settled.len() != declared.len() {
+        return Err(RemoteError::Protocol(format!(
+            "applied push settlement {what} count does not match its declarations"
+        )));
+    }
+    if settled
+        .iter()
+        .enumerate()
+        .any(|(expected, entry)| ordinal(entry) != expected)
+    {
+        return Err(RemoteError::Protocol(format!(
+            "applied push {what} must be returned once in ordinal order"
+        )));
+    }
+    Ok(settled)
+}
+
 fn validate_insert_settlement(
     envelope: &PushEnvelope,
     response: &storage::PushResponse,
@@ -687,37 +735,25 @@ fn validate_insert_settlement(
             "queued push insert declarations do not match its local ID allocations".to_owned(),
         ));
     }
-    for (ordinal, insert) in envelope.inserts.iter().enumerate() {
-        if insert.mutation_id != envelope.mutation_id || insert.ordinal != ordinal {
-            return Err(RemoteError::Protocol(
-                "queued push inserts must be contiguous ordinals owned by the mutation".to_owned(),
-            ));
-        }
-        if envelope.id_allocations[ordinal].is_empty()
-            || envelope.id_allocations[..ordinal].contains(&envelope.id_allocations[ordinal])
-        {
+    for (ordinal, allocation) in envelope.id_allocations.iter().enumerate() {
+        if allocation.is_empty() || envelope.id_allocations[..ordinal].contains(allocation) {
             return Err(RemoteError::Protocol(
                 "queued push contains an empty or duplicate local ID allocation".to_owned(),
             ));
         }
     }
-    if response.outcome() != PushOutcome::Applied {
-        if !response.inserts.is_empty() {
-            return Err(RemoteError::Protocol(
-                "a non-applied push settlement cannot contain hosted inserts".to_owned(),
-            ));
-        }
-        return Ok(Vec::new());
-    }
-    if response.inserts.len() != envelope.inserts.len() {
-        return Err(RemoteError::Protocol(
-            "applied push settlement insert count does not match its declarations".to_owned(),
-        ));
-    }
-    let mut mappings = Vec::with_capacity(response.inserts.len());
-    for (ordinal, settled) in response.inserts.iter().enumerate() {
-        let expected = &envelope.inserts[ordinal];
-        if settled.ordinal != ordinal || settled.table != expected.table || settled.id.is_empty() {
+    let settled = settled_in_order(
+        envelope,
+        &envelope.inserts,
+        &response.inserts,
+        response.outcome() == PushOutcome::Applied,
+        "inserts",
+        |insert| (insert.mutation_id.as_str(), insert.ordinal),
+        |settled| settled.ordinal,
+    )?;
+    let mut mappings = Vec::with_capacity(settled.len());
+    for (ordinal, settled) in settled.iter().enumerate() {
+        if settled.table != envelope.inserts[ordinal].table || settled.id.is_empty() {
             return Err(RemoteError::Protocol(
                 "applied push inserts must match their declarations in ordinal order".to_owned(),
             ));
@@ -748,41 +784,24 @@ fn validate_schedule_settlement(
             "queued push schedule declarations do not match its local schedule IDs".to_owned(),
         ));
     }
-    for (ordinal, reference) in envelope.schedules.iter().enumerate() {
-        if reference.mutation_id != envelope.mutation_id || reference.ordinal != ordinal {
-            return Err(RemoteError::Protocol(
-                "queued push schedules must be contiguous ordinals owned by the mutation"
-                    .to_owned(),
-            ));
-        }
-        if envelope.local_schedule_ids[..ordinal].contains(&envelope.local_schedule_ids[ordinal]) {
+    for (ordinal, local) in envelope.local_schedule_ids.iter().enumerate() {
+        if envelope.local_schedule_ids[..ordinal].contains(local) {
             return Err(RemoteError::Protocol(
                 "queued push contains a duplicate local schedule ID".to_owned(),
             ));
         }
     }
-
-    if response.outcome() != PushOutcome::Applied {
-        if !response.schedules.is_empty() {
-            return Err(RemoteError::Protocol(
-                "a non-applied push settlement cannot contain hosted schedules".to_owned(),
-            ));
-        }
-        return Ok(Vec::new());
-    }
-    if response.schedules.len() != envelope.schedules.len() {
-        return Err(RemoteError::Protocol(
-            "applied push settlement schedule count does not match its declarations".to_owned(),
-        ));
-    }
-
-    let mut mappings = Vec::with_capacity(response.schedules.len());
-    for (ordinal, settled) in response.schedules.iter().enumerate() {
-        if settled.ordinal != ordinal {
-            return Err(RemoteError::Protocol(
-                "applied push schedules must be returned once in ordinal order".to_owned(),
-            ));
-        }
+    let settled = settled_in_order(
+        envelope,
+        &envelope.schedules,
+        &response.schedules,
+        response.outcome() == PushOutcome::Applied,
+        "schedules",
+        |reference| (reference.mutation_id.as_str(), reference.ordinal),
+        |settled| settled.ordinal,
+    )?;
+    let mut mappings = Vec::with_capacity(settled.len());
+    for (ordinal, settled) in settled.iter().enumerate() {
         if settled.id.is_empty()
             || response.schedules[..ordinal]
                 .iter()
@@ -804,32 +823,16 @@ fn validate_upload_settlement(
     envelope: &PushEnvelope,
     response: &storage::PushResponse,
 ) -> RemoteResult<()> {
-    for (ordinal, reference) in envelope.uploads.iter().enumerate() {
-        if reference.mutation_id != envelope.mutation_id || reference.ordinal != ordinal {
-            return Err(RemoteError::Protocol(
-                "queued push uploads must be contiguous ordinals owned by the mutation".to_owned(),
-            ));
-        }
-    }
-    if response.outcome() != PushOutcome::Applied {
-        if !response.uploads.is_empty() {
-            return Err(RemoteError::Protocol(
-                "a non-applied push settlement cannot contain hosted upload URLs".to_owned(),
-            ));
-        }
-        return Ok(());
-    }
-    if response.uploads.len() != envelope.uploads.len() {
-        return Err(RemoteError::Protocol(
-            "applied push settlement upload count does not match its declarations".to_owned(),
-        ));
-    }
-    for (ordinal, settled) in response.uploads.iter().enumerate() {
-        if settled.ordinal != ordinal {
-            return Err(RemoteError::Protocol(
-                "applied push uploads must be returned once in ordinal order".to_owned(),
-            ));
-        }
+    let settled = settled_in_order(
+        envelope,
+        &envelope.uploads,
+        &response.uploads,
+        response.outcome() == PushOutcome::Applied,
+        "uploads",
+        |reference| (reference.mutation_id.as_str(), reference.ordinal),
+        |settled| settled.ordinal,
+    )?;
+    for (ordinal, settled) in settled.iter().enumerate() {
         if settled.url.is_empty()
             || response.uploads[..ordinal]
                 .iter()

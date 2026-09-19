@@ -6,8 +6,8 @@ use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{
-    session::function_result_error, InflightRemotePush, InflightRemotePushKind, RemoteDocPush,
-    RemoteDocPushState, RemoteDriver, ReplayLane, WriteAdmission, REPLAY_INFLIGHT_LIMIT,
+    session::function_result_error, InflightRemotePush, RemoteDocPush, RemoteDocPushState,
+    RemoteDriver, ReplayLane, WriteAdmission, REPLAY_INFLIGHT_LIMIT,
 };
 use crate::codec;
 use crate::{
@@ -60,7 +60,15 @@ where
                         .map_or(inflight.consumed_seq, |seq| seq.max(inflight.consumed_seq)),
                 );
             }
-            self.remote_result_write(inflight.kind, hosted_ms, committed_at, &result, &mut tick)?;
+            if !self.remote_mutation_replay_write(&inflight.envelope, &result)? {
+                self.remote_mutation_complete(
+                    &inflight.envelope,
+                    hosted_ms,
+                    committed_at,
+                    &result,
+                    &mut tick,
+                )?;
+            }
         }
         if self.inflight_remote_push.is_empty() {
             self.replay_lane = self.replay_lane.settle_window();
@@ -87,39 +95,6 @@ where
                 "remote push response channel closed".to_owned(),
             )),
         }
-    }
-
-    fn remote_result_write(
-        &mut self,
-        kind: InflightRemotePushKind,
-        hosted_ms: u64,
-        committed_at: Option<f64>,
-        result: &FunctionResult,
-        tick: &mut RemoteTick,
-    ) -> RemoteResult<()> {
-        match kind {
-            InflightRemotePushKind::Mutation { envelope } => self.remote_mutation_settle(
-                envelope.as_ref(),
-                hosted_ms,
-                committed_at,
-                result,
-                tick,
-            ),
-        }
-    }
-
-    fn remote_mutation_settle(
-        &mut self,
-        envelope: &PushEnvelope,
-        hosted_ms: u64,
-        committed_at: Option<f64>,
-        result: &FunctionResult,
-        tick: &mut RemoteTick,
-    ) -> RemoteResult<()> {
-        if self.remote_mutation_replay_write(envelope, result)? {
-            return Ok(());
-        }
-        self.remote_mutation_complete(envelope, hosted_ms, committed_at, result, tick)
     }
 
     fn remote_mutation_replay_write(
@@ -178,13 +153,12 @@ where
         Ok(())
     }
 
-    /// Durable replays the store still holds, counted without hydrating any of them.
-    fn durable_push_depth(&self) -> RemoteResult<usize> {
-        Ok(self.store.remote_pending_read()?.mutations)
-    }
-
+    /// Whether a replay is on the wire or still durable in the store, counted without hydrating any.
     pub(super) fn has_pending_push(&self) -> RemoteResult<bool> {
-        Ok(!self.inflight_remote_push.is_empty() || self.durable_push_depth()? > 0)
+        Ok(
+            !self.inflight_remote_push.is_empty()
+                || self.store.remote_pending_read()?.mutations > 0,
+        )
     }
 
     /// Submit the dependency-ready durable replay prefix to Convex's ordered mutation queue.
@@ -236,10 +210,11 @@ where
         let hosted = self
             .inflight_remote_push
             .iter()
-            .map(|inflight| match &inflight.kind {
-                InflightRemotePushKind::Mutation { envelope, .. } => {
-                    (envelope.mutation_id.as_str(), envelope.commit_seq)
-                }
+            .map(|inflight| {
+                (
+                    inflight.envelope.mutation_id.as_str(),
+                    inflight.envelope.commit_seq,
+                )
             })
             .collect::<Vec<_>>();
         if hosted.len() >= REPLAY_INFLIGHT_LIMIT {
@@ -295,9 +270,7 @@ where
                 .base
                 .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
             self.inflight_remote_push.push_back(InflightRemotePush {
-                kind: InflightRemotePushKind::Mutation {
-                    envelope: Box::new(envelope),
-                },
+                envelope: Box::new(envelope),
                 request_id,
                 result,
                 sent_at: self.clock.monotonic_ms(),
@@ -497,7 +470,7 @@ where
     }
 
     fn push_queue_state(&self) -> RemoteResult<RemoteDocPushState> {
-        Ok(if self.durable_push_depth()? == 0 {
+        Ok(if self.store.remote_pending_read()?.mutations == 0 {
             RemoteDocPushState::Settled
         } else {
             RemoteDocPushState::Blocked
@@ -530,10 +503,6 @@ where
         }
         tick.merge(self.dispatch_ready_remote_pushes().await?);
         Ok(tick)
-    }
-
-    pub(super) fn wait_for_rebase_remote_write(&mut self) {
-        self.replay_lane = self.replay_lane.wait_for_remote_write();
     }
 
     /// True while some ingress can still complete a page write and release the rebase wait.
