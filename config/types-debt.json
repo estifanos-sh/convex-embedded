@@ -15,8 +15,7 @@
     "as": 7
   },
   "packages/embedded/src/browser/coordinator/protocol.ts": {
-    "asUnknown": 7,
-    "as": 16
+    "as": 2
   },
   "packages/embedded/src/browser/coordinator/runtime.ts": {
     "as": 3
