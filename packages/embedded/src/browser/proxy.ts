@@ -46,6 +46,8 @@ import {
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
+import { workerResponse } from "./coordinator/protocol";
+import { record } from "../lib/record";
 
 type FieldPageOperation =
   | typeof WorkerCommand.MergeFieldRefusalList
@@ -109,19 +111,31 @@ const INIT_PROGRESS_DEGRADATIONS = new Set([
   "slow-open",
 ]);
 
-type WorkerEventHandler = (runner: WorkerRunner, message: Partial<WorkerResponse>) => void;
+type Response<Op extends WorkerResponse["op"]> = Extract<WorkerResponse, { op: Op }>;
 
-const workerEventHandlers = new Map<number, WorkerEventHandler>([
-  [WorkerEvent.Result, (runner, message) => runner.handleResult(message)],
-  [WorkerEvent.MutationAccepted, (runner, message) => runner.handleMutationAccepted(message)],
-  [WorkerEvent.WatchUpdated, (runner, message) => runner.handleWatchUpdated(message)],
-  [WorkerEvent.WatchPatched, (runner, message) => runner.handleWatchPatched(message)],
-  [WorkerEvent.WatchFailed, (runner, message) => runner.handleWatchFailed(message)],
-  [WorkerEvent.Debug, (runner, message) => runner.handleDebug(message)],
-  [WorkerEvent.Event, (runner, message) => runner.handleEvent(message)],
-  [WorkerEvent.AuthTokenRequest, (runner, message) => runner.handleAuthTokenRequest(message)],
-  [WorkerEvent.Terminal, (runner, message) => runner.handleTerminal(message)],
-]);
+type WorkerEventHandlers = {
+  [Op in WorkerResponse["op"]]: (runner: WorkerRunner, message: Response<Op>) => void;
+};
+
+const workerEventHandlers: WorkerEventHandlers = {
+  [WorkerEvent.Result]: (runner, message) => runner.handleResult(message),
+  [WorkerEvent.MutationAccepted]: (runner, message) => runner.handleMutationAccepted(message),
+  [WorkerEvent.WatchUpdated]: (runner, message) => runner.handleWatchUpdated(message),
+  [WorkerEvent.WatchPatched]: (runner, message) => runner.handleWatchPatched(message),
+  [WorkerEvent.WatchFailed]: (runner, message) => runner.handleWatchFailed(message),
+  [WorkerEvent.Debug]: (runner, message) => runner.handleDebug(message),
+  [WorkerEvent.Event]: (runner, message) => runner.handleEvent(message),
+  [WorkerEvent.AuthTokenRequest]: (runner, message) => runner.handleAuthTokenRequest(message),
+  [WorkerEvent.Terminal]: (runner, message) => runner.handleTerminal(message),
+};
+
+function handleWorkerEvent<Op extends WorkerResponse["op"]>(
+  runner: WorkerRunner,
+  message: Response<Op>,
+): void {
+  const handle: WorkerEventHandlers[Op] = workerEventHandlers[message.op];
+  handle(runner, message);
+}
 
 export class IndeterminateMutationError extends Error {
   constructor(message = "Mutation was accepted but its final result is indeterminate.") {
@@ -771,6 +785,7 @@ export class WorkerRunner implements Runner {
   ): Promise<T> {
     if (!options.allowClosed) this.ensureOpen();
     return new Promise((resolve, reject) => {
+      // The worker's result is whatever the request's caller asked for.
       const resolveUnknown = (value: unknown) => resolve(value as T);
       const requestStartedAt = getTimerTime();
       const pending: PendingRequest = {
@@ -867,69 +882,50 @@ export class WorkerRunner implements Runner {
   }
 
   private readonly onMessage = (event: { data: unknown }): void => {
-    const message = event.data as Partial<WorkerResponse>;
-    const handler =
-      typeof message.op === "number" ? workerEventHandlers.get(message.op) : undefined;
-    if (handler) {
-      handler(this, message);
+    const message = workerResponse(event.data);
+    if (message !== undefined) {
+      handleWorkerEvent(this, message);
       return;
     }
 
     const hook = debugHook();
     if (hook) {
-      hook({ detail: message, phase: "worker:protocol:unknown-message", source: "worker" });
+      hook({ detail: event.data, phase: "worker:protocol:unknown-message", source: "worker" });
       console.warn("ConvexEmbeddedClient ignored unknown worker message.", message);
     }
   };
 
-  handleResult(message: Partial<WorkerResponse>): void {
-    if (message.op === WorkerEvent.Result && typeof message.id === "number") {
-      const pending = this.pending.get(message.id);
-      if (!pending) return;
-      this.pending.delete(message.id);
-      if (pending.timer !== undefined) clearTimeout(pending.timer);
-      if (message.timing) pending.onTiming?.(message.timing);
-      if (message.error) pending.reject(deserializeError(message.error));
-      else pending.resolve(message.result);
-    }
+  handleResult(message: Response<typeof WorkerEvent.Result>): void {
+    const pending = this.pending.get(message.id);
+    if (!pending) return;
+    this.pending.delete(message.id);
+    if (pending.timer !== undefined) clearTimeout(pending.timer);
+    if (message.timing) pending.onTiming?.(message.timing);
+    if (message.error) pending.reject(deserializeError(message.error));
+    else pending.resolve(message.result);
   }
 
-  handleMutationAccepted(message: Partial<WorkerResponse>): void {
-    if (
-      message.op === WorkerEvent.MutationAccepted &&
-      typeof message.id === "number" &&
-      typeof message.mutationId === "string"
-    ) {
-      const id = message.id;
-      const pending = this.pending.get(id);
-      if (!pending || pending.op !== WorkerCommand.Mutation) return;
-      if (pending.accepted) return;
-      if (pending.timer !== undefined) clearTimeout(pending.timer);
-      pending.accepted = true;
-      pending.onAccepted?.(message.mutationId);
-      pending.timer = setTimeout(() => {
-        this.rejectAcceptedMutation(id);
-      }, this.acceptedResultTimeoutMs);
-    }
+  handleMutationAccepted(message: Response<typeof WorkerEvent.MutationAccepted>): void {
+    const id = message.id;
+    const pending = this.pending.get(id);
+    if (!pending || pending.op !== WorkerCommand.Mutation) return;
+    if (pending.accepted) return;
+    if (pending.timer !== undefined) clearTimeout(pending.timer);
+    pending.accepted = true;
+    pending.onAccepted?.(message.mutationId);
+    pending.timer = setTimeout(() => {
+      this.rejectAcceptedMutation(id);
+    }, this.acceptedResultTimeoutMs);
   }
 
-  handleWatchUpdated(message: Partial<WorkerResponse>): void {
-    if (message.op === WorkerEvent.WatchUpdated && typeof message.watchId === "number") {
-      const watch = this.watches.get(message.watchId);
-      if (!watch || watch.stopped) return;
-      watch.lastValue = message.value;
-      watch.callback(message.value);
-    }
+  handleWatchUpdated(message: Response<typeof WorkerEvent.WatchUpdated>): void {
+    const watch = this.watches.get(message.watchId);
+    if (!watch || watch.stopped) return;
+    watch.lastValue = message.value;
+    watch.callback(message.value);
   }
 
-  handleWatchPatched(message: Partial<WorkerResponse>): void {
-    if (
-      message.op !== WorkerEvent.WatchPatched ||
-      typeof message.watchId !== "number" ||
-      !message.patch
-    ) {
-      return;
-    }
+  handleWatchPatched(message: Response<typeof WorkerEvent.WatchPatched>): void {
     const watch = this.watches.get(message.watchId);
     if (!watch || watch.stopped) return;
     try {
@@ -941,25 +937,16 @@ export class WorkerRunner implements Runner {
     }
   }
 
-  handleWatchFailed(message: Partial<WorkerResponse>): void {
-    if (
-      message.op === WorkerEvent.WatchFailed &&
-      typeof message.watchId === "number" &&
-      message.error
-    ) {
-      const watch = this.watches.get(message.watchId);
-      if (!watch?.stopped) watch?.onError(deserializeError(message.error));
-    }
+  handleWatchFailed(message: Response<typeof WorkerEvent.WatchFailed>): void {
+    const watch = this.watches.get(message.watchId);
+    if (!watch?.stopped) watch?.onError(deserializeError(message.error));
   }
 
-  handleDebug(message: Partial<WorkerResponse>): void {
-    if (message.op === WorkerEvent.Debug && typeof message.phase === "string") {
-      debugHook()?.({ detail: message.detail, phase: message.phase, source: "worker" });
-    }
+  handleDebug(message: Response<typeof WorkerEvent.Debug>): void {
+    debugHook()?.({ detail: message.detail, phase: message.phase, source: "worker" });
   }
 
-  handleEvent(message: Partial<WorkerResponse>): void {
-    if (message.op !== WorkerEvent.Event || !message.event) return;
+  handleEvent(message: Response<typeof WorkerEvent.Event>): void {
     if (initProgress(message.event)) this.writeInitProgress();
     if (message.settlements?.length && message.event.type === "remote") {
       this.settleFields(message.settlements.some((settlement) => settlement.outcome !== "applied"));
@@ -985,10 +972,7 @@ export class WorkerRunner implements Runner {
     }
   }
 
-  handleAuthTokenRequest(message: Partial<WorkerResponse>): void {
-    if (message.op !== WorkerEvent.AuthTokenRequest || typeof message.authRequestId !== "number") {
-      return;
-    }
+  handleAuthTokenRequest(message: Response<typeof WorkerEvent.AuthTokenRequest>): void {
     const id = this.allocateId();
     const forceRefreshToken = message.forceRefreshToken === true;
     void Promise.resolve()
@@ -1015,8 +999,7 @@ export class WorkerRunner implements Runner {
       );
   }
 
-  handleTerminal(message: Partial<WorkerResponse>): void {
-    if (message.op !== WorkerEvent.Terminal || !message.error) return;
+  handleTerminal(message: Response<typeof WorkerEvent.Terminal>): void {
     this.dispose(deserializeError(message.error));
   }
 
@@ -1099,14 +1082,7 @@ const workerCommandNames = new Map<WorkerCommandCode, string>([
 ]);
 
 function workerEventError(event: unknown): Error {
-  const value = event as {
-    colno?: unknown;
-    error?: unknown;
-    filename?: unknown;
-    lineno?: unknown;
-    message?: unknown;
-    type?: unknown;
-  };
+  const value = record(event) ?? {};
   if (value.error instanceof Error) return value.error;
   const message = typeof value.message === "string" ? value.message : "";
   const location = workerEventLocation(value);
@@ -1119,11 +1095,7 @@ function workerEventError(event: unknown): Error {
   );
 }
 
-function workerEventLocation(value: {
-  colno?: unknown;
-  filename?: unknown;
-  lineno?: unknown;
-}): string {
+function workerEventLocation(value: Record<string, unknown>): string {
   if (typeof value.filename !== "string" || value.filename.length === 0) return "";
   const line = typeof value.lineno === "number" ? value.lineno : undefined;
   const column = typeof value.colno === "number" ? value.colno : undefined;
@@ -1154,12 +1126,10 @@ function applyWatchPatch(value: unknown, patch: WatchPatch): unknown {
 function debugHook():
   | ((event: { detail?: unknown; phase: string; source: "worker" }) => void)
   | undefined {
-  const global = globalThis as typeof globalThis & {
-    __CONVEX_EMBEDDED_DEBUG_LOG__?: (event: {
-      detail?: unknown;
-      phase: string;
-      source: "worker";
-    }) => void;
-  };
-  return global.__CONVEX_EMBEDDED_DEBUG_LOG__;
+  const hook: unknown = Reflect.get(globalThis, "__CONVEX_EMBEDDED_DEBUG_LOG__");
+  return typeof hook === "function"
+    ? (event) => {
+        hook(event);
+      }
+    : undefined;
 }

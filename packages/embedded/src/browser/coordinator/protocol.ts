@@ -454,7 +454,7 @@ function remoteInit(value: unknown): NonNullable<InitRequest["remote"]> | undefi
 }
 
 // Same trust as workerRequest: a response from a worker of this build.
-function workerResponse(value: unknown): WorkerResponse | undefined {
+export function workerResponse(value: unknown): WorkerResponse | undefined {
   const response = record(value);
   return response && typeof response.op === "number" && workerEvents.has(response.op)
     ? (response as WorkerResponse)

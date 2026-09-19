@@ -12,7 +12,7 @@
     "as": 1
   },
   "packages/embedded/src/browser/proxy.ts": {
-    "as": 4
+    "as": 1
   },
   "packages/embedded/src/browser/recovery.ts": {
     "as": 1
