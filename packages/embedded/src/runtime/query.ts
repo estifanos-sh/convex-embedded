@@ -233,6 +233,22 @@ interface OrderField {
 type KeyTuple = readonly unknown[];
 
 const FIRST_PAGE = 64;
+const MAX_COMMIT_TS = (1n << 63n) - 1n;
+
+/** A key tuple entry as a column value; anything that cannot be one is a corrupt key. */
+function column(value: unknown): ColValue {
+  if (value === undefined || value === null) return value;
+  if (value === PENDING_COMMIT_TS) return PENDING_COMMIT_TS;
+  switch (typeof value) {
+    case "string":
+    case "number":
+    case "bigint":
+    case "boolean":
+      return value;
+    default:
+      throw new Error("index key holds a value no column can hold");
+  }
+}
 const MIN_PAGE = 16;
 
 export class QueryBuilder<
@@ -486,10 +502,8 @@ export class QueryBuilder<
     let emitted = 0;
     let stagedIndex = 0;
     const limit = this.limitCount;
-    const afterId =
-      after !== undefined && typeof after.at(-1) === "string"
-        ? (after.at(-1) as string)
-        : undefined;
+    const last = after?.at(-1);
+    const afterId = typeof last === "string" ? last : undefined;
     const passes = (doc: RawDoc): boolean =>
       this.matchesBounds(doc) &&
       doc._id !== afterId &&
@@ -538,7 +552,7 @@ export class QueryBuilder<
     after: KeyTuple | undefined,
     bounds: Bound[] | undefined = this.buildBounds(),
   ): AsyncGenerator<readonly RawDoc[], void, undefined> {
-    const resumeAfterKey = after?.map((value) => value as ColValue);
+    const resumeAfterKey = after?.map(column);
     const hasPendingBound = boundsHavePendingCommitTs(bounds);
     let cursor: string | undefined;
     let pageSize = firstPage;
@@ -709,15 +723,10 @@ export class QueryBuilder<
 
   private wireBound(field: string, value: ColValue, inclusive: boolean): ReadBound | undefined {
     if (value === undefined) return undefined;
-    if (value === PENDING_COMMIT_TS) {
-      return {
-        field,
-        value: convexToJson(((1n << 63n) - 1n) as Value),
-        inclusive,
-        commitTs: true,
-      };
+    if (typeof value === "object" && value !== null) {
+      return { field, value: convexToJson(MAX_COMMIT_TS), inclusive, commitTs: true };
     }
-    return { field, value: convexToJson(value as Value), inclusive };
+    return { field, value: convexToJson(value), inclusive };
   }
 
   private readRangeOf(bounds: Bound[] | undefined): ReadRange | undefined {
@@ -730,24 +739,21 @@ export class QueryBuilder<
       ...(this.limitCount === undefined ? {} : { limit: this.limitCount }),
     };
     const fields = this.indexFields();
-    for (let index = 0; index < (bounds?.length ?? 0); index += 1) {
-      const bound = bounds![index]!;
+    for (const [index, bound] of (bounds ?? []).entries()) {
       if (bound.kind !== "eq") break;
+      const field = fields[index] ?? "";
+      const value = column(bound.value);
       range.equality.push(
-        bound.value === PENDING_COMMIT_TS
-          ? {
-              field: fields[index]!,
-              value: convexToJson(((1n << 63n) - 1n) as Value),
-              commitTs: true,
-            }
-          : { field: fields[index]!, value: convexToJson(bound.value as Value) },
+        typeof value === "object" && value !== null
+          ? { field, value: convexToJson(MAX_COMMIT_TS), commitTs: true }
+          : { field, value: convexToJson(value ?? null) },
       );
     }
     const last = bounds?.[bounds.length - 1];
     if (last?.kind === "range") {
-      const field = fields[(bounds?.length ?? 1) - 1]!;
-      const lower = this.wireBound(field, last.lower as ColValue, last.lowerInclusive ?? true);
-      const upper = this.wireBound(field, last.upper as ColValue, last.upperInclusive ?? true);
+      const field = fields[(bounds?.length ?? 1) - 1] ?? "";
+      const lower = this.wireBound(field, column(last.lower), last.lowerInclusive ?? true);
+      const upper = this.wireBound(field, column(last.upper), last.upperInclusive ?? true);
       if (lower !== undefined) range.lower = lower;
       if (upper !== undefined) range.upper = upper;
     }
@@ -975,30 +981,51 @@ export function pageCursor(value: unknown): string | undefined {
   }
 }
 
+/** A page cursor's index fields, key values, and the positions whose value was absent. */
+function cursorParts(cursor: string): {
+  fields: string[];
+  keys: JSONValue[];
+  missing: Set<number>;
+} {
+  let parsed: JSONValue;
+  try {
+    parsed = JSON.parse(fromBase64Url(cursor)) as JSONValue;
+  } catch {
+    throw invalidCursor(cursor);
+  }
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    throw invalidCursor(cursor);
+  }
+  const { f: fields, k: keys, u: missing } = parsed;
+  if (
+    !Array.isArray(fields) ||
+    !Array.isArray(keys) ||
+    !Array.isArray(missing) ||
+    fields.length !== keys.length
+  ) {
+    throw invalidCursor(cursor);
+  }
+  return {
+    fields: fields.map((field) => {
+      if (typeof field !== "string") throw invalidCursor(cursor);
+      return field;
+    }),
+    keys,
+    missing: new Set(
+      missing.map((index) => {
+        if (typeof index !== "number") throw invalidCursor(cursor);
+        return index;
+      }),
+    ),
+  };
+}
+const invalidCursor = (cursor: string): Error => new Error(`invalid pagination cursor: ${cursor}`);
+
 function decodePageCursor(cursor: string | null): KeyTuple | typeof END | undefined {
   if (cursor === null) return undefined;
   if (cursor === PAGE_CURSOR_END) return END;
-  let parsed: { f: string[]; k: JSONValue[]; u: number[] };
-  try {
-    parsed = JSON.parse(fromBase64Url(cursor)) as {
-      f: string[];
-      k: JSONValue[];
-      u: number[];
-    };
-  } catch {
-    throw new Error(`invalid pagination cursor: ${cursor}`);
-  }
-  if (
-    !Array.isArray(parsed.f) ||
-    !parsed.f.every((field) => typeof field === "string") ||
-    !Array.isArray(parsed.k) ||
-    parsed.f.length !== parsed.k.length ||
-    !Array.isArray(parsed.u)
-  ) {
-    throw new Error(`invalid pagination cursor: ${cursor}`);
-  }
-  const missing = new Set(parsed.u);
-  return parsed.k.map((value, i) => (missing.has(i) ? undefined : jsonToConvex(value)));
+  const { keys, missing } = cursorParts(cursor);
+  return keys.map((value, i) => (missing.has(i) ? undefined : jsonToConvex(value)));
 }
 
 export function pageCursorBoundary(cursor: string):
@@ -1008,21 +1035,15 @@ export function pageCursorBoundary(cursor: string):
     }
   | undefined {
   if (cursor === PAGE_CURSOR_END) return undefined;
-  const parsed = JSON.parse(fromBase64Url(cursor)) as {
-    f: string[];
-    k: JSONValue[];
-    u: number[];
-  };
-  decodePageCursor(cursor);
-  const missing = new Set(parsed.u);
-  const rowId = parsed.k.at(-1);
-  if (typeof rowId !== "string" || missing.has(parsed.k.length - 1)) {
+  const { fields, keys, missing } = cursorParts(cursor);
+  const rowId = keys.at(-1);
+  if (typeof rowId !== "string" || missing.has(keys.length - 1)) {
     throw new Error("pagination cursor has no document boundary");
   }
   return {
     rowId,
-    values: parsed.f.map((field, index) =>
-      missing.has(index) ? { field, missing: true } : { field, value: parsed.k[index] },
+    values: fields.map((field, index) =>
+      missing.has(index) ? { field, missing: true } : { field, value: keys[index] },
     ),
   };
 }
@@ -1118,17 +1139,17 @@ export function typedDoc<DM extends GenericDataModel, T extends TableNamesInData
   return typed<DM, T>(doc === null ? [] : [doc])[0] ?? null;
 }
 
+// Expressions are recognized by identity: only `expr` makes one, so a filter value that merely
+// looks like one is a plain value.
+const expressions = new WeakMap<object, RuntimeExpression<unknown>>();
 function expr<T>(evalFn: (doc: RawDoc) => T): RuntimeExpression<T> {
-  return { kind: "expression", eval: evalFn };
+  const expression: RuntimeExpression<T> = { kind: "expression", eval: evalFn };
+  expressions.set(expression, expression);
+  return expression;
 }
 
 function expression(value: unknown): RuntimeExpression<unknown> | undefined {
-  return typeof value === "object" &&
-    value !== null &&
-    (value as Record<string, unknown>).kind === "expression" &&
-    typeof (value as Record<string, unknown>).eval === "function"
-    ? (value as RuntimeExpression<unknown>)
-    : undefined;
+  return typeof value === "object" && value !== null ? expressions.get(value) : undefined;
 }
 
 function evalExpression(value: unknown, doc: RawDoc): unknown {
@@ -1155,8 +1176,6 @@ function compare(op: "eq" | "neq" | "lt" | "lte" | "gt" | "gte", l: unknown, r: 
 }
 
 function numeric(op: "add" | "sub" | "mul" | "div" | "mod", l: unknown, r: unknown): unknown {
-  if (!sameNumericType(l, r))
-    throw new Error(`filter ${op}: values must have the same numeric type`);
   if (typeof l === "bigint" && typeof r === "bigint") {
     switch (op) {
       case "add":
@@ -1171,8 +1190,10 @@ function numeric(op: "add" | "sub" | "mul" | "div" | "mod", l: unknown, r: unkno
         return l % r;
     }
   }
-  const ln = l as number;
-  const rn = r as number;
+  if (typeof l !== "number" || typeof r !== "number")
+    throw new Error(`filter ${op}: values must have the same numeric type`);
+  const ln = l;
+  const rn = r;
   switch (op) {
     case "add":
       return ln + rn;
@@ -1191,13 +1212,6 @@ function negate(value: unknown): unknown {
   if (typeof value === "number") return -value;
   if (typeof value === "bigint") return -value;
   throw new Error("filter neg: value must be numeric");
-}
-
-function sameNumericType(l: unknown, r: unknown): boolean {
-  return (
-    (typeof l === "number" && typeof r === "number") ||
-    (typeof l === "bigint" && typeof r === "bigint")
-  );
 }
 
 function asBoolean(value: unknown): boolean {
