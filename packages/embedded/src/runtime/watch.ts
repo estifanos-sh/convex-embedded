@@ -394,7 +394,7 @@ export function createWatch(core: Core, query: QueryExecutor): Watch {
       const watched = await core.registry.resolve(resolved.scope, resolved.name);
       const reconstructed = await reconstruct(entry, store, {
         tables: core.replicated,
-        returns: watched.returns ?? watched.returnsJson,
+        returns: watched.returnsJson,
       });
       watcher.unresolved = undefined;
       return { value: reconstructed, cache: true };

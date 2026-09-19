@@ -1,4 +1,3 @@
-import { record } from "../lib/record";
 import type { GenericDataModel } from "convex/server";
 import type { ValidatorJSON } from "convex/values";
 import type {
@@ -227,43 +226,13 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
   }
 
   function devtoolsFunctionArgs(fn: RunnableFunction): RunnerDevtoolsFunctionArg[] {
-    if (fn.args) {
-      return Object.entries(fn.args).map(([name, validator]) => {
-        const meta = validator as unknown as {
-          isOptional?: string;
-          json?: ValidatorJSON;
-          kind?: string;
-        };
-        const json = meta.json ?? ({ type: meta.kind ?? "unknown" } as ValidatorJSON);
-        return {
-          name,
-          optional: meta.isOptional === "optional",
-          placeholder: placeholderForValidator(json),
-          type: formatValidator(json),
-        };
-      });
-    }
-    return argsFromJson(fn.argsJson);
-  }
-
-  function argsFromJson(args: ValidatorJSON | undefined): RunnerDevtoolsFunctionArg[] {
-    const shape = record(args);
-    if (shape?.type !== "object") return [];
-    const fields = record(shape.value);
-    if (!fields) return [];
-    return Object.entries(fields).flatMap(([name, field]) => {
-      const fieldRecord = record(field);
-      const fieldType = fieldRecord?.fieldType as ValidatorJSON | undefined;
-      if (!fieldRecord || !fieldType) return [];
-      return [
-        {
-          name,
-          optional: fieldRecord.optional === true,
-          placeholder: placeholderForValidator(fieldType),
-          type: formatValidator(fieldType),
-        },
-      ];
-    });
+    if (fn.argsJson?.type !== "object") return [];
+    return Object.entries(fn.argsJson.value).map(([name, field]) => ({
+      name,
+      optional: field.optional,
+      placeholder: placeholderForValidator(field.fieldType),
+      type: formatValidator(field.fieldType),
+    }));
   }
 
   async function devtoolsRows(
@@ -639,54 +608,44 @@ async function clearDeletes(
   return deletes;
 }
 
-function formatValidator(validator: ValidatorJSON | undefined): string {
-  const shape = record(validator);
-  if (!shape) return "unknown";
-  const type = typeof shape.type === "string" ? shape.type : "unknown";
-  if (type === "array") return `${formatValidator(shape.value as ValidatorJSON)}[]`;
-  if (type === "id" && typeof shape.tableName === "string") return `Id<${shape.tableName}>`;
-  if (type === "literal") return JSON.stringify(shape.value);
-  if (type === "union") {
-    const value = Array.isArray(shape.value) ? shape.value : [];
-    return value.map((entry) => formatValidator(entry as ValidatorJSON)).join(" | ");
+function formatValidator(validator: ValidatorJSON): string {
+  switch (validator.type) {
+    case "array":
+      return `${formatValidator(validator.value)}[]`;
+    case "id":
+      return `Id<${validator.tableName}>`;
+    case "literal":
+      return JSON.stringify(validator.value);
+    case "union":
+      return validator.value.map(formatValidator).join(" | ");
+    default:
+      return validator.type;
   }
-  return type;
 }
 
-function placeholderForValidator(validator: ValidatorJSON | undefined): unknown {
-  const shape = record(validator);
-  if (!shape) return null;
-  switch (shape.type) {
+function placeholderForValidator(validator: ValidatorJSON): unknown {
+  switch (validator.type) {
     case "string":
+    case "bytes":
       return "";
     case "number":
-    case "float64":
       return 0;
-    case "int64":
+    case "bigint":
       return "0";
     case "boolean":
       return false;
-    case "null":
-      return null;
-    case "bytes":
-      return "";
     case "id":
-      return typeof shape.tableName === "string" ? `${shape.tableName}|...` : "";
+      return `${validator.tableName}|...`;
     case "array":
       return [];
-    case "object": {
-      const fields = record(shape.value);
-      if (!fields) return {};
+    case "object":
       return Object.fromEntries(
-        Object.entries(fields).flatMap(([name, field]) => {
-          const fieldRecord = record(field);
-          if (fieldRecord?.optional === true) return [];
-          return [[name, placeholderForValidator(fieldRecord?.fieldType as ValidatorJSON)]];
-        }),
+        Object.entries(validator.value)
+          .filter(([, field]) => !field.optional)
+          .map(([name, field]) => [name, placeholderForValidator(field.fieldType)]),
       );
-    }
     case "literal":
-      return shape.value;
+      return validator.value;
     default:
       return null;
   }

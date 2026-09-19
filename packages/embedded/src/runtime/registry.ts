@@ -1,4 +1,4 @@
-import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
+import type { ValidatorJSON } from "convex/values";
 import { record } from "../lib/record";
 import { embeddedComponentModules } from "../component/local";
 import { embeddedComponentStoreSchema } from "../schema/define";
@@ -13,7 +13,7 @@ import { ROOT_INSTANCE, type ComponentInstancePath } from "./components";
 import type { FunctionPlacement, FunctionReference, RegisteredFunction } from "./functions";
 import { functionName } from "./service";
 import { jsonPointerSlot } from "./subscription";
-import { validateFields, validateJson, validateValue } from "./validate";
+import { fieldsJson, validateJson, validatorJson } from "./validate";
 
 export type ModuleMap = Record<string, ModuleEntry>;
 export type ModuleExports = Record<string, unknown>;
@@ -46,8 +46,6 @@ export interface RuntimeScope {
 export interface RunnableFunction {
   kind: "query" | "mutation" | "action";
   placement: FunctionPlacement;
-  args?: PropertyValidators;
-  returns?: GenericValidator;
   argsJson?: ValidatorJSON;
   returnsJson?: ValidatorJSON | null;
   visibility: "public" | "internal";
@@ -185,8 +183,8 @@ export function runnable(
       return {
         kind: candidate.kind,
         placement: candidate.placement,
-        args: candidate.args,
-        returns: candidate.returns,
+        argsJson: candidate.args && { type: "object", value: fieldsJson(candidate.args) },
+        returnsJson: candidate.returns && validatorJson(candidate.returns),
         visibility: candidate.visibility ?? "public",
         handler: candidate.handler as RunnableFunction["handler"],
         ...(candidate.merge === undefined ? {} : { mergeDisclosure: candidate.merge }),
@@ -279,7 +277,7 @@ export function manifestFunction(
 }
 
 export function idPathsForArgs(fn: RunnableFunction, args: Record<string, unknown>): string[] {
-  const references = validatorIdReferences(fn.args ?? fn.argsJson, args);
+  const references = validatorIdReferences(fn.argsJson, args);
   return [...new Set(references.map((reference) => reference.path))].sort();
 }
 
@@ -327,16 +325,13 @@ export function validateArgs(
 ): Record<string, unknown> {
   const checked = argsChecked ? args : checkObject(args);
   if (!allowPending) assertNoPendingCommitTs(checked, "function arguments");
-  if (fn.args) validateFields(checked, fn.args, "args");
-  else if (fn.argsJson) validateJson(checked, fn.argsJson, "args");
+  if (fn.argsJson) validateJson(checked, fn.argsJson, "args");
   else assertValueWalk(checked, "args");
   return checked;
 }
 
 function hostedIdArgs(fn: RunnableFunction, args: Record<string, unknown>): ValidatorIdValue[] {
-  return validatorIdValues(fn.args ?? fn.argsJson, args).filter(
-    (ref) => owner(ref.id) === undefined,
-  );
+  return validatorIdValues(fn.argsJson, args).filter((ref) => owner(ref.id) === undefined);
 }
 
 function placeholderLocalId(table: string): string {
@@ -396,8 +391,7 @@ export function validateReturn(
 ): unknown {
   const checked = check(value);
   if (!allowPending) assertNoPendingCommitTs(checked, "function return value");
-  if (fn.returns) validateValue(checked, fn.returns, "return value");
-  else if (fn.returnsJson) validateJson(checked, fn.returnsJson, "return value");
+  if (fn.returnsJson) validateJson(checked, fn.returnsJson, "return value");
   return checked;
 }
 

@@ -1,20 +1,18 @@
-import { jsonToConvex } from "convex/values";
-import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
+import { convexToJson, jsonToConvex } from "convex/values";
+import type {
+  GenericValidator,
+  ObjectFieldType,
+  PropertyValidators,
+  RecordKeyValidatorJSON,
+  ValidatorJSON,
+} from "convex/values";
 import { errorMessage } from "../lib/error";
 import { assertValueWalk, equals, checked, plain } from "./codec";
 import { commitTsPlaceholder } from "./pending";
 import { owner } from "./doc";
 
-export function validateFields(
-  value: Record<string, unknown>,
-  fields: PropertyValidators,
-  path: string,
-): void {
-  raise(checkFields(value, fields, path));
-}
-
 export function validateValue(value: unknown, validator: GenericValidator, path: string): void {
-  raise(checkValue(value, validator, path));
+  raise(checkJson(value, validatorJson(validator), path));
 }
 
 export function validateJson(value: unknown, validator: ValidatorJSON, path: string): void {
@@ -25,105 +23,44 @@ function raise(message: string | undefined): void {
   if (message !== undefined) throw new Error(message);
 }
 
-function checkFields(
-  value: Record<string, unknown>,
-  fields: PropertyValidators,
-  path: string,
-): string | undefined {
-  for (const key of Object.keys(value)) {
-    if (!Object.hasOwn(fields, key)) return `${path}.${key} is not a declared field`;
+/** The wire form of a `v.*` validator, as Convex's own `exportArgs` would print it. */
+export function validatorJson(validator: GenericValidator): ValidatorJSON {
+  switch (validator.kind) {
+    case "id":
+      return { type: "id", tableName: validator.tableName };
+    case "float64":
+      return { type: "number" };
+    case "int64":
+      return { type: "bigint" };
+    case "literal":
+      return { type: "literal", value: convexToJson(validator.value) };
+    case "array":
+      return { type: "array", value: validatorJson(validator.element) };
+    case "object":
+      return { type: "object", value: fieldsJson(validator.fields) };
+    case "record":
+      // Convex's JSON type names string, id, and union keys, but `v.record` also prints the
+      // literal keys its validators accept; the checker reads keys as any validator.
+      return {
+        type: "record",
+        keys: validatorJson(validator.key) as RecordKeyValidatorJSON,
+        values: { fieldType: validatorJson(validator.value), optional: false },
+      };
+    case "union":
+      return { type: "union", value: validator.members.map(validatorJson) };
+    default:
+      return { type: validator.kind };
   }
-  for (const [key, validator] of Object.entries(fields)) {
-    const error = checkValue(value[key], validator, `${path}.${key}`);
-    if (error !== undefined) return error;
-  }
-  return undefined;
 }
 
-function checkValue<Kind extends GenericValidator["kind"]>(
-  value: unknown,
-  validator: Extract<GenericValidator, { kind: Kind }>,
-  path: string,
-): string | undefined {
-  if (optional(validator) && value === undefined) return undefined;
-  if (value === undefined) return absentError(path);
-  const check: RuntimeValidatorHandlers[Kind] = checkValueByKind[validator.kind];
-  return check(value, validator, path);
+export function fieldsJson(fields: PropertyValidators): Record<string, ObjectFieldType> {
+  return Object.fromEntries(
+    Object.entries(fields).map(([name, field]) => [
+      name,
+      { fieldType: validatorJson(field), optional: field.isOptional === "optional" },
+    ]),
+  );
 }
-
-type RuntimeValidatorHandlers = {
-  [K in GenericValidator["kind"]]: (
-    value: unknown,
-    validator: Extract<GenericValidator, { kind: K }>,
-    path: string,
-  ) => string | undefined;
-};
-
-const scalarChecks = {
-  any: (value, _validator, path) => {
-    return checkAnyValue(value, path);
-  },
-  string: (value, _validator, path) => {
-    return typeof value === "string" ? undefined : `${path} must be a string${received(value)}`;
-  },
-  float64: (value, _validator, path) => {
-    return typeof value === "number" ? undefined : `${path} must be a number${received(value)}`;
-  },
-  int64: (value, _validator, path) => {
-    return typeof value === "bigint" ? undefined : `${path} must be an int64${received(value)}`;
-  },
-  commitTs: (value, _validator, path) => {
-    return typeof value === "bigint" || value === commitTsPlaceholder
-      ? undefined
-      : `${path} must be a commit timestamp${received(value)}`;
-  },
-  boolean: (value, _validator, path) => {
-    return typeof value === "boolean" ? undefined : `${path} must be a boolean${received(value)}`;
-  },
-  bytes: (value, _validator, path) => {
-    return value instanceof ArrayBuffer ? undefined : `${path} must be bytes${received(value)}`;
-  },
-  null: (value, _validator, path) => {
-    return value === null ? undefined : `${path} must be null${received(value)}`;
-  },
-} satisfies Record<
-  string,
-  (value: unknown, validator: unknown, path: string) => string | undefined
->;
-
-const checkValueByKind: RuntimeValidatorHandlers = {
-  ...scalarChecks,
-  id(value, validator, path) {
-    if (typeof value !== "string") return `${path} must be an id${received(value)}`;
-    if (validator.tableName && owner(value) !== validator.tableName) {
-      return formatIdTableError(path, validator.tableName, value);
-    }
-    return undefined;
-  },
-  literal(value, validator, path) {
-    return equals(value, validator.value)
-      ? undefined
-      : `${path} must be the literal value${received(value)}`;
-  },
-  array(value, validator, path) {
-    return checkArray(value, validator.element, path, checkValue);
-  },
-  object(value, validator, path) {
-    const fields = plain(value);
-    return fields === undefined
-      ? checkRecordObject(value, path)
-      : checkFields(fields, validator.fields, path);
-  },
-  record(value, validator, path) {
-    return checkRecord(value, validator.key, validator.value, path, checkValue);
-  },
-  union(value, validator, path) {
-    for (const member of validator.members) {
-      if (checkValue(value, member, path) === undefined) return undefined;
-    }
-    return `${path} does not match any union member${received(value)}`;
-  },
-};
 
 function checkJson<Type extends ValidatorJSON["type"]>(
   value: unknown,
@@ -144,14 +81,23 @@ type JsonValidatorHandlers = {
 };
 
 const checkJsonByType: JsonValidatorHandlers = {
-  any: scalarChecks.any,
-  string: scalarChecks.string,
-  number: scalarChecks.float64,
-  bigint: scalarChecks.int64,
-  commitTs: scalarChecks.commitTs,
-  boolean: scalarChecks.boolean,
-  bytes: scalarChecks.bytes,
-  null: scalarChecks.null,
+  any: (value, _validator, path) => checkAnyValue(value, path),
+  string: (value, _validator, path) =>
+    typeof value === "string" ? undefined : `${path} must be a string${received(value)}`,
+  number: (value, _validator, path) =>
+    typeof value === "number" ? undefined : `${path} must be a number${received(value)}`,
+  bigint: (value, _validator, path) =>
+    typeof value === "bigint" ? undefined : `${path} must be an int64${received(value)}`,
+  commitTs: (value, _validator, path) =>
+    typeof value === "bigint" || value === commitTsPlaceholder
+      ? undefined
+      : `${path} must be a commit timestamp${received(value)}`,
+  boolean: (value, _validator, path) =>
+    typeof value === "boolean" ? undefined : `${path} must be a boolean${received(value)}`,
+  bytes: (value, _validator, path) =>
+    value instanceof ArrayBuffer ? undefined : `${path} must be bytes${received(value)}`,
+  null: (value, _validator, path) =>
+    value === null ? undefined : `${path} must be null${received(value)}`,
   id(value, validator, path) {
     if (typeof value !== "string") return `${path} must be an id${received(value)}`;
     if (owner(value) !== validator.tableName) {
@@ -279,12 +225,4 @@ function describeType(value: unknown): string {
   if (value instanceof ArrayBuffer) return "bytes";
   const kind = typeof value;
   return kind === "object" ? "an object" : `a ${kind}`;
-}
-
-function optional(validator: GenericValidator): boolean {
-  return (
-    "isOptional" in validator &&
-    typeof validator.isOptional === "string" &&
-    validator.isOptional === "optional"
-  );
 }

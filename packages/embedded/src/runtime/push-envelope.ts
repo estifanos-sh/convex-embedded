@@ -69,7 +69,7 @@ export async function resultHash(
 ): Promise<string> {
   const inserts = freshIds.map((fresh, ordinal) => ({ ...fresh, ordinal }));
   const inserted = new Set(freshIds.map((fresh) => fresh.id));
-  const references = validatorIdReferences(fn.returns ?? fn.returnsJson, value);
+  const references = validatorIdReferences(fn.returnsJson, value);
   const hostedIds: Record<string, string> = {};
   for (const reference of references) {
     const id = pointerRead(value, reference);
@@ -87,7 +87,7 @@ export async function resultHash(
       references,
       hostedIds,
       mergeFields,
-      validatorIdValues(fn.args ?? fn.argsJson, args),
+      validatorIdValues(fn.argsJson, args),
     ),
   );
 }
