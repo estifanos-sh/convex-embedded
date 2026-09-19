@@ -339,12 +339,6 @@
   "packages/embedded/tests/replication/harness/sync.ts": {
     "nonNull": 1
   },
-  "packages/embedded/tests/runtime/cache.ts": {
-    "nonNull": 26,
-    "asNever": 4,
-    "asUnknown": 2,
-    "as": 31
-  },
   "packages/embedded/tests/runtime/client.ts": {
     "asNever": 2,
     "asUnknown": 3,

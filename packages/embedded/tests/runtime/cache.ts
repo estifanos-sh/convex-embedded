@@ -2,14 +2,13 @@ import { nextUpdate } from "../testkit/runtime";
 import { RetainedResultStore } from "../testkit/result";
 import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "convex/server";
 import { convexToJson, v } from "convex/values";
-import type { GenericId } from "convex/values";
 import type { Value } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
-import { embeddedError } from "../../src/lib/error";
+import { embeddedError, errorMessage } from "../../src/lib/error";
 import type { RemoteTick, ResultEntry, StoredDoc } from "../../src/storage/types";
-import { docField, type DocFieldCapability } from "../../src/schema/document";
+import { docField } from "../../src/schema/document";
 import { defineFunctions } from "../testkit/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
 import { createReader, tables } from "../../src/runtime/database";
@@ -17,7 +16,8 @@ import type { ReadAuthority } from "../../src/runtime/cache";
 import type { ReadTracker } from "../../src/runtime/query";
 import { createRunner, type Runner } from "../../src/runtime/runner";
 import { runtimeStoreSchema } from "../../src/schema/define";
-import { hostedId, localIdForKey } from "../testkit/id";
+import { branded, hostedId, localIdForKey } from "../testkit/id";
+import { at, fields, pluck, text } from "../testkit/value";
 import { resultCacheKey } from "../../src/lib/hash";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
@@ -87,7 +87,7 @@ const functions = {
   }),
   byId: query({
     args: { id: v.string() },
-    handler: async (ctx, { id }) => ctx.db.get("messages", id as never),
+    handler: async (ctx, { id }) => ctx.db.get("messages", branded("messages", id)),
   }),
   point: query({
     args: { id: v.id("messages") },
@@ -145,7 +145,7 @@ const functions = {
         .collect();
       return rows.map((row) => ({
         _id: row._id,
-        storageId: storageRef as GenericId<"_storage">,
+        storageId: branded("_storage", storageRef),
         title: row.title,
       }));
     },
@@ -205,8 +205,8 @@ class CacheStore extends RetainedResultStore {
   }
 }
 
-function encodeSkeleton(value: unknown): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(convexToJson(value as Value)));
+function encodeSkeleton(value: Value): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify(convexToJson(value)));
 }
 
 type Member = { table: string; rowId: string };
@@ -220,7 +220,7 @@ function encodePaths(
 
 function makeEntry(
   key: string,
-  skeleton: unknown,
+  skeleton: Value,
   rows: Array<{ path: string; table: string; rowId: string }> = [],
   members: Member[] = [],
 ): ResultEntry {
@@ -304,14 +304,12 @@ async function waitFor(check: () => boolean, message: string): Promise<void> {
 
 async function firstResultKey(store: CacheStore): Promise<string> {
   await waitFor(() => store.scope !== undefined, "scope not published");
-  return store.scope!.subscriptions[0]!.resultCacheKey;
+  return store.subscription.resultCacheKey;
 }
 
 async function cacheStats(r: Runner) {
-  const snapshot = (await r.devtools({ kind: "snapshot" })) as {
-    runtime: { foreignEvaluations?: number; cacheServes?: number };
-  };
-  return snapshot.runtime;
+  const runtime = fields(at(await r.devtools({ kind: "snapshot" }), "runtime"));
+  return { cacheServes: runtime.cacheServes, foreignEvaluations: runtime.foreignEvaluations };
 }
 
 function runner(store: CacheStore, events?: EmbeddedEvent[]): Runner {
@@ -351,13 +349,13 @@ async function inlineIdProbe(): Promise<{
   const r = runner(store, events);
   const [own, foreign] = [hostedId(), hostedId()];
   const mine = localId("messages", "own");
-  store.seedDoc({ _id: mine, _creationTime: 1, channel: "live", title: "mine" } as StoredDoc, own);
+  store.seedDoc({ _id: mine, _creationTime: 1, channel: "live", title: "mine" }, own);
 
   const updates: unknown[] = [];
   const off = r.watch("cache:list", { channel: "live" }, (value) => updates.push(value));
   await nextUpdate(updates, 0);
   await waitFor(() => store.scope !== undefined, "scope not published");
-  const key = store.scope!.subscriptions[0]!.resultCacheKey;
+  const key = store.subscription.resultCacheKey;
   await store.result.write(
     makeEntry(
       key,
@@ -424,10 +422,7 @@ describe("retained-result cache read path", () => {
   test("transformed result splices the current local projection of a referenced row", async () => {
     const store = new CacheStore();
     const id = localId("messages", "a");
-    store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "clean" } as StoredDoc,
-      "hostedA",
-    );
+    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "clean" }, "hostedA");
     const r = runner(store);
     const { key, off, updates } = await watchChannel(store, r, "cache:stats");
 
@@ -437,30 +432,27 @@ describe("retained-result cache read path", () => {
       ]),
     );
     pullResultSkeleton(r, [key]);
-    const served = (await nextUpdate(updates, 1)) as { latest: StoredDoc; total: number };
-    expect(served.total).toBe(7);
-    expect(served.latest.title).toBe("clean");
+    const served = await nextUpdate(updates, 1);
+    expect(at(served, "total")).toBe(7);
+    expect(at(served, "latest", "title")).toBe("clean");
 
     store.docs.set(id, {
       _id: id,
       _creationTime: 1,
       channel: "live",
       title: "edited",
-    } as StoredDoc);
+    });
     r.invalidate(["messages"], "local");
-    const edited = (await nextUpdate(updates, 2)) as { latest: StoredDoc; total: number };
-    expect(edited.latest.title).toBe("edited");
-    expect(edited.total).toBe(7);
+    const edited = await nextUpdate(updates, 2);
+    expect(at(edited, "latest", "title")).toBe("edited");
+    expect(at(edited, "total")).toBe(7);
     off();
   });
 
   test("a dirty-deleted referenced row reconstructs from its last accepted base", async () => {
     const store = new CacheStore();
     const id = localId("messages", "b");
-    store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "before" } as StoredDoc,
-      "hostedB",
-    );
+    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "before" }, "hostedB");
     const r = runner(store);
     const { key, off, updates } = await watchChannel(store, r, "cache:stats");
     await store.result.write(
@@ -471,13 +463,13 @@ describe("retained-result cache read path", () => {
 
     store.dirtyDelete(
       id,
-      { _id: id, _creationTime: 1, channel: "live", title: "before" } as StoredDoc,
+      { _id: id, _creationTime: 1, channel: "live", title: "before" },
       "hostedB",
     );
     pullResultSkeleton(r, [key]);
-    const served = (await nextUpdate(updates, 1)) as { latest: StoredDoc; total: number };
-    expect(served.latest.title).toBe("before");
-    expect(served.total).toBe(3);
+    const served = await nextUpdate(updates, 1);
+    expect(at(served, "latest", "title")).toBe("before");
+    expect(at(served, "total")).toBe(3);
     off();
   });
 
@@ -497,7 +489,7 @@ describe("retained-result cache read path", () => {
     const store = new CacheStore();
     const id = localId("messages", "c");
     store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "t", body: "one" } as StoredDoc,
+      { _id: id, _creationTime: 1, channel: "live", title: "t", body: "one" },
       "hostedC",
     );
     const r = runner(store);
@@ -513,7 +505,7 @@ describe("retained-result cache read path", () => {
       channel: "live",
       title: "t",
       body: "two",
-    } as StoredDoc);
+    });
     r.invalidate(["messages"], "local");
     await new Promise((resolve) => setTimeout(resolve, 40));
     expect(updates.length).toBe(before);
@@ -546,10 +538,7 @@ describe("retained-result cache read path", () => {
   test("a projection entry is served even when a local row shares its id", async () => {
     const store = new CacheStore();
     const id = localId("messages", "l1");
-    store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "local" } as StoredDoc,
-      "hostedL1",
-    );
+    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "local" }, "hostedL1");
     const r = runner(store);
     const { key, off, updates } = await watchChannel(store, r, "cache:list");
 
@@ -570,10 +559,7 @@ describe("retained-result cache read path", () => {
   test("a served projection publishes local ids, so a replicated mutation accepts what it read", async () => {
     const store = new CacheStore();
     const id = localId("messages", "w1");
-    store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "local" } as StoredDoc,
-      "hostedW1",
-    );
+    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "local" }, "hostedW1");
     const r = runner(store);
     const { key, off, updates } = await watchChannel(store, r, "cache:list");
     await store.result.write(
@@ -581,10 +567,10 @@ describe("retained-result cache read path", () => {
     );
     pullResultSkeleton(r, [key]);
 
-    const served = (await nextUpdate(updates, 1)) as Array<{ _id: string }>;
-    expect(served[0]!._id).toBe(id);
+    const servedId = text(at(await nextUpdate(updates, 1), 0, "_id"));
+    expect(servedId).toBe(id);
     mutationProbe.id = undefined;
-    await r.mutation("cache:touch", { id: served[0]!._id }).catch(() => undefined);
+    await r.mutation("cache:touch", { id: servedId }).catch(() => undefined);
     expect(mutationProbe.id).toBe(id);
     off();
   });
@@ -639,10 +625,7 @@ describe("retained-result cache read path", () => {
     const r = runner(store, events);
     const [own, foreign] = [hostedId(), hostedId()];
     const mine = localId("messages", "own");
-    store.seedDoc(
-      { _id: mine, _creationTime: 1, channel: "live", title: "mine" } as StoredDoc,
-      own,
-    );
+    store.seedDoc({ _id: mine, _creationTime: 1, channel: "live", title: "mine" }, own);
 
     const updates: unknown[] = [];
     const off = r.watch("cache:list", { channel: "live" }, (value) => updates.push(value));
@@ -691,7 +674,7 @@ describe("retained-result cache read path", () => {
     const store = new CacheStore();
     const id = localId("messages", "cap");
     const hosted = hostedId();
-    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "t" } as StoredDoc, hosted);
+    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "t" }, hosted);
     const r = runner(store);
     const { key, off, updates } = await watchChannel(store, r, "cache:capability");
     await store.result.write(
@@ -707,9 +690,9 @@ describe("retained-result cache read path", () => {
     await vi.waitFor(async () => {
       expect((await cacheStats(r)).cacheServes).toBe(1);
     });
-    const served = updates[0] as DocFieldCapability<unknown>;
-    expect(served.rowId).toBeLocalId("messages");
-    expect(served.rowId).toBe(id);
+    const rowId = at(updates[0], "rowId");
+    expect(rowId).toBeLocalId("messages");
+    expect(rowId).toBe(id);
     off();
   });
 
@@ -717,7 +700,7 @@ describe("retained-result cache read path", () => {
     const store = new CacheStore();
     const id = localId("messages", "ordinary-address");
     const hosted = hostedId();
-    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "t" } as StoredDoc, hosted);
+    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "t" }, hosted);
     const r = runner(store);
     const { key, off, updates } = await watchChannel(store, r, "cache:ordinaryAddress");
     await store.result.write(
@@ -817,7 +800,7 @@ describe("retained-result cache read path", () => {
     const store = new CacheStore();
     const id = localId("messages", "l2");
     store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "local", body: "hidden" } as StoredDoc,
+      { _id: id, _creationTime: 1, channel: "live", title: "local", body: "hidden" },
       "hostedL2",
     );
     const r = runner(store);
@@ -839,7 +822,7 @@ describe("retained-result cache read path", () => {
       channel: "live",
       title: "edited",
       body: "hidden",
-    } as StoredDoc);
+    });
     r.invalidate(["messages"], "local");
     expect(await nextUpdate(updates, 1)).toEqual([{ _id: id, channel: "live", title: "edited" }]);
     expect(store.resultReads).toBe(reads);
@@ -866,7 +849,7 @@ describe("retained-result cache read path", () => {
       _creationTime: 2,
       channel: "live",
       title: "fresh",
-    } as StoredDoc);
+    });
     r.invalidate(["messages"], "local");
     expect(await nextUpdate(updates, 1)).toEqual([
       { _id: created, channel: "live", title: "fresh" },
@@ -906,7 +889,7 @@ describe("retained-result cache read path", () => {
     const store = new CacheStore();
     const seeded = localId("messages", "self");
     store.seedDoc(
-      { _id: seeded, _creationTime: 1, channel: "live", title: "stale-local" } as StoredDoc,
+      { _id: seeded, _creationTime: 1, channel: "live", title: "stale-local" },
       "hostedSelf",
     );
     const r = runner(store);
@@ -930,10 +913,7 @@ describe("retained-result cache read path", () => {
   test("a draft edit to a mapped row surfaces in an uncovered projection list", async () => {
     const store = new CacheStore();
     const id = localId("messages", "e1");
-    store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "original" } as StoredDoc,
-      "hostedE1",
-    );
+    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "original" }, "hostedE1");
     const r = runner(store);
     const { key, off, updates } = await watchChannel(store, r, "cache:list");
 
@@ -948,7 +928,7 @@ describe("retained-result cache read path", () => {
       _creationTime: 1,
       channel: "live",
       title: "edited",
-    } as StoredDoc);
+    });
     r.invalidate(["messages"], "local");
 
     expect(await nextUpdate(updates, 1)).toEqual([{ _id: id, channel: "live", title: "edited" }]);
@@ -973,7 +953,7 @@ describe("retained-result cache read path", () => {
       _creationTime: 2,
       channel: "live",
       title: "fresh",
-    } as StoredDoc);
+    });
     pullResultSkeleton(r, [key]);
 
     expect(await nextUpdate(updates, 1)).toEqual([
@@ -986,16 +966,13 @@ describe("retained-result cache read path", () => {
   test("a local delete of a disclosed member is not resurrected by a cache-serve", async () => {
     const store = new CacheStore();
     const id = localId("messages", "d4");
-    store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "present" } as StoredDoc,
-      "hostedD4",
-    );
+    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "present" }, "hostedD4");
     const r = runner(store);
     const updates: unknown[] = [];
     const off = r.watch("cache:byId", { id: "hostedD4" }, (value) => updates.push(value));
 
-    const first = (await nextUpdate(updates, 0)) as StoredDoc;
-    expect(first._id).toBe(id);
+    const first = await nextUpdate(updates, 0);
+    expect(at(first, "_id")).toBe(id);
     const key = await firstResultKey(store);
 
     await store.result.write(
@@ -1006,7 +983,7 @@ describe("retained-result cache read path", () => {
 
     store.dirtyDelete(
       id,
-      { _id: id, _creationTime: 1, channel: "live", title: "present" } as StoredDoc,
+      { _id: id, _creationTime: 1, channel: "live", title: "present" },
       "hostedD4",
     );
     r.invalidate(["messages"], "local");
@@ -1019,28 +996,23 @@ describe("retained-result cache read path", () => {
   test("a draft-edited member that moved out of range drops locally without deferring", async () => {
     const store = new CacheStore();
     const id = localId("messages", "mv");
-    store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "here" } as StoredDoc,
-      "hostedMv",
-    );
+    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "here" }, "hostedMv");
     const r = runner(store);
     const updates: unknown[] = [];
     const off = r.watch("cache:docs", { channel: "live" }, (value) => updates.push(value));
 
-    const first = (await nextUpdate(updates, 0)) as StoredDoc[];
-    expect(first.map((row) => row._id)).toEqual([id]);
+    expect(pluck(await nextUpdate(updates, 0), "_id")).toEqual([id]);
     const key = await firstResultKey(store);
 
     await store.result.write(
       makeEntry(key, [null], [{ path: "/0", table: "messages", rowId: "hostedMv" }]),
     );
 
-    store.bases.set(id, { _id: id, _creationTime: 1, channel: "live", title: "here" } as StoredDoc);
-    store.docs.set(id, { _id: id, _creationTime: 1, channel: "other", title: "here" } as StoredDoc);
+    store.bases.set(id, { _id: id, _creationTime: 1, channel: "live", title: "here" });
+    store.docs.set(id, { _id: id, _creationTime: 1, channel: "other", title: "here" });
     pullResultSkeleton(r, [key]);
 
-    const moved = (await nextUpdate(updates, 1)) as StoredDoc[];
-    expect(moved.map((row) => row._id)).toEqual([]);
+    expect(pluck(await nextUpdate(updates, 1), "_id")).toEqual([]);
     expect((await cacheStats(r)).cacheServes).toBe(0);
     off();
   });
@@ -1048,16 +1020,13 @@ describe("retained-result cache read path", () => {
   test("stopping one of two watches that share a result key leaves the entry for the survivor", async () => {
     const store = new CacheStore();
     const id = localId("messages", "shared");
-    store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "shared" } as StoredDoc,
-      "hostedShared",
-    );
+    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "shared" }, "hostedShared");
     const r = runner(store);
     const hosted = r.watch("cache:point", { id: "hostedShared" }, () => {});
     const local = r.watch("cache:point", { id }, () => {});
     await waitFor(() => store.scope !== undefined, "scope not published");
-    expect(store.scope!.subscriptions.length).toBe(1);
-    const key = store.scope!.subscriptions[0]!.resultCacheKey;
+    expect(store.scope?.subscriptions.length).toBe(1);
+    const key = store.subscription.resultCacheKey;
     await store.result.write(
       makeEntry(key, null, [{ path: "", table: "messages", rowId: "hostedShared" }]),
     );
@@ -1082,20 +1051,21 @@ describe("retained-result cache read path", () => {
       args: '{"channel":"live"}',
       schemaHash: "local",
       moduleHash: "local",
-      skeleton: new TextEncoder().encode(JSON.stringify(convexToJson(skeleton as Value))),
+      skeleton: encodeSkeleton(skeleton),
       paths: encodePaths(rows, members),
       skeletonHash: "hash-1",
       clock: 3,
     };
-    expect(await store.result!.write(entry)).toBe(true);
-    expect(await store.result!.write(entry)).toBe(false);
-    const read = await store.result!.read("native-key");
+    expect(await store.result.write(entry)).toBe(true);
+    expect(await store.result.write(entry)).toBe(false);
+    const read = await store.result.read("native-key");
     expect(read).toBeDefined();
-    expect(new TextDecoder().decode(read!.skeleton)).toBe(new TextDecoder().decode(entry.skeleton));
-    expect(new TextDecoder().decode(read!.paths)).toBe(new TextDecoder().decode(entry.paths));
-    expect(read!.clock).toBe(3);
-    await store.result!.delete("native-key");
-    expect(await store.result!.read("native-key")).toBeUndefined();
+    if (!read) throw new Error("the entry did not read back");
+    expect(new TextDecoder().decode(read.skeleton)).toBe(new TextDecoder().decode(entry.skeleton));
+    expect(new TextDecoder().decode(read.paths)).toBe(new TextDecoder().decode(entry.paths));
+    expect(read.clock).toBe(3);
+    await store.result.delete("native-key");
+    expect(await store.result.read("native-key")).toBeUndefined();
     await store.close();
   });
 
@@ -1123,7 +1093,7 @@ describe("retained-result cache read path", () => {
         updatedTime: 1,
       });
       const first = await resultCacheKey({ ...inputs, identity: "identity-one" });
-      await store.result!.write({
+      await store.result.write({
         key: first,
         function: inputs.functionPath,
         args: inputs.argsKey,
@@ -1134,13 +1104,13 @@ describe("retained-result cache read path", () => {
         skeletonHash: "hash-one",
         clock: 1,
       });
-      expect(await store.result!.read(first)).toBeDefined();
+      expect(await store.result.read(first)).toBeDefined();
 
       await store.identity.write("identity-two");
       expect(await store.id.page.read("messages")).toEqual([]);
       const second = await resultCacheKey({ ...inputs, identity: "identity-two" });
       expect(second).not.toBe(first);
-      expect(await store.result!.read(second)).toBeUndefined();
+      expect(await store.result.read(second)).toBeUndefined();
     } finally {
       await store.close();
     }
@@ -1152,8 +1122,7 @@ describe("retained-result cache read path", () => {
     const updates: unknown[] = [];
     await store.result.write(makeEntry("unused", { total: 999, label: "server" }));
     const off = r.watch("cache:agg", { channel: "live" }, (value) => updates.push(value));
-    const value = (await nextUpdate(updates, 0)) as { total: number; label: string };
-    expect(value).toEqual({ total: 0, label: "local" });
+    expect(await nextUpdate(updates, 0)).toEqual({ total: 0, label: "local" });
     const snapshot = await cacheStats(r);
     expect(snapshot.foreignEvaluations).toBe(0);
     expect(snapshot.cacheServes).toBe(0);
@@ -1168,18 +1137,14 @@ describe("retained-result cache read path", () => {
 
     expect(await nextUpdate(updates, 0)).toBeNull();
     await waitFor(() => store.scope !== undefined, "scope not published");
-    const subscription = store.scope!.subscriptions[0]!;
-    expect((subscription.args as { id: string }).id).toBe("hostedZ");
+    expect(at(store.subscription.args, "id")).toBe("hostedZ");
 
     const id = localId("messages", "z");
-    store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "disclosed" } as StoredDoc,
-      "hostedZ",
-    );
+    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "disclosed" }, "hostedZ");
     r.invalidate(["messages"], "remote");
-    const served = (await nextUpdate(updates, 1)) as StoredDoc;
-    expect(served._id).toBe(id);
-    expect(served.title).toBe("disclosed");
+    const served = await nextUpdate(updates, 1);
+    expect(at(served, "_id")).toBe(id);
+    expect(at(served, "title")).toBe("disclosed");
     off();
   });
 
@@ -1194,7 +1159,7 @@ describe("retained-result cache read path", () => {
 
     const id = localId("messages", "w");
     store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "t", body: "seed" } as StoredDoc,
+      { _id: id, _creationTime: 1, channel: "live", title: "t", body: "seed" },
       "hostedW",
     );
     await store.result.write(
@@ -1202,9 +1167,9 @@ describe("retained-result cache read path", () => {
     );
     pullDisclosure(r, ["messages"], [key]);
 
-    const served = (await nextUpdate(updates, 1)) as StoredDoc;
-    expect(served._id).toBe(id);
-    expect((served as unknown as { body: string }).body).toBe("seed");
+    const served = await nextUpdate(updates, 1);
+    expect(at(served, "_id")).toBe(id);
+    expect(at(served, "body")).toBe("seed");
     off();
   });
 
@@ -1219,7 +1184,7 @@ describe("retained-result cache read path", () => {
 
     const id = localId("messages", "v");
     store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "t", body: "seed" } as StoredDoc,
+      { _id: id, _creationTime: 1, channel: "live", title: "t", body: "seed" },
       "hostedV",
     );
     await store.result.write(
@@ -1227,9 +1192,9 @@ describe("retained-result cache read path", () => {
     );
     pullDisclosure(r, [], [key]);
 
-    const served = (await nextUpdate(updates, 1)) as StoredDoc;
-    expect(served._id).toBe(id);
-    expect((served as unknown as { body: string }).body).toBe("seed");
+    const served = await nextUpdate(updates, 1);
+    expect(at(served, "_id")).toBe(id);
+    expect(at(served, "body")).toBe("seed");
     off();
   });
 
@@ -1255,15 +1220,12 @@ describe("retained-result cache read path", () => {
 
     const mapped = new CacheStore();
     const id = localId("messages", "m");
-    mapped.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "hit" } as StoredDoc,
-      "hostedM",
-    );
+    mapped.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "hit" }, "hostedM");
     const hit = probe();
-    const doc = (await createReader<DataModel>(mapped, schema, hit.tracker).get(
+    const doc = await createReader<DataModel>(mapped, schema, hit.tracker).get(
       "messages",
-      "hostedM" as never,
-    )) as StoredDoc | null;
+      branded("messages", "hostedM"),
+    );
     expect(doc?._id).toBe(id);
     expect(doc?.title).toBe("hit");
     expect(hit.authority.foreign).toBe(false);
@@ -1281,7 +1243,7 @@ describe("retained-result cache read path", () => {
     const pending = probe();
     const notMaterialized = await createReader<DataModel>(mapped, schema, pending.tracker).get(
       "messages",
-      "hostedPending" as never,
+      branded("messages", "hostedPending"),
     );
     expect(notMaterialized).toBeNull();
     expect(pending.authority.foreign).toBe(true);
@@ -1290,7 +1252,7 @@ describe("retained-result cache read path", () => {
     const miss = probe();
     const absent = await createReader<DataModel>(mapped, schema, miss.tracker).get(
       "messages",
-      "hostedUnknown" as never,
+      branded("messages", "hostedUnknown"),
     );
     expect(absent).toBeNull();
     expect(miss.authority.foreign).toBe(true);
@@ -1299,8 +1261,12 @@ describe("retained-result cache read path", () => {
 });
 
 describe("hosted ids in typed v.id arguments", () => {
-  const message = (id: string, title: string): StoredDoc =>
-    ({ _id: id, _creationTime: 1, channel: "live", title }) as StoredDoc;
+  const message = (id: string, title: string): StoredDoc => ({
+    _id: id,
+    _creationTime: 1,
+    channel: "live",
+    title,
+  });
 
   test("a single-argument db.get on an undisclosed hosted id runs foreign+null, then serves on disclosure", async () => {
     const store = new CacheStore();
@@ -1320,7 +1286,7 @@ describe("hosted ids in typed v.id arguments", () => {
 
     const id = localId("messages", "s");
     store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "t", body: "seed" } as StoredDoc,
+      { _id: id, _creationTime: 1, channel: "live", title: "t", body: "seed" },
       "hostedS",
     );
     await store.result.write(
@@ -1328,8 +1294,8 @@ describe("hosted ids in typed v.id arguments", () => {
     );
     pullDisclosure(r, ["messages"], [key]);
 
-    const served = (await nextUpdate(updates, 1)) as StoredDoc;
-    expect(served._id).toBe(id);
+    const served = await nextUpdate(updates, 1);
+    expect(at(served, "_id")).toBe(id);
     expect(errors).toEqual([]);
     off();
   });
@@ -1366,14 +1332,14 @@ describe("hosted ids in typed v.id arguments", () => {
     expect(await nextUpdate(updates, 0)).toBeNull();
     expect(errors).toEqual([]);
     await waitFor(() => store.scope !== undefined, "scope not published");
-    expect((store.scope!.subscriptions[0]!.args as { id: string }).id).toBe("hostedP");
+    expect(at(store.subscription.args, "id")).toBe("hostedP");
 
     const id = localId("messages", "fa");
     store.seedDoc(message(id, "disclosed"), "hostedP");
     r.invalidate(["messages"], "remote");
-    const served = (await nextUpdate(updates, 1)) as StoredDoc;
-    expect(served._id).toBe(id);
-    expect(served.title).toBe("disclosed");
+    const served = await nextUpdate(updates, 1);
+    expect(at(served, "_id")).toBe(id);
+    expect(at(served, "title")).toBe("disclosed");
     off();
   });
 
@@ -1384,9 +1350,9 @@ describe("hosted ids in typed v.id arguments", () => {
     const r = runner(store);
     const updates: unknown[] = [];
     const off = r.watch("cache:point", { id: "hostedB" }, (value) => updates.push(value));
-    const served = (await nextUpdate(updates, 0)) as StoredDoc;
-    expect(served._id).toBe(id);
-    expect(served.title).toBe("mapped");
+    const served = await nextUpdate(updates, 0);
+    expect(at(served, "_id")).toBe(id);
+    expect(at(served, "title")).toBe("mapped");
     off();
   });
 
@@ -1400,14 +1366,14 @@ describe("hosted ids in typed v.id arguments", () => {
       const r = runner(store);
       const off = r.watch("cache:point", appArgs, () => {});
       await waitFor(() => store.scope !== undefined, "scope not published");
-      const subscription = store.scope!.subscriptions[0]!;
+      const subscription = store.subscription;
       off();
       return { key: subscription.resultCacheKey, args: subscription.args };
     };
 
     const hosted = await subscribe({ id: "hostedC" });
     const local = await subscribe({ id: localId("messages", "c") });
-    expect((hosted.args as { id: string }).id).toBe("hostedC");
+    expect(at(hosted.args, "id")).toBe("hostedC");
     expect(local.args).toEqual(hosted.args);
     expect(local.key).toBe(hosted.key);
   });
@@ -1419,7 +1385,7 @@ describe("hosted ids in typed v.id arguments", () => {
     let caught: unknown;
     await r.mutation("cache:touch", { id: "hostedX" }).catch((error) => (caught = error));
     expect(embeddedError(caught, "EMBEDDED_UNSUPPORTED")).toBe(caught);
-    expect(String((caught as Error).message)).toMatch(/not disclosed locally/);
+    expect(errorMessage(caught)).toMatch(/not disclosed locally/);
     expect(mutationProbe.id).toBeUndefined();
   });
 
@@ -1444,7 +1410,7 @@ describe("hosted ids in typed v.id arguments", () => {
       (error) => errors.push(error),
     );
     await waitFor(() => errors.length > 0, "expected a wrong-table validation error");
-    expect(String((errors[0] as Error).message)).toMatch(/must be an id for table messages/);
+    expect(errorMessage(errors[0])).toMatch(/must be an id for table messages/);
     off();
   });
 });

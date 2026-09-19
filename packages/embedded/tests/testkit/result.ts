@@ -24,6 +24,13 @@ export class RetainedResultStore implements RuntimeStorage {
   scope: RemoteScope | undefined;
   resultReads = 0;
 
+  /** The first subscription of the published scope; an unpublished scope fails the test here. */
+  get subscription(): RemoteScope["subscriptions"][number] {
+    const subscription = this.scope?.subscriptions[0];
+    if (!subscription) throw new Error("scope not published");
+    return subscription;
+  }
+
   constructor(
     private readonly schema: StoreSchema,
     private readonly withRemote = true,
