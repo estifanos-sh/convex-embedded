@@ -73,7 +73,7 @@ export function maskCommentsAndStrings(source: string): string {
   let word = "";
   let characterClass = false;
   for (let index = 0; index < source.length; index += 1) {
-    const character = source[index]!;
+    const character = source.charAt(index);
     const next = source[index + 1];
     if (state === "code") {
       if (character === "/" && next === "/") {
@@ -232,7 +232,7 @@ function readBoundNames(target: string): string[] {
 export function indexOfTopLevel(text: string, characters: string): number {
   let depth = 0;
   for (let index = 0; index < text.length; index += 1) {
-    const character = text[index]!;
+    const character = text.charAt(index);
     if (depth === 0 && characters.includes(character)) return index;
     if (character === "(" || character === "[" || character === "{") depth += 1;
     else if (character === ")" || character === "]" || character === "}") depth -= 1;
@@ -245,7 +245,7 @@ export function splitTopLevel(text: string): string[] {
   let depth = 0;
   let start = 0;
   for (let index = 0; index < text.length; index += 1) {
-    const character = text[index]!;
+    const character = text.charAt(index);
     if (character === "(" || character === "[" || character === "{") depth += 1;
     else if (character === ")" || character === "]" || character === "}") depth -= 1;
     else if (character === "," && depth === 0) {
@@ -263,7 +263,7 @@ export function maskAmbientDeclarations(code: string): string {
     let end = match.index;
     let depth = 0;
     while (end < code.length) {
-      const character = code[end]!;
+      const character = code.charAt(end);
       end += 1;
       if (character === "{") depth += 1;
       else if (character === "}") {
@@ -281,9 +281,8 @@ export function maskAmbientDeclarations(code: string): string {
 export function readLocalExportNames(source: string): Array<[string, string]> {
   const code = maskAmbientDeclarations(maskCommentsAndStrings(source));
   const names = new Map<string, string>();
-  for (const match of code.matchAll(LOCAL_NAMED_EXPORT)) {
-    const name = match[1]!;
-    if (!RESERVED_BINDINGS.has(name)) names.set(name, name);
+  for (const [, name] of code.matchAll(LOCAL_NAMED_EXPORT)) {
+    if (name !== undefined && !RESERVED_BINDINGS.has(name)) names.set(name, name);
   }
   for (const match of code.matchAll(LOCAL_VARIABLE_EXPORT)) {
     const declarators = code.slice(match.index + match[0].length);
@@ -294,14 +293,14 @@ export function readLocalExportNames(source: string): Array<[string, string]> {
       for (const name of readBoundNames(target)) names.set(name, name);
     }
   }
-  for (const match of code.matchAll(LOCAL_EXPORT_LIST)) {
-    if (match[1] !== undefined) continue;
-    for (const clause of match[2]!.split(",")) {
+  for (const [, typed, clauses, from] of code.matchAll(LOCAL_EXPORT_LIST)) {
+    if (typed !== undefined || clauses === undefined) continue;
+    for (const clause of clauses.split(",")) {
       const trimmed = clause.trim();
       if (trimmed === "" || /^type\s/.test(trimmed)) continue;
       const alias = LOCAL_EXPORT_ALIAS.exec(trimmed);
       const exported = alias?.[2] ?? trimmed;
-      const binding = match[3] === undefined ? (alias?.[1] ?? trimmed) : exported;
+      const binding = from === undefined ? (alias?.[1] ?? trimmed) : exported;
       if (exported === "default" || !IDENTIFIER.test(exported) || !IDENTIFIER.test(binding)) {
         continue;
       }
@@ -316,7 +315,7 @@ export function stripJsonComments(source: string): string {
   let output = "";
   let quote: '"' | undefined;
   for (let index = 0; index < source.length; index += 1) {
-    const character = source[index]!;
+    const character = source.charAt(index);
     const next = source[index + 1];
     if (quote !== undefined) {
       output += character;

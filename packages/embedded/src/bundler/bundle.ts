@@ -35,6 +35,7 @@ import {
   type EmbeddedGeneratedIdentity,
   type EmbeddedGeneratedSchema,
 } from "./generated";
+import { record } from "../lib/record";
 import { inside } from "./path";
 
 export {
@@ -351,9 +352,12 @@ async function createEmbeddedBundleInner(
   await assertSchemaFile(schemaPath);
   await assertEmbeddedEntrypoint(embeddedPath);
   const convexFiles = await listSourceFiles(convexDir);
-  const sources = new Map(
+  const sources = new Map<string, string>(
     await Promise.all(
-      convexFiles.map(async (file) => [path.resolve(file), await readFile(file, "utf8")] as const),
+      convexFiles.map(async (file): Promise<[string, string]> => [
+        path.resolve(file),
+        await readFile(file, "utf8"),
+      ]),
     ),
   );
   const files = convexFiles.filter((file) => {
@@ -373,10 +377,9 @@ async function createEmbeddedBundleInner(
   const resolver = await createProjectResolver(root);
   for (const file of convexFiles) {
     const resolved = path.resolve(file);
-    const source = sources.get(resolved)!;
-    for (const match of source.matchAll(STATIC_IMPORT)) {
-      const specifier = match[2]!;
-      if (/^(?:import|export)\s+type\b/.test(match[0]!)) continue;
+    const source = sources.get(resolved) ?? "";
+    for (const [statement, , specifier] of source.matchAll(STATIC_IMPORT)) {
+      if (specifier === undefined || /^(?:import|export)\s+type\b/.test(statement)) continue;
       if (specifier === LOCAL_ENTRYPOINT) {
         throw new Error(
           `Convex module ${file} must not import ${LOCAL_ENTRYPOINT}; device-only functions live under the bundler local directories`,
@@ -412,8 +415,7 @@ async function createEmbeddedBundleInner(
   for (const file of files) {
     const resolved = path.resolve(file);
     if (resolved === schemaPath || resolved === embeddedPath) continue;
-    const source = sources.get(resolved)!;
-    if (hasUseNodeDirective(source)) {
+    if (hasUseNodeDirective(sources.get(resolved) ?? "")) {
       placementByFile.set(resolved, "node");
       continue;
     }
@@ -438,7 +440,8 @@ async function createEmbeddedBundleInner(
       );
     }
     const placements = new Set(Object.values(registrations).map((entry) => entry.placement));
-    if (placements.size !== 1) {
+    const [placement] = placements;
+    if (placement === undefined || placements.size !== 1) {
       const mixed = Object.entries(registrations)
         .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0))
         .map(([name, entry]) => `${name} is ${entry.placement} from ${origins.get(name)}`);
@@ -446,10 +449,9 @@ async function createEmbeddedBundleInner(
         `Convex module ${moduleId} in ${file} mixes embedded function placements: ${mixed.join(", ")}`,
       );
     }
-    const [placement] = placements;
-    placementByFile.set(resolved, placement!);
+    placementByFile.set(resolved, placement);
     for (const origin of origins.values()) {
-      if (origin !== resolved) placementByFile.set(origin, placement!);
+      if (origin !== resolved) placementByFile.set(origin, placement);
     }
     seen.set(moduleId, file);
     manifest[moduleId] = registrations;
@@ -476,8 +478,8 @@ async function createEmbeddedBundleInner(
 
   const diagnostics: EmbeddedModuleDiagnostic[] = silent
     .filter((module) => !sourceFiles.has(module.file))
-    .map((module) => ({
-      code: "no-registrations" as const,
+    .map((module): EmbeddedModuleDiagnostic => ({
+      code: "no-registrations",
       exports: readLocalExportNames(sources.get(module.file) ?? "").map(([name]) => name),
       file: module.file,
       moduleId: module.moduleId,
@@ -500,14 +502,13 @@ async function createEmbeddedBundleInner(
       moduleId,
     ]),
   );
-  const localExports: Record<string, string[]> = Object.fromEntries(
-    Object.entries(localModules)
-      .map(([moduleId, module]) => [
-        moduleId,
-        readLocalExportNames(sources.get(path.normalize(module.file)) ?? "").map(([name]) => name),
-      ])
-      .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0)),
-  ) as Record<string, string[]>;
+  const localExports: Record<string, string[]> = {};
+  for (const [moduleId, module] of Object.entries(localModules).sort(([left], [right]) =>
+    left < right ? -1 : left > right ? 1 : 0,
+  )) {
+    const source = sources.get(path.normalize(module.file)) ?? "";
+    localExports[moduleId] = readLocalExportNames(source).map(([name]) => name);
+  }
   const localSetups = readLocalSetupDescriptors(localModules, sources);
   const artifactModules = graph.map((file) => {
     const checked = path.normalize(file);
@@ -519,7 +520,9 @@ async function createEmbeddedBundleInner(
     const exports = (localModuleId === undefined ? [] : (localExports[localModuleId] ?? [])).map(
       (name) => ({ name, reference: `${localModuleId}:${name}` }),
     );
-    return { contentHash: hashBytes(sources.get(checked)!), exports, id };
+    const source = sources.get(checked);
+    if (source === undefined) throw new Error(`Convex source ${checked} was never read`);
+    return { contentHash: hashBytes(source), exports, id };
   });
   const executionHash = hashJson({ manifest, modules: artifactModules });
   const schemaHash = generatedSchema(input.analysis).runtimeStoreSchema.hash;
@@ -679,9 +682,11 @@ function readLocalNamedReexports(
   const code = maskCommentsAndStrings(source);
   const reexports = [];
   for (const match of source.matchAll(LOCAL_NAMED_REEXPORT)) {
-    if (match.index === undefined || !code.startsWith("export", match.index)) continue;
+    const [, clauses, , specifier] = match;
+    if (clauses === undefined || specifier === undefined) continue;
+    if (!code.startsWith("export", match.index)) continue;
     const names: Array<[string, string]> = [];
-    for (const clause of match[1]!.split(",")) {
+    for (const clause of clauses.split(",")) {
       const trimmed = clause.trim();
       const alias = LOCAL_EXPORT_ALIAS.exec(trimmed);
       const sourceName = alias?.[1] ?? trimmed;
@@ -689,7 +694,7 @@ function readLocalNamedReexports(
       if (!IDENTIFIER.test(sourceName) || !IDENTIFIER.test(exportedName)) continue;
       names.push([sourceName, exportedName]);
     }
-    reexports.push({ names, specifier: match[3]! });
+    reexports.push({ names, specifier });
   }
   return reexports;
 }
@@ -867,9 +872,12 @@ function readCanonicalDisclosure(args: string): DisclosureMap | undefined {
   const object = /(?:^|[,\s])merge\s*:\s*\{([^{}]*)\}/s.exec(args)?.[1];
   if (object === undefined) return undefined;
   const disclosure: Record<string, readonly string[]> = {};
-  for (const table of object.matchAll(/([$A-Z_a-z][$\w]*)\s*:\s*\[([^\]]*)\]/g)) {
-    const selected = [...table[2]!.matchAll(/["']([^"']+)["']/g)].map((match) => match[1]!);
-    disclosure[table[1]!] = [...new Set(selected)].sort();
+  for (const [, table, fields] of object.matchAll(/([$A-Z_a-z][$\w]*)\s*:\s*\[([^\]]*)\]/g)) {
+    if (table === undefined || fields === undefined) continue;
+    const selected = [...fields.matchAll(/["']([^"']+)["']/g)].flatMap(([, name]) =>
+      name === undefined ? [] : [name],
+    );
+    disclosure[table] = [...new Set(selected)].sort();
   }
   return Object.fromEntries(
     Object.entries(disclosure).sort(([left], [right]) => left.localeCompare(right)),
@@ -881,8 +889,9 @@ function readCanonicalEntries(source: string): Record<string, EmbeddedFunctionMa
   const imported = readPlacementImports(source, code);
   const entries: Record<string, EmbeddedFunctionManifestEntry> = {};
   for (const match of code.matchAll(CANONICAL_REGISTRATION)) {
-    const [, name, placement, builder] = match;
-    if (!name || !placement || !builder || !imported.has(placement)) continue;
+    const [, name, named, builder] = match;
+    const placement = importedPlacement(imported, named);
+    if (!name || !builder || placement === undefined) continue;
     const argsStart = (match.index ?? 0) + match[0].length;
     const args = source.slice(argsStart, findCallEnd(code, argsStart));
     const disclosure = readCanonicalDisclosure(args);
@@ -893,7 +902,7 @@ function readCanonicalEntries(source: string): Record<string, EmbeddedFunctionMa
           : builder.endsWith("Action") || builder === "action"
             ? "action"
             : "mutation",
-      placement: placement as FunctionPlacement,
+      placement,
       visibility: builder.startsWith("internal") ? "internal" : "public",
       ...(disclosure === undefined ? {} : { merge: disclosure }),
     };
@@ -944,18 +953,26 @@ function readCanonicalRegistrations(
   return entries;
 }
 
-function readPlacementImports(source: string, code: string): Set<string> {
-  const placements = new Set<string>();
+function readPlacementImports(source: string, code: string): Set<FunctionPlacement> {
+  const placements = new Set<FunctionPlacement>();
   for (const match of source.matchAll(PLACEMENT_IMPORT)) {
-    if (!code.startsWith("import", match.index)) continue;
-    if (!PLACEMENT_MODULE.test(match[3]!)) continue;
-    for (const clause of match[1]!.split(",")) {
+    const [, clauses, , specifier] = match;
+    if (clauses === undefined || specifier === undefined) continue;
+    if (!code.startsWith("import", match.index) || !PLACEMENT_MODULE.test(specifier)) continue;
+    for (const clause of clauses.split(",")) {
       const name = clause.trim();
       if (name === "replicated" || name === "remote") placements.add(name);
     }
   }
   return placements;
 }
+
+/** The placement a registration named, when it is one this file imported. */
+const importedPlacement = (
+  imported: ReadonlySet<FunctionPlacement>,
+  name: string | undefined,
+): FunctionPlacement | undefined =>
+  name === "replicated" || name === "remote" ? (imported.has(name) ? name : undefined) : undefined;
 
 const MODULE_STAR_REEXPORT = /export\s*\*\s*from\s*(["'])([^"']+)\1/g;
 const MODULE_NAMESPACE_REEXPORT =
@@ -971,19 +988,23 @@ function readModuleReexports(source: string): ModuleReexport[] {
   const code = maskCommentsAndStrings(source);
   const reexports: ModuleReexport[] = [];
   for (const match of source.matchAll(MODULE_STAR_REEXPORT)) {
-    if (!code.startsWith("export", match.index)) continue;
-    reexports.push({ kind: "star", specifier: match[2]! });
+    const [, , specifier] = match;
+    if (specifier === undefined || !code.startsWith("export", match.index)) continue;
+    reexports.push({ kind: "star", specifier });
   }
   for (const match of source.matchAll(MODULE_NAMESPACE_REEXPORT)) {
+    const [, name, , specifier] = match;
+    if (name === undefined || specifier === undefined) continue;
     if (!code.startsWith("export", match.index)) continue;
-    const name = match[1]!;
     if (name === "default" || !IDENTIFIER.test(name)) continue;
-    reexports.push({ kind: "namespace", name, specifier: match[3]! });
+    reexports.push({ kind: "namespace", name, specifier });
   }
   for (const match of source.matchAll(MODULE_NAMED_REEXPORT)) {
+    const [, clauses, , specifier] = match;
+    if (clauses === undefined || specifier === undefined) continue;
     if (!code.startsWith("export", match.index)) continue;
     const names: Array<[string, string]> = [];
-    for (const clause of match[1]!.split(",")) {
+    for (const clause of clauses.split(",")) {
       const trimmed = clause.trim();
       if (trimmed === "" || /^type\s/.test(trimmed)) continue;
       const alias = LOCAL_EXPORT_ALIAS.exec(trimmed);
@@ -994,7 +1015,7 @@ function readModuleReexports(source: string): ModuleReexport[] {
       }
       names.push([sourceName, exported]);
     }
-    reexports.push({ kind: "named", names, specifier: match[3]! });
+    reexports.push({ kind: "named", names, specifier });
   }
   return reexports;
 }
@@ -1114,8 +1135,7 @@ async function readModuleNode(graph: ModuleGraph, file: string): Promise<ModuleN
 
 async function ensureModuleNodes(graph: ModuleGraph, entry: string): Promise<void> {
   const pending = [entry];
-  while (pending.length > 0) {
-    const file = pending.pop()!;
+  for (let file = pending.pop(); file !== undefined; file = pending.pop()) {
     if (graph.nodes.has(file)) continue;
     const node = await readModuleNode(graph, file);
     graph.nodes.set(file, node);
@@ -1215,17 +1235,18 @@ function resolveModuleNames(graph: ModuleGraph): void {
   const worklist = [...graph.nodes.keys()];
   const queued = new Set(worklist);
   let budget = (graph.nodes.size + 1) * graph.nodes.size;
-  while (worklist.length > 0) {
+  for (let file = worklist.shift(); file !== undefined; file = worklist.shift()) {
     if (budget <= 0) {
       throw new Error(
         `Convex module re-export resolution did not settle for ${[...queued].sort().join(", ")}`,
       );
     }
     budget -= 1;
-    const file = worklist.shift()!;
     queued.delete(file);
-    const previous = graph.states.get(file)!;
-    const next = recomputeModuleNames(graph, graph.nodes.get(file)!);
+    const previous = graph.states.get(file);
+    const node = graph.nodes.get(file);
+    if (previous === undefined || node === undefined) continue;
+    const next = recomputeModuleNames(graph, node);
     const grewExplicit = joinModuleNames(previous.explicit, next.explicit);
     const grewStar = joinModuleNames(previous.star, next.star);
     if (!grewExplicit && !grewStar) continue;
@@ -1252,16 +1273,14 @@ async function readModuleRegistrations(
     resolveModuleNames(graph);
     graph.settled = true;
   }
-  const node = graph.nodes.get(file)!;
+  const node = graph.nodes.get(file);
+  if (node === undefined) throw new Error(`Convex module ${file} was never read`);
   const view = viewModuleNames(graph.states.get(file));
   const moduleId = fileModuleId(graph.convexDir, file);
-  const names = [...view.keys()].sort();
-  for (const name of names) {
-    const binding = view.get(name)!;
+  const bindings = [...view.entries()].sort(([left], [right]) => (left < right ? -1 : 1));
+  for (const [name, binding] of bindings) {
     if (binding.provenance.size < 2) continue;
-    const files = [
-      ...new Set([...binding.provenance].map((entry) => entry.split("\0")[0]!)),
-    ].sort();
+    const files = [...new Set([...binding.provenance].map(definitionFile))].sort();
     throw new Error(
       `Convex module ${moduleId} re-exports ${name} from more than one definition: ${files.join(
         ", ",
@@ -1270,15 +1289,19 @@ async function readModuleRegistrations(
   }
   const registrations: Record<string, EmbeddedFunctionManifestEntry> = { ...node.entries };
   const origins = new Map(Object.keys(node.entries).map((name) => [name, file]));
-  for (const name of names) {
+  for (const [name, binding] of bindings) {
     if (Object.hasOwn(registrations, name)) continue;
-    const binding = view.get(name)!;
-    if (binding.entry === undefined) continue;
+    const [first] = binding.provenance;
+    if (binding.entry === undefined || first === undefined) continue;
     registrations[name] = binding.entry;
-    origins.set(name, [...binding.provenance][0]!.split("\0")[0]!);
+    origins.set(name, definitionFile(first));
   }
   return { origins, registrations };
 }
+
+/** The file half of a `${file}\0${ownName}` provenance entry. */
+const definitionFile = (provenance: string): string =>
+  provenance.slice(0, provenance.indexOf("\0"));
 
 /**
  * Converts a file path under `convexDir` into a canonical Convex module ID.
@@ -1306,16 +1329,14 @@ async function listSourceFiles(root: string): Promise<string[]> {
   }
 
   const files = await Promise.all(
-    entries.map(async (entry) => {
+    entries.map(async (entry): Promise<string[]> => {
       const next = path.join(root, entry.name);
-      if (entry.isDirectory()) {
-        if (entry.name === "_generated") return [] as string[];
-        return listSourceFiles(next);
-      }
-      if (!entry.isFile()) return [] as string[];
-      if (!SOURCE_EXTENSIONS.test(entry.name)) return [] as string[];
-      if (/\.d\.(?:ts|mts|cts)$/.test(entry.name)) return [] as string[];
-      return [next];
+      if (entry.isDirectory()) return entry.name === "_generated" ? [] : listSourceFiles(next);
+      const source =
+        entry.isFile() &&
+        SOURCE_EXTENSIONS.test(entry.name) &&
+        !/\.d\.(?:ts|mts|cts)$/.test(entry.name);
+      return source ? [next] : [];
     }),
   );
   return files.flat().sort();
@@ -1345,15 +1366,13 @@ async function assertEmbeddedEntrypoint(embeddedPath: string): Promise<void> {
 
 async function createProjectResolver(root: string): Promise<ProjectResolver> {
   const configPath = path.join(root, "tsconfig.json");
-  let config: {
-    compilerOptions?: { baseUrl?: unknown; paths?: unknown };
-  };
+  let compilerOptions: Record<string, unknown>;
   try {
-    config = JSON.parse(stripJsonComments(await readFile(configPath, "utf8"))) as typeof config;
+    const config = record(JSON.parse(stripJsonComments(await readFile(configPath, "utf8"))));
+    compilerOptions = record(config?.compilerOptions) ?? {};
   } catch {
     return { paths: [], resolved: new Map() };
   }
-  const compilerOptions = config.compilerOptions ?? {};
   const baseUrl =
     typeof compilerOptions.baseUrl === "string"
       ? path.resolve(path.dirname(configPath), compilerOptions.baseUrl)
@@ -1433,7 +1452,7 @@ async function readSourcePath(base: string): Promise<string | undefined> {
     for (const sourceExtension of [".ts", ".tsx", ".mts", ".cts"] as const) {
       candidates.push(`${stem}${sourceExtension}`);
     }
-  } else if (!(PROJECT_SOURCE_EXTENSIONS as readonly string[]).includes(extension)) {
+  } else if (!PROJECT_SOURCE_EXTENSIONS.some((known) => known === extension)) {
     for (const sourceExtension of PROJECT_SOURCE_EXTENSIONS) {
       candidates.push(`${base}${sourceExtension}`, path.join(base, `index${sourceExtension}`));
     }

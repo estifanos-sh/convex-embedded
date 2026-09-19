@@ -62,14 +62,13 @@ interface MetroConfigShape {
  * @returns The configuration with its resolver extended for generated embedded modules.
  * @throws {Error} When a generated local source falls outside the admitted graph.
  */
-export async function withConvexEmbedded<Config extends object>(
+export async function withConvexEmbedded<Config extends MetroConfigShape>(
   config: Config,
   options: ConvexEmbeddedMetroOptions,
 ): Promise<Config> {
   if (options.disabled) return config;
 
-  const current = config as Config & MetroConfigShape;
-  const root = path.resolve(options.root ?? current.projectRoot ?? process.cwd());
+  const root = path.resolve(options.root ?? config.projectRoot ?? process.cwd());
   const { bundle } = await generateEmbedded({
     analysis: analyzeEmbeddedSchema(options.schema),
     convexDir: options.convexDir,
@@ -126,7 +125,7 @@ export async function withConvexEmbedded<Config extends object>(
     [VIRTUAL_MODULE_ID, registryPath],
     [VIRTUAL_IDENTITY_MODULE_ID, identityPath],
   ]);
-  const previous = current.resolver?.resolveRequest;
+  const previous = config.resolver?.resolveRequest;
   const resolveMapped = (
     context: MetroResolverContext,
     moduleName: string,
@@ -160,12 +159,12 @@ export async function withConvexEmbedded<Config extends object>(
   };
 
   return {
-    ...current,
+    ...config,
     resolver: {
-      ...current.resolver,
+      ...config.resolver,
       resolveRequest,
     },
-  } as Config;
+  };
 }
 
 function resolveSourceImport(

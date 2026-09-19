@@ -287,7 +287,7 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
  *
  * @returns The adapter for Vite, Rollup, Rolldown, Webpack, Rspack, or esbuild.
  */
-export const convexEmbeddedUnplugin = unplugin as ConvexEmbeddedUnplugin;
+export const convexEmbeddedUnplugin: ConvexEmbeddedUnplugin = unplugin;
 
 export default convexEmbeddedUnplugin;
 
@@ -325,7 +325,7 @@ function resolveLocalImport(
 ): string | undefined {
   if (importer.startsWith("\0")) return undefined;
   const base = path.normalize(
-    path.isAbsolute(id) ? id : path.resolve(path.dirname(importer.split("?")[0]!), id),
+    path.isAbsolute(id) ? id : path.resolve(path.dirname(importer.replace(/\?.*$/s, "")), id),
   );
   for (const sourcePath of localIds.keys()) {
     if (sourcePath === base) return sourcePath;
