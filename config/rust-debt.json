@@ -56,22 +56,14 @@
   "crates/merge/src/wire.rs": {
     "clone": 5
   },
-  "crates/mobile/src/convert.rs": {
-    "cast": 1
-  },
   "crates/mobile/src/ffi.rs": {
     "unwrap": 1
   },
   "crates/mobile/src/host.rs": {
     "clone": 2
   },
-  "crates/mobile/src/jni.rs": {
-    "cast": 3
-  },
   "crates/mobile/src/lib.rs": {
     "clone": 6,
-    "waiver": 1,
-    "longFn": 1,
     "cast": 1
   },
   "crates/mobile/src/remote.rs": {
@@ -80,23 +72,21 @@
     "unwrap": 1
   },
   "crates/mobile/src/wire.rs": {
-    "cast": 16
+    "unwrap": 1
   },
   "crates/node/src/lib.rs": {
     "clone": 21,
     "waiver": 12,
-    "cast": 17,
+    "cast": 4,
     "unwrap": 2
-  },
-  "crates/remote/src/chunk.rs": {
-    "cast": 2
   },
   "crates/remote/src/client.rs": {
     "clone": 1
   },
   "crates/remote/src/codec.rs": {
     "clone": 5,
-    "cast": 5
+    "waiver": 2,
+    "cast": 4
   },
   "crates/remote/src/config.rs": {
     "clone": 1
@@ -109,15 +99,13 @@
     "unwrap": 3
   },
   "crates/remote/src/driver/mod.rs": {
-    "clone": 3,
-    "cast": 1
+    "clone": 3
   },
   "crates/remote/src/driver/session.rs": {
     "clone": 4
   },
   "crates/remote/src/driver/subscription.rs": {
-    "clone": 28,
-    "cast": 1
+    "clone": 28
   },
   "crates/remote/src/driver/uploads.rs": {
     "clone": 7
@@ -127,17 +115,14 @@
   },
   "crates/remote/src/pull.rs": {
     "clone": 16,
-    "waiver": 2,
-    "cast": 2
+    "waiver": 2
   },
   "crates/remote/src/push.rs": {
-    "clone": 45,
-    "cast": 12
+    "clone": 45
   },
   "crates/remote/src/store.rs": {
     "clone": 1,
     "waiver": 1,
-    "cast": 2,
     "unwrap": 6
   },
   "crates/remote/src/tick.rs": {
@@ -149,7 +134,6 @@
   },
   "crates/remote/src/upload.rs": {
     "clone": 7,
-    "cast": 1,
     "unwrap": 3
   },
   "crates/storage/src/clock.rs": {
