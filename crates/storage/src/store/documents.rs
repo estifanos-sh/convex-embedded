@@ -1,3 +1,5 @@
+use std::collections::hash_map::Entry;
+
 use super::{
     append_doc, append_f64, append_json_string, changed_tables, cols_are_in_table_order,
     combine_rollback, compile_count, compile_page_read, decode_cursor, durable_doc_data,
@@ -574,29 +576,22 @@ impl EmbeddedStore {
             let table = self.runtime(&delete.table)?;
             self.write_delete_unlocked(delete, &table)?;
         } else {
-            let mut doc_write_tables: FxHashMap<String, Arc<TableRuntime>> = FxHashMap::default();
-            for up in &batch.doc_writes {
-                if !doc_write_tables.contains_key(&up.table) {
-                    let table = self.runtime(&up.table)?;
-                    doc_write_tables.insert(up.table.clone(), table);
-                }
-            }
-            let mut delete_tables: FxHashMap<String, Arc<TableRuntime>> = FxHashMap::default();
-            for del in &batch.deletes {
-                if !delete_tables.contains_key(&del.table) {
-                    let table = self.runtime(&del.table)?;
-                    delete_tables.insert(del.table.clone(), table);
+            let mut tables: FxHashMap<&str, Arc<TableRuntime>> = FxHashMap::default();
+            let names = batch.doc_writes.iter().map(|write| write.table.as_str());
+            for name in names.chain(batch.deletes.iter().map(|delete| delete.table.as_str())) {
+                if let Entry::Vacant(entry) = tables.entry(name) {
+                    entry.insert(self.runtime(name)?);
                 }
             }
 
             for doc_write in &batch.doc_writes {
-                let table = &doc_write_tables[&doc_write.table];
+                let table = &tables[doc_write.table.as_str()];
                 let data_only =
                     is_data_only_id(&batch.data_only_ids, &doc_write.table, &doc_write.id);
                 self.doc_write_unlocked(doc_write, table, data_only)?;
             }
             for delete in &batch.deletes {
-                let table = &delete_tables[&delete.table];
+                let table = &tables[delete.table.as_str()];
                 self.write_delete_unlocked(delete, table)?;
             }
         }

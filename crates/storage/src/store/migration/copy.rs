@@ -151,18 +151,19 @@ impl EmbeddedStore {
         };
         let encoded = serde_json::to_vec(&origin_cursor_json(&next))
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        let records = page.len();
         self.transaction_unlocked(|| {
-            for record in &page {
+            for record in page {
                 self.driver.execute(
                     sql::bootstrap::WRITE_ORIGIN,
                     vec![
                         Value::from_i64(candidate_generation),
-                        text_value(&record.identity_key),
+                        text_value(record.identity_key),
                         Value::from_i64(record.kind),
-                        Value::Blob(record.record_key.clone()),
+                        Value::Blob(record.record_key),
                         Value::from_i64(record.flags),
-                        Value::Blob(record.payload.clone()),
-                        Value::Blob(record.payload_hash.clone()),
+                        Value::Blob(record.payload),
+                        Value::Blob(record.payload_hash),
                     ],
                 )?;
             }
@@ -170,7 +171,7 @@ impl EmbeddedStore {
         })?;
         Ok(MigrationStep {
             done: false,
-            records: page.len(),
+            records,
         })
     }
 

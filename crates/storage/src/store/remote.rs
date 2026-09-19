@@ -1242,7 +1242,7 @@ impl EmbeddedStore {
         let mut unique = FxHashSet::default();
         let mut prepared = Vec::with_capacity(records.len());
         for record in records {
-            if !unique.insert((record.table.clone(), record.server_document_id.clone())) {
+            if !unique.insert((record.table.as_str(), record.server_document_id.as_str())) {
                 return Err(StorageError::Unsatisfiable(
                     "remote projection page contains a duplicate row".to_owned(),
                 ));
@@ -1961,8 +1961,8 @@ impl EmbeddedStore {
             self.replicated_def(&mapping.table)?;
             if mapping.local_document_id.is_empty()
                 || mapping.server_document_id.is_empty()
-                || !local_ids.insert((mapping.table.clone(), mapping.local_document_id.clone()))
-                || !server_ids.insert((mapping.table.clone(), mapping.server_document_id.clone()))
+                || !local_ids.insert((mapping.table.as_str(), mapping.local_document_id.as_str()))
+                || !server_ids.insert((mapping.table.as_str(), mapping.server_document_id.as_str()))
             {
                 return Err(StorageError::Unsatisfiable(
                     "remote push settlement contains an invalid or duplicate ID mapping".to_owned(),
@@ -2006,8 +2006,8 @@ impl EmbeddedStore {
         for mapping in schedules {
             if mapping.local_id.is_empty()
                 || mapping.server_id.is_empty()
-                || !local_ids.insert(mapping.local_id.clone())
-                || !server_ids.insert(mapping.server_id.clone())
+                || !local_ids.insert(mapping.local_id.as_str())
+                || !server_ids.insert(mapping.server_id.as_str())
             {
                 return Err(StorageError::Unsatisfiable(
                     "remote push settlement contains an invalid or duplicate schedule mapping"
@@ -2026,7 +2026,7 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         let mut schedule_ids = FxHashSet::default();
         for job_id in schedules {
-            if job_id.is_empty() || !schedule_ids.insert(job_id.clone()) {
+            if job_id.is_empty() || !schedule_ids.insert(job_id.as_str()) {
                 return Err(StorageError::Unsatisfiable(
                     "remote push rejection contains an invalid or duplicate schedule".to_owned(),
                 ));
@@ -2037,10 +2037,11 @@ impl EmbeddedStore {
         for target in targets {
             self.replicated_def(&target.table)?;
             if target.local_document_id.is_empty()
-                || !row_ids.insert((target.table.clone(), target.local_document_id.clone()))
-                || target.server_rev_id.as_ref().is_some_and(|rev_id| {
-                    rev_id.is_empty() || !server_rev_ids.insert(rev_id.clone())
-                })
+                || !row_ids.insert((target.table.as_str(), target.local_document_id.as_str()))
+                || target
+                    .server_rev_id
+                    .as_deref()
+                    .is_some_and(|rev_id| rev_id.is_empty() || !server_rev_ids.insert(rev_id))
             {
                 return Err(StorageError::Unsatisfiable(
                     "remote push rejection contains an invalid or duplicate row or rev".to_owned(),

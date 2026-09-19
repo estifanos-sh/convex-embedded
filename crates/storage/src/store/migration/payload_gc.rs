@@ -132,24 +132,28 @@ impl EmbeddedStore {
                 records: 0,
             });
         }
-        let page = Self::origin_payload_mark_page_collect(records, cursor)?;
+        let OriginPayloadMarkPage {
+            hashes,
+            cursor: (row_id, offset),
+            touched,
+        } = Self::origin_payload_mark_page_collect(records, cursor)?;
         let encoded = serde_json::to_vec(&serde_json::json!({
-            "rowId": page.cursor.0,
-            "offset": page.cursor.1,
+            "rowId": row_id,
+            "offset": offset,
         }))
         .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         self.transaction_unlocked(|| {
-            for hash in &page.hashes {
+            for hash in hashes {
                 self.driver.execute(
                     sql::bootstrap::WRITE_ORIGIN_PAYLOAD_REACHABLE,
-                    vec![Value::Blob(hash.clone())],
+                    vec![Value::Blob(hash)],
                 )?;
             }
             self.write_bootstrap_unlocked(sql::bootstrap::PAYLOAD_CLEANUP_CURSOR_KEY, &encoded)
         })?;
         Ok(MigrationStep {
             done: false,
-            records: page.touched,
+            records: touched,
         })
     }
 
@@ -257,10 +261,10 @@ impl EmbeddedStore {
                 break;
             }
             let page = Self::origin_payload_mark_page_collect(records, cursor)?;
-            for hash in &page.hashes {
+            for hash in page.hashes {
                 self.driver.execute(
                     sql::bootstrap::WRITE_ORIGIN_PAYLOAD_REACHABLE,
-                    vec![Value::Blob(hash.clone())],
+                    vec![Value::Blob(hash)],
                 )?;
             }
             cursor = page.cursor;

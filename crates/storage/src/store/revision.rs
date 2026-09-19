@@ -16,25 +16,20 @@ impl EmbeddedStore {
 
     pub fn rev_read(&self, row: &RowKey) -> Result<Vec<RevState>, StorageError> {
         let mut out = Vec::new();
-        let table = row.table.clone();
-        let document_id = row.document_id.clone();
         let _guard = lock(&self.operation_lock);
         self.materialize_dirty_heads_unlocked()?;
         self.driver.run_rows(
             sql::revisions::read_document_revs(),
             vec![
                 text_value(&self.identity_key),
-                text_value(&table),
-                text_value(&document_id),
+                text_value(&row.table),
+                text_value(&row.document_id),
             ],
             |data| {
                 out.push(RevState {
                     key: RevKey {
                         rev_id: text_at(data, 0)?,
-                        row: RowKey {
-                            table: table.clone(),
-                            document_id: document_id.clone(),
-                        },
+                        row: row.clone(),
                     },
                     snapshot: blob_at(data, 1)?,
                     frontier: blob_at(data, 2)?,
