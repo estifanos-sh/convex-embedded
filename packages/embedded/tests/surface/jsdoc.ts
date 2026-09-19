@@ -69,7 +69,6 @@ const BINDING_SURFACE = [
   "OperationId",
   "NodeId",
   "ElementId",
-  "Epoch",
   "Position",
   "ContainerRef",
   "FieldValue",

@@ -7,8 +7,9 @@ import { record } from "../lib/record";
 import { EMBEDDED_DEVTOOLS_SINK_PATH } from "./sink";
 
 /**
- * The diagnostic sink's plugin, structural so a caller composes a config without Vite's own
- * type package.
+ * The diagnostic sink's Vite plugin.
+ *
+ * @remarks Structural, so a caller composes a config without Vite's own type package.
  */
 export interface EmbeddedDevtoolsVitePlugin {
   apply: "serve";

@@ -479,7 +479,8 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
         if (mutationId === undefined) {
           throw new Error("A remote push requires the local mutation ID.");
         }
-        pushEnvelopeNowMs = pushEnvelopeTimeHlc ?? store.clock.read();
+        // The origin log keys the envelope by whole milliseconds; the clock reads a fractional HLC.
+        pushEnvelopeNowMs = Math.floor(pushEnvelopeTimeHlc ?? store.clock.read());
         pushEnvelopeJson = JSON.stringify({
           clientRuntime: {
             schemaHash: core.schema.hash ?? "local",

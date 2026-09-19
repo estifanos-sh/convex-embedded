@@ -94,7 +94,7 @@ const ENTRYPOINTS = {
   metro: {
     class: "version-coupled tooling",
     signatures: [
-      "declare function withConvexEmbedded<Config extends object>(config: Config, options: ConvexEmbeddedMetroOptions): Promise<Config>;",
+      "declare function withConvexEmbedded<Config extends MetroConfigShape>(config: Config, options: ConvexEmbeddedMetroOptions): Promise<Config>;",
     ],
   },
   values: {
@@ -161,7 +161,7 @@ const ENTRYPOINTS = {
   vite: {
     class: "version-coupled tooling",
     signatures: [
-      "declare function convexEmbedded(options: ConvexEmbeddedPluginOptions): VitePlugin[];",
+      'declare function convexEmbedded(options: ConvexEmbeddedPluginOptions): Array<VitePlugin | ReturnType<ConvexEmbeddedUnplugin["vite"]>>;',
     ],
   },
   "package.json": { class: "version-coupled tooling" },
