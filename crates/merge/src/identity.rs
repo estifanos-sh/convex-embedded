@@ -2,74 +2,30 @@ use std::fmt;
 
 use sha2::{Digest, Sha256};
 
-use crate::bytes::hex;
 use crate::hashing::domain;
 
 const ACTOR_BYTES: usize = 16;
 const GROUP_BYTES: usize = 24;
 const OPERATION_BYTES: usize = 25;
 const IDENTITY_KEY_BYTES: usize = 32;
-const REPLAY_ID_BYTES_MAX: usize = 128;
 const MUTATION_ID_BYTES_MAX: usize = 128;
 const TABLE_BYTES_MAX: usize = 128;
 const FIELD_BYTES_MAX: usize = 1_024;
 const TOKEN_IDENTIFIER_BYTES_MAX: usize = 1_024;
 const SCALAR_BYTES: usize = 27;
 const MAX_SCALAR_OFFSET: u16 = 0x7fff;
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by the merge-engine authoring boundary")
-)]
-const ACTOR_MINT_ATTEMPTS: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by crate-internal identity validation")
-)]
 /// Closed validation categories for fixed-width merge identities.
 pub(crate) enum IdentityErrorCode {
-    CounterExhausted,
-    CounterOverflow,
-    EntropyUnavailable,
     InvalidLength,
     InsertOrdinalOverflow,
     FieldTooLong,
     MutationIdTooLong,
-    NonCanonicalText,
-    OrdinalOverflow,
-    ReplayIdTooLong,
     ScalarOffsetOverflow,
     TableTooLong,
     TokenIdentifierTooLong,
     ZeroActor,
-}
-
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by crate-internal identity diagnostics")
-)]
-impl IdentityErrorCode {
-    /// Returns the language-neutral protocol spelling.
-    #[must_use]
-    pub(crate) const fn as_str(self) -> &'static str {
-        match self {
-            Self::CounterExhausted => "counterExhausted",
-            Self::CounterOverflow => "counterOverflow",
-            Self::EntropyUnavailable => "entropyUnavailable",
-            Self::InvalidLength => "invalidLength",
-            Self::InsertOrdinalOverflow => "insertOrdinalOverflow",
-            Self::FieldTooLong => "fieldTooLong",
-            Self::MutationIdTooLong => "mutationIdTooLong",
-            Self::NonCanonicalText => "nonCanonicalText",
-            Self::OrdinalOverflow => "ordinalOverflow",
-            Self::ReplayIdTooLong => "replayIdTooLong",
-            Self::ScalarOffsetOverflow => "scalarOffsetOverflow",
-            Self::TableTooLong => "tableTooLong",
-            Self::TokenIdentifierTooLong => "tokenIdentifierTooLong",
-            Self::ZeroActor => "zeroActor",
-        }
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -79,19 +35,9 @@ pub(crate) struct IdentityError {
     message: &'static str,
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by crate-internal identity validation")
-)]
 impl IdentityError {
     const fn new(code: IdentityErrorCode, message: &'static str) -> Self {
         Self { code, message }
-    }
-
-    /// Returns the closed error category.
-    #[must_use]
-    pub(crate) const fn code(&self) -> IdentityErrorCode {
-        self.code
     }
 }
 
@@ -142,48 +88,6 @@ pub struct ScalarId {
     pub scalar_offset: u16,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by hosted settlement classification")
-)]
-pub(crate) struct Fingerprint {
-    pub(crate) length: u32,
-    pub(crate) digest: [u8; 32],
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by hosted settlement classification")
-)]
-pub(crate) enum RetryClassification {
-    Duplicate,
-    IdentityConflict,
-    StaleEpoch,
-    Unseen,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by the durable counter allocator")
-)]
-pub(crate) struct CounterReservation {
-    pub(crate) counter: u64,
-    pub(crate) next_counter: Option<u64>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by hosted settlement classification")
-)]
-pub(crate) struct OuterOwner(String);
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct ProvisionalFieldLineage(String);
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct IdentityKey([u8; IDENTITY_KEY_BYTES]);
 
@@ -227,39 +131,6 @@ impl PositionId {
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by hosted settlement storage")
-)]
-impl OuterOwner {
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-}
-
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by hosted inserted-row resolution")
-)]
-impl ProvisionalFieldLineage {
-    pub(crate) fn as_str(&self) -> &str {
-        &self.0
-    }
-
-    pub(crate) fn digest(&self) -> [u8; IDENTITY_KEY_BYTES] {
-        crate::bytes::decode_hex_array(
-            self.0
-                .strip_prefix("pf_")
-                .expect("derived provisional lineage uses pf prefix"),
-        )
-        .expect("derived provisional lineage uses a canonical digest")
-    }
-}
-
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by authenticated hosted merge writes")
-)]
 impl IdentityKey {
     pub(crate) const fn from_bytes(bytes: [u8; IDENTITY_KEY_BYTES]) -> Self {
         Self(bytes)
@@ -267,10 +138,6 @@ impl IdentityKey {
 
     pub(crate) const fn as_bytes(&self) -> &[u8; IDENTITY_KEY_BYTES] {
         &self.0
-    }
-
-    pub(crate) fn diagnostic(&self) -> String {
-        format!("ik_{}", hex(&self.0))
     }
 }
 
@@ -291,16 +158,11 @@ impl ActorId {
         Ok(Self(value))
     }
 
-    #[cfg(test)]
-    fn diagnostic(self) -> String {
-        format!("a_{}", hex(&self.0))
+    pub(crate) const fn as_bytes(&self) -> &[u8; ACTOR_BYTES] {
+        &self.0
     }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by the merge engine and bindings")
-)]
 impl GroupId {
     /// Decodes the binding boundary's exact 24-byte representation.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityError> {
@@ -345,29 +207,8 @@ impl GroupId {
     pub(crate) const fn as_bytes(&self) -> &[u8; GROUP_BYTES] {
         &self.0
     }
-
-    /// Formats the canonical lowercase diagnostic spelling.
-    #[must_use]
-    pub(crate) fn diagnostic(self) -> String {
-        format!("g_{}_{:016x}", hex(&self.actor().0), self.counter())
-    }
-
-    /// Parses the canonical lowercase diagnostic spelling.
-    pub(crate) fn parse_diagnostic(value: &str) -> Result<Self, IdentityError> {
-        let mut parts = value.split('_');
-        let (Some("g"), Some(actor), Some(counter), None) =
-            (parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            return Err(noncanonical("group prefix is invalid"));
-        };
-        Ok(Self::from_parts(actor_part(actor)?, counter_part(counter)?))
-    }
 }
 
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by the merge engine and bindings")
-)]
 impl OperationId {
     /// Decodes the binding boundary's exact 25-byte representation.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityError> {
@@ -409,36 +250,6 @@ impl OperationId {
     #[must_use]
     pub(crate) const fn as_bytes(&self) -> &[u8; OPERATION_BYTES] {
         &self.0
-    }
-
-    /// Formats the canonical lowercase diagnostic spelling.
-    #[must_use]
-    pub(crate) fn diagnostic(&self) -> String {
-        let group = self.group();
-        format!(
-            "o_{}_{:016x}_{:02x}",
-            hex(&group.actor().0),
-            group.counter(),
-            self.ordinal()
-        )
-    }
-
-    /// Parses the canonical lowercase diagnostic spelling.
-    pub(crate) fn parse_diagnostic(value: &str) -> Result<Self, IdentityError> {
-        let mut parts = value.split('_');
-        let (Some("o"), Some(actor), Some(counter), Some(ordinal), None) = (
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-            parts.next(),
-        ) else {
-            return Err(noncanonical("operation prefix is invalid"));
-        };
-        Ok(Self::from_parts(
-            GroupId::from_parts(actor_part(actor)?, counter_part(counter)?),
-            ordinal_part(ordinal)?,
-        ))
     }
 }
 
@@ -492,10 +303,6 @@ fn invalid_length(message: &'static str) -> IdentityError {
     IdentityError::new(IdentityErrorCode::InvalidLength, message)
 }
 
-fn noncanonical(message: &'static str) -> IdentityError {
-    IdentityError::new(IdentityErrorCode::NonCanonicalText, message)
-}
-
 fn checked_scalar_offset(value: u16) -> Result<u16, IdentityError> {
     if value > MAX_SCALAR_OFFSET {
         return Err(IdentityError::new(
@@ -504,89 +311,6 @@ fn checked_scalar_offset(value: u16) -> Result<u16, IdentityError> {
         ));
     }
     Ok(value)
-}
-
-fn decode_hex(value: &str) -> Result<Vec<u8>, IdentityError> {
-    crate::bytes::decode_hex(value).map_err(|_| noncanonical("hex is not canonical lowercase text"))
-}
-
-fn actor_part(value: &str) -> Result<ActorId, IdentityError> {
-    if value.len() != 32 {
-        return Err(noncanonical("actor text must be 32 lowercase hex digits"));
-    }
-    ActorId::decode(&decode_hex(value)?)
-}
-
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by identity diagnostics")
-)]
-fn parse_actor_diagnostic(value: &str) -> Result<ActorId, IdentityError> {
-    let mut parts = value.split('_');
-    let (Some("a"), Some(actor), None) = (parts.next(), parts.next(), parts.next()) else {
-        return Err(noncanonical("actor prefix is invalid"));
-    };
-    actor_part(actor)
-}
-
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by crate-internal diagnostic parsing")
-)]
-fn counter_part(value: &str) -> Result<u64, IdentityError> {
-    if value.is_empty()
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-    {
-        return Err(noncanonical("counter is not lowercase hex"));
-    }
-    let parsed = u128::from_str_radix(value, 16).map_err(|_| {
-        IdentityError::new(
-            IdentityErrorCode::CounterOverflow,
-            "counter exceeds the parse envelope",
-        )
-    })?;
-    let counter = u64::try_from(parsed).map_err(|_| {
-        IdentityError::new(
-            IdentityErrorCode::CounterOverflow,
-            "counter does not fit u64",
-        )
-    })?;
-    if value.len() != 16 {
-        return Err(noncanonical("counter text must be 16 hex digits"));
-    }
-    Ok(counter)
-}
-
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by crate-internal diagnostic parsing")
-)]
-fn ordinal_part(value: &str) -> Result<u8, IdentityError> {
-    if value.is_empty()
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
-    {
-        return Err(noncanonical("ordinal is not lowercase hex"));
-    }
-    let parsed = u16::from_str_radix(value, 16).map_err(|_| {
-        IdentityError::new(
-            IdentityErrorCode::OrdinalOverflow,
-            "ordinal exceeds the parse envelope",
-        )
-    })?;
-    let ordinal = u8::try_from(parsed).map_err(|_| {
-        IdentityError::new(
-            IdentityErrorCode::OrdinalOverflow,
-            "ordinal does not fit u8",
-        )
-    })?;
-    if value.len() != 2 {
-        return Err(noncanonical("ordinal text must be two hex digits"));
-    }
-    Ok(ordinal)
 }
 
 fn bounded_text<'a>(
@@ -602,28 +326,6 @@ fn bounded_text<'a>(
     let length = u32::try_from(bytes.len())
         .map_err(|_| invalid_length("bounded text length does not fit u32"))?;
     Ok((length, bytes))
-}
-
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by hosted settlement classification")
-)]
-pub(crate) fn derive_outer_owner(
-    identity_key: &IdentityKey,
-    replay_id: &str,
-) -> Result<OuterOwner, IdentityError> {
-    let (replay_id_length, replay_id) = bounded_text(
-        replay_id,
-        REPLAY_ID_BYTES_MAX,
-        IdentityErrorCode::ReplayIdTooLong,
-        "replayId exceeds 128 UTF-8 bytes",
-    )?;
-    let mut hasher = Sha256::new();
-    hasher.update(domain::OUTER_OWNER);
-    hasher.update(identity_key.as_bytes());
-    hasher.update(replay_id_length.to_be_bytes());
-    hasher.update(replay_id);
-    Ok(OuterOwner(format!("oo_{}", hex(&hasher.finalize()))))
 }
 
 pub(crate) fn derive_identity_key(token_identifier: &str) -> Result<IdentityKey, IdentityError> {
@@ -650,7 +352,7 @@ pub(crate) fn derive_provisional_field_lineage(
     insert_ordinal: u64,
     table: &str,
     field: &str,
-) -> Result<ProvisionalFieldLineage, IdentityError> {
+) -> Result<[u8; IDENTITY_KEY_BYTES], IdentityError> {
     let insert_ordinal = u32::try_from(insert_ordinal).map_err(|_| {
         IdentityError::new(
             IdentityErrorCode::InsertOrdinalOverflow,
@@ -686,94 +388,7 @@ pub(crate) fn derive_provisional_field_lineage(
     hasher.update(table);
     hasher.update(field_length.to_be_bytes());
     hasher.update(field);
-    Ok(ProvisionalFieldLineage(format!(
-        "pf_{}",
-        hex(&hasher.finalize())
-    )))
-}
-
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by hosted settlement classification")
-)]
-pub(crate) fn fingerprint(bytes: &[u8]) -> Result<Fingerprint, IdentityError> {
-    let length = u32::try_from(bytes.len())
-        .map_err(|_| invalid_length("fingerprint length does not fit u32"))?;
-    let mut hasher = Sha256::new();
-    hasher.update(domain::GROUP_FINGERPRINT);
-    hasher.update(length.to_be_bytes());
-    hasher.update(bytes);
-    Ok(Fingerprint {
-        length,
-        digest: hasher.finalize().into(),
-    })
-}
-
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by hosted settlement classification")
-)]
-pub(crate) fn classify_retry(
-    settled: Option<(Fingerprint, &OuterOwner)>,
-    canonical_bytes: &[u8],
-    outer_owner: &OuterOwner,
-    authored_epoch: u64,
-    active_epoch: u64,
-) -> Result<RetryClassification, IdentityError> {
-    if let Some((settled_fingerprint, settled_outer_owner)) = settled {
-        if settled_outer_owner != outer_owner {
-            return Ok(RetryClassification::IdentityConflict);
-        }
-        return Ok(if settled_fingerprint == fingerprint(canonical_bytes)? {
-            RetryClassification::Duplicate
-        } else {
-            RetryClassification::IdentityConflict
-        });
-    }
-    Ok(if authored_epoch == active_epoch {
-        RetryClassification::Unseen
-    } else {
-        RetryClassification::StaleEpoch
-    })
-}
-
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by the merge-engine authoring boundary")
-)]
-pub(crate) fn mint_actor(
-    mut fill: impl FnMut(&mut [u8; ACTOR_BYTES]),
-) -> Result<ActorId, IdentityError> {
-    for _ in 0..ACTOR_MINT_ATTEMPTS {
-        let mut value = [0; ACTOR_BYTES];
-        fill(&mut value);
-        if value.iter().any(|byte| *byte != 0) {
-            return Ok(ActorId(value));
-        }
-    }
-    Err(IdentityError::new(
-        IdentityErrorCode::EntropyUnavailable,
-        "entropy source produced only forbidden zero actor ids",
-    ))
-}
-
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "consumed by the durable counter allocator")
-)]
-pub(crate) fn reserve_group_counter(
-    next_counter: Option<u64>,
-) -> Result<CounterReservation, IdentityError> {
-    let counter = next_counter.ok_or_else(|| {
-        IdentityError::new(
-            IdentityErrorCode::CounterExhausted,
-            "actor counter is exhausted",
-        )
-    })?;
-    Ok(CounterReservation {
-        counter,
-        next_counter: counter.checked_add(1),
-    })
+    Ok(hasher.finalize().into())
 }
 
 #[cfg(test)]
@@ -781,6 +396,7 @@ mod tests {
     use std::cmp::Ordering;
 
     use super::*;
+    use crate::bytes::hex;
 
     fn vector_corpus() -> serde_json::Value {
         serde_json::from_str(include_str!(
@@ -789,8 +405,22 @@ mod tests {
         .expect("identity vectors decode")
     }
 
+    /// The fixture's spelling of a rejection.
+    fn code(error: &IdentityError) -> &'static str {
+        match error.code {
+            IdentityErrorCode::InvalidLength => "invalidLength",
+            IdentityErrorCode::InsertOrdinalOverflow => "insertOrdinalOverflow",
+            IdentityErrorCode::FieldTooLong => "fieldTooLong",
+            IdentityErrorCode::MutationIdTooLong => "mutationIdTooLong",
+            IdentityErrorCode::ScalarOffsetOverflow => "scalarOffsetOverflow",
+            IdentityErrorCode::TableTooLong => "tableTooLong",
+            IdentityErrorCode::TokenIdentifierTooLong => "tokenIdentifierTooLong",
+            IdentityErrorCode::ZeroActor => "zeroActor",
+        }
+    }
+
     fn vector_hex(value: &str) -> Vec<u8> {
-        decode_hex(value).expect("vector hex is canonical")
+        crate::bytes::decode_hex(value).expect("vector hex is canonical")
     }
 
     fn vector_text(value: &serde_json::Value) -> String {
@@ -819,72 +449,6 @@ mod tests {
     }
 
     #[test]
-    fn fingerprints_match_every_shared_vector() {
-        let corpus = vector_corpus();
-        for vector in corpus["fingerprints"]
-            .as_array()
-            .expect("fingerprints are an array")
-        {
-            let actual = fingerprint(&vector_hex(
-                vector["canonicalHex"]
-                    .as_str()
-                    .expect("canonicalHex is text"),
-            ))
-            .expect("fingerprint should fit");
-            assert_eq!(
-                actual.length,
-                u32::try_from(vector["length"].as_u64().expect("length is u64"))
-                    .expect("length fits u32")
-            );
-            assert_eq!(
-                hex(&actual.digest),
-                vector["digestHex"].as_str().expect("digestHex is text")
-            );
-        }
-        for vector in corpus["fingerprintComparisons"]
-            .as_array()
-            .expect("fingerprint comparisons are an array")
-        {
-            let left_digest: [u8; 32] = vector_hex(
-                vector["left"]["digestHex"]
-                    .as_str()
-                    .expect("left digest is text"),
-            )
-            .try_into()
-            .expect("left digest is 32 bytes");
-            let right_digest: [u8; 32] = vector_hex(
-                vector["right"]["digestHex"]
-                    .as_str()
-                    .expect("right digest is text"),
-            )
-            .try_into()
-            .expect("right digest is 32 bytes");
-            let left = Fingerprint {
-                length: u32::try_from(
-                    vector["left"]["length"]
-                        .as_u64()
-                        .expect("left length is u64"),
-                )
-                .expect("left length fits u32"),
-                digest: left_digest,
-            };
-            let right = Fingerprint {
-                length: u32::try_from(
-                    vector["right"]["length"]
-                        .as_u64()
-                        .expect("right length is u64"),
-                )
-                .expect("right length fits u32"),
-                digest: right_digest,
-            };
-            assert_eq!(
-                left == right,
-                vector["expected"].as_bool().expect("expected is boolean")
-            );
-        }
-    }
-
-    #[test]
     fn identity_keys_consume_every_shared_vector() {
         for vector in vector_corpus()["identityKeys"]
             .as_array()
@@ -905,48 +469,7 @@ mod tests {
                 hex(actual.as_bytes()),
                 vector["rawHex"].as_str().expect("rawHex is text")
             );
-            assert_eq!(
-                actual.diagnostic(),
-                vector["expected"].as_str().expect("expected is text")
-            );
         }
-    }
-
-    #[test]
-    fn retry_requires_the_same_outer_owner() {
-        let bytes = [0];
-        let settled = fingerprint(&bytes).expect("fingerprint should fit");
-        let identity_key = derive_identity_key("authenticated:one").expect("identity is valid");
-        let owner_one = derive_outer_owner(&identity_key, "outer:one").expect("owner is valid");
-        let owner_two = derive_outer_owner(&identity_key, "outer:two").expect("owner is valid");
-        assert_eq!(
-            classify_retry(Some((settled, &owner_one)), &bytes, &owner_two, 1, 1)
-                .expect("classification should succeed"),
-            RetryClassification::IdentityConflict
-        );
-    }
-
-    #[test]
-    fn lookup_scoped_settlement_metadata_is_classified_before_epoch() {
-        let bytes = [0];
-        let settled = fingerprint(&bytes).expect("fingerprint should fit");
-        let identity_key = derive_identity_key("authenticated:one").expect("identity is valid");
-        let outer_owner = derive_outer_owner(&identity_key, "outer").expect("owner is valid");
-        assert_eq!(
-            classify_retry(Some((settled, &outer_owner)), &bytes, &outer_owner, 1, 2,)
-                .expect("classification should succeed"),
-            RetryClassification::Duplicate
-        );
-        assert_eq!(
-            classify_retry(Some((settled, &outer_owner)), &[1], &outer_owner, 1, 2,)
-                .expect("classification should succeed"),
-            RetryClassification::IdentityConflict
-        );
-        assert_eq!(
-            classify_retry(None, &bytes, &outer_owner, 1, 2)
-                .expect("classification should succeed"),
-            RetryClassification::StaleEpoch
-        );
     }
 
     #[test]
@@ -961,46 +484,6 @@ mod tests {
         assert_eq!(element.operation(), &operation);
         assert_eq!(node.operation(), &operation);
         assert_eq!(position.operation(), &operation);
-    }
-
-    #[test]
-    fn outer_owners_consume_every_shared_vector() {
-        let corpus = vector_corpus();
-        for vector in corpus["outerOwners"]
-            .as_array()
-            .expect("outer owners are an array")
-        {
-            let identity_key = vector_identity_key(
-                &corpus,
-                vector["identityKeyHex"]
-                    .as_str()
-                    .expect("identityKeyHex is text"),
-            );
-            let replay_id = vector_text(&vector["replayId"]);
-            assert_eq!(
-                replay_id.len(),
-                usize::try_from(
-                    vector["replayIdUtf8Length"]
-                        .as_u64()
-                        .expect("UTF-8 length is u64")
-                )
-                .expect("UTF-8 length fits usize")
-            );
-            let actual =
-                derive_outer_owner(&identity_key, &replay_id).expect("outer owner vector is valid");
-            assert_eq!(
-                actual.as_str(),
-                vector["expected"].as_str().expect("expected is text")
-            );
-        }
-        assert_eq!(
-            corpus["outerOwners"][0]["expected"],
-            corpus["outerOwners"][1]["expected"]
-        );
-        assert_ne!(
-            corpus["outerOwners"][0]["irrelevant"],
-            corpus["outerOwners"][1]["irrelevant"]
-        );
     }
 
     #[test]
@@ -1057,7 +540,7 @@ mod tests {
             )
             .expect("provisional lineage vector is valid");
             assert_eq!(
-                actual.as_str(),
+                format!("pf_{}", hex(&actual)),
                 vector["expected"].as_str().expect("expected is text")
             );
         }
@@ -1081,17 +564,7 @@ mod tests {
                 "identityKey" => derive_identity_key(&vector_text(&vector["tokenIdentifier"]))
                     .map(|_| ())
                     .expect_err("identity key vector must fail"),
-                "outerOwner" => {
-                    let identity_key = vector_identity_key(
-                        &vector_corpus(),
-                        vector["identityKeyHex"]
-                            .as_str()
-                            .expect("identityKeyHex is text"),
-                    );
-                    derive_outer_owner(&identity_key, &vector_text(&vector["replayId"]))
-                        .map(|_| ())
-                        .expect_err("outer owner vector must fail")
-                }
+                "outerOwner" => continue,
                 "provisionalLineage" => {
                     let identity_key = vector_identity_key(
                         &vector_corpus(),
@@ -1113,56 +586,8 @@ mod tests {
                 }
                 kind => panic!("unknown derivation kind {kind}"),
             };
-            assert_eq!(
-                error.code().as_str(),
-                vector["code"].as_str().expect("code is text")
-            );
+            assert_eq!(code(&error), vector["code"].as_str().expect("code is text"));
         }
-    }
-
-    #[test]
-    fn actor_minting_fails_closed_after_bounded_zero_draws() {
-        let mut calls = 0;
-        let error = mint_actor(|_| calls += 1).expect_err("zero draws must fail");
-        assert_eq!(calls, ACTOR_MINT_ATTEMPTS);
-        assert_eq!(error.code(), IdentityErrorCode::EntropyUnavailable);
-    }
-
-    #[test]
-    fn actor_minting_redraws_zero_before_accepting_entropy() {
-        let mut calls = 0;
-        let actor = mint_actor(|target| {
-            calls += 1;
-            if calls == 2 {
-                target.copy_from_slice(&[1; ACTOR_BYTES]);
-            }
-        })
-        .expect("second draw is nonzero");
-        assert_eq!(calls, 2);
-        assert_eq!(actor, ActorId([1; ACTOR_BYTES]));
-    }
-
-    #[test]
-    fn maximum_counter_is_reserved_once_before_actor_exhaustion() {
-        assert_eq!(
-            reserve_group_counter(Some(u64::MAX)).expect("maximum counter is valid"),
-            CounterReservation {
-                counter: u64::MAX,
-                next_counter: None,
-            }
-        );
-        assert_eq!(
-            reserve_group_counter(None)
-                .expect_err("an exhausted actor has no next counter")
-                .code(),
-            IdentityErrorCode::CounterExhausted
-        );
-    }
-
-    #[test]
-    fn actor_diagnostic_is_fixed_width() {
-        let actor = ActorId::decode(&[1; ACTOR_BYTES]).expect("actor is nonzero");
-        assert_eq!(actor.diagnostic(), "a_01010101010101010101010101010101");
     }
 
     #[test]
@@ -1177,8 +602,8 @@ mod tests {
             ))
             .expect("actor is valid");
             assert_eq!(
-                actor.diagnostic(),
-                vector["actorText"].as_str().expect("actorText is text")
+                hex(&actor.0),
+                vector["actorHex"].as_str().expect("actorHex is text")
             );
         }
         for vector in corpus["invalidBytes"]
@@ -1191,24 +616,7 @@ mod tests {
                 vector["inputHex"].as_str().expect("inputHex is text"),
             ))
             .expect_err("actor vector must fail");
-            assert_eq!(
-                error.code().as_str(),
-                vector["code"].as_str().expect("code is text")
-            );
-        }
-        for vector in corpus["invalidText"]
-            .as_array()
-            .expect("invalid text is an array")
-            .iter()
-            .filter(|vector| vector["kind"] == "actor")
-        {
-            let error =
-                parse_actor_diagnostic(vector["value"].as_str().expect("actor diagnostic is text"))
-                    .expect_err("actor diagnostic must fail");
-            assert_eq!(
-                error.code().as_str(),
-                vector["code"].as_str().expect("code is text")
-            );
+            assert_eq!(code(&error), vector["code"].as_str().expect("code is text"));
         }
     }
 
@@ -1222,7 +630,7 @@ mod tests {
         assert_eq!(
             EncodedScalarId::from_scalar_id(&scalar)
                 .expect_err("offset is outside the limit")
-                .code(),
+                .code,
             IdentityErrorCode::ScalarOffsetOverflow
         );
     }
@@ -1255,10 +663,7 @@ mod tests {
                 vector["inputHex"].as_str().expect("inputHex is text"),
             ))
             .expect_err("scalar vector must fail");
-            assert_eq!(
-                error.code().as_str(),
-                vector["code"].as_str().expect("code is text")
-            );
+            assert_eq!(code(&error), vector["code"].as_str().expect("code is text"));
         }
     }
 
@@ -1282,22 +687,6 @@ mod tests {
             );
             assert_eq!(group.as_bytes(), group_bytes.as_slice());
             assert_eq!(operation.as_bytes(), operation_bytes.as_slice());
-            assert_eq!(
-                group.diagnostic(),
-                vector["groupText"].as_str().expect("groupText is text")
-            );
-            assert_eq!(
-                operation.diagnostic(),
-                vector["opText"].as_str().expect("opText is text")
-            );
-            assert_eq!(
-                GroupId::parse_diagnostic(vector["groupText"].as_str().expect("groupText is text")),
-                Ok(group)
-            );
-            assert_eq!(
-                OperationId::parse_diagnostic(vector["opText"].as_str().expect("opText is text")),
-                Ok(operation)
-            );
         }
     }
 
@@ -1320,31 +709,7 @@ mod tests {
                     .expect_err("operation vector must fail"),
                 kind => panic!("unknown identity kind {kind}"),
             };
-            assert_eq!(
-                error.code().as_str(),
-                vector["code"].as_str().expect("code is text")
-            );
-        }
-        for vector in corpus["invalidText"]
-            .as_array()
-            .expect("invalid text is an array")
-            .iter()
-            .filter(|vector| vector["kind"] == "group" || vector["kind"] == "op")
-        {
-            let value = vector["value"].as_str().expect("value is text");
-            let error = match vector["kind"].as_str().expect("kind is text") {
-                "group" => GroupId::parse_diagnostic(value)
-                    .map(|_| ())
-                    .expect_err("group text vector must fail"),
-                "op" => OperationId::parse_diagnostic(value)
-                    .map(|_| ())
-                    .expect_err("operation text vector must fail"),
-                kind => panic!("unknown identity kind {kind}"),
-            };
-            assert_eq!(
-                error.code().as_str(),
-                vector["code"].as_str().expect("code is text")
-            );
+            assert_eq!(code(&error), vector["code"].as_str().expect("code is text"));
         }
     }
 

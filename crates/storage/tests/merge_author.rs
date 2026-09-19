@@ -2027,7 +2027,7 @@ fn text_marks_require_a_nonempty_contiguous_unique_scalar_range() {
     assert!(draft
         .text_mark_assign(
             &text,
-            &[scalars[0].clone(), scalars[0].clone()],
+            &[scalars[0], scalars[0]],
             "duplicate",
             CanonicalValue::Boolean { value: true },
             affinity,
@@ -2036,7 +2036,7 @@ fn text_marks_require_a_nonempty_contiguous_unique_scalar_range() {
     assert!(draft
         .text_mark_assign(
             &text,
-            &[scalars[0].clone(), scalars[2].clone()],
+            &[scalars[0], scalars[2]],
             "gap",
             CanonicalValue::Boolean { value: true },
             affinity,

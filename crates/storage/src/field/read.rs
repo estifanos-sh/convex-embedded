@@ -750,7 +750,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 .ok_or_else(|| read_error("text is not active"))?
                 .into_iter()
                 .find(|scalar| scalar.production_scalar_id.as_ref() == Some(&id))
-                .map(|scalar| self.text_scalar(scalar).and_then(checked_result))
+                .map(|scalar| self.text_scalar(&scalar).and_then(checked_result))
                 .transpose()
         })
     }
@@ -790,7 +790,7 @@ impl<'a> MergeMaterializedReader<'a> {
             };
             let mut next = offset;
             for scalar in scalars.into_iter().skip(offset).take(pagination.num_items) {
-                let scalar = self.text_scalar(scalar)?;
+                let scalar = self.text_scalar(&scalar)?;
                 run.text.push_str(&scalar.value);
                 run.scalar_ids.push(scalar.id);
                 if run.binding_bytes()?.len() > MAX_PAGE_BYTES {
@@ -865,7 +865,7 @@ impl<'a> MergeMaterializedReader<'a> {
                         .ok_or_else(|| read_error("sequence is not active"))?;
                     capture_anchor(&entries, index, affinity, |entry| {
                         let id =
-                            required(entry.production_position_id.clone(), &entry.position_id)?;
+                            required(entry.production_position_id, &entry.position_id)?;
                         self.position_capture_anchor(&id)
                     })
                 }
@@ -874,7 +874,7 @@ impl<'a> MergeMaterializedReader<'a> {
                         .materialized_plain_text(container)
                         .ok_or_else(|| read_error("text is not active"))?;
                     capture_anchor(&entries, index, affinity, |entry| {
-                        let id = required(entry.production_scalar_id.clone(), &entry.scalar_id)?;
+                        let id = required(entry.production_scalar_id, &entry.scalar_id)?;
                         self.scalar_capture_anchor(&id)
                     })
                 }
@@ -898,7 +898,7 @@ impl<'a> MergeMaterializedReader<'a> {
                         .collect::<Vec<_>>();
                     capture_anchor(&entries, index, affinity, |entry| {
                         let id =
-                            required(entry.production_position_id.clone(), &entry.position_id)?;
+                            required(entry.production_position_id, &entry.position_id)?;
                         self.position_capture_anchor(&id)
                     })
                 }
@@ -1374,7 +1374,7 @@ impl<'a> MergeMaterializedReader<'a> {
 
     fn text_scalar(
         &self,
-        scalar: merge::engine::MaterializedTextScalar,
+        scalar: &merge::engine::MaterializedTextScalar,
     ) -> Result<MergeReadTextScalar, StorageError> {
         Ok(MergeReadTextScalar {
             id: self.scalar_id(required(scalar.production_scalar_id, &scalar.scalar_id)?)?,

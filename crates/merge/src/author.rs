@@ -1665,9 +1665,13 @@ fn scalar_bytes(scalar: &ScalarId) -> Result<[u8; 27], EncodeError> {
 }
 
 fn operation_text(operation: &OperationId) -> String {
-    let bytes = operation.as_bytes();
-    let counter = u64::from_be_bytes(bytes[16..24].try_into().expect("counter bytes"));
-    format!("{}:{counter}:{}", hex(&bytes[..16]), bytes[24])
+    let group = operation.group();
+    format!(
+        "{}:{}:{}",
+        hex(group.actor().as_bytes()),
+        group.counter(),
+        operation.ordinal()
+    )
 }
 
 fn observed_kind(value: &serde_json::Value) -> Option<ContainerKind> {

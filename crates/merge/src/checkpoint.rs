@@ -84,9 +84,7 @@ impl FieldLineage {
             field,
         )
         .map_err(|_| CheckpointError("invalid merge insert provenance"))?;
-        Ok(Self::Provisional {
-            digest: lineage.digest(),
-        })
+        Ok(Self::Provisional { digest: lineage })
     }
 
     /// Derives the registered 32-byte `FieldLineageKey`, which is also the `StateScope`.
