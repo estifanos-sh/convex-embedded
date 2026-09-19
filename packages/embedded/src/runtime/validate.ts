@@ -1,5 +1,6 @@
 import { jsonToConvex } from "convex/values";
 import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
+import { errorMessage } from "../lib/error";
 import { assertValueWalk, equals, checked, plain } from "./codec";
 import { commitTsPlaceholder } from "./pending";
 import { owner } from "./doc";
@@ -33,16 +34,21 @@ function checkFields(
     if (!Object.hasOwn(fields, key)) return `${path}.${key} is not a declared field`;
   }
   for (const [key, validator] of Object.entries(fields)) {
-    const error = checkValue(value[key], validator as GenericValidator, `${path}.${key}`);
+    const error = checkValue(value[key], validator, `${path}.${key}`);
     if (error !== undefined) return error;
   }
   return undefined;
 }
 
-function checkValue(value: unknown, validator: GenericValidator, path: string): string | undefined {
+function checkValue<Kind extends GenericValidator["kind"]>(
+  value: unknown,
+  validator: Extract<GenericValidator, { kind: Kind }>,
+  path: string,
+): string | undefined {
   if (optional(validator) && value === undefined) return undefined;
   if (value === undefined) return absentError(path);
-  return checkValueByKind[validator.kind](value, validator as never, path);
+  const check: RuntimeValidatorHandlers[Kind] = checkValueByKind[validator.kind];
+  return check(value, validator, path);
 }
 
 type RuntimeValidatorHandlers = {
@@ -85,7 +91,7 @@ const scalarChecks = {
   (value: unknown, validator: unknown, path: string) => string | undefined
 >;
 
-const checkValueByKind = {
+const checkValueByKind: RuntimeValidatorHandlers = {
   ...scalarChecks,
   id(value, validator, path) {
     if (typeof value !== "string") return `${path} must be an id${received(value)}`;
@@ -117,11 +123,16 @@ const checkValueByKind = {
     }
     return `${path} does not match any union member${received(value)}`;
   },
-} satisfies RuntimeValidatorHandlers;
+};
 
-function checkJson(value: unknown, validator: ValidatorJSON, path: string): string | undefined {
+function checkJson<Type extends ValidatorJSON["type"]>(
+  value: unknown,
+  validator: Extract<ValidatorJSON, { type: Type }>,
+  path: string,
+): string | undefined {
   if (value === undefined) return absentError(path);
-  return checkJsonByType[validator.type](value, validator as never, path);
+  const check: JsonValidatorHandlers[Type] = checkJsonByType[validator.type];
+  return check(value, validator, path);
 }
 
 type JsonValidatorHandlers = {
@@ -132,7 +143,7 @@ type JsonValidatorHandlers = {
   ) => string | undefined;
 };
 
-const checkJsonByType = {
+const checkJsonByType: JsonValidatorHandlers = {
   any: scalarChecks.any,
   string: scalarChecks.string,
   number: scalarChecks.float64,
@@ -171,7 +182,7 @@ const checkJsonByType = {
     }
     return `${path} does not match any union member${received(value)}`;
   },
-} satisfies JsonValidatorHandlers;
+};
 
 function checkArray<Validator>(
   value: unknown,
@@ -233,7 +244,7 @@ function checkAnyValue(value: unknown, path: string): string | undefined {
     assertValueWalk(value, path);
     return undefined;
   } catch (error) {
-    return (error as Error).message;
+    return errorMessage(error);
   }
 }
 

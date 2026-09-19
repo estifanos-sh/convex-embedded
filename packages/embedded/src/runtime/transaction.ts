@@ -152,12 +152,9 @@ export function createMutationTransaction(
     },
     async validateRevisionRestores() {
       if (revisionRestores.length === 0) return;
-      const db = writer(core.scope).db;
+      const rows = writer(core.scope).rows;
       for (const expectation of revisionRestores) {
-        const current = (await db.get(
-          expectation.table as never,
-          expectation.rowId as never,
-        )) as Record<string, unknown> | null;
+        const current = await rows.get(expectation.rowId);
         if (expectation.deleted) {
           if (current !== null) {
             throw new Error("rev.restore must be followed by the matching document delete.");

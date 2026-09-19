@@ -145,18 +145,12 @@
     "nonNull": 1,
     "as": 1
   },
-  "packages/embedded/src/runtime/transaction.ts": {
-    "asNever": 2,
-    "as": 3
-  },
   "packages/embedded/src/runtime/upload.ts": {
     "asUnknown": 1,
     "as": 4
   },
   "packages/embedded/src/runtime/validate.ts": {
-    "any": 2,
-    "asNever": 2,
-    "as": 4
+    "any": 2
   },
   "packages/embedded/src/runtime/watch.ts": {
     "as": 1
