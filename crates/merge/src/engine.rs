@@ -584,7 +584,7 @@ impl Engine {
     pub fn production_container_id(&self, container_id: &str) -> Result<ContainerId, EngineError> {
         self.creates
             .get(container_id)
-            .and_then(|record| record.identity.clone())
+            .and_then(|record| record.identity)
             .ok_or_else(|| EngineError::MissingProductionIdentity(container_id.to_owned()))
     }
 

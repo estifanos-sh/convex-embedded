@@ -110,30 +110,30 @@ pub(crate) struct ActorId([u8; ACTOR_BYTES]);
 /// The fixed-width identity of one actor-authored atomic group.
 pub struct GroupId([u8; GROUP_BYTES]);
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 /// The fixed-width identity of one ordinal operation in a group.
 pub struct OperationId([u8; OPERATION_BYTES]);
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub(crate) struct EncodedScalarId([u8; SCALAR_BYTES]);
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 /// A container identity branded separately from its creating operation.
 pub struct ContainerId(OperationId);
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 /// A sequence element identity branded separately from its creating operation.
 pub struct ElementId(OperationId);
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 /// A tree node identity branded separately from its creating operation.
 pub struct NodeId(OperationId);
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 /// A causal position identity branded separately from its creating operation.
 pub struct PositionId(OperationId);
 
-#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 /// A binding-facing text scalar identity.
 pub struct ScalarId {
     /// The text insertion operation that created the scalar.
@@ -953,10 +953,10 @@ mod tests {
     fn operation_aliases_round_trip_without_cross_brand_construction() {
         let actor = ActorId::decode(&[1; ACTOR_BYTES]).expect("actor is nonzero");
         let operation = OperationId::from_parts(GroupId::from_parts(actor, 7), 3);
-        let container = ContainerId::from_operation(operation.clone());
-        let element = ElementId::from_operation(operation.clone());
-        let node = NodeId::from_operation(operation.clone());
-        let position = PositionId::from_operation(operation.clone());
+        let container = ContainerId::from_operation(operation);
+        let element = ElementId::from_operation(operation);
+        let node = NodeId::from_operation(operation);
+        let position = PositionId::from_operation(operation);
         assert_eq!(container.operation(), &operation);
         assert_eq!(element.operation(), &operation);
         assert_eq!(node.operation(), &operation);

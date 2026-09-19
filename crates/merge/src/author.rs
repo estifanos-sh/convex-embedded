@@ -608,7 +608,7 @@ impl GroupAuthor {
             u8::try_from(self.operations.len()).map_err(|_| EncodeError::TooManyOperations)?;
         let id = OperationId::from_parts(self.group_id, ordinal);
         self.operations.push(operation);
-        self.operation_ids.push(id.clone());
+        self.operation_ids.push(id);
         Ok(id)
     }
 
@@ -617,10 +617,10 @@ impl GroupAuthor {
             kind: container_kind_tag(kind),
         })?;
         let container = ContainerId::from_operation(operation);
-        self.containers.insert(container.clone(), kind);
+        self.containers.insert(container, kind);
         self.container_text
-            .insert(operation_text(container.operation()), container.clone());
-        self.publications.insert(container.clone(), 0);
+            .insert(operation_text(container.operation()), container);
+        self.publications.insert(container, 0);
         let key = operation_text(container.operation());
         match kind {
             ContainerKind::Sequence => {
@@ -804,7 +804,7 @@ impl GroupAuthor {
         self.nodes
             .entry(container_text.clone())
             .or_default()
-            .insert(node.clone());
+            .insert(node);
         self.tree_placements
             .entry(container_text.clone())
             .or_default()
@@ -1013,7 +1013,7 @@ impl GroupAuthor {
         })?;
         let scalars = (0..scalar_count)
             .map(|scalar_offset| ScalarId {
-                operation_id: operation_id.clone(),
+                operation_id,
                 scalar_offset: u16::try_from(scalar_offset).expect("bounded scalar offset"),
             })
             .collect::<Vec<_>>();
@@ -1564,7 +1564,7 @@ impl GroupAuthor {
                     if self.containers.get(container) != Some(kind) {
                         return Err(EncodeError::InvalidReference);
                     }
-                    publications.push(container.clone());
+                    publications.push(*container);
                 } else {
                     return Err(EncodeError::InvalidReference);
                 }
@@ -1596,15 +1596,15 @@ impl GroupAuthor {
                 .get_mut(container)
                 .expect("validated created container") += 1;
             self.owners
-                .entry(container.clone())
-                .or_insert_with(|| owner.cloned());
+                .entry(*container)
+                .or_insert_with(|| owner.copied());
         }
     }
 
     fn created_container(&self, container: Option<&ContainerId>) -> Option<ContainerId> {
         container
             .filter(|container| self.containers.contains_key(*container))
-            .cloned()
+            .copied()
     }
 
     fn node_belongs(&self, container: &str, node: &NodeId) -> bool {
