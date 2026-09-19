@@ -2,7 +2,7 @@ import { nextUpdate } from "../testkit/runtime";
 import { RetainedResultStore, resultReader as reader } from "../testkit/result";
 import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "convex/server";
 import { convexToJson, v } from "convex/values";
-import type { GenericValidator, Validator, Value } from "convex/values";
+import type { GenericValidator, Value } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
 import type { RemoteTick, ResultEntry, StoredDoc } from "../../src/storage/types";
@@ -15,6 +15,7 @@ import { canonicalResult } from "../../src/contract/result";
 import { runtimeStoreSchema } from "../../src/schema/define";
 import { pointerPart, validatorIdKinds, validatorIdReferences } from "../../src/schema/id";
 import { hostedId, isHostedIdShape, localIdForIndex, localIdForKey } from "../testkit/id";
+import { at, fields, first, text } from "../testkit/value";
 
 const appSchema = defineSchema({
   messages: defineTable({
@@ -112,8 +113,8 @@ class SeamStore extends RetainedResultStore {
   }
 }
 
-function encode(value: unknown): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(convexToJson(value as Value)));
+function encode(value: Value): Uint8Array {
+  return new TextEncoder().encode(JSON.stringify(convexToJson(value)));
 }
 
 type Member = { table: string; rowId: string };
@@ -122,7 +123,7 @@ type Member = { table: string; rowId: string };
 const member = (rowId: string): Member => ({ table: "messages", rowId });
 
 function entryOf(
-  skeleton: unknown,
+  skeleton: Value,
   rows: ReadonlyArray<{ path: string; table: string; rowId: string }> = [],
   members: readonly Member[] = [],
   key = "seam",
@@ -195,7 +196,7 @@ async function publishedKey(store: SeamStore): Promise<string> {
     },
     { timeout: 1_000 },
   );
-  return store.scope!.subscriptions[0]!.resultCacheKey;
+  return store.subscription.resultCacheKey;
 }
 
 /** Every string anywhere in `value`, so a published result can be searched for wire currency. */
@@ -208,10 +209,12 @@ function strings(value: unknown, found: string[] = []): string[] {
 }
 
 const localId = localIdForKey;
-const message = (id: string, title: string): StoredDoc =>
-  ({ _id: id, _creationTime: 1, channel: "live", title }) as StoredDoc;
-
-type AnyValidator = Validator<any, "required", any>;
+const message = (id: string, title: string): StoredDoc => ({
+  _id: id,
+  _creationTime: 1,
+  channel: "live",
+  title,
+});
 
 /**
  * One construction per builder `convex/values` publishes, keyed by its own name so `Object.keys(v)`
@@ -241,7 +244,7 @@ const builders: Record<string, () => GenericValidator> = {
 };
 
 /** One construction per kind the walk classifies as holding no id, keyed by that kind. */
-const terminalBuilders: Record<string, () => AnyValidator> = {
+const terminalBuilders: Record<string, () => GenericValidator> = {
   any: () => v.any(),
   bigint: () => v.int64(),
   boolean: () => v.boolean(),
@@ -256,7 +259,7 @@ const terminalBuilders: Record<string, () => AnyValidator> = {
 };
 
 function exportedKind(validator: GenericValidator): string {
-  return (validator as unknown as { json: { type: string } }).json.type;
+  return text(at(validator, "json", "type"));
 }
 
 /** Mulberry32: a seeded generator, so a failing case names the seed that reproduces it. */
@@ -271,7 +274,7 @@ function prng(seed: number): () => number {
 }
 
 function pick<T>(random: () => number, items: readonly T[]): T {
-  return items[Math.floor(random() * items.length)]!;
+  return first(items.slice(Math.floor(random() * items.length)));
 }
 
 const generatedFields = ["alpha", "beta", "a/b", "a~b"];
@@ -281,7 +284,7 @@ const generatedKeys = ["one", "two", "x/y", "x~y"];
  * A validator tree drawn from the walk's own closed enumeration, so a kind added there widens this
  * generator instead of leaving it behind.
  */
-function generateValidator(random: () => number, depth: number): AnyValidator {
+function generateValidator(random: () => number, depth: number): GenericValidator {
   const kinds =
     depth <= 0
       ? [...validatorIdKinds.terminal, "id"]
@@ -313,47 +316,39 @@ function generateValidator(random: () => number, depth: number): AnyValidator {
  * the validator did not declare fails as loudly as it missing one.
  */
 function generateValue(
-  validator: AnyValidator,
+  validator: unknown,
   random: () => number,
   path: string,
   planted: Array<{ path: string; table: string; id: string }>,
-): unknown {
-  const shape = validator as unknown as {
-    kind: string;
-    tableName?: string;
-    fields?: Record<string, AnyValidator>;
-    element?: AnyValidator;
-    value?: AnyValidator;
-    members?: AnyValidator[];
-  };
-  switch (shape.kind) {
+): Value {
+  switch (at(validator, "kind")) {
     case "id": {
       const id = hostedId();
-      planted.push({ path, table: shape.tableName!, id });
+      planted.push({ path, table: text(at(validator, "tableName")), id });
       return id;
     }
     case "object":
       return Object.fromEntries(
-        Object.entries(shape.fields!).map(([field, child]) => [
+        Object.entries(fields(at(validator, "fields"))).map(([field, child]): [string, Value] => [
           field,
           generateValue(child, random, `${path}/${pointerPart(field)}`, planted),
         ]),
       );
     case "array":
       return Array.from({ length: Math.floor(random() * 3) }, (_unused, index) =>
-        generateValue(shape.element!, random, `${path}/${index}`, planted),
+        generateValue(at(validator, "element"), random, `${path}/${index}`, planted),
       );
     case "record":
       return Object.fromEntries(
         generatedKeys
           .slice(0, Math.floor(random() * 3))
-          .map((key) => [
+          .map((key): [string, Value] => [
             key,
-            generateValue(shape.value!, random, `${path}/${pointerPart(key)}`, planted),
+            generateValue(at(validator, "value"), random, `${path}/${pointerPart(key)}`, planted),
           ]),
       );
     case "union":
-      return generateValue(shape.members![0]!, random, path, planted);
+      return generateValue(at(validator, "members", 0), random, path, planted);
     default:
       return "leaf";
   }
@@ -363,8 +358,8 @@ const GENERATOR_SEED = 0x5ea3;
 const GENERATED_CASES = 150;
 
 function generated(seed: number): {
-  validator: AnyValidator;
-  value: unknown;
+  validator: GenericValidator;
+  value: Value;
   planted: Array<{ path: string; table: string; id: string }>;
 } {
   const random = prng(seed);
@@ -431,7 +426,7 @@ describe("id currency across the replication boundary", () => {
       (value) => updates.push(value),
       (error) => errors.push(error),
     );
-    expect((await nextUpdate(updates, 0)) as StoredDoc).toMatchObject({ _id: id });
+    expect(await nextUpdate(updates, 0)).toMatchObject({ _id: id });
     expect(errors).toEqual([]);
     off();
 
@@ -501,7 +496,7 @@ describe("the read seam", () => {
     const store = reader(new Map([[id, message(id, "present")]]), new Map(), [
       { localId: id, convexId: hosted },
     ]);
-    const value = (await reconstruct(
+    const value = await reconstruct(
       entryOf(
         { latest: null },
         [{ path: "/latest", table: "messages", rowId: hosted }],
@@ -509,22 +504,22 @@ describe("the read seam", () => {
       ),
       store,
       { tables: ["messages"] },
-    )) as { latest: StoredDoc };
-    expect(value.latest._id).toBeLocalId("messages");
-    expect(value.latest._id).toBe(id);
+    );
+    expect(at(value, "latest", "_id")).toBeLocalId("messages");
+    expect(at(value, "latest", "_id")).toBe(id);
   });
 
   test("a projection the server could not match whole publishes a local _id", async () => {
     const id = localId("messages", "read-projection");
     const hosted = hostedId();
     const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
-    const rows = (await reconstruct(
+    const rows = await reconstruct(
       entryOf([{ _id: hosted, title: "server" }], [], [member(hosted)]),
       store,
       { tables: ["messages"] },
-    )) as Array<{ _id: string }>;
-    expect(rows[0]!._id).toBeLocalId("messages");
-    expect(rows[0]!._id).toBe(id);
+    );
+    expect(at(rows, 0, "_id")).toBeLocalId("messages");
+    expect(at(rows, 0, "_id")).toBe(id);
   });
 
   test("a dirty-deleted row's retained base publishes a local _id", async () => {
@@ -533,7 +528,7 @@ describe("the read seam", () => {
     const store = reader(new Map(), new Map([[id, message(hosted, "base")]]), [
       { localId: id, convexId: hosted },
     ]);
-    const value = (await reconstruct(
+    const value = await reconstruct(
       entryOf(
         { latest: null },
         [{ path: "/latest", table: "messages", rowId: hosted }],
@@ -541,9 +536,9 @@ describe("the read seam", () => {
       ),
       store,
       { tables: ["messages"] },
-    )) as { latest: StoredDoc };
-    expect(value.latest._id).toBeLocalId("messages");
-    expect(value.latest._id).toBe(id);
+    );
+    expect(at(value, "latest", "_id")).toBeLocalId("messages");
+    expect(at(value, "latest", "_id")).toBe(id);
   });
 
   test("a v.id position the returns validator declares is published local", async () => {
@@ -771,11 +766,11 @@ describe("no widening at the seams", () => {
       entryOf({ rows: [{ _id: hosted, title: "server" }], total: 1 }, [], [member(hosted)], key),
     );
     consumeRemoteTick(tick([], [key]), r, () => undefined);
-    const served = (await nextUpdate(updates, 1)) as { rows: Array<{ _id: string }> };
+    const served = await nextUpdate(updates, 1);
     off();
 
     resetProbe();
-    await r.mutation("seam:writeBack", { id: served.rows[0]!._id }).catch(() => undefined);
+    await r.mutation("seam:writeBack", { id: at(served, "rows", 0, "_id") }).catch(() => undefined);
     expect(probe.ran).toBe(1);
     expect(probe.row).toMatchObject({ _id: id, title: "row" });
   });
@@ -855,7 +850,7 @@ describe("the walk over generated validator trees", () => {
           scope,
         ).catch(() => undefined);
         expect(strings(answer).filter(isHostedIdShape)).toEqual([]);
-        const survivor = planted[dropped]!;
+        const survivor = first(planted.slice(dropped));
         expect(answer === undefined || pointerValue(answer, survivor.path) === twin(dropped)).toBe(
           true,
         );
@@ -868,8 +863,7 @@ function pointerValue(root: unknown, path: string): unknown {
   if (path === "") return root;
   let current = root;
   for (const raw of path.slice(1).split("/")) {
-    if (current === null || typeof current !== "object") return undefined;
-    current = (current as Record<string, unknown>)[raw.replaceAll("~1", "/").replaceAll("~0", "~")];
+    current = at(current, raw.replaceAll("~1", "/").replaceAll("~0", "~"));
   }
   return current;
 }

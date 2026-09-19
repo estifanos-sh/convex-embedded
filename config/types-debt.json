@@ -334,12 +334,6 @@
     "asUnknown": 2,
     "as": 5
   },
-  "packages/embedded/tests/runtime/disclosure.ts": {
-    "nonNull": 1,
-    "asNever": 7,
-    "asUnknown": 5,
-    "as": 18
-  },
   "packages/embedded/tests/runtime/embedded.ts": {
     "as": 3
   },
@@ -355,10 +349,7 @@
     "as": 9
   },
   "packages/embedded/tests/runtime/seam.ts": {
-    "any": 4,
-    "nonNull": 13,
-    "asUnknown": 2,
-    "as": 12
+    "any": 2
   },
   "packages/embedded/tests/runtime/stream.ts": {
     "as": 17
@@ -445,6 +436,9 @@
   },
   "packages/embedded/tests/testkit/declarations.ts": {
     "nonNull": 2
+  },
+  "packages/embedded/tests/testkit/fake.ts": {
+    "as": 1
   },
   "packages/embedded/tests/testkit/fixture.ts": {
     "as": 1
