@@ -12,11 +12,11 @@ export function fieldValue(document: unknown, field: string): unknown {
   return cursor;
 }
 
-function isHighSurrogate(unit: number): boolean {
+function highSurrogate(unit: number): boolean {
   return unit >= 0xd800 && unit <= 0xdbff;
 }
 
-function isLowSurrogate(unit: number): boolean {
+function lowSurrogate(unit: number): boolean {
   return unit >= 0xdc00 && unit <= 0xdfff;
 }
 
@@ -24,18 +24,18 @@ function splitsSurrogatePair(text: string, offset: number): boolean {
   return (
     offset > 0 &&
     offset < text.length &&
-    isHighSurrogate(text.charCodeAt(offset - 1)) &&
-    isLowSurrogate(text.charCodeAt(offset))
+    highSurrogate(text.charCodeAt(offset - 1)) &&
+    lowSurrogate(text.charCodeAt(offset))
   );
 }
 
 export function hasUnpairedSurrogate(text: string): boolean {
   for (let i = 0; i < text.length; i += 1) {
     const unit = text.charCodeAt(i);
-    if (isHighSurrogate(unit)) {
-      if (!isLowSurrogate(text.charCodeAt(i + 1))) return true;
+    if (highSurrogate(unit)) {
+      if (!lowSurrogate(text.charCodeAt(i + 1))) return true;
       i += 1;
-    } else if (isLowSurrogate(unit)) {
+    } else if (lowSurrogate(unit)) {
       return true;
     }
   }
@@ -169,7 +169,7 @@ export function textSpliceIntent(
 function codePointLength(text: string): number {
   let count = 0;
   for (let i = 0; i < text.length; i += 1) {
-    if (isHighSurrogate(text.charCodeAt(i)) && isLowSurrogate(text.charCodeAt(i + 1))) i += 1;
+    if (highSurrogate(text.charCodeAt(i)) && lowSurrogate(text.charCodeAt(i + 1))) i += 1;
     count += 1;
   }
   return count;
@@ -196,17 +196,15 @@ export async function assertTextBase(
   }
 }
 
-export function isStaleTextBaseError(error: unknown): boolean {
+/** Whether a failure only means the text moved under the edit, so the edit rebases and retries. */
+export function staleText(error: unknown): boolean {
+  if (error instanceof StaleTextBaseError) return true;
+  if (error instanceof Error && error.message.includes("change range is outside the current value"))
+    return true;
   return (
-    error instanceof StaleTextBaseError ||
-    (typeof error === "object" &&
-      error !== null &&
-      (error as { name?: unknown }).name === STALE_TEXT_BASE_ERROR_NAME)
-  );
-}
-
-export function isSpliceRangeError(error: unknown): boolean {
-  return (
-    error instanceof Error && error.message.includes("change range is outside the current value")
+    typeof error === "object" &&
+    error !== null &&
+    "name" in error &&
+    error.name === STALE_TEXT_BASE_ERROR_NAME
   );
 }

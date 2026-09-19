@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import { describe, expect, expectTypeOf, test } from "vitest";
 
 import type { LocalBuilders } from "../../src/local/types";
-import { defineLocal, isLocalFunction } from "../../src/local/internal";
+import { defineLocal, localFunction } from "../../src/local/internal";
 import { createWriter, toSchema } from "../../src/runtime/database";
 import { defineFunctions } from "../testkit/functions";
 import { createRunner, type LocalModuleMap, type Runner } from "../../src/runtime/runner";
@@ -442,7 +442,7 @@ describe("device-only namespace typing", () => {
         await ctx.db.insert("preferences", { compact: args.compact });
       },
     });
-    expect(isLocalFunction(setCompact)).toBe(true);
+    expect(localFunction(setCompact)).toBe(true);
   });
 });
 

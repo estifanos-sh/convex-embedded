@@ -121,14 +121,16 @@ export function storageError(error: unknown): Error {
 }
 
 /**
- * Narrows an unknown failure to a Convex Embedded error, optionally by exact code.
+ * The Convex Embedded error a failure is, optionally only when it carries an exact code.
  *
  * @param error Value caught from an Embedded operation.
  * @param code Optional exact code to match.
- * @returns Whether `error` is an Embedded error matching `code` when supplied.
+ * @returns The error when it is an Embedded error matching `code`, else `undefined`.
  */
-export function isEmbeddedError(error: unknown, code?: EmbeddedErrorCode): error is EmbeddedError {
-  return error instanceof EmbeddedError && (code === undefined || error.code === code);
+export function embeddedError(error: unknown, code?: EmbeddedErrorCode): EmbeddedError | undefined {
+  return error instanceof EmbeddedError && (code === undefined || error.code === code)
+    ? error
+    : undefined;
 }
 
 /** @internal */
@@ -192,6 +194,6 @@ export class EmbeddedHostedWriteIndeterminateError extends Error {
 const REMOTE_DEPLOYMENT_MISMATCH_PREFIX = "remote deployment mismatch:";
 
 /** @internal */
-export function isRemoteDeploymentMismatch(error: unknown): boolean {
+export function remoteDeploymentMismatch(error: unknown): boolean {
   return errorMessage(error).startsWith(REMOTE_DEPLOYMENT_MISMATCH_PREFIX);
 }

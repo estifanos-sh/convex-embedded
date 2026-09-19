@@ -9,10 +9,11 @@ const require = process.getBuiltinModule("module").createRequire(import.meta.url
 export function loadBunNativeModule(): StorageArtifactModule {
   const explicit = process.env.CONVEX_EMBEDDED_NATIVE;
   if (explicit !== undefined) {
-    if (!isAbsoluteArtifactPath(explicit)) {
+    const artifact = absoluteArtifactPath(explicit);
+    if (artifact === undefined) {
       throw new Error("CONVEX_EMBEDDED_NATIVE must be an absolute path to a .node artifact");
     }
-    return validateStorageArtifact(require(explicit), explicit);
+    return validateStorageArtifact(require(artifact), artifact);
   }
 
   const target = bunNativeTarget();
@@ -37,9 +38,11 @@ export function bunNativeTarget(platform = process.platform, arch = process.arch
   return `${platform}-${arch}`;
 }
 
-export function isAbsoluteArtifactPath(path: string): boolean {
-  if (!path.endsWith(".node")) return false;
-  return path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path);
+/** The path when it names a `.node` artifact absolutely, else `undefined`. */
+export function absoluteArtifactPath(path: string): string | undefined {
+  return path.endsWith(".node") && (path.startsWith("/") || /^[A-Za-z]:[\\/]/.test(path))
+    ? path
+    : undefined;
 }
 
 function bunNativeArtifactError(target: string, failures: string[]): string {

@@ -379,17 +379,20 @@ export function createEditorField(): EditorFieldFixture {
     for (const listener of listeners) listener({ type: "change" });
     return { id: id(), result: null };
   };
-  const backend = (): FieldBackend => ({
+  const backend = (): FieldBackend<MergeDocScope<EditorProjection>> => ({
     epoch: () => 1n,
     execute,
-    read: ({ address, method, args }) => {
+    read: async ({ address, method, args }) => {
+      if (method === "activity") {
+        reads.push("container.get");
+        return address.ref !== null && handles.has(address.ref.id.key) ? "active" : null;
+      }
       reads.push(method);
       const handle = target(address);
       return method.startsWith("mark.") ? handle.mark[method.slice(5)](args) : handle[method](args);
     },
-    container: async (ref) => {
-      reads.push("container.get");
-      return handles.has(ref.id.key) ? "active" : null;
+    changes: async () => {
+      throw new Error("Unused test operation");
     },
     status: () => {
       fieldStatusReads++;
@@ -406,8 +409,16 @@ export function createEditorField(): EditorFieldFixture {
     visibility: async () => {
       throw new Error("Unused test operation");
     },
-    removeRefusal: async () => {
-      throw new Error("Unused test operation");
+    refusal: {
+      get: async () => {
+        throw new Error("Unused test operation");
+      },
+      list: async () => {
+        throw new Error("Unused test operation");
+      },
+      remove: async () => {
+        throw new Error("Unused test operation");
+      },
     },
   });
   return {

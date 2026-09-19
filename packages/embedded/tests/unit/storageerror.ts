@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { WasmStore } from "../../src/browser/store";
-import { isEmbeddedError } from "../../src/lib/error";
+import { embeddedError } from "../../src/lib/error";
 import { openArtifactStore } from "../../src/storage/artifact";
 import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
 
@@ -18,7 +18,7 @@ describe("storage open error boundaries", () => {
       () => undefined,
       (cause: unknown) => cause,
     );
-    expect(isEmbeddedError(error, "EMBEDDED_STORAGE")).toBe(true);
+    expect(embeddedError(error, "EMBEDDED_STORAGE")).toBe(error);
   });
 
   test("normalizes an incompatible-layout failure raised by migrationPrepare after open", async () => {
@@ -31,6 +31,6 @@ describe("storage open error boundaries", () => {
         () => undefined,
         (cause: unknown) => cause,
       );
-    expect(isEmbeddedError(error, "EMBEDDED_STORAGE")).toBe(true);
+    expect(embeddedError(error, "EMBEDDED_STORAGE")).toBe(error);
   });
 });

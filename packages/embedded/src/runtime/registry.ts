@@ -2,7 +2,7 @@ import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex
 import { embeddedComponentModules } from "../component/local";
 import { embeddedComponentStoreSchema } from "../schema/define";
 import { EmbeddedUnsupportedError } from "../lib/error";
-import { isLocalFunction, stampLocal } from "../local/internal";
+import { localFunction, stampLocal } from "../local/internal";
 import { validatorIdReferences, validatorIdValues, type ValidatorIdValue } from "../schema/id";
 import type { RuntimeStorageWriter, StoreSchema, WriteBatch } from "../storage/types";
 import { assertNoPendingCommitTs, pendingCommitTsRead } from "./pending";
@@ -399,7 +399,7 @@ async function ingestLocalModules(
       const exports = (await load()) as Record<string, unknown>;
       stampLocal(moduleId, exports);
       for (const [exportName, value] of Object.entries(exports)) {
-        if (!isLocalFunction(value)) continue;
+        if (!localFunction(value)) continue;
         const registration = toRunnable(value);
         if (registration) table.set(`${moduleId}:${exportName}`, registration);
       }

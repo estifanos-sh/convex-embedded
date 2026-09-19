@@ -2,7 +2,7 @@ import { createEventRunner, emptyRemoteTick, HOSTED, prebuiltClient } from "../t
 import { describe, expect, test, vi } from "vitest";
 import { makeFunctionReference } from "convex/server";
 
-import { EMBEDDED_ERROR_CODES, EmbeddedError, isEmbeddedError } from "../../src/lib/error";
+import { EMBEDDED_ERROR_CODES, EmbeddedError, embeddedError } from "../../src/lib/error";
 import { EmbeddedClient, type EmbeddedRuntimeStart } from "../../src/runtime/client";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import {
@@ -311,7 +311,7 @@ describe("browser page lifecycle", () => {
     const suspended: unknown = await runtime
       .query("documents:read" as never)
       .catch((error: unknown) => error);
-    expect(isEmbeddedError(suspended)).toBe(true);
+    expect(embeddedError(suspended)).toBe(suspended);
     expect((suspended as EmbeddedError).code).toBe("EMBEDDED_RUNTIME");
     expect((suspended as EmbeddedError).code in EMBEDDED_ERROR_CODES).toBe(true);
 
@@ -319,7 +319,7 @@ describe("browser page lifecycle", () => {
     const closed: unknown = await runtime
       .query("documents:read" as never)
       .catch((error: unknown) => error);
-    expect(isEmbeddedError(closed, "EMBEDDED_CLOSED")).toBe(true);
+    expect(embeddedError(closed, "EMBEDDED_CLOSED")).toBe(closed);
   });
 });
 

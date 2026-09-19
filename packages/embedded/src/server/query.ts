@@ -37,8 +37,10 @@ import {
 import { withEmptyMergeValues } from "../schema/field";
 import { capability } from "../schema/document";
 import {
+  componentPath,
   ProjectedQuery,
   ProjectedTable,
+  referencePath,
   tableOf,
   type HostedReader,
   type Projection,
@@ -259,21 +261,24 @@ export function buildQueryBuilder<
               reference: FunctionReference<"query", "public" | "internal">,
               args: unknown,
             ) => {
-              if (isEmbeddedComponentReference(reference)) {
+              const component = componentPath(reference);
+              if (component !== undefined) {
                 return projectComponentQueryResult(
                   placements,
                   tableNames,
-                  reference,
+                  component,
                   await runQuery(ctx, reference, args as Record<string, unknown>),
                 );
               }
               assertReplicatedReference(manifest, reference, "query");
-              const nested = await runQuery(
-                ctx,
-                reference,
-                withTransport(args, { kind: "direct", stack: [], topLevel: false }),
+              const nested = transportResult(
+                await runQuery(
+                  ctx,
+                  reference,
+                  withTransport(args, { kind: "direct", stack: [], topLevel: false }),
+                ),
               );
-              if (!isTransportResult(nested) || nested.embeddedResult === "ineligible") {
+              if (nested === undefined || nested.embeddedResult === "ineligible") {
                 throw new Error(
                   "EMBEDDED_QUERY_INELIGIBLE: replicated queries may only call replicated queries.",
                 );
@@ -320,11 +325,12 @@ export function buildQueryBuilder<
             reference: FunctionReference<"query", "public" | "internal">,
             args: unknown,
           ) => {
-            if (isEmbeddedComponentReference(reference)) {
+            const component = componentPath(reference);
+            if (component !== undefined) {
               return projectComponentQueryResult(
                 placements,
                 tableNames,
-                reference,
+                component,
                 await runQuery(ctx, reference, args as Record<string, unknown>),
               );
             }
@@ -346,8 +352,10 @@ export function buildQueryBuilder<
                       stack,
                       topLevel: false,
                     };
-            const nested = await runQuery(ctx, reference, withTransport(args, nestedTransport));
-            if (!isTransportResult(nested) || nested.embeddedResult === "ineligible") {
+            const nested = transportResult(
+              await runQuery(ctx, reference, withTransport(args, nestedTransport)),
+            );
+            if (nested === undefined || nested.embeddedResult === "ineligible") {
               throw new Error("EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.");
             }
             const expectedInstallation =
@@ -397,12 +405,14 @@ export async function invokeQueryCapture(
   args: unknown,
 ): Promise<{ result: unknown; rows: QueryRow[] }> {
   const installation = componentIdentity(component);
-  const result = await runQuery(
-    ctx,
-    makeFunctionReference<"query">(functionName),
-    withTransport(args, { kind: "capture", installation, stack: [], topLevel: true }),
+  const result = transportResult(
+    await runQuery(
+      ctx,
+      makeFunctionReference<"query">(functionName),
+      withTransport(args, { kind: "capture", installation, stack: [], topLevel: true }),
+    ),
   );
-  if (!isTransportResult(result)) {
+  if (result === undefined) {
     throw new Error("EMBEDDED_QUERY_INELIGIBLE: target is not an Embedded query.");
   }
   if (result.embeddedResult === "ineligible") {
@@ -430,12 +440,9 @@ function validator(value: PropertyValidators | GenericValidator): GenericValidat
     : v.object(value as PropertyValidators);
 }
 
-const TO_REFERENCE_PATH = Symbol.for("toReferencePath");
-
 function componentIdentity(component: EmbeddedComponent): string {
-  const reference = component.protocol.pull as unknown as Record<PropertyKey, unknown>;
-  const path = reference[TO_REFERENCE_PATH];
-  if (typeof path !== "string") {
+  const path = referencePath(component.protocol.pull);
+  if (path === undefined) {
     throw new Error("Embedded component pull reference has no component path.");
   }
   return path;
@@ -460,10 +467,12 @@ function ineligible(
   return { embeddedResult: "ineligible", reason };
 }
 
-function isTransportResult(value: unknown): value is QueryTransportResult {
-  if (typeof value !== "object" || value === null) return false;
-  const kind = (value as { embeddedResult?: unknown }).embeddedResult;
-  return kind === "eligible" || kind === "ineligible";
+/** A nested query's result when it came back through the Embedded transport, else `undefined`. */
+function transportResult(value: unknown): QueryTransportResult | undefined {
+  if (typeof value !== "object" || value === null || !("embeddedResult" in value)) return undefined;
+  return value.embeddedResult === "eligible" || value.embeddedResult === "ineligible"
+    ? (value as QueryTransportResult)
+    : undefined;
 }
 
 export function assertReplicatedReference(
@@ -508,21 +517,14 @@ function manifestPlacement(
   return manifest?.[moduleId]?.[exportName];
 }
 
-export function isEmbeddedComponentReference(reference: unknown): boolean {
-  if (typeof reference !== "object" || reference === null) return false;
-  const path = (reference as Record<PropertyKey, unknown>)[TO_REFERENCE_PATH];
-  return typeof path === "string" && path.startsWith("_reference/childComponent/embedded/");
-}
-
 export function projectComponentQueryResult(
   placements: EmbeddedSchemaPlacements,
   tableNames: string[],
-  reference: unknown,
+  path: string,
   result: unknown,
 ): unknown {
-  const path = referencePath(reference);
-  if (path?.endsWith("/rev/get")) return projectRevision(placements, tableNames, result);
-  if (path?.endsWith("/rev/list")) {
+  if (path.endsWith("/rev/get")) return projectRevision(placements, tableNames, result);
+  if (path.endsWith("/rev/list")) {
     if (
       typeof result !== "object" ||
       result === null ||
@@ -563,12 +565,6 @@ export function projectRevision(
         ...record,
         value: projectWireDoc(placements, table, record.value as Record<string, unknown>),
       };
-}
-
-function referencePath(reference: unknown): string | undefined {
-  if (typeof reference !== "object" || reference === null) return undefined;
-  const path = (reference as Record<PropertyKey, unknown>)[TO_REFERENCE_PATH];
-  return typeof path === "string" ? path : undefined;
 }
 
 class QueryCapture implements Projection {

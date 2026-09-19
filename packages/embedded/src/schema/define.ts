@@ -946,7 +946,7 @@ function storeTable(
   ];
   for (const index of indexes) {
     for (const field of index.fields) {
-      if (isSystemField(field)) continue;
+      if (field === "_id" || field === "_creationTime") continue;
       assertIndexedFieldExists({ ...table, documentType: document }, field);
       const name = columnByField.get(field) ?? columnName(field, columns);
       columns.set(name, { field });
@@ -1193,7 +1193,7 @@ function userIndex(
   table: ExportedTable,
   index: ExportedTable["indexes"][number],
 ): { name: string; fields: string[] } {
-  if (isSystemIndexName(index.indexDescriptor)) {
+  if (index.indexDescriptor === "by_id" || index.indexDescriptor === "by_creation_time") {
     throw new Error(`index name ${table.tableName}.${index.indexDescriptor} is reserved`);
   }
   return {
@@ -1269,14 +1269,6 @@ function fieldTypesForSegments(
   if (!field) return [];
   if (!rest.length) return [field];
   return fieldTypesForSegments(field.fieldType, rest);
-}
-
-function isSystemField(field: string): boolean {
-  return field === "_id" || field === "_creationTime";
-}
-
-function isSystemIndexName(name: string): boolean {
-  return name === "by_id" || name === "by_creation_time";
 }
 
 function storageColumn(field: string, columns: ReadonlyMap<string, { field: string }>): string {

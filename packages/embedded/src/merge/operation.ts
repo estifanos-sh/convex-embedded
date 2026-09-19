@@ -23,6 +23,9 @@ const ACTOR_BYTES = 16;
 const SCALAR_ID_BYTES = OPERATION_ID_BYTES + 2;
 const MAX_SCALAR_OFFSET = 32_767;
 /** Seven container kinds, in the order the rule registers them. */
+/** The container kind a value names, or `undefined`. */
+export const containerKind = (value: unknown): ContainerKind | undefined =>
+  CONTAINER_KINDS.find((kind) => kind === value);
 export const CONTAINER_KINDS = [
   "register",
   "count",

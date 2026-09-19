@@ -363,7 +363,7 @@ export function App(): ReactElement {
     const field = titleFieldRef.current;
     const switching = titleDocIdRef.current !== selectedDocument._id;
     titleDocIdRef.current = selectedDocument._id;
-    if (switching || field === null || !field.isDirty) setTitleDraft(selectedDocument.title);
+    if (switching || field === null || !field.dirty) setTitleDraft(selectedDocument.title);
     field?.adopt(selectedDocument.title);
   }, [selectedDocument]);
 
@@ -416,7 +416,7 @@ export function App(): ReactElement {
   const watchTitleSettle = useCallback(() => {
     const field = titleFieldRef.current;
     if (field === null || settlingRef.current) return;
-    if (!field.isDirty && !field.isSettling) return;
+    if (!field.dirty && !field.settling) return;
     settlingRef.current = true;
     void field
       .settle()

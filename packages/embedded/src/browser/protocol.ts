@@ -1,7 +1,7 @@
 import { ConvexError } from "convex/values";
 
 import { decodeError, encodeError } from "../runtime/codec";
-import { EmbeddedError, isEmbeddedError, type EmbeddedErrorCode } from "../lib/error";
+import { EmbeddedError, embeddedError, type EmbeddedErrorCode } from "../lib/error";
 import type { RunnerDevtoolsRequest, RunMutationTiming } from "../runtime/runner";
 import type { DiagnosticEvent } from "../runtime/events";
 import type { NativeVisibilityGroup, RemoteMutationSettlement } from "../storage/types";
@@ -396,7 +396,7 @@ export function serializeError(error: unknown): SerializedError {
   }
   if (error instanceof Error) {
     return {
-      embeddedCode: isEmbeddedError(error) ? error.code : undefined,
+      embeddedCode: embeddedError(error)?.code,
       message: error.message,
       name: error.name,
       stack: error.stack,

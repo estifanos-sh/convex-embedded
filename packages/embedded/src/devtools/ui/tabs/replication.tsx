@@ -24,7 +24,7 @@ export function ReplicationTab(props: { source: EmbeddedDevtoolsSource }) {
   const events = createMemo(() => {
     const all = replication().events;
     if (filter() === "ticks") return all.filter((event) => event.tick !== undefined);
-    if (filter() === "errors") return all.filter((event) => isTrouble(event));
+    if (filter() === "errors") return all.filter((event) => troubled(event));
     return all;
   });
   const event = createMemo(() => events().find((entry) => entry.ordinal === selected()));
@@ -95,7 +95,7 @@ export function ReplicationTab(props: { source: EmbeddedDevtoolsSource }) {
 }
 
 /** A tick that carried no progress and no failure is noise; both halves of trouble count here. */
-function isTrouble(event: EmbeddedDevtoolsReplicationEvent): boolean {
+function troubled(event: EmbeddedDevtoolsReplicationEvent): boolean {
   if (event.status === "error" || event.error !== undefined) return true;
   const tick = event.tick;
   if (!tick) return false;
@@ -110,7 +110,7 @@ function isTrouble(event: EmbeddedDevtoolsReplicationEvent): boolean {
 
 function count(filter: Filter, events: readonly EmbeddedDevtoolsReplicationEvent[]): number {
   if (filter === "ticks") return events.filter((event) => event.tick !== undefined).length;
-  if (filter === "errors") return events.filter((event) => isTrouble(event)).length;
+  if (filter === "errors") return events.filter((event) => troubled(event)).length;
   return events.length;
 }
 

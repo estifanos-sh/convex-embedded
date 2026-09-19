@@ -20,7 +20,7 @@ import {
   VIRTUAL_MODULE_ID,
   VIRTUAL_SOURCE_MODULE_PREFIX,
 } from "./virtual";
-import { isInside } from "./path";
+import { inside } from "./path";
 
 /**
  * Build-tool settings for generating and serving the embedded application graph.
@@ -170,7 +170,11 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
         if (sourcePath === undefined) return null;
         return withGeneration((current) => (current.localIds.has(sourcePath) ? `\0${id}` : null));
       }
-      if (importer !== undefined && !importer.startsWith("\0") && isRelativeOrAbsoluteImport(id)) {
+      if (
+        importer !== undefined &&
+        !importer.startsWith("\0") &&
+        (id.startsWith(".") || path.isAbsolute(id))
+      ) {
         return withGeneration((current) => {
           const sourcePath = resolveLocalImport(id, importer, current.localIds);
           return sourcePath === undefined ? null : `\0${toVirtualFacadeId(sourcePath)}`;
@@ -247,8 +251,8 @@ const unplugin = createUnplugin((options: ConvexEmbeddedPluginOptions) => {
         const { convex, local } = projectRoots();
         if (
           options.disabled ||
-          (!isPluginSource(ctx.file, convex) &&
-            !local.some((dir) => isPluginSource(ctx.file, dir)) &&
+          (!pluginSource(ctx.file, convex) &&
+            !local.some((dir) => pluginSource(ctx.file, dir)) &&
             state.current?.files.has(path.normalize(ctx.file)) !== true)
         ) {
           return;
@@ -293,19 +297,15 @@ function renderDiagnostic(diagnostic: EmbeddedModuleDiagnostic): string {
   )} but registers no embedded function; the device manifest has no entry for it.`;
 }
 
-function isPluginSource(file: string, dir: string): boolean {
+function pluginSource(file: string, dir: string): boolean {
   const resolved = path.resolve(file);
-  if (!isInside(resolved, dir)) return false;
+  if (!inside(resolved, dir)) return false;
   if (!TS_EXTENSIONS.test(resolved)) return false;
   if (/\.d\.(?:ts|mts|cts)$/.test(resolved)) return false;
   return path
     .relative(dir, resolved)
     .split(path.sep)
     .every((part) => part !== "_generated");
-}
-
-function isRelativeOrAbsoluteImport(id: string): boolean {
-  return id.startsWith(".") || path.isAbsolute(id);
 }
 
 function resolveDirectoryProbe(

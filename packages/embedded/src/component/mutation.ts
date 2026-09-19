@@ -7,7 +7,7 @@ import { identityKey } from "./identity";
 import { deleteResult, deleteResultValidator } from "./model";
 import { componentPaginationOptsValidator, pageOptions } from "./pagination";
 import schema from "./schema";
-import { assertReplicaId, isReclaimable, settlementsPrune } from "./settlement";
+import { assertReplicaId, reclaimable, settlementsPrune } from "./settlement";
 
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
 const query = queryGeneric as QueryBuilder<DataModel, "public">;
@@ -58,7 +58,7 @@ export const read = query({
         replicaId: row.replicaId,
         commitSeq: row.commitSeq,
         outcome: row.settlement.outcome as "applied" | "conflict" | "rejected",
-        reclaimable: isReclaimable(row, replica),
+        reclaimable: reclaimable(row, replica),
       }))
       .paginate(pageOptions(args.paginationOpts, clamp(args.paginationOpts.numItems)));
     return { page: rows.page, isDone: rows.isDone, continueCursor: rows.continueCursor };

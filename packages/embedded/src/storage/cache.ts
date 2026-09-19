@@ -153,7 +153,7 @@ function insertMissesPage(retention: PageRetention, row: InsertedRow): boolean {
   return retention.order === "asc" ? against > 0 : against < 0;
 }
 
-function isDataOnlyQueryCacheSafe(batch: WriteBatch): boolean {
+function dataOnly(batch: WriteBatch): boolean {
   if ((batch.localFieldWrites?.length ?? 0) > 0) return false;
   if ((batch.localFieldDeletes?.length ?? 0) > 0) return false;
   if (batch.docWrites.length === 0 || batch.deletes.length > 0) return false;
@@ -166,7 +166,8 @@ function isDataOnlyQueryCacheSafe(batch: WriteBatch): boolean {
 }
 
 function retentionColumns(table: TableDef, index: string | undefined): string[] | undefined {
-  if (table.columns.some((column) => isSystemOrderColumn(column.name))) return undefined;
+  if (table.columns.some(({ name }) => name === CREATION_TIME_COLUMN || name === ID_COLUMN))
+    return undefined;
   if (index === undefined) return [CREATION_TIME_COLUMN];
   const def = table.indexes.find((entry) => entry.name === index);
   if (!def) return undefined;
@@ -174,10 +175,6 @@ function retentionColumns(table: TableDef, index: string | undefined): string[] 
   const columns = def.columns ?? def.fields;
   if (columns.some((column) => column === ID_COLUMN)) return undefined;
   return columns.includes(CREATION_TIME_COLUMN) ? [...columns] : [...columns, CREATION_TIME_COLUMN];
-}
-
-function isSystemOrderColumn(name: string): boolean {
-  return name === CREATION_TIME_COLUMN || name === ID_COLUMN;
 }
 
 function nativeOrderValue(value: ColValue): boolean {
@@ -450,7 +447,7 @@ export class ReadCache {
   }
 
   applyCommit(tables: string[], batch: WriteBatch): void {
-    if (isDataOnlyQueryCacheSafe(batch)) {
+    if (dataOnly(batch)) {
       this.writePageDocs(
         batch.docWrites.map((docWrite) => ({
           doc: docWriteToStoredDoc(docWrite),

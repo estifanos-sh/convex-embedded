@@ -171,7 +171,7 @@ export async function applyQueuedMutationPolicyStep(
       if (typeof commitSeq !== "number" || !Number.isSafeInteger(commitSeq)) {
         throw new Error("Queued mutation has no valid durable commit sequence.");
       }
-      if (!isQueuedEnvelopeCompatible(envelope, tables)) {
+      if (!compatible(envelope, tables)) {
         const previous = thresholds.get(record.identityKey);
         thresholds.set(
           record.identityKey,
@@ -199,7 +199,7 @@ export async function applyQueuedMutationPolicyStep(
   return { done, records: 0 };
 }
 
-function isQueuedEnvelopeCompatible(
+function compatible(
   envelope: Record<string, unknown>,
   tables: ReadonlyMap<string, TableDef>,
 ): boolean {

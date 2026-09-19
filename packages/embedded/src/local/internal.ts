@@ -19,23 +19,25 @@ export function createLocalFacade<T extends Record<string, unknown>>(
 ): T {
   const facade: Record<string, unknown> = {};
   for (const [name, value] of Object.entries(exports)) {
-    facade[name] = isLocalFunction(value)
+    facade[name] = localFunction(value)
       ? immutableLocalReference(value, `${moduleId}:${name}`, graphHash)
       : value;
   }
   return Object.freeze(facade) as T;
 }
 
-export function isLocalFunction(value: unknown): value is Record<string, unknown> {
+/** Whether a module export is a function stamped for device-local placement. */
+export function localFunction(value: unknown): value is Record<string, unknown> {
   return (
     typeof value === "object" &&
     value !== null &&
-    (value as { __embeddedPlacement?: unknown }).__embeddedPlacement === "local"
+    "__embeddedPlacement" in value &&
+    value.__embeddedPlacement === "local"
   );
 }
 
 export function localReferenceName(value: unknown): string | undefined {
-  if (!isLocalFunction(value)) return undefined;
+  if (!localFunction(value)) return undefined;
   const name = value[EMBEDDED_LOCAL_REFERENCE];
   return typeof name === "string" ? name : undefined;
 }
@@ -78,7 +80,7 @@ export function stampLocal(
   const exports =
     typeof graphHashOrExports === "string" ? (maybeExports ?? {}) : graphHashOrExports;
   for (const [name, value] of Object.entries(exports)) {
-    if (!isLocalFunction(value)) continue;
+    if (!localFunction(value)) continue;
     const reference = `${moduleId}:${name}`;
     const existing = localReferenceName(value);
     if (existing !== undefined && Object.isFrozen(value)) {

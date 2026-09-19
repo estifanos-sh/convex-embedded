@@ -1,11 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import {
-  StaleTextBaseError,
-  assertTextBase,
-  isSpliceRangeError,
-  isStaleTextBaseError,
-} from "../../src/schema/field";
+import { StaleTextBaseError, assertTextBase, staleText } from "../../src/schema/field";
 import { base, diff } from "../../src/lib/text";
 import { createTextField, type TextFieldOptions } from "../../src/text";
 
@@ -80,20 +75,20 @@ describe("assertTextBase", () => {
     expect((thrown as Error).message).toContain(
       "docs.body changed since this edit was computed; rebase and retry",
     );
-    expect(isStaleTextBaseError(thrown)).toBe(true);
+    expect(staleText(thrown)).toBe(true);
   });
 
   test("is a no-op when base is undefined", async () => {
     await expect(assertTextBase("docs", "body", "hello", undefined)).resolves.toBeUndefined();
   });
 
-  test("predicates reject unrelated errors", () => {
-    expect(isStaleTextBaseError(new Error("nope"))).toBe(false);
-    expect(isStaleTextBaseError({ name: "ConvexEmbeddedStaleTextBaseError" })).toBe(true);
-    expect(
-      isSpliceRangeError(new Error("text.splice: change range is outside the current value")),
-    ).toBe(true);
-    expect(isSpliceRangeError(new StaleTextBaseError("x"))).toBe(false);
+  test("a stale text is a moved base or an outdated range, never an unrelated error", () => {
+    expect(staleText(new Error("nope"))).toBe(false);
+    expect(staleText({ name: "ConvexEmbeddedStaleTextBaseError" })).toBe(true);
+    expect(staleText(new Error("text.splice: change range is outside the current value"))).toBe(
+      true,
+    );
+    expect(staleText(new StaleTextBaseError("x"))).toBe(true);
   });
 });
 
@@ -139,8 +134,8 @@ describe("createTextField", () => {
     field.flush();
     await field.settle();
     expect(store.value).toBe("hello world");
-    expect(field.isDirty).toBe(false);
-    expect(field.isSettling).toBe(false);
+    expect(field.dirty).toBe(false);
+    expect(field.settling).toBe(false);
     field.close();
   });
 
@@ -152,7 +147,7 @@ describe("createTextField", () => {
     field.flush();
     await field.settle();
     expect(store.value).toBe("hello world");
-    expect(field.isDirty).toBe(false);
+    expect(field.dirty).toBe(false);
     field.close();
   });
 
@@ -165,8 +160,8 @@ describe("createTextField", () => {
 
     store.value = "external";
     field.adopt("external");
-    expect(field.isDirty).toBe(false);
-    expect(field.isSettling).toBe(false);
+    expect(field.dirty).toBe(false);
+    expect(field.settling).toBe(false);
 
     field.queue("external!");
     field.flush();
@@ -185,14 +180,14 @@ describe("createTextField", () => {
       maxLatencyMs: 160,
     });
     field.queue("hello world");
-    expect(field.isDirty).toBe(true);
+    expect(field.dirty).toBe(true);
 
     store.value = "hello there";
     field.adopt("hello there");
     field.flush();
     await field.settle();
     expect(store.value).toBe("hello world");
-    expect(field.isDirty).toBe(false);
+    expect(field.dirty).toBe(false);
     field.close();
   });
 
@@ -203,8 +198,8 @@ describe("createTextField", () => {
 
     store.value = stored;
 
-    expect(field.isDirty).toBe(false);
-    expect(field.isSettling).toBe(false);
+    expect(field.dirty).toBe(false);
+    expect(field.settling).toBe(false);
     field.flush();
     field.close();
     await new Promise<void>((resolve) => {
@@ -225,8 +220,8 @@ describe("createTextField", () => {
 
     expect(store.writes).toBe(0);
     expect(store.value).toBe("hello, said someone else");
-    expect(field.isDirty).toBe(false);
-    expect(field.isSettling).toBe(false);
+    expect(field.dirty).toBe(false);
+    expect(field.settling).toBe(false);
     field.close();
   });
 
@@ -235,13 +230,13 @@ describe("createTextField", () => {
     const field = fastField(store);
 
     field.queue("");
-    expect(field.isDirty).toBe(true);
+    expect(field.dirty).toBe(true);
     field.flush();
     await field.settle();
 
     expect(store.writes).toBe(1);
     expect(store.value).toBe("");
-    expect(field.isDirty).toBe(false);
+    expect(field.dirty).toBe(false);
     field.close();
   });
 
@@ -302,8 +297,8 @@ describe("createTextField", () => {
     });
     expect(store.writes).toBeGreaterThanOrEqual(2);
     expect(outcome.state).toBe("pending");
-    expect(field.isSettling).toBe(true);
-    expect(field.isDirty).toBe(true);
+    expect(field.settling).toBe(true);
+    expect(field.dirty).toBe(true);
 
     lagging = false;
     field.adopt("hello there");
@@ -311,8 +306,8 @@ describe("createTextField", () => {
 
     expect(store.value).toBe("hello world");
     expect(outcome.state).toBe("resolved");
-    expect(field.isDirty).toBe(false);
-    expect(field.isSettling).toBe(false);
+    expect(field.dirty).toBe(false);
+    expect(field.settling).toBe(false);
     field.close();
   });
 });
@@ -361,7 +356,7 @@ describe("text field convergence under a concurrent arrival", () => {
     await field.settle();
 
     expect(store.value).toBe("I wish I was happy");
-    expect(field.isDirty).toBe(false);
+    expect(field.dirty).toBe(false);
     field.close();
   });
 

@@ -25,7 +25,7 @@ export function assertReplicaId(replicaId: string): void {
   }
 }
 
-export function isReclaimable(
+export function reclaimable(
   mutation: MutationPosition,
   replica: ReplicaProgress | null | undefined,
 ): boolean {
@@ -48,7 +48,7 @@ export async function settlementsPrune(
     .take(limit);
   let deleted = 0;
   for (const candidate of candidates) {
-    if (isReclaimable(candidate, replica)) {
+    if (reclaimable(candidate, replica)) {
       await ctx.db.delete("mutations", candidate._id);
       deleted += 1;
     }

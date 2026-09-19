@@ -61,10 +61,12 @@ function collect(
   const shape = validator as ValidatorShape;
   const kind = shape.kind ?? shape.type;
   if (kind === undefined) {
-    if (!isObject(validator)) throw fault("a validator naming no kind", path);
-    if (isObject(value)) {
-      for (const [field, child] of Object.entries(validator)) {
-        collect(child, value[field], `${path}/${pointerPart(field)}`, references);
+    const fields = record(validator);
+    if (fields === undefined) throw fault("a validator naming no kind", path);
+    const object = record(value);
+    if (object !== undefined) {
+      for (const [field, child] of Object.entries(fields)) {
+        collect(child, object[field], `${path}/${pointerPart(field)}`, references);
       }
     }
     return;
@@ -79,9 +81,10 @@ function collect(
       return;
     }
     case "object": {
-      if (!isObject(value)) return;
+      const object = record(value);
+      if (object === undefined) return;
       for (const [field, child] of Object.entries(shape.fields ?? jsonFields(shape.value))) {
-        collect(child, value[field], `${path}/${pointerPart(field)}`, references);
+        collect(child, object[field], `${path}/${pointerPart(field)}`, references);
       }
       return;
     }
@@ -95,9 +98,10 @@ function collect(
       if (declaresId(shape.key ?? shape.keys, path)) {
         throw fault("a v.record whose keys are v.id, which no seam can translate", path);
       }
-      if (!isObject(value)) return;
+      const object = record(value);
+      if (object === undefined) return;
       const element = fieldType(shape.value ?? shape.values);
-      for (const [key, child] of Object.entries(value)) {
+      for (const [key, child] of Object.entries(object)) {
         collect(element, child, `${path}/${pointerPart(key)}`, references);
       }
       return;
@@ -132,18 +136,24 @@ function fault(what: string, path: string): Error {
 }
 
 function fieldType(descriptor: unknown): unknown {
-  return isObject(descriptor) && "fieldType" in descriptor ? descriptor.fieldType : descriptor;
+  const object = record(descriptor);
+  return object !== undefined && "fieldType" in object ? object.fieldType : descriptor;
 }
 
 function jsonFields(value: unknown): Record<string, unknown> {
-  if (!isObject(value)) return {};
   return Object.fromEntries(
-    Object.entries(value).map(([field, descriptor]) => [field, fieldType(descriptor)]),
+    Object.entries(record(value) ?? {}).map(([field, descriptor]) => [
+      field,
+      fieldType(descriptor),
+    ]),
   );
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
+/** A plain object's fields, or `undefined` for anything else. */
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
 }
 
 export function pointerPart(value: string): string {

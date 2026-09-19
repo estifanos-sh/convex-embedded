@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { isEmbeddedError } from "../../src/lib/error";
+import { embeddedError } from "../../src/lib/error";
 import { createSchedulerService } from "../../src/runtime/scheduler";
 import type { RuntimeCalls } from "../../src/runtime/service";
 import type { ScheduledFunctionKind } from "../../src/storage/types";
@@ -32,7 +32,7 @@ describe("local-only scheduled actions", () => {
     await scheduler.runAfter(0, "jobs:doWork").catch((error) => {
       thrown = error;
     });
-    expect(isEmbeddedError(thrown, "EMBEDDED_UNSUPPORTED")).toBe(true);
+    expect(embeddedError(thrown, "EMBEDDED_UNSUPPORTED")).toBe(thrown);
   });
 
   test("scheduling a mutation is always allowed", async () => {

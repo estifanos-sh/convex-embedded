@@ -107,13 +107,13 @@ void describe("collaborative title field", () => {
     field.queue("Mine");
     state.title = "Theirs";
     field.adopt(state.title);
-    assert.equal(field.isDirty, true);
+    assert.equal(field.dirty, true);
     field.flush();
     await field.settle();
 
     assert.equal(state.title, "Mine");
     assert.equal(splices(writes).length, 1);
-    assert.equal(field.isDirty, false);
+    assert.equal(field.dirty, false);
   });
 
   void it("surfaces a failed write instead of reporting the title as saved", async () => {

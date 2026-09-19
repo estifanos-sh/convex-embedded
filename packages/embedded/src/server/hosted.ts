@@ -16,6 +16,23 @@ import { assertReplicatedIndex, type EmbeddedSchemaPlacements } from "../schema/
 export type HostedReader = GenericDatabaseReader<GenericDataModel>;
 export type HostedQuery = QueryInitializer<GenericTableInfo>;
 
+const TO_REFERENCE_PATH: unique symbol = Symbol.for("toReferencePath");
+const COMPONENT_PREFIX = "_reference/childComponent/embedded/";
+
+/** The path a Convex function reference addresses, or `undefined` for anything else. */
+export function referencePath(reference: unknown): string | undefined {
+  if (typeof reference !== "object" || reference === null || !(TO_REFERENCE_PATH in reference))
+    return undefined;
+  const path = reference[TO_REFERENCE_PATH];
+  return typeof path === "string" ? path : undefined;
+}
+
+/** The path of a reference into the embedded component, or `undefined` for any other target. */
+export function componentPath(reference: unknown): string | undefined {
+  const path = referencePath(reference);
+  return path?.startsWith(COMPONENT_PREFIX) ? path : undefined;
+}
+
 /** A hosted row by its string id, or `null` when the id is not one of the table's. */
 export async function rowById(
   db: HostedReader,

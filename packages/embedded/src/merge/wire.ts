@@ -19,7 +19,7 @@ import type {
   SequenceEntry,
   TreeEntry,
 } from "./binding";
-import { CONTAINER_KINDS, type ContainerKind } from "./operation";
+import { containerKind, type ContainerKind } from "./operation";
 import { compareBytes } from "./identity";
 import { base64, unbase64 } from "../lib/base64";
 
@@ -218,8 +218,6 @@ function containerRef(input: {
     ? undefined
     : { id: { bytes: id.bytes, key: id.key }, kind };
 }
-const containerKind = (input: unknown): ContainerKind | undefined =>
-  CONTAINER_KINDS.find((kind) => kind === input);
 
 export function address<S>(input: Address<S>): Json {
   return {

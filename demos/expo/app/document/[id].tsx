@@ -108,7 +108,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     const watchSettle = useCallback(() => {
       const field = titleFieldRef.current;
       if (!field || settlingRef.current) return;
-      if (!field.isDirty && !field.isSettling) return;
+      if (!field.dirty && !field.settling) return;
       settlingRef.current = true;
       void field
         .settle()
@@ -146,7 +146,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
           return;
         }
         field.adopt(value.title);
-        if (field.isDirty) {
+        if (field.dirty) {
           watchSettle();
           return;
         }

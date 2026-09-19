@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { afterAll, describe, expect, test } from "bun:test";
 
 import { ConvexEmbeddedClient } from "../../src/bun";
-import { bunNativeTarget, isAbsoluteArtifactPath, loadBunNativeModule } from "../../src/bun/native";
+import { bunNativeTarget, absoluteArtifactPath, loadBunNativeModule } from "../../src/bun/native";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { validateStorageArtifact } from "../../src/storage/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
@@ -52,10 +52,12 @@ describe("Bun native artifact", () => {
   });
 
   test("accepts only an absolute .node override", () => {
-    expect(isAbsoluteArtifactPath("/opt/convex-embedded.node")).toBe(true);
-    expect(isAbsoluteArtifactPath("C:\\addons\\convex-embedded.node")).toBe(true);
-    expect(isAbsoluteArtifactPath("./convex-embedded.node")).toBe(false);
-    expect(isAbsoluteArtifactPath("/opt/convex-embedded.dylib")).toBe(false);
+    expect(absoluteArtifactPath("/opt/convex-embedded.node")).toBe("/opt/convex-embedded.node");
+    expect(absoluteArtifactPath("C:\\addons\\convex-embedded.node")).toBe(
+      "C:\\addons\\convex-embedded.node",
+    );
+    expect(absoluteArtifactPath("./convex-embedded.node")).toBe(undefined);
+    expect(absoluteArtifactPath("/opt/convex-embedded.dylib")).toBe(undefined);
   });
 
   test("refuses a module that does not speak the storage binding contract", () => {

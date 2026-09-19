@@ -23,6 +23,10 @@ import {
 import { decodeFrame, ROOT, scalarBytes, type DecodedFrame } from "../../merge/frame.js";
 
 export type MergeKind = "text" | "count" | "doc" | "set";
+const MERGE_KINDS: readonly MergeKind[] = ["text", "count", "doc", "set"];
+/** The merge kind a value names, or `undefined`. */
+const mergeKind = (value: unknown): MergeKind | undefined =>
+  MERGE_KINDS.find((kind) => kind === value);
 
 /** The clock a checkpoint was folded with, stored beside it as JSON bytes. */
 export function clockEncode(clock: ClockSnapshot): ArrayBuffer {
@@ -454,9 +458,9 @@ export class FieldEngine {
     } catch {
       return false;
     }
-    const kind = request.kind;
+    const kind = mergeKind(request.kind);
     const actor = typeof request.actorId === "string" ? actorFromId(request.actorId) : null;
-    if (!isKind(kind) || actor === null) return false;
+    if (kind === undefined || actor === null) return false;
     const declared = (request.intent ?? {}) as Intent;
 
     if (declared.op === "apply") {
@@ -749,6 +753,3 @@ const groupIdOf = (actor: Uint8Array, counter: bigint): Uint8Array => {
   new DataView(out.buffer).setBigUint64(ACTOR_BYTES, counter, false);
   return out;
 };
-
-const isKind = (value: unknown): value is MergeKind =>
-  value === "text" || value === "count" || value === "set" || value === "doc";

@@ -165,8 +165,8 @@ export const visibleOperationsFromGroups = (
 
   const located: Located[] = [];
   for (const group of reachable.values()) {
-    const isControl = group.operations.every((o) => o.type === "groupVisibilityAssign");
-    if (!isControl && controls.get(group.id)?.visible === false) continue;
+    const control = group.operations.every((o) => o.type === "groupVisibilityAssign");
+    if (!control && controls.get(group.id)?.visible === false) continue;
     for (const operation of group.operations) {
       if (operation.type === "groupVisibilityAssign") continue;
       located.push({ group, operation, priority: priorityOf(group, operation) });

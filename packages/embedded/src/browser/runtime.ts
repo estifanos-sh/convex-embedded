@@ -8,7 +8,7 @@ import type {
   EmbeddedRuntimeEvent,
   EmbeddedRuntimePhase,
 } from "../runtime/events";
-import { errorMessage, isRemoteDeploymentMismatch } from "../lib/error";
+import { errorMessage, remoteDeploymentMismatch } from "../lib/error";
 import { createRunner, type Runner } from "../runtime/runner";
 import { validateLocalSetup } from "../local/internal";
 import {
@@ -579,7 +579,7 @@ export class WorkerRemote {
   }
 
   private mismatch(error: unknown): boolean {
-    if (!isRemoteDeploymentMismatch(error)) return false;
+    if (!remoteDeploymentMismatch(error)) return false;
     this.host.emit?.(runtimeDegradation("deployment-mismatch", { error: errorMessage(error) }));
     return true;
   }

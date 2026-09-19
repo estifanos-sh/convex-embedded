@@ -35,7 +35,7 @@ import {
   type EmbeddedGeneratedIdentity,
   type EmbeddedGeneratedSchema,
 } from "./generated";
-import { isInside } from "./path";
+import { inside } from "./path";
 
 export {
   renderEmbeddedGenerated,
@@ -309,7 +309,7 @@ export async function generateEmbedded(
       return { bundle, path: bundle.generatedPath, source };
     }
   } catch (error) {
-    if (!isMissingFile(error)) throw error;
+    if (!missingFile(error)) throw error;
   }
   const temporary = `${bundle.generatedPath}.${process.pid}.tmp`;
   await writeFile(temporary, source, "utf8");
@@ -317,10 +317,8 @@ export async function generateEmbedded(
   return { bundle, path: bundle.generatedPath, source };
 }
 
-function isMissingFile(error: unknown): boolean {
-  return (
-    error instanceof Error && "code" in error && (error as NodeJS.ErrnoException).code === "ENOENT"
-  );
+function missingFile(error: unknown): boolean {
+  return error instanceof Error && "code" in error && error.code === "ENOENT";
 }
 
 async function createEmbeddedBundleInner(
@@ -339,13 +337,13 @@ async function createEmbeddedBundleInner(
           resolveInputPath(root, dir),
         );
   for (const [index, localDir] of localDirs.entries()) {
-    if (isInside(localDir, convexDir) || isInside(convexDir, localDir)) {
+    if (inside(localDir, convexDir) || inside(convexDir, localDir)) {
       throw new Error(
         `local function directory ${localDir} must live outside the Convex directory ${convexDir}`,
       );
     }
     for (const other of localDirs.slice(index + 1)) {
-      if (isInside(localDir, other) || isInside(other, localDir)) {
+      if (inside(localDir, other) || inside(other, localDir)) {
         throw new Error(`local function directories ${localDir} and ${other} must not overlap`);
       }
     }
@@ -392,7 +390,7 @@ async function createEmbeddedBundleInner(
         continue;
       }
       const checked = target === undefined ? undefined : path.normalize(target);
-      if (checked !== undefined && localDirs.some((dir) => isInside(checked, dir))) {
+      if (checked !== undefined && localDirs.some((dir) => inside(checked, dir))) {
         throw new Error(
           `Convex module ${file} must not import device-only module ${target}; device-only code never deploys`,
         );
@@ -661,13 +659,13 @@ function readLocalSetupBindings(source: string): Set<string> {
       if (equals === -1) continue;
       const name = declarator.slice(0, equals).trim();
       if (!IDENTIFIER.test(name)) continue;
-      if (isLocalInternalAction(declarator.slice(equals + 1))) bindings.add(name);
+      if (localInternalAction(declarator.slice(equals + 1))) bindings.add(name);
     }
   }
   return bindings;
 }
 
-function isLocalInternalAction(expression: string): boolean {
+function localInternalAction(expression: string): boolean {
   const marker = ".internalAction";
   const markerIndex = expression.indexOf(marker);
   if (markerIndex === -1 || !/\.\s*internalAction\s*\(/.test(expression)) return false;
@@ -744,7 +742,7 @@ async function readDeviceImportGraph(options: {
     for (const match of source.matchAll(STATIC_IMPORT)) {
       const specifier = match[2];
       if (!specifier) continue;
-      if (isGeneratedImport(file, specifier, generatedPath)) continue;
+      if (generatedImport(file, specifier, generatedPath)) continue;
       const target = await resolveProjectImport(file, specifier, resolver);
       if (target === undefined) continue;
       if (target === generatedPath) continue;
@@ -753,7 +751,7 @@ async function readDeviceImportGraph(options: {
         const targetSource = await readProjectSource(target, sources);
         if (hasUseNodeDirective(targetSource)) {
           placement = "node";
-        } else if (isInside(target, convexDir)) {
+        } else if (inside(target, convexDir)) {
           const moduleId = posixPath(path.relative(root, target)).replace(/\.[^.]+$/, "");
           const registrations = readCanonicalRegistrations(moduleId, target, targetSource);
           const placements = new Set(Object.values(registrations).map((entry) => entry.placement));
@@ -777,7 +775,7 @@ async function readDeviceImportGraph(options: {
   await visit(entry);
 }
 
-function isGeneratedImport(importer: string, specifier: string, generatedPath: string): boolean {
+function generatedImport(importer: string, specifier: string, generatedPath: string): boolean {
   if (!specifier.startsWith(".") && !path.isAbsolute(specifier)) return false;
   const base = path.resolve(path.dirname(importer), specifier);
   if (base === generatedPath) return true;
@@ -812,27 +810,35 @@ async function assertGeneratedFile(
       `Generated Embedded contract at ${file} has an invalid identity; regenerate it with your configured @estifanos-sh/convex-embedded bundler adapter.`,
     );
   }
-  if (!isGeneratedIdentity(identity)) {
+  const generated = generatedIdentity(identity);
+  if (generated === undefined) {
     throw new Error(
       `Generated Embedded contract at ${file} has an invalid identity; regenerate it with your configured @estifanos-sh/convex-embedded bundler adapter.`,
     );
   }
-  if (identity.schemaSourceHash !== expected.schemaSourceHash) {
+  if (generated.schemaSourceHash !== expected.schemaSourceHash) {
     throw new Error(
       `Generated Embedded contract at ${file} is stale for the current schema source; regenerate it with your configured @estifanos-sh/convex-embedded bundler adapter.`,
     );
   }
-  if (identity.manifestHash !== expected.manifestHash) {
+  if (generated.manifestHash !== expected.manifestHash) {
     throw new Error(
       `Generated Embedded contract at ${file} is stale for the current function manifest; regenerate it with your configured @estifanos-sh/convex-embedded bundler adapter.`,
     );
   }
 }
 
-function isGeneratedIdentity(value: unknown): value is EmbeddedGeneratedIdentity {
-  if (typeof value !== "object" || value === null) return false;
-  const identity = value as Record<string, unknown>;
-  return typeof identity.manifestHash === "string" && typeof identity.schemaSourceHash === "string";
+/** The identity a generated contract carries, or `undefined` when its shape is not one. */
+function generatedIdentity(value: unknown): EmbeddedGeneratedIdentity | undefined {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("manifestHash" in value && "schemaSourceHash" in value) ||
+    typeof value.manifestHash !== "string" ||
+    typeof value.schemaSourceHash !== "string"
+  )
+    return undefined;
+  return { manifestHash: value.manifestHash, schemaSourceHash: value.schemaSourceHash };
 }
 
 const CANONICAL_REGISTRATION =
@@ -1045,16 +1051,16 @@ async function resolveReexportTarget(
   file: string,
   specifier: string,
 ): Promise<string | undefined> {
-  const inside = isInside(file, graph.convexDir);
+  const convex = inside(file, graph.convexDir);
   let target: string | undefined;
   try {
     target = await resolveProjectImport(file, specifier, graph.resolver);
   } catch (error) {
-    if (!inside) return undefined;
+    if (!convex) return undefined;
     throw error;
   }
   if (target === undefined) {
-    if (!inside) return undefined;
+    if (!convex) return undefined;
     throw new Error(
       `Convex module ${toModuleId(graph.convexDir, file)} in ${file} re-exports from package specifier ${JSON.stringify(
         specifier,
@@ -1062,7 +1068,7 @@ async function resolveReexportTarget(
     );
   }
   const resolved = path.normalize(target);
-  if (isInside(resolved, graph.convexDir)) {
+  if (inside(resolved, graph.convexDir)) {
     const targetSource = await readProjectSource(resolved, graph.sources);
     if (hasUseNodeDirective(targetSource)) {
       throw new Error(
@@ -1076,7 +1082,7 @@ async function resolveReexportTarget(
 async function readModuleNode(graph: ModuleGraph, file: string): Promise<ModuleNode> {
   const node: ModuleNode = { entries: {}, named: [], namespaces: [], own: new Map(), stars: [] };
   const owned = graph.modules.has(file);
-  if (!owned && isInside(file, graph.convexDir)) return node;
+  if (!owned && inside(file, graph.convexDir)) return node;
   const source = await readProjectSource(file, graph.sources);
   node.entries = owned
     ? readCanonicalRegistrations(toModuleId(graph.convexDir, file), file, source)
@@ -1308,7 +1314,7 @@ async function listSourceFiles(root: string): Promise<string[]> {
       }
       if (!entry.isFile()) return [] as string[];
       if (!SOURCE_EXTENSIONS.test(entry.name)) return [] as string[];
-      if (isDeclarationFile(entry.name)) return [] as string[];
+      if (/\.d\.(?:ts|mts|cts)$/.test(entry.name)) return [] as string[];
       return [next];
     }),
   );
@@ -1335,10 +1341,6 @@ async function assertEmbeddedEntrypoint(embeddedPath: string): Promise<void> {
   throw new Error(
     `Could not find Convex embedded entrypoint at ${embeddedPath}. Create convex/embedded.ts and export pull and push.`,
   );
-}
-
-function isDeclarationFile(name: string): boolean {
-  return /\.d\.(?:ts|mts|cts)$/.test(name);
 }
 
 async function createProjectResolver(root: string): Promise<ProjectResolver> {

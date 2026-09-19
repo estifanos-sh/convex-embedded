@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { isReclaimable } from "../../src/component/settlement";
+import { reclaimable } from "../../src/component/settlement";
 import { namespaceBatch, namespaceStore } from "../../src/runtime/components";
 import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
 import type { ScheduledJob, WriteBatch } from "../../src/storage/types";
@@ -61,15 +61,15 @@ describe("namespaceStore", () => {
 
 describe("settlement retention", () => {
   test("requires the matching replica watermark without a hosted bypass", () => {
-    expect(isReclaimable({ replicaId: "hosted", commitSeq: 3n }, undefined)).toBe(false);
+    expect(reclaimable({ replicaId: "hosted", commitSeq: 3n }, undefined)).toBe(false);
     expect(
-      isReclaimable(
+      reclaimable(
         { replicaId: "replica-a", commitSeq: 3n },
         { replicaId: "replica-b", consumedSeq: 9n },
       ),
     ).toBe(false);
     expect(
-      isReclaimable(
+      reclaimable(
         { replicaId: "replica-a", commitSeq: 3n },
         { replicaId: "replica-a", consumedSeq: 3n },
       ),

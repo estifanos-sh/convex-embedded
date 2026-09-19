@@ -1,8 +1,10 @@
 import { assertReplicaId } from "../component/settlement";
 import type { EmbeddedQueryBuilder } from "./query";
 import {
+  componentPath,
   ProjectedQuery,
   ProjectedTable,
+  referencePath,
   rowById,
   tableOf,
   type HostedReader,
@@ -107,7 +109,6 @@ import {
   replicatedMergeRow,
   schemaMergeFields,
   invokeQueryCapture,
-  isEmbeddedComponentReference,
   projectComponentQueryResult,
   projectRevision,
   type FunctionManifest,
@@ -872,7 +873,7 @@ class RevisionCapture {
       );
     }
     if (operation === undefined) {
-      if (!isEmbeddedComponentReference(ref)) {
+      if (componentPath(ref) === undefined) {
         assertReplicatedReference(this.manifest, ref, "mutation");
         throw new Error(
           "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
@@ -981,14 +982,6 @@ class RevisionCapture {
     }
     return checkpoint.snapshots;
   }
-}
-
-const TO_REFERENCE_PATH = Symbol.for("toReferencePath");
-
-function referencePath(ref: unknown): string | undefined {
-  if (typeof ref !== "object" || ref === null) return undefined;
-  const path = (ref as Record<PropertyKey, unknown>)[TO_REFERENCE_PATH];
-  return typeof path === "string" ? path : undefined;
 }
 
 function revisionExpectation(args: Record<string, unknown>): RevisionExpectation {
@@ -1457,17 +1450,19 @@ function buildPush(
           if (Object.hasOwn(args.args, REPLAY_FIELD)) {
             throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
           }
-          const result = await ctx.runMutation(target, {
-            ...(args.args as Record<string, unknown>),
-            [REPLAY_FIELD]: envelope,
-          });
-          if (!isEmbeddedReplayResult(result)) {
+          const settlement = replayedSettlement(
+            await ctx.runMutation(target, {
+              ...(args.args as Record<string, unknown>),
+              [REPLAY_FIELD]: envelope,
+            }),
+          );
+          if (settlement === undefined) {
             throw new ConvexError({
               code: "EMBEDDED_INELIGIBLE_FUNCTION",
               message: "Only mutations created by defineEmbedded can be replayed.",
             });
           }
-          return withCarriedEffectRows(args.merge, result.settlement);
+          return withCarriedEffectRows(args.merge, settlement);
         } catch (error) {
           const duplicate = duplicateSettlement(error);
           if (duplicate !== null) {
@@ -2252,11 +2247,12 @@ function replicatedMutationQuery<DataModel extends GenericDataModel>(
   manifest?: FunctionManifest,
 ): GenericMutationCtx<DataModel>["runQuery"] {
   return (async (reference: FunctionReference<"query">, args: Record<string, unknown>) => {
-    if (isEmbeddedComponentReference(reference)) {
+    const component = componentPath(reference);
+    if (component !== undefined) {
       return projectComponentQueryResult(
         placements,
         tableNames,
-        reference,
+        component,
         await ctx.runQuery(reference, args),
       );
     }
@@ -2272,7 +2268,7 @@ function replicatedMutationCall<DataModel extends GenericDataModel>(
   manifest?: FunctionManifest,
 ): GenericMutationCtx<DataModel>["runMutation"] {
   return (async (reference: FunctionReference<"mutation">, args: Record<string, unknown>) => {
-    if (!isEmbeddedComponentReference(reference)) {
+    if (componentPath(reference) === undefined) {
       assertReplicatedReference(manifest, reference, "mutation");
       throw new Error(
         "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
@@ -2328,11 +2324,11 @@ class EffectCursor {
     private readonly effects: MergeEffect[],
     private readonly mergeFields: Map<string, Map<string, MergeKind>>,
   ) {
-    const boundary = effects.findIndex((effect) => !isInitializeEffect(effect));
+    const boundary = effects.findIndex((effect) => effect.intent.op !== "initialize");
     const split = boundary === -1 ? effects.length : boundary;
     this.initializerEffects = effects.slice(0, split);
     this.intentEffects = effects.slice(split);
-    if (this.intentEffects.some(isInitializeEffect)) {
+    if (this.intentEffects.some((effect) => effect.intent.op === "initialize")) {
       throw new ConvexError({
         code: "EMBEDDED_MERGE_EFFECT",
         message: "merge seed initializers must precede every operation effect.",
@@ -2568,10 +2564,6 @@ class EffectCursor {
       },
     });
   }
-}
-
-function isInitializeEffect(effect: MergeEffect): boolean {
-  return effect.intent.op === "initialize";
 }
 
 function bytesEqual(left: ArrayBuffer, right: ArrayBuffer): boolean {
@@ -2889,16 +2881,18 @@ function replayFailureData(data: Record<string, unknown>): {
   return { code, targets, ...(typeof data.reason === "string" ? { reason: data.reason } : {}) };
 }
 
-function isEmbeddedReplayResult(
-  value: unknown,
-): value is { kind: "embeddedReplay"; settlement: Settlement } {
-  return (
-    value !== null &&
-    typeof value === "object" &&
-    !Array.isArray(value) &&
-    (value as Record<string, unknown>).kind === "embeddedReplay" &&
-    typeof (value as Record<string, unknown>).settlement === "object"
-  );
+/** The settlement a replayed target returned, or `undefined` when the target was not embedded. */
+function replayedSettlement(value: unknown): Settlement | undefined {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    !("kind" in value && "settlement" in value) ||
+    value.kind !== "embeddedReplay" ||
+    typeof value.settlement !== "object" ||
+    value.settlement === null
+  )
+    return undefined;
+  return value.settlement as Settlement;
 }
 
 function uniqueTargets(

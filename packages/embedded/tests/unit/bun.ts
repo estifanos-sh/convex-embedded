@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { bunNativeTarget, isAbsoluteArtifactPath } from "../../src/bun/native";
+import { bunNativeTarget, absoluteArtifactPath } from "../../src/bun/native";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { validateStorageArtifact } from "../../src/storage/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
@@ -19,11 +19,13 @@ describe("Bun native artifact targets", () => {
   });
 
   test("accepts only an absolute .node override", () => {
-    expect(isAbsoluteArtifactPath("/opt/convex-embedded.node")).toBe(true);
-    expect(isAbsoluteArtifactPath("C:\\addons\\convex-embedded.node")).toBe(true);
-    expect(isAbsoluteArtifactPath("./convex-embedded.node")).toBe(false);
-    expect(isAbsoluteArtifactPath("dist/native/convex-embedded.node")).toBe(false);
-    expect(isAbsoluteArtifactPath("/opt/convex-embedded.dylib")).toBe(false);
+    expect(absoluteArtifactPath("/opt/convex-embedded.node")).toBe("/opt/convex-embedded.node");
+    expect(absoluteArtifactPath("C:\\addons\\convex-embedded.node")).toBe(
+      "C:\\addons\\convex-embedded.node",
+    );
+    expect(absoluteArtifactPath("./convex-embedded.node")).toBeUndefined();
+    expect(absoluteArtifactPath("dist/native/convex-embedded.node")).toBeUndefined();
+    expect(absoluteArtifactPath("/opt/convex-embedded.dylib")).toBeUndefined();
   });
 });
 

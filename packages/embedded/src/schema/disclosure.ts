@@ -97,7 +97,7 @@ function guardObject(
       return Reflect.ownKeys(target).filter((property) => {
         if (typeof property !== "string") return true;
         const childPath = path === "" ? property : `${path}.${property}`;
-        return !isHidden(childPath, mergeFields, selectedFields);
+        return !hidden(childPath, mergeFields, selectedFields);
       });
     },
     getOwnPropertyDescriptor(target, property) {
@@ -128,12 +128,12 @@ function assertAllowed(
   mergeFields: ReadonlySet<string>,
   selectedFields: ReadonlySet<string>,
 ): void {
-  if (isHidden(path, mergeFields, selectedFields)) {
+  if (hidden(path, mergeFields, selectedFields)) {
     throw new Error(`merge field ${table}.${path} was not disclosed to this query.`);
   }
 }
 
-function isHidden(
+function hidden(
   path: string,
   mergeFields: ReadonlySet<string>,
   selectedFields: ReadonlySet<string>,

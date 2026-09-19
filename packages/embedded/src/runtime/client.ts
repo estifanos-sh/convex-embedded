@@ -29,8 +29,8 @@ import type {
   LocalMutation,
   LocalQuery,
 } from "../local/types";
-import { isLocalFunction, localGraphHash, localReferenceName } from "../local/internal";
-import { isRemoteDeploymentMismatch } from "../lib/error";
+import { localFunction, localGraphHash, localReferenceName } from "../local/internal";
+import { remoteDeploymentMismatch } from "../lib/error";
 import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
 import { toEmbeddedMutationSettlement, type EmbeddedMutationSettlement } from "./settlement";
 export type {
@@ -973,7 +973,7 @@ export class EmbeddedClient {
             },
             (event) => this.emitDiagnostic(event),
             (settlements) => this.publishMutationSettlements(settlements),
-            { terminal: isRemoteDeploymentMismatch },
+            { terminal: remoteDeploymentMismatch },
           ).stop;
         };
         const attemptRemoteStart = async (): Promise<void> => {
@@ -992,7 +992,7 @@ export class EmbeddedClient {
             });
             await remote.close().catch(() => undefined);
             if (this.closed || remoteRetryTimer !== undefined) return;
-            if (isRemoteDeploymentMismatch(error)) return;
+            if (remoteDeploymentMismatch(error)) return;
             const delay = Math.min(
               REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
               REMOTE_REPLICATE_ERROR_DELAY_MS * 2 ** remoteStartAttempt++,
@@ -1578,7 +1578,7 @@ function toArgs(args: Record<string, Value> | undefined): Record<string, unknown
 }
 
 function referenceKey(ref: FunctionReference<FunctionKind> | LocalFunction): string {
-  if (!isLocalFunction(ref)) return functionName(ref);
+  if (!localFunction(ref)) return functionName(ref);
   const name = localReferenceName(ref);
   if (name !== undefined) return name;
   let key = localWatchKeys.get(ref as object);
@@ -1597,7 +1597,7 @@ function toReference(
   ref: FunctionReference<FunctionKind> | LocalFunction,
   localConfigured: boolean,
 ): RuntimeReference {
-  if (!isLocalFunction(ref)) return ref;
+  if (!localFunction(ref)) return ref;
   const name = localReferenceName(ref);
   if (name === undefined) {
     throw new Error(
@@ -1611,7 +1611,7 @@ function toReference(
 
 function setupIdentity(setup: LocalSetupAction | undefined): string {
   if (setup === undefined) return "none";
-  if (!isLocalFunction(setup) || setup.kind !== "action" || setup.visibility !== "internal") {
+  if (!localFunction(setup) || setup.kind !== "action" || setup.visibility !== "internal") {
     throw new TypeError("client.open() accepts only a stamped internal local action.");
   }
   const definition: Record<string, unknown> = setup;

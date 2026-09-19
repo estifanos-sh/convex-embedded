@@ -1,4 +1,4 @@
-import { isSpliceRangeError, isStaleTextBaseError } from "./schema/field";
+import { staleText } from "./schema/field";
 import { getScheduler } from "./lib/time";
 import { base, diff } from "./lib/text";
 
@@ -40,9 +40,9 @@ export interface TextFieldWriter {
   /** Replaces the known authoritative base without scheduling a write. */
   adopt(authoritative: string): void;
   /** Whether the desired text differs from the last authoritative value. */
-  readonly isDirty: boolean;
+  readonly dirty: boolean;
   /** Whether a persistence request is currently in flight or scheduled. */
-  readonly isSettling: boolean;
+  readonly settling: boolean;
 }
 
 const DEFAULT_DELAY_MS = 40;
@@ -122,7 +122,7 @@ export function createTextField<R>(options: TextFieldOptions<R>): TextFieldWrite
   }
 
   function handleError(error: unknown): void {
-    if (isStaleTextBaseError(error) || isSpliceRangeError(error)) return;
+    if (staleText(error)) return;
     errored = true;
     lastError = error instanceof Error ? error : new Error(String(error));
     notifySettled();
@@ -239,10 +239,10 @@ export function createTextField<R>(options: TextFieldOptions<R>): TextFieldWrite
     settle,
     close,
     adopt,
-    get isDirty(): boolean {
+    get dirty(): boolean {
       return desired !== baseline;
     },
-    get isSettling(): boolean {
+    get settling(): boolean {
       return (
         inFlight !== null ||
         cancelTrailing !== undefined ||

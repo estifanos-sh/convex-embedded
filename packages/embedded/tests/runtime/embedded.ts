@@ -1869,7 +1869,7 @@ describe("runtime", () => {
       await field.settle();
 
       expect(writes).toBe(1);
-      expect(field.isDirty).toBe(false);
+      expect(field.dirty).toBe(false);
       expect(await readBody()).toBe(desired);
       field.close();
     },
@@ -1918,7 +1918,7 @@ describe("runtime", () => {
       await field.settle();
 
       expect(writes).toBe(2);
-      expect(field.isDirty).toBe(false);
+      expect(field.dirty).toBe(false);
       expect(await readBody()).toBe(desired);
       field.close();
     },

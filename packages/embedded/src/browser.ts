@@ -11,7 +11,7 @@ export {
   EMBEDDED_ERROR_CODES,
   EMBEDDED_SETTLEMENT_CODES,
   EmbeddedError,
-  isEmbeddedError,
+  embeddedError,
 } from "./lib/error";
 export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "./lib/error";
 export type {
