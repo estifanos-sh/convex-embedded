@@ -9,12 +9,12 @@ use super::{
     text_value, validate_ident, ArchiveServerIds, AuthoritativeApplyResult, AuthoritativeRow,
     BTreeMap, ColValue, CommitOptions, CommitResult, CommitSource, ControlFlow, DeleteIn, Digest,
     EmbeddedStore, FxHashSet, IdMapping, IdMappingContent, MembershipRange, MergeChangeField,
-    OriginKind, ProjectionRemoteIdMapping, RecordOrder, RemoteMember, RemotePageWrite,
-    RemotePageWriteResult, RemotePending, RemoteSeedRecord, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry, RowChange, RowChangeOp,
-    RowHead, Sha256, StorageError, SubscriptionStateDigest, Value, WriteBatch,
-    REMOTE_CURSOR_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END,
-    REMOTE_SEED_MIN_BATCH, REMOTE_SEED_PARAMETER_BUDGET,
+    OriginKind, PendingLocalEdit, ProjectionRemoteIdMapping, RecordOrder, RemoteMember,
+    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSeedRecord,
+    RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult, ResultEntry,
+    RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionStateDigest, TableDef,
+    Value, WriteBatch, REMOTE_CURSOR_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX,
+    REMOTE_PUSH_ENVELOPE_PREFIX_END, REMOTE_SEED_MIN_BATCH, REMOTE_SEED_PARAMETER_BUDGET,
 };
 
 impl EmbeddedStore {
@@ -1037,7 +1037,6 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(super) fn remote_doc_page_write_unlocked(
         &self,
         records: &[AuthoritativeRow],
@@ -1049,7 +1048,6 @@ impl EmbeddedStore {
         let mut reroots = Vec::new();
         let mut archived_current_local_ids = FxHashSet::default();
         for record in records {
-            let table = self.def(&record.table)?;
             let mapping = self.projection_map_remote_id_unlocked(
                 &record.table,
                 &record.server_document_id,
@@ -1061,7 +1059,7 @@ impl EmbeddedStore {
             for stale_id in &stale_document_ids {
                 self.detach_stale_projection_document_unlocked(record, stale_id, &mut reroots)?;
             }
-            let existing_projection = self.remote_doc_read_unlocked(&record.table, &local_id)?;
+            let existing = self.remote_doc_read_unlocked(&record.table, &local_id)?;
             let dirty_current = self.read_pending_local_edit_unlocked(&record.table, &local_id)?;
             let remote_matches_dirty_base = dirty_current.as_ref().is_some_and(|dirty| {
                 dirty.base_projection_hash.as_deref() == Some(record.plain_hash.as_str())
@@ -1069,7 +1067,7 @@ impl EmbeddedStore {
             let order = if remote_matches_dirty_base {
                 RecordOrder::Stale
             } else {
-                record_order(record, existing_projection.as_ref())
+                record_order(record, existing.as_ref())
             };
             let order = if matches!(order, RecordOrder::Known)
                 && record.row.is_some()
@@ -1080,185 +1078,112 @@ impl EmbeddedStore {
                 order
             };
             match order {
-                RecordOrder::Stale => {
-                    if let Some(commit) = self
-                        .delete_stale_projection_rows_unlocked(&record.table, &stale_document_ids)?
-                    {
-                        committed.push(commit);
-                    }
-                    continue;
-                }
+                RecordOrder::Stale => {}
                 RecordOrder::Known => {
-                    let head = RowHead {
-                        current_rev_id: existing_projection.as_ref().map_or_else(
-                            || "main".to_owned(),
-                            |state| state.current_rev_id.clone(),
-                        ),
-                        server_base: Some(record.plain_hash.clone()),
-                        server_row: record.row.clone(),
-                        current_node_id: record.current_node_id.clone(),
-                        current_root_id: record.current_root_id.clone(),
-                        local_document_id: local_id.clone(),
-                        projection_hash: record.projection_hash.clone(),
-                        server_document_id: record.server_document_id.clone(),
-                        table: record.table.clone(),
-                        updated_time: record.received_time,
-                        logical_clock: projection_logical_clock(
-                            record,
-                            existing_projection.as_ref(),
-                        ),
-                    };
-                    self.remote_doc_write_unlocked(&head)?;
-                    self.origin_remote_projection_write_unlocked(&head)?;
+                    let current_rev_id = existing
+                        .as_ref()
+                        .map_or_else(|| "main".to_owned(), |state| state.current_rev_id.clone());
+                    self.write_projection_head(
+                        record,
+                        &local_id,
+                        existing.as_ref(),
+                        current_rev_id,
+                    )?;
                     self.clear_current_rev_unlocked(&record.table, &local_id)?;
-                    if let Some(commit) = self
-                        .delete_stale_projection_rows_unlocked(&record.table, &stale_document_ids)?
+                }
+                RecordOrder::Adopt => {
+                    if let Some(dirty) = dirty_current
+                        .filter(|_| archived_current_local_ids.insert(local_id.clone()))
                     {
-                        committed.push(commit);
+                        self.archive_dirty_projection(record, &local_id, dirty, &mut reroots)?;
                     }
+                    let table = self.def(&record.table)?;
+                    committed.push(self.commit_unlocked(
+                        &adopt_batch(&table, record, &local_id, &stale_document_ids)?,
+                        &CommitOptions {
+                            source: CommitSource::Remote,
+                            ..CommitOptions::default()
+                        },
+                    )?);
+                    if record.row.is_none() {
+                        self.rev_delete_current_unlocked(&record.table, &local_id)?;
+                    }
+                    self.write_projection_head(
+                        record,
+                        &local_id,
+                        existing.as_ref(),
+                        "main".to_owned(),
+                    )?;
+                    self.clear_current_rev_unlocked(&record.table, &local_id)?;
                     continue;
                 }
-                RecordOrder::Adopt => {}
             }
-            let batch = match &record.row {
-                Some(row) => WriteBatch {
-                    doc_writes: vec![remote_doc_encode(
-                        &table,
-                        &local_id,
-                        row,
-                        record.received_time,
-                    )?],
-                    local_field_writes: vec![],
-                    local_field_deletes: vec![],
-                    merge_ops: vec![],
-                    merge_restores: vec![],
-                    fresh_ids: vec![],
-                    data_only_ids: vec![],
-                    commit_ts_doc_writes: vec![],
-                    commit_ts_local_field_writes: vec![],
-                    schedules: vec![],
-                    id_mappings: vec![IdMapping {
-                        created_time: record.received_time,
-                        local_id: local_id.clone(),
-                        mapping: IdMappingContent::Mapped {
-                            convex_id: record.server_document_id.clone(),
-                        },
-                        table: record.table.clone(),
-                        updated_time: record.received_time,
-                    }],
-                    deletes: stale_document_ids
-                        .iter()
-                        .map(|id| crate::types::DeleteIn {
-                            id: id.clone(),
-                            table: record.table.clone(),
-                        })
-                        .collect(),
-                },
-                None => WriteBatch {
-                    doc_writes: Vec::new(),
-                    local_field_writes: vec![],
-                    local_field_deletes: vec![],
-                    merge_ops: vec![],
-                    merge_restores: vec![],
-                    fresh_ids: vec![],
-                    data_only_ids: vec![],
-                    commit_ts_doc_writes: vec![],
-                    commit_ts_local_field_writes: vec![],
-                    schedules: vec![],
-                    id_mappings: vec![IdMapping {
-                        created_time: record.received_time,
-                        local_id: local_id.clone(),
-                        mapping: IdMappingContent::Deleted {
-                            convex_id: Some(record.server_document_id.clone()),
-                        },
-                        table: record.table.clone(),
-                        updated_time: record.received_time,
-                    }],
-                    deletes: std::iter::once(local_id.clone())
-                        .chain(stale_document_ids.iter().cloned())
-                        .collect::<FxHashSet<_>>()
-                        .into_iter()
-                        .map(|id| crate::types::DeleteIn {
-                            id,
-                            table: record.table.clone(),
-                        })
-                        .collect(),
-                },
-            };
-            if let Some(dirty) =
-                dirty_current.filter(|_| archived_current_local_ids.insert(local_id.clone()))
+            if let Some(commit) =
+                self.delete_stale_projection_rows_unlocked(&record.table, &stale_document_ids)?
             {
-                self.materialize_dirty_head_for_row_unlocked(&record.table, &local_id)?;
-                let base_root_id = dirty
-                    .base_root_id
-                    .or_else(|| record.current_root_id.clone());
-                let base_node_id = dirty.base_node_id;
-                if let Some(archived_rev_id) = self.archive_current_rev_unlocked(
-                    &record.table,
-                    &local_id,
-                    ArchiveServerIds {
-                        server_rev_id: None,
-                        server_root_id: None,
-                        server_node_id: None,
-                        base_root_id: base_root_id.clone(),
-                        base_node_id: base_node_id.clone(),
-                    },
-                    record.received_time,
-                )? {
-                    reroots.push(crate::types::RetainedRevision {
-                        table: record.table.clone(),
-                        local_document_id: local_id.clone(),
-                        archived_rev_id,
-                        server_rev_id: None,
-                    });
-                }
-                self.clear_pending_row_unlocked(&record.table, &local_id)?;
+                committed.push(commit);
             }
-            let commit = self.commit_unlocked(
-                &batch,
-                &CommitOptions {
-                    source: CommitSource::Remote,
-                    ..CommitOptions::default()
-                },
-            )?;
-            if record.row.is_some() {
-                let head = RowHead {
-                    current_rev_id: "main".to_owned(),
-                    server_base: Some(record.plain_hash.clone()),
-                    server_row: record.row.clone(),
-                    current_node_id: record.current_node_id.clone(),
-                    current_root_id: record.current_root_id.clone(),
-                    local_document_id: local_id.clone(),
-                    projection_hash: record.projection_hash.clone(),
-                    server_document_id: record.server_document_id.clone(),
-                    table: record.table.clone(),
-                    updated_time: record.received_time,
-                    logical_clock: projection_logical_clock(record, existing_projection.as_ref()),
-                };
-                self.remote_doc_write_unlocked(&head)?;
-                self.origin_remote_projection_write_unlocked(&head)?;
-            } else {
-                self.rev_delete_current_unlocked(&record.table, &local_id)?;
-                let head = RowHead {
-                    current_rev_id: "main".to_owned(),
-                    server_base: Some(record.plain_hash.clone()),
-                    server_row: None,
-                    current_node_id: record.current_node_id.clone(),
-                    current_root_id: record.current_root_id.clone(),
-                    local_document_id: local_id.clone(),
-                    projection_hash: record.projection_hash.clone(),
-                    server_document_id: record.server_document_id.clone(),
-                    table: record.table.clone(),
-                    updated_time: record.received_time,
-                    logical_clock: projection_logical_clock(record, existing_projection.as_ref()),
-                };
-                self.remote_doc_write_unlocked(&head)?;
-                self.origin_remote_projection_write_unlocked(&head)?;
-            }
-            self.clear_current_rev_unlocked(&record.table, &local_id)?;
-            committed.push(commit);
         }
         Ok(AuthoritativeApplyResult { committed, reroots })
+    }
+
+    fn write_projection_head(
+        &self,
+        record: &AuthoritativeRow,
+        local_id: &str,
+        existing: Option<&RowHead>,
+        current_rev_id: String,
+    ) -> Result<(), StorageError> {
+        let head = RowHead {
+            current_rev_id,
+            server_base: Some(record.plain_hash.clone()),
+            server_row: record.row.clone(),
+            current_node_id: record.current_node_id.clone(),
+            current_root_id: record.current_root_id.clone(),
+            local_document_id: local_id.to_owned(),
+            projection_hash: record.projection_hash.clone(),
+            server_document_id: record.server_document_id.clone(),
+            table: record.table.clone(),
+            updated_time: record.received_time,
+            logical_clock: projection_logical_clock(record, existing),
+        };
+        self.remote_doc_write_unlocked(&head)?;
+        self.origin_remote_projection_write_unlocked(&head)
+    }
+
+    // A dirty local edit under an adopted authoritative row is archived as a retained revision so
+    // the server can settle it; its pending mark clears with it.
+    fn archive_dirty_projection(
+        &self,
+        record: &AuthoritativeRow,
+        local_id: &str,
+        dirty: PendingLocalEdit,
+        reroots: &mut Vec<crate::types::RetainedRevision>,
+    ) -> Result<(), StorageError> {
+        self.materialize_dirty_head_for_row_unlocked(&record.table, local_id)?;
+        let base_root_id = dirty
+            .base_root_id
+            .or_else(|| record.current_root_id.clone());
+        if let Some(archived_rev_id) = self.archive_current_rev_unlocked(
+            &record.table,
+            local_id,
+            ArchiveServerIds {
+                server_rev_id: None,
+                server_root_id: None,
+                server_node_id: None,
+                base_root_id,
+                base_node_id: dirty.base_node_id,
+            },
+            record.received_time,
+        )? {
+            reroots.push(crate::types::RetainedRevision {
+                table: record.table.clone(),
+                local_document_id: local_id.to_owned(),
+                archived_rev_id,
+                server_rev_id: None,
+            });
+        }
+        self.clear_pending_row_unlocked(&record.table, local_id)
     }
 
     pub(super) fn remote_doc_page_seed_unlocked(
@@ -3073,4 +2998,52 @@ impl EmbeddedStore {
         )?;
         Ok(local_id)
     }
+}
+
+// Adopting one authoritative row writes its projection and mapping when the server has a row,
+// its deletion when the server has none, and drops the stale local rows either way.
+fn adopt_batch(
+    table: &TableDef,
+    record: &AuthoritativeRow,
+    local_id: &str,
+    stale_document_ids: &FxHashSet<String>,
+) -> Result<WriteBatch, StorageError> {
+    let delete = |id: &str| DeleteIn {
+        id: id.to_owned(),
+        table: record.table.clone(),
+    };
+    let mapping = |mapping: IdMappingContent| IdMapping {
+        created_time: record.received_time,
+        local_id: local_id.to_owned(),
+        mapping,
+        table: record.table.clone(),
+        updated_time: record.received_time,
+    };
+    Ok(match &record.row {
+        Some(row) => WriteBatch {
+            doc_writes: vec![remote_doc_encode(
+                table,
+                local_id,
+                row,
+                record.received_time,
+            )?],
+            id_mappings: vec![mapping(IdMappingContent::Mapped {
+                convex_id: record.server_document_id.clone(),
+            })],
+            deletes: stale_document_ids.iter().map(|id| delete(id)).collect(),
+            ..WriteBatch::default()
+        },
+        None => WriteBatch {
+            id_mappings: vec![mapping(IdMappingContent::Deleted {
+                convex_id: Some(record.server_document_id.clone()),
+            })],
+            deletes: std::iter::once(local_id)
+                .chain(stale_document_ids.iter().map(String::as_str))
+                .collect::<FxHashSet<_>>()
+                .into_iter()
+                .map(delete)
+                .collect(),
+            ..WriteBatch::default()
+        },
+    })
 }
