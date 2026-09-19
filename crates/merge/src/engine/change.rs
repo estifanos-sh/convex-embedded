@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet, HashMap},
+};
 
 use super::{
     ContainerActivity, Engine, MaterializedMapEntry, MaterializedRegisterEntry,
@@ -11,17 +14,165 @@ use crate::change::{
     SetChange, SetTag, TextChange, TextMarkChange, TextMarkEntry, TextMarkTag, TextRun, TextTag,
     TreeChange, TreeEntry, TreeTag,
 };
-use crate::protocol::{CanonicalValue, ContainerKind};
+use crate::protocol::{CanonicalValue, ContainerKind, Group, Operation};
 
 const CHANGE_ITEM_LIMIT: usize = 256;
 const CHANGE_BYTE_LIMIT: usize = 262_144;
 const OWNER_DEPTH_LIMIT: usize = 64;
 
+/// One container's materialized value, kept from before a delivery.
+#[derive(Clone)]
+enum KeptValue {
+    Register(Option<MaterializedRegisterEntry>),
+    Count(Option<String>),
+    Set(Vec<CanonicalValue>),
+    Map(Vec<MaterializedMapEntry>),
+    Sequence(Vec<MaterializedSequenceEntry>),
+    Text(Vec<MaterializedTextScalar>),
+    Tree(Result<Vec<MaterializedTreeEntry>, String>),
+}
+
+/// What a change derivation reads of the engine as it stood before a delivery, kept instead of
+/// the engine itself: the activity and kind of the containers the delivery can change, and the
+/// values of the ones it can change the value of. A delivery of text operations alone reaches
+/// only the containers it names; anything structural — a create, a retraction, a visibility
+/// control — can activate or retire a whole subtree, so it keeps every container's activity and
+/// the values under the containers it names.
+#[derive(Clone)]
+pub struct ChangeBaseline {
+    activity: HashMap<String, Option<ContainerActivity>>,
+    values: HashMap<String, KeptValue>,
+    whole: bool,
+}
+
+impl ChangeBaseline {
+    /// The containers this baseline kept, when it kept them all.
+    fn ids(&self) -> impl Iterator<Item = &str> {
+        self.activity.keys().map(String::as_str)
+    }
+}
+
+enum Before<'a> {
+    Engine(&'a Engine),
+    Kept(&'a ChangeBaseline),
+}
+
+impl Before<'_> {
+    fn activity(&self, id: &str, after: Option<ContainerActivity>) -> Option<ContainerActivity> {
+        match self {
+            Self::Engine(engine) => engine.container_activity(id),
+            Self::Kept(kept) => {
+                kept.activity
+                    .get(id)
+                    .copied()
+                    .unwrap_or(if kept.whole { None } else { after })
+            }
+        }
+    }
+
+    fn kept(&self, id: &str) -> Option<&KeptValue> {
+        match self {
+            Self::Engine(_) => None,
+            Self::Kept(kept) => kept.values.get(id),
+        }
+    }
+
+    fn register(&self, id: &str) -> Option<MaterializedRegisterEntry> {
+        match self {
+            Self::Engine(engine) => engine.materialized_register(id).flatten(),
+            Self::Kept(_) => match self.kept(id) {
+                Some(KeptValue::Register(value)) => value.clone(),
+                _ => None,
+            },
+        }
+    }
+
+    fn count(&self, id: &str) -> Option<String> {
+        match self {
+            Self::Engine(engine) => engine.materialized_count(id),
+            Self::Kept(_) => match self.kept(id) {
+                Some(KeptValue::Count(value)) => value.clone(),
+                _ => None,
+            },
+        }
+    }
+
+    fn set(&self, id: &str) -> Vec<CanonicalValue> {
+        match self {
+            Self::Engine(engine) => engine.materialized_set(id).unwrap_or_default(),
+            Self::Kept(_) => match self.kept(id) {
+                Some(KeptValue::Set(value)) => value.clone(),
+                _ => Vec::new(),
+            },
+        }
+    }
+
+    fn map(&self, id: &str) -> Vec<MaterializedMapEntry> {
+        match self {
+            Self::Engine(engine) => engine.materialized_map(id).unwrap_or_default(),
+            Self::Kept(_) => match self.kept(id) {
+                Some(KeptValue::Map(value)) => value.clone(),
+                _ => Vec::new(),
+            },
+        }
+    }
+
+    fn sequence(&self, id: &str) -> Cow<'_, [MaterializedSequenceEntry]> {
+        match self {
+            Self::Engine(engine) => {
+                Cow::Owned(engine.materialized_sequence(id).unwrap_or_default())
+            }
+            Self::Kept(_) => match self.kept(id) {
+                Some(KeptValue::Sequence(value)) => Cow::Borrowed(value.as_slice()),
+                _ => Cow::Borrowed(&[]),
+            },
+        }
+    }
+
+    fn text(&self, id: &str) -> Cow<'_, [MaterializedTextScalar]> {
+        match self {
+            Self::Engine(engine) => Cow::Owned(engine.materialized_text(id).unwrap_or_default()),
+            Self::Kept(_) => match self.kept(id) {
+                Some(KeptValue::Text(value)) => Cow::Borrowed(value.as_slice()),
+                _ => Cow::Borrowed(&[]),
+            },
+        }
+    }
+
+    fn tree(&self, id: &str) -> Result<Vec<MaterializedTreeEntry>, String> {
+        match self {
+            Self::Engine(engine) => engine
+                .materialized_tree(id)
+                .map(Option::unwrap_or_default)
+                .map_err(|e| e.to_string()),
+            Self::Kept(_) => match self.kept(id) {
+                Some(KeptValue::Tree(value)) => value.clone(),
+                _ => Ok(Vec::new()),
+            },
+        }
+    }
+}
+
 pub(super) struct ChangeCommit<'a> {
-    pub(super) before: &'a Engine,
-    pub(super) after: &'a Engine,
-    pub(super) origin: ChangeOrigin,
-    pub(super) version: u64,
+    before: Before<'a>,
+    after: &'a Engine,
+    origin: ChangeOrigin,
+    version: u64,
+    /// The containers whose values may differ, when the caller knows them; every container's
+    /// activity is still compared. `None` compares every value.
+    touched: Option<&'a BTreeSet<String>>,
+}
+
+fn structural(group: &Group) -> bool {
+    group.operations.iter().any(|operation| {
+        !matches!(
+            operation,
+            Operation::TextInsert { .. }
+                | Operation::TextRetract { .. }
+                | Operation::TextMarkAssign { .. }
+                | Operation::TextMarkRetract { .. }
+        )
+    })
 }
 
 impl Engine {
@@ -33,13 +184,153 @@ impl Engine {
         version: u64,
     ) -> Result<Vec<ChangeItem>, String> {
         ChangeCommit {
-            before: self,
+            before: Before::Engine(self),
             after,
             origin,
             version,
+            touched: None,
         }
         .derive()
     }
+
+    /// Keep what deriving the change of delivering `groups` will read of this engine. Taken
+    /// before the delivery; `derive_change_since` reads it after.
+    #[must_use]
+    pub fn change_baseline(&self, groups: &[Group]) -> ChangeBaseline {
+        let whole = groups.iter().any(structural);
+        let mut touched = BTreeSet::new();
+        for group in groups {
+            touched.extend(touched_containers(group));
+        }
+        let mut kept = ChangeBaseline {
+            activity: HashMap::new(),
+            values: HashMap::new(),
+            whole,
+        };
+        let mut valued: Vec<String> = touched.iter().cloned().collect();
+        if whole {
+            for id in self.root_kinds.keys().chain(self.creates.keys()) {
+                kept.activity
+                    .insert(id.clone(), self.container_activity(id));
+            }
+            let mut owned: HashMap<&str, Vec<&str>> = HashMap::new();
+            for (id, record) in &self.creates {
+                if let Some(owner) = self.op_container.get(&record.owner) {
+                    owned.entry(owner).or_default().push(id);
+                }
+            }
+            let mut pending = valued.clone();
+            let mut seen: BTreeSet<String> = touched.clone();
+            while let Some(id) = pending.pop() {
+                for child in owned.get(id.as_str()).into_iter().flatten() {
+                    if seen.insert((*child).to_owned()) {
+                        valued.push((*child).to_owned());
+                        pending.push((*child).to_owned());
+                    }
+                }
+            }
+        } else {
+            for id in &touched {
+                kept.activity
+                    .insert(id.clone(), self.container_activity(id));
+            }
+        }
+        for id in valued {
+            let Some(kind) = self.declared_kind(&id) else {
+                continue;
+            };
+            let value = match kind {
+                ContainerKind::Register => {
+                    KeptValue::Register(self.materialized_register(&id).flatten())
+                }
+                ContainerKind::Count => KeptValue::Count(self.materialized_count(&id)),
+                ContainerKind::Set => {
+                    KeptValue::Set(self.materialized_set(&id).unwrap_or_default())
+                }
+                ContainerKind::Map => {
+                    KeptValue::Map(self.materialized_map(&id).unwrap_or_default())
+                }
+                ContainerKind::Sequence => {
+                    KeptValue::Sequence(self.materialized_sequence(&id).unwrap_or_default())
+                }
+                ContainerKind::Text => {
+                    KeptValue::Text(self.materialized_text(&id).unwrap_or_default())
+                }
+                ContainerKind::Tree => KeptValue::Tree(
+                    self.materialized_tree(&id)
+                        .map(Option::unwrap_or_default)
+                        .map_err(|e| e.to_string()),
+                ),
+            };
+            kept.values.insert(id, value);
+        }
+        kept
+    }
+
+    /// Derive the change the deliveries since `before` was kept made to this engine, comparing
+    /// values only in the containers those deliveries touched. A group names the containers its
+    /// operations write and the ones its values publish; a container it never mentions reads
+    /// the same before and after, so its value is not compared.
+    #[doc(hidden)]
+    pub fn derive_change_since(
+        &self,
+        before: &ChangeBaseline,
+        origin: ChangeOrigin,
+        version: u64,
+        touched: Option<&BTreeSet<String>>,
+    ) -> Result<Vec<ChangeItem>, String> {
+        ChangeCommit {
+            before: Before::Kept(before),
+            after: self,
+            origin,
+            version,
+            touched,
+        }
+        .derive()
+    }
+}
+
+/// The containers a group's operations write, and the ones its values name.
+#[must_use]
+pub fn touched_containers(group: &crate::protocol::Group) -> BTreeSet<String> {
+    fn collect(value: &CanonicalValue, into: &mut BTreeSet<String>) {
+        match value {
+            CanonicalValue::Container { container_id, .. } => {
+                into.insert(container_id.clone());
+            }
+            CanonicalValue::Array { items } => {
+                for item in items {
+                    collect(item, into);
+                }
+            }
+            CanonicalValue::Object { entries } => {
+                for entry in entries {
+                    collect(&entry.value, into);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut touched = BTreeSet::new();
+    for operation in &group.operations {
+        if let Some(container) = operation.container_id() {
+            touched.insert(container.to_owned());
+        }
+        match operation {
+            crate::protocol::Operation::ContainerCreate { id, .. } => {
+                touched.insert(id.clone());
+            }
+            crate::protocol::Operation::RegisterAssign { value, .. }
+            | crate::protocol::Operation::SetAdd { value, .. }
+            | crate::protocol::Operation::SetRetract { value, .. }
+            | crate::protocol::Operation::MapAssign { value, .. }
+            | crate::protocol::Operation::SequenceInsert { value, .. }
+            | crate::protocol::Operation::TextMarkAssign { value, .. }
+            | crate::protocol::Operation::TreeInsert { value, .. } => collect(value, &mut touched),
+            _ => {}
+        }
+    }
+    touched
 }
 
 impl ChangeCommit<'_> {
@@ -48,24 +339,26 @@ impl ChangeCommit<'_> {
             return Ok(vec![self.reset()?]);
         }
         let mut items = Vec::new();
-        let mut container_ids = self
-            .before
-            .root_kinds
-            .keys()
-            .chain(self.before.creates.keys())
-            .chain(self.after.root_kinds.keys())
-            .chain(self.after.creates.keys())
-            .cloned()
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect::<Vec<_>>();
-        container_ids.sort_by(|left, right| {
-            container_order(self.before, self.after, left).cmp(&container_order(
-                self.before,
-                self.after,
-                right,
-            ))
-        });
+        let mut container_ids: BTreeSet<String> = match &self.before {
+            Before::Engine(before) => before
+                .root_kinds
+                .keys()
+                .chain(before.creates.keys())
+                .cloned()
+                .collect(),
+            Before::Kept(kept) => kept.ids().map(str::to_owned).collect(),
+        };
+        if !matches!(&self.before, Before::Kept(kept) if !kept.whole) {
+            container_ids.extend(
+                self.after
+                    .root_kinds
+                    .keys()
+                    .chain(self.after.creates.keys())
+                    .cloned(),
+            );
+        }
+        let mut container_ids = container_ids.into_iter().collect::<Vec<_>>();
+        container_ids.sort_by_key(|id| self.container_order(id));
         for container_id in container_ids {
             self.derive_container(&container_id, &mut items)?;
         }
@@ -73,7 +366,7 @@ impl ChangeCommit<'_> {
         if items.len() > CHANGE_ITEM_LIMIT {
             return Ok(vec![self.reset()?]);
         }
-        if crate::change::measure_change_version(&items, &production_actors(self.after))?
+        if crate::change::measure_change_version(&items, &self.after.production_actors())?
             > CHANGE_BYTE_LIMIT
         {
             return Ok(vec![self.reset()?]);
@@ -81,12 +374,36 @@ impl ChangeCommit<'_> {
         Ok(items)
     }
 
+    /// The engine that addresses `id`: the one after, or the one before for a container that is
+    /// gone — which only a whole engine can tell.
+    fn addressing(&self, id: &str) -> Option<&Engine> {
+        if self.after.declared_kind(id).is_some() {
+            return Some(self.after);
+        }
+        match self.before {
+            Before::Engine(before) => Some(before),
+            Before::Kept(_) => None,
+        }
+    }
+
+    fn container_order(&self, id: &str) -> (usize, String) {
+        (
+            self.addressing(id)
+                .and_then(|engine| owners(engine, id).ok())
+                .map_or(usize::MAX, |path| path.len()),
+            id.to_owned(),
+        )
+    }
+
     fn reset(&self) -> Result<ChangeItem, String> {
         let container = self
             .after
             .roots
             .first()
-            .or_else(|| self.before.roots.first())
+            .or_else(|| match self.before {
+                Before::Engine(before) => before.roots.first(),
+                Before::Kept(_) => None,
+            })
             .ok_or_else(|| "a change reset requires a root container".to_owned())?;
         Ok(ChangeItem::Reset(ResetChange {
             tag: ResetTag::Reset,
@@ -102,19 +419,20 @@ impl ChangeCommit<'_> {
     }
 
     fn derive_container(&self, id: &str, items: &mut Vec<ChangeItem>) -> Result<(), String> {
-        let before_activity = self.before.container_activity(id);
         let after_activity = self.after.container_activity(id);
-        let engine = if self.after.declared_kind(id).is_some() {
-            self.after
-        } else {
-            self.before
+        let before_activity = self.before.activity(id, after_activity);
+        let Some(engine) = self.addressing(id) else {
+            return Ok(());
         };
         let Some(kind) = engine.declared_kind(id) else {
             return Ok(());
         };
         let container = address(engine, id, kind);
         let owners = owners(engine, id)?;
-        if after_activity == Some(ContainerActivity::Active) {
+        let compared = self
+            .touched
+            .is_none_or(|touched| touched.contains(id) || before_activity != after_activity);
+        if after_activity == Some(ContainerActivity::Active) && compared {
             self.derive_value(id, kind, &container, &owners, items)?;
         }
         if before_activity != after_activity
@@ -164,7 +482,7 @@ impl ChangeCommit<'_> {
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) {
-        let before = self.before.materialized_register(id).flatten();
+        let before = self.before.register(id);
         let after = self.after.materialized_register(id).flatten();
         if before != after {
             items.push(ChangeItem::Register(RegisterChange {
@@ -186,7 +504,7 @@ impl ChangeCommit<'_> {
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) {
-        let before = self.before.materialized_count(id);
+        let before = self.before.count(id);
         let after = self.after.materialized_count(id);
         if before != after {
             if let Some(value) = after {
@@ -210,7 +528,7 @@ impl ChangeCommit<'_> {
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) {
-        let before = keyed_values(self.before.materialized_set(id).unwrap_or_default());
+        let before = keyed_values(self.before.set(id));
         let after = keyed_values(self.after.materialized_set(id).unwrap_or_default());
         for key in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
             if before.get(key) == after.get(key) {
@@ -240,7 +558,7 @@ impl ChangeCommit<'_> {
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) {
-        let before = keyed_map(self.before.materialized_map(id).unwrap_or_default());
+        let before = keyed_map(self.before.map(id));
         let after = keyed_map(self.after.materialized_map(id).unwrap_or_default());
         for key in before.keys().chain(after.keys()).collect::<BTreeSet<_>>() {
             if before.get(key) == after.get(key) {
@@ -266,7 +584,7 @@ impl ChangeCommit<'_> {
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) {
-        let before = self.before.materialized_sequence(id).unwrap_or_default();
+        let before = self.before.sequence(id);
         let after = self.after.materialized_sequence(id).unwrap_or_default();
         if before == after {
             return;
@@ -302,7 +620,7 @@ impl ChangeCommit<'_> {
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) {
-        let before = self.before.materialized_text(id).unwrap_or_default();
+        let before = self.before.text(id);
         let after = self.after.materialized_text(id).unwrap_or_default();
         let before_plain = plain_scalars(&before);
         let after_plain = plain_scalars(&after);
@@ -346,12 +664,7 @@ impl ChangeCommit<'_> {
         owners: &[ChangeAddress],
         items: &mut Vec<ChangeItem>,
     ) -> Result<(), String> {
-        let before = keyed_tree(
-            self.before
-                .materialized_tree(id)
-                .map_err(|e| e.to_string())?
-                .unwrap_or_default(),
-        );
+        let before = keyed_tree(self.before.tree(id)?);
         let after = keyed_tree(
             self.after
                 .materialized_tree(id)
@@ -383,18 +696,6 @@ fn address(engine: &Engine, id: &str, kind: ContainerKind) -> ChangeAddress {
         kind,
         reference: (!engine.root_kinds.contains_key(id)).then(|| id.to_owned()),
     }
-}
-
-fn container_order(before: &Engine, after: &Engine, id: &str) -> (usize, String) {
-    let engine = if after.declared_kind(id).is_some() {
-        after
-    } else {
-        before
-    };
-    (
-        owners(engine, id).map_or(usize::MAX, |path| path.len()),
-        id.to_owned(),
-    )
 }
 
 fn owners(engine: &Engine, id: &str) -> Result<Vec<ChangeAddress>, String> {
@@ -577,12 +878,13 @@ fn set_last(items: &mut [ChangeItem]) {
     }
 }
 
-fn production_actors(engine: &Engine) -> ChangeActors {
-    engine
-        .order
-        .iter()
-        .map(|group| (group.actor.to_string(), group.actor.to_string()))
-        .collect()
+impl Engine {
+    fn production_actors(&self) -> ChangeActors {
+        self.actors
+            .iter()
+            .map(|actor| (actor.to_string(), actor.to_string()))
+            .collect()
+    }
 }
 
 #[cfg(test)]
@@ -638,14 +940,9 @@ mod tests {
     }
 
     fn derive(before: &Engine, after: &Engine, origin: ChangeOrigin) -> Vec<ChangeItem> {
-        ChangeCommit {
-            before,
-            after,
-            origin,
-            version: 7,
-        }
-        .derive()
-        .expect("derived change")
+        before
+            .derive_change_commit(after, origin, 7)
+            .expect("derived change")
     }
 
     #[test]

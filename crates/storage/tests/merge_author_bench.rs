@@ -137,6 +137,9 @@ fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
         .expect("create text");
     let text = created.result.clone();
     commit(&store, created.update, "create");
+    store
+        .merge_change_page_read("notes", "note-1", "body", 64, None)
+        .expect("open a change baseline, as an editor binding does");
 
     let mut author_us = Vec::new();
     let mut commit_us = Vec::new();

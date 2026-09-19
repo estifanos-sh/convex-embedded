@@ -12,7 +12,10 @@
 //! guard over published contexts, which is component-side; here both the author and the resolver
 //! are the same local engine, so what the root has to identify is which applied set the author saw.
 
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, HashMap},
+};
 
 use crate::checkpoint::{actor_clock_root, context_digest, ActorClockLeaf, CausalScope};
 
@@ -31,7 +34,9 @@ pub(super) struct ContextClock {
     leaves: BTreeMap<[u8; 16], ActorClockLeaf>,
     /// The height every applied group was placed at, by actor and counter.
     heights: HashMap<([u8; 16], u64), u64>,
-    root: [u8; 32],
+    /// Derived from `leaves` when first asked for: a root is 129 hashes, and a clock that only
+    /// ever applies never needs one.
+    root: OnceCell<[u8; 32]>,
     /// Cleared by a group whose actor is not a wire identity, because the clock cannot hold it and
     /// a root derived without it would name a set this engine does not actually have.
     usable: bool,
@@ -43,14 +48,17 @@ impl ContextClock {
             lineage_key: [0u8; 32],
             epoch,
         };
-        let root = digest(&scope, &BTreeMap::new());
         Self {
             scope,
             leaves: BTreeMap::new(),
             heights: HashMap::new(),
-            root,
+            root: OnceCell::new(),
             usable: true,
         }
+    }
+
+    fn current_root(&self) -> [u8; 32] {
+        *self.root.get_or_init(|| digest(&self.scope, &self.leaves))
     }
 
     /// Resolve the context a group claims: its leaves must all be applied at the heights they
@@ -67,13 +75,15 @@ impl ContextClock {
                 return None;
             }
         }
-        if digest(&self.scope, &leaves) != *root {
+        let prefix_closed = leaves == self.leaves;
+        let derived = if prefix_closed {
+            self.current_root()
+        } else {
+            digest(&self.scope, &leaves)
+        };
+        if derived != *root {
             return None;
         }
-        let prefix_closed = leaves.len() == self.leaves.len()
-            && leaves
-                .iter()
-                .all(|(actor, leaf)| self.leaves.get(actor) == Some(leaf));
         Some(Context {
             prefix_closed,
             maximum_height: leaves
@@ -86,7 +96,7 @@ impl ContextClock {
 
     /// The root a group authored against this engine's current state commits to.
     pub(super) fn root(&self) -> Option<[u8; 32]> {
-        self.usable.then_some(self.root)
+        self.usable.then(|| self.current_root())
     }
 
     /// The leaves that root digests, sorted by actor.
@@ -113,7 +123,7 @@ impl ContextClock {
             leaf.through_counter = counter;
             leaf.terminal_height = height;
         }
-        self.root = digest(&self.scope, &self.leaves);
+        self.root = OnceCell::new();
     }
 }
 
@@ -121,7 +131,7 @@ impl ContextClock {
 /// any group written before the author has applied anything, carries.
 #[must_use]
 pub fn empty_context_root(epoch: u64) -> [u8; 32] {
-    ContextClock::new(epoch).root
+    ContextClock::new(epoch).current_root()
 }
 
 fn digest(scope: &CausalScope, leaves: &BTreeMap<[u8; 16], ActorClockLeaf>) -> [u8; 32] {

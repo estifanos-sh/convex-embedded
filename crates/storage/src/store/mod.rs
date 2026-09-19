@@ -273,7 +273,7 @@ impl MergeGroupDraft {
     }
 
     pub(crate) fn position_capture(
-        &self,
+        &mut self,
         container: Option<&merge::ContainerId>,
         parent: Option<&merge::NodeId>,
         index: u64,
@@ -285,7 +285,7 @@ impl MergeGroupDraft {
     }
 
     pub(crate) fn position_end(
-        &self,
+        &mut self,
         container: Option<&merge::ContainerId>,
         parent: Option<&merge::NodeId>,
         kind: merge::token::PositionKind,
@@ -296,7 +296,7 @@ impl MergeGroupDraft {
     }
 
     pub(crate) fn position_relative_id(
-        &self,
+        &mut self,
         container: Option<&merge::ContainerId>,
         parent: Option<&merge::NodeId>,
         kind: merge::token::PositionKind,
@@ -309,7 +309,7 @@ impl MergeGroupDraft {
     }
 
     pub(crate) fn position_relative_scalar(
-        &self,
+        &mut self,
         container: Option<&merge::ContainerId>,
         scalar: &merge::ScalarId,
         affinity: merge::token::PositionAffinity,

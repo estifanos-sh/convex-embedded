@@ -15,25 +15,15 @@ use std::{
 use super::{
     referenced_containers, text::MarkWindow, ContainerKind, Engine, OpRef, Operation, Priority,
 };
-use crate::protocol::TextMarkAffinity;
 
 /// Every operation the author of this one had already merged, plus its own earlier ordinals.
 fn author_view(engine: &Engine, source: &OpRef) -> Vec<OpRef> {
-    let mut ids: HashSet<Arc<str>> = HashSet::new();
-    let mut pending: Vec<&str> = source
-        .group
-        .dependencies
+    let ids: HashSet<Arc<str>> = engine
+        .order
         .iter()
-        .map(String::as_str)
+        .filter(|record| source.group.knows(record))
+        .map(|record| Arc::clone(&record.id))
         .collect();
-    while let Some(id) = pending.pop() {
-        let Some(record) = engine.reachable.get(id) else {
-            continue;
-        };
-        if ids.insert(Arc::clone(&record.id)) {
-            pending.extend(record.dependencies.iter().map(String::as_str));
-        }
-    }
     let mut controls: HashMap<&str, (Priority, bool)> = HashMap::new();
     for record in &engine.order {
         if !ids.contains(&record.id) {
@@ -254,15 +244,24 @@ pub(super) fn map_coverage(engine: &Engine, source: &OpRef) -> Vec<String> {
 }
 
 /// The boundary anchors a mark froze, read off the author's own visible document.
-pub(super) fn mark_window(
-    engine: &Engine,
-    source: &OpRef,
-    scalar_ids: &[String],
-    (first, last): (&str, &str),
-    affinity: TextMarkAffinity,
-) -> MarkWindow {
+pub(super) fn mark_window(engine: &Engine, source: &OpRef) -> MarkWindow {
+    let (scalar_ids, affinity) = match source.operation() {
+        Operation::TextMarkAssign {
+            scalar_ids,
+            affinity,
+            ..
+        }
+        | Operation::TextMarkRetract {
+            scalar_ids,
+            affinity,
+            ..
+        } => (scalar_ids, affinity.expect("validated mark affinity")),
+        _ => unreachable!("only marks carry a window"),
+    };
     let view = author_view(engine, source);
     let visible = visible_scalars(&view);
+    let first = scalar_ids.first().expect("validated mark start");
+    let last = scalar_ids.last().expect("validated nonempty mark range");
     let before = visible
         .iter()
         .position(|id| id == first)
@@ -273,7 +272,7 @@ pub(super) fn mark_window(
         .position(|id| id == last)
         .and_then(|index| visible.get(index + 1))
         .cloned();
-    MarkWindow::frozen(scalar_ids, (first, last), affinity, (before, after))
+    MarkWindow::frozen(scalar_ids, (affinity.start, affinity.end), (before, after))
 }
 
 /// The author's document: every scalar its view inserted, in order, minus what it retracted.

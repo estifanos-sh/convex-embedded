@@ -87,9 +87,10 @@ impl CountState {
     }
 }
 
-/// A delta the wire decoder validated as a canonical integer; anything else adds nothing.
 fn parse_delta(delta: &str) -> BigInt {
-    delta.parse::<BigInt>().unwrap_or_default()
+    delta
+        .parse::<BigInt>()
+        .expect("validated count deltas parse as integers")
 }
 
 /// Add-wins membership. A retraction carries the frozen set of contributions it covers, so
@@ -99,7 +100,12 @@ pub(super) struct SetState {
     adds: HashMap<String, OpRef>,
     retracts: HashMap<String, Vec<String>>,
     covered: HashMap<String, usize>,
+    /// The retractions covering each contribution, so a concurrent author's view of one is
+    /// answered by asking which of them it had seen.
+    coverers: HashMap<String, Vec<OpRef>>,
     live: BTreeMap<String, BTreeSet<String>>,
+    /// Every contribution by value, covered or not.
+    held: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl SetState {
@@ -107,16 +113,19 @@ impl SetState {
         match op.operation() {
             Operation::SetAdd { id, value, .. } => {
                 self.adds.insert(id.clone(), op.clone());
+                let key = canonical_key(value);
+                self.held.entry(key.clone()).or_default().insert(id.clone());
                 if self.covered.get(id).copied().unwrap_or(0) == 0 {
-                    self.live
-                        .entry(canonical_key(value))
-                        .or_default()
-                        .insert(id.clone());
+                    self.live.entry(key).or_default().insert(id.clone());
                 }
             }
             Operation::SetRetract { id, .. } => {
                 self.retracts.insert(id.clone(), coverage.to_vec());
                 for target in coverage {
+                    self.coverers
+                        .entry(target.clone())
+                        .or_default()
+                        .push(op.clone());
                     let count = self.covered.entry(target.clone()).or_insert(0);
                     *count += 1;
                     if *count == 1 {
@@ -132,8 +141,10 @@ impl SetState {
         match op.operation() {
             Operation::SetAdd { id, value, .. } => {
                 self.adds.remove(id);
+                let key = canonical_key(value);
+                drop_member(&mut self.held, &key, id);
                 if self.covered.get(id).copied().unwrap_or(0) == 0 {
-                    drop_member(&mut self.live, &canonical_key(value), id);
+                    drop_member(&mut self.live, &key, id);
                 }
             }
             Operation::SetRetract { id, .. } => {
@@ -141,6 +152,9 @@ impl SetState {
                     return;
                 };
                 for target in &coverage {
+                    if let Some(coverers) = self.coverers.get_mut(target) {
+                        coverers.retain(|coverer| coverer.id() != id);
+                    }
                     let Some(count) = self.covered.get_mut(target) else {
                         continue;
                     };
@@ -182,12 +196,35 @@ impl SetState {
         self.adds.contains_key(id) && self.covered.get(id).copied().unwrap_or(0) == 0
     }
 
-    /// Every surviving contribution that carries this value, which is exactly what a retraction
-    /// authored against the current view covers.
-    pub(super) fn members_of(&self, value: &super::CanonicalValue) -> Vec<String> {
-        self.live
-            .get(&canonical_key(value))
-            .map(|ids| ids.iter().cloned().collect())
+    /// What a retraction of this value covers: every surviving contribution carrying it, as the
+    /// current view has them — or, for a `known` author, the contributions that author had seen
+    /// and had not seen retracted.
+    pub(super) fn members_of(
+        &self,
+        value: &super::CanonicalValue,
+        known: Option<&OpRef>,
+    ) -> Vec<String> {
+        let key = canonical_key(value);
+        let Some(author) = known else {
+            return self
+                .live
+                .get(&key)
+                .map(|ids| ids.iter().cloned().collect())
+                .unwrap_or_default();
+        };
+        self.held
+            .get(&key)
+            .map(|ids| {
+                ids.iter()
+                    .filter(|id| {
+                        self.adds.get(*id).is_some_and(|add| author.saw(add))
+                            && !self.coverers.get(*id).is_some_and(|coverers| {
+                                coverers.iter().any(|coverer| author.saw(coverer))
+                            })
+                    })
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
     }
 
@@ -231,6 +268,7 @@ pub(super) struct MapState {
     keys: BTreeMap<String, KeyEntry>,
     retracts: HashMap<String, Vec<String>>,
     covered: HashMap<String, usize>,
+    coverers: HashMap<String, Vec<OpRef>>,
 }
 
 impl MapState {
@@ -250,6 +288,10 @@ impl MapState {
             Operation::MapRetract { id, .. } => {
                 self.retracts.insert(id.clone(), coverage.to_vec());
                 for target in coverage {
+                    self.coverers
+                        .entry(target.clone())
+                        .or_default()
+                        .push(op.clone());
                     let count = self.covered.entry(target.clone()).or_insert(0);
                     *count += 1;
                     if *count == 1 {
@@ -280,6 +322,9 @@ impl MapState {
                     return;
                 };
                 for target in &coverage {
+                    if let Some(coverers) = self.coverers.get_mut(target) {
+                        coverers.retain(|coverer| coverer.id() != id);
+                    }
                     let Some(count) = self.covered.get_mut(target) else {
                         continue;
                     };
@@ -324,19 +369,29 @@ impl MapState {
             .is_some_and(|(winner, _)| winner == priority)
     }
 
-    /// Every surviving assignment at this key: the frozen coverage of a retraction authored
-    /// against the current view.
-    pub(super) fn members_of(&self, key: &str) -> Vec<String> {
-        self.keys
-            .get(key)
-            .map(|entry| {
-                entry
-                    .live
-                    .values()
-                    .map(|op| op.id().to_owned())
-                    .collect::<Vec<_>>()
+    /// What a retraction of this key covers: every surviving assignment at it, as the current
+    /// view has them — or, for a `known` author, the assignments that author had seen and had
+    /// not seen retracted.
+    pub(super) fn members_of(&self, key: &str, known: Option<&OpRef>) -> Vec<String> {
+        let Some(entry) = self.keys.get(key) else {
+            return Vec::new();
+        };
+        let Some(author) = known else {
+            return entry.live.values().map(|op| op.id().to_owned()).collect();
+        };
+        entry
+            .live
+            .values()
+            .chain(entry.covered.values())
+            .filter(|op| {
+                author.saw(op)
+                    && !self
+                        .coverers
+                        .get(op.id())
+                        .is_some_and(|coverers| coverers.iter().any(|coverer| author.saw(coverer)))
             })
-            .unwrap_or_default()
+            .map(|op| op.id().to_owned())
+            .collect()
     }
 
     pub(super) fn observe(&self) -> Value {

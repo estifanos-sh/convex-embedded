@@ -11,7 +11,7 @@
 
 use std::{
     cmp::Ordering,
-    collections::{HashMap, HashSet},
+    collections::{BTreeSet, HashMap, HashSet},
     fmt,
     sync::Arc,
 };
@@ -26,6 +26,7 @@ use crate::{identity::ActorId, ContainerId, ElementId, NodeId, OperationId, Posi
 
 mod bind;
 mod change;
+pub use change::{touched_containers, ChangeBaseline};
 mod context;
 pub use context::empty_context_root;
 mod fold;
@@ -178,10 +179,12 @@ impl PartialOrd for Priority {
 /// What a group's author had already merged.
 ///
 /// A chain of groups each depending on the one before it has the same closure as "everything
-/// promoted earlier", so the common single-writer history needs no per-group set at all. Anything
-/// else pays for an explicit one.
+/// promoted earlier", so the common single-writer history needs no per-group set at all. A group
+/// carrying a causal context names its closure as one counter per actor, which is what its
+/// author's clock was. Only a group spelling reachability as dependency labels pays for a set.
 enum Closure {
     Prefix,
+    Clock(HashMap<[u8; 16], u64>),
     Explicit(HashSet<Arc<str>>),
 }
 
@@ -189,6 +192,9 @@ struct GroupRecord {
     id: Arc<str>,
     actor: Arc<str>,
     counter: Arc<str>,
+    /// The wire identity behind `actor` and `counter`, when they spell one.
+    actor_key: Option<[u8; 16]>,
+    counter_number: Option<u64>,
     height: usize,
     sequence: usize,
     dependencies: Vec<String>,
@@ -209,6 +215,14 @@ impl GroupRecord {
     fn knows(&self, other: &Self) -> bool {
         match &self.closure {
             Closure::Prefix => other.sequence < self.sequence,
+            Closure::Clock(through) => {
+                other
+                    .actor_key
+                    .zip(other.counter_number)
+                    .is_some_and(|(actor, counter)| {
+                        through.get(&actor).is_some_and(|last| counter <= *last)
+                    })
+            }
             Closure::Explicit(ids) => ids.contains(&other.id),
         }
     }
@@ -255,6 +269,13 @@ impl OpRef {
 
     fn production_id(&self) -> Option<OperationId> {
         self.group.operation_id(self.ordinal)
+    }
+
+    /// Whether this operation's author had merged `other` when writing it: a group in the
+    /// closure, or an earlier ordinal of its own group.
+    fn saw(&self, other: &Self) -> bool {
+        self.group.knows(&other.group)
+            || (self.group.id == other.group.id && other.ordinal < self.ordinal)
     }
 }
 
@@ -404,6 +425,8 @@ pub struct Engine {
     waiters: HashMap<String, Vec<String>>,
     /// Groups held because their causal-context root names a state this engine has never been in.
     unresolved: Vec<String>,
+    /// What a ready group's context root resolved to when it was scheduled, for its promotion.
+    resolved: HashMap<String, context::Context>,
     context: ContextClock,
     ready: Vec<String>,
     reachable: HashMap<String, Arc<GroupRecord>>,
@@ -423,7 +446,8 @@ pub struct Engine {
     rendered: HashSet<OpKey>,
     chain_intact: bool,
     chain_last: Option<String>,
-    text_containers: usize,
+    /// Every actor with an applied group.
+    actors: BTreeSet<Arc<str>>,
 }
 
 impl Engine {
@@ -440,6 +464,7 @@ impl Engine {
             blocked: HashMap::new(),
             waiters: HashMap::new(),
             unresolved: Vec::new(),
+            resolved: HashMap::new(),
             context: ContextClock::new(epoch.parse().unwrap_or(0)),
             ready: Vec::new(),
             reachable: HashMap::new(),
@@ -457,7 +482,7 @@ impl Engine {
             rendered: HashSet::new(),
             chain_intact: true,
             chain_last: None,
-            text_containers: 0,
+            actors: BTreeSet::new(),
         };
         for container in containers {
             engine.ensure_slot(&container.id, container.kind);
@@ -496,8 +521,9 @@ impl Engine {
 
     #[must_use]
     pub fn ordinary_group_visibility(&self, target: &crate::GroupId) -> Option<bool> {
-        let actor = crate::bytes::hex(target.actor().as_bytes());
-        let counter = target.counter();
+        let bytes = target.as_bytes();
+        let actor = crate::bytes::hex(&bytes[..16]);
+        let counter = u64::from_be_bytes(bytes[16..].try_into().expect("group counter width"));
         self.contains_ordinary_group(target).then(|| {
             self.controls
                 .get(&format!("{actor}:{counter}"))
@@ -828,9 +854,6 @@ impl Engine {
     fn ensure_slot(&mut self, container_id: &str, kind: ContainerKind) {
         if self.slots.contains_key(container_id) {
             return;
-        }
-        if kind == ContainerKind::Text {
-            self.text_containers += 1;
         }
         self.slots.insert(container_id.to_owned(), Slot::new(kind));
     }

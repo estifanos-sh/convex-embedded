@@ -296,7 +296,11 @@ pub(crate) fn read_merge_change_baseline() -> &'static str {
 }
 
 pub(crate) fn read_merge_change_versions() -> &'static str {
-    "SELECT kind, epoch, manifest_version, after_image, items, item_count, item_bytes, reset FROM __embedded_merge_change_versions WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND manifest_version >= ? ORDER BY manifest_version LIMIT ?"
+    "SELECT kind, epoch, manifest_version, after_image, items, item_count, reset FROM __embedded_merge_change_versions WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND manifest_version >= ? ORDER BY manifest_version LIMIT ?"
+}
+
+pub(crate) fn read_merge_change_retention() -> &'static str {
+    "SELECT manifest_version, item_bytes FROM __embedded_merge_change_versions WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND manifest_version >= ? ORDER BY manifest_version DESC LIMIT ?"
 }
 
 pub(crate) fn delete_merge_change_versions_before() -> &'static str {
@@ -346,6 +350,10 @@ pub(crate) fn read_merge_effect_by_id() -> &'static str {
 
 pub(crate) fn read_merge_effects_after_global() -> &'static str {
     "SELECT table_name, document_id, field, epoch, effect_id, actor_id, kind, sha256, intent_json, status, append_cursor, bytes, created_time_ms FROM __embedded_merge_effects WHERE identity_key = ? AND (table_name > ? OR (table_name = ? AND (document_id > ? OR (document_id = ? AND (field > ? OR (field = ? AND (epoch > ? OR (epoch = ? AND effect_id > ?)))))))) ORDER BY table_name, document_id, field, epoch, effect_id LIMIT ?"
+}
+
+pub(crate) fn read_merge_pending_payloads() -> &'static str {
+    "SELECT bytes FROM __embedded_merge_effects WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? AND status = 'pending'"
 }
 
 pub(crate) fn has_merge_pending() -> &'static str {

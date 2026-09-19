@@ -1,4 +1,4 @@
-//! Convex-native merge primitives, fixed-width causal identities, and the merge engine.
+//! Convex-native CRDT primitives, fixed-width causal identities, and the merge engine.
 //!
 //! The engine is the same one the language-neutral conformance suite executes. It is exposed here
 //! rather than compiled per test binary so the product has one merge implementation instead of a
@@ -19,7 +19,8 @@ pub mod token;
 mod wire;
 
 pub use author::{
-    author_visibility_group, AuthoredGroup, GroupAuthor, GroupAuthorView, GroupPosition,
+    author_visibility_group, raw_position, raw_scalar, raw_scalar_at, scalar_text, AuthorSource,
+    AuthorTree, AuthoredGroup, GroupAuthor, GroupAuthorView, GroupPosition, RawPosition, RawScalar,
     TextInsertion,
 };
 pub use identity::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, ScalarId};

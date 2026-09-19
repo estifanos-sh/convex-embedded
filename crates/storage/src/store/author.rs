@@ -375,24 +375,31 @@ impl EmbeddedStore {
                 "merge writer reservation epoch changed before authoring".to_owned(),
             ));
         }
-        let (doc, _) = self.merge_field_current_unlocked(&manifest)?;
-        let observation = doc.author_observation(field.kind)?;
-        let view = if retain_capsule {
-            merge::GroupAuthorView::from_observation(merge_root_kind(field.kind), &observation)
-        } else {
-            merge::GroupAuthorView::from_execution_observation(
-                merge_root_kind(field.kind),
-                &observation,
-            )
-        }
-        .map_err(StorageError::from)?;
-        let actor = crate::field::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
-            StorageError::Unsatisfiable("merge writer reservation actor is invalid".to_owned())
+        let reservation_epoch = u64::try_from(reservation.epoch).map_err(|_| {
+            StorageError::Unsatisfiable("CRDT manifest epoch is invalid".to_owned())
         })?;
-        let epoch = doc.authoring_epoch(u64::try_from(reservation.epoch).map_err(|_| {
-            StorageError::Unsatisfiable("merge manifest epoch is invalid".to_owned())
-        })?)?;
-        let (context_root, context) = doc.author_context(field.kind, epoch)?;
+        // The execution path reads the cached field in place: a capsule needs the field rendered
+        // whole, an execution only what the plan touches, container by container.
+        let (view, epoch, (context_root, context)) =
+            self.merge_field_current_read_unlocked(&manifest, |doc| {
+                let view = if retain_capsule {
+                    merge::GroupAuthorView::from_observation(
+                        merge_root_kind(field.kind),
+                        &doc.author_observation(field.kind)?,
+                    )
+                    .map_err(StorageError::from)?
+                } else {
+                    merge::GroupAuthorView::from_source(
+                        merge_root_kind(field.kind),
+                        doc.author_source(),
+                    )
+                };
+                let epoch = doc.authoring_epoch(reservation_epoch)?;
+                Ok((view, epoch, doc.author_context(field.kind, epoch)?))
+            })?;
+        let actor = crate::field::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT writer reservation actor is invalid".to_owned())
+        })?;
         let author = merge::GroupAuthor::new(
             merge::GroupHeader {
                 actor,
@@ -772,7 +779,9 @@ impl EmbeddedStore {
         let (doc, prior_bytes) = lock(&self.hydrated_field_cache)
             .remove(&cache_key)
             .map_or_else(|| self.merge_repository_hydrate_unlocked(&manifest), Ok)?;
-        let before = change_baseline_active.then(|| doc.fork());
+        let before = change_baseline_active
+            .then(|| change_before(&doc, request))
+            .transpose()?;
         let author_actor_id =
             reservation.map_or(request.actor_id.as_str(), |value| value.actor_id.as_str());
         let effect_actor_id = match &request.intent {
@@ -828,9 +837,10 @@ impl EmbeddedStore {
                 )
             },
             |before| {
-                crate::field::MergeChangeVersion::derive(
+                crate::field::MergeChangeVersion::derive_delivery(
                     &before,
                     &doc,
+                    &effect.payload,
                     request.kind,
                     next_manifest.epoch,
                     next_manifest.version,
@@ -850,5 +860,23 @@ impl EmbeddedStore {
         )?;
         let bytes = prior_bytes.saturating_add(effect.payload.len());
         Ok((Some(effect), next_manifest, doc, bytes))
+    }
+}
+
+/// The field before `request` applies, as its change is derived: what an update known ahead
+/// will read of it, or the whole engine when the intent authors its update on the way in.
+fn change_before(
+    doc: &MergeField,
+    request: &crate::types::MergeRepositoryIntent,
+) -> Result<crate::field::ChangeBefore, StorageError> {
+    match &request.intent {
+        crate::types::MergeRepositoryIntentKind::Operation(
+            crate::types::MergeOperation::FieldMerge { update },
+        ) => Ok(crate::field::ChangeBefore::Kept(
+            doc.change_baseline(request.kind, update)?,
+        )),
+        _ => Ok(crate::field::ChangeBefore::Whole(Box::new(
+            doc.engine_snapshot(request.kind)?,
+        ))),
     }
 }

@@ -9,6 +9,9 @@ use crate::field::{
 };
 use crate::sql;
 
+const CHANGE_TRIM_STRIDE: i64 = 64;
+const CHANGE_TRIM_BYTES: usize = 65_536;
+
 #[derive(Clone, Debug)]
 pub(super) struct StoredMergeChangeVersion {
     pub(super) kind: crate::types::MergeFieldKind,
@@ -17,7 +20,6 @@ pub(super) struct StoredMergeChangeVersion {
     pub(super) after_image: Option<Vec<u8>>,
     pub(super) items_json: Vec<u8>,
     pub(super) item_count: usize,
-    pub(super) item_bytes: usize,
     pub(super) reset: bool,
 }
 
@@ -283,16 +285,9 @@ impl EmbeddedStore {
         manifest: &crate::types::MergeFieldManifest,
         version: i64,
     ) -> Result<Vec<merge::change::ChangeItem>, StorageError> {
-        let rows = self.merge_change_versions_read_unlocked(
-            table,
-            row_id,
-            field,
-            0,
-            CHANGE_RETAINED_VERSION_LIMIT,
-        )?;
+        let rows = self.merge_change_versions_read_unlocked(table, row_id, field, version, 1)?;
         let image = rows
             .iter()
-            .rev()
             .find(|row| {
                 row.version == version && row.epoch == manifest.epoch && row.kind == manifest.kind
             })
@@ -349,48 +344,34 @@ impl EmbeddedStore {
             if materialized.holds(frame)? {
                 continue;
             }
-            let before = materialized.fork();
+            let before =
+                crate::field::ChangeBefore::Kept(materialized.change_baseline(target.kind, frame)?);
             materialized.admit(frame)?;
             manifest.advance()?;
             manifest.accepted_frontier = materialized.frontier_without(pending);
             manifest.frontier = materialized.frontier();
             self.merge_manifest_write_unlocked(manifest)?;
-            self.merge_change_transition_write_unlocked(
-                target,
-                manifest.version,
+            let change = MergeChangeVersion::derive_delivery(
                 &before,
                 materialized,
+                frame,
+                target.kind,
+                target.epoch,
+                manifest.version,
                 crate::field::update_change_origin(frame, merge::change::OriginSource::Import)?,
             )?;
+            if !change.items.is_empty() {
+                self.merge_change_version_write_unlocked(
+                    target.table,
+                    target.row_id,
+                    target.field,
+                    target.kind,
+                    &change,
+                )?;
+            }
             admitted = true;
         }
         Ok(admitted)
-    }
-
-    pub(super) fn merge_change_transition_write_unlocked(
-        &self,
-        target: MergeChangeField<'_>,
-        version: i64,
-        before: &crate::field::MergeField,
-        after: &crate::field::MergeField,
-        origin: merge::change::ChangeOrigin,
-    ) -> Result<bool, StorageError> {
-        if std::ptr::eq(before, after) {
-            return Ok(false);
-        }
-        let change =
-            MergeChangeVersion::derive(before, after, target.kind, target.epoch, version, origin)?;
-        if change.items.is_empty() {
-            return Ok(false);
-        }
-        self.merge_change_version_write_unlocked(
-            target.table,
-            target.row_id,
-            target.field,
-            target.kind,
-            &change,
-        )?;
-        Ok(true)
     }
 
     pub(super) fn merge_change_version_write_unlocked(
@@ -426,6 +407,12 @@ impl EmbeddedStore {
                 Value::from_i64(i64::from(change.is_reset())),
             ],
         )?;
+        // Trimming scans the retained window; a keystroke's version is small, so the window is
+        // let run for a stride and cut back at once. A large version cuts it back immediately.
+        if change.version % CHANGE_TRIM_STRIDE != 0 && change.encoded_item_bytes < CHANGE_TRIM_BYTES
+        {
+            return Ok(());
+        }
         self.merge_change_versions_trim_unlocked(table, row_id, field, change.version)
     }
 
@@ -479,10 +466,7 @@ impl EmbeddedStore {
                 let item_count = usize::try_from(int_at(row, 5)?).map_err(|_| {
                     StorageError::Unsatisfiable("invalid merge change item count".to_owned())
                 })?;
-                let item_bytes = usize::try_from(int_at(row, 6)?).map_err(|_| {
-                    StorageError::Unsatisfiable("invalid merge change byte count".to_owned())
-                })?;
-                let reset = int_at(row, 7)?;
+                let reset = int_at(row, 6)?;
                 if reset != 0 && reset != 1 {
                     return Err(StorageError::Unsatisfiable(
                         "invalid merge change reset flag".to_owned(),
@@ -512,7 +496,6 @@ impl EmbeddedStore {
                     after_image,
                     items_json: blob_at(row, 4)?,
                     item_count,
-                    item_bytes,
                     reset: reset == 1,
                 });
                 Ok(())
@@ -532,17 +515,29 @@ impl EmbeddedStore {
             .saturating_sub(i64::try_from(CHANGE_RETAINED_VERSION_LIMIT).unwrap_or(i64::MAX))
             .saturating_add(1)
             .max(0);
-        let rows = self.merge_change_versions_read_unlocked(
-            table,
-            row_id,
-            field,
-            count_floor,
-            CHANGE_RETAINED_VERSION_LIMIT,
+        let mut retained = Vec::new();
+        self.driver.run_rows(
+            sql::merge_state::read_merge_change_retention(),
+            vec![
+                text_value(self.identity_key.read()),
+                text_value(table.to_owned()),
+                text_value(row_id.to_owned()),
+                text_value(field.to_owned()),
+                Value::from_i64(count_floor),
+                Value::from_i64(i64::try_from(CHANGE_RETAINED_VERSION_LIMIT).unwrap_or(i64::MAX)),
+            ],
+            |row| {
+                let item_bytes = usize::try_from(int_at(row, 1)?).map_err(|_| {
+                    StorageError::Unsatisfiable("invalid CRDT change byte count".to_owned())
+                })?;
+                retained.push((int_at(row, 0)?, item_bytes));
+                Ok(())
+            },
         )?;
-        if rows.is_empty() {
+        if retained.is_empty() {
             return Ok(());
         }
-        let floor = retained_floor(newest_version, &rows);
+        let floor = retained_floor(newest_version, &retained);
         self.driver.execute(
             sql::merge_state::delete_merge_change_versions_before(),
             vec![
@@ -556,19 +551,20 @@ impl EmbeddedStore {
     }
 }
 
-fn retained_floor(newest_version: i64, rows: &[StoredMergeChangeVersion]) -> i64 {
+/// The oldest version to keep, given `(version, item_bytes)` newest first.
+fn retained_floor(newest_version: i64, newest_first: &[(i64, usize)]) -> i64 {
     let mut retained_bytes = 0usize;
     let mut floor = newest_version;
     let mut retained_any = false;
-    for row in rows.iter().rev() {
-        let Some(next_bytes) = retained_bytes.checked_add(row.item_bytes) else {
+    for &(version, item_bytes) in newest_first {
+        let Some(next_bytes) = retained_bytes.checked_add(item_bytes) else {
             break;
         };
         if next_bytes > CHANGE_RETAINED_BYTE_LIMIT && retained_any {
             break;
         }
         retained_bytes = next_bytes;
-        floor = row.version;
+        floor = version;
         retained_any = true;
     }
     floor
@@ -1328,7 +1324,6 @@ mod tests {
         assert_eq!(rows[0].after_image, None);
         assert_eq!(rows[0].items_json, change.items_json);
         assert_eq!(rows[0].item_count, change.items.len());
-        assert_eq!(rows[0].item_bytes, change.encoded_item_bytes);
         assert_eq!(rows[0].reset, change.is_reset());
     }
 
@@ -1398,36 +1393,6 @@ mod tests {
         };
         assert_eq!(item.version, "2");
         assert_ne!(item.key, "later");
-    }
-
-    #[test]
-    fn materially_losing_transition_writes_no_change_version() {
-        let store = store();
-        let field = MergeField::default();
-        let wrote = store
-            .merge_change_transition_write_unlocked(
-                MergeChangeField {
-                    table: "issues",
-                    row_id: "one",
-                    field: "body",
-                    kind: MergeFieldKind::Doc,
-                    epoch: 0,
-                },
-                9,
-                &field,
-                &field,
-                ChangeOrigin::Ordinary(OrdinaryOrigin {
-                    source: OriginSource::Import,
-                    group_kind: OrdinaryKindTag::Ordinary,
-                    group_id: format!("{}:9", merge::bytes::hex(&ACTOR)),
-                }),
-            )
-            .expect("derive losing transition");
-        assert!(!wrote);
-        assert!(store
-            .merge_change_versions_read_unlocked("issues", "one", "body", 0, 64)
-            .expect("read journal")
-            .is_empty());
     }
 
     #[test]
@@ -1531,22 +1496,12 @@ mod tests {
 
     #[test]
     fn retention_uses_actual_sparse_versions_and_keeps_one_oversized_version() {
-        let row = |version, item_bytes| StoredMergeChangeVersion {
-            kind: MergeFieldKind::Doc,
-            epoch: 0,
-            version,
-            after_image: Some(Vec::new()),
-            items_json: Vec::new(),
-            item_count: 0,
-            item_bytes,
-            reset: false,
-        };
         assert_eq!(
-            retained_floor(10, &[row(2, CHANGE_RETAINED_BYTE_LIMIT), row(10, 1),],),
+            retained_floor(10, &[(10, 1), (2, CHANGE_RETAINED_BYTE_LIMIT)]),
             10
         );
         assert_eq!(
-            retained_floor(10, &[row(10, CHANGE_RETAINED_BYTE_LIMIT + 1)]),
+            retained_floor(10, &[(10, CHANGE_RETAINED_BYTE_LIMIT + 1)]),
             10
         );
     }

@@ -371,8 +371,7 @@ pub(crate) fn apply_repository_intent(
             // than by this store. It is admitted as it stands: re-authoring it would mint a second
             // identity for operations that already have one, which is the divergence no merge heals.
             if let MergeOperation::FieldMerge { update } = operation {
-                field.validate_update(kind, update)?;
-                field.admit(update)?;
+                field.admit_update(kind, update)?;
                 return Ok(Some(update.clone()));
             }
             let operations = field_operations(field, kind, operation)?;

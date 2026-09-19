@@ -215,6 +215,24 @@ pub struct MergeTokenizedChangePage {
     pub continue_cursor: String,
 }
 
+/// The field before a delivery, as a change is derived against it: what the delivery can read
+/// of it, kept when the delivery is known ahead — or the whole engine, when it is not.
+pub(crate) enum ChangeBefore {
+    Kept(merge::engine::ChangeBaseline),
+    Whole(Box<merge::Engine>),
+}
+
+pub(crate) fn update_groups(update: &[u8]) -> Result<Vec<merge::protocol::Group>, StorageError> {
+    crate::field::update_frames(update)?
+        .into_iter()
+        .map(|frame| {
+            merge::decode_group(frame).map_err(|error| {
+                StorageError::Unsatisfiable(format!("CRDT group is not canonical: {error:?}"))
+            })
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct MergeChangeVersion {
     pub(crate) epoch: i64,
@@ -263,6 +281,14 @@ impl MergeChangeVersion {
                     .map_err(StorageError::Unsatisfiable)
             })
         })?;
+        Self::from_items(epoch, version, items)
+    }
+
+    fn from_items(
+        epoch: i64,
+        version: i64,
+        items: Vec<merge::change::ChangeItem>,
+    ) -> Result<Self, StorageError> {
         let encoded_item_bytes =
             merge::change::measure_change_version(&items, &ChangeActors::new())
                 .map_err(StorageError::Unsatisfiable)?;
@@ -282,6 +308,56 @@ impl MergeChangeVersion {
             items_json,
             encoded_item_bytes,
         })
+    }
+
+    /// The change one delivered update made to `after`, against what was kept of the field before
+    /// it. Values are compared only in the containers the update touched; every container's
+    /// activity is still compared. An update that changes another group's visibility touches
+    /// anything, so it compares everything.
+    pub(crate) fn derive_delivery(
+        before: &ChangeBefore,
+        after: &MergeField,
+        update: &[u8],
+        kind: MergeFieldKind,
+        epoch: i64,
+        version: i64,
+        origin: ChangeOrigin,
+    ) -> Result<Self, StorageError> {
+        if epoch < 0 || version <= 0 {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT change version has an invalid epoch or version".to_owned(),
+            ));
+        }
+        let version_u64 = u64::try_from(version).map_err(|_| {
+            StorageError::Unsatisfiable("CRDT change version exceeds u64".to_owned())
+        })?;
+        let groups = update_groups(update)?;
+        let touched = (!groups.iter().any(|group| {
+            group.operations.iter().any(|operation| {
+                matches!(
+                    operation,
+                    merge::protocol::Operation::GroupVisibilityAssign { .. }
+                )
+            })
+        }))
+        .then(|| {
+            groups
+                .iter()
+                .flat_map(merge::engine::touched_containers)
+                .collect::<std::collections::BTreeSet<String>>()
+        });
+        let items = after.with_materialized_engine(kind, |after_engine| {
+            match before {
+                ChangeBefore::Kept(kept) => {
+                    after_engine.derive_change_since(kept, origin, version_u64, touched.as_ref())
+                }
+                ChangeBefore::Whole(whole) => {
+                    whole.derive_change_commit(after_engine, origin, version_u64)
+                }
+            }
+            .map_err(StorageError::Unsatisfiable)
+        })?;
+        Self::from_items(epoch, version, items)
     }
 
     pub(crate) fn tombstone(

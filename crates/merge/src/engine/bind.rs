@@ -123,14 +123,21 @@ impl Engine {
     /// Recompute which containers exist, and re-render every operation the answer moved.
     pub(super) fn sync_activity(&mut self) {
         let next = self.compute_active();
-        if next == self.active {
+        if next.len() == self.active.len() && next.iter().all(|id| self.active.contains(*id)) {
             return;
         }
-        let changed: Vec<String> = next
-            .symmetric_difference(&self.active)
-            .cloned()
-            .collect::<Vec<_>>();
-        self.active = next;
+        let mut changed: Vec<String> = next
+            .iter()
+            .filter(|id| !self.active.contains(**id))
+            .map(|id| (*id).to_owned())
+            .collect();
+        changed.extend(
+            self.active
+                .iter()
+                .filter(|id| !next.contains(id.as_str()))
+                .cloned(),
+        );
+        self.active = next.into_iter().map(str::to_owned).collect();
         let mut candidates: Vec<OpKey> = Vec::new();
         for container in &changed {
             if let Some(keys) = self.references.get(container) {
@@ -144,27 +151,30 @@ impl Engine {
         }
     }
 
-    fn compute_active(&self) -> HashSet<String> {
+    fn compute_active(&self) -> HashSet<&str> {
         let mut owners: HashMap<&str, Vec<(&str, &CreateRecord)>> = HashMap::new();
         for (id, record) in &self.creates {
             let Some(container) = self.op_container.get(&record.owner) else {
                 continue;
             };
-            owners.entry(container).or_default().push((id, record));
+            owners
+                .entry(container.as_str())
+                .or_default()
+                .push((id.as_str(), record));
         }
 
-        let mut active: HashSet<String> = self.root_kinds.keys().cloned().collect();
-        let mut pending: Vec<String> = active.iter().cloned().collect();
+        let mut active: HashSet<&str> = self.root_kinds.keys().map(String::as_str).collect();
+        let mut pending: Vec<&str> = active.iter().copied().collect();
         while let Some(container) = pending.pop() {
-            let Some(slot) = self.slots.get(&container) else {
+            let Some(slot) = self.slots.get(container) else {
                 continue;
             };
-            let Some(children) = owners.get(container.as_str()) else {
+            let Some(children) = owners.get(container) else {
                 continue;
             };
             for (id, record) in children {
-                if slot.raw.is_materialized(&record.owner) && active.insert((*id).to_owned()) {
-                    pending.push((*id).to_owned());
+                if slot.raw.is_materialized(&record.owner) && active.insert(id) {
+                    pending.push(id);
                 }
             }
         }

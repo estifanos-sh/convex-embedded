@@ -5,10 +5,7 @@
 //! a mark are both frozen against the view their author had — which is everything already folded
 //! and nothing after it.
 
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashSet, sync::Arc};
 
 use super::{view, Closure, Engine, GroupRecord, KindState, OpRef, Operation};
 use crate::protocol::{CanonicalValue, ContainerKind, Group, TextMarkAffinity};
@@ -41,9 +38,12 @@ impl Engine {
                     unmet.insert(dependency);
                 }
             }
-            if unmet.is_empty() && self.context.resolve(&root, &group.context).is_none() {
-                self.unresolved.push(id.to_owned());
-                return;
+            if unmet.is_empty() {
+                let Some(context) = self.context.resolve(&root, &group.context) else {
+                    self.unresolved.push(id.to_owned());
+                    return;
+                };
+                self.resolved.insert(id.to_owned(), context);
             }
         }
         if unmet.is_empty() {
@@ -64,7 +64,7 @@ impl Engine {
             let Some(group) = self.withheld.remove(&id) else {
                 continue;
             };
-            self.admit_group(group);
+            self.admit_group(&group);
             self.resolve_contexts();
         }
     }
@@ -79,65 +79,92 @@ impl Engine {
         }
     }
 
-    fn admit_group(&mut self, mut group: Group) {
-        let dependencies = std::mem::take(&mut group.dependency_group_ids);
-        let operations = std::mem::take(&mut group.operations);
-        let record = self.record(&group, dependencies, operations);
-        let changed = self.apply_controls(&record);
+    fn admit_group(&mut self, group: &Group) {
+        let record = self.record(group);
+        let changed_visibility = self.apply_controls(&record);
         self.reachable.insert(group.id.clone(), Arc::clone(&record));
+        self.actors.insert(Arc::clone(&record.actor));
         self.order.push(Arc::clone(&record));
         self.context
             .apply(&group.actor_id, &group.counter, record.height as u64);
-        for target in changed {
-            if target != group.id && self.reachable.contains_key(&target) {
-                self.set_visible(&target);
+        for target in &changed_visibility {
+            if *target != group.id && self.reachable.contains_key(target) {
+                self.set_visible(target);
             }
         }
         // When the delivered history is a chain, this group's author saw exactly what is folded
-        // already, so a retraction's coverage and a mark's boundaries can be read off the current
-        // state instead of rebuilt. The three extra conditions are conservative rather than
-        // demonstrated: no differential case distinguishes them from the chain condition alone,
-        // and they are kept because the shapes they exclude — a mid-group container activation, a
-        // second text container — are ones the frozen view and the current state could diverge on.
-        let fast = self.controls.is_empty() && self.creates.is_empty() && self.text_containers <= 1;
+        // already, so a retraction's coverage and a mark's boundaries are read off the current
+        // state. A concurrent author saw a subset of it — the groups its closure names — and while
+        // no group is hidden that subset is read off the state too, one membership test per
+        // candidate. Only a history with visibility controls rebuilds the author's view, because
+        // what the author saw hidden is then not what is hidden now.
+        let frozen = if matches!(record.closure, Closure::Prefix) {
+            Frozen::Current
+        } else if self.controls.is_empty() {
+            Frozen::Known
+        } else {
+            Frozen::Rebuilt
+        };
         let visible = self.is_visible(&group.id);
         if visible {
             self.registered.insert(group.id.clone());
         }
+        let mut structural = false;
+        let mut created = false;
         for ordinal in 0..record.operations.len() {
             let op = OpRef {
                 group: Arc::clone(&record),
                 ordinal,
             };
-            self.fold(
-                &op,
-                fast && matches!(record.closure, Closure::Prefix),
-                visible,
+            structural |= !matches!(
+                op.operation(),
+                Operation::TextInsert { .. }
+                    | Operation::TextRetract { .. }
+                    | Operation::TextMarkAssign { .. }
+                    | Operation::TextMarkRetract { .. }
             );
+            // A container this group created is active in its author's view from the operation
+            // that published it, and a retraction or mark later in the group is frozen against
+            // that view — so activation catches up before one is read off the state.
+            if created
+                && matches!(
+                    op.operation(),
+                    Operation::SetRetract { .. }
+                        | Operation::MapRetract { .. }
+                        | Operation::TextMarkAssign { .. }
+                        | Operation::TextMarkRetract { .. }
+                )
+            {
+                self.sync_activity();
+            }
+            created |= matches!(op.operation(), Operation::ContainerCreate { .. });
+            self.fold(&op, frozen, visible);
         }
-        self.sync_activity();
+        // Text operations own no container, so a group of them alone moves no activation.
+        if structural || !changed_visibility.is_empty() {
+            self.sync_activity();
+        }
         self.release(&group.id);
     }
 
-    fn record(
-        &mut self,
-        group: &Group,
-        dependencies: Vec<String>,
-        operations: Vec<Operation>,
-    ) -> Arc<GroupRecord> {
+    fn record(&mut self, group: &Group) -> Arc<GroupRecord> {
         // A group carrying a context root is placed by what that root resolves to; only a group
-        // spelling its reachability the oracle's way is placed by dependency labels. `enqueue`
-        // withholds a root this clock cannot resolve, so a rooted group here always resolves.
-        let context = group
-            .context_root
-            .and_then(|root| self.context.resolve(&root, &group.context));
+        // spelling its reachability the oracle's way is placed by dependency labels. `schedule`
+        // withholds a root this clock cannot resolve and keeps the resolution of one it can, so
+        // a rooted group here always resolves.
+        let context = group.context_root.and_then(|root| {
+            self.resolved
+                .remove(&group.id)
+                .or_else(|| self.context.resolve(&root, &group.context))
+        });
         let (height, prefix_closed) = match context {
             Some(context) => (
                 usize::try_from(context.maximum_height).unwrap_or(usize::MAX) + 1,
                 context.prefix_closed,
             ),
             None => (
-                dependencies
+                group
+                    .dependency_group_ids
                     .iter()
                     .filter_map(|id| self.reachable.get(id))
                     .map(|record| record.height)
@@ -145,7 +172,7 @@ impl Engine {
                     .map_or(0, |height| height + 1),
                 match &self.chain_last {
                     None => self.order.is_empty(),
-                    Some(last) => dependencies.iter().any(|id| id == last),
+                    Some(last) => group.dependency_group_ids.iter().any(|id| id == last),
                 },
             ),
         };
@@ -155,29 +182,15 @@ impl Engine {
         } else if context.is_some() {
             // Everything the author had applied: each actor's groups through the counter its leaf
             // names. Order-independent, unlike a delivery prefix.
-            let through: HashMap<&[u8; 16], u64> = group
-                .context
-                .iter()
-                .map(|leaf| (&leaf.actor, leaf.through_counter))
-                .collect();
-            Closure::Explicit(
-                self.order
+            Closure::Clock(
+                group
+                    .context
                     .iter()
-                    .filter(|record| {
-                        actor_bytes(&record.actor).is_some_and(|actor| {
-                            through.get(&actor).is_some_and(|counter| {
-                                record
-                                    .counter
-                                    .parse::<u64>()
-                                    .is_ok_and(|own| own <= *counter)
-                            })
-                        })
-                    })
-                    .map(|record| Arc::clone(&record.id))
+                    .map(|leaf| (leaf.actor, leaf.through_counter))
                     .collect(),
             )
         } else {
-            Closure::Explicit(self.closure_of(&dependencies))
+            Closure::Explicit(self.closure_of(&group.dependency_group_ids))
         };
         self.chain_intact = chained;
         self.chain_last = Some(group.id.clone());
@@ -185,23 +198,25 @@ impl Engine {
             id: Arc::from(group.id.as_str()),
             actor: Arc::from(group.actor_id.as_str()),
             counter: Arc::from(group.counter.as_str()),
+            actor_key: actor_bytes(&group.actor_id),
+            counter_number: group.counter.parse().ok(),
             height,
             sequence: self.order.len(),
-            dependencies,
-            operations,
+            dependencies: group.dependency_group_ids.clone(),
+            operations: group.operations.clone(),
             closure,
         })
     }
 
     fn closure_of(&self, dependencies: &[String]) -> HashSet<Arc<str>> {
         let mut ids = HashSet::new();
-        let mut pending: Vec<&str> = dependencies.iter().map(String::as_str).collect();
+        let mut pending: Vec<String> = dependencies.to_vec();
         while let Some(id) = pending.pop() {
-            let Some(record) = self.reachable.get(id) else {
+            let Some(record) = self.reachable.get(&id) else {
                 continue;
             };
             if ids.insert(Arc::clone(&record.id)) {
-                pending.extend(record.dependencies.iter().map(String::as_str));
+                pending.extend(record.dependencies.iter().cloned());
             }
         }
         ids
@@ -287,7 +302,7 @@ impl Engine {
     }
 
     /// One operation, in the order its author wrote it.
-    fn fold(&mut self, op: &OpRef, fast: bool, visible: bool) {
+    fn fold(&mut self, op: &OpRef, frozen: Frozen, visible: bool) {
         let operation = op.operation();
         if matches!(operation, Operation::GroupVisibilityAssign { .. }) {
             return;
@@ -300,14 +315,14 @@ impl Engine {
                 state.insert(op);
             }
         }
-        self.freeze(op, fast);
+        self.freeze(op, frozen);
         if visible {
             self.bind(op);
         }
     }
 
     /// Compute the parts of an operation that are fixed at authoring time and never move again.
-    fn freeze(&mut self, op: &OpRef, fast: bool) {
+    fn freeze(&mut self, op: &OpRef, frozen: Frozen) {
         match op.operation() {
             Operation::SetRetract {
                 id,
@@ -317,10 +332,9 @@ impl Engine {
                 if self.coverage.contains_key(id) {
                     return;
                 }
-                let covered = if fast {
-                    self.set_members(container_id, value)
-                } else {
-                    view::set_coverage(self, op)
+                let covered = match frozen {
+                    Frozen::Rebuilt => view::set_coverage(self, op),
+                    known => self.set_members(container_id, value, known.of(op)),
                 };
                 self.coverage.insert(id.clone(), covered);
             }
@@ -332,10 +346,9 @@ impl Engine {
                 if self.coverage.contains_key(id) {
                     return;
                 }
-                let covered = if fast {
-                    self.map_members(container_id, key)
-                } else {
-                    view::map_coverage(self, op)
+                let covered = match frozen {
+                    Frozen::Rebuilt => view::map_coverage(self, op),
+                    known => self.map_members(container_id, key, known.of(op)),
                 };
                 self.coverage.insert(id.clone(), covered);
             }
@@ -356,13 +369,10 @@ impl Engine {
                 if self.windows.contains_key(id) {
                     return;
                 }
-                let Some((affinity, bounds)) = affinity.zip(mark_bounds(scalar_ids)) else {
-                    return;
-                };
-                let window = if fast && self.active.contains(container_id) {
-                    self.frozen_window(container_id, scalar_ids, bounds, affinity)
-                } else {
-                    view::mark_window(self, op, scalar_ids, bounds, affinity)
+                let affinity = affinity.expect("validated mark affinity");
+                let window = match frozen {
+                    Frozen::Rebuilt => view::mark_window(self, op),
+                    known => self.frozen_window(container_id, scalar_ids, affinity, known.of(op)),
                 };
                 self.windows.insert(id.clone(), Arc::new(window));
             }
@@ -370,16 +380,21 @@ impl Engine {
         }
     }
 
-    fn set_members(&self, container_id: &str, value: &CanonicalValue) -> Vec<String> {
+    fn set_members(
+        &self,
+        container_id: &str,
+        value: &CanonicalValue,
+        known: Option<&OpRef>,
+    ) -> Vec<String> {
         match self.slots.get(container_id).map(|slot| &slot.out) {
-            Some(KindState::Set(state)) => state.members_of(value),
+            Some(KindState::Set(state)) => state.members_of(value, known),
             _ => Vec::new(),
         }
     }
 
-    fn map_members(&self, container_id: &str, key: &str) -> Vec<String> {
+    fn map_members(&self, container_id: &str, key: &str, known: Option<&OpRef>) -> Vec<String> {
         match self.slots.get(container_id).map(|slot| &slot.out) {
-            Some(KindState::Map(state)) => state.members_of(key),
+            Some(KindState::Map(state)) => state.members_of(key, known),
             _ => Vec::new(),
         }
     }
@@ -388,20 +403,40 @@ impl Engine {
         &self,
         container_id: &str,
         scalar_ids: &[String],
-        (first, last): (&str, &str),
         affinity: TextMarkAffinity,
+        known: Option<&OpRef>,
     ) -> super::MarkWindow {
+        let first = scalar_ids.first().expect("validated mark start");
+        let last = scalar_ids.last().expect("validated nonempty mark range");
         let neighbours = match self.slots.get(container_id).map(|slot| &slot.out) {
-            Some(KindState::Text(state)) => state.neighbours(first, last).unwrap_or((None, None)),
+            Some(KindState::Text(state)) => {
+                state.neighbours(first, last, known).unwrap_or((None, None))
+            }
             _ => (None, None),
         };
-        super::MarkWindow::frozen(scalar_ids, (first, last), affinity, neighbours)
+        super::MarkWindow::frozen(scalar_ids, (affinity.start, affinity.end), neighbours)
     }
 }
 
-/// The first and last scalar a mark names, or `None` for a mark naming nothing.
-pub(super) fn mark_bounds(scalar_ids: &[String]) -> Option<(&str, &str)> {
-    Some((scalar_ids.first()?.as_str(), scalar_ids.last()?.as_str()))
+/// Whose view a retraction's coverage and a mark's boundaries are frozen against.
+#[derive(Clone, Copy)]
+enum Frozen {
+    /// The author saw the state as it is folded now.
+    Current,
+    /// The author saw the groups its closure names, all of them visible.
+    Known,
+    /// The author's view has to be rebuilt from the history.
+    Rebuilt,
+}
+
+impl Frozen {
+    /// The author whose view filters the state, when the state is filtered at all.
+    fn of(self, op: &OpRef) -> Option<&OpRef> {
+        match self {
+            Self::Current | Self::Rebuilt => None,
+            Self::Known => Some(op),
+        }
+    }
 }
 
 /// The delivered group a context leaf names, spelled as the engine keys groups.

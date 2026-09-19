@@ -971,18 +971,39 @@ impl EmbeddedStore {
     /// groups, so the paths that author or observe against the fork start from the current
     /// state instead of replaying the history, and the commit that admits the next group
     /// extends the engine rather than rebuilding it.
+    /// Read the cached field in place, hydrating and caching it first when it is not held. A
+    /// fork of a field copies its whole history, so a reader that only looks takes none.
+    pub(super) fn merge_field_current_read_unlocked<T>(
+        &self,
+        manifest: &crate::types::MergeFieldManifest,
+        read: impl FnOnce(&MergeField) -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        let key = merge_hydrated_field_key(manifest);
+        let mut cache = lock(&self.hydrated_field_cache);
+        if let Some((doc, _)) = cache.get_mut_with_bytes(&key) {
+            doc.materialize(manifest.kind)?;
+            return read(doc);
+        }
+        drop(cache);
+        let (doc, bytes) = self.merge_repository_hydrate_unlocked(manifest)?;
+        doc.materialize(manifest.kind)?;
+        let value = read(&doc)?;
+        lock(&self.hydrated_field_cache).insert(key, doc, bytes);
+        Ok(value)
+    }
+
+    /// The field at `manifest`, taken out of the cache: the caller moves the manifest on and
+    /// stages the field back under the new version, so the entry at this one is not copied and
+    /// not kept. A caller that fails in between leaves the next reader to hydrate.
     pub(super) fn merge_field_current_unlocked(
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<(MergeField, usize), StorageError> {
         let key = merge_hydrated_field_key(manifest);
-        if let Some((doc, bytes)) = lock(&self.hydrated_field_cache).get_mut_with_bytes(&key) {
-            doc.materialize(manifest.kind)?;
-            return Ok((doc.fork(), bytes));
-        }
-        let (doc, bytes) = self.merge_repository_hydrate_unlocked(manifest)?;
+        let (doc, bytes) = lock(&self.hydrated_field_cache)
+            .remove(&key)
+            .map_or_else(|| self.merge_repository_hydrate_unlocked(manifest), Ok)?;
         doc.materialize(manifest.kind)?;
-        lock(&self.hydrated_field_cache).insert(key, doc.fork(), bytes);
         Ok((doc, bytes))
     }
 
@@ -992,19 +1013,28 @@ impl EmbeddedStore {
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<std::collections::HashSet<String>, StorageError> {
-        self.merge_effects_for_manifest_unlocked(manifest)?
-            .into_iter()
-            .filter(|effect| effect.status == crate::types::MergeEffectStatus::Pending)
-            .map(|effect| {
-                merge::decode_group(&effect.payload)
-                    .map(|group| group.id)
-                    .map_err(|error| {
-                        StorageError::Unsatisfiable(format!(
-                            "pending merge effect is not a canonical group: {error:?}"
-                        ))
-                    })
-            })
-            .collect()
+        let mut ids = std::collections::HashSet::new();
+        self.driver.run_rows(
+            sql::merge_state::read_merge_pending_payloads(),
+            vec![
+                text_value(self.identity_key.read()),
+                text_value(manifest.table.clone()),
+                text_value(manifest.row_id.clone()),
+                text_value(manifest.field.clone()),
+                Value::from_i64(manifest.epoch),
+            ],
+            |row| {
+                let payload = blob_at(row, 0)?;
+                let group = merge::decode_group(&payload).map_err(|error| {
+                    StorageError::Unsatisfiable(format!(
+                        "pending CRDT effect is not a canonical group: {error:?}"
+                    ))
+                })?;
+                ids.insert(group.id);
+                Ok(())
+            },
+        )?;
+        Ok(ids)
     }
 
     pub(super) fn merge_repository_hydrate_accepted_unlocked(

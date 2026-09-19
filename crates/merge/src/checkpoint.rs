@@ -285,7 +285,7 @@ impl NodeRef {
 }
 
 /// One actor's clock leaf: greatest applied counter and terminal causal height.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct ActorClockLeaf {
     /// The 128-bit actor id.
     pub actor: [u8; 16],
@@ -323,9 +323,58 @@ fn empty_subtree(depth: usize) -> [u8; 32] {
     })[depth]
 }
 
+/// The subtree holding one leaf alone: its leaf hash and, above it, one branch per level with an
+/// empty sibling. Every level depends on the leaf and the depth and nothing else, so the chain is
+/// remembered per leaf — a clock over a few actors is a few such chains joined near the top, and a
+/// root over leaves already seen, which is what resolving a concurrent author's context asks
+/// for, then costs the join alone. The chain is a derivation detail: it computes exactly what the
+/// recursion below computes for a one-leaf slice.
+fn single_leaf_subtree(leaf: &ActorClockLeaf, depth: usize) -> [u8; 32] {
+    const REMEMBERED_CHAINS: usize = 4096;
+    thread_local! {
+        static CHAINS: std::cell::RefCell<std::collections::HashMap<(ActorClockLeaf, usize), [u8; 32]>> =
+            std::cell::RefCell::new(std::collections::HashMap::new());
+    }
+    let key = (*leaf, depth);
+    if let Some(hash) = CHAINS.with(|chains| chains.borrow().get(&key).copied()) {
+        return hash;
+    }
+    let mut hash = sha256(&[
+        &[0],
+        &leaf.actor,
+        &leaf.through_counter.to_be_bytes(),
+        &leaf.terminal_height.to_be_bytes(),
+    ]);
+    for level in (depth..128).rev() {
+        let empty = empty_subtree(level + 1);
+        let (left, right) = if actor_bit(&leaf.actor, level) == 0 {
+            (&hash, &empty)
+        } else {
+            (&empty, &hash)
+        };
+        hash = sha256(&[
+            &[1, u8::try_from(level).expect("branch depth fits")],
+            left,
+            right,
+            &leaf.terminal_height.to_be_bytes(),
+        ]);
+    }
+    CHAINS.with(|chains| {
+        let mut chains = chains.borrow_mut();
+        if chains.len() >= REMEMBERED_CHAINS {
+            chains.clear();
+        }
+        chains.insert(key, hash);
+    });
+    hash
+}
+
 fn clock_trie_hash(leaves: &[ActorClockLeaf], depth: usize) -> ([u8; 32], u64) {
     if leaves.is_empty() {
         return (empty_subtree(depth), 0);
+    }
+    if let [leaf] = leaves {
+        return (single_leaf_subtree(leaf, depth), leaf.terminal_height);
     }
     if depth == 128 {
         let leaf = &leaves[0];

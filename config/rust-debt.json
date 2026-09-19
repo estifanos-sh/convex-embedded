@@ -1,6 +1,9 @@
 {
   "crates/merge/src/author.rs": {
-    "clone": 2
+    "clone": 28,
+    "waiver": 1,
+    "longFn": 1,
+    "unwrap": 6
   },
   "crates/merge/src/bytes.rs": {
     "cast": 1
@@ -11,44 +14,47 @@
   "crates/merge/src/checkpoint.rs": {
     "clone": 4,
     "cast": 2,
-    "unwrap": 16
+    "unwrap": 17
   },
   "crates/merge/src/encode.rs": {
     "unwrap": 7
   },
   "crates/merge/src/engine.rs": {
     "clone": 5,
-    "unwrap": 1
+    "unwrap": 2
   },
   "crates/merge/src/engine/bind.rs": {
     "clone": 7
   },
   "crates/merge/src/engine/change.rs": {
-    "clone": 38,
+    "clone": 49,
     "unwrap": 1
   },
   "crates/merge/src/engine/context.rs": {
     "unwrap": 1
   },
   "crates/merge/src/engine/fold.rs": {
-    "clone": 12,
-    "cast": 1
+    "clone": 14,
+    "cast": 1,
+    "unwrap": 3
   },
   "crates/merge/src/engine/sequence.rs": {
     "clone": 4
   },
   "crates/merge/src/engine/state.rs": {
-    "clone": 18
+    "clone": 24,
+    "unwrap": 1
   },
   "crates/merge/src/engine/text.rs": {
-    "clone": 19,
-    "unwrap": 1
+    "clone": 21,
+    "unwrap": 3
   },
   "crates/merge/src/engine/tree.rs": {
     "clone": 3
   },
   "crates/merge/src/engine/view.rs": {
-    "clone": 11
+    "clone": 11,
+    "unwrap": 3
   },
   "crates/merge/src/hashing.rs": {
     "unwrap": 1
@@ -169,8 +175,9 @@
     "clone": 10
   },
   "crates/storage/src/field/state.rs": {
-    "clone": 16,
-    "cast": 1
+    "clone": 20,
+    "cast": 1,
+    "unwrap": 3
   },
   "crates/storage/src/opfs.rs": {
     "clone": 1,
@@ -245,7 +252,7 @@
     "clone": 74
   },
   "crates/storage/src/store/repository.rs": {
-    "clone": 12
+    "clone": 15
   },
   "crates/storage/src/store/result.rs": {
     "clone": 2

@@ -14,7 +14,6 @@ use std::{
 
 use serde_json::{json, Value};
 
-use crate::protocol::TextMarkAffinity;
 use crate::{token::PositionAffinity, ScalarId};
 
 use super::{
@@ -48,16 +47,20 @@ impl MarkWindow {
     /// Build the window from the author's own visible run and the affinities it carries.
     pub(super) fn frozen(
         targets: &[String],
-        (first, last): (&str, &str),
-        affinity: TextMarkAffinity,
+        affinity: (MarkBoundaryAffinity, MarkBoundaryAffinity),
         neighbours: (Option<String>, Option<String>),
     ) -> Self {
-        let start = match affinity.start {
-            MarkBoundaryAffinity::Fixed => StartBound::At(first.to_owned()),
+        let first = targets.first().cloned().expect("validated mark start");
+        let last = targets
+            .last()
+            .cloned()
+            .expect("validated nonempty mark range");
+        let start = match affinity.0 {
+            MarkBoundaryAffinity::Fixed => StartBound::At(first),
             MarkBoundaryAffinity::Expand => StartBound::After(neighbours.0),
         };
-        let end = match affinity.end {
-            MarkBoundaryAffinity::Fixed => EndBound::Through(last.to_owned()),
+        let end = match affinity.1 {
+            MarkBoundaryAffinity::Fixed => EndBound::Through(last),
             MarkBoundaryAffinity::Expand => EndBound::Before(neighbours.1),
         };
         Self {
@@ -145,6 +148,9 @@ pub(super) struct TextState {
     visible_inserts: HashSet<String>,
     retracted: HashMap<String, usize>,
     retracts: HashMap<String, Vec<String>>,
+    /// The retractions naming each scalar, so a concurrent author's view of it is answered by
+    /// asking which of them it had seen.
+    retractors: HashMap<String, Vec<OpRef>>,
     marks: BTreeMap<Priority, MarkEntry>,
 }
 
@@ -345,6 +351,10 @@ impl TextState {
                 self.retracts.insert(id.clone(), scalar_ids.clone());
                 for scalar in scalar_ids {
                     *self.retracted.entry(scalar.clone()).or_insert(0) += 1;
+                    self.retractors
+                        .entry(scalar.clone())
+                        .or_default()
+                        .push(op.clone());
                 }
             }
             Operation::TextMarkAssign { key, .. } | Operation::TextMarkRetract { key, .. } => {
@@ -372,6 +382,9 @@ impl TextState {
                     return;
                 };
                 for scalar in &scalars {
+                    if let Some(retractors) = self.retractors.get_mut(scalar) {
+                        retractors.retain(|retractor| retractor.id() != id);
+                    }
                     if let Some(count) = self.retracted.get_mut(scalar) {
                         *count -= 1;
                         if *count == 0 {
@@ -394,30 +407,45 @@ impl TextState {
     }
 
     /// The scalars an author would have seen either side of a run, which is what an expanding
-    /// boundary anchors to. Only correct where the current state is that author's view; the
-    /// general case rebuilds the view instead.
+    /// boundary anchors to: the nearest shown scalars in the current view, or in a `known`
+    /// author's — the scalars whose insertion it had seen and whose retraction it had not.
+    ///
+    /// A causal closure is a union of whole subtrees of the anchor tree, and dropping whole
+    /// subtrees from a depth-first order keeps the rest in order, so the author's document is
+    /// this order with the unknown scalars skipped.
     pub(super) fn neighbours(
         &self,
         first: &str,
         last: &str,
+        known: Option<&OpRef>,
     ) -> Option<(Option<String>, Option<String>)> {
         let start = self.index.get(first).copied()?;
         let end = self.index.get(last).copied()?;
+        let shown = |node: usize| {
+            let scalar = &self.nodes[node];
+            match known {
+                None => self.is_shown(node),
+                Some(author) => {
+                    author.saw(&scalar.source)
+                        && !self.retractors.get(&scalar.id).is_some_and(|retractors| {
+                            retractors.iter().any(|retractor| author.saw(retractor))
+                        })
+                }
+            }
+        };
         let mut before = self.nodes[start].previous;
         while let Some(node) = before {
-            if self.retracted.contains_key(&self.nodes[node].id) {
-                before = self.nodes[node].previous;
-            } else {
+            if shown(node) {
                 break;
             }
+            before = self.nodes[node].previous;
         }
         let mut after = self.nodes[end].next;
         while let Some(node) = after {
-            if self.retracted.contains_key(&self.nodes[node].id) {
-                after = self.nodes[node].next;
-            } else {
+            if shown(node) {
                 break;
             }
+            after = self.nodes[node].next;
         }
         Some((
             before.map(|node| self.nodes[node].id.clone()),
@@ -715,6 +743,5 @@ fn covers(mark: &MarkEntry, scalar: &ScalarNode) -> bool {
 }
 
 fn knows(mark: &OpRef, scalar: &ScalarNode) -> bool {
-    mark.group.knows(&scalar.source.group)
-        || (mark.group.id == scalar.source.group.id && scalar.source.ordinal < mark.ordinal)
+    mark.saw(&scalar.source)
 }

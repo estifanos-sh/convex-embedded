@@ -157,10 +157,6 @@ impl ActorId {
         }
         Ok(Self(value))
     }
-
-    pub(crate) const fn as_bytes(&self) -> &[u8; ACTOR_BYTES] {
-        &self.0
-    }
 }
 
 impl GroupId {
@@ -210,6 +206,11 @@ impl GroupId {
 }
 
 impl OperationId {
+    #[cfg(test)]
+    pub(crate) const fn ordinal(&self) -> u8 {
+        self.0[GROUP_BYTES]
+    }
+
     /// Decodes the binding boundary's exact 25-byte representation.
     pub(crate) fn decode(bytes: &[u8]) -> Result<Self, IdentityError> {
         if bytes.len() != OPERATION_BYTES {
@@ -238,12 +239,6 @@ impl OperationId {
         let mut group = [0; GROUP_BYTES];
         group.copy_from_slice(&self.0[..GROUP_BYTES]);
         GroupId(group)
-    }
-
-    /// Returns the operation's zero-based group ordinal.
-    #[must_use]
-    pub(crate) const fn ordinal(&self) -> u8 {
-        self.0[GROUP_BYTES]
     }
 
     /// Borrows the authoritative fixed-width bytes.
