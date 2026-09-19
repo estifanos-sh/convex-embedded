@@ -1480,7 +1480,7 @@ async function effectPlace(
   engine: () => FieldEngine,
   targets: readonly { table: string; rowId: string }[],
 ): Promise<Array<{ groupId: string; height: bigint }>> {
-  if (intent.op === "apply") {
+  if (intent.op === "merge") {
     if (intent.updateHash !== effect.hash) {
       throw new Error("merge causal bytes do not match the application-authorized intent.");
     }

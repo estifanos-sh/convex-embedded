@@ -248,7 +248,7 @@ const mergeIntentValidator = v.union(
     value: v.any(),
     seed: v.optional(v.string()),
   }),
-  v.object({ op: v.literal("apply"), updateHash: v.string() }),
+  v.object({ op: v.literal("merge"), updateHash: v.string() }),
   v.object({ op: v.literal("initialize"), value: v.any() }),
 );
 

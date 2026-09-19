@@ -1689,7 +1689,7 @@ describe("server surface", () => {
       kind,
       payload,
       hash: await bytesHash(payload),
-      intent: { op: "apply" as const, updateHash: await bytesHash(payload) },
+      intent: { op: "merge" as const, updateHash: await bytesHash(payload) },
     };
   };
 

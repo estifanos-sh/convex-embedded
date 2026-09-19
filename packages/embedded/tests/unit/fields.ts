@@ -1881,7 +1881,7 @@ async function structuralEffect(input: {
     kind: "doc",
     payload,
     hash,
-    intent: { op: "apply", updateHash: hash },
+    intent: { op: "merge", updateHash: hash },
   };
 }
 

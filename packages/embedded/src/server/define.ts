@@ -2506,7 +2506,7 @@ class EffectCursor {
             });
           }
           await this.consume(kind, table, id, field, {
-            op: "apply",
+            op: "merge",
             updateHash: await bytesHash(change.update),
           });
         },

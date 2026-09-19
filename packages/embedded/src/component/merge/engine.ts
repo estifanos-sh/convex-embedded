@@ -430,12 +430,12 @@ export class FieldEngine {
    * - It belongs to this epoch, and the causal context it commits to is one this field has stood
    *   in. A root is proven rather than trusted: it is the digest of the clock over what its author
    *   had applied, so only a set this field has actually held can produce it, and a client cannot
-   *   claim a context it never had. The one exception is `op: "apply"`, noted where it is taken.
+   *   claim a context it never had. The one exception is `op: "merge"`, noted where it is taken.
    * - Its operations are exactly the ones the intent authorises, derived here from the same causal
    *   base and the same rules the client authored from. Because the encoding is canonical, equal
    *   operations mean equal bytes — with the single documented latitude in {@link valueAdmits}.
    *
-   * A structural update (`op: "apply"`) is authored by an application-owned document rather than by
+   * A structural update (`op: "merge"`) is authored by an application-owned document rather than by
    * an intent this component can replay, so it is admitted on its identity and its declared digest
    * instead.
    */
@@ -465,7 +465,7 @@ export class FieldEngine {
     if (kind === undefined || actor === null) return false;
     const declared = (request.intent ?? {}) as Intent;
 
-    if (declared.op === "apply") {
+    if (declared.op === "merge") {
       if (typeof declared["updateHash"] !== "string") return false;
       if (hex(await sha256(bytes)) !== declared["updateHash"]) return false;
       // A structural update is one authored group, or — when a re-offer carries everything durable

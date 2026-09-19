@@ -229,7 +229,7 @@ export type MergeWireIntent =
   | { op: "splice"; index: number; delete: number; insert: string; seed?: unknown }
   | { op: "add"; delta: number; seed?: unknown }
   | { op: "add" | "delete"; value: unknown; seed?: unknown }
-  | { op: "apply"; updateHash: string }
+  | { op: "merge"; updateHash: string }
   | { op: "initialize"; value: unknown };
 
 export type Bound =

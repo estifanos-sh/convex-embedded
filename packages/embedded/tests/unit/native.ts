@@ -291,16 +291,16 @@ describe("native merge verification", () => {
     ]);
     const updateHash = await bytesHash(buffer(candidate));
     expect(
-      await engine.verify(request("doc", ACTOR, { op: "apply", updateHash }), buffer(candidate)),
+      await engine.verify(request("doc", ACTOR, { op: "merge", updateHash }), buffer(candidate)),
     ).toBe("admitted");
     expect(
       await engine.verify(
-        request("doc", ACTOR, { op: "apply", updateHash: "0".repeat(64) }),
+        request("doc", ACTOR, { op: "merge", updateHash: "0".repeat(64) }),
         buffer(candidate),
       ),
     ).toBe("refused");
     expect(
-      await engine.verify(request("doc", OTHER, { op: "apply", updateHash }), buffer(candidate)),
+      await engine.verify(request("doc", OTHER, { op: "merge", updateHash }), buffer(candidate)),
     ).toBe("refused");
   });
 
@@ -317,7 +317,7 @@ describe("native merge verification", () => {
     ]);
     const updateHash = await bytesHash(buffer(candidate));
     expect(
-      await engine.verify(request("doc", ACTOR, { op: "apply", updateHash }), buffer(candidate)),
+      await engine.verify(request("doc", ACTOR, { op: "merge", updateHash }), buffer(candidate)),
     ).toBe("deferred");
   });
 
@@ -332,7 +332,7 @@ describe("native merge verification", () => {
       const updateHash = await bytesHash(buffer(candidate));
       expect(
         await new FieldEngine().verify(
-          request(kind, ACTOR, { op: "apply", updateHash }),
+          request(kind, ACTOR, { op: "merge", updateHash }),
           buffer(candidate),
         ),
       ).toBe("admitted");
@@ -348,7 +348,7 @@ describe("native merge verification", () => {
     const seedActor = "73656564000000000000000000000001";
     expect(
       await engine.verify(
-        request("doc", seedActor, { op: "apply", updateHash }),
+        request("doc", seedActor, { op: "merge", updateHash }),
         buffer(candidate),
       ),
     ).toBe("refused");
@@ -360,7 +360,7 @@ describe("native merge verification", () => {
     const updateHash = await bytesHash(buffer(candidate));
 
     expect(
-      await engine.verify(request("doc", ACTOR, { op: "apply", updateHash }), buffer(candidate)),
+      await engine.verify(request("doc", ACTOR, { op: "merge", updateHash }), buffer(candidate)),
     ).toBe("refused");
     expect(engine.snapshot(1024)).toBeNull();
   });
@@ -378,7 +378,7 @@ describe("native merge verification", () => {
     const updateHash = await bytesHash(buffer(forged));
 
     expect(
-      await engine.verify(request("doc", ACTOR, { op: "apply", updateHash }), buffer(forged)),
+      await engine.verify(request("doc", ACTOR, { op: "merge", updateHash }), buffer(forged)),
     ).toBe("refused");
     expect(engine.snapshot(1024)).toBeNull();
 
@@ -386,7 +386,7 @@ describe("native merge verification", () => {
     const replayHash = await bytesHash(buffer(replay));
     expect(
       await engine.verify(
-        request("doc", ACTOR, { op: "apply", updateHash: replayHash }),
+        request("doc", ACTOR, { op: "merge", updateHash: replayHash }),
         buffer(replay),
       ),
     ).toBe("admitted");
