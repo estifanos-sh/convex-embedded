@@ -177,7 +177,7 @@ describe("generated contracts", () => {
     // the hand-authored descriptor in protocol/embedded.json, so hashing it here would rebuild
     // every native artifact for a change no caller of either binding can observe.
     expectNoHashedInput(
-      "crates/remote/src/driver.rs",
+      "crates/remote/src/driver/mod.rs",
       "pub struct RemoteDocPush {",
       "pub struct RemoteDocPush { pub contract_probe: Option<String>,",
     );
