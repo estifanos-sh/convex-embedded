@@ -31,12 +31,39 @@ const mergeKind = (value: unknown): MergeKind | undefined =>
 
 /** The clock a checkpoint was folded with, stored beside it as JSON bytes. */
 export function clockEncode(clock: ClockSnapshot): ArrayBuffer {
-  const bytes = new TextEncoder().encode(JSON.stringify(clock));
-  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+  return new TextEncoder().encode(JSON.stringify(clock)).buffer;
 }
 
+// The clock bytes beside a checkpoint were written by clockEncode; the shape is checked, the
+// strings inside are the clock's own to refuse.
 export function clockDecode(bytes: ArrayBuffer): ClockSnapshot {
-  return JSON.parse(new TextDecoder().decode(bytes)) as ClockSnapshot;
+  const clock = record(JSON.parse(new TextDecoder().decode(bytes)));
+  const { epoch, usable, root, leaves, heights } = clock ?? {};
+  if (
+    typeof epoch !== "string" ||
+    typeof usable !== "boolean" ||
+    typeof root !== "string" ||
+    !Array.isArray(leaves) ||
+    !Array.isArray(heights)
+  ) {
+    throw new Error("merge checkpoint clock is malformed.");
+  }
+  return {
+    epoch,
+    usable,
+    root,
+    leaves: leaves.map((leaf) => {
+      const [actorId, counter, height] = Array.isArray(leaf) ? leaf : [];
+      if (typeof actorId !== "string" || typeof counter !== "string" || typeof height !== "string")
+        throw new Error("merge checkpoint clock is malformed.");
+      return [actorId, counter, height];
+    }),
+    heights: heights.map((height) => {
+      if (height !== null && typeof height !== "string")
+        throw new Error("merge checkpoint clock is malformed.");
+      return height;
+    }),
+  };
 }
 
 /**
@@ -62,8 +89,7 @@ const checkpointFrames = (source: Uint8Array): Uint8Array[] => {
   let at = 0;
   while (at < source.length) {
     if (at + 4 > source.length) throw new Error("merge checkpoint is truncated.");
-    const length =
-      source[at]! * 0x100_0000 + (source[at + 1]! << 16) + (source[at + 2]! << 8) + source[at + 3]!;
+    const length = new DataView(source.buffer, source.byteOffset + at, 4).getUint32(0);
     at += 4;
     if (at + length > source.length) throw new Error("merge checkpoint frame runs past its end.");
     const frame = source.subarray(at, at + length);
@@ -136,17 +162,21 @@ const valueAdmits = (derived: MergeValue, candidate: MergeValue): boolean => {
   if (derived.kind === "array" && candidate.kind === "array") {
     return (
       derived.items.length === candidate.items.length &&
-      derived.items.every((item, index) => valueAdmits(item, candidate.items[index]!))
+      derived.items.every((item, index) => {
+        const other = candidate.items[index];
+        return other !== undefined && valueAdmits(item, other);
+      })
     );
   }
   if (derived.kind === "object" && candidate.kind === "object") {
     return (
       derived.entries.length === candidate.entries.length &&
-      derived.entries.every(
-        (entry, index) =>
-          entry.key === candidate.entries[index]!.key &&
-          valueAdmits(entry.value, candidate.entries[index]!.value),
-      )
+      derived.entries.every((entry, index) => {
+        const other = candidate.entries[index];
+        return (
+          other !== undefined && entry.key === other.key && valueAdmits(entry.value, other.value)
+        );
+      })
     );
   }
   return valuesEqual(derived, candidate);
@@ -154,39 +184,39 @@ const valueAdmits = (derived: MergeValue, candidate: MergeValue): boolean => {
 
 /** The same admission over one operation. Identities and text are exact; only values have latitude. */
 const operationAdmits = (derived: AuthoredOperation, candidate: AuthoredOperation): boolean => {
-  if (derived.type !== candidate.type) return false;
-  switch (derived.type) {
-    case "countAdd":
-      return derived.delta === (candidate as typeof derived).delta;
-    case "setAdd":
-    case "setRetract":
-      return valueAdmits(derived.value, (candidate as typeof derived).value);
-    case "mapAssign": {
-      const other = candidate as typeof derived;
-      return sameBytes(derived.key, other.key) && valueAdmits(derived.value, other.value);
-    }
-    case "textInsert": {
-      const other = candidate as typeof derived;
-      const after = derived.after;
-      return (
-        (after === null
-          ? other.after === null
-          : other.after !== null && sameBytes(after, other.after)) &&
-        sameBytes(derived.text, other.text)
-      );
-    }
-    case "textRetract": {
-      const other = candidate as typeof derived;
-      return (
-        derived.scalarIds.length === other.scalarIds.length &&
-        derived.scalarIds.every((id, index) => sameBytes(id, other.scalarIds[index]!))
-      );
-    }
-    default:
-      // The derivation authors only the operations above; anything else is not something an
-      // application intent can ask for, so it cannot be admitted by one.
-      return false;
+  if (derived.type === "countAdd" && candidate.type === "countAdd") {
+    return derived.delta === candidate.delta;
   }
+  if (
+    (derived.type === "setAdd" && candidate.type === "setAdd") ||
+    (derived.type === "setRetract" && candidate.type === "setRetract")
+  ) {
+    return valueAdmits(derived.value, candidate.value);
+  }
+  if (derived.type === "mapAssign" && candidate.type === "mapAssign") {
+    return sameBytes(derived.key, candidate.key) && valueAdmits(derived.value, candidate.value);
+  }
+  if (derived.type === "textInsert" && candidate.type === "textInsert") {
+    const { after } = derived;
+    return (
+      (after === null
+        ? candidate.after === null
+        : candidate.after !== null && sameBytes(after, candidate.after)) &&
+      sameBytes(derived.text, candidate.text)
+    );
+  }
+  if (derived.type === "textRetract" && candidate.type === "textRetract") {
+    return (
+      derived.scalarIds.length === candidate.scalarIds.length &&
+      derived.scalarIds.every((id, index) => {
+        const other = candidate.scalarIds[index];
+        return other !== undefined && sameBytes(id, other);
+      })
+    );
+  }
+  // The derivation authors only the operations above; anything else is not something an
+  // application intent can ask for, so it cannot be admitted by one.
+  return false;
 };
 
 const rootKind = (kind: MergeKind): ContainerKind =>
@@ -195,8 +225,6 @@ const rootKind = (kind: MergeKind): ContainerKind =>
 /** The value a field of each kind reads as while it holds nothing. */
 const emptyValue = (kind: MergeKind): unknown =>
   kind === "text" ? "" : kind === "count" ? 0 : kind === "set" ? [] : {};
-
-type Observed = Record<string, unknown>;
 
 /**
  * The operations that seed a field with the plain value it held before it became collaborative.
@@ -266,7 +294,8 @@ const textSplice = (scalars: readonly string[], intent: Intent): AuthoredOperati
     operations.push({ type: "textRetract", address: null, scalarIds: retracted });
   }
   if (insert.length > 0) {
-    const anchor = index === 0 ? null : scalarBytes(scalars[index - 1]!);
+    const before = index === 0 ? undefined : scalars[index - 1];
+    const anchor = before === undefined ? null : scalarBytes(before);
     if (index > 0 && anchor === null) return null;
     operations.push({
       type: "textInsert",
@@ -358,17 +387,18 @@ export class FieldEngine {
       clock,
       decoded.map(({ group }) => group.id),
     );
-    for (const [index, frame] of frames.entries()) {
-      const { group, context } = decoded[index]!;
+    for (const [index, { group, context }] of decoded.entries()) {
+      const frame = frames[index];
+      if (frame === undefined) break;
       if (group.epoch !== epoch) throw new Error("merge group wire epoch differs from this field.");
       if (this.#delivery.has(group.id)) continue;
       const retained = frame.slice();
-      if (clock.heights[index] !== null) {
-        (group as { dependencyGroupIds: readonly string[] }).dependencyGroupIds =
-          context.map(leafGroupId);
-      }
+      const admitted =
+        clock.heights[index] === null
+          ? group
+          : { ...group, dependencyGroupIds: context.map(leafGroupId) };
       this.#delivery.set(group.id, retained);
-      this.#groups.push(group);
+      this.#groups.push(admitted);
       this.#frames.push(retained);
     }
     this.#clock = restored;
@@ -454,16 +484,18 @@ export class FieldEngine {
 
   async #admissible(intent: ArrayBuffer, candidate: ArrayBuffer): Promise<boolean> {
     const bytes = new Uint8Array(candidate);
-    let request: { kind?: unknown; actorId?: unknown; intent?: unknown };
+    let parsed: unknown;
     try {
-      request = JSON.parse(decoder.decode(new Uint8Array(intent))) as typeof request;
+      parsed = JSON.parse(decoder.decode(new Uint8Array(intent)));
     } catch {
       return false;
     }
+    const request = record(parsed);
+    if (request === undefined) return false;
     const kind = mergeKind(request.kind);
     const actor = typeof request.actorId === "string" ? actorFromId(request.actorId) : null;
     if (kind === undefined || actor === null) return false;
-    const declared = (request.intent ?? {}) as Intent;
+    const declared: Intent = record(request.intent) ?? {};
 
     if (declared.op === "merge") {
       if (typeof declared["updateHash"] !== "string") return false;
@@ -557,12 +589,12 @@ export class FieldEngine {
       this.#clock = new ContextClock(BigInt(decoded.group.epoch));
     }
     const context = this.#clock.advance(decoded.group, decoded.contextRootHex, decoded.context);
-    if (context !== undefined) {
-      (decoded.group as { dependencyGroupIds: readonly string[] }).dependencyGroupIds =
-        context.dependencies;
-    }
+    const admitted =
+      context === undefined
+        ? decoded.group
+        : { ...decoded.group, dependencyGroupIds: context.dependencies };
     this.#delivery.set(decoded.group.id, retained);
-    this.#groups.push(decoded.group);
+    this.#groups.push(admitted);
     this.#frames.push(retained);
     return context;
   }
@@ -644,7 +676,10 @@ export class FieldEngine {
       sameBytes(actor, frame.actor) &&
       frame.counter === this.#nextCounter(hex(actor)) &&
       frame.operations.length === operations.length &&
-      operations.every((operation, index) => operationAdmits(operation, frame.operations[index]!));
+      operations.every((operation, index) => {
+        const arrived = frame.operations[index];
+        return arrived !== undefined && operationAdmits(operation, arrived);
+      });
     if (!authored) return false;
     const context = this.#clock.resolve(frame.contextRootHex, frame.context);
     if (context !== undefined) {
@@ -711,11 +746,14 @@ export class FieldEngine {
       return [{ type: intent.op === "add" ? "setAdd" : "setRetract", address: null, value }];
     }
     if (kind === "text" && intent.op === "splice") {
-      const root = (
-        this.#groups.length === 0 ? {} : (this.#observe("text")[ROOT] ?? {})
-      ) as Observed;
-      const scalars = root["scalars"];
-      return textSplice(Array.isArray(scalars) ? (scalars as string[]) : [], intent);
+      const root = this.#groups.length === 0 ? undefined : record(this.#observe("text")[ROOT]);
+      const scalars = root?.scalars;
+      return textSplice(
+        Array.isArray(scalars)
+          ? scalars.flatMap((scalar) => (typeof scalar === "string" ? [scalar] : []))
+          : [],
+        intent,
+      );
     }
     return null;
   }
@@ -738,8 +776,7 @@ export const decodeUpdate = (bytes: Uint8Array): UpdateFrame[] => {
   let at = 0;
   while (at < bytes.length) {
     if (at + 4 > bytes.length) throw new Error("merge update is truncated.");
-    const length =
-      bytes[at]! * 0x100_0000 + (bytes[at + 1]! << 16) + (bytes[at + 2]! << 8) + bytes[at + 3]!;
+    const length = new DataView(bytes.buffer, bytes.byteOffset + at, 4).getUint32(0);
     at += 4;
     if (at + length > bytes.length) throw new Error("merge update frame runs past its end.");
     const source = bytes.subarray(at, at + length);

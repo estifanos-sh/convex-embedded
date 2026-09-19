@@ -70,10 +70,6 @@
   "packages/embedded/src/component/merge/context.ts": {
     "nonNull": 1
   },
-  "packages/embedded/src/component/merge/engine.ts": {
-    "nonNull": 15,
-    "as": 13
-  },
   "packages/embedded/src/component/merge/field.ts": {
     "nonNull": 1
   },
