@@ -276,18 +276,25 @@ test("local Unicode transactions publish once and remote refresh never authors",
   await binding.close();
 });
 
-test("text marks are read with bounded concurrency instead of in a character waterfall", async () => {
+test("styled text is read from its runs' marks without a read per character", async () => {
   const model = createEditorField();
   const text = "x".repeat(32);
-  const binding = await openEditorBinding(model.bind(), port(), [
+  const target = port();
+  const binding = await openEditorBinding(model.bind(), target, [
     {
       ...initial[0],
-      content: [{ type: "text", text, styles: {} }],
+      content: [
+        { type: "text", text, styles: {} },
+        { type: "text", text: "bold", styles: { bold: true } },
+      ],
     },
   ]);
 
-  expect(model.reads.filter((method) => method === "mark.list")).toHaveLength(text.length);
-  expect(model.maxConcurrentMarkReads()).toBe(16);
+  expect(model.reads.filter((method) => method === "mark.list")).toHaveLength(0);
+  expect(target.editor().document[0]!.content).toEqual([
+    { type: "text", text, styles: {} },
+    { type: "text", text: "bold", styles: { bold: true } },
+  ]);
   await binding.close();
 });
 
@@ -331,7 +338,7 @@ test("an invalidation during the optimized text reread schedules a committed ful
   const reads = model.reads.slice(readsBefore);
   expect(reads.slice(0, 2)).toEqual(["container.get", "list"]);
   expect(reads.filter((method) => method === "get")).toHaveLength(1);
-  expect(reads.filter((method) => method === "mark.list")).toHaveLength(3);
+  expect(reads.filter((method) => method === "mark.list")).toHaveLength(0);
   expect(target.current().textContent).toBe("Aé🧪");
   await binding.close();
 });

@@ -270,12 +270,18 @@ export interface TextMarkHandle<S> {
     paginationOpts: PaginationOpts;
   }): Promise<Page<{ key: string; operationId: OperationId<S>; value: FieldValue<S> }>>;
 }
+/** A maximal span of consecutive scalars carrying the same marks. @typeParam S The field scope. */
+export interface TextRun<S> {
+  readonly text: string;
+  readonly scalarIds: readonly ScalarId<S>[];
+  readonly marks: readonly { key: string; operationId: OperationId<S>; value: FieldValue<S> }[];
+}
 interface TextHandle<S> {
   get(args: { id: ScalarId<S> }): Promise<{ id: ScalarId<S>; value: string } | null>;
   list(args: {
     position?: Position<S, "text">;
     paginationOpts: PaginationOpts;
-  }): Promise<Page<{ text: string; scalarIds: readonly ScalarId<S>[] }>>;
+  }): Promise<Page<TextRun<S>>>;
   readonly position: PositionHandle<S, "text">;
   readonly mark: TextMarkHandle<S>;
 }

@@ -38,8 +38,12 @@ type Placed<S, K extends "sequence" | "text" | "tree"> = { position?: Position<S
 type Capture = { index: bigint; affinity: "left" | "right" };
 type Activity = "active" | "dormant" | null;
 type TextScalar<S> = { id: ScalarId<S>; value: string };
-type TextRun<S> = { text: string; scalarIds: readonly ScalarId<S>[] };
 type TextMark<S> = { key: string; operationId: OperationId<S>; value: FieldValue<S> };
+type TextRun<S> = {
+  text: string;
+  scalarIds: readonly ScalarId<S>[];
+  marks: readonly TextMark<S>[];
+};
 
 interface Kinds<S> {
   register: { get: Read<Empty, RegisterEntry<S, FieldValue<S>> | null> };
@@ -390,14 +394,15 @@ const textScalar = <S>(input: unknown): TextScalar<S> => {
   const object = fields(input, "text scalar");
   return Object.freeze({ id: scalarId<S>(object.id), value: string(object.value, "text") });
 };
+const textMark = <S>(input: unknown): TextMark<S> => mapEntry<S>(input);
 const textRun = <S>(input: unknown): TextRun<S> => {
   const object = fields(input, "text run");
   return Object.freeze({
     text: string(object.text, "text"),
     scalarIds: list(scalarId<S>, "scalar identities")(object.scalarIds),
+    marks: list(textMark<S>, "text marks")(object.marks),
   });
 };
-const textMark = <S>(input: unknown): TextMark<S> => mapEntry<S>(input);
 const activity = (input: unknown): Activity =>
   input === null || input === "active" || input === "dormant" ? input : invalid("activity");
 /** A failure cause as a listener may keep it: a bounded message and an optional code. */

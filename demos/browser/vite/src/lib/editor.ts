@@ -57,7 +57,6 @@ export type EditorState = {
 
 const affinity = { start: "fixed", end: "fixed" } as const;
 const marks = new Set([...Object.keys(defaultStyleSpecs), "link"]);
-const markReadConcurrency = 16;
 
 function checkedMark(key: string, value: unknown): string | boolean {
   if (!marks.has(key) || (key === "link" && typeof value !== "string"))
@@ -115,25 +114,6 @@ async function pages<T>(
     if (cursor === page.continueCursor) throw new Error("Editor read did not advance");
     cursor = page.continueCursor;
   }
-}
-
-async function concurrentMap<T, R>(
-  values: readonly T[],
-  concurrency: number,
-  run: (value: T) => Promise<R>,
-): Promise<R[]> {
-  const result: R[] = [];
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(concurrency, values.length) }, async () => {
-      for (;;) {
-        const index = next++;
-        if (index >= values.length) return;
-        result[index] = await run(values[index]!);
-      }
-    }),
-  );
-  return result;
 }
 
 function scalar(write: { id: PlanScalar["operationId"] }, offset: number): PlanScalar {
@@ -254,24 +234,14 @@ async function readInline(field: EditorField, value: unknown, key: string, state
   const runs = await pages<any>((paginationOpts) => text.list({ paginationOpts }));
   const scalars = runs.flatMap((run) => [...run.scalarIds]) as Scalar[];
   state.texts.set(key, { ref: ref.id, scalars });
-  const characters = runs.flatMap((run) =>
-    Array.from(run.text, (character, offset) => ({
-      character,
-      scalarId: run.scalarIds[offset],
-    })),
-  );
-  const marksByCharacter = await concurrentMap(characters, markReadConcurrency, ({ scalarId }) =>
-    pages<any>((paginationOpts) => text.mark.list({ scalarId, paginationOpts })),
-  );
   const content: Inline = [];
-  for (const [{ character }, entries] of characters.map(
-    (entry, index) => [entry, marksByCharacter[index]!] as const,
-  )) {
+  for (const run of runs) {
+    const entries = run.marks as { key: string; value: unknown }[];
     const styles = Object.fromEntries(
       entries.filter((entry) => entry.key !== "link").map((entry) => [entry.key, entry.value]),
     );
     const link = entries.find((entry) => entry.key === "link");
-    const item = { type: "text" as const, text: character as string, styles };
+    const item = { type: "text" as const, text: run.text as string, styles };
     const previous = content.at(-1);
     const same = (other: Record<string, unknown>) =>
       Object.keys(other).length === Object.keys(styles).length &&
@@ -283,9 +253,9 @@ async function readInline(field: EditorField, value: unknown, key: string, state
         previous.href === link.value &&
         same(previous.content.at(-1)!.styles)
       )
-        previous.content.at(-1)!.text += character;
+        previous.content.at(-1)!.text += run.text;
       else content.push({ type: "link", href: link.value, content: [item] });
-    } else if (previous?.type === "text" && same(previous.styles)) previous.text += character;
+    } else if (previous?.type === "text" && same(previous.styles)) previous.text += run.text;
     else content.push(item);
   }
   return content;
@@ -310,16 +280,86 @@ export async function readEditor(
         entry.value,
       ]),
     );
+  const readContent = async (
+    data: Record<string, unknown>,
+    id: string,
+  ): Promise<Block["content"]> => {
+    let content: Block["content"];
+    if (data.content) {
+      if ((data.content as { kind?: string }).kind === "text")
+        content = await readInline(field, data.content, id, state);
+      else {
+        const rowsRef = dynamic(data.content, "tree");
+        const rows = await handle(field, rowsRef, "tree");
+        const table: TableBinding = { ref: rowsRef.id, rows: [] };
+        state.tables.set(id, table);
+        const renderedRows = [];
+        for (const [rowIndex, row] of (
+          await pages<any>((paginationOpts) => rows.list({ parentNodeId: null, paginationOpts }))
+        ).entries()) {
+          const rowRef = dynamic(row.value, "map");
+          const rowMap = await handle(field, rowRef, "map");
+          const rowData = await readMap(rowMap);
+          const cellsRef = dynamic(rowData.cells, "tree");
+          const cells = await handle(field, cellsRef, "tree");
+          const binding: RowBinding = {
+            id: row.id,
+            positionId: row.positionId,
+            map: rowRef.id,
+            tree: cellsRef.id,
+            cells: [],
+          };
+          table.rows.push(binding);
+          const renderedCells = [];
+          for (const [cellIndex, cell] of (
+            await pages<any>((paginationOpts) => cells.list({ parentNodeId: null, paginationOpts }))
+          ).entries()) {
+            const cellRef = dynamic(cell.value, "map");
+            const cellMap = await handle(field, cellRef, "map");
+            const cellData = await readMap(cellMap);
+            const textKey = `${id}/row/${rowIndex}/cell/${cellIndex}`;
+            const inline = await readInline(field, cellData.content, textKey, state);
+            binding.cells.push({
+              id: cell.id,
+              positionId: cell.positionId,
+              map: cellRef.id,
+              text: required(state.texts, textKey),
+            });
+            renderedCells.push(
+              cellData.styledCell
+                ? { type: "tableCell", props: properties(cellData), content: inline }
+                : inline,
+            );
+          }
+          renderedRows.push({ cells: renderedCells });
+        }
+        content = {
+          type: "tableContent",
+          columnWidths: (data.columnWidths as (number | null)[]).map((width) => width ?? undefined),
+          ...(data.headerRows === undefined ? {} : { headerRows: data.headerRows }),
+          ...(data.headerCols === undefined ? {} : { headerCols: data.headerCols }),
+          rows: renderedRows,
+        } as Block["content"];
+      }
+    }
+    return content;
+  };
   const readBlocks = async (
     parentNodeId: Token | null,
     parent: string | null,
   ): Promise<Block[]> => {
     const nodes = await pages<any>((paginationOpts) => tree.list({ parentNodeId, paginationOpts }));
-    const result: Block[] = [];
-    for (const node of nodes) {
-      const mapRef = dynamic(node.value, "map");
-      const map = await handle(field, mapRef, "map");
-      const data = await readMap(map);
+    // Sibling blocks are read together: every read is a round trip to the storage worker, and a
+    // document's blocks are independent until their order is assembled below.
+    const read = await Promise.all(
+      nodes.map(async (node) => {
+        const mapRef = dynamic(node.value, "map");
+        const map = await handle(field, mapRef, "map");
+        return { node, mapRef, data: await readMap(map) };
+      }),
+    );
+    const registered: Array<{ node: any; data: Record<string, unknown>; id: string }> = [];
+    for (const { node, mapRef, data } of read) {
       if (
         typeof data.id !== "string" ||
         typeof data.type !== "string" ||
@@ -336,77 +376,27 @@ export async function readEditor(
         props: Object.keys(properties(data)),
         type: data.type,
       });
-      let content: Block["content"];
-      if (data.content) {
-        if ((data.content as { kind?: string }).kind === "text")
-          content = await readInline(field, data.content, id, state);
-        else {
-          const rowsRef = dynamic(data.content, "tree");
-          const rows = await handle(field, rowsRef, "tree");
-          const table: TableBinding = { ref: rowsRef.id, rows: [] };
-          state.tables.set(id, table);
-          const renderedRows = [];
-          for (const [rowIndex, row] of (
-            await pages<any>((paginationOpts) => rows.list({ parentNodeId: null, paginationOpts }))
-          ).entries()) {
-            const rowRef = dynamic(row.value, "map");
-            const rowMap = await handle(field, rowRef, "map");
-            const rowData = await readMap(rowMap);
-            const cellsRef = dynamic(rowData.cells, "tree");
-            const cells = await handle(field, cellsRef, "tree");
-            const binding: RowBinding = {
-              id: row.id,
-              positionId: row.positionId,
-              map: rowRef.id,
-              tree: cellsRef.id,
-              cells: [],
-            };
-            table.rows.push(binding);
-            const renderedCells = [];
-            for (const [cellIndex, cell] of (
-              await pages<any>((paginationOpts) =>
-                cells.list({ parentNodeId: null, paginationOpts }),
-              )
-            ).entries()) {
-              const cellRef = dynamic(cell.value, "map");
-              const cellMap = await handle(field, cellRef, "map");
-              const cellData = await readMap(cellMap);
-              const textKey = `${id}/row/${rowIndex}/cell/${cellIndex}`;
-              const inline = await readInline(field, cellData.content, textKey, state);
-              binding.cells.push({
-                id: cell.id,
-                positionId: cell.positionId,
-                map: cellRef.id,
-                text: required(state.texts, textKey),
-              });
-              renderedCells.push(
-                cellData.styledCell
-                  ? { type: "tableCell", props: properties(cellData), content: inline }
-                  : inline,
-              );
-            }
-            renderedRows.push({ cells: renderedCells });
-          }
-          content = {
-            type: "tableContent",
-            columnWidths: (data.columnWidths as (number | null)[]).map(
-              (width) => width ?? undefined,
-            ),
-            ...(data.headerRows === undefined ? {} : { headerRows: data.headerRows }),
-            ...(data.headerCols === undefined ? {} : { headerCols: data.headerCols }),
-            rows: renderedRows,
-          } as Block["content"];
-        }
-      }
-      result.push({
-        id,
-        type: data.type,
-        props: properties(data),
-        ...(content === undefined ? {} : { content }),
-        children: await readBlocks(node.id, id),
-      } as Block);
+      registered.push({ node, data, id });
     }
-    return result;
+    const bodies = await Promise.all(
+      registered.map(async ({ node, data, id }) => {
+        const [content, children] = await Promise.all([
+          readContent(data, id),
+          readBlocks(node.id, id),
+        ]);
+        return { data, id, content, children };
+      }),
+    );
+    return bodies.map(
+      ({ data, id, content, children }) =>
+        ({
+          id,
+          type: data.type,
+          props: properties(data),
+          ...(content === undefined ? {} : { content }),
+          children,
+        }) as Block,
+    );
   };
   return { document: await readBlocks(null, null), state };
 }

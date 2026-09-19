@@ -90,9 +90,12 @@ pub(crate) struct MergeReadTextScalar {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
+/// A maximal span of consecutive scalars carrying the same marks. A page holds as many runs as
+/// its scalars' marks change, so a reader renders styled text from one listing.
 pub(crate) struct MergeReadTextRun {
     text: String,
     scalar_ids: Vec<MergeReadScalarId>,
+    marks: Vec<MergeReadTextMark>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -704,7 +707,7 @@ impl<'a> MergeMaterializedReader<'a> {
                 position,
             )?;
             let scalars = engine
-                .materialized_plain_text(container)
+                .materialized_text(container)
                 .ok_or_else(|| read_error("text is not active"))?
                 .into_iter()
                 .skip(start)
@@ -715,31 +718,43 @@ impl<'a> MergeMaterializedReader<'a> {
             let selector = format!("{selector}:text.list:{position_selector}");
             let length = scalars.len();
             let offset = self.page_offset(&selector, pagination.cursor, length)?;
-            let mut run = MergeReadTextRun {
-                text: String::new(),
-                scalar_ids: Vec::new(),
-            };
+            let mut runs: Vec<MergeReadTextRun> = Vec::new();
+            let mut run_marks: Option<Vec<merge::engine::MaterializedTextMark>> = None;
+            let mut bytes = 0;
             let mut next = offset;
             for scalar in scalars.into_iter().skip(offset).take(pagination.num_items) {
+                if run_marks.as_ref() != Some(&scalar.marks) {
+                    if let Some(closed) = runs.last() {
+                        bytes += closed.binding_bytes()?.len();
+                    }
+                    runs.push(MergeReadTextRun {
+                        text: String::new(),
+                        scalar_ids: Vec::new(),
+                        marks: self.text_marks(engine, &scalar.marks)?,
+                    });
+                    run_marks = Some(scalar.marks.clone());
+                }
+                let run = runs.last_mut().expect("a run was opened for this scalar");
                 let scalar = self.text_scalar(&scalar)?;
                 run.text.push_str(&scalar.value);
                 run.scalar_ids.push(scalar.id);
-                if run.binding_bytes()?.len() > MAX_PAGE_BYTES {
+                let run_bytes = run.binding_bytes()?.len();
+                if bytes + run_bytes > MAX_PAGE_BYTES {
                     run.text.pop();
                     run.scalar_ids.pop();
                     break;
                 }
                 next += 1;
             }
+            if runs.last().is_some_and(|last| last.scalar_ids.is_empty()) {
+                runs.pop();
+            }
             let is_done = next == length;
-            if !is_done && run.scalar_ids.is_empty() {
+            if !is_done && runs.is_empty() {
                 return Err(read_error("one text scalar exceeds the page byte bound"));
             }
             Ok(MergeReadPage {
-                page: (!run.scalar_ids.is_empty())
-                    .then_some(run)
-                    .into_iter()
-                    .collect(),
+                page: runs,
                 is_done,
                 continue_cursor: if is_done {
                     String::new()
@@ -942,19 +957,8 @@ impl<'a> MergeMaterializedReader<'a> {
                 .ok_or_else(|| read_error("text is not active"))?
                 .into_iter()
                 .find(|entry| entry.production_scalar_id.as_ref() == Some(&scalar))
-                .map_or_else(Vec::new, |entry| entry.marks)
-                .into_iter()
-                .map(|mark| {
-                    Ok(MergeReadTextMark {
-                        key: mark.key,
-                        operation_id: self.operation_token(&required(
-                            mark.production_operation_id,
-                            &mark.operation_id,
-                        )?)?,
-                        value: self.value(engine, mark.value)?,
-                    })
-                })
-                .collect::<Result<Vec<_>, StorageError>>()?;
+                .map_or_else(Vec::new, |entry| entry.marks);
+            let marks = self.text_marks(engine, &marks)?;
             self.page(&format!("{selector}:text.mark.list"), marks, pagination)
         })
     }
@@ -1219,6 +1223,26 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
+    fn text_marks(
+        &self,
+        engine: &Engine,
+        marks: &[merge::engine::MaterializedTextMark],
+    ) -> Result<Vec<MergeReadTextMark>, StorageError> {
+        marks
+            .iter()
+            .map(|mark| {
+                Ok(MergeReadTextMark {
+                    key: mark.key.clone(),
+                    operation_id: self.operation_token(&required(
+                        mark.production_operation_id,
+                        &mark.operation_id,
+                    )?)?,
+                    value: self.value(engine, mark.value.clone())?,
+                })
+            })
+            .collect()
+    }
+
     fn text_scalar(
         &self,
         scalar: &merge::engine::MaterializedTextScalar,
@@ -1478,6 +1502,10 @@ impl BindingResult for MergeReadTextRun {
         push_vu32(output, self.scalar_ids.len())?;
         for scalar in &self.scalar_ids {
             push_scalar_identity(output, scalar)?;
+        }
+        push_vu32(output, self.marks.len())?;
+        for mark in &self.marks {
+            mark.encode_binding(output)?;
         }
         Ok(())
     }
@@ -2263,8 +2291,16 @@ mod tests {
                 },
             )
             .expect("first text page");
-        assert_eq!(first.page[0].text, "A😀");
-        assert_eq!(first.page[0].scalar_ids.len(), 2);
+        assert_eq!(
+            first
+                .page
+                .iter()
+                .map(|run| (run.text.as_str(), run.scalar_ids.len(), run.marks.len()))
+                .collect::<Vec<_>>(),
+            [("A", 1, 1), ("😀", 1, 0)],
+            "a page splits into runs where the marks change"
+        );
+        assert_eq!(first.page[0].marks[0].key, "bold");
         assert!(!first.is_done);
 
         let mut scalar_anchor = [0; 27];

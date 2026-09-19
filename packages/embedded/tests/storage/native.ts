@@ -521,8 +521,12 @@ describe("native storage details", () => {
     if (!dynamic || dynamic.state !== "active") throw new Error("dynamic text is not active");
 
     const page = await dynamic.handle.list({ paginationOpts: { numItems: 64, cursor: null } });
+    // The mark expands at its end, so the insertion after `a` joins its run.
     expect(page).toMatchObject({
-      page: [{ text: "aXbc" }],
+      page: [
+        { text: "aX", marks: [{ key: markKey, value: markValue }] },
+        { text: "bc", marks: [] },
+      ],
       isDone: true,
       continueCursor: "",
     });

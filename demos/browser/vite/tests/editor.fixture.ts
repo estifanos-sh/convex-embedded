@@ -15,7 +15,6 @@ interface EditorFieldFixture {
   group: any;
   invalidate(): void;
   logs: { method: string; args: any }[];
-  maxConcurrentMarkReads(): number;
   publications(): number;
   reads: string[];
   restore(saved: unknown): void;
@@ -28,8 +27,6 @@ export function createEditorField(): EditorFieldFixture {
   const id = () => ({ key: String(++ordinal), bytes: new ArrayBuffer(77) });
   const logs: { method: string; args: any }[] = [];
   const reads: string[] = [];
-  let activeMarkReads = 0;
-  let maxConcurrentMarkReads = 0;
   let deferredTextList:
     | { release: Promise<void>; resolveRelease(): void; resolveStarted(): void }
     | undefined;
@@ -102,7 +99,11 @@ export function createEditorField(): EditorFieldFixture {
                 args.paginationOpts,
               )
             : page(
-                chars.map((char) => ({ text: char.value, scalarIds: [char.id] })),
+                chars.map((char) => ({
+                  text: char.value,
+                  scalarIds: [char.id],
+                  marks: [...char.marks.values()],
+                })),
                 args.paginationOpts,
               );
       },
@@ -186,14 +187,8 @@ export function createEditorField(): EditorFieldFixture {
           return result;
         },
         list: async ({ scalarId }: any) => {
-          activeMarkReads++;
-          maxConcurrentMarkReads = Math.max(maxConcurrentMarkReads, activeMarkReads);
-          try {
-            await Promise.resolve();
-            return page([...charFor(scalarId).marks.values()]);
-          } finally {
-            activeMarkReads--;
-          }
+          await Promise.resolve();
+          return page([...charFor(scalarId).marks.values()]);
         },
       },
     };
@@ -402,6 +397,7 @@ export function createEditorField(): EditorFieldFixture {
     },
     flush: async () => undefined,
     close: async () => undefined,
+    changes: async () => ({ page: [], isDone: true, continueCursor: "" }),
     visibility: async () => {
       throw new Error("Unused test operation");
     },
@@ -417,7 +413,6 @@ export function createEditorField(): EditorFieldFixture {
       deferredTextList = { release, resolveRelease, resolveStarted };
       return { release: resolveRelease, started };
     },
-    maxConcurrentMarkReads: () => maxConcurrentMarkReads,
     publications: () => publications,
     reads,
     statusReads: () => fieldStatusReads,
