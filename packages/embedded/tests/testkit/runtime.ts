@@ -6,6 +6,7 @@ import {
   type EmbeddedClientOptions,
   type EmbeddedRuntimeStart,
 } from "../../src/runtime/client";
+import { WorkerRemote, type WorkerState } from "../../src/browser/runtime";
 import type { DiagnosticEvent } from "../../src/runtime/events";
 import type { Runner } from "../../src/runtime/runner";
 import type { RemoteTick } from "../../src/storage/types";
@@ -112,4 +113,11 @@ export async function waitUntil<T>(
   }
   if (!accept(value)) throw new Error(`Timed out waiting for ${label}.`);
   return value;
+}
+
+/** A worker state double with its remote attached, the way `initRuntime` builds one. */
+export function withRemote(state: object, remote: Partial<WorkerRemote> = {}): WorkerState {
+  const built = state as WorkerState;
+  built.remote = Object.assign(new WorkerRemote(built), remote);
+  return built;
 }

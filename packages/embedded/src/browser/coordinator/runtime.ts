@@ -23,11 +23,11 @@ import {
   compareFence,
   ControlOp,
   BrowserCoordinationContractId,
-  isCanonicalFence,
-  isControlMessage,
-  isForeignCoordinationFrame,
-  isPeerMessage,
-  isWorkerRequest,
+  controlMessage,
+  fence as canonicalFence,
+  foreignOp,
+  peerMessage,
+  workerRequest,
   PeerOp,
   RejectCode,
   workerChannelName,
@@ -72,16 +72,17 @@ type RuntimeOwnership =
   | { epoch: string; fence: string; leader: LeaderRuntime; ownership: "leader" }
   | { ownership: "closed" };
 
-function isFollowerOwnership(
+/** The ownership as a follower of exactly this leader term, or `undefined`. */
+function following(
   ownership: RuntimeOwnership,
   leaderEpoch: string,
   leaderFence: string,
-): ownership is Extract<RuntimeOwnership, { ownership: "follower" }> {
-  return (
-    ownership.ownership === "follower" &&
+): Extract<RuntimeOwnership, { ownership: "follower" }> | undefined {
+  return ownership.ownership === "follower" &&
     ownership.epoch === leaderEpoch &&
     ownership.fence === leaderFence
-  );
+    ? ownership
+    : undefined;
 }
 
 interface RuntimeAddress {
@@ -261,8 +262,8 @@ const peerHandlers = new Map<number, PeerHandler>([
 export function createConvexEmbeddedCoordinatedWorkerFromMessage(): void {
   const state = workerCoordinatorState();
   workerGlobal().onmessage = (event) => {
-    if (!isWorkerRequest(event.data)) return;
-    const request = event.data;
+    const request = workerRequest(event.data);
+    if (request === undefined) return;
     if (request.op === WorkerCommand.Init) {
       if (state.runtime) {
         postDefault({
@@ -401,7 +402,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
   }
 
   handleRuntimeRequest(request: RuntimeRequest): void {
-    if (this.isClosedOrClosing()) {
+    if (this.closing) {
       this.postLocal({
         error: serializeError(new Error("ConvexEmbeddedClient has already been closed.")),
         id: request.id,
@@ -423,7 +424,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
   }
 
   handleClose(request: Extract<WorkerRequest, { op: typeof WorkerCommand.Close }>): void {
-    if (this.isClosedOrClosing()) {
+    if (this.closing) {
       this.postLocal({ id: request.id, op: WorkerEvent.Result });
       return;
     }
@@ -521,7 +522,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
   }
 
   handleRequestAck(message: Extract<PeerMessage, { op: typeof PeerOp.RequestAck }>): void {
-    if (!this.isCurrentFollower(message.leaderFence, message.leaderEpoch)) return;
+    if (!this.currentFollower(message.leaderFence, message.leaderEpoch)) return;
     this.state.outbox.confirm(message.requestId);
     this.postDebug("worker:coordination:request-ack", { requestId: message.requestId });
   }
@@ -617,7 +618,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
   }
 
   handlePeerResponse(message: Extract<PeerMessage, { op: typeof PeerOp.Response }>): void {
-    if (!this.isCurrentFollower(message.leaderFence, message.leaderEpoch)) return;
+    if (!this.currentFollower(message.leaderFence, message.leaderEpoch)) return;
     this.postRuntimeResponse(message.response);
   }
 
@@ -653,7 +654,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     const { epoch, fence } = ownership;
     this.state.outbox.armAckTimer(request.id, this.env.timeouts.forwardAckTimeoutMs, () => {
       const current = this.state.resources.ownership;
-      if (!isFollowerOwnership(current, epoch, fence)) return;
+      if (following(current, epoch, fence) === undefined) return;
       this.postDebug("worker:coordination:request-ack-timeout", {
         leaderEpoch: epoch,
         requestId: request.id,
@@ -679,7 +680,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
   }
 
   private ensureConnected(): void {
-    if (this.isClosedOrClosing() || this.state.resources.ownership.ownership !== "seeking") return;
+    if (this.closing || this.state.resources.ownership.ownership !== "seeking") return;
     this.postDebug("worker:coordination:reconnect-start", {
       workerId: this.state.address.workerId,
     });
@@ -780,7 +781,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
         scope: this.state.address.scope,
         storagePath: this.state.address.storagePath,
       });
-      if (this.isClosedOrClosing()) return leader;
+      if (this.closing) return leader;
       this.state.resources.ownership = {
         epoch: leader.epoch,
         fence: leader.fence,
@@ -797,10 +798,9 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
         scope: this.state.address.scope,
       });
       leader.addLocalRunner(this.state.resources.localRunner);
-      const { closeWorkerRemoteSocket, ensureWorkerRemoteStarted } = await import("../runtime");
       leader.enableRecovery({
         closeRemoteSocket: () => {
-          if (this.init.remote !== undefined) closeWorkerRemoteSocket(runtime);
+          if (this.init.remote !== undefined) void runtime.remote.transport?.close();
         },
         onDeadInstance: (error) => this.releaseDeadInstance(error),
       });
@@ -818,8 +818,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
       });
       this.postInitSuccess(runtime.runner.local.configured);
       if (this.init.remote !== undefined) {
-        runtime.remoteReady = ensureWorkerRemoteStarted(
-          runtime,
+        runtime.remote.ready = runtime.remote.ensure(
           this.init.remote,
           this.init.debug,
           (response) => this.postLocal(response),
@@ -844,9 +843,8 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
   }
 
   private async closeUnownedRuntime(runtime: WorkerState): Promise<void> {
-    const { stopWorkerRemote } = await import("../runtime");
     runtime.closed = true;
-    await stopWorkerRemote(runtime);
+    await runtime.remote.close();
     for (const stop of runtime.stops.values()) stop();
     runtime.stops.clear();
     try {
@@ -866,8 +864,8 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     if (!allocator?.write) {
       throw new Error("This browser storage binding does not support durable leader fencing.");
     }
-    const fence = await allocator.write();
-    if (!isCanonicalFence(fence)) {
+    const fence = canonicalFence(await allocator.write());
+    if (fence === undefined) {
       throw new Error("Browser storage returned a non-canonical durable leader fence.");
     }
     return fence;
@@ -906,10 +904,10 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     return result !== "stale";
   }
 
-  private isCurrentFollower(leaderFence: string, leaderEpoch: string): boolean {
+  private currentFollower(leaderFence: string, leaderEpoch: string): boolean {
     return (
       this.acceptPeerFence(leaderFence, leaderEpoch) &&
-      isFollowerOwnership(this.state.resources.ownership, leaderEpoch, leaderFence)
+      following(this.state.resources.ownership, leaderEpoch, leaderFence) !== undefined
     );
   }
 
@@ -930,7 +928,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
 
   private acceptStorageOwnership(): Promise<void> {
     if (this.storagePromotion) return this.storagePromotion;
-    if (this.isClosedOrClosing()) {
+    if (this.closing) {
       return Promise.reject(new Error("ConvexEmbeddedClient has already been closed."));
     }
     this.postDebug("worker:coordination:storage-acquired", {
@@ -999,7 +997,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
       return;
     }
     const send = () => {
-      if (this.isClosedOrClosing() || this.state.resources.ownership.ownership !== "seeking") {
+      if (this.closing || this.state.resources.ownership.ownership !== "seeking") {
         this.state.discovery.leaderBeacon = undefined;
         return;
       }
@@ -1125,16 +1123,17 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     return new Mailbox<T>(name, this.env.channels.open(name), { listen: false });
   }
 
-  private isClosedOrClosing(): boolean {
+  private get closing(): boolean {
     return (
       this.state.lifecycle.lifecycle === "closing" || this.state.lifecycle.lifecycle === "closed"
     );
   }
 
-  private readonly onControlMessage = (message: unknown): void => {
-    if (this.isClosedOrClosing()) return;
-    if (!isControlMessage(message)) {
-      if (isForeignCoordinationFrame(message)) {
+  private readonly onControlMessage = (frame: unknown): void => {
+    if (this.closing) return;
+    const message = controlMessage(frame);
+    if (message === undefined) {
+      if (foreignOp(frame) !== undefined) {
         this.fail(
           new Error(
             "Another tab is running an incompatible Convex Embedded runtime. Reload all tabs for this site.",
@@ -1146,10 +1145,11 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     controlHandlers.get(message.op)?.(this, message as never);
   };
 
-  private readonly onPeerMessage = (message: unknown): void => {
-    if (this.isClosedOrClosing()) return;
-    if (!isPeerMessage(message)) {
-      if (isForeignCoordinationFrame(message)) {
+  private readonly onPeerMessage = (frame: unknown): void => {
+    if (this.closing) return;
+    const message = peerMessage(frame);
+    if (message === undefined) {
+      if (foreignOp(frame) !== undefined) {
         this.fail(
           new Error(
             "Another tab is running an incompatible Convex Embedded runtime. Reload all tabs for this site.",

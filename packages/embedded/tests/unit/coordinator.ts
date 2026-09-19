@@ -1,4 +1,4 @@
-import { createEventRunner, HOSTED, prebuiltClient } from "../testkit/runtime";
+import { createEventRunner, HOSTED, prebuiltClient, withRemote } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
 import {
@@ -29,10 +29,10 @@ import {
   controlChannelName,
   ControlOp,
   BrowserCoordinationContractId,
-  isForeignCoordinationFrame,
-  isControlMessage,
-  isPeerMessage,
-  isWorkerRequest,
+  controlMessage,
+  foreignOp,
+  peerMessage,
+  workerRequest,
   PeerOp,
   RejectCode,
   type BroadcastChannelLike,
@@ -112,12 +112,14 @@ describe("browser deployment coordination", () => {
       workerId: "worker",
     };
 
-    expect(isControlMessage(control)).toBe(false);
-    expect(isPeerMessage(peer)).toBe(false);
-    expect(isWorkerRequest({ clientId: "old-runner", id: 1, op: WorkerCommand.Close })).toBe(false);
-    expect(isWorkerRequest({ runnerId: "runner", id: 1, op: WorkerCommand.Close })).toBe(true);
+    expect(controlMessage(control)).toBeUndefined();
+    expect(peerMessage(peer)).toBeUndefined();
     expect(
-      isPeerMessage({
+      workerRequest({ clientId: "old-runner", id: 1, op: WorkerCommand.Close }),
+    ).toBeUndefined();
+    expect(workerRequest({ runnerId: "runner", id: 1, op: WorkerCommand.Close })).toBeDefined();
+    expect(
+      peerMessage({
         coordinationId: BrowserCoordinationContractId,
         runnerId: "runner",
         identity: identity(),
@@ -136,23 +138,23 @@ describe("browser deployment coordination", () => {
         storagePath: "documents.db",
         workerId: "worker",
       }),
-    ).toBe(false);
+    ).toBeUndefined();
   });
 
   test("fails closed for any private coordination operation without this contract", () => {
     for (const op of [...Object.values(ControlOp), ...Object.values(PeerOp)]) {
-      expect(isForeignCoordinationFrame({ op })).toBe(true);
-      expect(isForeignCoordinationFrame({ coordinationId: "sha256:old", op })).toBe(true);
-      expect(isForeignCoordinationFrame({ coordinationId: 1, op })).toBe(true);
+      expect(foreignOp({ op })).toBe(op);
+      expect(foreignOp({ coordinationId: "sha256:old", op })).toBe(op);
+      expect(foreignOp({ coordinationId: 1, op })).toBe(op);
     }
-    expect(isForeignCoordinationFrame({ op: 999 })).toBe(true);
-    expect(isForeignCoordinationFrame({ type: "unrelated" })).toBe(false);
+    expect(foreignOp({ op: 999 })).toBe(999);
+    expect(foreignOp({ type: "unrelated" })).toBeUndefined();
     expect(
-      isForeignCoordinationFrame({
+      foreignOp({
         coordinationId: BrowserCoordinationContractId,
         op: PeerOp.Attach,
       }),
-    ).toBe(false);
+    ).toBeUndefined();
   });
 
   test("opens storage only after the page grants ownership", async () => {
@@ -201,7 +203,7 @@ describe("browser deployment coordination", () => {
     setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     const crdtFieldHasPending = vi.fn(async () => false);
-    const worker = {
+    const worker = withRemote({
       opfs: { closeAll: () => undefined },
       runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
       stops: new Map(),
@@ -210,7 +212,7 @@ describe("browser deployment coordination", () => {
         leader: { fence: { write: async () => String(++nextLeaderFence) } },
         nativeField: { crdtFieldHasPending },
       },
-    } as unknown as WorkerState;
+    });
     const runtime = ownerCoordinatorRuntime(responses, async () => worker);
 
     await runtime.start();
@@ -237,19 +239,17 @@ describe("browser deployment coordination", () => {
     setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     const closed: string[] = [];
-    const runtime = ownerCoordinatorRuntime(
-      responses,
-      async () =>
-        ({
-          opfs: { closeAll: () => closed.push("opfs") },
-          pthreads: { terminateAll: () => closed.push("pthreads") },
-          runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
-          stops: new Map(),
-          store: {
-            close: async () => closed.push("store"),
-            remote: { close: async () => closed.push("remote") },
-          },
-        }) as unknown as WorkerState,
+    const runtime = ownerCoordinatorRuntime(responses, async () =>
+      withRemote({
+        opfs: { closeAll: () => closed.push("opfs") },
+        pthreads: { terminateAll: () => closed.push("pthreads") },
+        runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
+        stops: new Map(),
+        store: {
+          close: async () => closed.push("store"),
+          remote: { close: async () => closed.push("remote") },
+        },
+      }),
     );
 
     await runtime.start();
@@ -274,21 +274,23 @@ describe("browser deployment coordination", () => {
       );
       const runtime = ownerCoordinatorRuntime(responses, async () => {
         transport.armWake({ delayMs: 10 });
-        return {
-          opfs: { closeAll: () => undefined },
-          remoteTransport: transport,
-          runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
-          stops: new Map(),
-          store: {
-            close: async () => closed.push("store"),
-            remote: {
-              close: async () => {
-                transport.armWake({ delayMs: 10 });
-                closed.push("remote");
+        return withRemote(
+          {
+            opfs: { closeAll: () => undefined },
+            runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
+            stops: new Map(),
+            store: {
+              close: async () => closed.push("store"),
+              remote: {
+                close: async () => {
+                  transport.armWake({ delayMs: 10 });
+                  closed.push("remote");
+                },
               },
             },
           },
-        } as unknown as WorkerState;
+          { transport: transport },
+        );
       });
 
       await runtime.start();
@@ -312,18 +314,20 @@ describe("browser deployment coordination", () => {
         () => undefined,
         async () => ({ storageId: "" }),
       );
-      const runtime = {
-        opfs: { closeAll: () => undefined },
-        remoteTransport: transport,
-        runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
-        stops: new Map(),
-        store: {
-          close: async () => undefined,
-          remote: {
-            close: async () => transport.armWake({ delayMs: 10 }),
+      const runtime = withRemote(
+        {
+          opfs: { closeAll: () => undefined },
+          runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
+          stops: new Map(),
+          store: {
+            close: async () => undefined,
+            remote: {
+              close: async () => transport.armWake({ delayMs: 10 }),
+            },
           },
         },
-      } as unknown as WorkerState;
+        { transport: transport },
+      );
       transport.armWake({ delayMs: 10 });
 
       const leader = testLeader(runtime);
@@ -373,22 +377,26 @@ describe("browser deployment coordination", () => {
   test("failed identity negotiation resets replication before another remote turn", async () => {
     const responses: WorkerResponse[] = [];
     let resets = 0;
-    const runtime = {
-      opfs: { closeAll: () => undefined },
-      remoteReset: async () => {
-        resets += 1;
-      },
-      runner: {
-        local: { configured: false },
-        remote: {
-          identity: { read: async () => Promise.reject(new Error("offline")) },
-          scope: { write: async () => undefined },
+    const runtime = withRemote(
+      {
+        opfs: { closeAll: () => undefined },
+        runner: {
+          local: { configured: false },
+          remote: {
+            identity: { read: async () => Promise.reject(new Error("offline")) },
+            scope: { write: async () => undefined },
+          },
+          events: { subscribe: () => () => undefined },
         },
-        events: { subscribe: () => () => undefined },
+        stops: new Map(),
+        store: { close: async () => undefined, remote: { close: async () => undefined } },
       },
-      stops: new Map(),
-      store: { close: async () => undefined, remote: { close: async () => undefined } },
-    } as unknown as WorkerState;
+      {
+        reset: async () => {
+          resets += 1;
+        },
+      },
+    );
     const leader = testLeader(runtime);
     const runner = testClient(responses);
 
@@ -414,7 +422,7 @@ describe("browser deployment coordination", () => {
     const responses: WorkerResponse[] = [];
     let scopeAtStop: boolean | undefined;
     let stopped: (() => void) | undefined;
-    const runtime = {
+    const runtime = withRemote({
       opfs: { closeAll: () => undefined },
       runner: {
         local: { configured: false },
@@ -435,7 +443,7 @@ describe("browser deployment coordination", () => {
       },
       stops: new Map(),
       store: { close: async () => undefined },
-    } as unknown as WorkerState;
+    });
     const leader = testLeader(runtime);
     const runner = testClient(responses);
     leader.addLocalRunner(runner);
@@ -615,7 +623,7 @@ describe("browser deployment coordination", () => {
   test("sends the current remote snapshot after a follower is attached", () => {
     const messages: PeerMessage[] = [];
     const runtime = remoteRuntime();
-    runtime.remoteEvent = {
+    runtime.remote.event = {
       at: 1,
       attempt: 2,
       generation: 3,
@@ -737,7 +745,7 @@ describe("browser deployment coordination", () => {
       },
       type: "remote",
     } satisfies Extract<EmbeddedEvent, { type: "remote" }>;
-    runtime.remoteEvent = event;
+    runtime.remote.event = event;
     const leader = new LeaderRuntime({
       epoch: "leader-incarnation",
       fence: "1",
@@ -1117,7 +1125,7 @@ describe("browser deployment coordination", () => {
       isDone: true,
       continueCursor: "",
     }));
-    const runtime = {
+    const runtime = withRemote({
       opfs: { closeAll: () => undefined },
       runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
       stops: new Map(),
@@ -1125,7 +1133,7 @@ describe("browser deployment coordination", () => {
         close: async () => undefined,
         nativeField: { crdtChangeList },
       },
-    } as unknown as WorkerState;
+    });
     const leader = new LeaderRuntime({
       epoch: "leader",
       fence: "1",
@@ -1186,12 +1194,12 @@ describe("browser deployment coordination", () => {
         update: Uint8Array.of(5),
       };
     });
-    const runtime = {
+    const runtime = withRemote({
       opfs: { closeAll: () => undefined },
       runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
       stops: new Map(),
       store: { close: async () => undefined, crdtFieldAuthorExecute: execute },
-    } as unknown as WorkerState;
+    });
     const leader = testLeader(runtime);
     const runner = testClient(responses);
     leader.addLocalRunner(runner);
@@ -1273,7 +1281,7 @@ function testRuntime(
   route: () => Promise<unknown> = query,
   closeReady: Promise<void> = Promise.resolve(),
 ): WorkerState {
-  return {
+  return withRemote({
     closed: false,
     opfs: { closeAll: () => undefined },
     runner: {
@@ -1290,7 +1298,7 @@ function testRuntime(
       },
       leader: { fence: { write: async () => String(++nextLeaderFence) } },
     },
-  } as unknown as WorkerState;
+  });
 }
 
 function result(
@@ -1414,7 +1422,7 @@ class LockQueue implements LockManagerLike {
 }
 
 function pendingRemoteRuntime(): WorkerState {
-  return {
+  return withRemote({
     opfs: { closeAll: () => undefined },
     remoteReady: new Promise<void>(() => undefined),
     runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
@@ -1424,11 +1432,11 @@ function pendingRemoteRuntime(): WorkerState {
       leader: { fence: { write: async () => String(++nextLeaderFence) } },
       remote: { close: async () => undefined },
     },
-  } as unknown as WorkerState;
+  });
 }
 
 function remoteRuntime(order?: string[]): WorkerState {
-  return {
+  const state = withRemote({
     closed: false,
     opfs: { closeAll: () => undefined },
     runner: {
@@ -1453,7 +1461,8 @@ function remoteRuntime(order?: string[]): WorkerState {
         },
       },
     },
-  } as unknown as WorkerState;
+  });
+  return state;
 }
 
 function remoteEvents(responses: WorkerResponse[]) {

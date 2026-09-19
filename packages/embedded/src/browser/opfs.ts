@@ -153,7 +153,7 @@ async function opfsRoot(): Promise<DirectoryHandle> {
   try {
     return await navigator.storage.getDirectory();
   } catch (cause) {
-    if (!isUnknownError(cause)) throw cause;
+    if (errorName(cause) !== "UnknownError") throw cause;
     throw Object.assign(
       new Error(
         "ConvexEmbeddedClient browser storage is unavailable in this browsing context. Open the site in a context that provides OPFS, then reload and try again.",
@@ -179,7 +179,7 @@ async function createSyncAccessHandleWithRetry(
       }
       return sync;
     } catch (error) {
-      if (!isRetryableAccessHandleError(error)) throw error;
+      if (!RETRYABLE_ACCESS_HANDLE.has(errorName(error))) throw error;
       const waitedMs = now() - startedAt;
       if (now() >= deadline) {
         throw Object.assign(
@@ -211,7 +211,7 @@ async function openExclusiveSyncAccessHandle(file: {
   try {
     return await file.createSyncAccessHandle({ mode: "readwrite" });
   } catch (error) {
-    if (isRetryableAccessHandleError(error)) throw error;
+    if (RETRYABLE_ACCESS_HANDLE.has(errorName(error))) throw error;
     return file.createSyncAccessHandle();
   }
 }
@@ -220,14 +220,10 @@ function now(): number {
   return getTimerTime();
 }
 
-function isRetryableAccessHandleError(error: unknown): boolean {
-  const name = errorName(error);
-  return name === "NoModificationAllowedError" || name === "UnknownError";
-}
-
-function isUnknownError(error: unknown): boolean {
-  return errorName(error) === "UnknownError";
-}
+const RETRYABLE_ACCESS_HANDLE: ReadonlySet<string | undefined> = new Set([
+  "NoModificationAllowedError",
+  "UnknownError",
+]);
 
 function errorName(error: unknown): string | undefined {
   if (typeof error !== "object" || error === null) return undefined;
@@ -285,7 +281,7 @@ export function opfsImports(
   memory: { buffer: ArrayBufferLike },
 ): Record<string, unknown> {
   return {
-    opfs_is_dedicated_worker: isDedicatedWorker,
+    opfs_is_dedicated_worker: dedicatedWorker,
     opfs_get_file(ptr: number, len: number): number {
       try {
         return opfs.getFileHandle(getString(memory, ptr, len)) ?? -404;
@@ -371,7 +367,7 @@ function getString(memory: { buffer: ArrayBufferLike }, ptr: number, len: number
   return new TextDecoder("utf-8").decode(copy);
 }
 
-function isDedicatedWorker(): boolean {
+function dedicatedWorker(): boolean {
   return (
     typeof DedicatedWorkerGlobalScope !== "undefined" && self instanceof DedicatedWorkerGlobalScope
   );

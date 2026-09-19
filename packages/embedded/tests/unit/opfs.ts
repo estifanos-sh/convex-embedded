@@ -6,33 +6,31 @@ import {
   resetBrowserTursoFiles,
   resetTursoFiles,
 } from "../../src/browser/opfs";
-import { isUnavailableOpfsError } from "../../src/browser/runtime";
+import { storageFault } from "../../src/browser/runtime";
 
 describe("OPFS ownership", () => {
   test("falls back only for unavailable storage, never live-owner contention", () => {
-    expect(isUnavailableOpfsError(new DOMException("denied", "SecurityError"))).toBe(true);
-    expect(isUnavailableOpfsError(new DOMException("invalid context", "InvalidStateError"))).toBe(
-      true,
+    expect(storageFault(new DOMException("denied", "SecurityError"))).toBe("unavailable");
+    expect(storageFault(new DOMException("invalid context", "InvalidStateError"))).toBe(
+      "unavailable",
     );
+    expect(storageFault(new DOMException("transient storage failure", "UnknownError"))).toBe(
+      "unavailable",
+    );
+    expect(storageFault(new DOMException("full", "QuotaExceededError"))).toBe("unavailable");
     expect(
-      isUnavailableOpfsError(new DOMException("transient storage failure", "UnknownError")),
-    ).toBe(true);
-    expect(isUnavailableOpfsError(new DOMException("full", "QuotaExceededError"))).toBe(true);
-    expect(
-      isUnavailableOpfsError(
+      storageFault(
         new Error("ConvexEmbeddedClient browser storage requires navigator.storage.getDirectory."),
       ),
-    ).toBe(true);
+    ).toBe("unavailable");
     expect(
-      isUnavailableOpfsError(
+      storageFault(
         new Error(
           "ConvexEmbeddedClient browser storage could not acquire OPFS. Close other contexts.",
         ),
       ),
-    ).toBe(false);
-    expect(isUnavailableOpfsError(new DOMException("locked", "NoModificationAllowedError"))).toBe(
-      false,
-    );
+    ).toBeUndefined();
+    expect(storageFault(new DOMException("locked", "NoModificationAllowedError"))).toBeUndefined();
   });
 
   test("fails closed when sync access handles are unsupported", async () => {

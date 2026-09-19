@@ -1,14 +1,10 @@
+import { withRemote } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import {
   createRemoteTransport,
-  ensureWorkerRemoteStarted,
-  observeWorkerRemoteTick,
-  startWorkerRemoteLoop,
-  stopWorkerRemote,
-  writeWorkerRemoteConnection,
-  writeWorkerRemoteNetwork,
+  type WorkerRemote,
   type WorkerState,
 } from "../../src/browser/runtime";
 import { LaneWork, type StoreRecovery } from "../../src/browser/recovery";
@@ -80,33 +76,36 @@ function workerState(
     emit?: (event: EmbeddedEvent) => void;
     pull?: (localProgress: boolean) => Promise<RemoteTick>;
     connected?: boolean;
-    remoteEventGeneration?: number;
-    remoteNetworkOnline?: boolean;
+    eventGeneration?: number;
+    networkOnline?: boolean;
   } = {},
 ): WorkerState {
-  return {
-    emit: overrides.emit ?? (() => undefined),
-    remoteEventGeneration: overrides.remoteEventGeneration ?? 0,
-    remoteEventSequence: 0,
-    remoteNetworkOnline: overrides.remoteNetworkOnline ?? true,
-    remoteSocket: (overrides.connected ?? true) ? { kind: "open" } : { kind: "idle" },
-    runner: {
-      local: { configured: false },
-      invalidate: () => undefined,
-      rerun: () => undefined,
-      events: { subscribe: () => () => undefined },
-    },
-    store: {
-      remote: {
-        close: async () => undefined,
-        start: async () => undefined,
-        pull: overrides.pull ?? (async () => tick({ pullAttempted: 0 })),
-        doc: { push: () => Promise.reject(new Error("worker remote double does not push")) },
-        identity: () => Promise.reject(new Error("worker remote double has no identity")),
-        scope: { write: async () => undefined },
+  return withRemote(
+    {
+      emit: overrides.emit ?? (() => undefined),
+      runner: {
+        local: { configured: false },
+        invalidate: () => undefined,
+        rerun: () => undefined,
+        events: { subscribe: () => () => undefined },
+      },
+      store: {
+        remote: {
+          close: async () => undefined,
+          start: async () => undefined,
+          pull: overrides.pull ?? (async () => tick({ pullAttempted: 0 })),
+          doc: { push: () => Promise.reject(new Error("worker remote double does not push")) },
+          identity: () => Promise.reject(new Error("worker remote double has no identity")),
+          scope: { write: async () => undefined },
+        },
       },
     },
-  } as unknown as WorkerState;
+    {
+      eventGeneration: overrides.eventGeneration ?? 0,
+      networkOnline: overrides.networkOnline ?? true,
+      socket: (overrides.connected ?? true) ? { kind: "open" } : { kind: "idle" },
+    },
+  );
 }
 
 /** A recovery controller that records only the lane signals a test asserts on. */
@@ -163,7 +162,7 @@ function pullRecovery() {
   const disarms: string[] = [];
   const state = workerState({});
   state.recovery = recoveryDouble({ arms, disarms });
-  state.remotePullWork = new LaneWork(() => state.recovery, "pull");
+  state.remote.pullWork = new LaneWork(() => state.recovery, "pull");
   return { state, arms, disarms };
 }
 
@@ -410,14 +409,14 @@ describe("remote transport over a real websocket", () => {
       const ingress = createRecordingIngress();
       const transport = createTestTransport(ingress);
       const state = workerState();
-      state.remoteTransport = transport;
+      state.remote.transport = transport;
       (state.store.remote as unknown as { close: () => Promise<void> }).close = async () => {
         transport.armWake({ delayMs: 10 });
       };
 
       transport.armWake({ delayMs: 10 });
-      await stopWorkerRemote(state);
-      await stopWorkerRemote(state);
+      await state.remote.close();
+      await state.remote.close();
       vi.advanceTimersByTime(10);
 
       expect(ingress.signals).toEqual([]);
@@ -509,20 +508,17 @@ describe("remote tick activity", () => {
 
   test("late socket events cannot mutate a newer remote generation", () => {
     const events: EmbeddedEvent[] = [];
-    const state = {
-      emit: (event: EmbeddedEvent) => events.push(event),
-      remoteEventGeneration: 2,
-      remoteEventSequence: 0,
-      remoteNetworkOnline: true,
-      remoteSocket: { kind: "open" },
-    } as unknown as WorkerState;
+    const state = withRemote(
+      { emit: (event: EmbeddedEvent) => events.push(event) },
+      { eventGeneration: 2, networkOnline: true, socket: { kind: "open" } },
+    );
 
-    writeWorkerRemoteConnection(state, false, 1);
-    expect(state.remoteSocket).toEqual({ kind: "open" });
+    state.remote.connection.write(false, 1);
+    expect(state.remote.socket).toEqual({ kind: "open" });
     expect(events).toEqual([]);
 
-    writeWorkerRemoteConnection(state, false, 2);
-    expect(state.remoteSocket).toEqual({ kind: "idle" });
+    state.remote.connection.write(false, 2);
+    expect(state.remote.socket).toEqual({ kind: "idle" });
     expect(events.at(-1)).toMatchObject({ generation: 2, sequence: 1, status: "offline" });
   });
 
@@ -530,19 +526,21 @@ describe("remote tick activity", () => {
     const events: EmbeddedEvent[] = [];
     let closes = 0;
     const wakes: boolean[] = [];
-    const state = {
-      emit: (event: EmbeddedEvent) => events.push(event),
-      remoteNetworkOnline: true,
-      remoteSocket: { kind: "open" },
-      remoteTransport: { close: async () => void (closes += 1) },
-      remoteWake: (immediate: boolean) => void wakes.push(immediate),
-    } as unknown as WorkerState;
+    const state = withRemote(
+      { emit: (event: EmbeddedEvent) => events.push(event) },
+      {
+        networkOnline: true,
+        socket: { kind: "open" },
+        transport: { close: async () => void (closes += 1) } as WorkerRemote["transport"],
+        wake: (immediate?: boolean) => void wakes.push(immediate === true),
+      },
+    );
 
-    writeWorkerRemoteNetwork(state, false);
-    writeWorkerRemoteNetwork(state, true);
+    state.remote.network.write(false);
+    state.remote.network.write(true);
 
     expect(closes).toBe(1);
-    expect(state.remoteSocket).toEqual({ kind: "invalidated", refusedSocket: false });
+    expect(state.remote.socket).toEqual({ kind: "invalidated", refusedSocket: false });
     expect(wakes).toEqual([false, true]);
     expect(events).toEqual([
       expect.objectContaining({ status: "offline", type: "remote" }),
@@ -553,34 +551,37 @@ describe("remote tick activity", () => {
   test("defers a startup transport break until the actor wake exists", () => {
     const events: EmbeddedEvent[] = [];
     let closes = 0;
-    const state = {
-      emit: (event: EmbeddedEvent) => events.push(event),
-      remoteTransport: { close: async () => void (closes += 1) },
-    } as unknown as WorkerState;
+    const state = withRemote(
+      { emit: (event: EmbeddedEvent) => events.push(event) },
+      { transport: { close: async () => void (closes += 1) } as WorkerRemote["transport"] },
+    );
 
-    writeWorkerRemoteNetwork(state, false);
-    writeWorkerRemoteNetwork(state, true);
+    state.remote.network.write(false);
+    state.remote.network.write(true);
 
     expect(closes).toBe(0);
-    expect(state.remoteSocket).toEqual({ kind: "invalidated", refusedSocket: false });
+    expect(state.remote.socket).toEqual({ kind: "invalidated", refusedSocket: false });
     expect(events.at(-1)).toMatchObject({ status: "starting", type: "remote" });
   });
 
   test("repeated stale connection callbacks do not churn socket close while offline", () => {
     let closes = 0;
-    const state = {
-      remoteEventGeneration: 4,
-      remoteNetworkOnline: true,
-      remoteTransport: { close: async () => void (closes += 1) },
-      remoteWake: () => undefined,
-    } as unknown as WorkerState;
+    const state = withRemote(
+      {},
+      {
+        eventGeneration: 4,
+        networkOnline: true,
+        transport: { close: async () => void (closes += 1) } as WorkerRemote["transport"],
+        wake: () => undefined,
+      },
+    );
 
-    writeWorkerRemoteNetwork(state, false);
-    writeWorkerRemoteConnection(state, true, 4);
-    writeWorkerRemoteConnection(state, true, 4);
+    state.remote.network.write(false);
+    state.remote.connection.write(true, 4);
+    state.remote.connection.write(true, 4);
 
     expect(closes).toBe(1);
-    expect(state.remoteSocket).toEqual({ kind: "invalidated", refusedSocket: true });
+    expect(state.remote.socket).toEqual({ kind: "invalidated", refusedSocket: true });
   });
 });
 
@@ -588,18 +589,18 @@ describe("the resident actor's observer", () => {
   test("carries the authoritative pending snapshot the worker reports idle from", () => {
     const state = workerState({});
 
-    observeWorkerRemoteTick(state, tick({ connected: true, pullAttempted: 0 }), 0);
+    state.remote.observe(tick({ connected: true, pullAttempted: 0 }), 0);
 
-    expect(state.remotePending).toEqual(EMPTY_PENDING);
-    expect(state.remoteEvent).toMatchObject({ status: "idle", type: "remote" });
+    expect(state.remote.pending).toEqual(EMPTY_PENDING);
+    expect(state.remote.event).toMatchObject({ status: "idle", type: "remote" });
   });
 
   test("reports a tick against a disconnected transport as starting, never idle", () => {
     const state = workerState({ connected: false });
 
-    observeWorkerRemoteTick(state, tick({ pullAttempted: 0 }), 0);
+    state.remote.observe(tick({ pullAttempted: 0 }), 0);
 
-    expect(state.remoteEvent).toMatchObject({ status: "starting", type: "remote" });
+    expect(state.remote.event).toMatchObject({ status: "starting", type: "remote" });
   });
 
   test("network-only ticks do not mark a store change", () => {
@@ -607,8 +608,7 @@ describe("the resident actor's observer", () => {
     const state = workerState({});
     state.recovery = recoveryDouble({ arms: [], disarms: [], storeChanges });
 
-    observeWorkerRemoteTick(
-      state,
+    state.remote.observe(
       tick({ changedTables: ["documents"], received: 1, sent: 2, storeJobs: 3 }),
       0,
     );
@@ -621,8 +621,7 @@ describe("the resident actor's observer", () => {
     const state = workerState({});
     state.recovery = recoveryDouble({ arms: [], disarms: [], storeChanges });
 
-    observeWorkerRemoteTick(
-      state,
+    state.remote.observe(
       tick({
         pullChangesApplied: 1,
         pullDiagnostics: 1,
@@ -634,53 +633,53 @@ describe("the resident actor's observer", () => {
     );
 
     expect(storeChanges).toEqual(["store-change"]);
-    expect(state.remotePending).toEqual(OWED_PENDING);
-    expect(state.remoteEvent).toMatchObject({ status: "error", type: "remote" });
+    expect(state.remote.pending).toEqual(OWED_PENDING);
+    expect(state.remote.event).toMatchObject({ status: "error", type: "remote" });
   });
 
   test("NAPI store-change callbacks do not double-signal through the fallback", () => {
     const storeChanges: string[] = [];
     const state = workerState({});
-    state.remoteStoreChangedSignal = true;
+    state.remote.storeChanged = true;
     state.recovery = recoveryDouble({ arms: [], disarms: [], storeChanges });
 
-    observeWorkerRemoteTick(state, tick({ rowsApplied: 1 }), 0);
+    state.remote.observe(tick({ rowsApplied: 1 }), 0);
 
     expect(storeChanges).toEqual([]);
   });
 
   test("a superseded incarnation's tick reaches neither the projection nor the event stream", () => {
     const invalidated: string[][] = [];
-    const state = workerState({ remoteEventGeneration: 3 });
+    const state = workerState({ eventGeneration: 3 });
     state.runner = {
       invalidate: (tables: string[]) => invalidated.push(tables),
       rerun: () => undefined,
       events: { subscribe: () => () => undefined },
     } as unknown as Runner;
 
-    observeWorkerRemoteTick(state, tick({ changedTables: ["documents"] }), 2);
+    state.remote.observe(tick({ changedTables: ["documents"] }), 2);
 
     expect(invalidated).toEqual([]);
-    expect(state.remoteEvent).toBeUndefined();
+    expect(state.remote.event).toBeUndefined();
   });
 
   test("holds the pull lane only while the actor's own pending owes scope work", () => {
     const { state, arms, disarms } = pullRecovery();
 
-    observeWorkerRemoteTick(state, tick({ pending: OWED_PENDING, received: 1 }), 0);
-    observeWorkerRemoteTick(state, tick({ pending: OWED_PENDING, received: 1 }), 0);
+    state.remote.observe(tick({ pending: OWED_PENDING, received: 1 }), 0);
+    state.remote.observe(tick({ pending: OWED_PENDING, received: 1 }), 0);
     expect(arms).toEqual(["pull"]);
 
-    observeWorkerRemoteTick(state, tick({ connected: true, pullSnapshots: 1 }), 0);
+    state.remote.observe(tick({ connected: true, pullSnapshots: 1 }), 0);
     expect(disarms).toEqual(["pull"]);
   });
 
   test("an idle connected client is never armed for being quiet", () => {
     const { state, arms } = pullRecovery();
 
-    observeWorkerRemoteTick(state, tick({ connected: true, pullAttempted: 0 }), 0);
+    state.remote.observe(tick({ connected: true, pullAttempted: 0 }), 0);
 
-    expect(state.remotePending).toEqual(EMPTY_PENDING);
+    expect(state.remote.pending).toEqual(EMPTY_PENDING);
     expect(arms).toEqual([]);
   });
 
@@ -690,18 +689,10 @@ describe("the resident actor's observer", () => {
   test("a blocked replay's own pending never arms the pull lane", () => {
     const { state, arms } = pullRecovery();
 
-    observeWorkerRemoteTick(
-      state,
-      tick({ pending: { ...EMPTY_PENDING, mutations: 1 }, received: 1 }),
-      0,
-    );
+    state.remote.observe(tick({ pending: { ...EMPTY_PENDING, mutations: 1 }, received: 1 }), 0);
     expect(arms).toEqual([]);
 
-    observeWorkerRemoteTick(
-      state,
-      tick({ pending: { ...EMPTY_PENDING, inflight: 1 }, received: 1 }),
-      0,
-    );
+    state.remote.observe(tick({ pending: { ...EMPTY_PENDING, inflight: 1 }, received: 1 }), 0);
     expect(arms).toEqual([]);
   });
 
@@ -711,15 +702,14 @@ describe("the resident actor's observer", () => {
   test("a parked pull diagnostic suppresses the arm for scope the actor still owes", () => {
     const { state, arms } = pullRecovery();
 
-    observeWorkerRemoteTick(
-      state,
+    state.remote.observe(
       tick({ pending: OWED_PENDING, pullDiagnostics: 1, pullError: "apply failed" }),
       0,
     );
-    expect(state.remotePending).toEqual(OWED_PENDING);
+    expect(state.remote.pending).toEqual(OWED_PENDING);
     expect(arms).toEqual([]);
 
-    observeWorkerRemoteTick(state, tick({ pending: OWED_PENDING, pullSnapshots: 1 }), 0);
+    state.remote.observe(tick({ pending: OWED_PENDING, pullSnapshots: 1 }), 0);
     expect(arms).toEqual(["pull"]);
   });
 
@@ -728,28 +718,27 @@ describe("the resident actor's observer", () => {
     const state = workerState({});
     state.recovery = recoveryDouble({ arms: [], disarms: [], progress });
 
-    observeWorkerRemoteTick(state, tick({ pullAttempted: 0, received: 1 }), 0);
+    state.remote.observe(tick({ pullAttempted: 0, received: 1 }), 0);
     expect(progress).toEqual(["pull"]);
 
-    observeWorkerRemoteTick(state, tick({ pullAttempted: 1, sent: 4, storeJobs: 3 }), 0);
+    state.remote.observe(tick({ pullAttempted: 1, sent: 4, storeJobs: 3 }), 0);
     expect(progress).toEqual(["pull"]);
   });
 
   test("a permanent pull diagnostic holds the error status until a snapshot applies", () => {
     const state = workerState({});
 
-    observeWorkerRemoteTick(
-      state,
+    state.remote.observe(
       tick({ connected: true, pullDiagnostics: 1, pullError: "apply failed" }),
       0,
     );
-    expect(state.remoteEvent).toMatchObject({ error: "apply failed", status: "error" });
+    expect(state.remote.event).toMatchObject({ error: "apply failed", status: "error" });
 
-    observeWorkerRemoteTick(state, tick({ connected: true, pullAttempted: 0 }), 0);
-    expect(state.remoteEvent).toMatchObject({ status: "error" });
+    state.remote.observe(tick({ connected: true, pullAttempted: 0 }), 0);
+    expect(state.remote.event).toMatchObject({ status: "error" });
 
-    observeWorkerRemoteTick(state, tick({ connected: true, pullSnapshots: 1 }), 0);
-    expect(state.remoteEvent).toMatchObject({ status: "idle" });
+    state.remote.observe(tick({ connected: true, pullSnapshots: 1 }), 0);
+    expect(state.remote.event).toMatchObject({ status: "idle" });
   });
 
   test("publishes the settlement vectors paired with the event that reports them", () => {
@@ -757,8 +746,7 @@ describe("the resident actor's observer", () => {
     const state = workerState({});
     state.emitRemote = (_event, settlements) => void published.push(settlements);
 
-    observeWorkerRemoteTick(
-      state,
+    state.remote.observe(
       tick({
         settlements: [
           {
@@ -977,7 +965,7 @@ describe("the browser loop over the shared remote schedule", () => {
       progress: () => undefined,
     } as unknown as StoreRecovery;
 
-    const stop = startWorkerRemoteLoop(state);
+    const stop = state.remote.loop();
     await new Promise((resolve) => setTimeout(resolve, 10));
     stop();
 
@@ -994,37 +982,37 @@ describe("the browser loop over the shared remote schedule", () => {
     });
     const state = workerState({
       emit: (event: EmbeddedEvent) => events.push(event),
-      remoteEventGeneration: 7,
-      remoteNetworkOnline: true,
+      eventGeneration: 7,
+      networkOnline: true,
       pull: async () => {
         pulls += 1;
         if (pulls === 1) await firstPull;
         return tick({ pullAttempted: 0 });
       },
     });
-    state.remoteTransport = { close: async () => void (closes += 1) } as never;
+    state.remote.transport = { close: async () => void (closes += 1) } as never;
 
-    const stop = startWorkerRemoteLoop(state, () => undefined, 7);
+    const stop = state.remote.loop(() => undefined, 7);
     await Promise.resolve();
-    writeWorkerRemoteNetwork(state, false);
-    writeWorkerRemoteNetwork(state, true);
+    state.remote.network.write(false);
+    state.remote.network.write(true);
     releaseFirstPull();
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(closes).toBe(1);
-    expect(state.remoteSocket).toEqual({ kind: "invalidated", refusedSocket: false });
+    expect(state.remote.socket).toEqual({ kind: "invalidated", refusedSocket: false });
     expect(events).toContainEqual(expect.objectContaining({ status: "offline" }));
     expect(events).toContainEqual(expect.objectContaining({ status: "starting" }));
     expect(events).not.toContainEqual(expect.objectContaining({ status: "idle" }));
 
-    writeWorkerRemoteConnection(state, true, 6);
-    state.remoteWake?.(true);
+    state.remote.connection.write(true, 6);
+    state.remote.wake?.(true);
     await new Promise((resolve) => setTimeout(resolve, 10));
-    expect(state.remoteSocket).toEqual({ kind: "invalidated", refusedSocket: false });
+    expect(state.remote.socket).toEqual({ kind: "invalidated", refusedSocket: false });
     expect(events).not.toContainEqual(expect.objectContaining({ status: "idle" }));
 
-    writeWorkerRemoteConnection(state, true, 7);
-    state.remoteWake?.(true);
+    state.remote.connection.write(true, 7);
+    state.remote.wake?.(true);
     await new Promise((resolve) => setTimeout(resolve, 20));
     stop();
 
@@ -1045,7 +1033,7 @@ describe("the browser loop over the shared remote schedule", () => {
       },
     });
 
-    const stop = startWorkerRemoteLoop(state);
+    const stop = state.remote.loop();
     const failedDeadline = getTimerTime() + 1_000;
     while (
       !events.some(
@@ -1059,7 +1047,7 @@ describe("the browser loop over the shared remote schedule", () => {
       await new Promise((resolve) => setTimeout(resolve, 5));
     }
 
-    writeWorkerRemoteNetwork(state, true);
+    state.remote.network.write(true);
     const reconnectDeadline = getTimerTime() + 250;
     while (pulls < 2 && getTimerTime() < reconnectDeadline) {
       await new Promise((resolve) => setTimeout(resolve, 5));
@@ -1077,7 +1065,7 @@ describe("the browser loop over the shared remote schedule", () => {
       pull: async () => tick({ pullAttempted: 0 }),
     });
 
-    const stop = startWorkerRemoteLoop(state);
+    const stop = state.remote.loop();
     await new Promise((resolve) => setTimeout(resolve, 20));
     stop();
 
@@ -1090,22 +1078,22 @@ describe("the browser loop over the shared remote schedule", () => {
     let pulls = 0;
     const state = workerState({
       emit: (event: EmbeddedEvent) => events.push(event),
-      remoteNetworkOnline: false,
+      networkOnline: false,
       pull: async () => {
         pulls += 1;
         return tick({ pullAttempted: 0 });
       },
     });
 
-    const stop = startWorkerRemoteLoop(state);
+    const stop = state.remote.loop();
     await new Promise((resolve) => setTimeout(resolve, 20));
-    state.remoteWake?.(true);
+    state.remote.wake?.(true);
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(pulls).toBe(0);
     expect(events).not.toContainEqual(expect.objectContaining({ status: "idle", type: "remote" }));
 
-    writeWorkerRemoteNetwork(state, true);
+    state.remote.network.write(true);
     const resumedDeadline = getTimerTime() + 250;
     while (pulls === 0 && getTimerTime() < resumedDeadline) {
       await new Promise((resolve) => setTimeout(resolve, 5));
@@ -1121,7 +1109,7 @@ describe("the browser loop over the shared remote schedule", () => {
     let pulls = 0;
     const state = workerState({
       emit: (event: EmbeddedEvent) => events.push(event),
-      remoteNetworkOnline: true,
+      networkOnline: true,
       pull: async () => {
         pulls += 1;
         if (pulls > 1) return tick({ pullAttempted: 0 });
@@ -1131,9 +1119,9 @@ describe("the browser loop over the shared remote schedule", () => {
       },
     });
 
-    const stop = startWorkerRemoteLoop(state);
+    const stop = state.remote.loop();
     while (pulls === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-    writeWorkerRemoteNetwork(state, false);
+    state.remote.network.write(false);
     const offlineEventIndex = events.length - 1;
     rejectPull?.(new Error("network unavailable"));
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -1150,7 +1138,7 @@ describe("the browser loop over the shared remote schedule", () => {
         .some((event) => event.type === "remote" && event.status === "starting"),
     ).toBe(false);
 
-    writeWorkerRemoteNetwork(state, true);
+    state.remote.network.write(true);
     const resumedDeadline = getTimerTime() + 250;
     while (pulls < 2 && getTimerTime() < resumedDeadline) {
       await new Promise((resolve) => setTimeout(resolve, 5));
@@ -1172,7 +1160,7 @@ describe("the browser loop over the shared remote schedule", () => {
     const state = workerState({});
     state.store = { remote } as never;
 
-    const stop = startWorkerRemoteLoop(state);
+    const stop = state.remote.loop();
     await new Promise((resolve) => setTimeout(resolve, 20));
     const idlePulls = pulls;
     await new Promise((resolve) => setTimeout(resolve, 550));
@@ -1211,7 +1199,7 @@ describe("the browser loop over the shared remote schedule", () => {
       events: { subscribe: () => () => undefined },
     } as unknown as Runner;
 
-    const stop = startWorkerRemoteLoop(state);
+    const stop = state.remote.loop();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(pulls).toBe(1);
     expect(emitRemoteWake).toBeDefined();
@@ -1247,7 +1235,7 @@ describe("the browser loop over the shared remote schedule", () => {
       },
     } as unknown as Runner;
 
-    const stop = startWorkerRemoteLoop(state);
+    const stop = state.remote.loop();
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(events).toContainEqual(expect.objectContaining({ status: "idle", type: "remote" }));
 
@@ -1261,7 +1249,7 @@ describe("the browser loop over the shared remote schedule", () => {
       });
     }
 
-    expect(state.remotePending).toBeUndefined();
+    expect(state.remote.pending).toBeUndefined();
     expect(events.at(-1)).toMatchObject({ status: "tick", type: "remote" });
     stop();
   });
@@ -1295,7 +1283,7 @@ describe("the browser loop over the shared remote schedule", () => {
       },
     } as unknown as Runner;
 
-    const stop = startWorkerRemoteLoop(state);
+    const stop = state.remote.loop();
     while (pulls === 0) await new Promise((resolve) => setTimeout(resolve, 0));
     for (const listener of listeners) {
       listener({
@@ -1306,7 +1294,7 @@ describe("the browser loop over the shared remote schedule", () => {
         type: "data",
       });
     }
-    expect(state.remotePending).toBeUndefined();
+    expect(state.remote.pending).toBeUndefined();
 
     releasePull();
     const deadline = getTimerTime() + 1_000;
@@ -1315,7 +1303,7 @@ describe("the browser loop over the shared remote schedule", () => {
     }
     stop();
 
-    expect(state.remotePending).toEqual(EMPTY_PENDING);
+    expect(state.remote.pending).toEqual(EMPTY_PENDING);
     expect(pulls).toBe(2);
   });
 
@@ -1342,12 +1330,12 @@ describe("the browser loop over the shared remote schedule", () => {
       },
     } as unknown as Runner;
 
-    const stop = startWorkerRemoteLoop(state);
+    const stop = state.remote.loop();
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(pulls).toBe(1);
     expect(eventSubscriptionStopped).toBe(true);
-    expect(state.remoteWake).toBeUndefined();
+    expect(state.remote.wake).toBeUndefined();
     expect(events).toContainEqual(
       expect.objectContaining({
         degradation: "deployment-mismatch",
@@ -1373,19 +1361,19 @@ describe("the browser loop over the shared remote schedule", () => {
  */
 test("a socket that opened during an offline hint is replaced once the hint clears", () => {
   let closes = 0;
-  const state = workerState({ remoteNetworkOnline: true });
-  state.remoteTransport = {
+  const state = workerState({ networkOnline: true });
+  state.remote.transport = {
     close: () => {
       closes += 1;
       return Promise.resolve();
     },
-  } as unknown as WorkerState["remoteTransport"];
-  state.remoteWake = () => undefined;
+  } as unknown as WorkerRemote["transport"];
+  state.remote.wake = () => undefined;
 
-  writeWorkerRemoteNetwork(state, false);
+  state.remote.network.write(false);
   const duringWindow = closes;
-  writeWorkerRemoteConnection(state, true, state.remoteEventGeneration ?? 0);
-  writeWorkerRemoteNetwork(state, true);
+  state.remote.connection.write(true, state.remote.eventGeneration ?? 0);
+  state.remote.network.write(true);
 
   expect(closes).toBeGreaterThan(duringWindow);
 });
@@ -1404,7 +1392,7 @@ function restartableState(
   ingress: RecordingIngress,
   starts: RemoteStartOptions[] = [],
 ): WorkerState {
-  return {
+  return withRemote({
     emit: () => undefined,
     runner: {
       local: { configured: false },
@@ -1426,7 +1414,7 @@ function restartableState(
         },
       },
     },
-  } as unknown as WorkerState;
+  });
 }
 
 test("worker remote events preserve coalesced wake counters", async () => {
@@ -1439,10 +1427,10 @@ test("worker remote events preserve coalesced wake counters", async () => {
       return tick({ connected: true });
     },
   });
-  const stop = startWorkerRemoteLoop(state);
+  const stop = state.remote.loop();
   try {
     while (pulls < 1) await new Promise((resolve) => setTimeout(resolve, 0));
-    state.remoteWake?.();
+    state.remote.wake?.();
     while (pulls < 2) await new Promise((resolve) => setTimeout(resolve, 0));
     const remoteEvents = events.filter(
       (event): event is Extract<EmbeddedEvent, { type: "remote" }> => event.type === "remote",
@@ -1466,14 +1454,14 @@ test("startup teardown cancels a wake armed during remote close", async () => {
       throw new Error("startup failed");
     };
     remote.close = async () => {
-      state.remoteTransport?.armWake({ delayMs: 10 });
+      state.remote.transport?.armWake({ delayMs: 10 });
     };
 
-    await ensureWorkerRemoteStarted(state, RESTART_REMOTE, false, () => undefined);
+    await state.remote.ensure(RESTART_REMOTE, false, () => undefined);
     vi.advanceTimersByTime(10);
     expect(ingress.signals).toEqual([]);
 
-    await stopWorkerRemote(state);
+    await state.remote.close();
     vi.advanceTimersByTime(10);
     expect(ingress.signals).toEqual([]);
   } finally {
@@ -1487,17 +1475,17 @@ test("a stopped connection cannot break the socket the next incarnation opens", 
   const state = restartableState(ingress, starts);
   const closes = () => ingress.signals.filter((signal) => signal.kind === "closed").length;
 
-  await ensureWorkerRemoteStarted(state, RESTART_REMOTE, false, () => undefined);
+  await state.remote.ensure(RESTART_REMOTE, false, () => undefined);
   expect(starts[0]).toMatchObject({ convexClientHeader: "convex-embedded-test" });
   expect(starts[0]).not.toHaveProperty("clientId");
-  writeWorkerRemoteNetwork(state, false);
-  writeWorkerRemoteConnection(state, true, state.remoteEventGeneration ?? 0);
-  await stopWorkerRemote(state);
-  await ensureWorkerRemoteStarted(state, RESTART_REMOTE, false, () => undefined);
+  state.remote.network.write(false);
+  state.remote.connection.write(true, state.remote.eventGeneration ?? 0);
+  await state.remote.close();
+  await state.remote.ensure(RESTART_REMOTE, false, () => undefined);
   const opened = closes();
 
-  writeWorkerRemoteNetwork(state, true);
+  state.remote.network.write(true);
 
   expect(closes()).toBe(opened);
-  await stopWorkerRemote(state);
+  await state.remote.close();
 });

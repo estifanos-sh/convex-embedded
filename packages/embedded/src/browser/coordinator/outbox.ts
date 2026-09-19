@@ -89,7 +89,7 @@ export class RequestOutbox {
     for (const [requestId, entry] of this.entries) {
       const request = entry.request;
       if (request.op === WorkerCommand.WatchStart && this.desired.has(request.watchId)) continue;
-      if (entry.sent && !isOwnershipReplaySafe(request)) {
+      if (entry.sent && !replaySafe(request)) {
         const error = indeterminateOperationError(request);
         this.clearAckTimer(entry);
         this.entries.delete(requestId);
@@ -182,37 +182,31 @@ function indeterminateOperationError(request: WorkerRequest): Error {
   return error;
 }
 
-function isOwnershipReplaySafe(request: WorkerRequest): boolean {
-  switch (request.op) {
-    case WorkerCommand.Query:
-    case WorkerCommand.DocRead:
-    case WorkerCommand.CrdtFieldHasPending:
-    case WorkerCommand.CrdtFieldManifestRead:
-    case WorkerCommand.CrdtFieldMaterializedRead:
-    case WorkerCommand.CrdtFieldRefusalCount:
-    case WorkerCommand.CrdtFieldRefusalGet:
-    case WorkerCommand.CrdtFieldRefusalList:
-    case WorkerCommand.CrdtFieldChangeList:
-    case WorkerCommand.Action:
-    case WorkerCommand.Mutation:
-    case WorkerCommand.WatchStart:
-    case WorkerCommand.WatchStop:
-    case WorkerCommand.Close:
-    case WorkerCommand.IdentityRead:
-    case WorkerCommand.IdentityWrite:
-    case WorkerCommand.RemoteIdentityRead:
-    case WorkerCommand.RemoteNetworkWrite:
-      return true;
-    case WorkerCommand.Route:
-      return request.kind === "query";
-    case WorkerCommand.Init:
-    case WorkerCommand.Upload:
-    case WorkerCommand.Devtools:
-    case WorkerCommand.AuthTokenResult:
-    case WorkerCommand.StorageOwnerWrite:
-    case WorkerCommand.CrdtFieldAuthorExecute:
-    case WorkerCommand.CrdtFieldVisibilityEncode:
-    case WorkerCommand.CrdtFieldRefusalRemove:
-      return false;
-  }
+// A request the new owner may run again after the old one may already have run it. Mutations
+// carry their own id and replay through the ledger; the excluded ops have side effects the
+// ledger does not fence.
+const REPLAY_SAFE: ReadonlySet<WorkerRequest["op"]> = new Set([
+  WorkerCommand.Query,
+  WorkerCommand.DocRead,
+  WorkerCommand.CrdtFieldHasPending,
+  WorkerCommand.CrdtFieldManifestRead,
+  WorkerCommand.CrdtFieldMaterializedRead,
+  WorkerCommand.CrdtFieldRefusalCount,
+  WorkerCommand.CrdtFieldRefusalGet,
+  WorkerCommand.CrdtFieldRefusalList,
+  WorkerCommand.CrdtFieldChangeList,
+  WorkerCommand.Action,
+  WorkerCommand.Mutation,
+  WorkerCommand.WatchStart,
+  WorkerCommand.WatchStop,
+  WorkerCommand.Close,
+  WorkerCommand.IdentityRead,
+  WorkerCommand.IdentityWrite,
+  WorkerCommand.RemoteIdentityRead,
+  WorkerCommand.RemoteNetworkWrite,
+]);
+
+function replaySafe(request: WorkerRequest): boolean {
+  if (request.op === WorkerCommand.Route) return request.kind === "query";
+  return REPLAY_SAFE.has(request.op);
 }

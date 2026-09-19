@@ -1,3 +1,4 @@
+import { withRemote } from "../testkit/runtime";
 import { describe, expect, test } from "vitest";
 
 import {
@@ -15,13 +16,7 @@ import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events"
 import type { RemoteTick } from "../../src/storage/types";
 import { LeaderRuntime, type LeaderRecoveryHooks } from "../../src/browser/coordinator/leader";
 import { WorkerCommand, WorkerEvent, type WorkerResponse } from "../../src/browser/protocol";
-import {
-  stopWorkerRemote,
-  createRemoteTransport,
-  ensureWorkerRemoteStarted,
-  handleWorkerRemoteAuthResult,
-  type WorkerState,
-} from "../../src/browser/runtime";
+import { createRemoteTransport, type WorkerState } from "../../src/browser/runtime";
 import { withScriptedSocketServer } from "../testkit/socket";
 import { createRecordingIngress, type RecordingIngress } from "../testkit/ingress";
 
@@ -78,12 +73,12 @@ function runShortTurns(recovery: StoreRecovery, timer: FakeTimer, turns: number[
 }
 
 function recoveryWorkerState(runner: Partial<WorkerState["runner"]>): WorkerState {
-  return {
+  return withRemote({
     opfs: { closeAll: () => undefined },
     runner,
     stops: new Map(),
     store: { close: async () => undefined },
-  } as unknown as WorkerState;
+  });
 }
 
 function recoveryLeader(runtime: WorkerState): LeaderRuntime {
@@ -777,7 +772,7 @@ describe("stale-generation start continuation", () => {
   }
 
   function remoteStartState(calls: string[], startGate: Promise<void>): WorkerState {
-    return {
+    const state = withRemote({
       opfs: { closeAll: () => undefined },
       runner: {
         local: { configured: false },
@@ -804,7 +799,8 @@ describe("stale-generation start continuation", () => {
           },
         },
       },
-    } as unknown as WorkerState;
+    });
+    return state;
   }
 
   test("a stale continuation after a successful start does not start a second loop", async () => {
@@ -814,13 +810,13 @@ describe("stale-generation start continuation", () => {
     const state = remoteStartState(calls, gate.promise);
     state.recovery = recovery;
 
-    const ready = ensureWorkerRemoteStarted(state, remoteOptions, false, () => undefined);
+    const ready = state.remote.ensure(remoteOptions, false, () => undefined);
     bump();
     gate.resolve();
     await ready;
 
     expect(calls).toEqual(["start"]);
-    expect(state.remoteStop).toBeUndefined();
+    expect(state.remote.stop).toBeUndefined();
   });
 
   test("a stopped startup cannot install identity or a remote loop in the next event generation", async () => {
@@ -830,17 +826,17 @@ describe("stale-generation start continuation", () => {
     const state = remoteStartState(calls, gate.promise);
     state.emit = (event) => events.push(event);
 
-    const ready = ensureWorkerRemoteStarted(state, remoteOptions, false, () => undefined);
-    expect(state.remoteEventGeneration).toBe(1);
-    await stopWorkerRemote(state);
-    expect(state.remoteEventGeneration).toBe(2);
+    const ready = state.remote.ensure(remoteOptions, false, () => undefined);
+    expect(state.remote.eventGeneration).toBe(1);
+    await state.remote.close();
+    expect(state.remote.eventGeneration).toBe(2);
     const eventsAfterStop = events.length;
     gate.resolve();
     await ready;
 
     expect(calls).toEqual(["start", "close"]);
     expect(events).toHaveLength(eventsAfterStop);
-    expect(state.remoteStop).toBeUndefined();
+    expect(state.remote.stop).toBeUndefined();
   });
 
   test("a stale continuation after a failed start neither closes the replacement remote nor schedules a retry", async () => {
@@ -851,13 +847,13 @@ describe("stale-generation start continuation", () => {
     const state = remoteStartState(calls, gate.promise);
     state.recovery = recovery;
 
-    const ready = ensureWorkerRemoteStarted(state, remoteOptions, false, () => undefined);
+    const ready = state.remote.ensure(remoteOptions, false, () => undefined);
     bump();
     gate.reject(new Error("wedged instance"));
     await ready;
 
     expect(calls).not.toContain("close");
-    expect(state.remoteStartTimer).toBeUndefined();
+    expect(state.remote.retrying).toBe(false);
   });
 
   test("a retryable startup failure reports connecting backoff instead of terminal error", async () => {
@@ -868,7 +864,7 @@ describe("stale-generation start continuation", () => {
     const state = remoteStartState(calls, gate.promise);
     state.emit = (event) => events.push(event);
 
-    const ready = ensureWorkerRemoteStarted(state, remoteOptions, false, () => undefined);
+    const ready = state.remote.ensure(remoteOptions, false, () => undefined);
     gate.reject(new Error("network unavailable"));
     await ready;
 
@@ -883,8 +879,8 @@ describe("stale-generation start continuation", () => {
     expect(events).not.toContainEqual(
       expect.objectContaining({ error: "network unavailable", status: "error", type: "remote" }),
     );
-    expect(state.remoteStartTimer).toBeDefined();
-    await stopWorkerRemote(state);
+    expect(state.remote.retrying).toBe(true);
+    await state.remote.close();
   });
 
   test("a retired auth response cannot satisfy the next remote generation", async () => {
@@ -899,26 +895,26 @@ describe("stale-generation start continuation", () => {
       if (message.op === WorkerEvent.AuthTokenRequest) requests.push(message.authRequestId);
     };
 
-    const first = ensureWorkerRemoteStarted(state, options, false, post);
+    const first = state.remote.ensure(options, false, post);
     await Promise.resolve();
     expect(requests).toHaveLength(1);
-    await stopWorkerRemote(state);
+    await state.remote.close();
     await first;
 
-    const second = ensureWorkerRemoteStarted(state, options, false, post);
+    const second = state.remote.ensure(options, false, post);
     await Promise.resolve();
     expect(requests).toHaveLength(2);
     expect(requests[1]).toBeGreaterThan(requests[0]!);
 
-    handleWorkerRemoteAuthResult(state, {
+    state.remote.auth.result({
       authRequestId: requests[0]!,
       id: 1,
       op: WorkerCommand.AuthTokenResult,
       runnerId: "runner",
       token: "stale",
     });
-    expect(state.remoteAuthPending?.has(requests[1]!)).toBe(true);
-    handleWorkerRemoteAuthResult(state, {
+    expect(state.remote.auth.pending(requests[1]!)).toBe(true);
+    state.remote.auth.result({
       authRequestId: requests[1]!,
       id: 2,
       op: WorkerCommand.AuthTokenResult,
@@ -928,7 +924,7 @@ describe("stale-generation start continuation", () => {
     await second;
 
     expect(tokens).toEqual(["fresh"]);
-    await stopWorkerRemote(state);
+    await state.remote.close();
   });
 });
 

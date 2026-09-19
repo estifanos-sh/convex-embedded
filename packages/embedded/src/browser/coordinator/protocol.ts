@@ -142,7 +142,7 @@ const controlValidators = new Map<ControlOpCode, Validator>([
     ControlOp.SeekLeader,
     (value) =>
       typeof value.runnerId === "string" &&
-      isRuntimeIdentity(value.identity) &&
+      runtimeIdentity(value.identity) !== undefined &&
       typeof value.scope === "string" &&
       typeof value.storagePath === "string" &&
       typeof value.workerId === "string",
@@ -150,9 +150,9 @@ const controlValidators = new Map<ControlOpCode, Validator>([
   [
     ControlOp.BroadcastLeader,
     (value) =>
-      isRuntimeIdentity(value.identity) &&
+      runtimeIdentity(value.identity) !== undefined &&
       typeof value.leaderEpoch === "string" &&
-      isCanonicalFence(value.leaderFence) &&
+      fence(value.leaderFence) !== undefined &&
       typeof value.leaderId === "string" &&
       typeof value.scope === "string",
   ],
@@ -163,10 +163,10 @@ const peerValidators = new Map<PeerOpCode, Validator>([
     PeerOp.Attach,
     (value) =>
       typeof value.runnerId === "string" &&
-      isRuntimeIdentity(value.identity) &&
+      runtimeIdentity(value.identity) !== undefined &&
       typeof value.leaderEpoch === "string" &&
-      isCanonicalFence(value.leaderFence) &&
-      (value.remote === undefined || isRemoteInit(value.remote)) &&
+      fence(value.leaderFence) !== undefined &&
+      (value.remote === undefined || remoteInit(value.remote) !== undefined) &&
       typeof value.scope === "string" &&
       typeof value.storagePath === "string" &&
       typeof value.workerId === "string",
@@ -176,21 +176,21 @@ const peerValidators = new Map<PeerOpCode, Validator>([
     (value) =>
       typeof value.fromWorkerId === "string" &&
       typeof value.leaderEpoch === "string" &&
-      isCanonicalFence(value.leaderFence) &&
-      isWorkerRequest(value.request),
+      fence(value.leaderFence) !== undefined &&
+      workerRequest(value.request) !== undefined,
   ],
   [
     PeerOp.RequestAck,
     (value) =>
       typeof value.leaderEpoch === "string" &&
-      isCanonicalFence(value.leaderFence) &&
+      fence(value.leaderFence) !== undefined &&
       typeof value.requestId === "number",
   ],
   [
     PeerOp.Attached,
     (value) =>
       typeof value.leaderEpoch === "string" &&
-      isCanonicalFence(value.leaderFence) &&
+      fence(value.leaderFence) !== undefined &&
       typeof value.leaderId === "string",
   ],
   [
@@ -198,15 +198,15 @@ const peerValidators = new Map<PeerOpCode, Validator>([
     (value) =>
       typeof value.code === "number" &&
       typeof value.leaderEpoch === "string" &&
-      isCanonicalFence(value.leaderFence) &&
-      isSerializedError(value.error),
+      fence(value.leaderFence) !== undefined &&
+      serializedError(value.error) !== undefined,
   ],
   [
     PeerOp.Response,
     (value) =>
       typeof value.leaderEpoch === "string" &&
-      isCanonicalFence(value.leaderFence) &&
-      isWorkerResponse(value.response),
+      fence(value.leaderFence) !== undefined &&
+      workerResponse(value.response) !== undefined,
   ],
 ]);
 
@@ -240,8 +240,9 @@ export function requestAck(
   };
 }
 
-export function isCanonicalFence(value: unknown): value is string {
-  return typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value);
+/** The value as a canonical durable fence, or `undefined`. */
+export function fence(value: unknown): string | undefined {
+  return typeof value === "string" && /^(0|[1-9][0-9]*)$/.test(value) ? value : undefined;
 }
 
 export function compareFence(left: string, right: string): -1 | 0 | 1 {
@@ -250,75 +251,95 @@ export function compareFence(left: string, right: string): -1 | 0 | 1 {
   return left < right ? -1 : 1;
 }
 
-export function isControlMessage(value: unknown): value is ControlMessage {
-  if (!hasCurrentCoordinationId(value)) return false;
-  return controlValidators.get(value.op as ControlOpCode)?.(value) ?? false;
+/** The frame as a control message of this coordination contract, or `undefined`. */
+export function controlMessage(value: unknown): ControlMessage | undefined {
+  const frame = currentFrame(value);
+  return frame && controlValidators.get(frame.op as ControlOpCode)?.(frame)
+    ? (frame as unknown as ControlMessage)
+    : undefined;
 }
 
-export function isPeerMessage(value: unknown): value is PeerMessage {
-  if (!hasCurrentCoordinationId(value)) return false;
-  return peerValidators.get(value.op as PeerOpCode)?.(value) ?? false;
+/** The frame as a peer message of this coordination contract, or `undefined`. */
+export function peerMessage(value: unknown): PeerMessage | undefined {
+  const frame = currentFrame(value);
+  return frame && peerValidators.get(frame.op as PeerOpCode)?.(frame)
+    ? (frame as unknown as PeerMessage)
+    : undefined;
 }
 
-function isRuntimeIdentity(value: unknown): value is RuntimeIdentity {
-  return (
-    isRecord(value) &&
-    typeof value.moduleGraphHash === "string" &&
-    typeof value.packageVersion === "string" &&
-    typeof value.contractId === "string" &&
-    typeof value.schemaHash === "string" &&
-    typeof value.storageId === "string" &&
-    typeof value.storageBindingId === "string"
-  );
+function runtimeIdentity(value: unknown): RuntimeIdentity | undefined {
+  const candidate = record(value);
+  return candidate &&
+    typeof candidate.moduleGraphHash === "string" &&
+    typeof candidate.packageVersion === "string" &&
+    typeof candidate.contractId === "string" &&
+    typeof candidate.schemaHash === "string" &&
+    typeof candidate.storageId === "string" &&
+    typeof candidate.storageBindingId === "string"
+    ? (candidate as unknown as RuntimeIdentity)
+    : undefined;
 }
 
-export function hasCurrentCoordinationId(value: unknown): value is Record<string, unknown> {
-  return (
-    isRecord(value) &&
-    typeof value.coordinationId === "string" &&
-    value.coordinationId === BrowserCoordinationContractId
-  );
+/** The frame when it carries this build's coordination id, or `undefined`. */
+export function currentFrame(value: unknown): Record<string, unknown> | undefined {
+  const frame = record(value);
+  return frame && frame.coordinationId === BrowserCoordinationContractId ? frame : undefined;
 }
 
-export function isForeignCoordinationFrame(value: unknown): boolean {
-  return isRecord(value) && typeof value.op === "number" && !hasCurrentCoordinationId(value);
+/** The op of a coordination frame from another build of this runtime, or `undefined`. */
+export function foreignOp(value: unknown): number | undefined {
+  const frame = record(value);
+  return frame && typeof frame.op === "number" && currentFrame(frame) === undefined
+    ? frame.op
+    : undefined;
 }
 
-export function isWorkerRequest(value: unknown): value is WorkerRequest {
-  return (
-    isRecord(value) &&
-    typeof value.id === "number" &&
-    typeof value.op === "number" &&
-    typeof value.runnerId === "string" &&
-    workerCommands.has(value.op)
-  );
+/** The value as a request the page sends the worker, or `undefined`. */
+export function workerRequest(value: unknown): WorkerRequest | undefined {
+  const request = record(value);
+  return request &&
+    typeof request.id === "number" &&
+    typeof request.op === "number" &&
+    typeof request.runnerId === "string" &&
+    workerCommands.has(request.op)
+    ? (request as unknown as WorkerRequest)
+    : undefined;
 }
 
-function isRemoteInit(value: unknown): value is NonNullable<InitRequest["remote"]> {
-  return (
-    isRecord(value) &&
-    typeof value.authFetchToken === "boolean" &&
-    !("clientId" in value) &&
-    (value.convexClientHeader === undefined || typeof value.convexClientHeader === "string") &&
-    typeof value.moduleGraphHash === "string" &&
-    (value.operationTimeoutMs === undefined || typeof value.operationTimeoutMs === "number") &&
-    (value.receiveTimeoutMs === undefined || typeof value.receiveTimeoutMs === "number") &&
-    typeof value.contractId === "string" &&
-    typeof value.schemaHash === "string" &&
-    typeof value.url === "string"
-  );
+function remoteInit(value: unknown): NonNullable<InitRequest["remote"]> | undefined {
+  const init = record(value);
+  return init &&
+    typeof init.authFetchToken === "boolean" &&
+    !("clientId" in init) &&
+    (init.convexClientHeader === undefined || typeof init.convexClientHeader === "string") &&
+    typeof init.moduleGraphHash === "string" &&
+    (init.operationTimeoutMs === undefined || typeof init.operationTimeoutMs === "number") &&
+    (init.receiveTimeoutMs === undefined || typeof init.receiveTimeoutMs === "number") &&
+    typeof init.contractId === "string" &&
+    typeof init.schemaHash === "string" &&
+    typeof init.url === "string"
+    ? (init as unknown as NonNullable<InitRequest["remote"]>)
+    : undefined;
 }
 
-function isWorkerResponse(value: unknown): value is WorkerResponse {
-  return isRecord(value) && typeof value.op === "number" && workerEvents.has(value.op);
+function workerResponse(value: unknown): WorkerResponse | undefined {
+  const response = record(value);
+  return response && typeof response.op === "number" && workerEvents.has(response.op)
+    ? (response as unknown as WorkerResponse)
+    : undefined;
 }
 
-function isSerializedError(value: unknown): value is SerializedError {
-  return isRecord(value) && typeof value.message === "string";
+function serializedError(value: unknown): SerializedError | undefined {
+  const error = record(value);
+  return error && typeof error.message === "string"
+    ? (error as unknown as SerializedError)
+    : undefined;
 }
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null
+    ? (value as Record<string, unknown>)
+    : undefined;
 }
 
 function safe(value: string): string {

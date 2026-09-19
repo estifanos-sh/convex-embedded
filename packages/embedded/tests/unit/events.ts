@@ -1,6 +1,7 @@
+import { withRemote } from "../testkit/runtime";
 import { describe, expect, test } from "vitest";
 
-import { observeWorkerRemoteTick, type WorkerState } from "../../src/browser/runtime";
+import type { WorkerState, WorkerRemote } from "../../src/browser/runtime";
 import { ReplicationLog } from "../../src/devtools/core/replication";
 import type { DiagnosticEvent } from "../../src/runtime/events";
 import type { RemoteTick } from "../../src/storage/types";
@@ -41,14 +42,10 @@ function remoteTick(overrides: Partial<RemoteTick>): RemoteTick {
 
 function offlineWorker(
   emit: (event: DiagnosticEvent) => void,
-  remoteSocket: WorkerState["remoteSocket"],
+  socket: WorkerRemote["socket"],
 ): WorkerState {
-  return {
+  const state = withRemote({
     emit,
-    remoteEventGeneration: 0,
-    remoteEventSequence: 0,
-    remoteNetworkOnline: false,
-    remoteSocket,
     runner: {
       local: { configured: false },
       invalidate: () => undefined,
@@ -56,7 +53,9 @@ function offlineWorker(
       events: { subscribe: () => () => undefined },
     },
     store: { remote: {} },
-  } as unknown as WorkerState;
+  });
+  state.remote = Object.assign(state.remote, { networkOnline: false, socket });
+  return state;
 }
 
 describe("a browser remote status the network fence refuses", () => {
@@ -69,7 +68,7 @@ describe("a browser remote status the network fence refuses", () => {
     const events: DiagnosticEvent[] = [];
     const state = offlineWorker((event) => void events.push(event), { kind: "open" });
 
-    observeWorkerRemoteTick(state, remoteTick({ pushAccepted: 8, rowsApplied: 41 }), 0);
+    state.remote.observe(remoteTick({ pushAccepted: 8, rowsApplied: 41 }), 0);
 
     expect(events).toEqual([
       expect.objectContaining({
@@ -89,7 +88,7 @@ describe("a browser remote status the network fence refuses", () => {
       { kind: "open" },
     );
 
-    observeWorkerRemoteTick(state, remoteTick({ pushAccepted: 8, rowsApplied: 41 }), 0);
+    state.remote.observe(remoteTick({ pushAccepted: 8, rowsApplied: 41 }), 0);
 
     expect(log.read().totals).toMatchObject({
       pushAccepted: 8,
@@ -108,7 +107,7 @@ describe("a browser remote status the network fence refuses", () => {
     const events: DiagnosticEvent[] = [];
     const state = offlineWorker((event) => void events.push(event), { kind: "idle" });
 
-    observeWorkerRemoteTick(state, remoteTick({ rowsApplied: 1 }), 0);
+    state.remote.observe(remoteTick({ rowsApplied: 1 }), 0);
 
     expect(events).toEqual([
       expect.objectContaining({

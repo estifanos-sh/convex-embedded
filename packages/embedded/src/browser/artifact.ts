@@ -80,11 +80,12 @@ export async function loadWasmModule(
   source: WasmSource | undefined,
   loadOptions: LoadWasmOptions = {},
 ): Promise<StorageArtifactModule> {
-  if (isExplicitModuleSource(source)) {
-    const module = typeof source === "function" ? await source() : await source;
+  const explicit = explicitModule(source);
+  if (explicit !== undefined) {
+    const module = typeof explicit === "function" ? await explicit() : await explicit;
     return validateStorageArtifact(module, "browser WASM artifact");
   }
-  const options = isLoadOptions(source) ? source : {};
+  const options = byteSource(source) ?? {};
   loadOptions.debug?.("worker:wasm:instantiate:start");
   const napiModule = await instantiateStorageModule(
     options.bytes,
@@ -350,28 +351,29 @@ function threadEventMessage(event: unknown): string {
   return "embedded storage worker thread crashed";
 }
 
-function isExplicitModuleSource(
+/** The source as a module, module promise, or module factory, or `undefined` for byte inputs. */
+function explicitModule(
   source: WasmSource | undefined,
-): source is
+):
   | StorageArtifactModule
   | Promise<StorageArtifactModule>
-  | (() => StorageArtifactModule | Promise<StorageArtifactModule>) {
-  return (
-    typeof source === "function" ||
-    Boolean(
-      source &&
-      ("Store" in source ||
-        "apiVersion" in source ||
-        "bindingContractId" in source ||
-        "contractId" in source ||
-        "then" in source),
-    )
-  );
+  | (() => StorageArtifactModule | Promise<StorageArtifactModule>)
+  | undefined {
+  if (typeof source === "function") return source;
+  return source &&
+    ("Store" in source ||
+      "apiVersion" in source ||
+      "bindingContractId" in source ||
+      "contractId" in source ||
+      "then" in source)
+    ? (source as StorageArtifactModule | Promise<StorageArtifactModule>)
+    : undefined;
 }
 
-function isLoadOptions(source: WasmSource | undefined): source is {
-  bytes?: ArrayBuffer | Uint8Array;
-  worker?: () => BrowserWorker;
-} {
-  return Boolean(source && typeof source === "object" && ("bytes" in source || "worker" in source));
+function byteSource(
+  source: WasmSource | undefined,
+): { bytes?: ArrayBuffer | Uint8Array; worker?: () => BrowserWorker } | undefined {
+  return source && typeof source === "object" && ("bytes" in source || "worker" in source)
+    ? (source as { bytes?: ArrayBuffer | Uint8Array; worker?: () => BrowserWorker })
+    : undefined;
 }

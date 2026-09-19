@@ -963,7 +963,7 @@ export class WorkerRunner implements Runner {
 
   handleEvent(message: Partial<WorkerResponse>): void {
     if (message.op !== WorkerEvent.Event || !message.event) return;
-    if (isInitProgress(message.event)) this.writeInitProgress();
+    if (initProgress(message.event)) this.writeInitProgress();
     if (message.settlements?.length && message.event.type === "remote") {
       this.settleFields(message.settlements.some((settlement) => settlement.outcome !== "applied"));
     }
@@ -1061,7 +1061,7 @@ export class WorkerRunner implements Runner {
   }
 }
 
-function isInitProgress(event: DiagnosticEvent): boolean {
+function initProgress(event: DiagnosticEvent): boolean {
   if (event.type !== "runtime") return false;
   if (event.phase !== undefined && INIT_PROGRESS_PHASES.has(event.phase)) return true;
   return event.degradation !== undefined && INIT_PROGRESS_DEGRADATIONS.has(event.degradation);

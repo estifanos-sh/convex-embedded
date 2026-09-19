@@ -145,7 +145,7 @@ export class LeaderRuntime {
   enableRecovery(hooks: LeaderRecoveryHooks): StoreRecovery {
     const host: RecoveryHost = {
       emitDegraded: (error) => postEvent(this.state, degradedEvent(error)),
-      emitRemoteError: (error) => this.state.runtime.emitRemoteError(error),
+      emitRemoteError: (error) => this.state.runtime.remote.error(error),
       closeRemoteSocket: () => hooks.closeRemoteSocket(),
       deadInstance: (error) => {
         this.state.runtime.abandoned = true;
@@ -348,13 +348,13 @@ export function attachFollower(
     }
     if (message.remote !== undefined) {
       const key = remoteConfigKey(message.remote);
-      if (leader.runtime.remoteKey !== undefined && leader.runtime.remoteKey !== key) {
+      if (leader.runtime.remote.key !== undefined && leader.runtime.remote.key !== key) {
         throw new AttachRejection(
           RejectCode.RemoteMismatch,
           "ConvexEmbeddedClient cannot attach to an existing browser runtime with a different remote configuration.",
         );
       }
-      leader.runtime.remoteKey ??= key;
+      leader.runtime.remote.key ??= key;
     }
     const key = localRunnerKey(message.workerId, message.runnerId);
     const existingFollower = leader.followers.get(message.workerId);
@@ -400,10 +400,7 @@ export function attachFollower(
     }
     if (message.remote !== undefined) {
       void (leader.remoteIdleStop ?? Promise.resolve())
-        .then(() => import("../runtime"))
-        .then(({ ensureWorkerRemoteStarted }) =>
-          ensureWorkerRemoteStarted(leader.runtime, message.remote!, false, post),
-        )
+        .then(() => leader.runtime.remote.ensure(message.remote!, false, post))
         .catch(() => undefined);
     }
   } catch (error) {
@@ -466,8 +463,7 @@ export async function closeLeader(leader: LeaderState): Promise<void> {
   leader.eventStop?.();
   leader.runtime.closed = true;
   leader.runtime.recovery?.dispose();
-  const { stopWorkerRemote } = await import("../runtime");
-  await stopWorkerRemote(leader.runtime, !leader.runtime.abandoned);
+  await leader.runtime.remote.close(!leader.runtime.abandoned);
   for (const watch of leader.watches.values()) watch.stop();
   leader.watches.clear();
   for (const follower of leader.followers.values()) follower.channel.close();
@@ -801,7 +797,7 @@ async function handleRemoteIdentityRead(
     const result = await leader.runtime.runner.remote?.identity.read();
     runner.post({ id: request.id, result, op: WorkerEvent.Result });
   } catch (error) {
-    await leader.runtime.remoteReset?.();
+    await leader.runtime.remote.reset?.();
     throw error;
   }
 }
@@ -951,8 +947,7 @@ async function handleAuthTokenResult(
   runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.AuthTokenResult }>,
 ): Promise<void> {
-  const { handleWorkerRemoteAuthResult } = await import("../runtime");
-  handleWorkerRemoteAuthResult(leader.runtime, request);
+  leader.runtime.remote.auth.result(request);
   runner.post({ id: request.id, op: WorkerEvent.Result });
 }
 
@@ -961,8 +956,7 @@ async function handleRemoteNetworkWrite(
   runner: RunnerState,
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.RemoteNetworkWrite }>,
 ): Promise<void> {
-  const { writeWorkerRemoteNetwork } = await import("../runtime");
-  writeWorkerRemoteNetwork(leader.runtime, request.online);
+  leader.runtime.remote.network.write(request.online);
   runner.post({ id: request.id, op: WorkerEvent.Result });
 }
 
@@ -1162,10 +1156,10 @@ function postEvent(
 }
 
 function postRemoteSnapshot(leader: LeaderState, runner: RunnerState): void {
-  if (!runner.remoteConfigured || !leader.runtime.remoteEvent) return;
+  if (!runner.remoteConfigured || !leader.runtime.remote.event) return;
   runner.post({
     event: {
-      ...leader.runtime.remoteEvent,
+      ...leader.runtime.remote.event,
       incarnation: leader.leaderEpoch,
       leaderFence: leader.leaderFence,
     },
@@ -1173,15 +1167,15 @@ function postRemoteSnapshot(leader: LeaderState, runner: RunnerState): void {
   });
 }
 
+// Remote-scoped events reach only clients that configured replication.
 function canReadEvent(runner: RunnerState, event: DiagnosticEvent): boolean {
-  return runner.remoteConfigured || !isRemoteScopedEvent(event);
-}
-
-function isRemoteScopedEvent(event: DiagnosticEvent): boolean {
   return (
-    event.type === "remote" ||
-    event.type === "conflict" ||
-    (event.type === "data" && event.source === "remote")
+    runner.remoteConfigured ||
+    !(
+      event.type === "remote" ||
+      event.type === "conflict" ||
+      (event.type === "data" && event.source === "remote")
+    )
   );
 }
 
@@ -1232,20 +1226,8 @@ function hasRemoteClient(leader: LeaderState): boolean {
 function stopRemoteIfIdle(leader: LeaderState): void {
   if (hasRemoteClient(leader)) return;
   if (leader.remoteIdleStop !== undefined) return;
-  if (
-    leader.runtime.remoteKey === undefined &&
-    leader.runtime.remoteReady === undefined &&
-    leader.runtime.remoteStartTimer === undefined &&
-    leader.runtime.remoteStop === undefined
-  ) {
-    return;
-  }
-  const stopping = import("../runtime")
-    .then(({ stopWorkerRemote }) => {
-      if (hasRemoteClient(leader)) return;
-      return stopWorkerRemote(leader.runtime);
-    })
-    .catch(() => undefined);
+  if (!leader.runtime.remote.active) return;
+  const stopping = leader.runtime.remote.close().catch(() => undefined);
   leader.remoteIdleStop = stopping;
   void stopping.finally(() => {
     if (leader.remoteIdleStop === stopping) leader.remoteIdleStop = undefined;
