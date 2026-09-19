@@ -273,7 +273,7 @@ export type WorkerRequest =
       visible: boolean;
     }
   | {
-      bytes: Uint8Array;
+      bytes: Uint8Array<ArrayBuffer>;
       runnerId: string;
       contentType?: string;
       id: number;

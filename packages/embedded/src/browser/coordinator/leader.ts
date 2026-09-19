@@ -1,6 +1,6 @@
 import type { UserIdentity } from "convex/server";
 import { record } from "../../lib/record";
-import { convexToJson, type Value } from "convex/values";
+import { convexToJson } from "convex/values";
 import type { DiagnosticEvent } from "../../runtime/events";
 import { getTimerTime } from "../../lib/time";
 import { StoreRecovery, type RecoveryHost } from "../recovery";
@@ -215,17 +215,15 @@ interface WatchSubscriber {
   watchId: number;
 }
 
-type LeaderRequestHandler<T extends WorkerRequest = WorkerRequest> = (
-  leader: LeaderState,
-  runner: RunnerState,
-  request: T,
-) => Promise<void> | void;
-
 type LeaderRequestHandlers = {
-  [Code in WorkerRequest["op"]]: LeaderRequestHandler<Extract<WorkerRequest, { op: Code }>>;
+  [Code in WorkerRequest["op"]]: (
+    leader: LeaderState,
+    runner: RunnerState,
+    request: Extract<WorkerRequest, { op: Code }>,
+  ) => Promise<void> | void;
 };
 
-const leaderRequestHandlers = {
+const leaderRequestHandlers: LeaderRequestHandlers = {
   [WorkerCommand.Close]: handleClose,
   [WorkerCommand.AuthTokenResult]: handleAuthTokenResult,
   [WorkerCommand.Init]: handleUnexpectedInit,
@@ -253,7 +251,7 @@ const leaderRequestHandlers = {
   [WorkerCommand.StorageOwnerWrite]: handleUnexpectedStorageOwnerWrite,
   [WorkerCommand.WatchStart]: handleWatchStart,
   [WorkerCommand.WatchStop]: handleWatchStop,
-} satisfies LeaderRequestHandlers;
+};
 
 export function createLeaderState(options: {
   identity: LeaderState["identity"];
@@ -285,13 +283,14 @@ export function createLeaderState(options: {
   return state;
 }
 
-export async function handleLeaderRequest(
+export async function handleLeaderRequest<Op extends WorkerRequest["op"]>(
   leader: LeaderState,
   runner: RunnerState,
-  request: WorkerRequest,
+  request: Extract<WorkerRequest, { op: Op }>,
 ): Promise<void> {
   try {
-    await leaderRequestHandlers[request.op](leader, runner, request as never);
+    const handle: LeaderRequestHandlers[Op] = leaderRequestHandlers[request.op];
+    await handle(leader, runner, request);
   } catch (error) {
     runner.post({ error: serializeError(error), id: request.id, op: WorkerEvent.Result });
   }
@@ -348,8 +347,9 @@ export function attachFollower(
         "ConvexEmbeddedClient cannot attach to a runtime with a different storage path.",
       );
     }
-    if (message.remote !== undefined) {
-      const key = remoteConfigKey(message.remote);
+    const remote = message.remote;
+    if (remote !== undefined) {
+      const key = remoteConfigKey(remote);
       if (leader.runtime.remote.key !== undefined && leader.runtime.remote.key !== key) {
         throw new AttachRejection(
           RejectCode.RemoteMismatch,
@@ -385,13 +385,13 @@ export function attachFollower(
     const existing = leader.runners.get(key);
     if (existing) {
       existing.post = post;
-      updateClientRemoteConfigured(leader, existing, message.remote !== undefined);
+      updateClientRemoteConfigured(leader, existing, remote !== undefined);
     } else {
       leader.runners.set(key, {
         activeMutations: 0,
         id: key,
         post,
-        remoteConfigured: message.remote !== undefined,
+        remoteConfigured: remote !== undefined,
         watches: new Map(),
         workerId: message.workerId,
       });
@@ -400,9 +400,9 @@ export function attachFollower(
       follower.monitorStarted = true;
       monitor(follower);
     }
-    if (message.remote !== undefined) {
+    if (remote !== undefined) {
       void (leader.remoteIdleStop ?? Promise.resolve())
-        .then(() => leader.runtime.remote.ensure(message.remote!, false, post))
+        .then(() => leader.runtime.remote.ensure(remote, false, post))
         .catch(() => undefined);
     }
   } catch (error) {
@@ -482,7 +482,7 @@ export async function closeLeader(leader: LeaderState): Promise<void> {
 
 function watchKey(name: string, args: Record<string, unknown>): string {
   return JSON.stringify({
-    args: convexToJson(checkObject(args) as Value),
+    args: convexToJson(checkObject(args)),
     context: "auth:null",
     name,
   });
@@ -810,11 +810,7 @@ async function handleUpload(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Upload }>,
 ): Promise<void> {
   assertActive(leader);
-  const buffer = request.bytes.buffer.slice(
-    request.bytes.byteOffset,
-    request.bytes.byteOffset + request.bytes.byteLength,
-  ) as ArrayBuffer;
-  const blob = new Blob([buffer], { type: request.contentType });
+  const blob = new Blob([request.bytes], { type: request.contentType });
   const result = await leader.runtime.runner.upload(request.url, blob);
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
@@ -909,18 +905,19 @@ function handleWatchStart(
   }
   const subscriberKey = `${runner.id}:${request.watchId}`;
   const hadRemoteSubscriber = hasRemoteSubscriber(watch.subscribers);
-  watch.subscribers.set(subscriberKey, {
+  const subscriber: WatchSubscriber = {
     runner,
     hasDeliveredValue: false,
     post: (response) => runner.post(response),
     remoteConfigured: runner.remoteConfigured,
     watchId: request.watchId,
-  });
+  };
+  watch.subscribers.set(subscriberKey, subscriber);
   if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) writeRemoteScope(leader);
   runner.watches.set(request.watchId, key);
   runner.post({ id: request.id, op: WorkerEvent.Result });
   if (watch.hasValue) {
-    queueWatchValue(watch.subscribers.get(subscriberKey)!, watch.value);
+    queueWatchValue(subscriber, watch.value);
   } else if (watch.error) {
     runner.post({ error: watch.error, op: WorkerEvent.WatchFailed, watchId: request.watchId });
   }
