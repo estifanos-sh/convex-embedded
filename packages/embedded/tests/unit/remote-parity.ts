@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
 import { describe, expect, test } from "vitest";
@@ -13,6 +11,10 @@ import {
 import { defineEmbedded } from "../../src/server/define";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
+import { component as componentApi, protocol } from "../testkit/component";
+import { fixture } from "../testkit/fixture";
+import * as fn from "../testkit/registered";
+import { at, fields, first, rows, text } from "../testkit/value";
 
 type RequestVector = {
   name: string;
@@ -20,11 +22,9 @@ type RequestVector = {
 };
 type JsonRecord = Record<string, unknown>;
 type ValidatorField = { fieldType: unknown; optional: boolean };
-type WireShape = { fields: readonly string[]; optional?: readonly string[] };
+type WireShape = { fields: readonly string[]; optional: readonly string[] };
 
-const corpus = JSON.parse(
-  readFileSync(new URL("../../../../protocol/remote/envelopes.json", import.meta.url), "utf8"),
-) as {
+const corpus = fixture<{
   contractId: string;
   requests: { pull: RequestVector[]; push: RequestVector[]; upload: RequestVector[] };
   responses: {
@@ -34,7 +34,22 @@ const corpus = JSON.parse(
     upload: JsonRecord;
   };
   rejections: Array<{ name: string; target: string; json: unknown }>;
-};
+}>("remote/envelopes.json");
+
+const rejection = (name: string): unknown =>
+  at(
+    corpus.rejections.find((candidate) => candidate.name === name),
+    "json",
+  );
+
+/** One generated wire shape, whichever endpoint family it belongs to. */
+function shape(value: unknown): WireShape {
+  const optional = at(value, "optional");
+  return {
+    fields: rows(at(value, "fields")).map(text),
+    optional: optional === undefined ? [] : rows(optional).map(text),
+  };
+}
 
 function exactFields(
   value: Record<string, unknown>,
@@ -48,34 +63,27 @@ function exactFields(
   );
 }
 
-function requestFields(vector: RequestVector): Record<string, unknown> {
-  if ("request" in vector.json) return vector.json.request!;
-  return vector.json;
-}
+const requestFields = (vector: RequestVector): Record<string, unknown> =>
+  vector.json.request ?? vector.json;
 
-const component = {
-  protocol: {
-    pull: { [Symbol.for("toReferencePath")]: "components/embedded/protocol:pull" },
-    checkpointRead: { name: "checkpoint" },
-    causalRead: { name: "causal" },
-    replayWrite: { name: "replay" },
-    progress: { name: "progress" },
-  },
-} as any;
+const references = {
+  pull: protocol("pull"),
+  checkpointRead: { name: "checkpoint" },
+  causalRead: { name: "causal" },
+  replayWrite: { name: "replay" },
+  progress: { name: "progress" },
+};
+const component = componentApi({ protocol: references });
 
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({ owner: v.string(), title: v.string(), body: e.text() }),
   receipts: defineTable({ token: v.string() }),
 });
 
-function handler(endpoint: unknown): (ctx: any, args: any) => Promise<unknown> {
-  return (endpoint as { _handler: (ctx: any, args: any) => Promise<unknown> })._handler;
-}
-
 function hydrate(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(hydrate);
+  const record = fields(value);
   if (!value || typeof value !== "object") return value;
-  const record = value as Record<string, unknown>;
   if (Object.keys(record).length === 1 && typeof record.$bytes === "string") {
     const bytes = Buffer.from(record.$bytes, "base64");
     return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
@@ -99,37 +107,43 @@ describe("remote parity corpus", () => {
     );
 
     for (const vector of corpus.requests.pull) {
-      const shape = WIRE_SURFACE.pull[vector.name as keyof typeof WIRE_SURFACE.pull] as WireShape;
-      expect(shape).toBeDefined();
-      expect(exactFields(requestFields(vector), shape.fields)).toBe(true);
+      expect(at(WIRE_SURFACE.pull, vector.name)).toBeDefined();
+      expect(
+        exactFields(requestFields(vector), shape(at(WIRE_SURFACE.pull, vector.name)).fields),
+      ).toBe(true);
     }
     for (const vector of corpus.requests.push) {
-      const shape = WIRE_SURFACE.push[vector.name as keyof typeof WIRE_SURFACE.push] as WireShape;
-      expect(shape).toBeDefined();
-      expect(
-        exactFields(requestFields(vector), shape.fields, "optional" in shape ? shape.optional : []),
-      ).toBe(true);
+      expect(at(WIRE_SURFACE.push, vector.name)).toBeDefined();
+      const { fields, optional } = shape(at(WIRE_SURFACE.push, vector.name));
+      expect(exactFields(requestFields(vector), fields, optional)).toBe(true);
     }
     for (const vector of corpus.requests.upload) {
-      expect(
-        exactFields(
-          requestFields(vector),
-          (WIRE_SURFACE.upload as WireShape).fields,
-          (WIRE_SURFACE.upload as Required<WireShape>).optional,
-        ),
-      ).toBe(true);
+      const { fields, optional } = shape(WIRE_SURFACE.upload);
+      expect(exactFields(requestFields(vector), fields, optional)).toBe(true);
     }
   });
 
   test("derives every corpus request shape from the component validators", () => {
     const embedded = defineEmbedded({ component, schema });
-    const pull = JSON.parse((embedded.pull as any).exportArgs()) as any;
-    const push = JSON.parse((embedded.push as any).exportArgs()) as any;
-    const upload = JSON.parse((embedded.upload as any).exportArgs()) as any;
-    const variants = (exported: any, kind: string) =>
-      exported.value.request.fieldType.value.find(
-        (variant: any) => variant.value.kind.fieldType.value === kind,
-      ).value as Record<string, ValidatorField>;
+    const pull = fn.args(embedded.pull);
+    const push = fn.args(embedded.push);
+    const upload = fn.args(embedded.upload);
+    const validators = (value: unknown): Record<string, ValidatorField> =>
+      Object.fromEntries(
+        Object.entries(fields(value)).map(([name, field]) => [
+          name,
+          { fieldType: at(field, "fieldType"), optional: at(field, "optional") === true },
+        ]),
+      );
+    const variants = (exported: unknown, kind: string): Record<string, ValidatorField> =>
+      validators(
+        at(
+          rows(at(exported, "value", "request", "fieldType", "value")).find(
+            (variant) => at(variant, "value", "kind", "fieldType", "value") === kind,
+          ),
+          "value",
+        ),
+      );
 
     for (const vector of corpus.requests.pull) {
       const fields = variants(pull, vector.name);
@@ -148,21 +162,22 @@ describe("remote parity corpus", () => {
       ).toBe(true);
     }
     for (const vector of corpus.requests.upload) {
+      const uploadFields = validators(at(upload, "value"));
       expect(
         exactFields(
           requestFields(vector),
-          Object.keys(upload.value),
-          Object.entries(upload.value)
-            .filter(([, field]: [string, any]) => field.optional)
+          Object.keys(uploadFields),
+          Object.entries(uploadFields)
+            .filter(([, field]) => field.optional)
             .map(([name]) => name),
         ),
       ).toBe(true);
     }
     const mutation = variants(push, "mutation");
-    expect(JSON.stringify(mutation.merge.fieldType)).toContain("payload");
-    expect(JSON.stringify(mutation.reads.fieldType)).toContain("membersHash");
-    expect(JSON.stringify(mutation.revisionCheckpoints.fieldType)).toContain("snapshots");
-    expect(JSON.stringify(mutation.afterImages.fieldType)).toContain("deleted");
+    expect(JSON.stringify(mutation.merge?.fieldType)).toContain("payload");
+    expect(JSON.stringify(mutation.reads?.fieldType)).toContain("membersHash");
+    expect(JSON.stringify(mutation.revisionCheckpoints?.fieldType)).toContain("snapshots");
+    expect(JSON.stringify(mutation.afterImages?.fieldType)).toContain("deleted");
   });
 
   test("represents every response family and binary marker", () => {
@@ -190,46 +205,37 @@ describe("remote parity corpus", () => {
 
   test("rejects field mutations and unsupported contracts", () => {
     for (const vector of corpus.requests.pull) {
-      const shape = WIRE_SURFACE.pull[vector.name as keyof typeof WIRE_SURFACE.pull] as WireShape;
-      for (const field of shape.fields) {
+      const { fields } = shape(at(WIRE_SURFACE.pull, vector.name));
+      for (const field of fields) {
         const mutated = { ...requestFields(vector) };
         delete mutated[field];
-        expect(exactFields(mutated, shape.fields)).toBe(false);
+        expect(exactFields(mutated, fields)).toBe(false);
       }
     }
     for (const vector of corpus.requests.push) {
-      const shape = WIRE_SURFACE.push[vector.name as keyof typeof WIRE_SURFACE.push] as WireShape;
-      const optional = shape.optional ?? [];
-      for (const field of shape.fields.filter((field) => !optional.includes(field))) {
+      const { fields, optional } = shape(at(WIRE_SURFACE.push, vector.name));
+      for (const field of fields.filter((field) => !optional.includes(field))) {
         const mutated = { ...requestFields(vector) };
         delete mutated[field];
-        expect(exactFields(mutated, shape.fields, optional)).toBe(false);
+        expect(exactFields(mutated, fields, optional)).toBe(false);
       }
     }
-    for (const field of (WIRE_SURFACE.upload as WireShape).fields.filter(
-      (field) => !(WIRE_SURFACE.upload as Required<WireShape>).optional.includes(field),
-    )) {
-      const mutated = { ...requestFields(corpus.requests.upload[0]!) };
+    const upload = shape(WIRE_SURFACE.upload);
+    for (const field of upload.fields.filter((field) => !upload.optional.includes(field))) {
+      const mutated = { ...requestFields(first(corpus.requests.upload)) };
       delete mutated[field];
-      expect(
-        exactFields(
-          mutated,
-          (WIRE_SURFACE.upload as WireShape).fields,
-          (WIRE_SURFACE.upload as Required<WireShape>).optional,
-        ),
-      ).toBe(false);
+      expect(exactFields(mutated, upload.fields, upload.optional)).toBe(false);
     }
-    const wrongContract = corpus.rejections.find(({ name }) => name === "wrong-contract")!;
-    expect(() => wireContractId((wrongContract.json as { contractId: string }).contractId)).toThrow(
+    expect(() => wireContractId(text(at(rejection("wrong-contract"), "contractId")))).toThrow(
       "is not supported",
     );
   });
 
   test("uses the public component endpoints to consume requests and produce responses", async () => {
     const embedded = defineEmbedded({ component, schema });
-    const pull = handler(embedded.pull);
-    const push = handler(embedded.push);
-    const upload = handler(embedded.upload);
+    const pull = (ctx: unknown, args: unknown) => fn.invoke(embedded.pull, ctx, args);
+    const push = (ctx: unknown, args: unknown) => fn.invoke(embedded.push, ctx, args);
+    const upload = (ctx: unknown, args: unknown) => fn.invoke(embedded.upload, ctx, args);
     const requests = corpus.requests;
     const responses = corpus.responses;
     const live = responses.pull.live;
@@ -252,25 +258,27 @@ describe("remote parity corpus", () => {
     const queryContext = {
       auth: { getUserIdentity: async () => null },
       runQuery: async (reference: unknown) => {
-        if (reference === component.protocol.pull) {
+        if (reference === references.pull) {
           return {
             members: live.members,
             changes: live.changes,
             merge: live.merge,
           };
         }
-        if (reference === component.protocol.checkpointRead) return responses.pull.checkpoint;
-        if (reference === component.protocol.causalRead) return responses.pull.causal;
+        if (reference === references.checkpointRead) return responses.pull.checkpoint;
+        if (reference === references.causalRead) return responses.pull.causal;
         return captured;
       },
     };
 
-    await expect(pull(queryContext, requests.pull[0]!.json)).resolves.toEqual(responses.identity);
-    await expect(pull(queryContext, requests.pull[1]!.json)).resolves.toEqual(live);
-    await expect(pull(queryContext, requests.pull[2]!.json)).resolves.toEqual(
+    await expect(pull(queryContext, at(requests.pull, 0, "json"))).resolves.toEqual(
+      responses.identity,
+    );
+    await expect(pull(queryContext, at(requests.pull, 1, "json"))).resolves.toEqual(live);
+    await expect(pull(queryContext, at(requests.pull, 2, "json"))).resolves.toEqual(
       responses.pull.checkpoint,
     );
-    await expect(pull(queryContext, requests.pull[3]!.json)).resolves.toEqual(
+    await expect(pull(queryContext, at(requests.pull, 3, "json"))).resolves.toEqual(
       responses.pull.causal,
     );
     await expect(
@@ -284,7 +292,7 @@ describe("remote parity corpus", () => {
             rows: [{ table: "documents", rowId: "documents:1", fields: {}, mergeFields: [] }],
           }),
         },
-        requests.pull[4]!.json,
+        at(requests.pull, 4, "json"),
       ),
     ).resolves.toEqual(responses.pull.cursor);
 
@@ -303,7 +311,10 @@ describe("remote parity corpus", () => {
     await expect(
       push(
         { auth: { getUserIdentity: async () => null }, runMutation: async () => undefined },
-        requests.push.find(({ name }) => name === "progress")!.json,
+        at(
+          requests.push.find(({ name }) => name === "progress"),
+          "json",
+        ),
       ),
     ).resolves.toBeNull();
     for (const response of responses.push.filter(({ outcome }) => outcome !== "applied")) {
@@ -314,32 +325,34 @@ describe("remote parity corpus", () => {
             meta: { getRequestMetadata: async () => ({ requestId: "request:1" }) },
             runMutation: async () => response,
           },
-          hydrate(requests.push.find(({ name }) => name === "mutation")!.json),
+          hydrate(
+            at(
+              requests.push.find(({ name }) => name === "mutation"),
+              "json",
+            ),
+          ),
         ),
       ).resolves.toEqual(response);
     }
 
-    const wrongContract = corpus.rejections.find(({ name }) => name === "wrong-contract")!;
     await expect(
       upload(
         {
           auth: { getUserIdentity: async () => null },
           storage: { generateUploadUrl: async () => "unexpected" },
         },
-        { ...requests.upload[0]!.json, runtime: wrongContract.json },
+        { ...first(requests.upload).json, runtime: rejection("wrong-contract") },
       ),
     ).rejects.toMatchObject({ data: { code: "EMBEDDED_PROTOCOL_MISMATCH" } });
-    const unsafeUpload = corpus.rejections.find(({ name }) => name === "unsafe-upload-size")!;
     await expect(
       upload(
         {
           auth: { getUserIdentity: async () => ({ tokenIdentifier: "user" }) },
           storage: { generateUploadUrl: async () => "unexpected" },
         },
-        unsafeUpload.json,
+        rejection("unsafe-upload-size"),
       ),
     ).rejects.toMatchObject({ data: { code: "EMBEDDED_UPLOAD_INVALID" } });
-    const trailing = corpus.rejections.find(({ name }) => name === "trailing-envelope-json")!;
-    expect(() => JSON.parse(trailing.json as string)).toThrow();
+    expect(() => JSON.parse(text(rejection("trailing-envelope-json")))).toThrow();
   });
 });
