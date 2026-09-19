@@ -114,17 +114,18 @@ const fields = (input: unknown, what: string): Record<string, unknown> =>
 // Application input toward the wire: each encoder is the runtime check behind the TypeScript
 // brand, so a value from another field, epoch, or kind is refused before it reaches the reader.
 
-/** The causal identity an application value is, or `undefined`. */
-export function identityOf(value: unknown): Token | undefined {
-  if (value === null || typeof value !== "object" || !("bytes" in value && "key" in value))
-    return undefined;
-  return value.bytes instanceof ArrayBuffer && typeof value.key === "string"
-    ? { bytes: value.bytes, key: value.key }
-    : undefined;
-}
-export const token = (value: Token): { bytes: number[]; key: string } => {
-  const id = identityOf(value) ?? invalid("causal identity");
-  return { bytes: [...new Uint8Array(id.bytes)], key: id.key };
+/** An application identity on the wire; anything shaped otherwise is refused here. */
+export const token = (value: unknown): { bytes: number[]; key: string } => {
+  if (
+    value === null ||
+    typeof value !== "object" ||
+    !("bytes" in value && "key" in value) ||
+    !(value.bytes instanceof ArrayBuffer) ||
+    typeof value.key !== "string"
+  ) {
+    return invalid("causal identity");
+  }
+  return { bytes: [...new Uint8Array(value.bytes)], key: value.key };
 };
 const optionalToken = (value: Token | null | undefined): Json =>
   value === null || value === undefined ? null : token(value);
@@ -210,8 +211,13 @@ function containerRef(input: {
 }): ContainerRef<unknown> | undefined {
   if (Object.keys(input).length !== 2) return undefined;
   const kind = containerKind(input.kind);
-  const id = identityOf(input.id);
-  return kind === undefined || id === undefined
+  const id = input.id;
+  return kind === undefined ||
+    id === null ||
+    typeof id !== "object" ||
+    !("bytes" in id && "key" in id) ||
+    !(id.bytes instanceof ArrayBuffer) ||
+    typeof id.key !== "string"
     ? undefined
     : { id: { bytes: id.bytes, key: id.key }, kind };
 }

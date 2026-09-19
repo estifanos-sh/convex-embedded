@@ -2,7 +2,7 @@ import { CONTAINER_KINDS, type ContainerKind } from "./operation";
 import { getScheduler } from "../lib/time";
 import {
   cause,
-  identityOf,
+  token,
   type Address,
   type Args,
   type Method,
@@ -391,9 +391,8 @@ function copiedStatus(value: FieldStatus): FieldStatus {
   };
 }
 function copiedToken<S, K>(value: Token | undefined): Identity<S, K> {
-  const id = identityOf(value);
-  if (id === undefined) throw new Error("Invalid causal identity");
-  return Object.freeze({ bytes: id.bytes.slice(0), key: id.key });
+  const wire = token(value);
+  return Object.freeze({ bytes: Uint8Array.from(wire.bytes).buffer, key: wire.key });
 }
 
 /**

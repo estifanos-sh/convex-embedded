@@ -5,8 +5,8 @@ import {
   ProjectedQuery,
   ProjectedTable,
   referencePath,
-  rowById,
-  tableOf,
+  row,
+  locate,
   type HostedReader,
   type Projection,
 } from "./hosted";
@@ -937,7 +937,7 @@ class RevisionCapture {
   private async current(args: Record<string, unknown>): Promise<RevisionExpectation> {
     const table = String(args.table);
     const rowId = String(args.rowId);
-    const current = await rowById(this.capture.db, table, rowId);
+    const current = await row(this.capture.db, table, rowId);
     return current === null
       ? { table, rowId, deleted: true }
       : projectRevisionExpectation(this.placements, this.tableNames, {
@@ -1706,8 +1706,8 @@ class WriteCapture implements Projection {
       | { op: "del"; table: string; rowId: string; contentHash: string }
     > = [];
     for (const touched of this.touched.values()) {
-      const row = await rowById(this.real, touched.table, touched.id);
-      if (row === null) {
+      const current = await row(this.real, touched.table, touched.id);
+      if (current === null) {
         if (touched.inserted) continue;
         changes.push({
           op: "del",
@@ -1716,7 +1716,7 @@ class WriteCapture implements Projection {
           contentHash: await hashValue(null),
         });
       } else {
-        const wire = projectWireDoc(this.placements, touched.table, row);
+        const wire = projectWireDoc(this.placements, touched.table, current);
         changes.push({
           op: "put",
           table: touched.table,
@@ -1756,7 +1756,7 @@ class WriteCapture implements Projection {
     for (const touched of this.touched.values()) {
       const paths = this.storageIdPaths.get(touched.table);
       if (!paths) continue;
-      const after = await rowById(this.real, touched.table, touched.id);
+      const after = await row(this.real, touched.table, touched.id);
       const diff = diffStorageIds(
         readStorageIds(touched.before, paths),
         readStorageIds(after, paths),
@@ -1825,12 +1825,12 @@ class WriteCapture implements Projection {
     return new ProjectedQuery(this, table, this.real.query(table));
   }
 
-  tableOf(id: string): string {
-    const table = tableOf(this.real, this.tableNames, id);
-    if (table === undefined) {
+  locate(id: string): { table: string; id: GenericId<string> } {
+    const row = locate(this.real, this.tableNames, id);
+    if (row === undefined) {
       throw new Error("Unable to resolve the table for an unqualified document ID.");
     }
-    return table;
+    return row;
   }
 
   async projectRows(table: string, rows: GenericDocument[]): Promise<GenericDocument[]> {
@@ -1949,7 +1949,7 @@ class WriteCapture implements Projection {
       if (plain) existing.plain = true;
       return;
     }
-    const before = await rowById(this.real, table, id);
+    const before = await row(this.real, table, id);
     this.touched.set(key, { table, id, inserted: false, before, plain });
   }
 
@@ -2060,8 +2060,8 @@ class CapturedWriter implements HostedWriter {
     maybeId: GenericId<string> | undefined,
   ): [table: string, id: GenericId<string>] {
     if (maybeId !== undefined) return [tableOrId, maybeId];
-    const id = tableOrId as GenericId<string>;
-    return [this.capture.tableOf(id), id];
+    const { table, id } = this.capture.locate(tableOrId);
+    return [table, id];
   }
 
   private write<V extends PatchValue<GenericDocument>>(
@@ -2069,10 +2069,12 @@ class CapturedWriter implements HostedWriter {
     idOrValue: GenericId<string> | V,
     maybeValue: V | undefined,
   ): [table: string, id: GenericId<string>, value: V] {
-    if (maybeValue !== undefined) return [tableOrId, idOrValue as GenericId<string>, maybeValue];
-    if (typeof idOrValue === "string") throw new Error("A table write needs the document value.");
-    const id = tableOrId as GenericId<string>;
-    return [this.capture.tableOf(id), id, idOrValue];
+    if (typeof idOrValue === "string") {
+      if (maybeValue === undefined) throw new Error("A table write needs the document value.");
+      return [tableOrId, idOrValue, maybeValue];
+    }
+    const { table, id } = this.capture.locate(tableOrId);
+    return [table, id, idOrValue];
   }
 }
 
@@ -2463,7 +2465,7 @@ class EffectCursor {
   }
 
   private async current(table: string, id: string): Promise<Record<string, unknown> | null> {
-    return rowById(this.capture.db, table, id);
+    return row(this.capture.db, table, id);
   }
 
   writer(): GenericDatabaseWriter<GenericDataModel> & MergeIntentWriter {
@@ -2629,7 +2631,7 @@ async function inspectWitnesses(
         message: "Point witness contains an invalid app-row address.",
       });
     }
-    const serverCurrent = await rowById(ctx.db, witness.table, witness.rowId);
+    const serverCurrent = await row(ctx.db, witness.table, witness.rowId);
     const current =
       serverCurrent === null ? null : projectWireDoc(placements, witness.table, serverCurrent);
     const currentHash = await hashDocument(current, mergeFields.get(witness.table)?.keys());

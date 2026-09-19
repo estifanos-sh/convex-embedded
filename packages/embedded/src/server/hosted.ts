@@ -34,7 +34,7 @@ export function componentPath(reference: unknown): string | undefined {
 }
 
 /** A hosted row by its string id, or `null` when the id is not one of the table's. */
-export async function rowById(
+export async function row(
   db: HostedReader,
   table: string,
   id: string,
@@ -43,13 +43,17 @@ export async function rowById(
   return known === null ? null : db.get(table, known);
 }
 
-/** The table one of `tables` an unqualified id belongs to, or `undefined`. */
-export function tableOf(
+/** The table and id an unqualified id addresses among `tables`, or `undefined`. */
+export function locate(
   db: HostedReader,
   tables: readonly string[],
   id: string,
-): string | undefined {
-  return tables.find((table) => db.normalizeId(table, id) !== null);
+): { table: string; id: GenericId<string> } | undefined {
+  for (const table of tables) {
+    const known = db.normalizeId(table, id);
+    if (known !== null) return { table, id: known };
+  }
+  return undefined;
 }
 
 export interface Projection {

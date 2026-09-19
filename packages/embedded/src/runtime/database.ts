@@ -48,7 +48,7 @@ import {
   createId,
   dataOf,
   extractColEntries,
-  idOf,
+  known,
   materialize,
   type RawDoc,
   type StagedDoc,
@@ -412,7 +412,7 @@ export function createReader<DM extends GenericDataModel>(
       return null;
     },
     normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
-      return idOf(table, id);
+      return known(table, id);
     },
     query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
       const def = tableDef(schema, table);
@@ -893,7 +893,7 @@ export function createWriter<DM extends GenericDataModel>(
       return null;
     },
     normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
-      return idOf(table, id);
+      return known(table, id);
     },
     query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
       const def = tableDef(schema, table);
@@ -1300,7 +1300,7 @@ function systemReader<DM extends GenericDataModel>(
       });
     },
     normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
-      return String(table) === "_storage" ? idOf(table, id) : null;
+      return String(table) === "_storage" ? known(table, id) : null;
     },
     query: () => {
       throw new Error("Convex embedded runtime does not support system tables yet.");

@@ -298,7 +298,7 @@ export type PlanExecution = { readonly id: PlanToken; readonly result: unknown }
 type SymbolInfo = { kind: string; slot: number };
 
 /** The concrete identity a value is, or `undefined`. */
-const tokenOf = (value: unknown): PlanToken | undefined =>
+const concrete = (value: unknown): PlanToken | undefined =>
   value !== null &&
   typeof value === "object" &&
   "bytes" in value &&
@@ -309,7 +309,7 @@ const tokenOf = (value: unknown): PlanToken | undefined =>
     : undefined;
 
 const copiedToken = (value: unknown): PlanToken => {
-  const token = tokenOf(value);
+  const token = concrete(value);
   if (token === undefined) throw new Error("Invalid planned identity");
   return Object.freeze({ bytes: token.bytes.slice(0), key: token.key });
 };
@@ -397,7 +397,7 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
     }
     if (input !== null && typeof input === "object" && allPlanSymbols.has(input))
       throw new Error("Plan value is not a symbol");
-    if (tokenOf(input)) return copiedToken(input);
+    if (concrete(input)) return copiedToken(input);
     if (Array.isArray(input)) return input.map(value);
     if (!plainRecord(input)) throw new Error("Invalid planned value");
     return Object.fromEntries(
@@ -717,7 +717,7 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
     }
     if (Array.isArray(input)) return { type: "array", items: input.map(authorValue) };
     if (!plainRecord(input)) throw new Error("Invalid planned value");
-    if ("id" in input && "kind" in input && tokenOf(input.id) !== undefined) {
+    if ("id" in input && "kind" in input && concrete(input.id) !== undefined) {
       return {
         type: "container",
         kind: input.kind,
@@ -733,7 +733,7 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
     if (planned(input)) return ref(input);
     if (input !== null && typeof input === "object" && allPlanSymbols.has(input))
       throw new Error("Plan result contains a foreign symbol");
-    const external = tokenOf(input);
+    const external = concrete(input);
     if (external) return { type: "external", token: token(external) };
     if (input === null || ["boolean", "string", "bigint", "number"].includes(typeof input))
       return authorValue(input);
@@ -794,10 +794,10 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
   ): ResolvePlanResult<Result> => {
     const resolved = (expected: PlanResult, actual: unknown): unknown => {
       if (planned(expected)) return copiedToken(actual);
-      const concrete = tokenOf(expected);
-      if (concrete) {
+      const expectedToken = concrete(expected);
+      if (expectedToken) {
         const token = copiedToken(actual);
-        if (token.key !== concrete.key || !sameBytes(token.bytes, concrete.bytes))
+        if (token.key !== expectedToken.key || !sameBytes(token.bytes, expectedToken.bytes))
           throw new Error("Planned result changed a concrete identity");
         return token;
       }

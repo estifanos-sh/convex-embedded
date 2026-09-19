@@ -311,7 +311,7 @@
     "any": 12,
     "nonNull": 2,
     "asUnknown": 2,
-    "as": 43
+    "as": 40
   },
   "packages/embedded/src/server/hosted.ts": {
     "as": 1
@@ -320,7 +320,7 @@
     "any": 5,
     "nonNull": 1,
     "asUnknown": 2,
-    "as": 19
+    "as": 10
   },
   "packages/embedded/src/storage/artifact.ts": {
     "as": 3

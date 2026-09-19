@@ -42,7 +42,7 @@ import {
   ProjectedQuery,
   ProjectedTable,
   referencePath,
-  tableOf,
+  locate,
   type HostedReader,
   type Projection,
 } from "./hosted";
@@ -235,7 +235,7 @@ export function buildQueryBuilder<
         ? {}
         : {
             returns: v.union(
-              validator(definition.returns),
+              asObjectValidator(definition.returns),
               transportResultValidator,
               liveResultValidator,
             ),
@@ -432,13 +432,7 @@ function withTransport(args: unknown, transport: QueryTransport): Record<string,
   if (Object.hasOwn(args, TRANSPORT_FIELD)) {
     throw new Error(`Embedded query argument ${TRANSPORT_FIELD} is reserved.`);
   }
-  return { ...(args as Record<string, unknown>), [TRANSPORT_FIELD]: transport };
-}
-
-function validator(value: PropertyValidators | GenericValidator): GenericValidator {
-  return (value as { isConvexValidator?: unknown }).isConvexValidator === true
-    ? (value as GenericValidator)
-    : v.object(value as PropertyValidators);
+  return { ...args, [TRANSPORT_FIELD]: transport };
 }
 
 function componentIdentity(component: EmbeddedComponent): string {
@@ -535,10 +529,8 @@ export function projectComponentQueryResult(
       throw new Error("Embedded revision list returned a malformed result.");
     }
     return {
-      ...(result as Record<string, unknown>),
-      page: (result as { page: unknown[] }).page.map((revision) =>
-        projectRevision(placements, tableNames, revision),
-      ),
+      ...result,
+      page: result.page.map((revision) => projectRevision(placements, tableNames, revision)),
     };
   }
   return result;
@@ -679,15 +671,16 @@ class ProjectedReader implements HostedReader {
       assertReplicatedTable(this.capture.tableNames, tableOrId);
       return this.capture.project(tableOrId, await this.real.get(tableOrId, maybeId));
     }
-    const id = tableOrId as GenericId<string>;
-    const table = tableOf(this.real, this.tables, id);
-    const row = await this.real.get(id);
-    if (table === undefined) {
-      if (row !== null) {
+    const known = locate(this.real, this.tables, tableOrId);
+    if (known === undefined) {
+      // An id no replicated table claims must not exist anywhere the function can see.
+      if ((await this.real.get(tableOrId as GenericId<string>)) !== null) {
         throw new Error("Replicated functions cannot read an unresolved document ID.");
       }
       return null;
     }
+    const { table, id } = known;
+    const row = await this.real.get(table, id);
     assertReplicatedTable(this.capture.tableNames, table);
     return this.capture.project(table, row);
   }
@@ -839,8 +832,7 @@ export function schemaMergeFields(
   requiredOnly = false,
 ): Map<string, Map<string, EmbeddedMergeKind>> {
   const result = new Map<string, Map<string, EmbeddedMergeKind>>();
-  const tables = embeddedSourceTables(schema) as Record<string, { validator?: unknown }>;
-  for (const [table, definition] of Object.entries(tables)) {
+  for (const [table, definition] of Object.entries(embeddedSourceTables(schema))) {
     const fields = new Map<string, EmbeddedMergeKind>();
     collectMergeFields(definition.validator, "", fields, requiredOnly);
     if (fields.size > 0) result.set(table, fields);
@@ -849,20 +841,18 @@ export function schemaMergeFields(
 }
 
 function collectMergeFields(
-  validator: unknown,
+  validator: GenericValidator,
   prefix: string,
   fields: Map<string, EmbeddedMergeKind>,
   requiredOnly: boolean,
 ): void {
   const meta = embeddedFieldMeta(validator);
   if (meta?.placement === "replicated" && prefix !== "") {
-    const optional = (validator as { isOptional?: unknown }).isOptional === "optional";
-    if (!requiredOnly || !optional) fields.set(prefix, meta.merge.kind);
+    if (!requiredOnly || validator.isOptional !== "optional") fields.set(prefix, meta.merge.kind);
     return;
   }
-  const object = validator as { kind?: unknown; fields?: Record<string, unknown> };
-  if (object?.kind !== "object") return;
-  for (const [field, child] of Object.entries(object.fields ?? {})) {
+  if (validator.kind !== "object") return;
+  for (const [field, child] of Object.entries(validator.fields)) {
     collectMergeFields(child, prefix === "" ? field : `${prefix}.${field}`, fields, requiredOnly);
   }
 }
