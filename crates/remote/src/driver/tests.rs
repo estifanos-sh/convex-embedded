@@ -35,6 +35,18 @@ use crate::{
 use convex::{base_client::FunctionResult, ConvexError, Value};
 use storage::PushOutcome;
 
+fn active_write(
+    future: crate::RemoteStoreFuture<storage::RemotePageWriteResult>,
+    pending: PendingRemoteWrite,
+) -> ActiveRemoteWrite {
+    ActiveRemoteWrite {
+        future,
+        pull_changes: pending.pull_changes,
+        result: pending.result,
+        subscription: pending.subscription,
+    }
+}
+
 type TraceDriver = RemoteDriver<
     TraceTransport,
     Arc<storage::EmbeddedStore>,
@@ -926,13 +938,11 @@ async fn authored_watch_change_adds_before_remove_and_rebase_retains_subscriptio
     driver.start_next_remote_write(WriteAdmission::Next);
     driver.flush_outbound().await.unwrap();
 
-    assert!(matches!(
-        driver
-            .remote_write_active
-            .as_ref()
-            .map(|active| &active.pending.write),
-        Some(RemoteWrite::SubscriptionDelete { .. })
-    ));
+    let retiring = driver
+        .remote_write_active
+        .as_ref()
+        .expect("the retired subscription's delete is the active write");
+    assert!(retiring.result.is_none());
 
     let operations = trace
         .lock()
@@ -2271,12 +2281,9 @@ fn queued_remote_write_coalesces_to_the_newest_subscription_result() {
     );
     driver.remote_write_active = Some(ActiveRemoteWrite {
         future: Box::pin(future::pending()),
-        pending: PendingRemoteWrite {
-            pull_changes: 0,
-            result: Some(FunctionResult::Value(Value::String("active".to_owned()))),
-            subscription: "watch".to_owned(),
-            write: empty_remote_write("watch"),
-        },
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::String("active".to_owned()))),
+        subscription: "watch".to_owned(),
     });
     for value in ["older", "newest"] {
         driver.stage_remote_write(PendingRemoteWrite {
@@ -2332,7 +2339,7 @@ fn changed_page_batch_is_staged_before_remote_write_starts() {
         driver
             .remote_write_active
             .as_ref()
-            .map(|active| active.pending.subscription.as_str()),
+            .map(|active| active.subscription.as_str()),
         Some("first")
     );
     assert!(driver.remote_write_pending.contains_key("second"));
@@ -2642,12 +2649,9 @@ async fn foreground_replay_finishes_only_the_active_remote_write() {
     );
     driver.remote_write_active = Some(ActiveRemoteWrite {
         future: Box::pin(future::ready(Ok(empty_pull_result()))),
-        pending: PendingRemoteWrite {
-            pull_changes: 0,
-            result: Some(FunctionResult::Value(Value::Null)),
-            subscription: "active".to_owned(),
-            write: empty_remote_write("active"),
-        },
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::Null)),
+        subscription: "active".to_owned(),
     });
     driver.stage_remote_write(PendingRemoteWrite {
         pull_changes: 0,
@@ -2683,12 +2687,9 @@ async fn native_actor_accepts_scope_and_close_while_a_remote_write_is_active() {
             release.notified().await;
             Ok(empty_pull_result())
         }),
-        pending: PendingRemoteWrite {
-            pull_changes: 0,
-            result: Some(FunctionResult::Value(Value::Null)),
-            subscription: "active".to_owned(),
-            write: empty_remote_write("active"),
-        },
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::Null)),
+        subscription: "active".to_owned(),
     });
 
     let (commands, receiver) = mpsc::channel(2);
@@ -2866,12 +2867,9 @@ async fn a_settlement_during_an_active_remote_write_releases_the_next_push() {
             release.notified().await;
             Ok(empty_pull_result())
         }),
-        pending: PendingRemoteWrite {
-            pull_changes: 0,
-            result: Some(FunctionResult::Value(Value::Null)),
-            subscription: "active".to_owned(),
-            write: empty_remote_write("active"),
-        },
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::Null)),
+        subscription: "active".to_owned(),
     });
 
     let drive_task = tokio::spawn(async move {
@@ -2929,12 +2927,9 @@ async fn deferred_foreground_doc_push_runs_before_the_next_queued_remote_write()
             release.notified().await;
             Ok(empty_pull_result())
         }),
-        pending: PendingRemoteWrite {
-            pull_changes: 0,
-            result: Some(FunctionResult::Value(Value::Null)),
-            subscription: "active".to_owned(),
-            write: empty_remote_write("active"),
-        },
+        pull_changes: 0,
+        result: Some(FunctionResult::Value(Value::Null)),
+        subscription: "active".to_owned(),
     });
     driver.stage_remote_write(PendingRemoteWrite {
         pull_changes: 0,
@@ -5605,10 +5600,10 @@ async fn a_repeat_page_commit_violation_becomes_the_embedded_desync_failure_stat
     let pending = driver
         .prepare_remote_write(&page, Vec::new(), FunctionResult::Value(value), &key)
         .unwrap();
-    driver.remote_write_active = Some(ActiveRemoteWrite {
-        future: Box::pin(async { Ok(empty_pull_result()) }),
+    driver.remote_write_active = Some(active_write(
+        Box::pin(async { Ok(empty_pull_result()) }),
         pending,
-    });
+    ));
     let first = driver
         .complete_remote_write(Err(desync_error()))
         .await
@@ -5630,10 +5625,10 @@ async fn a_repeat_page_commit_violation_becomes_the_embedded_desync_failure_stat
     );
 
     let pending = driver.remote_write_pending.remove(&key).unwrap();
-    driver.remote_write_active = Some(ActiveRemoteWrite {
-        future: Box::pin(async { Ok(empty_pull_result()) }),
+    driver.remote_write_active = Some(active_write(
+        Box::pin(async { Ok(empty_pull_result()) }),
         pending,
-    });
+    ));
     let repeat = driver
         .complete_remote_write(Err(desync_error()))
         .await
@@ -5654,10 +5649,10 @@ async fn a_membership_exit_is_not_reported_as_a_push() {
     let pending = driver
         .prepare_remote_write(&page, Vec::new(), FunctionResult::Value(value), &key)
         .unwrap();
-    driver.remote_write_active = Some(ActiveRemoteWrite {
-        future: Box::pin(async { Ok(empty_pull_result()) }),
+    driver.remote_write_active = Some(active_write(
+        Box::pin(async { Ok(empty_pull_result()) }),
         pending,
-    });
+    ));
 
     let tick = driver
         .complete_remote_write(Ok(storage::RemotePageWriteResult {
@@ -5695,10 +5690,10 @@ async fn merge_rows_a_page_applied_are_not_reported_as_received_messages() {
     let pending = driver
         .prepare_remote_write(&page, merge, FunctionResult::Value(value), &key)
         .unwrap();
-    driver.remote_write_active = Some(ActiveRemoteWrite {
-        future: Box::pin(async { Ok(empty_pull_result()) }),
+    driver.remote_write_active = Some(active_write(
+        Box::pin(async { Ok(empty_pull_result()) }),
         pending,
-    });
+    ));
 
     let tick = driver
         .complete_remote_write(Ok(empty_pull_result()))

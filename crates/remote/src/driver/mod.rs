@@ -451,9 +451,13 @@ enum RemoteWrite {
     SubscriptionDelete { now_ms: i64 },
 }
 
+/// A page write the store is applying. The page itself went into the future; what stays is what
+/// its completion settles on the driver.
 struct ActiveRemoteWrite {
     future: RemoteStoreFuture<storage::RemotePageWriteResult>,
-    pending: PendingRemoteWrite,
+    pull_changes: usize,
+    result: Option<FunctionResult>,
+    subscription: String,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -681,7 +685,7 @@ where
         scope.extend(self.scope_pending_removals.iter().cloned());
         scope.extend(self.remote_write_pending.keys().cloned());
         if let Some(active) = &self.remote_write_active {
-            scope.insert(active.pending.subscription.clone());
+            scope.insert(active.subscription.clone());
         }
         Ok(RemotePending {
             inflight: self.inflight_remote_push.len(),

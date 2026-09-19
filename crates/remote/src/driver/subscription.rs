@@ -153,7 +153,7 @@ where
             if self
                 .remote_write_active
                 .as_ref()
-                .is_some_and(|active| active.pending.subscription == key)
+                .is_some_and(|active| active.subscription == key)
             {
                 self.scope_pending_removals.insert(key);
                 continue;
@@ -675,8 +675,8 @@ where
             .or_else(|| {
                 self.remote_write_active
                     .as_ref()
-                    .filter(|active| active.pending.subscription == subscription)
-                    .and_then(|active| active.pending.result.as_ref())
+                    .filter(|active| active.subscription == subscription)
+                    .and_then(|active| active.result.as_ref())
             })
             .or_else(|| {
                 self.pull_subscriptions
@@ -698,14 +698,19 @@ where
             let Some(pending) = self.remote_write_pending.remove(&subscription) else {
                 continue;
             };
-            let future = match &pending.write {
-                RemoteWrite::Page(pull) => self.store.remote_page_write(pull.clone()),
+            let future = match pending.write {
+                RemoteWrite::Page(page) => self.store.remote_page_write(page),
                 RemoteWrite::SubscriptionDelete { now_ms } => self
                     .store
-                    .remote_subscription_delete_queue(subscription, *now_ms),
+                    .remote_subscription_delete_queue(subscription, now_ms),
             };
             self.remote_write_started_at = self.clock.monotonic_ms();
-            self.remote_write_active = Some(ActiveRemoteWrite { future, pending });
+            self.remote_write_active = Some(ActiveRemoteWrite {
+                future,
+                pull_changes: pending.pull_changes,
+                result: pending.result,
+                subscription: pending.subscription,
+            });
         }
         tick
     }
@@ -734,16 +739,17 @@ where
         let apply = match apply {
             Ok(apply) => apply,
             Err(error @ storage::StorageError::Desync { .. }) => {
-                return self.recover_remote_page_desync(active.pending, error).await;
+                return self
+                    .recover_remote_page_desync(active.subscription, active.result, error)
+                    .await;
             }
             Err(error) => return Err(error.into()),
         };
-        self.desync_reprocessing
-            .remove(&active.pending.subscription);
+        self.desync_reprocessing.remove(&active.subscription);
         let mut tick = RemoteTick::default();
         tick.pull_snapshots += 1;
         let merge_rows = apply.merge.clone();
-        tick.pull_changes_applied += active.pending.pull_changes;
+        tick.pull_changes_applied += active.pull_changes;
         tick.rows_applied += apply.projection.committed.len();
         tick.retained_revisions.extend(apply.projection.reroots);
         for commit in &apply.projection.committed {
@@ -763,9 +769,12 @@ where
                 tick.changed_results.push(key);
             }
         }
-        self.commit_remote_result(&active.pending);
+        let page_committed = active.result.is_some();
+        if let Some(result) = active.result {
+            self.commit_remote_result(&active.subscription, result);
+        }
         tick.merge(self.remove_retired_subscriptions()?);
-        if active.pending.result.is_some() {
+        if page_committed {
             self.replay_lane = self.replay_lane.release_remote_write_wait();
         }
         Ok(tick)
@@ -781,11 +790,11 @@ where
     /// first failure so the replication status becomes `error` without a new status value.
     async fn recover_remote_page_desync(
         &mut self,
-        pending: PendingRemoteWrite,
+        subscription: String,
+        result: Option<FunctionResult>,
         error: storage::StorageError,
     ) -> RemoteResult<RemoteTick> {
-        let subscription = pending.subscription;
-        let descriptor = pending.result.as_ref().and_then(|_| {
+        let descriptor = result.as_ref().and_then(|_| {
             self.scope
                 .subscriptions
                 .iter()
@@ -794,7 +803,7 @@ where
                 })
                 .cloned()
         });
-        let (Some(result), Some(descriptor)) = (pending.result, descriptor) else {
+        let (Some(result), Some(descriptor)) = (result, descriptor) else {
             return Err(error.into());
         };
         if self.desync_reprocessing.insert(subscription.clone()) {
@@ -824,16 +833,13 @@ where
         })
     }
 
-    fn commit_remote_result(&mut self, pending: &PendingRemoteWrite) {
-        let Some(result) = &pending.result else {
-            return;
-        };
+    fn commit_remote_result(&mut self, subscription: &str, result: FunctionResult) {
         if let Some(active) = self
             .pull_subscriptions
             .iter_mut()
-            .find(|active| active.key == pending.subscription)
+            .find(|active| active.key == subscription)
         {
-            active.last_result = Some(result.clone());
+            active.last_result = Some(result);
         }
     }
 }
