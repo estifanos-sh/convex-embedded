@@ -138,14 +138,17 @@ impl EmbeddedStore {
         for record in &mut page {
             *record = origin_record_reencode(record)?;
         }
-        let next = page
-            .last()
-            .map(|record| OriginCursor {
-                identity_key: record.identity_key.clone(),
-                kind: record.kind,
-                record_key: record.record_key.clone(),
-            })
-            .expect("non-empty candidate copy page");
+        let Some(last) = page.last() else {
+            return Ok(MigrationStep {
+                done: true,
+                records: 0,
+            });
+        };
+        let next = OriginCursor {
+            identity_key: last.identity_key.clone(),
+            kind: last.kind,
+            record_key: last.record_key.clone(),
+        };
         let encoded = serde_json::to_vec(&origin_cursor_json(&next))
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         self.transaction_unlocked(|| {
@@ -187,10 +190,10 @@ impl EmbeddedStore {
         match phase.as_str() {
             "checkpoints" => {
                 let page = self.candidate_merge_checkpoints_read_unlocked(&cursor)?;
-                if page.is_empty() {
+                let Some(last) = page.last() else {
                     return self.candidate_merge_copy_phase_advance_unlocked("manifests");
-                }
-                let next = candidate_merge_checkpoint_cursor(page.last().expect("non-empty page"));
+                };
+                let next = candidate_merge_checkpoint_cursor(last);
                 self.driver.generation_write(candidate_generation);
                 let written = self.transaction_unlocked(|| {
                     for checkpoint in &page {
@@ -207,10 +210,10 @@ impl EmbeddedStore {
             }
             "manifests" => {
                 let page = self.candidate_merge_manifests_read_unlocked(&cursor)?;
-                if page.is_empty() {
+                let Some(last) = page.last() else {
                     return self.candidate_merge_copy_phase_advance_unlocked("effects");
-                }
-                let next = candidate_merge_manifest_cursor(page.last().expect("non-empty page"));
+                };
+                let next = candidate_merge_manifest_cursor(last);
                 self.driver.generation_write(candidate_generation);
                 let written = (|| {
                     let target = self.stored_schema_manifest_unlocked()?.ok_or_else(|| {
@@ -236,10 +239,10 @@ impl EmbeddedStore {
             }
             "effects" => {
                 let page = self.candidate_merge_effects_read_unlocked(&cursor)?;
-                if page.is_empty() {
+                let Some(last) = page.last() else {
                     return self.candidate_merge_copy_phase_advance_unlocked("replicas");
-                }
-                let next = candidate_merge_effect_cursor(page.last().expect("non-empty page"));
+                };
+                let next = candidate_merge_effect_cursor(last);
                 self.driver.generation_write(candidate_generation);
                 let written = self.transaction_unlocked(|| {
                     for effect in &page {
@@ -310,11 +313,11 @@ impl EmbeddedStore {
         cursor: &CandidateMergeCursor,
     ) -> Result<MigrationStep, StorageError> {
         let page = self.candidate_replicas_read_unlocked(&cursor.identity_key)?;
-        if page.is_empty() {
+        let Some(last) = page.last() else {
             return self.candidate_merge_copy_phase_advance_unlocked("origins");
-        }
+        };
         let next = CandidateMergeCursor {
-            identity_key: page.last().expect("non-empty page").identity_key.clone(),
+            identity_key: last.identity_key.clone(),
             ..CandidateMergeCursor::default()
         };
         self.driver.generation_write(candidate_generation);

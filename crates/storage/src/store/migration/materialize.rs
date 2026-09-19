@@ -52,14 +52,17 @@ impl EmbeddedStore {
                 records: 0,
             });
         }
-        let next = page
-            .last()
-            .map(|record| OriginCursor {
-                identity_key: record.identity_key.clone(),
-                kind: record.kind,
-                record_key: record.record_key.clone(),
-            })
-            .expect("non-empty materialization page");
+        let Some(last) = page.last() else {
+            return Ok(MigrationStep {
+                done: true,
+                records: 0,
+            });
+        };
+        let next = OriginCursor {
+            identity_key: last.identity_key.clone(),
+            kind: last.kind,
+            record_key: last.record_key.clone(),
+        };
         let encoded = serde_json::to_vec(&origin_cursor_json(&next))
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         *lock(&self.candidate_seed_source) = self.candidate_source_schema_unlocked(generation)?;
