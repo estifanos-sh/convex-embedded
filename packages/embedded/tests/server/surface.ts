@@ -6,7 +6,8 @@ import { describe, expect, expectTypeOf, test } from "vitest";
 import { child, component as componentApi, path, protocol } from "../testkit/component";
 import * as fn from "../testkit/registered";
 import { branded } from "../testkit/id";
-import { at, fields, forged } from "../testkit/value";
+import { at, bytes, fields, forged, rows as listed, text } from "../testkit/value";
+import { shape } from "../testkit/wire";
 import { queryCtx } from "../testkit/context";
 
 import { defineEmbedded } from "../../src/server/define";
@@ -95,17 +96,21 @@ function materializeOverlays(
   read: (rowId: string) => Record<string, unknown> | undefined,
   args: unknown,
 ): Array<{ table: string; rowId: string; values: Record<string, unknown> }> {
-  const rows = (args as { rows: Array<{ table: string; rowId: string; fields: string[] }> }).rows;
-  return rows.map(({ table, rowId, fields }) => ({
-    table,
-    rowId,
-    values: Object.fromEntries(
-      fields.flatMap((field) => {
-        const value = read(rowId)?.[field];
-        return value === undefined ? [] : [[field, value]];
-      }),
-    ),
-  }));
+  return listed(at(args, "rows")).map((row) => {
+    const rowId = text(at(row, "rowId"));
+    return {
+      table: text(at(row, "table")),
+      rowId,
+      values: Object.fromEntries(
+        listed(at(row, "fields"))
+          .map(text)
+          .flatMap((field) => {
+            const value = read(rowId)?.[field];
+            return value === undefined ? [] : [[field, value]];
+          }),
+      ),
+    };
+  });
 }
 
 function causalQueryProbe(
@@ -140,11 +145,44 @@ function canonicalWireValidatorJson(value: unknown): string {
   if (value === CURRENT_WIRE_CONTRACT_ID) return JSON.stringify("$CURRENT_WIRE_CONTRACT_ID");
   if (value === null || typeof value !== "object") return JSON.stringify(value);
   if (Array.isArray(value)) return `[${value.map(canonicalWireValidatorJson).join(",")}]`;
-  const fields = value as Record<string, unknown>;
-  return `{${Object.keys(fields)
-    .sort()
-    .map((field) => `${JSON.stringify(field)}:${canonicalWireValidatorJson(fields[field])}`)
+  const entries = Object.entries(value).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `{${entries
+    .map(([field, member]) => `${JSON.stringify(field)}:${canonicalWireValidatorJson(member)}`)
     .join(",")}}`;
+}
+
+/**
+ * What replay handlers reach on the context `embedded.replicated.mutation` hands them. The package
+ * keeps that context type (`EmbeddedMutationCtx`) unexported, so the harness names the subset here.
+ */
+interface ReplayCtx {
+  db: {
+    get(table: string, id: string): Promise<Record<string, unknown> | null>;
+    insert(table: string, value: Record<string, unknown>): Promise<string>;
+    patch(table: string, id: string, value: Record<string, unknown>): Promise<void>;
+    count: { add(table: string, id: string, field: string, value: number): Promise<void> };
+    set: {
+      add(table: string, id: string, field: string, value: unknown): Promise<void>;
+      delete(table: string, id: string, field: string, value: unknown): Promise<void>;
+    };
+    field: {
+      merge(
+        table: string,
+        id: string,
+        field: string,
+        change: { update: ArrayBuffer },
+      ): Promise<void>;
+    };
+    text: {
+      splice(
+        table: string,
+        id: string,
+        field: string,
+        change: { index: number; delete: number; insert: string; base?: string },
+      ): Promise<void>;
+    };
+  };
+  runMutation(reference: unknown, args: Record<string, unknown>): Promise<unknown>;
 }
 
 describe("server surface", () => {
@@ -161,14 +199,7 @@ describe("server surface", () => {
 
   test("selects the sole public wire from an explicit offer", async () => {
     const embedded = defineEmbedded({ component, schema });
-    const handler = (
-      embedded.pull as unknown as {
-        _handler: (
-          ctx: unknown,
-          args: { request: { kind: "identity"; contractIds?: string[] } },
-        ) => Promise<unknown>;
-      }
-    )._handler;
+    const handler = (ctx: unknown, args: unknown) => fn.invoke(embedded.pull, ctx, args);
 
     const ctx = {
       auth: {
@@ -191,14 +222,7 @@ describe("server surface", () => {
 
   test("rejects an identity offer with no shared wire before reading identity", async () => {
     const embedded = defineEmbedded({ component, schema });
-    const handler = (
-      embedded.pull as unknown as {
-        _handler: (
-          ctx: unknown,
-          args: { request: { kind: "identity"; contractIds: string[] } },
-        ) => Promise<unknown>;
-      }
-    )._handler;
+    const handler = (ctx: unknown, args: unknown) => fn.invoke(embedded.pull, ctx, args);
     let reads = 0;
 
     await expect(
@@ -767,17 +791,7 @@ describe("server surface", () => {
     );
 
     expect(result).toMatchObject({ embeddedResult: "eligible" });
-    const disclosed = (
-      result as {
-        rows: Array<{
-          table: string;
-          rowId: string;
-          fields: Record<string, unknown>;
-          mergeFields: string[];
-        }>;
-      }
-    ).rows;
-    expect(disclosed).toEqual([
+    expect(at(result, "rows")).toEqual([
       {
         table: "documents",
         rowId: document._id,
@@ -803,13 +817,14 @@ describe("server surface", () => {
         mergeFields: ["body"],
       },
     ]);
-    for (const row of disclosed) expect(row.fields).not.toHaveProperty("secret");
+    for (const row of listed(at(result, "rows")))
+      expect(at(row, "fields")).not.toHaveProperty("secret");
   });
 
   test("captures selected merge fields with closed-world and legacy disclosure", async () => {
     const hosted = { _id: "documents:1", _creationTime: 1, owner: "owner-1" };
-    const hydrated = { title: "title", body: "body" };
-    const materializeCalls: Array<{ rows: Array<{ fields: string[] }> }> = [];
+    const hydrated: Record<string, unknown> = { title: "title", body: "body" };
+    const materializeCalls: unknown[] = [];
     const run = async (merge: Record<string, readonly string[]> | undefined, readBody: boolean) => {
       const embedded = defineEmbedded({ component, schema });
       const query = embedded.replicated.query({
@@ -827,19 +842,8 @@ describe("server surface", () => {
           ...documentQueryContext(hosted),
           runQuery: async (reference: unknown, args: unknown) => {
             if (reference !== component.protocol.materialize) return "components/embedded";
-            const rows = (
-              args as { rows: Array<{ table: string; rowId: string; fields: string[] }> }
-            ).rows;
-            materializeCalls.push({ rows });
-            return rows.map(({ table, rowId, fields }) => ({
-              table,
-              rowId,
-              values: Object.fromEntries(
-                fields.flatMap((field) =>
-                  field in hydrated ? [[field, hydrated[field as keyof typeof hydrated]]] : [],
-                ),
-              ),
-            }));
+            materializeCalls.push(args);
+            return materializeOverlays(() => hydrated, args);
           },
         },
         {
@@ -849,7 +853,7 @@ describe("server surface", () => {
     };
 
     const selected = await run({ documents: ["body"] }, true);
-    expect(materializeCalls.at(-1)?.rows[0]?.fields).toEqual(["body"]);
+    expect(at(materializeCalls.at(-1), "rows", 0, "fields")).toEqual(["body"]);
     expect(selected).toMatchObject({ result: { body: "body" } });
 
     const callsBeforeOmittedTable = materializeCalls.length;
@@ -858,7 +862,7 @@ describe("server surface", () => {
     expect(omittedTable).toMatchObject({ result: "owner-1" });
 
     const legacy = await run(undefined, true);
-    expect(materializeCalls.at(-1)?.rows[0]?.fields).toEqual(["body"]);
+    expect(at(materializeCalls.at(-1), "rows", 0, "fields")).toEqual(["body"]);
     expect(legacy).toMatchObject({ result: { body: "body" } });
 
     const listEmbedded = defineEmbedded({ component, schema });
@@ -896,7 +900,7 @@ describe("server surface", () => {
           if (reference === component.protocol.pull) return { changes: [], merge: [], members: [] };
           throw new Error("title-only list must not hydrate body histories");
         },
-      } as never,
+      },
       { embeddedTransport: { kind: "capture", installation, stack: [], topLevel: true } },
     );
     expect(listResult).toMatchObject({
@@ -944,7 +948,7 @@ describe("server surface", () => {
         merge: { documents: [] },
         handler: async (ctx) => {
           const document = await ctx.db.get("documents", branded("documents", "documents:one"));
-          expect(() => (document as { body?: unknown })?.body).toThrow(/body/);
+          expect(() => at(document, "body")).toThrow(/body/);
           return document?.owner;
         },
       }),
@@ -1039,7 +1043,8 @@ describe("server surface", () => {
       returns: v.any(),
       handler: async (ctx) => {
         const value = await ctx.db.get("documents", branded("documents", document._id));
-        return { _id: value!._id, _creationTime: value!._creationTime, title: "Fabricated" };
+        if (!value) throw new Error("document not found");
+        return { _id: value._id, _creationTime: value._creationTime, title: "Fabricated" };
       },
     });
     const result = await fn.invoke(
@@ -1094,10 +1099,10 @@ describe("server surface", () => {
       returns: v.any(),
       handler: async (ctx) => {
         const value = await ctx.db.get("documents", branded("documents", document._id));
-        return { id: value!._id, headline: (value as unknown as { title: string }).title };
+        return { id: at(value, "_id"), headline: at(value, "title") };
       },
     });
-    const result = (await fn.invoke(
+    const result = await fn.invoke(
       query,
       {
         ...documentQueryContext(document),
@@ -1128,17 +1133,14 @@ describe("server surface", () => {
           topLevel: true,
         },
       },
-    )) as {
-      members: Array<{ table: string; rowId: string }>;
-      changes: Array<{ op: string; table: string; rowId: string }>;
-      result: unknown;
-      resultRows: unknown[];
-    };
+    );
 
-    expect(result.members).toEqual([{ table: "documents", rowId: document._id }]);
-    expect(result.changes).toMatchObject([{ op: "put", table: "documents", rowId: document._id }]);
-    expect(result.result).toEqual({ id: document._id, headline: document.title });
-    expect(result.resultRows).toEqual([]);
+    expect(at(result, "members")).toEqual([{ table: "documents", rowId: document._id }]);
+    expect(at(result, "changes")).toMatchObject([
+      { op: "put", table: "documents", rowId: document._id },
+    ]);
+    expect(at(result, "result")).toEqual({ id: document._id, headline: document.title });
+    expect(at(result, "resultRows")).toEqual([]);
   });
 
   test("hydrates collaborative values that are absent from the hosted row", async () => {
@@ -1352,7 +1354,7 @@ describe("server surface", () => {
       fields,
     );
     expect(componentCalls).toBe(0);
-    expect(result.changes[0]!.plainHash).toBe(await hashDocument(fields, []));
+    expect(at(result.changes, 0, "plainHash")).toBe(await hashDocument(fields, []));
   });
 
   test("moves the plain pull hash for a plain or mixed edit", async () => {
@@ -1364,11 +1366,12 @@ describe("server surface", () => {
         await runComponentPull([
           { table: "documents", rowId: "documents:1", fields, mergeFields: ["body"] },
         ])
-      ).changes[0]!.plainHash;
+      ).changes.map((change) => change.plainHash);
     const hashBefore = await hashOf(before);
-    expect(await hashOf(plainEdit)).not.toBe(hashBefore);
-    expect(await hashOf(mixedEdit)).not.toBe(hashBefore);
-    expect(await hashOf(mixedEdit)).toBe(await hashOf(plainEdit));
+    expect(hashBefore).toHaveLength(1);
+    expect(await hashOf(plainEdit)).not.toEqual(hashBefore);
+    expect(await hashOf(mixedEdit)).not.toEqual(hashBefore);
+    expect(await hashOf(mixedEdit)).toEqual(await hashOf(plainEdit));
   });
 
   const cacheRuntime = {
@@ -1486,7 +1489,7 @@ describe("server surface", () => {
 
   const replayHarness = async (
     effects: Array<Record<string, unknown>>,
-    handler: (ctx: { db: any; runMutation: any }) => Promise<unknown>,
+    handler: (ctx: ReplayCtx) => Promise<unknown>,
     identity: { tokenIdentifier: string } | null = null,
     seedRows?: Array<Record<string, unknown>>,
     reads: unknown[] = [],
@@ -1603,7 +1606,7 @@ describe("server surface", () => {
     const bump = embedded.replicated.mutation({
       args: {},
       ...(merge === undefined ? {} : { merge }),
-      handler: handler as never,
+      handler: forged<(ctx: unknown) => Promise<unknown>>(handler),
     });
     const result = await fn.invoke(bump, ctx, { embeddedReplay: envelope });
     return { result, patches, commits, materializes, rowId };
@@ -1746,14 +1749,7 @@ describe("server surface", () => {
       opaqueRootSchema,
     );
     const request = fields(at(commits, 0, "request"));
-    const committed = request.merge as Array<{
-      effectId: string;
-      field: string;
-      intent: { op: string; updateHash: string };
-      kind: string;
-      payload: ArrayBuffer;
-      actorId: string;
-    }>;
+    const committed = listed(request.merge);
     expect(committed).toHaveLength(4);
     for (const [index, effect] of effects.entries()) {
       expect(committed[index]).toMatchObject({
@@ -1763,7 +1759,9 @@ describe("server surface", () => {
         kind: effect.kind,
         actorId: effect.actorId,
       });
-      expect(new Uint8Array(committed[index]!.payload)).toEqual(new Uint8Array(effect.payload));
+      expect(new Uint8Array(bytes(at(committed, index, "payload")))).toEqual(
+        new Uint8Array(effect.payload),
+      );
     }
   });
 
@@ -2093,10 +2091,10 @@ describe("server surface", () => {
     };
     const create = embedded.replicated.mutation({
       args: {},
-      handler: (async (ctx: { db: any }) => {
+      handler: async (ctx) => {
         await ctx.db.insert("documents", { owner: "o", title: "T", body: "seed" });
         return null;
-      }) as never,
+      },
     });
     await expect(fn.invoke(create, hostedCtx, {})).rejects.toThrow(
       /hosted insert cannot create the collaborative field documents\.body/,
@@ -2274,7 +2272,7 @@ describe("server surface", () => {
     const docId = "documents:1";
     const captured = async (
       seedRow: Record<string, unknown>,
-      call: (ctx: { db: any }) => Promise<unknown>,
+      call: (ctx: ReplayCtx) => Promise<unknown>,
     ): Promise<string> => {
       let message = "no throw";
       await replayHarness(
@@ -2442,19 +2440,18 @@ describe("server surface", () => {
     const embedded = defineEmbedded({ component, schema });
     const internal = embedded.replicated.internalQuery({ args: {}, handler: async () => null });
     const local = embedded.replicated.query({ args: {}, handler: async () => null });
-    const context = (name: string, visibility: "public" | "internal") =>
-      ({
-        db: {},
-        meta: {
-          getFunctionMetadata: async () => ({
-            name,
-            componentPath: "",
-            type: "query" as const,
-            visibility,
-          }),
-        },
-        runQuery: async () => "components/embedded",
-      }) as never;
+    const context = (name: string, visibility: "public" | "internal") => ({
+      db: {},
+      meta: {
+        getFunctionMetadata: async () => ({
+          name,
+          componentPath: "",
+          type: "query" as const,
+          visibility,
+        }),
+      },
+      runQuery: async () => "components/embedded",
+    });
     const transport = (installation: string, stack: string[] = []) => ({
       embeddedTransport: { kind: "capture", installation, stack, topLevel: true },
     });
@@ -2568,9 +2565,7 @@ describe("server surface", () => {
       embeddedResult: "eligible",
       result: { owner: "parent-owner", child: { owner: "child-owner", title: "Child title" } },
     });
-    expect(
-      (result as { rows: Array<{ rowId: string; fields: Record<string, unknown> }> }).rows,
-    ).toEqual([
+    expect(at(result, "rows")).toEqual([
       {
         table: "documents",
         rowId: parentDocument._id,
@@ -2603,7 +2598,7 @@ describe("server surface", () => {
     const embedded = defineEmbedded({ component, schema });
     const read = embedded.replicated.query({
       args: { id: v.string() },
-      handler: async (ctx, args) => await ctx.db.get(args.id as never),
+      handler: async (ctx, args) => await ctx.db.get(branded("documents", args.id)),
     });
     const remoteId = "receipts:remote";
     const handle = (ctx: unknown, args: unknown) => fn.invoke(read, ctx, args);
@@ -2629,17 +2624,17 @@ describe("server surface", () => {
     const query = embedded.replicated.query({
       args: {},
       handler: async (ctx) =>
-        await (ctx.db as any)
+        await ctx.db
           .query("documents")
-          .withIndex("by_secret", () => null)
+          .withIndex(forged<"by_owner">("by_secret"), () => forged(null))
           .first(),
     });
     const mutation = embedded.replicated.internalMutation({
       args: {},
       handler: async (ctx) =>
-        await (ctx.db as any)
+        await ctx.db
           .query("documents")
-          .withIndex("by_secret", () => null)
+          .withIndex(forged<"by_owner">("by_secret"), () => forged(null))
           .first(),
     });
     const db = {
@@ -2700,7 +2695,7 @@ describe("server surface", () => {
 
   test("fails closed on nested app mutations and projects component revisions", async () => {
     const nested = makeFunctionReference<"mutation">("documents:child");
-    const revCreate = child("rev/create");
+    const revCreate = child<"mutation">("rev/create");
     const embedded = defineEmbedded({
       component,
       manifest: {
@@ -2718,7 +2713,7 @@ describe("server surface", () => {
       args: {},
       returns: v.any(),
       handler: async (ctx) =>
-        await (ctx.runMutation as any)(revCreate, {
+        await ctx.runMutation(revCreate, {
           table: "documents",
           rowId: "documents:one",
           deleted: false,
@@ -2756,7 +2751,7 @@ describe("server surface", () => {
       {},
     );
     expect(forwarded?.value).not.toHaveProperty("secret");
-    expect((result as any).value).not.toHaveProperty("secret");
+    expect(at(result, "value")).not.toHaveProperty("secret");
   });
 
   const pushRuntime = {
@@ -2791,10 +2786,10 @@ describe("server surface", () => {
 
   test("exports replica progress without legacy client fields", () => {
     const embedded = defineEmbedded({ component, schema });
-    const push = fn.args(embedded.push) as {
-      value: { request: { fieldType: { value: Array<{ value: Record<string, unknown> }> } } };
-    };
-    const variants = push.value.request.fieldType.value.map((variant) => variant.value);
+    const push = fn.args(embedded.push);
+    const variants = listed(at(push, "value", "request", "fieldType", "value")).map((variant) =>
+      fields(at(variant, "value")),
+    );
     const mutation = variants.find((variant) => "functionName" in variant);
     const progress = variants.find(
       (variant) => "consumedSeq" in variant && !("functionName" in variant),
@@ -2881,7 +2876,7 @@ describe("server surface", () => {
       args: { title: "B" },
     });
     expect(captured.map((entry) => entry.logicalFingerprint)).toEqual([serverA, serverB]);
-    expect(captured[0]!.logicalFingerprint).not.toBe("client-supplied-forged");
+    expect(at(captured, 0, "logicalFingerprint")).not.toBe("client-supplied-forged");
     expect(serverA).not.toBe(serverB);
   });
 
@@ -3093,59 +3088,43 @@ describe("server surface", () => {
 
   test("exports exact transport request variants", () => {
     const embedded = defineEmbedded({ component, schema });
-    type ExportedUnion = {
-      type: string;
-      value: Array<{ value: Record<string, { optional: boolean }> }>;
-    };
-    type ExportedArgs = {
-      type: string;
-      value: { request: { fieldType: ExportedUnion; optional: boolean } };
-    };
-    const push = fn.args(embedded.push) as ExportedArgs;
-    const pull = fn.args(embedded.pull) as ExportedArgs;
-    const upload = fn.args(embedded.upload) as {
-      type: string;
-      value: Record<string, { optional: boolean }>;
-    };
-    const pushRequest = push.value.request.fieldType;
-    const pullRequest = pull.value.request.fieldType;
+    const push = fn.args(embedded.push);
+    const pull = fn.args(embedded.pull);
+    const upload = fn.args(embedded.upload);
+    const pushRequest = at(push, "value", "request", "fieldType");
+    const pullRequest = at(pull, "value", "request", "fieldType");
 
-    expect(push.type).toBe("object");
-    expect(push.value.request.optional).toBe(false);
-    expect(pushRequest.type).toBe("union");
+    expect(at(push, "type")).toBe("object");
+    expect(at(push, "value", "request", "optional")).toBe(false);
+    expect(at(pushRequest, "type")).toBe("union");
     const pushKinds = WIRE_SURFACE.discriminators.push;
     for (const [index, kind] of pushKinds.entries()) {
-      const shape = WIRE_SURFACE.push[kind] as {
-        fields: readonly string[];
-        optional?: readonly string[];
-      };
-      expect(Object.keys(pushRequest.value[index]!.value).sort()).toEqual([...shape.fields].sort());
-      for (const field of shape.optional ?? []) {
-        expect(pushRequest.value[index]!.value[field]?.optional).toBe(true);
-      }
+      const { fields: named, optional } = shape(at(WIRE_SURFACE.push, kind));
+      const variant = at(pushRequest, "value", index, "value");
+      expect(Object.keys(fields(variant)).sort()).toEqual([...named].sort());
+      for (const field of optional) expect(at(variant, field, "optional")).toBe(true);
     }
-    expect(pull.type).toBe("object");
-    expect(pull.value.request.optional).toBe(false);
-    expect(pullRequest.type).toBe("union");
+    expect(at(pull, "type")).toBe("object");
+    expect(at(pull, "value", "request", "optional")).toBe(false);
+    expect(at(pullRequest, "type")).toBe("union");
     const pullKinds = WIRE_SURFACE.discriminators.pull;
     for (const [index, kind] of pullKinds.entries()) {
-      const shape = WIRE_SURFACE.pull[kind] as {
-        fields: readonly string[];
-        optional?: readonly string[];
-      };
-      expect(Object.keys(pullRequest.value[index]!.value).sort()).toEqual([...shape.fields].sort());
-      for (const field of shape.optional ?? []) {
-        expect(pullRequest.value[index]!.value[field]?.optional).toBe(true);
-      }
+      const { fields: named, optional } = shape(at(WIRE_SURFACE.pull, kind));
+      const variant = at(pullRequest, "value", index, "value");
+      expect(Object.keys(fields(variant)).sort()).toEqual([...named].sort());
+      for (const field of optional) expect(at(variant, field, "optional")).toBe(true);
     }
-    expect(pullRequest.value[2]!.value.runtime?.optional).toBe(false);
-    expect(pullRequest.value[2]!.value.functionName?.optional).toBe(false);
-    expect(pullRequest.value[2]!.value).not.toHaveProperty("clientId");
-    expect(pullRequest.value[2]!.value).not.toHaveProperty("merge");
-    expect(upload.type).toBe("object");
-    expect(Object.keys(upload.value).sort()).toEqual([...WIRE_SURFACE.upload.fields].sort());
-    for (const field of WIRE_SURFACE.upload.optional ?? []) {
-      expect(upload.value[field]?.optional).toBe(true);
+    const live = at(pullRequest, "value", 2, "value");
+    expect(at(live, "runtime", "optional")).toBe(false);
+    expect(at(live, "functionName", "optional")).toBe(false);
+    expect(live).not.toHaveProperty("clientId");
+    expect(live).not.toHaveProperty("merge");
+    expect(at(upload, "type")).toBe("object");
+    expect(Object.keys(fields(at(upload, "value"))).sort()).toEqual(
+      [...WIRE_SURFACE.upload.fields].sort(),
+    );
+    for (const field of WIRE_SURFACE.upload.optional) {
+      expect(at(upload, "value", field, "optional")).toBe(true);
     }
     const digest = (value: unknown) =>
       `sha256:${createHash("sha256").update(canonicalWireValidatorJson(value)).digest("hex")}`;
@@ -3164,36 +3143,37 @@ describe("server surface", () => {
 
   test("names one checkpoint manifest shape across pull's live and checkpoint variants", () => {
     const embedded = defineEmbedded({ component, schema });
-    type ExportedField = { fieldType: ExportedType; optional: boolean };
-    type ExportedType = {
-      type: string;
-      value?: ExportedType | Array<ExportedType> | Record<string, ExportedField>;
-    };
-    const returns = fn.returns(embedded.pull) as {
-      value: Array<{ value: Record<string, ExportedField> }>;
-    };
+    const returns = fn.returns(embedded.pull);
     const variant = (field: string) =>
-      returns.value.find((member) => member.value[field] !== undefined)!;
-    const array = variant("merge").value.merge!.fieldType.value as ExportedType;
-    const element = array.value as Record<string, ExportedField>;
-    const live = element.checkpoint!;
-    const page = variant("chunks").value.checkpoint!;
+      listed(at(returns, "value")).find((member) => at(member, "value", field) !== undefined);
+    const live = at(
+      variant("merge"),
+      "value",
+      "merge",
+      "fieldType",
+      "value",
+      "value",
+      "checkpoint",
+    );
+    const page = at(variant("chunks"), "value", "checkpoint");
 
     // The pull driver assembles a checkpoint over many pages and refuses the transfer when the
     // manifest it re-reads differs, so the two variants must name the same fields, including the
     // `epoch` that separates an in-epoch fold from a reroot.
-    const fields = (field: ExportedField) => field.fieldType.value as Record<string, ExportedField>;
-    expect(Object.keys(fields(live)).sort()).toEqual([
+    const members = (field: unknown) => fields(at(field, "fieldType", "value"));
+    expect(Object.keys(members(live)).sort()).toEqual([
       "bytes",
       "epoch",
       "hash",
       "id",
       "throughCursor",
     ]);
-    expect(fields(live).epoch?.optional).toBe(false);
-    expect(fields(live).throughCursor?.optional).toBe(true);
-    expect(live.optional).toBe(true);
-    expect(canonicalWireValidatorJson(fields(live))).toBe(canonicalWireValidatorJson(fields(page)));
+    expect(at(members(live), "epoch", "optional")).toBe(false);
+    expect(at(members(live), "throughCursor", "optional")).toBe(true);
+    expect(at(live, "optional")).toBe(true);
+    expect(canonicalWireValidatorJson(members(live))).toBe(
+      canonicalWireValidatorJson(members(page)),
+    );
   });
 
   test("does not add engine tables to the app schema", () => {
@@ -3205,11 +3185,13 @@ describe("server surface", () => {
     ]);
   });
 
-  const hostedIntentError = async (
-    invoke: (ctx: { db: { text: any; count: any; set: any } }) => Promise<unknown>,
-  ) => {
+  /** A remote mutation reaching for the replicated intent surface, which its context never has. */
+  const hostedIntentError = async (invoke: (ctx: ReplayCtx) => Promise<unknown>) => {
     const embedded = defineEmbedded({ component, schema });
-    const registered = embedded.remote.mutation({ args: {}, handler: invoke as never });
+    const registered = embedded.remote.mutation({
+      args: {},
+      handler: forged<(ctx: unknown) => Promise<unknown>>(invoke),
+    });
     const ctx = {
       db: { get: async () => null },
       meta: {
@@ -3276,23 +3258,26 @@ describe("server surface", () => {
         createdAt: 2,
       },
     ];
-    const tables: Record<string, Array<Record<string, any>>> = {
+    const tables: Record<string, Array<Record<string, unknown>>> = {
       revisions,
       snapshots: [],
       mergeFields: [],
     };
+    interface Range {
+      eq(field: string, value: unknown): Range;
+    }
     const db = {
       query: (table: string) => ({
-        withIndex: (_index: string, range?: (q: any) => any) => {
+        withIndex: (_index: string, range?: (q: Range) => unknown) => {
           const eqs: Array<[string, unknown]> = [];
-          const q = {
-            eq: (field: string, value: unknown) => {
+          const q: Range = {
+            eq: (field, value) => {
               eqs.push([field, value]);
               return q;
             },
           };
           if (range) range(q);
-          const matched = tables[table].filter((row) =>
+          const matched = (tables[table] ?? []).filter((row) =>
             eqs.every(([field, value]) => row[field] === value),
           );
           return {
@@ -3302,10 +3287,9 @@ describe("server surface", () => {
         },
       }),
       patch: async (table: string, id: string, partial: Record<string, unknown>) => {
-        Object.assign(
-          tables[table].find((row) => row._id === id)!,
-          partial,
-        );
+        const row = (tables[table] ?? []).find((candidate) => candidate._id === id);
+        if (!row) throw new Error(`no ${table} row ${id}`);
+        Object.assign(row, partial);
       },
     };
     const restore = (revId: string) =>

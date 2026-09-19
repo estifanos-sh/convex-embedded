@@ -368,13 +368,6 @@
     "asUnknown": 7,
     "as": 13
   },
-  "packages/embedded/tests/server/surface.ts": {
-    "any": 14,
-    "nonNull": 20,
-    "asNever": 6,
-    "asUnknown": 3,
-    "as": 34
-  },
   "packages/embedded/tests/storage/conformance.ts": {
     "asNever": 1
   },
@@ -443,8 +436,8 @@
     "as": 3
   },
   "packages/embedded/tests/testkit/component.ts": {
-    "asUnknown": 1,
-    "as": 3
+    "asUnknown": 2,
+    "as": 4
   },
   "packages/embedded/tests/testkit/context.ts": {
     "asUnknown": 2,

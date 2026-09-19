@@ -2277,7 +2277,7 @@ describe("runtime", () => {
       callComponent: mutation({
         args: {},
         handler: async (ctx) => {
-          await ctx.runMutation(forged(reference("_reference/childComponent/child/writer/add")), {
+          await ctx.runMutation(reference("_reference/childComponent/child/writer/add"), {
             body: "component",
           });
           return null;

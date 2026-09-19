@@ -1,7 +1,7 @@
 import { record } from "../../src/lib/record";
 
 /** The value at a key path of an untyped result, or `undefined` where the path leaves it. */
-export function at(value: unknown, ...keys: readonly (string | number)[]): unknown {
+export function at(value: unknown, ...keys: readonly (string | number | symbol)[]): unknown {
   let current: unknown = value;
   for (const key of keys) {
     current =

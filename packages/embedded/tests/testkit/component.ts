@@ -1,29 +1,38 @@
-import { getFunctionName, type FunctionReference } from "convex/server";
+import { getFunctionName, type FunctionReference, type FunctionType } from "convex/server";
 
 import type { ComponentApi } from "../../src/component/_generated/component";
+import { at, forged } from "./value";
 
 const TO_REFERENCE_PATH: unique symbol = Symbol.for("toReferencePath");
 
-/** A stand-in for a Convex function reference: only its path, the way the server reads it. */
-export type Reference = { readonly [TO_REFERENCE_PATH]: string };
+/**
+ * A stand-in for a Convex function reference: only its path, the way the server reads it. It is
+ * typed as the reference it stands in for, so a handler can run it; the one cast is the fake's.
+ */
+export type Reference<T extends FunctionType = FunctionType> = FunctionReference<
+  T,
+  "public" | "internal",
+  Record<string, unknown>,
+  unknown
+>;
 
-export const reference = (path: string): Reference => ({ [TO_REFERENCE_PATH]: path });
+export const reference = <T extends FunctionType = FunctionType>(path: string): Reference<T> =>
+  ({ [TO_REFERENCE_PATH]: path }) as unknown as Reference<T>;
 
 /** References into the embedded component's protocol module. */
-export const protocol = (name: string): Reference =>
+export const protocol = <T extends FunctionType = FunctionType>(name: string): Reference<T> =>
   reference(`components/embedded/protocol:${name}`);
 
 /** References the server routes as component calls, by the child-component path form. */
-export const child = (path: string): Reference =>
+export const child = <T extends FunctionType = FunctionType>(path: string): Reference<T> =>
   reference(`_reference/childComponent/embedded/${path}`);
 
 /** The name a reference carries, real or fake, for tests that route on it. */
 export function path(value: unknown): string | undefined {
-  if (typeof value === "object" && value !== null && TO_REFERENCE_PATH in value) {
-    return String(value[TO_REFERENCE_PATH]);
-  }
+  const named = at(value, TO_REFERENCE_PATH);
+  if (typeof named === "string") return named;
   try {
-    return getFunctionName(value as FunctionReference<"query" | "mutation" | "action">);
+    return getFunctionName(forged(value));
   } catch {
     return undefined;
   }

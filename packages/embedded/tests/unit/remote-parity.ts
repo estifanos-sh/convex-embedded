@@ -15,6 +15,7 @@ import { component as componentApi, protocol } from "../testkit/component";
 import { fixture } from "../testkit/fixture";
 import * as fn from "../testkit/registered";
 import { at, fields, first, rows, text } from "../testkit/value";
+import { shape } from "../testkit/wire";
 
 type RequestVector = {
   name: string;
@@ -22,7 +23,6 @@ type RequestVector = {
 };
 type JsonRecord = Record<string, unknown>;
 type ValidatorField = { fieldType: unknown; optional: boolean };
-type WireShape = { fields: readonly string[]; optional: readonly string[] };
 
 const corpus = fixture<{
   contractId: string;
@@ -41,15 +41,6 @@ const rejection = (name: string): unknown =>
     corpus.rejections.find((candidate) => candidate.name === name),
     "json",
   );
-
-/** One generated wire shape, whichever endpoint family it belongs to. */
-function shape(value: unknown): WireShape {
-  const optional = at(value, "optional");
-  return {
-    fields: rows(at(value, "fields")).map(text),
-    optional: optional === undefined ? [] : rows(optional).map(text),
-  };
-}
 
 function exactFields(
   value: Record<string, unknown>,
