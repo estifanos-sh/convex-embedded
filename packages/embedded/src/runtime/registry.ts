@@ -55,8 +55,7 @@ export interface RunnableFunction {
 }
 
 export interface FunctionRegistry {
-  readonly localConfigured: boolean;
-  readonly localReady?: Promise<void>;
+  readonly local: { readonly configured: boolean; readonly ready?: Promise<void> };
   resolve(scope: RuntimeScope, name: string): Promise<RunnableFunction>;
   loadModule(scope: RuntimeScope, file: string): Promise<ModuleExports>;
 }
@@ -73,8 +72,7 @@ export function createFunctionRegistry(options: {
     : undefined;
   if (localReady) void localReady.catch(() => undefined);
   return {
-    localConfigured,
-    localReady,
+    local: { configured: localConfigured, ready: localReady },
     async resolve(scope, name) {
       if (!name.startsWith(LOCAL_FUNCTION_PREFIX) || scope.instancePath !== ROOT_INSTANCE) {
         return await loadFunction(

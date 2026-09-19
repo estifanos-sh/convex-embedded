@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { v } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import { EmbeddedClient } from "../../src/runtime/client";
+import type { EmbeddedClient } from "../../src/runtime/client";
 import type {
   EmbeddedConnectionState,
   EmbeddedLocalConnectionState,
@@ -18,7 +18,7 @@ import { EMBEDDED_ERROR_CODES } from "../../src/lib/error";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { nativeModule } from "../testkit/native";
-import { emptyRemoteTick } from "../testkit/runtime";
+import { emptyRemoteTick, HOSTED, prebuiltClient } from "../testkit/runtime";
 
 /** The two lifecycles' members, restated from the rule rather than from code. */
 const LOCAL_STATUSES = ["idle", "starting", "ready", "failed", "closed"] as const;
@@ -75,17 +75,20 @@ interface EventRunner {
 function eventRunner(): EventRunner {
   let listener: ((event: DiagnosticEvent) => void) | undefined;
   const runner = {
+    local: { configured: false },
     identity: { read: async () => undefined, write: async () => undefined },
     invalidate: () => undefined,
     remote: { identity: { read: async () => undefined } },
-    rerunResults: () => undefined,
-    subscribeEvents: (next: (event: DiagnosticEvent) => void) => {
-      listener = next;
-      return () => {
-        listener = undefined;
-      };
+    rerun: () => undefined,
+    events: {
+      subscribe: (next: (event: DiagnosticEvent) => void) => {
+        listener = next;
+        return () => {
+          listener = undefined;
+        };
+      },
     },
-    subscribeRemoteSettlements: () => () => undefined,
+    settlements: { subscribe: () => () => undefined },
   } as unknown as Runner;
   return {
     runner,
@@ -95,8 +98,8 @@ function eventRunner(): EventRunner {
 
 async function replicatingClient(): Promise<{ client: EmbeddedClient; emit: EventRunner["emit"] }> {
   const { runner, emit } = eventRunner();
-  const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
-  await Promise.resolve();
+  const client = prebuiltClient({ runner }, { hosted: HOSTED });
+  await client.open();
   return { client, emit };
 }
 
@@ -112,13 +115,7 @@ function remoteEvent(status: (typeof REMOTE_STATUSES)[number]): DiagnosticEvent 
 
 /** A client whose runtime acquisition rejects: the local-fault half of the rule. */
 function unopenableClient(message: string): EmbeddedClient {
-  const eagerRunner = {
-    subscribeEvents: () => () => undefined,
-    subscribeRemoteSettlements: () => () => undefined,
-  } as unknown as Runner;
-  const runner = Promise.reject(new Error(message));
-  runner.catch(() => undefined);
-  return new EmbeddedClient({ eagerRunner, remoteConfigured: true, runner });
+  return prebuiltClient(Promise.reject(new Error(message)), { hosted: HOSTED });
 }
 
 const faultSchema = defineEmbeddedSchema({ notes: replicatedTable({ title: v.string() }) });
@@ -163,10 +160,10 @@ function rejection(mutationId: string, message: string): RemoteMutationSettlemen
  */
 async function publishedRejections(): Promise<EmbeddedMutationSettlement[]> {
   const { runner } = eventRunner();
-  const client = new EmbeddedClient({ eagerRunner: runner, runner });
+  const client = prebuiltClient({ runner });
   const published: EmbeddedMutationSettlement[] = [];
   const stop = client.subscribeToMutationSettlements((settlement) => published.push(settlement));
-  await Promise.resolve();
+  await client.open();
   (
     client as unknown as { processRemoteTick(tick: RemoteTick, runner: Runner): void }
   ).processRemoteTick(

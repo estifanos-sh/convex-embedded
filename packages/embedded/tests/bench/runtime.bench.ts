@@ -121,7 +121,7 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
     const harness = await createHarness({ seedRows: options.rows });
     let cursor = 0;
     return runtimeCase(harness, () =>
-      harness.runner.runQuery(runtimeBenchRevs.get, {
+      harness.runner.query(runtimeBenchRevs.get, {
         id: harness.ids[cursor++ % harness.ids.length],
       }),
     );
@@ -131,7 +131,7 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
     benchScenario(`query.index.take${limit}.cache_hit`, async () => {
       const harness = await createHarness({ seedRows: options.rows });
       return runtimeCase(harness, () =>
-        harness.runner.runQuery(runtimeBenchRevs.listByChannel, {
+        harness.runner.query(runtimeBenchRevs.listByChannel, {
           channel: harness.channel,
           limit,
         }),
@@ -142,7 +142,7 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
   benchScenario("query.index.count.cache_hit", async () => {
     const harness = await createHarness({ seedRows: options.rows });
     return runtimeCase(harness, () =>
-      harness.runner.runQuery(runtimeBenchRevs.countByChannel, { channel: harness.channel }),
+      harness.runner.query(runtimeBenchRevs.countByChannel, { channel: harness.channel }),
     );
   });
 
@@ -153,7 +153,7 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
     return runtimeCase(
       harness,
       () =>
-        harness.runner.runMutation(
+        harness.runner.mutation(
           runtimeBenchRevs.patch,
           {
             body: `patched-${index}`,
@@ -174,7 +174,7 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
       harness,
       () => {
         const id = index++;
-        return harness.runner.runMutation(
+        return harness.runner.mutation(
           runtimeBenchRevs.patch,
           {
             body: `patched-with-id-${id}`,
@@ -196,7 +196,7 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
       harness,
       () => {
         sequence += 1;
-        return harness.runner.runMutation(
+        return harness.runner.mutation(
           runtimeBenchRevs.patch,
           { body: `rewrite-${sequence}`, id: harness.ids[0]!, updated: sequence },
           mutationTimingOption(phases),
@@ -215,7 +215,7 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
     return runtimeCase(
       harness,
       () =>
-        harness.runner.runMutation(
+        harness.runner.mutation(
           runtimeBenchRevs.readYourWrites,
           { body: `ryw-${sequence}`, channel: harness.channel, sequence: sequence++ },
           mutationTimingOption(phases),
@@ -237,7 +237,7 @@ function registerInsertMutations(createHarness: HarnessFactory): void {
     return runtimeCase(
       harness,
       () =>
-        harness.runner.runMutation(
+        harness.runner.mutation(
           runtimeBenchRevs.insert,
           { body: `inserted-${sequence}`, channel: harness.channel, sequence: sequence++ },
           mutationTimingOption(phases),
@@ -254,7 +254,7 @@ function registerInsertMutations(createHarness: HarnessFactory): void {
       harness,
       () => {
         const id = sequence++;
-        return harness.runner.runMutation(
+        return harness.runner.mutation(
           runtimeBenchRevs.insert,
           { body: `inserted-with-id-${id}`, channel: harness.channel, sequence: id },
           mutationIdTimingOption(`bench:${id}`, phases),
@@ -337,7 +337,7 @@ function registerWatchScenarios(createHarness: HarnessFactory, subscribers: numb
     const harness = await createHarness({ seedRows: 20 });
     const tracker = createWatchTracker(subscribers);
     const stops = Array.from({ length: subscribers }, () =>
-      harness.runner.onUpdate(
+      harness.runner.watch(
         runtimeBenchRevs.listByChannel,
         { channel: harness.channel, limit: 20 },
         () => tracker.callback(),
@@ -350,7 +350,7 @@ function registerWatchScenarios(createHarness: HarnessFactory, subscribers: numb
     const harness = await createHarness({ seedRows: 40 });
     const tracker = createWatchTracker(subscribers);
     const stops = Array.from({ length: subscribers }, (_, index) =>
-      harness.runner.onUpdate(
+      harness.runner.watch(
         runtimeBenchRevs.listByChannelNonce,
         { channel: harness.channel, limit: 20, nonce: index },
         () => tracker.callback(),
@@ -363,7 +363,7 @@ function registerWatchScenarios(createHarness: HarnessFactory, subscribers: numb
     const harness = await createHarness({ seedRows: Math.max(20, subscribers) });
     const tracker = createWatchTracker(subscribers);
     const stops = Array.from({ length: subscribers }, (_, index) =>
-      harness.runner.onUpdate(
+      harness.runner.watch(
         runtimeBenchRevs.listByChannel,
         { channel: harness.channel, limit: index + 1 },
         () => tracker.callback(),
@@ -377,7 +377,7 @@ function registerWatchScenarios(createHarness: HarnessFactory, subscribers: numb
     const tracker = createWatchTracker(subscribers);
     let unexpectedCallbacks = 0;
     const stops = Array.from({ length: subscribers }, (_, index) =>
-      harness.runner.onUpdate(
+      harness.runner.watch(
         runtimeBenchRevs.listByChannel,
         { channel: harness.channel, limit: index + 1 },
         () => {
@@ -391,7 +391,7 @@ function registerWatchScenarios(createHarness: HarnessFactory, subscribers: numb
     let sequence = 0;
     return watchCase(harness, stops, async () => {
       sequence += 1;
-      await harness.runner.runMutation(runtimeBenchRevs.patch, {
+      await harness.runner.mutation(runtimeBenchRevs.patch, {
         body: `watch-hidden-${sequence}`,
         id: harness.ids[harness.ids.length - 1]!,
         updated: sequence,
@@ -900,7 +900,7 @@ async function watchedPatchCase(
   return watchCase(harness, stops, async () => {
     sequence += 1;
     const settled = tracker.waitForNext();
-    await harness.runner.runMutation(runtimeBenchRevs.patch, {
+    await harness.runner.mutation(runtimeBenchRevs.patch, {
       body: `${bodyPrefix}-${sequence}`,
       id: harness.ids[0]!,
       updated: sequence,

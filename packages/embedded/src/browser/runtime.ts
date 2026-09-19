@@ -310,7 +310,7 @@ async function startWorkerRemote(
     (phase, detail) => postDebug(debug, phase, detail, postResponse),
     ingress,
     () => state.remoteWake?.(),
-    (url, blob) => state.runner.handleUpload(url, blob),
+    (url, blob) => state.runner.upload(url, blob),
     () => state.recovery?.transportActive(generation),
     () => state.recovery?.progress(generation, "push"),
     (connected) => writeWorkerRemoteConnection(state, connected, eventGeneration),
@@ -995,7 +995,7 @@ export function startWorkerRemoteLoop(
     control.wake(immediate);
   };
   state.remoteWake = remoteWake;
-  const localStop = state.runner.subscribeEvents?.((event) => {
+  const localStop = state.runner.events?.subscribe((event) => {
     if (event.type !== "data" || event.source !== "local") return;
     state.remotePending = undefined;
     syncWorkerRemotePullArm(state);
@@ -1092,7 +1092,7 @@ export async function initRuntime(options: {
       createRunner: ({ schema: runnerSchema, mode, remote }) =>
         createRunner(options.modules, store!, runnerSchema, { ...runnerOptions, mode, remote }),
       localReady: async (candidateRunner) => {
-        await candidateRunner.localReady;
+        await candidateRunner.local.ready;
       },
       progress: () => runtimeEvent?.({ at: getTimerTime(), phase: "store-setup", type: "runtime" }),
       remote: options.remote === true,
@@ -1102,7 +1102,7 @@ export async function initRuntime(options: {
           ? undefined
           : {
               run: async (setupRunner) => {
-                await setupRunner.runAction(
+                await setupRunner.action(
                   options.setup!.reference,
                   {},
                   { allowInternal: true, auth: null },

@@ -78,7 +78,7 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
 
   try {
     for (let index = 0; index < request.rows; index += 1) {
-      await state.runner.runMutation(createDocument, seedFields(index));
+      await state.runner.mutation(createDocument, seedFields(index));
     }
     const rowsBefore = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
 
@@ -102,7 +102,7 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
       };
     }
 
-    await state.runner.runMutation(createDocument, seedFields(request.rows));
+    await state.runner.mutation(createDocument, seedFields(request.rows));
     const rowsAfter = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
 
     return {

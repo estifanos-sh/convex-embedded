@@ -73,8 +73,8 @@ describe("worker runner death surfacing", () => {
       throw new Error("field listener failed");
     });
     fieldListeners.add(() => order.push("field-after-error"));
-    runner.subscribeEvents((event) => diagnostics.push(event));
-    runner.subscribeRemoteSettlements((event, next) => {
+    runner.events.subscribe((event) => diagnostics.push(event));
+    runner.settlements.subscribe((event, next) => {
       order.push("public");
       expect(event).toBe(diagnostics[0]);
       settlements.push(...next);
@@ -273,7 +273,7 @@ describe("worker runner death surfacing", () => {
     const worker = fakeWorker();
     const runner = new WorkerRunner(worker);
     const events: EmbeddedEvent[] = [];
-    runner.subscribeEvents((event) => events.push(event));
+    runner.events.subscribe((event) => events.push(event));
 
     worker.emit("error", {
       colno: 7,
@@ -300,7 +300,7 @@ describe("worker runner death surfacing", () => {
     const worker = fakeWorker();
     const runner = new WorkerRunner(worker);
     const events: EmbeddedEvent[] = [];
-    runner.subscribeEvents((event) => events.push(event));
+    runner.events.subscribe((event) => events.push(event));
 
     worker.emit("messageerror", { type: "messageerror" });
 

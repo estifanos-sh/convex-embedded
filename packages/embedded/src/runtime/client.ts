@@ -7,17 +7,17 @@ import type {
   OptionalRestArgs,
   UserIdentity,
 } from "convex/server";
-import { ConvexClient, type AuthTokenFetcher, type QueryJournal } from "convex/browser";
-import { freezeNormalizedTree, normalizeObject } from "./codec";
+import { ConvexClient, type AuthTokenFetcher } from "convex/browser";
+import { equals, freezeNormalizedTree, normalizeObject } from "./codec";
 import {
   createRunner,
   LOCAL_UNCONFIGURED_ERROR,
   type LocalModuleMap,
   type ModuleMap,
   type Runner,
-  type RunnerDevtoolsRequest,
   type RunnerRoute,
   type RuntimeFunctionManifest,
+  type RunMutationOptions,
   type RunMutationTiming,
   type StopOnUpdate,
 } from "./runner";
@@ -98,6 +98,7 @@ import {
   type TextHandle,
   type TextOptions,
 } from "./field";
+import type { OpenCrdtFieldBackend } from "./field";
 
 export type { ConvexEmbeddedSchema } from "../schema/define";
 export type {
@@ -126,9 +127,6 @@ export interface Watch<T> {
 
   /** Returns the most recently materialized local result, or `undefined` before the first value. */
   localQueryResult(): T | undefined;
-
-  /** Returns diagnostic logs from the latest local execution, when the runtime produced them. */
-  localQueryLogs(): string[] | undefined;
 }
 
 /**
@@ -178,56 +176,40 @@ export interface ConvexEmbeddedRemoteOptions {
   operationTimeoutMs?: number;
 }
 
-interface EmbeddedClientBaseOptions {
+/** A store the client opens and owns a runner for. @internal */
+export type EmbeddedStoreStart = {
   modules: ConvexModules;
   localModules?: ConvexLocalModules;
   localSetupIdentities?: Readonly<Record<string, string>>;
   store: StorageBackend | Promise<StorageBackend>;
-  authState?: EmbeddedAuthState;
-  remote?: ConvexEmbeddedRemoteOptions;
-}
+} & (
+  | { schema: ConvexEmbeddedSchema; manifest?: never; moduleGraphHash?: never; storeSchema?: never }
+  | {
+      manifest: RuntimeFunctionManifest;
+      moduleGraphHash: string;
+      schema?: never;
+      storeSchema: StoreSchema;
+    }
+);
 
-/** @internal */
-export type EmbeddedClientOptions = EmbeddedClientBaseOptions &
-  (
-    | {
-        schema: ConvexEmbeddedSchema;
-        manifest?: never;
-        moduleGraphHash?: never;
-        storeSchema?: never;
-      }
-    | {
-        manifest: RuntimeFunctionManifest;
-        moduleGraphHash: string;
-        schema?: never;
-        storeSchema: StoreSchema;
-      }
-  );
-
-/** @internal */
-export interface EmbeddedRuntimeClientOptions {
+/** A runner another owner built and closes. @internal */
+export interface EmbeddedRuntimeStart {
   close?: () => Promise<void> | void;
-  eagerRunner?: Runner;
-  runner: Runner | Promise<Runner>;
-  authState?: EmbeddedAuthState;
-  hosted?: ConvexEmbeddedRemoteOptions;
-  remoteConfigured?: boolean;
+  runner: Runner;
 }
 
 /** @internal */
-export interface DeferredEmbeddedClientOptions {
+export interface EmbeddedClientOptions {
   authState?: EmbeddedAuthState;
   hosted?: ConvexEmbeddedRemoteOptions;
-  start(setup?: LocalSetupAction): Promise<EmbeddedClientOptions | EmbeddedRuntimeClientOptions>;
+  start(setup?: LocalSetupAction): Promise<EmbeddedStoreStart | EmbeddedRuntimeStart>;
   resetLocalStore?(): Promise<void>;
 }
 
 interface ClientState {
   close: () => Promise<void> | void;
   remote?: RemoteSurface;
-  remoteConfigured: boolean;
   runner: Runner;
-  store?: StorageBackend;
 }
 
 /**
@@ -283,116 +265,41 @@ export interface EmbeddedConnectionError {
   readonly message: string;
 }
 
-interface StateCell<T> {
-  read(): T;
-  subscribe(callback: (value: T) => void): () => void;
-  write(value: T): void;
-}
+/** A value whose subscribers hear each distinct write once, after the current task. */
+class Cell<T> {
+  private queued = false;
+  private readonly callbacks = new Set<(value: T) => void>();
+  private readonly pending = new Set<(value: T) => void>();
 
-function stateCell<T>(initial: T, equals: (left: T, right: T) => boolean): StateCell<T> {
-  let value = initial;
-  let queued = false;
-  const callbacks = new Set<(value: T) => void>();
-  const pendingCallbacks = new Set<(value: T) => void>();
-  const flush = () => {
-    queued = false;
-    const pending = [...pendingCallbacks];
-    pendingCallbacks.clear();
-    for (const callback of pending) {
-      try {
-        callback(value);
-      } catch (error) {
-        reportListenerError(error);
+  constructor(public value: T) {}
+
+  subscribe(callback: (value: T) => void): () => void {
+    this.callbacks.add(callback);
+    return () => {
+      this.callbacks.delete(callback);
+      this.pending.delete(callback);
+    };
+  }
+
+  write(next: T): void {
+    if (equals(this.value, next)) return;
+    this.value = next;
+    for (const callback of this.callbacks) this.pending.add(callback);
+    if (this.queued) return;
+    this.queued = true;
+    queueMicrotask(() => {
+      this.queued = false;
+      const flushed = [...this.pending];
+      this.pending.clear();
+      for (const callback of flushed) {
+        try {
+          callback(this.value);
+        } catch (error) {
+          reportListenerError(error);
+        }
       }
-    }
-  };
-  return {
-    read: () => value,
-    subscribe: (callback) => {
-      callbacks.add(callback);
-      let active = true;
-      return () => {
-        if (!active) return;
-        active = false;
-        callbacks.delete(callback);
-        pendingCallbacks.delete(callback);
-      };
-    },
-    write: (next) => {
-      if (equals(value, next)) return;
-      value = next;
-      for (const callback of callbacks) pendingCallbacks.add(callback);
-      if (queued) return;
-      queued = true;
-      queueMicrotask(flush);
-    },
-  };
-}
-
-function connectionState(
-  local: EmbeddedLocalConnectionState,
-  replication: EmbeddedReplicationConnectionState,
-): EmbeddedConnectionState {
-  return Object.freeze({ local: Object.freeze(local), replication: Object.freeze(replication) });
-}
-
-function sameConnectionState(
-  left: EmbeddedConnectionState,
-  right: EmbeddedConnectionState,
-): boolean {
-  return (
-    sameLocalState(left.local, right.local) &&
-    sameReplicationState(left.replication, right.replication)
-  );
-}
-
-function sameLocalState(
-  left: EmbeddedLocalConnectionState,
-  right: EmbeddedLocalConnectionState,
-): boolean {
-  if (left.status !== right.status) return false;
-  switch (left.status) {
-    case "ready":
-      return right.status === "ready" && left.persistence === right.persistence;
-    case "failed":
-      return right.status === "failed" && sameError(left.error, right.error);
-    case "idle":
-    case "starting":
-    case "closed":
-      return true;
-    default:
-      return assertNever(left);
+    });
   }
-}
-
-function sameReplicationState(
-  left: EmbeddedReplicationConnectionState,
-  right: EmbeddedReplicationConnectionState,
-): boolean {
-  if (left.status !== right.status) return false;
-  switch (left.status) {
-    case "online":
-      return right.status === "online" && left.sync === right.sync;
-    case "blocked":
-      return right.status === "blocked" && sameError(left.error, right.error);
-    case "error":
-      return right.status === "error" && sameError(left.error, right.error);
-    case "disabled":
-    case "starting":
-    case "offline":
-    case "closed":
-      return true;
-    default:
-      return assertNever(left);
-  }
-}
-
-function sameError(left: EmbeddedConnectionError, right: EmbeddedConnectionError): boolean {
-  return left.code === right.code && left.message === right.message;
-}
-
-function assertNever(value: never): never {
-  throw new Error(`Unexpected embedded connection state: ${JSON.stringify(value)}`);
 }
 
 interface QueryState<T = unknown> {
@@ -402,13 +309,13 @@ interface QueryState<T = unknown> {
   callbacks: Set<() => void>;
   error: unknown;
   key: string;
-  journal: QueryJournal | undefined;
-  logs: string[] | undefined;
   name: string;
-  ref: FunctionReference<"query"> | LocalQuery<"public", any, any>;
   stop: StopOnUpdate | undefined;
   value: T | undefined;
 }
+
+type FunctionKind = "query" | "mutation" | "action";
+type LocalRoute = Extract<RunnerRoute, { execution: "local" }>;
 
 /**
  * The platform-neutral Convex Embedded client lifecycle and query surface.
@@ -421,12 +328,10 @@ export class EmbeddedClient {
   private runnerId = mutationReplicaId();
   private closePromise: Promise<void> | undefined;
   private nextMutationId = 1;
-  private readonly localRoutes = new Map<string, "replicated" | "local">();
+  private readonly localRoutes = new Map<string, LocalRoute>();
   private readonly queries = new Map<string, QueryState>();
   private state!: Promise<ClientState>;
-  private readonly start: (
-    setup?: LocalSetupAction,
-  ) => Promise<EmbeddedClientOptions | EmbeddedRuntimeClientOptions>;
+  private readonly options: EmbeddedClientOptions;
   private openIdentity: string | undefined;
   private openSetup: LocalSetupAction | undefined;
   private readonly auth: EmbeddedAuthState;
@@ -436,11 +341,11 @@ export class EmbeddedClient {
   private acceptedAuthGeneration = -1;
   private identityReady: Promise<void> = Promise.resolve();
   private identityRefresh: { generation: number; promise: Promise<boolean> } | undefined;
-  private localConnection: EmbeddedLocalConnectionState = { status: "idle" };
-  private replicationConnection: EmbeddedReplicationConnectionState = { status: "disabled" };
-  private readonly connection = stateCell(
-    connectionState(this.localConnection, this.replicationConnection),
-    sameConnectionState,
+  private readonly connection = new Cell<EmbeddedConnectionState>(
+    Object.freeze({
+      local: Object.freeze({ status: "idle" } as const),
+      replication: Object.freeze({ status: "disabled" } as const),
+    }),
   );
   private persistence: "durable" | "temporary" = "durable";
   private replicationPullError: EmbeddedConnectionError | undefined;
@@ -459,38 +364,22 @@ export class EmbeddedClient {
   >();
   private readonly acceptedRemoteSettlementEvents = new WeakSet<EmbeddedRemoteEvent>();
   private readonly devtools: DevtoolsBridge;
-  private readonly resetStore: (() => Promise<void>) | undefined;
   private resetStorePromise: Promise<void> | undefined;
-  constructor(
-    options: EmbeddedClientOptions | EmbeddedRuntimeClientOptions | DeferredEmbeddedClientOptions,
-  ) {
+
+  constructor(options: EmbeddedClientOptions) {
+    this.options = options;
     this.auth = options.authState ?? createEmbeddedAuthState();
-    this.resetStore = "start" in options ? options.resetLocalStore : undefined;
-    const hostedOptions =
-      "start" in options ? options.hosted : "runner" in options ? options.hosted : options.remote;
-    this.hosted = hostedOptions;
-    this.start = "start" in options ? (setup) => options.start(setup) : async () => options;
+    this.hosted = options.hosted;
     this.devtools = createDevtoolsBridge(this, {
-      canResetLocalStore: () => this.canResetLocalStore(),
+      canResetLocalStore: () => this.resettable,
       clearActivity: () => {
         this.debugOperations.length = 0;
       },
       resetLocalStore: () => this.resetLocalStore(),
       runFunction: (input) => this.runDevtoolsFunction(input),
-      runtime: (request) => this.runDevtoolsRequest(request),
+      runtime: async (request) => (await this.runner()).devtools(request),
       snapshot: () => this.devtoolsSnapshot(),
     });
-    if ("runner" in options) {
-      this.opened = true;
-      this.setLocalConnection({ status: "starting" });
-      this.openSetup = undefined;
-      this.openIdentity = "none";
-      this.setReplicationConnection(
-        options.remoteConfigured === true ? { status: "starting" } : { status: "disabled" },
-      );
-      this.state = this.init(options);
-      this.observeInitialization();
-    }
   }
 
   /**
@@ -507,13 +396,7 @@ export class EmbeddedClient {
   doc<Args extends Record<string, Value>, Projection extends Value, MutationResult>(
     options: DocOptions<Args, Projection, MutationResult>,
   ): Promise<DocHandle<Projection>> {
-    this.ensureOpen();
-    return this.openRunner().then((runner) => {
-      if (runner.field === undefined) {
-        throw new Error("This embedded runtime does not expose native collaborative fields.");
-      }
-      return openDocument(this, options, runner.field.open);
-    });
+    return this.field((open) => openDocument(this, options, open));
   }
 
   /**
@@ -528,13 +411,7 @@ export class EmbeddedClient {
   text<Args extends Record<string, Value>, MutationResult>(
     options: TextOptions<Args, MutationResult>,
   ): Promise<TextHandle> {
-    this.ensureOpen();
-    return this.openRunner().then((runner) => {
-      if (runner.field === undefined) {
-        throw new Error("This embedded runtime does not expose native collaborative fields.");
-      }
-      return openText(this, options, runner.field.open);
-    });
+    return this.field((open) => openText(this, options, open));
   }
 
   /**
@@ -549,13 +426,7 @@ export class EmbeddedClient {
   count<Args extends Record<string, Value>, MutationResult>(
     options: CountOptions<Args, MutationResult>,
   ): Promise<CountHandle> {
-    this.ensureOpen();
-    return this.openRunner().then((runner) => {
-      if (runner.field === undefined) {
-        throw new Error("This embedded runtime does not expose native collaborative fields.");
-      }
-      return openCount(this, options, runner.field.open);
-    });
+    return this.field((open) => openCount(this, options, open));
   }
 
   /**
@@ -571,13 +442,7 @@ export class EmbeddedClient {
   set<Args extends Record<string, Value>, Member, MutationResult>(
     options: SetOptions<Args, Member, MutationResult>,
   ): Promise<SetHandle<Member>> {
-    this.ensureOpen();
-    return this.openRunner().then((runner) => {
-      if (runner.field === undefined) {
-        throw new Error("This embedded runtime does not expose native collaborative fields.");
-      }
-      return openSet(this, options, runner.field.open);
-    });
+    return this.field((open) => openSet(this, options, open));
   }
 
   /**
@@ -593,11 +458,9 @@ export class EmbeddedClient {
   open(setup?: LocalSetupAction): Promise<void> {
     if (this.closed) return Promise.reject(new EmbeddedClosedError());
     if (this.opened) {
-      const same =
-        this.openIdentity === undefined
-          ? this.openSetup === setup
-          : this.openIdentity === setupIdentity(setup);
-      if (!same) return Promise.reject(new EmbeddedOpenMismatchError());
+      if (this.openIdentity !== setupIdentity(setup)) {
+        return Promise.reject(new EmbeddedOpenMismatchError());
+      }
       return this.state.then(() => undefined);
     }
     let identity: string;
@@ -608,19 +471,22 @@ export class EmbeddedClient {
       return Promise.reject(error);
     }
     this.opened = true;
-    this.setLocalConnection({ status: "starting" });
     this.openSetup = setup;
     this.openIdentity = identity;
-    this.setReplicationConnection(
+    this.setLocal({ status: "starting" });
+    this.setReplication(
       this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
     );
     this.state = Promise.resolve()
       .then(async () => {
         if (this.closed) throw new EmbeddedClosedError();
-        return await this.start(setup);
+        return await this.options.start(setup);
       })
-      .then((options) => this.init(options, setup));
-    this.observeInitialization();
+      .then((start) => ("runner" in start ? this.adopt(start) : this.init(start, setup)));
+    void this.state.then(
+      () => this.setLocal({ persistence: this.persistence, status: "ready" }),
+      (error) => this.failLocalStart(error),
+    );
     return this.state.then(() => undefined);
   }
 
@@ -660,7 +526,7 @@ export class EmbeddedClient {
 
   /** Returns the current local-runtime and hosted-replication state without subscribing. */
   connectionState(): EmbeddedConnectionState {
-    return this.connection.read();
+    return this.connection.value;
   }
 
   /**
@@ -687,10 +553,7 @@ export class EmbeddedClient {
   ): () => void {
     if (this.closed) return () => undefined;
     this.settlementListeners.add(callback);
-    let active = true;
     return () => {
-      if (!active) return;
-      active = false;
       this.settlementListeners.delete(callback);
     };
   }
@@ -716,18 +579,13 @@ export class EmbeddedClient {
     query: FunctionReference<"query"> | LocalQuery<"public", any, any>,
     ...args: [Record<string, Value>?]
   ): Promise<unknown> {
-    const runner = await this.openRunner();
-    const reference = toReference(query, runner.localConfigured);
+    const runner = await this.runner();
+    const reference = toReference(query, runner.local.configured);
     const normalized = toArgs(args[0]);
-    return await this.recordOperation("query", getFunctionName(reference), normalized, async () => {
-      const cachedPlacement = this.cachedLocalRoute(reference, "query");
-      const route = cachedPlacement
-        ? ({ execution: "local", placement: cachedPlacement } as const)
-        : await this.resolveRoute(runner, reference, normalized, "query");
-      if (route.execution === "hosted") {
-        return this.runHosted("query", reference, route.args);
-      }
-      return runner.runQuery(reference, normalized, { auth: await this.currentAuth() });
+    return await this.record("query", getFunctionName(reference), normalized, async () => {
+      const route = await this.route(runner, reference, normalized, "query");
+      if (route.execution === "hosted") return this.runHosted("query", reference, route.args);
+      return runner.query(reference, normalized, { auth: await this.currentAuth() });
     });
   }
 
@@ -752,75 +610,34 @@ export class EmbeddedClient {
     mutation: FunctionReference<"mutation"> | LocalMutation<"public", any, any>,
     ...args: [Record<string, Value>?]
   ): Promise<unknown> {
-    return await this.runMutation(mutation, args[0]);
-  }
-
-  private async runMutation(
-    mutation: FunctionReference<"mutation"> | LocalMutation<"public", any, any>,
-    args: Record<string, Value> | undefined,
-  ): Promise<unknown> {
-    const runner = await this.openRunner();
-    const reference = toReference(mutation, runner.localConfigured);
-    const normalized = toArgs(args);
-    let runnerTiming: RunMutationTiming | undefined;
-    const result = await this.recordOperation(
+    const runner = await this.runner();
+    const reference = toReference(mutation, runner.local.configured);
+    const normalized = toArgs(args[0]);
+    let timing: RunMutationTiming | undefined;
+    return await this.record(
       "mutation",
       getFunctionName(reference),
       normalized,
       async (observed) => {
-        const onTiming = observed
-          ? (value: RunMutationTiming) => {
-              runnerTiming = value;
-            }
-          : undefined;
-        const cachedPlacement = this.cachedLocalRoute(reference, "mutation");
-        const route = cachedPlacement
-          ? ({ execution: "local", placement: cachedPlacement } as const)
-          : await this.resolveRoute(runner, reference, normalized, "mutation");
-        if (route.execution === "hosted") {
-          return this.runHosted("mutation", reference, route.args);
+        const route = await this.route(runner, reference, normalized, "mutation");
+        if (route.execution === "hosted") return this.runHosted("mutation", reference, route.args);
+        const options: RunMutationOptions = { auth: await this.currentAuth() };
+        if (observed) {
+          options.onTiming = (value) => {
+            timing = value;
+          };
         }
-        const auth = await this.currentAuth();
-        if (route.placement === "local") {
-          const value = await runner.runMutation(
-            reference,
-            normalized,
-            onTiming === undefined ? { auth } : { auth, onTiming },
-          );
-          return value;
+        if (route.placement === "replicated") {
+          options.mutationIsFresh = true;
+          options.mutationId = `${this.runnerId}:${this.nextMutationId++}`;
+          options.pushCall = { fn: getFunctionName(reference), rngSeed: randomId("rng") };
         }
-        const mutationId = this.allocateMutationId();
-        const value = await runner.runMutation(
-          reference,
-          normalized,
-          onTiming === undefined
-            ? {
-                auth,
-                mutationIsFresh: true,
-                mutationId,
-                pushCall: {
-                  fn: getFunctionName(reference),
-                  rngSeed: randomId("rng"),
-                },
-              }
-            : {
-                auth,
-                mutationIsFresh: true,
-                mutationId,
-                onTiming,
-                pushCall: {
-                  fn: getFunctionName(reference),
-                  rngSeed: randomId("rng"),
-                },
-              },
-        );
-        return value;
+        return runner.mutation(reference, normalized, options);
       },
       (operation) => {
-        if (runnerTiming) operation.timing = runnerTiming;
+        if (timing) operation.timing = timing;
       },
     );
-    return result;
   }
 
   /**
@@ -836,10 +653,10 @@ export class EmbeddedClient {
     action: Action,
     ...args: OptionalRestArgs<Action>
   ): Promise<FunctionReturnType<Action>> {
-    const runner = await this.openRunner();
+    const runner = await this.runner();
     const normalized = toArgs(args[0]);
-    return (await this.recordOperation("action", getFunctionName(action), normalized, async () => {
-      const route = await this.resolveRoute(runner, action, normalized, "action");
+    return (await this.record("action", getFunctionName(action), normalized, async () => {
+      const route = await this.route(runner, action, normalized, "action");
       if (route.execution !== "hosted") {
         throw new Error("Actions must resolve to hosted execution.");
       }
@@ -847,12 +664,10 @@ export class EmbeddedClient {
     })) as FunctionReturnType<Action>;
   }
 
-  protected async handleUploadUrl(url: string, blob: Blob): Promise<{ storageId: string }> {
-    const runner = await this.openRunner();
-    const observed = this.devtools.hasListeners();
-    if (!observed) return await runner.handleUpload(url, blob);
+  protected async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
+    const runner = await this.runner();
+    if (!this.devtools.hasListeners()) return await runner.upload(url, blob);
     const startedAt = getTimerTime();
-    const startedTimerAt = getTimerTime();
     const upload: DevtoolsUpload = {
       contentType: blob.type || undefined,
       size: blob.size,
@@ -863,23 +678,18 @@ export class EmbeddedClient {
     this.debugUploads.unshift(upload);
     this.trimDebug();
     try {
-      const result = await this.recordOperation(
-        "upload",
-        "storage.upload",
-        { url },
-        () => runner.handleUpload(url, blob),
-        undefined,
-        observed,
+      const result = await this.record("upload", "storage.upload", { url }, () =>
+        runner.upload(url, blob),
       );
-      upload.durationMs = getElapsedTime(startedTimerAt);
       upload.status = "success";
       upload.storageId = result.storageId;
       return result;
     } catch (error) {
-      upload.durationMs = getElapsedTime(startedTimerAt);
       upload.error = errorMessage(error);
       upload.status = "error";
       throw error;
+    } finally {
+      upload.durationMs = getElapsedTime(startedAt);
     }
   }
 
@@ -906,15 +716,15 @@ export class EmbeddedClient {
   ): Watch<unknown> {
     this.ensureOpen();
     const normalized = toArgs(args[0]);
-    const key = queryKey(referenceKey(query), normalized);
+    const name = referenceKey(query);
+    const key = JSON.stringify({ name, args: convexToJson(normalized as Value) });
     return {
-      onUpdate: (callback) => this.listen(query, key, normalized, callback),
+      onUpdate: (callback) => this.listen(query, key, name, normalized, callback),
       localQueryResult: () => {
         const state = this.queries.get(key);
         if (state?.error) throw state.error;
         return state?.value;
       },
-      localQueryLogs: () => this.queries.get(key)?.logs,
     };
   }
 
@@ -927,8 +737,8 @@ export class EmbeddedClient {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
     this.replicationPullError = undefined;
-    this.setLocalConnection({ status: "closed" });
-    this.setReplicationConnection({ status: "closed" });
+    this.setLocal({ status: "closed" });
+    this.setReplication({ status: "closed" });
     this.settlementListeners.clear();
     for (const state of this.queries.values()) {
       state.stop?.();
@@ -946,42 +756,50 @@ export class EmbeddedClient {
     return this.closePromise;
   }
 
-  private async resetLocalStore(): Promise<void> {
-    if (this.resetStorePromise) return this.resetStorePromise;
-    const reset = this.resetLocalStoreOnce();
-    this.resetStorePromise = reset;
-    try {
-      await reset;
-    } finally {
-      if (this.resetStorePromise === reset) this.resetStorePromise = undefined;
-    }
+  private field<T>(open: (backend: OpenCrdtFieldBackend) => Promise<T>): Promise<T> {
+    this.ensureOpen();
+    return this.runner().then((runner) => {
+      if (runner.field === undefined) {
+        throw new Error("This embedded runtime does not expose native collaborative fields.");
+      }
+      return open(runner.field.open);
+    });
   }
 
-  private canResetLocalStore(): boolean {
+  private get resettable(): boolean {
     return (
-      Boolean(this.resetStore) && this.opened && this.connectionState().local.status === "failed"
+      this.options.resetLocalStore !== undefined &&
+      this.opened &&
+      this.connection.value.local.status === "failed"
     );
   }
 
-  private async resetLocalStoreOnce(): Promise<void> {
-    if (!this.resetStore) throw new Error("This embedded runtime cannot reset its local store.");
-    if (!this.canResetLocalStore()) {
-      throw new Error(
-        "Local-store reset is available only after the embedded runtime fails to open.",
+  private resetLocalStore(): Promise<void> {
+    this.resetStorePromise ??= (async () => {
+      if (!this.options.resetLocalStore) {
+        throw new Error("This embedded runtime cannot reset its local store.");
+      }
+      if (!this.resettable) {
+        throw new Error(
+          "Local-store reset is available only after the embedded runtime fails to open.",
+        );
+      }
+      await this.state.catch(() => undefined);
+      await this.options.resetLocalStore();
+      const setup = this.openSetup;
+      this.opened = false;
+      this.openSetup = undefined;
+      this.openIdentity = undefined;
+      this.setLocal({ status: "idle" });
+      this.setReplication(
+        this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
       );
-    }
-    await this.state.catch(() => undefined);
-    await this.resetStore();
-    const setup = this.openSetup;
-    this.opened = false;
-    this.openSetup = undefined;
-    this.openIdentity = undefined;
-    this.setLocalConnection({ status: "idle" });
-    this.setReplicationConnection(
-      this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
-    );
-    if (setup === undefined) await this.open();
-    else await this.open(setup as never);
+      if (setup === undefined) await this.open();
+      else await this.open(setup as never);
+    })().finally(() => {
+      this.resetStorePromise = undefined;
+    });
+    return this.resetStorePromise;
   }
 
   private devtoolsSnapshot(): DevtoolsClientSnapshot {
@@ -1002,11 +820,6 @@ export class EmbeddedClient {
     };
   }
 
-  private async runDevtoolsRequest(request: RunnerDevtoolsRequest): Promise<unknown> {
-    const runner = await this.openRunner();
-    return runner.devtools(request);
-  }
-
   private async runDevtoolsFunction(input: DevtoolsRunFunctionInput): Promise<unknown> {
     if (input.kind === "query") return this.query(input.path as never, input.args as never);
     if (input.kind === "mutation") return this.mutation(input.path as never, input.args as never);
@@ -1014,7 +827,7 @@ export class EmbeddedClient {
   }
 
   protected async __pullRemoteOnce(): Promise<RemoteTick | undefined> {
-    const runner = await this.openRunner();
+    const runner = await this.runner();
     const { remote } = await this.state;
     if (!remote) return undefined;
     const tick = await remote.pull(true);
@@ -1022,58 +835,42 @@ export class EmbeddedClient {
     return tick;
   }
 
-  private async init(
-    options: EmbeddedClientOptions | EmbeddedRuntimeClientOptions,
-    setup?: LocalSetupAction,
-  ): Promise<ClientState> {
-    if ("runner" in options) {
-      let unsubscribeEvents: (() => void) | undefined;
-      let unsubscribeSettlements: (() => void) | undefined;
-      let cleaned = false;
-      const cleanup = async (): Promise<void> => {
-        if (cleaned) return;
-        cleaned = true;
-        unsubscribeEvents?.();
-        unsubscribeSettlements?.();
-        await options.close?.();
-      };
-      try {
-        unsubscribeEvents = options.eagerRunner?.subscribeEvents?.((event) =>
-          this.emitDiagnostic(event),
-        );
-        unsubscribeSettlements = options.eagerRunner?.subscribeRemoteSettlements?.(
-          (event, settlements) => this.publishBrowserMutationSettlements(event, settlements),
-        );
-        const runner = await options.runner;
-        unsubscribeEvents ??= runner.subscribeEvents?.((event) => this.emitDiagnostic(event));
-        unsubscribeSettlements ??= runner.subscribeRemoteSettlements?.((event, settlements) =>
-          this.publishBrowserMutationSettlements(event, settlements),
-        );
-        if (this.closed) throw new EmbeddedClosedError();
-        await this.readCachedIdentity(runner, this.authGeneration);
-        if (options.remoteConfigured === true) {
-          void this.refreshRunnerIdentity(runner, this.authGeneration);
+  private async adopt(start: EmbeddedRuntimeStart): Promise<ClientState> {
+    const { runner } = start;
+    const stops = [
+      runner.events?.subscribe((event) => this.emitDiagnostic(event)),
+      runner.settlements?.subscribe((event, settlements) => {
+        if (this.acceptedRemoteSettlementEvents.delete(event)) {
+          this.publishMutationSettlements(settlements);
         }
-        return {
-          close: cleanup,
-          remote: undefined,
-          remoteConfigured: options.remoteConfigured === true,
-          runner,
-        };
-      } catch (error) {
-        try {
-          await cleanup();
-        } catch {}
-        throw error;
-      }
+      }),
+    ];
+    const close = async (): Promise<void> => {
+      for (const stop of stops) stop?.();
+      await start.close?.();
+    };
+    try {
+      if (this.closed) throw new EmbeddedClosedError();
+      await this.readCachedIdentity(runner, this.authGeneration);
+      if (this.hosted !== undefined) void this.refreshRunnerIdentity(runner, this.authGeneration);
+      return { close, runner };
+    } catch (error) {
+      await close().catch(() => undefined);
+      throw error;
     }
+  }
 
+  private async init(
+    options: EmbeddedStoreStart,
+    setup: LocalSetupAction | undefined,
+  ): Promise<ClientState> {
     const baseSchema = options.storeSchema ?? toRuntimeStoreSchema(options.schema);
     const schema =
       setup === undefined ? baseSchema : { ...baseSchema, setupHash: this.openIdentity ?? "" };
     const moduleGraphHash = options.moduleGraphHash ?? "direct-runtime";
     validateLoadedSetupIdentity(setup, options.localSetupIdentities, options.moduleGraphHash);
     const store = await options.store;
+    const hosted = this.hosted;
     let runner: Runner;
     try {
       const opened = await openCandidate<Runner>(store, {
@@ -1088,19 +885,19 @@ export class EmbeddedClient {
             remote,
           }),
         localReady: async (candidateRunner) => {
-          await candidateRunner.localReady;
+          await candidateRunner.local.ready;
         },
         progress: () =>
           this.emitDiagnostic({ at: getTimerTime(), phase: "store-setup", type: "runtime" }),
-        remote: options.remote !== undefined,
+        remote: hosted !== undefined,
         runnerSchema: schema,
         setup:
           setup === undefined
             ? undefined
             : {
                 run: async (setupRunner) => {
-                  await setupRunner.runAction(
-                    toReference(setup, setupRunner.localConfigured),
+                  await setupRunner.action(
+                    toReference(setup, setupRunner.local.configured),
                     {},
                     { allowInternal: true, auth: null },
                   );
@@ -1117,13 +914,12 @@ export class EmbeddedClient {
     let remoteRetryTimer: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
     let remoteStartAttempt = 0;
     try {
-      const generation = this.authGeneration;
-      await this.readCachedIdentity(runner, generation);
-      if (options.remote) {
+      await this.readCachedIdentity(runner, this.authGeneration);
+      if (hosted !== undefined) {
         const remote = store.remote;
         const startRemote = async () => {
           await remote.start({
-            ...toRemoteStartOptions(options.remote!, this.auth, {
+            ...toRemoteStartOptions(hosted, this.auth, {
               schemaHash: schema.hash ?? "local",
               moduleGraphHash,
               contractId: CURRENT_WIRE_CONTRACT_ID,
@@ -1155,7 +951,7 @@ export class EmbeddedClient {
             await startRemote();
           } catch (error) {
             if (this.closed) return;
-            this.setReplicationConnection({
+            this.setReplication({
               error: toConnectionError(
                 error,
                 "EMBEDDED_REPLICATION",
@@ -1173,7 +969,7 @@ export class EmbeddedClient {
             remoteRetryTimer = setTimeout(() => {
               remoteRetryTimer = undefined;
               if (this.closed) return;
-              this.setReplicationConnection({ status: "starting" });
+              this.setReplication({ status: "starting" });
               this.remoteStart = attemptRemoteStart();
               void this.remoteStart.catch(() => undefined);
             }, delay);
@@ -1205,105 +1001,18 @@ export class EmbeddedClient {
         await store.close();
       },
       remote: store.remote,
-      remoteConfigured: options.remote !== undefined,
       runner,
-      store,
     };
   }
 
   private listen(
     query: FunctionReference<"query"> | LocalQuery<"public", any, any>,
     key: string,
+    name: string,
     args: Record<string, unknown>,
     callback: () => void,
   ): () => void {
     this.ensureOpen();
-    const state = this.queryState(key, referenceKey(query), args, query);
-    state.callbacks.add(callback);
-    void this.startQuery(query, args, state);
-    let active = true;
-    return () => {
-      if (!active) return;
-      active = false;
-      state.callbacks.delete(callback);
-      if (this.queries.get(state.key) !== state) return;
-      if (!state.callbacks.size) {
-        state.stop?.();
-        state.stop = undefined;
-        this.queries.delete(state.key);
-      }
-    };
-  }
-
-  private async startQuery(
-    query: FunctionReference<"query"> | LocalQuery<"public", any, any>,
-    args: Record<string, unknown>,
-    state: QueryState,
-  ): Promise<void> {
-    try {
-      if (state.stop) return;
-      const { runner } = await this.state;
-      if (this.closed || state.stop || !state.callbacks.size) return;
-      const reference = toReference(query, runner.localConfigured);
-      state.name = getFunctionName(reference);
-      const cachedPlacement = this.cachedLocalRoute(reference, "query");
-      const route = cachedPlacement
-        ? ({ execution: "local", placement: cachedPlacement } as const)
-        : await this.resolveRoute(runner, reference, args, "query");
-      if (
-        this.closed ||
-        state.stop ||
-        !state.callbacks.size ||
-        this.queries.get(state.key) !== state
-      ) {
-        return;
-      }
-      if (route.execution === "hosted") {
-        state.stop = this.requireHostedClient().onUpdate(
-          reference,
-          route.args as FunctionArgs<FunctionReference<"query">>,
-          (value) => {
-            if (this.closed || this.queries.get(state.key) !== state) return;
-            state.baseError = undefined;
-            state.baseValue = value;
-            state.logs = undefined;
-            this.publish(state);
-          },
-          (error) => {
-            if (this.closed || this.queries.get(state.key) !== state) return;
-            state.baseError = error;
-            state.logs = undefined;
-            this.publish(state);
-          },
-        );
-        return;
-      }
-      state.stop = runner.onUpdate(
-        reference,
-        args,
-        (value) => {
-          state.baseError = undefined;
-          state.baseValue = value;
-          this.publish(state);
-        },
-        (error) => {
-          state.baseError = error;
-          this.publish(state);
-        },
-        { auth: await this.currentAuth() },
-      );
-    } catch (error) {
-      state.baseError = error;
-      this.publish(state);
-    }
-  }
-
-  private queryState(
-    key: string,
-    name: string,
-    args: Record<string, unknown>,
-    ref: FunctionReference<"query"> | LocalQuery<"public", any, any>,
-  ): QueryState {
     let state = this.queries.get(key);
     if (!state) {
       state = {
@@ -1313,19 +1022,75 @@ export class EmbeddedClient {
         callbacks: new Set(),
         error: undefined,
         key,
-        journal: undefined,
-        logs: undefined,
         name,
-        ref,
         stop: undefined,
         value: undefined,
       };
       this.queries.set(key, state);
     }
-    return state;
+    state.callbacks.add(callback);
+    void this.startQuery(query, args, state);
+    let active = true;
+    return () => {
+      if (!active) return;
+      active = false;
+      state.callbacks.delete(callback);
+      if (this.queries.get(state.key) !== state || state.callbacks.size) return;
+      state.stop?.();
+      state.stop = undefined;
+      this.queries.delete(state.key);
+    };
   }
 
-  private emit(state: QueryState): void {
+  private async startQuery(
+    query: FunctionReference<"query"> | LocalQuery<"public", any, any>,
+    args: Record<string, unknown>,
+    state: QueryState,
+  ): Promise<void> {
+    const live = () =>
+      !this.closed &&
+      !state.stop &&
+      state.callbacks.size > 0 &&
+      this.queries.get(state.key) === state;
+    const publish = (value: unknown, error: unknown): void => {
+      if (this.closed || this.queries.get(state.key) !== state) return;
+      state.baseError = error;
+      state.baseValue = value;
+      this.publish(state);
+    };
+    try {
+      if (state.stop) return;
+      const { runner } = await this.state;
+      if (!live()) return;
+      const reference = toReference(query, runner.local.configured);
+      state.name = getFunctionName(reference);
+      const route = await this.route(runner, reference, args, "query");
+      if (!live()) return;
+      if (route.execution === "hosted") {
+        state.stop = this.requireHostedClient().onUpdate(
+          reference,
+          route.args as FunctionArgs<FunctionReference<"query">>,
+          (value) => publish(value, undefined),
+          (error) => publish(undefined, error),
+        );
+        return;
+      }
+      state.stop = runner.watch(
+        reference,
+        args,
+        (value) => publish(value, undefined),
+        (error) => publish(undefined, error),
+        { auth: await this.currentAuth() },
+      );
+    } catch (error) {
+      state.baseError = error;
+      this.publish(state);
+    }
+  }
+
+  private publish(state: QueryState): void {
+    state.value = state.baseValue;
+    state.error = state.baseError;
     for (const callback of Array.from(state.callbacks)) {
       try {
         callback();
@@ -1335,57 +1100,42 @@ export class EmbeddedClient {
     }
   }
 
-  private publish(state: QueryState): void {
-    state.value = state.baseValue;
-    state.error = state.baseError;
-    this.emit(state);
-  }
-
-  private async recordOperation<T>(
+  private async record<T>(
     kind: EmbeddedOperationKind,
     name: string,
     args: unknown,
     run: (observed: boolean) => Promise<T>,
     finish?: (operation: DevtoolsOperation) => void,
-    observed = this.devtools.hasListeners(),
   ): Promise<T> {
-    if (!observed) return run(false);
+    if (!this.devtools.hasListeners()) return run(false);
     const startedAt = getTimerTime();
-    const id = this.nextDebugOperationId;
-    const spanId = `client:${this.nextSpanId}`;
-    this.nextSpanId += 1;
+    const spanId = `client:${this.nextSpanId++}`;
     const operation: DevtoolsOperation = {
       args: toDebugValue(args),
-      id,
+      id: this.nextDebugOperationId++,
       kind,
       name,
       startedAt,
       status: "pending",
     };
-    this.nextDebugOperationId += 1;
     this.debugOperations.unshift(operation);
     this.trimDebug();
     this.emitDiagnostic(operationEvent(operation, "start", startedAt));
     this.emitDiagnostic(spanEvent(spanId, `client.${kind}`, "start", startedAt));
-    const startedTimerAt = getTimerTime();
     try {
       const result = await run(true);
       finish?.(operation);
-      const endedAt = getTimerTime();
-      operation.durationMs = getElapsedTime(startedTimerAt);
       operation.result = toDebugValue(result);
       operation.resultSize = debugSize(operation.result);
       operation.status = "success";
-      this.emitDiagnostic(operationEvent(operation, "finish", endedAt));
-      this.emitDiagnostic(
-        spanEvent(spanId, `client.${kind}`, "finish", endedAt, operation.durationMs),
-      );
       return result;
     } catch (error) {
-      const endedAt = getTimerTime();
-      operation.durationMs = getElapsedTime(startedTimerAt);
       operation.error = errorMessage(error);
       operation.status = "error";
+      throw error;
+    } finally {
+      const endedAt = getTimerTime();
+      operation.durationMs = getElapsedTime(startedAt);
       this.emitDiagnostic(operationEvent(operation, "finish", endedAt));
       this.emitDiagnostic(
         spanEvent(
@@ -1397,7 +1147,6 @@ export class EmbeddedClient {
           operation.error,
         ),
       );
-      throw error;
     }
   }
 
@@ -1406,41 +1155,37 @@ export class EmbeddedClient {
     this.debugUploads.length = Math.min(this.debugUploads.length, 50);
   }
 
-  private setLocalConnection(next: EmbeddedLocalConnectionState): void {
-    if (this.closed && next.status !== "closed") return;
-    this.localConnection = next;
-    this.connection.write(connectionState(this.localConnection, this.replicationConnection));
-  }
-
-  private setReplicationConnection(next: EmbeddedReplicationConnectionState): void {
-    if (this.closed && next.status !== "closed") return;
-    this.replicationConnection = next;
-    this.connection.write(connectionState(this.localConnection, this.replicationConnection));
-  }
-
-  private observeInitialization(): void {
-    void this.state.then(
-      () => {
-        this.setLocalConnection({ persistence: this.persistence, status: "ready" });
-      },
-      (error) => {
-        this.failLocalStart(error);
-      },
+  private setLocal(local: EmbeddedLocalConnectionState): void {
+    if (this.closed && local.status !== "closed") return;
+    this.connection.write(
+      Object.freeze({
+        local: Object.freeze(local),
+        replication: this.connection.value.replication,
+      }),
     );
-    void this.state.catch(() => undefined);
+  }
+
+  private setReplication(replication: EmbeddedReplicationConnectionState): void {
+    if (this.closed && replication.status !== "closed") return;
+    this.connection.write(
+      Object.freeze({
+        local: this.connection.value.local,
+        replication: Object.freeze(replication),
+      }),
+    );
   }
 
   private failLocalStart(cause: unknown): void {
     const error = toConnectionError(cause, "EMBEDDED_RUNTIME");
-    this.setLocalConnection({ error, status: "failed" });
+    this.setLocal({ error, status: "failed" });
     this.blockReplication(
       toConnectionError(cause, "EMBEDDED_RUNTIME", "Embedded runtime failed to start"),
     );
   }
 
   private blockReplication(error: EmbeddedConnectionError): void {
-    if (this.replicationConnection.status !== "starting") return;
-    this.setReplicationConnection({ error, status: "blocked" });
+    if (this.connection.value.replication.status !== "starting") return;
+    this.setReplication({ error, status: "blocked" });
   }
 
   private processRemoteTick(tick: RemoteTick, runner: Runner): void {
@@ -1461,14 +1206,6 @@ export class EmbeddedClient {
         }
       }
     }
-  }
-
-  private publishBrowserMutationSettlements(
-    event: EmbeddedRemoteEvent,
-    settlements: readonly RemoteMutationSettlement[],
-  ): void {
-    if (!this.acceptedRemoteSettlementEvents.delete(event)) return;
-    this.publishMutationSettlements(settlements);
   }
 
   private emitDiagnostic(event: DiagnosticEvent): boolean {
@@ -1498,8 +1235,9 @@ export class EmbeddedClient {
           "EMBEDDED_REPLICATION",
         );
       }
+      const replication = this.connection.value.replication;
       if (event.status === "error") {
-        this.setReplicationConnection({
+        this.setReplication({
           error:
             event.error?.includes("remote command channel closed") && this.replicationPullError
               ? this.replicationPullError
@@ -1510,28 +1248,24 @@ export class EmbeddedClient {
           status: "error",
         });
       } else if (this.replicationPullError !== undefined && event.status !== "closed") {
-        this.setReplicationConnection({ error: this.replicationPullError, status: "error" });
+        this.setReplication({ error: this.replicationPullError, status: "error" });
       } else if (event.status === "offline") {
-        this.setReplicationConnection({ status: "offline" });
+        this.setReplication({ status: "offline" });
       } else if (event.status === "closed") {
-        this.setReplicationConnection({ status: "closed" });
+        this.setReplication({ status: "closed" });
       } else if (event.status === "starting") {
-        this.setReplicationConnection({ status: "starting" });
+        this.setReplication({ status: "starting" });
       } else if (event.status === "started") {
-        if (
-          this.replicationConnection.status !== "offline" &&
-          this.replicationConnection.status !== "online"
-        ) {
-          this.setReplicationConnection({ status: "starting" });
+        if (replication.status !== "offline" && replication.status !== "online") {
+          this.setReplication({ status: "starting" });
         }
       } else if (event.status === "connected") {
-        this.setReplicationConnection(this.onlineConnection(event.tick));
+        this.setReplication(this.onlineConnection(event.tick));
       } else if (event.status === "tick") {
-        if (this.replicationConnection.status !== "offline") {
-          this.setReplicationConnection(this.onlineConnection(event.tick));
-        }
+        if (replication.status !== "offline")
+          this.setReplication(this.onlineConnection(event.tick));
       } else if (event.status === "idle") {
-        this.setReplicationConnection(this.onlineConnection(event.tick));
+        this.setReplication(this.onlineConnection(event.tick));
       }
       this.acceptedRemoteSettlementEvents.add(event);
     }
@@ -1539,9 +1273,10 @@ export class EmbeddedClient {
     return true;
   }
 
+  // A frame from a stale leader must not move the connection state or deliver settlements.
   private admitRemoteLeader(event: EmbeddedRemoteEvent): boolean {
     if (event.leaderFence === undefined) return !this.remoteLeaderFramed;
-    if (!isCanonicalLeaderFence(event.leaderFence) || !isCanonicalLeaderEpoch(event.incarnation)) {
+    if (!LEADER_FENCE.test(event.leaderFence) || leaderEpoch(event.incarnation) === undefined) {
       return false;
     }
     if (this.remoteLeaderFence !== undefined) {
@@ -1562,8 +1297,8 @@ export class EmbeddedClient {
   private updateLocalConnection(event: Extract<DiagnosticEvent, { type: "runtime" }>): void {
     if (event.degradation === "temporary-storage") {
       this.persistence = "temporary";
-      if (this.localConnection.status === "ready") {
-        this.setLocalConnection({ persistence: "temporary", status: "ready" });
+      if (this.connection.value.local.status === "ready") {
+        this.setLocal({ persistence: "temporary", status: "ready" });
       }
       return;
     }
@@ -1572,12 +1307,12 @@ export class EmbeddedClient {
         event.error ?? "The embedded runtime failed.",
         "EMBEDDED_RUNTIME",
       );
-      this.setLocalConnection({ error, status: "failed" });
+      this.setLocal({ error, status: "failed" });
       this.blockReplication(error);
       return;
     }
     if (event.phase === "ready") {
-      this.setLocalConnection({ persistence: this.persistence, status: "ready" });
+      this.setLocal({ persistence: this.persistence, status: "ready" });
     }
   }
 
@@ -1586,12 +1321,11 @@ export class EmbeddedClient {
   ): Extract<EmbeddedReplicationConnectionState, { status: "online" }> {
     if (remotePendingIsEmpty(tick?.pending)) return { status: "online", sync: "idle" };
     if (tick?.pending !== undefined) return { status: "online", sync: "pending" };
-    return this.replicationConnection.status === "online"
-      ? this.replicationConnection
-      : { status: "online", sync: "pending" };
+    const replication = this.connection.value.replication;
+    return replication.status === "online" ? replication : { status: "online", sync: "pending" };
   }
 
-  private async openRunner(): Promise<Runner> {
+  private async runner(): Promise<Runner> {
     this.ensureOpen();
     const { runner } = await this.state;
     this.ensureOpen();
@@ -1607,71 +1341,51 @@ export class EmbeddedClient {
     if (this.closed) throw new EmbeddedClosedError();
   }
 
-  private async resolveRoute(
+  // A route that resolved local once stays local: placement is a property of the function, and
+  // a blocked hosted route waits for the remote pull that can unblock it.
+  private async route(
     runner: Runner,
-    ref: FunctionReference<"query" | "mutation" | "action">,
+    ref: FunctionReference<FunctionKind>,
     args: Record<string, unknown>,
-    kind: "query" | "mutation" | "action",
+    kind: FunctionKind,
   ): Promise<Exclude<RunnerRoute, { execution: "blocked" }>> {
+    const key = `${kind}:${getFunctionName(ref)}`;
+    const cached = this.localRoutes.get(key);
+    if (cached) return cached;
     const deadline = getTimerTime() + (this.hosted?.operationTimeoutMs ?? 30_000);
     while (true) {
       let wake: (() => void) | undefined;
       const changed = new Promise<void>((resolve) => {
         wake = resolve;
       });
-      const unsubscribe = runner.subscribeEvents?.((event) => {
+      const unsubscribe = runner.events?.subscribe((event) => {
         if (event.type === "data" && event.source === "remote") wake?.();
       });
-      const route = await runner.route(ref, args, kind).catch((error) => {
+      try {
+        const route = await runner.route(ref, args, kind);
+        if (route.execution === "local") this.localRoutes.set(key, route);
+        if (route.execution !== "blocked") return route;
+        if (!this.hosted) throw new EmbeddedOfflineError();
+        const remaining = deadline - getTimerTime();
+        if (remaining <= 0) throw new EmbeddedHostedDependencyError();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        await Promise.race([
+          changed,
+          new Promise<void>((_, reject) => {
+            timer = setTimeout(() => reject(new EmbeddedHostedDependencyError()), remaining);
+          }),
+        ]).finally(() => {
+          if (timer !== undefined) clearTimeout(timer);
+        });
+      } finally {
         unsubscribe?.();
-        throw error;
-      });
-      if (route.execution !== "blocked") {
-        unsubscribe?.();
-        if (route.execution === "local") {
-          this.localRoutes.set(this.routeKey(ref, kind), route.placement);
-        }
-        return route;
       }
-      if (!this.hosted) {
-        unsubscribe?.();
-        throw new EmbeddedOfflineError();
-      }
-      const remaining = deadline - getTimerTime();
-      if (remaining <= 0) {
-        unsubscribe?.();
-        throw new EmbeddedHostedDependencyError();
-      }
-      let timer: ReturnType<typeof setTimeout> | undefined;
-      await Promise.race([
-        changed,
-        new Promise<void>((_, reject) => {
-          timer = setTimeout(() => reject(new EmbeddedHostedDependencyError()), remaining);
-        }),
-      ]).finally(() => {
-        if (timer !== undefined) clearTimeout(timer);
-        unsubscribe?.();
-      });
     }
   }
 
-  private cachedLocalRoute(
-    ref: FunctionReference<"query" | "mutation" | "action">,
-    kind: "query" | "mutation" | "action",
-  ): "replicated" | "local" | undefined {
-    return this.localRoutes.get(this.routeKey(ref, kind));
-  }
-
-  private routeKey(
-    ref: FunctionReference<"query" | "mutation" | "action">,
-    kind: "query" | "mutation" | "action",
-  ): string {
-    return `${kind}:${getFunctionName(ref)}`;
-  }
-
   private async runHosted(
-    kind: "query" | "mutation" | "action",
-    ref: FunctionReference<"query" | "mutation" | "action">,
+    kind: FunctionKind,
+    ref: FunctionReference<FunctionKind>,
     args: Record<string, unknown>,
   ): Promise<unknown> {
     const client = this.requireHostedClient();
@@ -1694,33 +1408,26 @@ export class EmbeddedClient {
 
   private requireHostedClient(): ConvexClient {
     if (this.hostedClient) return this.hostedClient;
-    const hosted = this.hosted;
-    if (!hosted) throw new EmbeddedOfflineError();
-    const client = new ConvexClient(hosted.url, { logger: false, unsavedChangesWarning: false });
+    if (!this.hosted) throw new EmbeddedOfflineError();
+    const client = new ConvexClient(this.hosted.url, {
+      logger: false,
+      unsavedChangesWarning: false,
+    });
     if (this.auth.fetchToken) client.setAuth(this.auth.fetchToken);
     this.hostedClient = client;
     return client;
   }
 
-  private allocateMutationId(): string {
-    const id = `${this.runnerId}:${this.nextMutationId}`;
-    this.nextMutationId += 1;
-    return id;
-  }
-
   private refreshIdentity(generation: number): Promise<boolean> {
     if (this.acceptedAuthGeneration === generation) return Promise.resolve(true);
     if (this.identityRefresh?.generation === generation) return this.identityRefresh.promise;
-    const promise = this.refreshIdentityOnce(generation).finally(() => {
-      if (this.identityRefresh?.promise === promise) this.identityRefresh = undefined;
-    });
+    const promise = this.state
+      .then(({ runner }) => this.refreshRunnerIdentity(runner, generation))
+      .finally(() => {
+        if (this.identityRefresh?.promise === promise) this.identityRefresh = undefined;
+      });
     this.identityRefresh = { generation, promise };
     return promise;
-  }
-
-  private async refreshIdentityOnce(generation: number): Promise<boolean> {
-    const { runner } = await this.state;
-    return await this.refreshRunnerIdentity(runner, generation);
   }
 
   private async refreshRunnerIdentity(runner: Runner, generation: number): Promise<boolean> {
@@ -1759,20 +1466,16 @@ export class EmbeddedClient {
   }
 }
 
+const LEADER_FENCE = /^(0|[1-9][0-9]*)$/;
+
 function compareLeaderFence(left: string, right: string): -1 | 0 | 1 {
   if (left.length !== right.length) return left.length < right.length ? -1 : 1;
   if (left === right) return 0;
   return left < right ? -1 : 1;
 }
 
-function isCanonicalLeaderFence(value: string): boolean {
-  return /^(0|[1-9][0-9]*)$/.test(value);
-}
-
-function isCanonicalLeaderEpoch(value: unknown): value is string {
-  return (
-    typeof value === "string" && value.length > 0 && value.trim() === value && !/\s/.test(value)
-  );
+function leaderEpoch(value: unknown): string | undefined {
+  return typeof value === "string" && value.length > 0 && !/\s/.test(value) ? value : undefined;
 }
 
 /** @internal */
@@ -1823,45 +1526,24 @@ class HostedTransportError extends Error {
 }
 
 function remoteTickEvent(tick: RemoteTick): EmbeddedRemoteEvent {
-  if (tick.pullDiagnostics > 0) {
-    return {
-      at: getTimerTime(),
-      attempt: 0,
-      error: tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR,
-      status: "error",
-      tick: toRemoteEventTick(tick),
-      type: "remote",
-    };
-  }
-  if (tick.connected === false) {
-    return {
-      at: getTimerTime(),
-      attempt: 0,
-      status: "offline",
-      tick: toRemoteEventTick(tick),
-      type: "remote",
-    };
-  }
-  if (tick.connected === true) {
-    return {
-      at: getTimerTime(),
-      attempt: 0,
-      status: remotePendingIsEmpty(tick.pending) ? "idle" : "connected",
-      tick: toRemoteEventTick(tick),
-      type: "remote",
-    };
-  }
+  const status =
+    tick.pullDiagnostics > 0
+      ? "error"
+      : tick.connected === false
+        ? "offline"
+        : remotePendingIsEmpty(tick.pending)
+          ? "idle"
+          : tick.connected === true
+            ? "connected"
+            : "tick";
   return {
     at: getTimerTime(),
     attempt: 0,
-    status: remotePendingIsEmpty(tick.pending) ? "idle" : "tick",
+    ...(status === "error" ? { error: tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR } : {}),
+    status,
     tick: toRemoteEventTick(tick),
     type: "remote",
   };
-}
-
-function queryKey(name: string, args: Record<string, unknown>): string {
-  return JSON.stringify({ name, args: convexToJson(args as Value) });
 }
 
 function toArgs(args: unknown): Record<string, unknown> {
@@ -1905,7 +1587,13 @@ function setupIdentity(setup: LocalSetupAction | undefined): string {
     throw new TypeError("client.open() accepts only a stamped internal local action.");
   }
   const definition = setup as unknown as { args?: unknown; returns?: { kind?: unknown } };
-  if (!isEmptySetupArgs(definition.args) || definition.returns?.kind !== "null") {
+  const args = definition.args;
+  const empty =
+    typeof args === "object" &&
+    args !== null &&
+    !Array.isArray(args) &&
+    Object.keys(args).length === 0;
+  if (!empty || definition.returns?.kind !== "null") {
     throw new TypeError(
       "client.open() setup must declare empty arguments and a null return validator.",
     );
@@ -1917,7 +1605,7 @@ function setupIdentity(setup: LocalSetupAction | undefined): string {
       "client.open() setup must be imported from a bundled local module; callbacks and unstamped references are not supported.",
     );
   }
-  return `${reference}\u0000${graphHash}`;
+  return `${reference} ${graphHash}`;
 }
 
 /** @internal */
@@ -1937,15 +1625,6 @@ export function validateLoadedSetupIdentity(
   if (moduleGraphHash !== undefined && graphHash !== moduleGraphHash) {
     throw new Error("Candidate setup graph identity does not match the native runtime.");
   }
-}
-
-function isEmptySetupArgs(args: unknown): boolean {
-  return (
-    typeof args === "object" &&
-    args !== null &&
-    !Array.isArray(args) &&
-    Object.keys(args).length === 0
-  );
 }
 
 function toDebugValue(value: unknown): unknown {
@@ -1970,26 +1649,27 @@ function toConnectionError(
   prefix?: string,
 ): EmbeddedConnectionError {
   const message = prefix === undefined ? errorMessage(error) : `${prefix}: ${errorMessage(error)}`;
-  const code = connectionErrorCode(error) ?? fallback;
-  return Object.freeze({ code, message });
+  return Object.freeze({ code: connectionErrorCode(error) ?? fallback, message });
+}
+
+const NARROWER_CODES: ReadonlySet<string> = new Set(EMBEDDED_NARROWER_CONNECTION_ERROR_CODES);
+
+function narrowerCode(value: string | undefined): EmbeddedConnectionErrorCode | undefined {
+  return value !== undefined && NARROWER_CODES.has(value)
+    ? (value as EmbeddedConnectionErrorCode)
+    : undefined;
 }
 
 function connectionErrorCode(error: unknown): EmbeddedConnectionErrorCode | undefined {
-  if (error instanceof EmbeddedError && isNarrowerConnectionErrorCode(error.code))
-    return error.code;
+  if (error instanceof EmbeddedError) {
+    const code = narrowerCode(error.code);
+    if (code !== undefined) return code;
+  }
   const message = errorMessage(error);
-  const code =
+  return narrowerCode(
     /\[convex-embedded:(EMBEDDED_[A-Z_]+)\]/.exec(message)?.[1] ??
-    /^(EMBEDDED_[A-Z_]+): /.exec(message)?.[1];
-  return code !== undefined && isNarrowerConnectionErrorCode(code) ? code : undefined;
-}
-
-const narrowerConnectionErrorCodes: ReadonlySet<string> = new Set(
-  EMBEDDED_NARROWER_CONNECTION_ERROR_CODES,
-);
-
-function isNarrowerConnectionErrorCode(value: string): value is EmbeddedConnectionErrorCode {
-  return narrowerConnectionErrorCodes.has(value);
+      /^(EMBEDDED_[A-Z_]+): /.exec(message)?.[1],
+  );
 }
 
 function operationEvent(
@@ -2022,13 +1702,5 @@ function spanEvent(
   durationMs?: number,
   error?: string,
 ): EmbeddedSpanEvent {
-  return {
-    at,
-    durationMs,
-    error,
-    id,
-    name,
-    phase,
-    type: "span",
-  };
+  return { at, durationMs, error, id, name, phase, type: "span" };
 }

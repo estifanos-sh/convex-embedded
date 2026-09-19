@@ -16,7 +16,7 @@ export function consumeRemoteTick(
   }
   const changedTables = remoteTickTables(tick);
   if (changedTables.length) runner.invalidate(changedTables, "remote");
-  if (tick.changedResults.length) runner.rerunResults(tick.changedResults);
+  if (tick.changedResults.length) runner.rerun(tick.changedResults);
   if (tick.retainedRevisions.length) emit(conflictEvent(tick.retainedRevisions));
 }
 

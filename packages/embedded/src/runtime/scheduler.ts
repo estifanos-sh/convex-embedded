@@ -227,9 +227,9 @@ async function runScheduledDue(
     emitSchedulerUpsert(emit, job);
     try {
       if (job.kind === "mutation") {
-        await calls.runMutation(job.name, decode(job.args) as Record<string, unknown>);
-      } else if (calls.runAction) {
-        await calls.runAction(job.name, decode(job.args) as Record<string, unknown>);
+        await calls.mutation(job.name, decode(job.args) as Record<string, unknown>);
+      } else if (calls.action) {
+        await calls.action(job.name, decode(job.args) as Record<string, unknown>);
       } else {
         throw new Error("scheduled action runner is unavailable");
       }

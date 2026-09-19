@@ -131,7 +131,7 @@ export class IndeterminateMutationError extends Error {
 }
 
 export class WorkerRunner implements Runner {
-  localConfigured = false;
+  readonly local = { configured: false };
   private readonly runnerId = randomId("runner");
   private closed = false;
   private closedError = new Error("ConvexEmbeddedClient has already been closed.");
@@ -199,7 +199,7 @@ export class WorkerRunner implements Runner {
             },
             { timeoutMs: this.initTimeoutMs },
           );
-          this.localConfigured = localConfigured === true;
+          this.local.configured = localConfigured === true;
         })
       : Promise.resolve();
     this.ready.catch(() => undefined);
@@ -331,7 +331,7 @@ export class WorkerRunner implements Runner {
         this.browserFieldSurface(),
         address,
         apply,
-        (listener) => this.subscribeEvents(listener),
+        this.events.subscribe,
         (listener) => {
           this.fieldSettlementListeners.add(listener);
           return () => this.fieldSettlementListeners.delete(listener);
@@ -544,7 +544,7 @@ export class WorkerRunner implements Runner {
     );
   }
 
-  async runQuery(
+  async query(
     ref: FunctionReference,
     args: Record<string, unknown> = {},
     options: RunOptions = {},
@@ -552,7 +552,7 @@ export class WorkerRunner implements Runner {
     return this.runFunction(WorkerCommand.Query, ref, args, options);
   }
 
-  async runMutation(
+  async mutation(
     ref: FunctionReference,
     args: Record<string, unknown> = {},
     options: RunMutationOptions = {},
@@ -580,7 +580,7 @@ export class WorkerRunner implements Runner {
     );
   }
 
-  async runAction(
+  async action(
     ref: FunctionReference,
     args: Record<string, unknown> = {},
     options: RunOptions = {},
@@ -608,7 +608,7 @@ export class WorkerRunner implements Runner {
     );
   }
 
-  async handleUpload(url: string, blob: Blob): Promise<{ storageId: string }> {
+  async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
     await this.ready;
     const bytes = new Uint8Array(await blob.arrayBuffer());
     return this.request<{ storageId: string }>(
@@ -641,9 +641,10 @@ export class WorkerRunner implements Runner {
     );
   }
 
-  subscribeEvents(listener: DiagnosticEventListener): StopOnUpdate {
-    return subscribe(this.eventListeners, listener);
-  }
+  readonly events = {
+    subscribe: (listener: DiagnosticEventListener): StopOnUpdate =>
+      subscribe(this.eventListeners, listener),
+  };
 
   private settleFields(rejected: boolean): void {
     for (const listener of Array.from(this.fieldSettlementListeners)) {
@@ -651,20 +652,20 @@ export class WorkerRunner implements Runner {
     }
   }
 
-  subscribeRemoteSettlements(
-    listener: (
-      event: EmbeddedRemoteEvent,
-      settlements: readonly RemoteMutationSettlement[],
-    ) => void,
-  ): StopOnUpdate {
-    return subscribe(this.settlementListeners, listener);
-  }
+  readonly settlements = {
+    subscribe: (
+      listener: (
+        event: EmbeddedRemoteEvent,
+        settlements: readonly RemoteMutationSettlement[],
+      ) => void,
+    ): StopOnUpdate => subscribe(this.settlementListeners, listener),
+  };
 
   invalidate(): void {}
 
-  rerunResults(): void {}
+  rerun(): void {}
 
-  onUpdate(
+  watch(
     ref: FunctionReference,
     args: Record<string, unknown>,
     callback: (value: unknown) => void,

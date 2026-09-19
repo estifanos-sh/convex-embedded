@@ -34,8 +34,8 @@ async function run(storageId: string): Promise<AutoDrainResult> {
     const remote = state.store.remote;
     if (!remote?.pull) throw new Error("worker runtime has no remote drain support");
 
-    const stageUrl = (await state.runner.runMutation(generateUploadUrl, {})) as string;
-    const stored = await state.runner.handleUpload(
+    const stageUrl = (await state.runner.mutation(generateUploadUrl, {})) as string;
+    const stored = await state.runner.upload(
       stageUrl,
       new Blob(["auto-drain-bytes"], { type: "text/plain" }),
     );
@@ -221,7 +221,7 @@ function createLoopbackTransport(
       };
       return transferRemoteUpload(
         { bytes, contentType, uploadUrl },
-        (url, blob) => state.runner.handleUpload(url, blob),
+        (url, blob) => state.runner.upload(url, blob),
         fetchMock,
       );
     },

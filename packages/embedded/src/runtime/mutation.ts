@@ -344,7 +344,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
                 core,
                 {
                   kind: deps.kind,
-                  runMutation: (childRef, childArgs = {}) =>
+                  mutation: (childRef, childArgs = {}) =>
                     core.queue(() =>
                       run(childRef, childArgs, {
                         ...options,
@@ -355,7 +355,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
                         callerPlacement: fn.placement,
                       }),
                     ),
-                  runQuery: (childRef, childArgs = {}) =>
+                  query: (childRef, childArgs = {}) =>
                     query.run(childRef, childArgs, {
                       ...options,
                       scope: resolved.scope,

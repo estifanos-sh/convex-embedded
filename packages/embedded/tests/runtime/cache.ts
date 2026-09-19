@@ -327,7 +327,7 @@ async function watchChannel(
   functionName: string,
 ): Promise<{ key: string; off: () => void; updates: unknown[] }> {
   const updates: unknown[] = [];
-  const off = r.onUpdate(functionName, { channel: "live" }, (value) => updates.push(value));
+  const off = r.watch(functionName, { channel: "live" }, (value) => updates.push(value));
   await nextUpdate(updates, 0);
   return { key: await firstResultKey(store), off, updates };
 }
@@ -354,7 +354,7 @@ async function inlineIdProbe(): Promise<{
   store.seedDoc({ _id: mine, _creationTime: 1, channel: "live", title: "mine" } as StoredDoc, own);
 
   const updates: unknown[] = [];
-  const off = r.onUpdate("cache:list", { channel: "live" }, (value) => updates.push(value));
+  const off = r.watch("cache:list", { channel: "live" }, (value) => updates.push(value));
   await nextUpdate(updates, 0);
   await waitFor(() => store.scope !== undefined, "scope not published");
   const key = store.scope!.subscriptions[0]!.resultCacheKey;
@@ -388,7 +388,7 @@ describe("retained-result cache read path", () => {
     const store = new CacheStore();
     const r = runner(store);
     const updates: unknown[] = [];
-    const off = r.onUpdate("cache:agg", { channel: "live" }, (value) => updates.push(value));
+    const off = r.watch("cache:agg", { channel: "live" }, (value) => updates.push(value));
 
     await nextUpdate(updates, 0);
     const key = await firstResultKey(store);
@@ -406,7 +406,7 @@ describe("retained-result cache read path", () => {
     const store = new CacheStore();
     const r = runner(store);
     const updates: unknown[] = [];
-    const off = r.onUpdate("cache:agg", { channel: "live" }, (value) => updates.push(value));
+    const off = r.watch("cache:agg", { channel: "live" }, (value) => updates.push(value));
 
     expect(await nextUpdate(updates, 0)).toEqual({ total: 0, label: "local" });
     const key = await firstResultKey(store);
@@ -502,7 +502,7 @@ describe("retained-result cache read path", () => {
     );
     const r = runner(store);
     const updates: unknown[] = [];
-    const off = r.onUpdate("cache:list", { channel: "live" }, (value) => updates.push(value));
+    const off = r.watch("cache:list", { channel: "live" }, (value) => updates.push(value));
     await nextUpdate(updates, 0);
     await new Promise((resolve) => setTimeout(resolve, 40));
     const before = updates.length;
@@ -584,7 +584,7 @@ describe("retained-result cache read path", () => {
     const served = (await nextUpdate(updates, 1)) as Array<{ _id: string }>;
     expect(served[0]!._id).toBe(id);
     mutationProbe.id = undefined;
-    await r.runMutation("cache:touch", { id: served[0]!._id }).catch(() => undefined);
+    await r.mutation("cache:touch", { id: served[0]!._id }).catch(() => undefined);
     expect(mutationProbe.id).toBe(id);
     off();
   });
@@ -645,7 +645,7 @@ describe("retained-result cache read path", () => {
     );
 
     const updates: unknown[] = [];
-    const off = r.onUpdate("cache:list", { channel: "live" }, (value) => updates.push(value));
+    const off = r.watch("cache:list", { channel: "live" }, (value) => updates.push(value));
     await nextUpdate(updates, 0);
     const key = await firstResultKey(store);
 
@@ -765,7 +765,7 @@ describe("retained-result cache read path", () => {
     const events: EmbeddedEvent[] = [];
     const r = runner(store, events);
     const updates: unknown[] = [];
-    const off = r.onUpdate("cache:authored", { channel: "live" }, (value) => updates.push(value));
+    const off = r.watch("cache:authored", { channel: "live" }, (value) => updates.push(value));
 
     expect(await nextUpdate(updates, 0)).toEqual({ mark: "local", ref: { _id: authoredRef } });
     const key = await firstResultKey(store);
@@ -785,7 +785,7 @@ describe("retained-result cache read path", () => {
     const r = runner(store, events);
     const gone = hostedId();
     const updates: unknown[] = [];
-    const off = r.onUpdate("cache:agg", { channel: "live" }, (value) => updates.push(value));
+    const off = r.watch("cache:agg", { channel: "live" }, (value) => updates.push(value));
 
     expect(await nextUpdate(updates, 0)).toEqual({ total: 0, label: "local" });
     const key = await firstResultKey(store);
@@ -992,7 +992,7 @@ describe("retained-result cache read path", () => {
     );
     const r = runner(store);
     const updates: unknown[] = [];
-    const off = r.onUpdate("cache:byId", { id: "hostedD4" }, (value) => updates.push(value));
+    const off = r.watch("cache:byId", { id: "hostedD4" }, (value) => updates.push(value));
 
     const first = (await nextUpdate(updates, 0)) as StoredDoc;
     expect(first._id).toBe(id);
@@ -1025,7 +1025,7 @@ describe("retained-result cache read path", () => {
     );
     const r = runner(store);
     const updates: unknown[] = [];
-    const off = r.onUpdate("cache:docs", { channel: "live" }, (value) => updates.push(value));
+    const off = r.watch("cache:docs", { channel: "live" }, (value) => updates.push(value));
 
     const first = (await nextUpdate(updates, 0)) as StoredDoc[];
     expect(first.map((row) => row._id)).toEqual([id]);
@@ -1053,8 +1053,8 @@ describe("retained-result cache read path", () => {
       "hostedShared",
     );
     const r = runner(store);
-    const hosted = r.onUpdate("cache:point", { id: "hostedShared" }, () => {});
-    const local = r.onUpdate("cache:point", { id }, () => {});
+    const hosted = r.watch("cache:point", { id: "hostedShared" }, () => {});
+    const local = r.watch("cache:point", { id }, () => {});
     await waitFor(() => store.scope !== undefined, "scope not published");
     expect(store.scope!.subscriptions.length).toBe(1);
     const key = store.scope!.subscriptions[0]!.resultCacheKey;
@@ -1151,7 +1151,7 @@ describe("retained-result cache read path", () => {
     const r = runner(store);
     const updates: unknown[] = [];
     await store.result.write(makeEntry("unused", { total: 999, label: "server" }));
-    const off = r.onUpdate("cache:agg", { channel: "live" }, (value) => updates.push(value));
+    const off = r.watch("cache:agg", { channel: "live" }, (value) => updates.push(value));
     const value = (await nextUpdate(updates, 0)) as { total: number; label: string };
     expect(value).toEqual({ total: 0, label: "local" });
     const snapshot = await cacheStats(r);
@@ -1164,7 +1164,7 @@ describe("retained-result cache read path", () => {
     const store = new CacheStore();
     const r = runner(store);
     const updates: unknown[] = [];
-    const off = r.onUpdate("cache:byId", { id: "hostedZ" }, (value) => updates.push(value));
+    const off = r.watch("cache:byId", { id: "hostedZ" }, (value) => updates.push(value));
 
     expect(await nextUpdate(updates, 0)).toBeNull();
     await waitFor(() => store.scope !== undefined, "scope not published");
@@ -1187,7 +1187,7 @@ describe("retained-result cache read path", () => {
     const store = new CacheStore();
     const r = runner(store);
     const updates: unknown[] = [];
-    const off = r.onUpdate("cache:byId", { id: "hostedW" }, (value) => updates.push(value));
+    const off = r.watch("cache:byId", { id: "hostedW" }, (value) => updates.push(value));
 
     expect(await nextUpdate(updates, 0)).toBeNull();
     const key = await firstResultKey(store);
@@ -1212,7 +1212,7 @@ describe("retained-result cache read path", () => {
     const store = new CacheStore();
     const r = runner(store);
     const updates: unknown[] = [];
-    const off = r.onUpdate("cache:byId", { id: "hostedV" }, (value) => updates.push(value));
+    const off = r.watch("cache:byId", { id: "hostedV" }, (value) => updates.push(value));
 
     expect(await nextUpdate(updates, 0)).toBeNull();
     const key = await firstResultKey(store);
@@ -1307,7 +1307,7 @@ describe("hosted ids in typed v.id arguments", () => {
     const r = runner(store);
     const updates: unknown[] = [];
     const errors: unknown[] = [];
-    const off = r.onUpdate(
+    const off = r.watch(
       "cache:whole",
       { id: "hostedS" },
       (value) => updates.push(value),
@@ -1356,7 +1356,7 @@ describe("hosted ids in typed v.id arguments", () => {
     const r = runner(store);
     const updates: unknown[] = [];
     const errors: unknown[] = [];
-    const off = r.onUpdate(
+    const off = r.watch(
       "cache:point",
       { id: "hostedP" },
       (value) => updates.push(value),
@@ -1383,7 +1383,7 @@ describe("hosted ids in typed v.id arguments", () => {
     store.seedDoc(message(id, "mapped"), "hostedB");
     const r = runner(store);
     const updates: unknown[] = [];
-    const off = r.onUpdate("cache:point", { id: "hostedB" }, (value) => updates.push(value));
+    const off = r.watch("cache:point", { id: "hostedB" }, (value) => updates.push(value));
     const served = (await nextUpdate(updates, 0)) as StoredDoc;
     expect(served._id).toBe(id);
     expect(served.title).toBe("mapped");
@@ -1398,7 +1398,7 @@ describe("hosted ids in typed v.id arguments", () => {
       const id = localId("messages", "c");
       store.seedDoc(message(id, "twin"), "hostedC");
       const r = runner(store);
-      const off = r.onUpdate("cache:point", appArgs, () => {});
+      const off = r.watch("cache:point", appArgs, () => {});
       await waitFor(() => store.scope !== undefined, "scope not published");
       const subscription = store.scope!.subscriptions[0]!;
       off();
@@ -1417,7 +1417,7 @@ describe("hosted ids in typed v.id arguments", () => {
     const r = runner(store);
     mutationProbe.id = undefined;
     let caught: unknown;
-    await r.runMutation("cache:touch", { id: "hostedX" }).catch((error) => (caught = error));
+    await r.mutation("cache:touch", { id: "hostedX" }).catch((error) => (caught = error));
     expect(isEmbeddedError(caught, "EMBEDDED_UNSUPPORTED")).toBe(true);
     expect(String((caught as Error).message)).toMatch(/not disclosed locally/);
     expect(mutationProbe.id).toBeUndefined();
@@ -1429,7 +1429,7 @@ describe("hosted ids in typed v.id arguments", () => {
     store.seedDoc(message(id, "mapped"), "hostedD");
     const r = runner(store);
     mutationProbe.id = undefined;
-    await r.runMutation("cache:touch", { id: "hostedD" }).catch(() => undefined);
+    await r.mutation("cache:touch", { id: "hostedD" }).catch(() => undefined);
     expect(mutationProbe.id).toBe(id);
   });
 
@@ -1437,7 +1437,7 @@ describe("hosted ids in typed v.id arguments", () => {
     const store = new CacheStore();
     const r = runner(store);
     const errors: unknown[] = [];
-    const off = r.onUpdate(
+    const off = r.watch(
       "cache:point",
       { id: localId("other", "e") },
       () => {},

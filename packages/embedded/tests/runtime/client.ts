@@ -1,4 +1,4 @@
-import { emptyRemoteTick } from "../testkit/runtime";
+import { emptyRemoteTick, prebuiltClient } from "../testkit/runtime";
 import { messages as messageFunctions } from "../testkit/messages";
 import { existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -940,8 +940,8 @@ describe("current embedded client device-only functions", () => {
       args: {},
       handler: async (ctx) => (await ctx.db.query("preferences").collect()).length,
     });
-    const configured = new EmbeddedClient({ runner: prebuiltRunner(true) });
-    const unconfigured = new EmbeddedClient({ runner: prebuiltRunner(false) });
+    const configured = prebuiltClient({ runner: prebuiltRunner(true) });
+    const unconfigured = prebuiltClient({ runner: prebuiltRunner(false) });
     try {
       await expect(configured.query(orphan, {})).rejects.toThrow(
         "This device-only function is not registered under the configured local directories, or the embedded client has not finished starting.",
@@ -996,15 +996,17 @@ describe("current embedded client device-only functions", () => {
       await setup(storeSchema);
     };
     const client = new EmbeddedClient({
-      schema,
-      modules: { messages: modules },
-      localModules: {
-        "local/sync/prefs": async () => {
-          await setupRunning;
-          return prefs;
+      start: async () => ({
+        schema,
+        modules: { messages: modules },
+        localModules: {
+          "local/sync/prefs": async () => {
+            await setupRunning;
+            return prefs;
+          },
         },
-      },
-      store,
+        store,
+      }),
     });
     try {
       await client.open();
@@ -1258,9 +1260,13 @@ describe("current embedded client hosted transport", () => {
         addEventListener: (type: string) => registered.push(type),
         removeEventListener: () => undefined,
       });
+      const runner: Runner = {
+        ...prebuiltRunner(true),
+        route: async () => ({ execution: "hosted", args: {} }),
+      };
       const client = new EmbeddedClient({
         hosted: { url: server.url.replace("ws://", "http://") },
-        runner: { ...prebuiltRunner(true), route: async () => ({ execution: "hosted", args: {} }) },
+        start: async () => ({ runner }),
       });
       let stop: (() => void) | undefined;
       try {
@@ -1281,12 +1287,12 @@ describe("current embedded client hosted transport", () => {
 function prebuiltRunner(localConfigured: boolean): Runner {
   return {
     identity: { read: async () => undefined, write: async () => undefined },
-    localConfigured,
+    local: { configured: localConfigured },
     route: async () => ({ execution: "local", placement: "local" }),
-    runQuery: async () => undefined,
-    runMutation: async () => undefined,
-    runAction: async () => undefined,
-    handleUpload: async () => ({ storageId: "unused" }),
+    query: async () => undefined,
+    mutation: async () => undefined,
+    action: async () => undefined,
+    upload: async () => ({ storageId: "unused" }),
     devtools: async () => ({
       crdt: [],
       data: [],
@@ -1297,8 +1303,8 @@ function prebuiltRunner(localConfigured: boolean): Runner {
       storage: { dirtyHeads: [], files: [], idMappings: [], projections: [], uploads: [] },
     }),
     invalidate: () => undefined,
-    rerunResults: () => undefined,
-    onUpdate: () => () => undefined,
+    rerun: () => undefined,
+    watch: () => () => undefined,
   };
 }
 
@@ -1365,10 +1371,8 @@ async function createRemoteClient(
   });
   (store as unknown as { remote: RemoteSurface }).remote = remote;
   const client = new EmbeddedClient({
-    schema,
-    modules: { messages: modules },
-    store,
-    remote: { url: "http://remote.invalid" },
+    hosted: { url: "http://remote.invalid" },
+    start: async () => ({ schema, modules: { messages: modules }, store }),
   });
   observe?.(client);
   await client.open();

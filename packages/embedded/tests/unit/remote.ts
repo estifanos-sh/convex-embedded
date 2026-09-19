@@ -91,9 +91,10 @@ function workerState(
     remoteNetworkOnline: overrides.remoteNetworkOnline ?? true,
     remoteSocket: (overrides.connected ?? true) ? { kind: "open" } : { kind: "idle" },
     runner: {
+      local: { configured: false },
       invalidate: () => undefined,
-      rerunResults: () => undefined,
-      subscribeEvents: () => () => undefined,
+      rerun: () => undefined,
+      events: { subscribe: () => () => undefined },
     },
     store: {
       remote: {
@@ -444,9 +445,10 @@ describe("remote tick activity", () => {
     const settled = vi.fn();
     const invalidate = vi.fn();
     const runner = {
+      local: { configured: false },
       field: { settled },
       invalidate,
-      rerunResults: vi.fn(),
+      rerun: vi.fn(),
     } as unknown as Runner;
     const emit = vi.fn();
     consumeRemoteTick(
@@ -473,9 +475,10 @@ describe("remote tick activity", () => {
   test("rejected settlements request the stronger field refresh", () => {
     const settled = vi.fn();
     const runner = {
+      local: { configured: false },
       field: { settled },
       invalidate: vi.fn(),
-      rerunResults: vi.fn(),
+      rerun: vi.fn(),
     } as unknown as Runner;
     consumeRemoteTick(
       tick({
@@ -651,8 +654,8 @@ describe("the resident actor's observer", () => {
     const state = workerState({ remoteEventGeneration: 3 });
     state.runner = {
       invalidate: (tables: string[]) => invalidated.push(tables),
-      rerunResults: () => undefined,
-      subscribeEvents: () => () => undefined,
+      rerun: () => undefined,
+      events: { subscribe: () => () => undefined },
     } as unknown as Runner;
 
     observeWorkerRemoteTick(state, tick({ changedTables: ["documents"] }), 2);
@@ -787,9 +790,12 @@ describe("the remote replication loop", () => {
       scope: { write: async () => undefined },
     } as unknown as RemoteSurface;
     const runner = {
-      subscribeEvents: (listener: (event: unknown) => void) => {
-        emitEvent = listener;
-        return () => undefined;
+      local: { configured: false },
+      events: {
+        subscribe: (listener: (event: unknown) => void) => {
+          emitEvent = listener;
+          return () => undefined;
+        },
       },
       remote: {
         wake: {
@@ -855,9 +861,12 @@ describe("the remote replication loop", () => {
       scope: { write: async () => undefined },
     } as unknown as RemoteSurface;
     const runner = {
-      subscribeEvents: (listener: (event: unknown) => void) => {
-        emitEvent = listener;
-        return () => undefined;
+      local: { configured: false },
+      events: {
+        subscribe: (listener: (event: unknown) => void) => {
+          emitEvent = listener;
+          return () => undefined;
+        },
       },
     } as unknown as Runner;
     const control = startRemoteLoop(
@@ -1198,8 +1207,8 @@ describe("the browser loop over the shared remote schedule", () => {
           },
         },
       },
-      rerunResults: () => undefined,
-      subscribeEvents: () => () => undefined,
+      rerun: () => undefined,
+      events: { subscribe: () => () => undefined },
     } as unknown as Runner;
 
     const stop = startWorkerRemoteLoop(state);
@@ -1229,10 +1238,12 @@ describe("the browser loop over the shared remote schedule", () => {
     });
     state.runner = {
       invalidate: () => undefined,
-      rerunResults: () => undefined,
-      subscribeEvents: (listener: (event: unknown) => void) => {
-        listeners.push(listener);
-        return () => undefined;
+      rerun: () => undefined,
+      events: {
+        subscribe: (listener: (event: unknown) => void) => {
+          listeners.push(listener);
+          return () => undefined;
+        },
       },
     } as unknown as Runner;
 
@@ -1275,10 +1286,12 @@ describe("the browser loop over the shared remote schedule", () => {
     });
     state.runner = {
       invalidate: () => undefined,
-      rerunResults: () => undefined,
-      subscribeEvents: (listener: (event: unknown) => void) => {
-        listeners.push(listener);
-        return () => undefined;
+      rerun: () => undefined,
+      events: {
+        subscribe: (listener: (event: unknown) => void) => {
+          listeners.push(listener);
+          return () => undefined;
+        },
       },
     } as unknown as Runner;
 
@@ -1321,9 +1334,11 @@ describe("the browser loop over the shared remote schedule", () => {
     });
     state.runner = {
       invalidate: () => undefined,
-      rerunResults: () => undefined,
-      subscribeEvents: () => () => {
-        eventSubscriptionStopped = true;
+      rerun: () => undefined,
+      events: {
+        subscribe: () => () => {
+          eventSubscriptionStopped = true;
+        },
       },
     } as unknown as Runner;
 
@@ -1392,10 +1407,11 @@ function restartableState(
   return {
     emit: () => undefined,
     runner: {
-      handleUpload: async () => ({ storageId: "" }),
+      local: { configured: false },
+      upload: async () => ({ storageId: "" }),
       invalidate: () => undefined,
-      rerunResults: () => undefined,
-      subscribeEvents: () => () => undefined,
+      rerun: () => undefined,
+      events: { subscribe: () => () => undefined },
     },
     store: {
       remoteIngress: ingress,

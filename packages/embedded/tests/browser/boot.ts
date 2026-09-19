@@ -388,7 +388,7 @@ async function woundStage(request: WoundStageRequest): Promise<never> {
 }
 
 async function writeSeedRow(state: WorkerState, index: number): Promise<void> {
-  await state.runner.runMutation(createDocument, seedFields(index));
+  await state.runner.mutation(createDocument, seedFields(index));
 }
 
 function seedFields(index: number): {

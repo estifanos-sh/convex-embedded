@@ -53,8 +53,8 @@ export class BrowserLifecycleRunner implements Runner {
     this.bindEvents(active);
   }
 
-  get localConfigured(): boolean {
-    return this.active?.runner.localConfigured === true;
+  get local(): Runner["local"] {
+    return { configured: this.active?.runner.local.configured === true };
   }
 
   readonly identity = {
@@ -107,60 +107,61 @@ export class BrowserLifecycleRunner implements Runner {
     return await this.current().route(ref, args, kind);
   }
 
-  async runQuery(
+  async query(
     ref: FunctionReference,
     args: Record<string, unknown> = {},
     options: RunOptions = {},
   ): Promise<unknown> {
-    return await this.current().runQuery(ref, args, options);
+    return await this.current().query(ref, args, options);
   }
 
-  async runMutation(
+  async mutation(
     ref: FunctionReference,
     args: Record<string, unknown> = {},
     options: RunMutationOptions = {},
   ): Promise<unknown> {
-    return await this.current().runMutation(ref, args, options);
+    return await this.current().mutation(ref, args, options);
   }
 
-  async runAction(
+  async action(
     ref: FunctionReference,
     args: Record<string, unknown> = {},
     options: RunOptions = {},
   ): Promise<unknown> {
-    return await this.current().runAction(ref, args, options);
+    return await this.current().action(ref, args, options);
   }
 
-  async handleUpload(url: string, blob: Blob): Promise<{ storageId: string }> {
-    return await this.current().handleUpload(url, blob);
+  async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
+    return await this.current().upload(url, blob);
   }
 
   async devtools(request: RunnerDevtoolsRequest): Promise<unknown> {
     return await this.current().devtools(request);
   }
 
-  subscribeEvents(listener: DiagnosticEventListener): StopOnUpdate {
-    return subscribe(this.listeners, listener);
-  }
+  readonly events = {
+    subscribe: (listener: DiagnosticEventListener): StopOnUpdate =>
+      subscribe(this.listeners, listener),
+  };
 
-  subscribeRemoteSettlements(
-    listener: (
-      event: EmbeddedRemoteEvent,
-      settlements: readonly RemoteMutationSettlement[],
-    ) => void,
-  ): StopOnUpdate {
-    return subscribe(this.settlementListeners, listener);
-  }
+  readonly settlements = {
+    subscribe: (
+      listener: (
+        event: EmbeddedRemoteEvent,
+        settlements: readonly RemoteMutationSettlement[],
+      ) => void,
+    ): StopOnUpdate => subscribe(this.settlementListeners, listener),
+  };
 
   invalidate(_changedTables: string[], _source: "local" | "remote"): void {
     this.active?.runner.invalidate();
   }
 
-  rerunResults(_keys: string[]): void {
-    this.active?.runner.rerunResults();
+  rerun(_keys: string[]): void {
+    this.active?.runner.rerun();
   }
 
-  onUpdate(
+  watch(
     ref: FunctionReference,
     args: Record<string, unknown>,
     callback: (value: unknown) => void,
@@ -257,7 +258,7 @@ export class BrowserLifecycleRunner implements Runner {
     if (watch.stopped) return;
     watch.stop?.();
     const generation = this.generation;
-    watch.stop = runner.onUpdate(
+    watch.stop = runner.watch(
       watch.ref,
       watch.args,
       (value) => {
@@ -278,7 +279,7 @@ export class BrowserLifecycleRunner implements Runner {
     this.eventStop?.();
     this.settlementStop?.();
     const generation = this.generation;
-    this.eventStop = active.runner.subscribeEvents((event) => {
+    this.eventStop = active.runner.events.subscribe((event) => {
       if (this.suspended || this.closed || generation !== this.generation) return;
       if (event.type === "runtime" && event.degradation === "temporary-storage") {
         this.temporaryStorage = true;
@@ -293,7 +294,7 @@ export class BrowserLifecycleRunner implements Runner {
         }
       }
     });
-    this.settlementStop = active.runner.subscribeRemoteSettlements?.((event, settlements) => {
+    this.settlementStop = active.runner.settlements?.subscribe((event, settlements) => {
       if (this.suspended || this.closed || generation !== this.generation) return;
       for (const listener of Array.from(this.settlementListeners)) {
         try {

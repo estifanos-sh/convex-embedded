@@ -425,7 +425,7 @@ describe("id currency across the replication boundary", () => {
 
     const updates: unknown[] = [];
     const errors: unknown[] = [];
-    const off = r.onUpdate(
+    const off = r.watch(
       "seam:point",
       { id },
       (value) => updates.push(value),
@@ -436,7 +436,7 @@ describe("id currency across the replication boundary", () => {
     off();
 
     const hostedUpdates: unknown[] = [];
-    const hostedOff = r.onUpdate("seam:point", { id: hostedId() }, (value) =>
+    const hostedOff = r.watch("seam:point", { id: hostedId() }, (value) =>
       hostedUpdates.push(value),
     );
     expect(await nextUpdate(hostedUpdates, 0)).toBeNull();
@@ -587,7 +587,7 @@ describe("the read seam", () => {
     const r = runner(store);
     const updates: unknown[] = [];
     const errors: unknown[] = [];
-    const off = r.onUpdate(
+    const off = r.watch(
       "seam:feed",
       { channel: "live" },
       (value) => updates.push(value),
@@ -620,7 +620,7 @@ describe("the read seam", () => {
     const r = runner(store, events);
     const gone = hostedId();
     const updates: unknown[] = [];
-    const off = r.onUpdate("seam:feed", { channel: "live" }, (value) => updates.push(value));
+    const off = r.watch("seam:feed", { channel: "live" }, (value) => updates.push(value));
 
     expect(await nextUpdate(updates, 0)).toEqual({ rows: [], total: 0 });
     const key = await publishedKey(store);
@@ -663,7 +663,7 @@ describe("the read seam", () => {
     const r = runner(store);
     const updates: unknown[] = [];
     const errors: unknown[] = [];
-    const off = r.onUpdate(
+    const off = r.watch(
       "seam:echo",
       { id: hostedId() },
       (value) => updates.push(value),
@@ -687,7 +687,7 @@ describe("the argument seam", () => {
     const id = localId("messages", "arg-object");
     const { hosted, r } = runnerWithMappedMessage(id);
     resetProbe();
-    await r.runMutation("seam:touch", { id: hosted }).catch(() => undefined);
+    await r.mutation("seam:touch", { id: hosted }).catch(() => undefined);
     expect(probe.ids).toEqual([id]);
   });
 
@@ -695,7 +695,7 @@ describe("the argument seam", () => {
     const id = localId("messages", "arg-record");
     const { hosted, r } = runnerWithMappedMessage(id);
     resetProbe();
-    await r.runMutation("seam:touchRecord", { ids: { a: hosted } }).catch(() => undefined);
+    await r.mutation("seam:touchRecord", { ids: { a: hosted } }).catch(() => undefined);
     expect(probe.ids).toEqual([id]);
   });
 
@@ -704,7 +704,7 @@ describe("the argument seam", () => {
     const { hosted, r } = runnerWithMappedMessage(id);
     resetProbe();
     await r
-      .runMutation("seam:touchNested", { groups: [{ refs: { "a/b": hosted } }] })
+      .mutation("seam:touchNested", { groups: [{ refs: { "a/b": hosted } }] })
       .catch(() => undefined);
     expect(probe.ids).toEqual([id]);
   });
@@ -713,7 +713,7 @@ describe("the argument seam", () => {
     const store = new SeamStore();
     const r = runner(store);
     resetProbe();
-    await r.runMutation("seam:touchRecord", { ids: { a: hostedId() } }).catch(() => undefined);
+    await r.mutation("seam:touchRecord", { ids: { a: hostedId() } }).catch(() => undefined);
     expect(probe.ran).toBe(0);
   });
 });
@@ -770,7 +770,7 @@ describe("no widening at the seams", () => {
     const r = runner(store);
 
     const updates: unknown[] = [];
-    const off = r.onUpdate("seam:feed", { channel: "live" }, (value) => updates.push(value));
+    const off = r.watch("seam:feed", { channel: "live" }, (value) => updates.push(value));
     await nextUpdate(updates, 0);
     const key = await publishedKey(store);
     await store.result.write(
@@ -781,7 +781,7 @@ describe("no widening at the seams", () => {
     off();
 
     resetProbe();
-    await r.runMutation("seam:writeBack", { id: served.rows[0]!._id }).catch(() => undefined);
+    await r.mutation("seam:writeBack", { id: served.rows[0]!._id }).catch(() => undefined);
     expect(probe.ran).toBe(1);
     expect(probe.row).toMatchObject({ _id: id, title: "row" });
   });

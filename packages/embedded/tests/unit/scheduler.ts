@@ -19,9 +19,9 @@ function fakeHost(remoteEnabled: boolean): Parameters<typeof createSchedulerServ
 function fakeCalls(kind: ScheduledFunctionKind): RuntimeCalls {
   return {
     kind: async () => kind,
-    runMutation: async () => undefined,
-    runQuery: async () => undefined,
-    runAction: async () => undefined,
+    mutation: async () => undefined,
+    query: async () => undefined,
+    action: async () => undefined,
   };
 }
 

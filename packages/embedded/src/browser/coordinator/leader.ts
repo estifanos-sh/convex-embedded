@@ -126,7 +126,7 @@ export class LeaderRuntime {
       leaderEpoch: this.epoch,
       leaderFence: this.fence,
       leaderId,
-      localConfigured: this.state.runtime.runner.localConfigured,
+      localConfigured: this.state.runtime.runner.local.configured,
       op: PeerOp.Attached,
       coordinationId: BrowserCoordinationContractId,
     } satisfies PeerMessage);
@@ -160,7 +160,7 @@ export class LeaderRuntime {
     const recovery = new StoreRecovery(host);
     this.state.runtime.recovery = recovery;
     this.state.eventStop?.();
-    this.state.eventStop = this.state.runtime.runner.subscribeEvents?.((event) => {
+    this.state.eventStop = this.state.runtime.runner.events?.subscribe((event) => {
       if (event.type === "data" && event.source === "local") {
         recovery.onStoreChange(this.state.runtime.store.wal.checkpointDue());
       }
@@ -273,7 +273,7 @@ export function createLeaderState(options: {
     storagePath: options.storagePath,
     watches: new Map(),
   };
-  state.eventStop = options.runtime.runner.subscribeEvents?.((event) => postEvent(state, event));
+  state.eventStop = options.runtime.runner.events?.subscribe((event) => postEvent(state, event));
   options.runtime.emit = (event) => {
     postEvent(state, event);
   };
@@ -512,7 +512,7 @@ async function handleQuery(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Query }>,
 ): Promise<void> {
   assertActive(leader);
-  const result = await leader.runtime.runner.runQuery(request.name, request.args, {
+  const result = await leader.runtime.runner.query(request.name, request.args, {
     auth: request.auth as never,
   });
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
@@ -755,7 +755,7 @@ async function handleAction(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Action }>,
 ): Promise<void> {
   assertActive(leader);
-  const result = await leader.runtime.runner.runAction(request.name, request.args, {
+  const result = await leader.runtime.runner.action(request.name, request.args, {
     allowInternal: true,
     auth: request.auth as never,
   });
@@ -817,7 +817,7 @@ async function handleUpload(
     request.bytes.byteOffset + request.bytes.byteLength,
   ) as ArrayBuffer;
   const blob = new Blob([buffer], { type: request.contentType });
-  const result = await leader.runtime.runner.handleUpload(request.url, blob);
+  const result = await leader.runtime.runner.upload(request.url, blob);
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 
@@ -849,7 +849,7 @@ async function handleMutation(
         promise: new Promise<unknown>((resolve, reject) => {
           rejectRunning = reject;
           void leader.runtime.runner
-            .runMutation(request.name, request.args, {
+            .mutation(request.name, request.args, {
               auth: request.auth as never,
               mutationIsFresh: request.mutationIsFresh,
               mutationId,
@@ -993,7 +993,7 @@ function stopRunnerWatch(leader: LeaderState, runner: RunnerState, watchId: numb
 }
 
 function startSharedWatch(leader: LeaderState, watch: SharedWatch): StopOnUpdate {
-  return leader.runtime.runner.onUpdate(
+  return leader.runtime.runner.watch(
     watch.name,
     watch.args,
     (value, info) => {

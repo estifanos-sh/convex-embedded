@@ -50,9 +50,10 @@ function offlineWorker(
     remoteNetworkOnline: false,
     remoteSocket,
     runner: {
+      local: { configured: false },
       invalidate: () => undefined,
-      rerunResults: () => undefined,
-      subscribeEvents: () => () => undefined,
+      rerun: () => undefined,
+      events: { subscribe: () => () => undefined },
     },
     store: { remote: {} },
   } as unknown as WorkerState;

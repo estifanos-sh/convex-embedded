@@ -780,8 +780,9 @@ describe("stale-generation start continuation", () => {
     return {
       opfs: { closeAll: () => undefined },
       runner: {
-        handleUpload: async () => ({ storageId: "" }),
-        subscribeEvents: () => () => undefined,
+        local: { configured: false },
+        upload: async () => ({ storageId: "" }),
+        events: { subscribe: () => () => undefined },
       },
       stops: new Map(),
       store: {
@@ -940,15 +941,15 @@ describe("dead-instance fast-fail", () => {
   function deadLeader(): { leader: LeaderRuntime; runtime: WorkerState; ran: string[] } {
     const ran: string[] = [];
     const runtime = recoveryWorkerState({
-      runQuery: async () => {
+      query: async () => {
         ran.push("query");
         return null;
       },
-      runMutation: async () => {
+      mutation: async () => {
         ran.push("mutation");
         return null;
       },
-      subscribeEvents: () => () => undefined,
+      events: { subscribe: () => () => undefined },
     });
     const leader = recoveryLeader(runtime);
     const recovery = leader.enableRecovery(idleHooks);
@@ -958,7 +959,7 @@ describe("dead-instance fast-fail", () => {
 
   test("publishes degraded runtime state before asking the page to dispose", async () => {
     const order: string[] = [];
-    const runtime = recoveryWorkerState({ subscribeEvents: () => () => undefined });
+    const runtime = recoveryWorkerState({ events: { subscribe: () => () => undefined } });
     const leader = recoveryLeader(runtime);
     leader.addLocalRunner({
       activeMutations: 0,

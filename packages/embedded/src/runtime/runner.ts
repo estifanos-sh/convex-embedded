@@ -100,29 +100,28 @@ export interface Runner {
     read(): Promise<{ identity: UserIdentity | null; identityKey: string } | undefined>;
     write(identityKey: string): Promise<void>;
   };
-  readonly localConfigured: boolean;
-  readonly localReady?: Promise<void>;
+  readonly local: { readonly configured: boolean; readonly ready?: Promise<void> };
   route(
     ref: FunctionReference,
     args: Record<string, unknown>,
     kind: "query" | "mutation" | "action",
   ): Promise<RunnerRoute>;
-  runQuery(
+  query(
     ref: FunctionReference,
     args?: Record<string, unknown>,
     options?: RunOptions,
   ): Promise<unknown>;
-  runMutation(
+  mutation(
     ref: FunctionReference,
     args?: Record<string, unknown>,
     options?: RunMutationOptions,
   ): Promise<unknown>;
-  runAction(
+  action(
     ref: FunctionReference,
     args?: Record<string, unknown>,
     options?: RunOptions,
   ): Promise<unknown>;
-  handleUpload(url: string, blob: Blob): Promise<{ storageId: string }>;
+  upload(url: string, blob: Blob): Promise<{ storageId: string }>;
   devtools(request: RunnerDevtoolsRequest): Promise<unknown>;
   close?(): void;
   readonly doc?: {
@@ -133,7 +132,7 @@ export interface Runner {
     settled(rejected: boolean): void;
   };
   invalidate(changedTables: string[], source: "local" | "remote"): void;
-  rerunResults(keys: string[]): void;
+  rerun(keys: string[]): void;
   readonly remote?: {
     readonly identity: {
       read(): Promise<RemoteIdentity | undefined>;
@@ -145,14 +144,16 @@ export interface Runner {
       subscribe(listener: () => void): StopOnUpdate;
     };
   };
-  subscribeEvents?(listener: DiagnosticEventListener): StopOnUpdate;
-  subscribeRemoteSettlements?(
-    listener: (
-      event: EmbeddedRemoteEvent,
-      settlements: readonly RemoteMutationSettlement[],
-    ) => void,
-  ): StopOnUpdate;
-  onUpdate(
+  readonly events?: { subscribe(listener: DiagnosticEventListener): StopOnUpdate };
+  readonly settlements?: {
+    subscribe(
+      listener: (
+        event: EmbeddedRemoteEvent,
+        settlements: readonly RemoteMutationSettlement[],
+      ) => void,
+    ): StopOnUpdate;
+  };
+  watch(
     ref: FunctionReference,
     args: Record<string, unknown>,
     callback: OnUpdateCallback,
@@ -244,13 +245,13 @@ export function createRunner(
               core,
               {
                 kind,
-                runAction: (childRef, childArgs = {}) =>
+                action: (childRef, childArgs = {}) =>
                   action(childRef, childArgs, resolved.scope, inner),
-                runMutation: (childRef, childArgs = {}) =>
+                mutation: (childRef, childArgs = {}) =>
                   core.queue(() =>
                     mutation.run(childRef, childArgs, { ...inner, scope: resolved.scope }),
                   ),
-                runQuery: (childRef, childArgs = {}) =>
+                query: (childRef, childArgs = {}) =>
                   query.run(childRef, childArgs, { ...inner, scope: resolved.scope }),
               },
               { wake: (delayMs) => pump.wake(delayMs) },
@@ -276,15 +277,15 @@ export function createRunner(
   const system = { allowInternal: true, auth: null } as const;
   const calls: RuntimeCalls = {
     kind,
-    runAction: (ref, args = {}) => action(ref, args, core.scope, system),
-    runMutation: (ref, args = {}) =>
+    action: (ref, args = {}) => action(ref, args, core.scope, system),
+    mutation: (ref, args = {}) =>
       core.queue(() =>
         mutation.run(ref, normalizeCopy(args) as Record<string, unknown>, {
           ...system,
           normalized: true,
         }),
       ),
-    runQuery: (ref, args = {}) => query.run(ref, args, system),
+    query: (ref, args = {}) => query.run(ref, args, system),
   };
   if (!core.remoteEnabled && core.mode !== "setup") pump = createSchedulerPump(core, calls);
   pump.wake(0);
@@ -353,8 +354,7 @@ export function createRunner(
         });
       },
     },
-    localConfigured: core.registry.localConfigured,
-    localReady: core.registry.localReady,
+    local: core.registry.local,
     close: () => pump.stop(),
     async route(ref, args, kind) {
       const detached = normalizeCopy(args) as Record<string, unknown>;
@@ -395,17 +395,17 @@ export function createRunner(
         ? { execution: "blocked" }
         : { execution: "hosted", args: hosted };
     },
-    async runQuery(ref, args = {}, options = {}) {
+    async query(ref, args = {}, options = {}) {
       return query.run(ref, normalizeCopy(args) as Record<string, unknown>, options);
     },
-    async runMutation(ref, args = {}, options = {}) {
+    async mutation(ref, args = {}, options = {}) {
       const detached = normalizeCopy(args) as Record<string, unknown>;
       return core.queue(() => mutation.run(ref, detached, { ...options, normalized: true }));
     },
-    async runAction(ref, args = {}, options = {}) {
+    async action(ref, args = {}, options = {}) {
       return action(ref, normalizeCopy(args) as Record<string, unknown>, core.scope, options);
     },
-    async handleUpload(url, blob) {
+    async upload(url, blob) {
       return core.span("runtime.upload", async () =>
         createStorageService(core, "writer")._handleUpload(url, blob),
       );
@@ -428,7 +428,7 @@ export function createRunner(
     },
     ...(field === undefined ? {} : { field }),
     invalidate,
-    rerunResults: (keys) => watch.rerun(keys),
+    rerun: watch.rerun,
     remote: {
       identity: {
         read: async () => core.queue(async () => await store.remote?.identity()),
@@ -445,7 +445,7 @@ export function createRunner(
         },
       },
     },
-    subscribeEvents: core.events.subscribe,
-    onUpdate: watch.open,
+    events: core.events,
+    watch: watch.open,
   };
 }

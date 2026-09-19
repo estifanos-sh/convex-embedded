@@ -37,14 +37,14 @@ const scenarios: readonly Scenario[] = [
   {
     name: "query.get",
     run: (harness, index) =>
-      harness.runner.runQuery(runtimeBenchRevs.get, {
+      harness.runner.query(runtimeBenchRevs.get, {
         id: harness.ids[index % harness.ids.length],
       }),
   },
   {
     name: `query.list(${PAGE})`,
     run: (harness) =>
-      harness.runner.runQuery(runtimeBenchRevs.listByChannel, {
+      harness.runner.query(runtimeBenchRevs.listByChannel, {
         channel: harness.channel,
         limit: PAGE,
       }),
@@ -52,7 +52,7 @@ const scenarios: readonly Scenario[] = [
   {
     name: `query.digest(${PAGE}x20)`,
     run: (harness) =>
-      harness.runner.runQuery(runtimeBenchRevs.digestByChannel, {
+      harness.runner.query(runtimeBenchRevs.digestByChannel, {
         channel: harness.channel,
         limit: PAGE,
         rounds: 20,
@@ -61,7 +61,7 @@ const scenarios: readonly Scenario[] = [
   {
     name: "mutation.insert",
     run: (harness, index) =>
-      harness.runner.runMutation(runtimeBenchRevs.insert, {
+      harness.runner.mutation(runtimeBenchRevs.insert, {
         body: `crossing-${index}`,
         channel: harness.channel,
         sequence: index,
@@ -70,7 +70,7 @@ const scenarios: readonly Scenario[] = [
   {
     name: "mutation.patch",
     run: (harness, index) =>
-      harness.runner.runMutation(runtimeBenchRevs.patch, {
+      harness.runner.mutation(runtimeBenchRevs.patch, {
         body: `crossing-${index}`,
         id: harness.ids[index % harness.ids.length],
         updated: index,
@@ -79,7 +79,7 @@ const scenarios: readonly Scenario[] = [
   {
     name: "mutation.readYourWrites",
     run: (harness, index) =>
-      harness.runner.runMutation(runtimeBenchRevs.readYourWrites, {
+      harness.runner.mutation(runtimeBenchRevs.readYourWrites, {
         body: `crossing-ryw-${index}`,
         channel: harness.channel,
         sequence: index,

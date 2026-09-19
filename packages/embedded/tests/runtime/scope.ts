@@ -135,14 +135,14 @@ async function turnCost(
     const { events, runner } = runnerWithEvents(store);
     const stops = Array.from({ length: watcherCount }, (_unused, index) =>
       options.hosted === true
-        ? runner.onUpdate(
+        ? runner.watch(
             countFor,
             { channel: "c0", id: localIdForIndex("messages", index) },
             () => undefined,
             () => undefined,
             { remoteScope: () => true },
           )
-        : runner.onUpdate(
+        : runner.watch(
             list,
             { channel: `c${index}` },
             () => undefined,
@@ -155,7 +155,7 @@ async function turnCost(
     events.length = 0;
     const turns = 3;
     for (let turn = 0; turn < turns; turn += 1) {
-      await runner.runMutation(send, { channel: "c0", body: `b${turn}` });
+      await runner.mutation(send, { channel: "c0", body: `b${turn}` });
       await drain(calls);
     }
     for (const stop of stops) stop();
@@ -233,14 +233,14 @@ describe("local-only watch scope", () => {
         "messages:missing",
       );
       const stops = [
-        runner.onUpdate(
+        runner.watch(
           missing,
           { channel: "c0" },
           () => undefined,
           () => undefined,
           { remoteScope: () => true },
         ),
-        runner.onUpdate(
+        runner.watch(
           list,
           { channel: "c0" },
           () => undefined,

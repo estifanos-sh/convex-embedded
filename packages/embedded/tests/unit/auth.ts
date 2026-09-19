@@ -2,7 +2,8 @@ import type { UserIdentity } from "convex/server";
 import { makeFunctionReference } from "convex/server";
 import { describe, expect, test } from "vitest";
 
-import { createEmbeddedAuthState, EmbeddedClient } from "../../src/runtime/client";
+import { createEmbeddedAuthState } from "../../src/runtime/client";
+import { prebuiltClient } from "../testkit/runtime";
 import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
@@ -17,12 +18,12 @@ describe("embedded auth partitions", () => {
     let observedAuth: UserIdentity | null | undefined;
     const runner = fakeRunner({
       cachedRead: async () => ({ identity: accepted, identityKey: "cached-key" }),
-      runQuery: (options) => {
+      query: (options) => {
         observedAuth = options.auth;
         return "ready";
       },
     });
-    const client = new EmbeddedClient({ runner });
+    const client = prebuiltClient({ runner });
 
     await expect(client.query(read, {})).resolves.toBe("ready");
     expect(observedAuth).toEqual(accepted);
@@ -36,7 +37,7 @@ describe("embedded auth partitions", () => {
     auth.identity = identity("old");
     let observedAuth: UserIdentity | null | undefined;
     const runner = fakeRunner({
-      runQuery: (options) => {
+      query: (options) => {
         observedAuth = options.auth;
         return "ready";
       },
@@ -45,7 +46,7 @@ describe("embedded auth partitions", () => {
         await switched.promise;
       },
     });
-    const client = new EmbeddedClient({ authState: auth, runner });
+    const client = prebuiltClient({ runner }, { authState: auth });
 
     client.clearAuth();
     const result = client.query(read, {});
@@ -68,12 +69,12 @@ describe("embedded auth partitions", () => {
       remoteRead: async () => {
         throw new Error("offline");
       },
-      runQuery: (options) => {
+      query: (options) => {
         observedAuth = options.auth;
         return "ready";
       },
     });
-    const client = new EmbeddedClient({ authState: auth, runner });
+    const client = prebuiltClient({ runner }, { authState: auth });
 
     client.setAuth(async () => "token");
     await expect(client.query(read, {})).resolves.toBe("ready");
@@ -94,13 +95,13 @@ describe("embedded auth partitions", () => {
           contractId: CURRENT_WIRE_CONTRACT_ID,
         };
       },
-      runQuery: (options) => {
+      query: (options) => {
         order.push("query");
         observedAuth = options.auth;
         return "ready";
       },
     });
-    const client = new EmbeddedClient({ runner });
+    const client = prebuiltClient({ runner });
     const changed = deferred<void>();
 
     client.setAuth(
@@ -124,7 +125,7 @@ describe("embedded auth partitions", () => {
 function fakeRunner(options: {
   cachedRead?: Runner["identity"]["read"];
   remoteRead?: NonNullable<Runner["remote"]>["identity"]["read"];
-  runQuery?: (options: RunOptions) => unknown;
+  query?: (options: RunOptions) => unknown;
   write?: Runner["identity"]["write"];
 }): Runner {
   return {
@@ -132,20 +133,20 @@ function fakeRunner(options: {
       read: options.cachedRead ?? (async () => undefined),
       write: options.write ?? (async () => undefined),
     },
-    localConfigured: false,
+    local: { configured: false },
     route: async () => ({ execution: "local", placement: "replicated" }),
-    runQuery: async (_ref, _args, runOptions = {}) => options.runQuery?.(runOptions),
-    runMutation: async () => undefined,
-    runAction: async () => undefined,
-    handleUpload: async () => ({ storageId: "unused" }),
+    query: async (_ref, _args, runOptions = {}) => options.query?.(runOptions),
+    mutation: async () => undefined,
+    action: async () => undefined,
+    upload: async () => ({ storageId: "unused" }),
     devtools: async () => undefined,
     invalidate: () => undefined,
-    rerunResults: () => undefined,
+    rerun: () => undefined,
     remote: {
       identity: { read: options.remoteRead ?? (async () => undefined) },
       scope: { write: async () => undefined },
     },
-    onUpdate: () => () => undefined,
+    watch: () => () => undefined,
   };
 }
 

@@ -816,7 +816,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
         leaderId: this.state.address.workerId,
         role: "leader",
       });
-      this.postInitSuccess(runtime.runner.localConfigured);
+      this.postInitSuccess(runtime.runner.local.configured);
       if (this.init.remote !== undefined) {
         runtime.remoteReady = ensureWorkerRemoteStarted(
           runtime,

@@ -119,14 +119,7 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
             cleanupNetwork();
             await runtime.close();
           },
-          eagerRunner: runtime,
           runner: runtime,
-          authState,
-          hosted:
-            options.url === undefined
-              ? undefined
-              : { url: options.url, convexClientHeader: options.convexClientHeader },
-          remoteConfigured: options.url !== undefined,
         };
       },
       resetLocalStore: async () => {

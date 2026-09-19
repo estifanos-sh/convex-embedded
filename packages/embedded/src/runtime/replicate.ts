@@ -104,7 +104,7 @@ export function startRemoteLoop(
     wake();
   };
   scope.write = scheduledScopeWrite;
-  const unsubscribeEvents = runner.subscribeEvents?.((event) => {
+  const unsubscribeEvents = runner.events?.subscribe((event) => {
     if (event.type === "data" && event.source === "local") wake(true);
   });
   const unsubscribeRemoteWake = runner.remote?.wake?.subscribe(wake);

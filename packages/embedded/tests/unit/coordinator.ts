@@ -1,4 +1,4 @@
-import { createEventRunner } from "../testkit/runtime";
+import { createEventRunner, HOSTED, prebuiltClient } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
 import {
@@ -8,7 +8,6 @@ import {
 } from "../../src/browser/identity";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import { getTimerTime } from "../../src/lib/time";
-import { EmbeddedClient } from "../../src/runtime/client";
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import {
@@ -191,7 +190,7 @@ describe("browser deployment coordination", () => {
     runtime.handle({ runnerId: "follower", id: 2, op: WorkerCommand.StorageOwnerWrite });
     await started;
 
-    expect(result(responses, 1)).toEqual({ id: 1, op: WorkerEvent.Result });
+    expect(result(responses, 1)).toEqual({ id: 1, op: WorkerEvent.Result, result: false });
     await waitUntil(() => result(responses, 2) !== undefined);
     expect(result(responses, 2)).toEqual({ id: 2, op: WorkerEvent.Result });
     expect(opens).toBe(1);
@@ -204,7 +203,7 @@ describe("browser deployment coordination", () => {
     const crdtFieldHasPending = vi.fn(async () => false);
     const worker = {
       opfs: { closeAll: () => undefined },
-      runner: { subscribeEvents: () => () => undefined },
+      runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
       stops: new Map(),
       store: {
         close: async () => undefined,
@@ -244,7 +243,7 @@ describe("browser deployment coordination", () => {
         ({
           opfs: { closeAll: () => closed.push("opfs") },
           pthreads: { terminateAll: () => closed.push("pthreads") },
-          runner: { subscribeEvents: () => () => undefined },
+          runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
           stops: new Map(),
           store: {
             close: async () => closed.push("store"),
@@ -278,7 +277,7 @@ describe("browser deployment coordination", () => {
         return {
           opfs: { closeAll: () => undefined },
           remoteTransport: transport,
-          runner: { subscribeEvents: () => () => undefined },
+          runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
           stops: new Map(),
           store: {
             close: async () => closed.push("store"),
@@ -316,7 +315,7 @@ describe("browser deployment coordination", () => {
       const runtime = {
         opfs: { closeAll: () => undefined },
         remoteTransport: transport,
-        runner: { subscribeEvents: () => () => undefined },
+        runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
         stops: new Map(),
         store: {
           close: async () => undefined,
@@ -380,11 +379,12 @@ describe("browser deployment coordination", () => {
         resets += 1;
       },
       runner: {
+        local: { configured: false },
         remote: {
           identity: { read: async () => Promise.reject(new Error("offline")) },
           scope: { write: async () => undefined },
         },
-        subscribeEvents: () => () => undefined,
+        events: { subscribe: () => () => undefined },
       },
       stops: new Map(),
       store: { close: async () => undefined, remote: { close: async () => undefined } },
@@ -417,7 +417,8 @@ describe("browser deployment coordination", () => {
     const runtime = {
       opfs: { closeAll: () => undefined },
       runner: {
-        onUpdate: (
+        local: { configured: false },
+        watch: (
           _name: string,
           _args: unknown,
           _callback: unknown,
@@ -430,7 +431,7 @@ describe("browser deployment coordination", () => {
           return () => stopped?.();
         },
         remote: { scope: { write: async () => undefined } },
-        subscribeEvents: () => () => undefined,
+        events: { subscribe: () => () => undefined },
       },
       stops: new Map(),
       store: { close: async () => undefined },
@@ -499,7 +500,7 @@ describe("browser deployment coordination", () => {
     const started = runtime.start();
     await initAccepted;
 
-    expect(responses).toContainEqual({ id: 1, op: WorkerEvent.Result });
+    expect(responses).toContainEqual({ id: 1, op: WorkerEvent.Result, result: false });
     await started;
     await runtime.close();
   });
@@ -1025,9 +1026,9 @@ describe("browser deployment coordination", () => {
     stalePeer.close();
 
     const { runner, emit } = createEventRunner();
-    const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
+    const client = prebuiltClient({ runner }, { hosted: HOSTED });
     try {
-      await Promise.resolve();
+      await client.open();
       emit?.(oldEvent);
       expect(client.connectionState().replication).toEqual({ status: "online", sync: "pending" });
       emit?.(nextEvent);
@@ -1118,7 +1119,7 @@ describe("browser deployment coordination", () => {
     }));
     const runtime = {
       opfs: { closeAll: () => undefined },
-      runner: { subscribeEvents: () => () => undefined },
+      runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
       stops: new Map(),
       store: {
         close: async () => undefined,
@@ -1134,6 +1135,7 @@ describe("browser deployment coordination", () => {
       storagePath: "documents.db",
     });
     const runner = {
+      local: { configured: false },
       activeMutations: 0,
       id: "runner",
       post: (response: WorkerResponse) => responses.push(response),
@@ -1186,7 +1188,7 @@ describe("browser deployment coordination", () => {
     });
     const runtime = {
       opfs: { closeAll: () => undefined },
-      runner: { subscribeEvents: () => () => undefined },
+      runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
       stops: new Map(),
       store: { close: async () => undefined, crdtFieldAuthorExecute: execute },
     } as unknown as WorkerState;
@@ -1267,17 +1269,18 @@ function coordinator(
 function testRuntime(
   name: string,
   closed: string[],
-  runQuery: () => Promise<unknown>,
-  route: () => Promise<unknown> = runQuery,
+  query: () => Promise<unknown>,
+  route: () => Promise<unknown> = query,
   closeReady: Promise<void> = Promise.resolve(),
 ): WorkerState {
   return {
     closed: false,
     opfs: { closeAll: () => undefined },
     runner: {
-      runQuery,
+      local: { configured: false },
+      query,
       route,
-      subscribeEvents: () => () => undefined,
+      events: { subscribe: () => () => undefined },
     },
     stops: new Map(),
     store: {
@@ -1414,7 +1417,7 @@ function pendingRemoteRuntime(): WorkerState {
   return {
     opfs: { closeAll: () => undefined },
     remoteReady: new Promise<void>(() => undefined),
-    runner: { subscribeEvents: () => () => undefined },
+    runner: { local: { configured: false }, events: { subscribe: () => () => undefined } },
     stops: new Map(),
     store: {
       close: async () => undefined,
@@ -1429,10 +1432,11 @@ function remoteRuntime(order?: string[]): WorkerState {
     closed: false,
     opfs: { closeAll: () => undefined },
     runner: {
+      local: { configured: false },
       route: async () => undefined,
-      runQuery: async () => undefined,
+      query: async () => undefined,
       remote: { scope: { write: async () => undefined } },
-      subscribeEvents: () => () => undefined,
+      events: { subscribe: () => () => undefined },
     },
     stops: new Map(),
     store: {

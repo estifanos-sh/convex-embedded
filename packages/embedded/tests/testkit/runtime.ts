@@ -1,6 +1,11 @@
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import {
+  EmbeddedClient,
+  type EmbeddedClientOptions,
+  type EmbeddedRuntimeStart,
+} from "../../src/runtime/client";
 import type { DiagnosticEvent } from "../../src/runtime/events";
 import type { Runner } from "../../src/runtime/runner";
 import type { RemoteTick } from "../../src/storage/types";
@@ -18,14 +23,32 @@ export function temporaryPath(prefix = "embedded-test"): string {
   return join(tmpdir(), `${uniqueName(prefix)}.sqlite`);
 }
 
+/**
+ * A client over a runner another owner built, opened the way the browser page opens its worker
+ * runtime: construction starts the open, so the connection state is `starting` synchronously.
+ */
+export function prebuiltClient(
+  start: EmbeddedRuntimeStart | Promise<EmbeddedRuntimeStart>,
+  options: Omit<EmbeddedClientOptions, "start"> = {},
+): EmbeddedClient {
+  const client = new EmbeddedClient({ ...options, start: async () => await start });
+  client.open().catch(() => undefined);
+  return client;
+}
+
+export const HOSTED = { url: "https://hosted.example" } as const;
+
 export function createEventRunner(): { runner: Runner; emit: (event: DiagnosticEvent) => void } {
   let listener: ((event: DiagnosticEvent) => void) | undefined;
   const runner = {
+    local: { configured: false },
     identity: { read: async () => undefined, write: async () => undefined },
     remote: { identity: { read: async () => undefined } },
-    subscribeEvents: (callback: (event: DiagnosticEvent) => void) => {
-      listener = callback;
-      return () => undefined;
+    events: {
+      subscribe: (callback: (event: DiagnosticEvent) => void) => {
+        listener = callback;
+        return () => undefined;
+      },
     },
   } as unknown as Runner;
   return { runner, emit: (event) => listener?.(event) };

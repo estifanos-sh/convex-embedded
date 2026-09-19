@@ -1,11 +1,7 @@
 import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual:convex-embedded";
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
-import {
-  createEmbeddedAuthState,
-  EmbeddedClient,
-  validateLoadedSetupIdentity,
-} from "../runtime/client";
+import { EmbeddedClient, validateLoadedSetupIdentity } from "../runtime/client";
 import { localGraphHash, localReferenceName } from "../local/internal";
 import { openExpoStore } from "./store";
 
@@ -64,7 +60,6 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
       throw new Error("Convex Embedded Expo database path must be a non-empty string.");
     }
     super({
-      authState: createEmbeddedAuthState(),
       hosted:
         options.url === undefined
           ? undefined
@@ -83,15 +78,6 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
           manifest: embeddedManifest,
           moduleGraphHash: embeddedIdentity.moduleGraphHash,
           modules,
-          remote:
-            options.url === undefined
-              ? undefined
-              : {
-                  url: options.url,
-                  convexClientHeader: options.convexClientHeader,
-                  operationTimeoutMs: options.operationTimeoutMs,
-                  receiveTimeoutMs: options.receiveTimeoutMs,
-                },
           storeSchema: embeddedSchema.runtimeStoreSchema,
           store: openExpoStore(path),
         };

@@ -65,11 +65,6 @@ export class NativeEmbeddedClient extends EmbeddedClient {
           localModules: local?.modules,
           localSetupIdentities: local?.setupIdentities,
           store: openArtifactStore(native.Store, options.path),
-          authState,
-          remote:
-            options.url === undefined
-              ? undefined
-              : { url: options.url, convexClientHeader: options.convexClientHeader },
         };
       },
     });

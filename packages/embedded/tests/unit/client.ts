@@ -1,9 +1,9 @@
-import { createEventRunner, emptyRemoteTick } from "../testkit/runtime";
+import { createEventRunner, emptyRemoteTick, HOSTED, prebuiltClient } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 import { makeFunctionReference } from "convex/server";
 
 import { EMBEDDED_ERROR_CODES, EmbeddedError, isEmbeddedError } from "../../src/lib/error";
-import { EmbeddedClient } from "../../src/runtime/client";
+import { EmbeddedClient, type EmbeddedRuntimeStart } from "../../src/runtime/client";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import {
   ConvexEmbeddedClient,
@@ -39,7 +39,7 @@ test("mutation replica identity requires cryptographic entropy", () => {
   ]) {
     vi.stubGlobal("crypto", crypto);
     try {
-      expect(() => new EmbeddedClient({ runner: createEventRunner().runner })).toThrow();
+      expect(() => prebuiltClient({ runner: createEventRunner().runner })).toThrow();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -50,22 +50,23 @@ function lifecycleWorker(): WorkerRunner {
   return {
     close: async () => undefined,
     devtools: async () => undefined,
-    handleUpload: async () => ({ storageId: "upload" }),
+    upload: async () => ({ storageId: "upload" }),
     identity: { read: async () => undefined, write: async () => undefined },
     invalidate: () => undefined,
-    onUpdate: () => () => undefined,
+    watch: () => () => undefined,
     remote: {
       identity: { read: async () => undefined },
       network: { write: async () => undefined },
       scope: { write: async () => undefined },
     },
-    rerunResults: () => undefined,
+    rerun: () => undefined,
     route: async () => ({ execution: "local" }),
-    runAction: async () => undefined,
-    runMutation: async () => undefined,
-    runQuery: async () => undefined,
+    action: async () => undefined,
+    mutation: async () => undefined,
+    query: async () => undefined,
+    local: { configured: false },
     storage: { owner: { write: async () => undefined } },
-    subscribeEvents: () => () => undefined,
+    events: { subscribe: () => () => undefined },
   } as unknown as WorkerRunner;
 }
 
@@ -82,7 +83,7 @@ function identity(storageId: string): RuntimeIdentity {
 
 async function remoteClient() {
   const { runner, emit } = createEventRunner();
-  const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
+  const client = prebuiltClient({ runner }, { hosted: HOSTED });
   await new Promise((resolve) => setTimeout(resolve, 0));
   return { client, emit };
 }
@@ -163,7 +164,7 @@ describe("browser page lifecycle", () => {
     const opened: WorkerRunner[] = [];
     const makeRunner = (): WorkerRunner => {
       const runner = Object.assign(lifecycleWorker(), {
-        onUpdate: (
+        watch: (
           _ref: unknown,
           _args: unknown,
           callback: (value: unknown) => void,
@@ -193,7 +194,7 @@ describe("browser page lifecycle", () => {
     });
     const values: unknown[] = [];
     const errors: unknown[] = [];
-    const stop = runtime.onUpdate(
+    const stop = runtime.watch(
       "documents:read" as never,
       {},
       (value) => values.push(value),
@@ -220,9 +221,11 @@ describe("browser page lifecycle", () => {
     let emit: ((event: EmbeddedEvent) => void) | undefined;
     let opened = 0;
     const runner = Object.assign(lifecycleWorker(), {
-      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-        emit = listener;
-        return () => undefined;
+      events: {
+        subscribe: (listener: (event: EmbeddedEvent) => void) => {
+          emit = listener;
+          return () => undefined;
+        },
       },
     }) as WorkerRunner;
     const runtime = new BrowserLifecycleRunner(() => {
@@ -234,7 +237,7 @@ describe("browser page lifecycle", () => {
       };
     });
     const events: EmbeddedEvent[] = [];
-    runtime.subscribeEvents((event) => events.push(event));
+    runtime.events.subscribe((event) => events.push(event));
 
     emit?.({
       at: 1,
@@ -253,9 +256,11 @@ describe("browser page lifecycle", () => {
     let emit: ((event: EmbeddedEvent) => void) | undefined;
     let terminated = 0;
     const runner = Object.assign(lifecycleWorker(), {
-      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-        emit = listener;
-        return () => undefined;
+      events: {
+        subscribe: (listener: (event: EmbeddedEvent) => void) => {
+          emit = listener;
+          return () => undefined;
+        },
       },
     }) as WorkerRunner;
     const runtime = new BrowserLifecycleRunner(() => ({
@@ -273,11 +278,11 @@ describe("browser page lifecycle", () => {
     runtime.suspend();
 
     expect(terminated).toBe(0);
-    await expect(runtime.runQuery("documents:read" as never)).rejects.toThrow(
+    await expect(runtime.query("documents:read" as never)).rejects.toThrow(
       "browser runtime is suspended",
     );
     await runtime.resume();
-    await expect(runtime.runQuery("documents:read" as never)).resolves.toBeUndefined();
+    await expect(runtime.query("documents:read" as never)).resolves.toBeUndefined();
     expect(network).toHaveBeenCalledTimes(2);
     expect(terminated).toBe(0);
     await runtime.close();
@@ -285,15 +290,16 @@ describe("browser page lifecycle", () => {
 
   test("refuses a suspended and a closed facade under registered error codes", async () => {
     const runner = {
+      local: { configured: false },
       close: async () => undefined,
-      onUpdate: () => () => undefined,
+      watch: () => () => undefined,
       remote: {
         identity: { read: async () => undefined },
         network: { write: async () => undefined },
         scope: { write: async () => undefined },
       },
-      runQuery: async () => undefined,
-      subscribeEvents: () => () => undefined,
+      query: async () => undefined,
+      events: { subscribe: () => () => undefined },
     } as unknown as WorkerRunner;
     const runtime = new BrowserLifecycleRunner(() => ({
       close: () => undefined,
@@ -303,7 +309,7 @@ describe("browser page lifecycle", () => {
 
     runtime.suspend();
     const suspended: unknown = await runtime
-      .runQuery("documents:read" as never)
+      .query("documents:read" as never)
       .catch((error: unknown) => error);
     expect(isEmbeddedError(suspended)).toBe(true);
     expect((suspended as EmbeddedError).code).toBe("EMBEDDED_RUNTIME");
@@ -311,7 +317,7 @@ describe("browser page lifecycle", () => {
 
     await runtime.close();
     const closed: unknown = await runtime
-      .runQuery("documents:read" as never)
+      .query("documents:read" as never)
       .catch((error: unknown) => error);
     expect(isEmbeddedError(closed, "EMBEDDED_CLOSED")).toBe(true);
   });
@@ -755,116 +761,48 @@ describe("browser network lifecycle", () => {
 });
 
 describe("connection invariants", () => {
-  test("observes an eager remote frame before its runner resolves without double subscribing", async () => {
-    let resolveRunner: (runner: Runner) => void = () => undefined;
-    const pendingRunner = new Promise<Runner>((resolve) => {
-      resolveRunner = resolve;
-    });
-    let eventSubscriptions = 0;
-    let settlementSubscriptions = 0;
-    let emit: ((event: EmbeddedEvent) => void) | undefined;
-    const runner = {
-      identity: { read: async () => undefined, write: async () => undefined },
-      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-        eventSubscriptions += 1;
-        emit = listener;
-        return () => {
-          emit = undefined;
-        };
-      },
-      subscribeRemoteSettlements: () => {
-        settlementSubscriptions += 1;
-        return () => undefined;
-      },
-    } as unknown as Runner;
-    const client = new EmbeddedClient({
-      eagerRunner: runner,
-      remoteConfigured: true,
-      runner: pendingRunner,
-    });
-    try {
-      expect(eventSubscriptions).toBe(1);
-      expect(settlementSubscriptions).toBe(1);
-
-      emit?.({
-        at: 1,
-        attempt: 1,
-        generation: 1,
-        incarnation: "first-owner",
-        leaderFence: "1",
-        sequence: 1,
-        status: "offline",
-        type: "remote",
-      });
-      expect(client.connectionState().replication).toEqual({ status: "offline" });
-
-      resolveRunner(runner);
-      await client.open();
-      expect(eventSubscriptions).toBe(1);
-      expect(settlementSubscriptions).toBe(1);
-    } finally {
-      await client.close();
-    }
-  });
-
-  test("releases eager runner ownership when initialization rejects", async () => {
-    let eventStops = 0;
-    let settlementStops = 0;
-    let closes = 0;
+  test("releases runner ownership when adoption rejects", async () => {
     const cleanup: string[] = [];
-    const eagerRunner = {
-      subscribeEvents: () => () => {
-        eventStops += 1;
-        cleanup.push("events");
+    const runner = {
+      local: { configured: false },
+      identity: {
+        read: async () => {
+          throw new Error("identity partition unavailable");
+        },
       },
-      subscribeRemoteSettlements: () => () => {
-        settlementStops += 1;
-        cleanup.push("settlements");
-      },
+      events: { subscribe: () => () => cleanup.push("events") },
+      settlements: { subscribe: () => () => cleanup.push("settlements") },
     } as unknown as Runner;
-    const client = new EmbeddedClient({
-      close: async () => {
-        closes += 1;
-        cleanup.push("owner");
-      },
-      eagerRunner,
-      remoteConfigured: true,
-      runner: Promise.reject(new Error("runner initialization failed")),
-    });
+    const client = prebuiltClient(
+      { close: async () => void cleanup.push("owner"), runner },
+      { hosted: HOSTED },
+    );
     try {
-      await expect(client.open()).rejects.toThrow("runner initialization failed");
-      expect(eventStops).toBe(1);
-      expect(settlementStops).toBe(1);
-      expect(closes).toBe(1);
+      await expect(client.open()).rejects.toThrow("identity partition unavailable");
       expect(cleanup).toEqual(["events", "settlements", "owner"]);
       expect(client.connectionState().local.status).toBe("failed");
 
       await client.close();
-      expect(eventStops).toBe(1);
-      expect(settlementStops).toBe(1);
-      expect(closes).toBe(1);
+      expect(cleanup).toEqual(["events", "settlements", "owner"]);
     } finally {
       await client.close();
     }
   });
 
   test("closes a pending prebuilt runner after it resolves", async () => {
-    let resolveRunner: (runner: Runner) => void = () => undefined;
-    const pendingRunner = new Promise<Runner>((resolve) => {
-      resolveRunner = resolve;
+    let resolveStart: (start: EmbeddedRuntimeStart) => void = () => undefined;
+    const pendingStart = new Promise<EmbeddedRuntimeStart>((resolve) => {
+      resolveStart = resolve;
     });
     const cleanup: string[] = [];
     const runner = {
-      subscribeEvents: () => () => cleanup.push("events"),
-      subscribeRemoteSettlements: () => () => cleanup.push("settlements"),
+      local: { configured: false },
+      identity: { read: async () => undefined, write: async () => undefined },
+      events: { subscribe: () => () => cleanup.push("events") },
+      settlements: { subscribe: () => () => cleanup.push("settlements") },
     } as unknown as Runner;
-    const client = new EmbeddedClient({
-      close: () => {
-        cleanup.push("owner");
-      },
-      eagerRunner: runner,
-      runner: pendingRunner,
-    });
+    const client = prebuiltClient(pendingStart);
+    await Promise.resolve();
     const closing = client.close();
     let closed = false;
     void closing.then(() => {
@@ -873,23 +811,24 @@ describe("connection invariants", () => {
     await Promise.resolve();
     expect(closed).toBe(false);
 
-    resolveRunner(runner);
+    resolveStart({ close: () => void cleanup.push("owner"), runner });
     await closing;
     expect(cleanup).toEqual(["events", "settlements", "owner"]);
   });
 
   test("local mutations do not allocate replication metadata", async () => {
-    let runOptions: Parameters<Runner["runMutation"]>[2];
+    let runOptions: Parameters<Runner["mutation"]>[2];
     const runner = {
+      local: { configured: false },
       identity: { read: async () => undefined, write: async () => undefined },
       route: async () => ({ execution: "local", placement: "local" }),
-      runMutation: async (_ref: unknown, _args: unknown, options: typeof runOptions) => {
+      mutation: async (_ref: unknown, _args: unknown, options: typeof runOptions) => {
         runOptions = options;
         return "saved";
       },
-      subscribeEvents: () => () => undefined,
+      events: { subscribe: () => () => undefined },
     } as unknown as Runner;
-    const client = new EmbeddedClient({ eagerRunner: runner, runner });
+    const client = prebuiltClient({ runner });
     try {
       const mutation = makeFunctionReference<"mutation", Record<string, never>, string>(
         "preferences:save",
@@ -911,19 +850,21 @@ describe("connection invariants", () => {
   test("does not retain upload diagnostics unless the private devtools bridge observes", async () => {
     let uploads = 0;
     const runner = {
-      handleUpload: async () => {
+      local: { configured: false },
+      upload: async () => {
         uploads += 1;
         return { storageId: `upload-${uploads}` };
       },
       identity: { read: async () => undefined, write: async () => undefined },
-      subscribeEvents: () => () => undefined,
+      events: { subscribe: () => () => undefined },
     } as unknown as Runner;
     class TestClient extends EmbeddedClient {
-      upload(url: string, blob: Blob): Promise<{ storageId: string }> {
-        return this.handleUploadUrl(url, blob);
+      override upload(url: string, blob: Blob): Promise<{ storageId: string }> {
+        return super.upload(url, blob);
       }
     }
-    const client = new TestClient({ eagerRunner: runner, runner });
+    const client = new TestClient({ start: async () => ({ runner }) });
+    void client.open();
     const blob = new Blob(["upload"], { type: "text/plain" });
     try {
       await expect(client.upload("/upload/one", blob)).resolves.toEqual({ storageId: "upload-1" });
@@ -1044,7 +985,7 @@ describe("connection invariants", () => {
 
   test("a permanent pull diagnostic survives reconnect events until a snapshot succeeds", async () => {
     const { runner, emit } = createEventRunner();
-    const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
+    const client = prebuiltClient({ runner }, { hosted: HOSTED });
     const tick = {
       changedTables: [],
       pending: {
@@ -1210,7 +1151,7 @@ describe("connection invariants", () => {
 
   test("publishes only changed nested connection snapshots and closes terminally", async () => {
     const { runner, emit } = createEventRunner();
-    const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
+    const client = prebuiltClient({ runner }, { hosted: HOSTED });
     const states: unknown[] = [];
     const reported: unknown[] = [];
     const reportError = globalThis.reportError;
@@ -1224,7 +1165,7 @@ describe("connection invariants", () => {
       emit?.({ at: 0, attempt: 0, status: "connected", type: "remote" });
       const lateStates: unknown[] = [];
       const stopLate = client.subscribeToConnectionState((state) => lateStates.push(state));
-      await Promise.resolve();
+      await client.open();
       expect(lateStates).toEqual([]);
       stopLate();
 
@@ -1315,12 +1256,13 @@ describe("connection invariants", () => {
 
   test("delivers terminal settlements only from the durable settlement vector", async () => {
     const runner = {
+      local: { configured: false },
       identity: { read: async () => undefined, write: async () => undefined },
       invalidate: () => undefined,
-      rerunResults: () => undefined,
-      subscribeEvents: () => () => undefined,
+      rerun: () => undefined,
+      events: { subscribe: () => () => undefined },
     } as unknown as Runner;
-    const client = new EmbeddedClient({ eagerRunner: runner, runner });
+    const client = prebuiltClient({ runner });
     const settlements: unknown[] = [];
     const late: unknown[] = [];
     const diagnostics: EmbeddedEvent[] = [];
@@ -1331,7 +1273,7 @@ describe("connection invariants", () => {
       diagnostics.push(event),
     );
     try {
-      await Promise.resolve();
+      await client.open();
       const process = (
         client as unknown as {
           processRemoteTick(tick: RemoteTick, runner: Runner): void;
@@ -1432,26 +1374,31 @@ describe("connection invariants", () => {
         ) => void)
       | undefined;
     const runner = {
+      local: { configured: false },
       identity: { read: async () => undefined, write: async () => undefined },
-      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-        emitEvent = listener;
-        return () => {
-          emitEvent = undefined;
-        };
+      events: {
+        subscribe: (listener: (event: EmbeddedEvent) => void) => {
+          emitEvent = listener;
+          return () => {
+            emitEvent = undefined;
+          };
+        },
       },
-      subscribeRemoteSettlements: (
-        listener: (
-          event: Extract<EmbeddedEvent, { type: "remote" }>,
-          settlements: readonly RemoteMutationSettlement[],
-        ) => void,
-      ) => {
-        emitSettlements = listener;
-        return () => {
-          emitSettlements = undefined;
-        };
+      settlements: {
+        subscribe: (
+          listener: (
+            event: Extract<EmbeddedEvent, { type: "remote" }>,
+            settlements: readonly RemoteMutationSettlement[],
+          ) => void,
+        ) => {
+          emitSettlements = listener;
+          return () => {
+            emitSettlements = undefined;
+          };
+        },
       },
     } as unknown as Runner;
-    const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
+    const client = prebuiltClient({ runner }, { hosted: HOSTED });
     const settlements: unknown[] = [];
     const statesAtSettlement: unknown[] = [];
     const diagnostics: EmbeddedEvent[] = [];
@@ -1529,22 +1476,27 @@ describe("connection invariants", () => {
         ) => void)
       | undefined;
     const runner = {
+      local: { configured: false },
       identity: { read: async () => undefined, write: async () => undefined },
-      subscribeEvents: (listener: (event: EmbeddedEvent) => void) => {
-        emitEvent = listener;
-        return () => undefined;
+      events: {
+        subscribe: (listener: (event: EmbeddedEvent) => void) => {
+          emitEvent = listener;
+          return () => undefined;
+        },
       },
-      subscribeRemoteSettlements: (
-        listener: (
-          event: Extract<EmbeddedEvent, { type: "remote" }>,
-          settlements: readonly RemoteMutationSettlement[],
-        ) => void,
-      ) => {
-        emitSettlements = listener;
-        return () => undefined;
+      settlements: {
+        subscribe: (
+          listener: (
+            event: Extract<EmbeddedEvent, { type: "remote" }>,
+            settlements: readonly RemoteMutationSettlement[],
+          ) => void,
+        ) => {
+          emitSettlements = listener;
+          return () => undefined;
+        },
       },
     } as unknown as Runner;
-    const client = new EmbeddedClient({ eagerRunner: runner, remoteConfigured: true, runner });
+    const client = prebuiltClient({ runner }, { hosted: HOSTED });
     const settlements: unknown[] = [];
     const diagnostics: EmbeddedEvent[] = [];
     const stopSettlements = client.subscribeToMutationSettlements((settlement) =>
@@ -1554,7 +1506,7 @@ describe("connection invariants", () => {
       diagnostics.push(event),
     );
     try {
-      await Promise.resolve();
+      await client.open();
       const term9 = {
         at: 1,
         attempt: 1,

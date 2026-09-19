@@ -163,9 +163,9 @@ describe("device-only function modules", () => {
       execution: "local",
       placement: "local",
     });
-    await runner.runMutation(module.setCompact, { compact: true });
-    await expect(runner.runQuery(module.readCompact, {})).resolves.toEqual([true]);
-    await expect(runner.runQuery("local/sync/drafts:readCompact", {})).resolves.toEqual([true]);
+    await runner.mutation(module.setCompact, { compact: true });
+    await expect(runner.query(module.readCompact, {})).resolves.toEqual([true]);
+    await expect(runner.query("local/sync/drafts:readCompact", {})).resolves.toEqual([true]);
   });
 
   test("ignores non-registration exports", async () => {
@@ -178,9 +178,9 @@ describe("device-only function modules", () => {
     expect((module.helper as unknown as Record<string, unknown>).__embeddedLocalReference).toBe(
       undefined,
     );
-    await runner.runMutation(module.setCompact, { compact: true });
-    await expect(runner.runQuery(module.readCompact, {})).resolves.toEqual([true]);
-    await expect(runner.runQuery("local/sync/drafts:label", {})).rejects.toThrow(
+    await runner.mutation(module.setCompact, { compact: true });
+    await expect(runner.query(module.readCompact, {})).resolves.toEqual([true]);
+    await expect(runner.query("local/sync/drafts:label", {})).rejects.toThrow(
       "local/sync/drafts:label is not registered under the configured local directories.",
     );
   });
@@ -204,7 +204,7 @@ describe("device-only function modules", () => {
       },
     });
 
-    await runner.localReady;
+    await runner.local.ready;
     expect(started.size).toBe(2);
     await expect(runner.route("local/sync/notes:readCompact", {}, "query")).resolves.toEqual({
       execution: "local",
@@ -219,7 +219,7 @@ describe("device-only function modules", () => {
       },
     });
 
-    await expect(runner.localReady).rejects.toThrow("drafts module failed to load");
+    await expect(runner.local.ready).rejects.toThrow("drafts module failed to load");
   });
 
   test("refuses an internal registration at the app surface and allows it from a local caller", async () => {
@@ -229,12 +229,12 @@ describe("device-only function modules", () => {
     await expect(runner.route(module.clear, {}, "mutation")).rejects.toThrow(
       "Internal local functions are only callable from other local functions.",
     );
-    await expect(runner.runMutation(module.clear, {})).rejects.toThrow(
+    await expect(runner.mutation(module.clear, {})).rejects.toThrow(
       "Internal local functions are only callable from other local functions.",
     );
-    await runner.runMutation(module.setCompact, { compact: true });
-    await runner.runMutation(module.reset, {});
-    await expect(runner.runQuery(module.readCompact, {})).resolves.toEqual([]);
+    await runner.mutation(module.setCompact, { compact: true });
+    await runner.mutation(module.reset, {});
+    await expect(runner.query(module.readCompact, {})).resolves.toEqual([]);
   });
 
   test("limits the setup ledger to device table records", async () => {
@@ -251,8 +251,8 @@ describe("device-only function modules", () => {
       mode: "setup",
     });
 
-    await runner.localReady;
-    await expect(runner.runAction(setup, {}, { allowInternal: true })).rejects.toThrow(
+    await runner.local.ready;
+    await expect(runner.action(setup, {}, { allowInternal: true })).rejects.toThrow(
       "ctx.ledger only permits device table records.",
     );
   });
@@ -270,8 +270,8 @@ describe("device-only function modules", () => {
       localModules: { "local/action": () => Promise.resolve({ action }) },
     });
 
-    await runner.localReady;
-    await expect(runner.runAction(action, {}, { allowInternal: true })).rejects.toThrow(
+    await runner.local.ready;
+    await expect(runner.action(action, {}, { allowInternal: true })).rejects.toThrow(
       "ctx.ledger is available only while client.open(setup) is running.",
     );
   });
@@ -289,10 +289,10 @@ describe("device-only function modules", () => {
     };
     const runner = await localRunner({ "local/sync/files": () => Promise.resolve(module) });
 
-    await expect(runner.runQuery(module.read, {})).rejects.toThrow(
+    await expect(runner.query(module.read, {})).rejects.toThrow(
       "Local functions cannot access file storage.",
     );
-    await expect(runner.runMutation(module.write, {})).rejects.toThrow(
+    await expect(runner.mutation(module.write, {})).rejects.toThrow(
       "Local functions cannot access file storage.",
     );
   });
@@ -372,9 +372,9 @@ describe("device-only function modules", () => {
       const runner = createRunner({}, store, deviceStoreSchema, {
         localModules: { "local/identity": () => Promise.resolve(module) },
       });
-      await runner.localReady;
+      await runner.local.ready;
 
-      const mutation = runner.runMutation(module.clearExpanded, { documentId });
+      const mutation = runner.mutation(module.clearExpanded, { documentId });
       await started;
       const switched =
         source === "local"
@@ -405,12 +405,12 @@ describe("device overlay reactivity", () => {
   test("reruns a watching local query when a local mutation patches an overlay field", async () => {
     const module = viewModule();
     const runner = await localRunner({ "local/view": () => Promise.resolve(module) });
-    const documentId = (await runner.runMutation("docs:seed", { title: "wire" })) as string;
+    const documentId = (await runner.mutation("docs:seed", { title: "wire" })) as string;
     const updates: string[][] = [];
-    const off = runner.onUpdate(module.expanded, {}, (value) => updates.push(value as string[]));
+    const off = runner.watch(module.expanded, {}, (value) => updates.push(value as string[]));
     expect(await nextUpdate(updates, 0)).toEqual([]);
 
-    await runner.runMutation(module.toggleExpanded, { documentId });
+    await runner.mutation(module.toggleExpanded, { documentId });
 
     expect(await nextUpdate(updates, 1)).toEqual([documentId]);
     off();
@@ -419,12 +419,12 @@ describe("device overlay reactivity", () => {
   test("reruns the overlay watcher when the same batch also writes a device row", async () => {
     const module = viewModule();
     const runner = await localRunner({ "local/view": () => Promise.resolve(module) });
-    const documentId = (await runner.runMutation("docs:seed", { title: "wire" })) as string;
+    const documentId = (await runner.mutation("docs:seed", { title: "wire" })) as string;
     const updates: string[][] = [];
-    const off = runner.onUpdate(module.expanded, {}, (value) => updates.push(value as string[]));
+    const off = runner.watch(module.expanded, {}, (value) => updates.push(value as string[]));
     expect(await nextUpdate(updates, 0)).toEqual([]);
 
-    await runner.runMutation(module.expandWithPreference, { compact: true, documentId });
+    await runner.mutation(module.expandWithPreference, { compact: true, documentId });
 
     expect(await nextUpdate(updates, 1)).toEqual([documentId]);
     off();
@@ -528,7 +528,7 @@ async function deviceStore(): Promise<RuntimeStorageWriter> {
 
 async function localRunner(localModules: LocalModuleMap): Promise<Runner> {
   const runner = createRunner({ docs }, await deviceStore(), deviceStoreSchema, { localModules });
-  await runner.localReady;
+  await runner.local.ready;
   return runner;
 }
 

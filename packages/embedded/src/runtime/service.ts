@@ -5,9 +5,9 @@ import type { FunctionReference } from "./functions";
 
 export interface RuntimeCalls {
   kind(ref: FunctionReference): Promise<ScheduledFunctionKind>;
-  runAction?(ref: FunctionReference, args?: Record<string, unknown>): Promise<unknown>;
-  runMutation(ref: FunctionReference, args?: Record<string, unknown>): Promise<unknown>;
-  runQuery(ref: FunctionReference, args?: Record<string, unknown>): Promise<unknown>;
+  action?(ref: FunctionReference, args?: Record<string, unknown>): Promise<unknown>;
+  mutation(ref: FunctionReference, args?: Record<string, unknown>): Promise<unknown>;
+  query(ref: FunctionReference, args?: Record<string, unknown>): Promise<unknown>;
 }
 
 /**

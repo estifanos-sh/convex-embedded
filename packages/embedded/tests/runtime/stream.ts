@@ -163,17 +163,17 @@ describe("streaming query engine", () => {
     countedListRuns = 0;
     const first: unknown[] = [];
     const second: unknown[] = [];
-    const offFirst = r.onUpdate("items:countedList", {}, (value) => first.push(value));
-    const offSecond = r.onUpdate("items:countedList", {}, (value) => second.push(value));
+    const offFirst = r.watch("items:countedList", {}, (value) => first.push(value));
+    const offSecond = r.watch("items:countedList", {}, (value) => second.push(value));
     await waitUntil(() => first.length >= 1 && second.length >= 1);
     expect(countedListRuns).toBe(1);
 
-    await r.runMutation("items:seed", { rows: [{ flag: "x", n: 1 }] });
+    await r.mutation("items:seed", { rows: [{ flag: "x", n: 1 }] });
     await waitUntil(() => first.length >= 2 && second.length >= 2);
     expect(countedListRuns).toBe(2);
 
     offFirst();
-    await r.runMutation("items:seed", { rows: [{ flag: "y", n: 2 }] });
+    await r.mutation("items:seed", { rows: [{ flag: "y", n: 2 }] });
     await waitUntil(() => second.length >= 3);
     expect(first.length).toBe(2);
     offSecond();
@@ -185,8 +185,8 @@ describe("streaming query engine", () => {
       ...Array.from({ length: 30 }, (_, i) => ({ n: i })),
       ...Array.from({ length: 5 }, (_, i) => ({ flag: null, n: 100 + i })),
     ];
-    await r.runMutation("items:seed", { rows });
-    const taken = (await r.runQuery("items:takeNullFlags", { count: 3 })) as { n: number }[];
+    await r.mutation("items:seed", { rows });
+    const taken = (await r.query("items:takeNullFlags", { count: 3 })) as { n: number }[];
     expect(taken.map((doc) => doc.n)).toEqual([100, 101, 102]);
   });
 
@@ -195,31 +195,31 @@ describe("streaming query engine", () => {
     const rows = Array.from({ length: 10 }, (_, i) =>
       i % 2 === 0 ? { n: i } : { flag: null as null, n: i },
     );
-    await r.runMutation("items:seed", { rows });
-    const all = (await r.runQuery("items:byFlag", {})) as { flag?: null; n: number }[];
+    await r.mutation("items:seed", { rows });
+    const all = (await r.query("items:byFlag", {})) as { flag?: null; n: number }[];
     expect(all.map((doc) => doc.n)).toEqual([0, 2, 4, 6, 8, 1, 3, 5, 7, 9]);
   });
 
   test("paginates with stable keyset cursors and a terminal isDone page", async () => {
     const r = await runner("stream_paginate.db");
-    await r.runMutation("items:seed", {
+    await r.mutation("items:seed", {
       rows: Array.from({ length: 5 }, (_, i) => ({ flag: `f${i}`, n: i })),
     });
 
-    const page1 = (await r.runQuery("items:paginateByFlag", {
+    const page1 = (await r.query("items:paginateByFlag", {
       cursor: null,
       numItems: 2,
     })) as { continueCursor: string; isDone: boolean; page: { n: number }[] };
     expect(page1.page.map((doc) => doc.n)).toEqual([0, 1]);
     expect(page1.isDone).toBe(false);
 
-    const page2 = (await r.runQuery("items:paginateByFlag", {
+    const page2 = (await r.query("items:paginateByFlag", {
       cursor: page1.continueCursor,
       numItems: 2,
     })) as typeof page1;
     expect(page2.page.map((doc) => doc.n)).toEqual([2, 3]);
 
-    const page3 = (await r.runQuery("items:paginateByFlag", {
+    const page3 = (await r.query("items:paginateByFlag", {
       cursor: page2.continueCursor,
       numItems: 2,
     })) as typeof page1;
@@ -227,17 +227,17 @@ describe("streaming query engine", () => {
     expect(page3.isDone).toBe(true);
     expect(page3.continueCursor).toEqual(expect.any(String));
 
-    const done = (await r.runQuery("items:paginateByFlag", {
+    const done = (await r.query("items:paginateByFlag", {
       cursor: page3.continueCursor,
       numItems: 2,
     })) as typeof page1;
     expect(done.page).toEqual([]);
     expect(done.isDone).toBe(true);
-    await expect(r.runQuery("items:paginateByFlag", { cursor: "2", numItems: 2 })).rejects.toThrow(
+    await expect(r.query("items:paginateByFlag", { cursor: "2", numItems: 2 })).rejects.toThrow(
       "invalid pagination cursor",
     );
 
-    const window = (await r.runQuery("items:paginateByFlag", {
+    const window = (await r.query("items:paginateByFlag", {
       cursor: page1.continueCursor,
       endCursor: page2.continueCursor,
       numItems: 99,
@@ -249,24 +249,24 @@ describe("streaming query engine", () => {
 
   test("predicate count matches collect through the stream", async () => {
     const r = await runner("stream_count.db");
-    await r.runMutation("items:seed", {
+    await r.mutation("items:seed", {
       rows: Array.from({ length: 20 }, (_, i) => ({ flag: `f${i}`, n: i * 10 })),
     });
-    const count = (await r.runQuery("items:countBig", {})) as number;
-    const collected = (await r.runQuery("items:collectBig", {})) as unknown[];
+    const count = (await r.query("items:countBig", {})) as number;
+    const collected = (await r.query("items:collectBig", {})) as unknown[];
     expect(count).toBe(collected.length);
     expect(count).toBe(10);
   });
 
   test("count inside a mutation sees staged writes", async () => {
     const r = await runner("stream_overlay_count.db");
-    await r.runMutation("items:seed", {
+    await r.mutation("items:seed", {
       rows: [
         { flag: "a", n: 50 },
         { flag: "b", n: 150 },
       ],
     });
-    const counts = (await r.runMutation("items:countDuringMutation", {})) as {
+    const counts = (await r.mutation("items:countDuringMutation", {})) as {
       all: number;
       filtered: number;
     };
@@ -279,9 +279,9 @@ describe("streaming query engine", () => {
   // into the whole index and admit the row whose field is absent.
   test("an undefined range endpoint excludes the absent row from both collect and count", async () => {
     const r = await runner("stream_gt_undefined.db");
-    await r.runMutation("ranged:seed", {});
-    const rows = (await r.runQuery("ranged:aboveUndefined", {})) as { label: string }[];
-    const count = await r.runQuery("ranged:countAboveUndefined", {});
+    await r.mutation("ranged:seed", {});
+    const rows = (await r.query("ranged:aboveUndefined", {})) as { label: string }[];
+    const count = await r.query("ranged:countAboveUndefined", {});
     expect({ count, labels: rows.map((doc) => doc.label) }).toEqual({
       count: 2,
       labels: ["null", "one"],
@@ -290,15 +290,15 @@ describe("streaming query engine", () => {
 
   test("mutating a doc returned from a staged read does not corrupt the commit", async () => {
     const r = await runner("stream_alias.db");
-    const id = (await r.runMutation("items:mutateReadAlias", {})) as string;
-    expect(await r.runQuery("items:readN", { id })).toBe(1);
+    const id = (await r.mutation("items:mutateReadAlias", {})) as string;
+    expect(await r.query("items:readN", { id })).toBe(1);
   });
 
   test("mutating a doc returned from a stored query does not corrupt cached storage", async () => {
     const r = await runner("stream_stored_alias.db");
-    await r.runMutation("items:seed", { rows: [{ flag: "committed-alias", n: 1 }] });
-    const id = (await r.runMutation("items:mutateStoredQueryAlias", {})) as string;
-    expect(await r.runQuery("items:readN", { id })).toBe(1);
+    await r.mutation("items:seed", { rows: [{ flag: "committed-alias", n: 1 }] });
+    const id = (await r.mutation("items:mutateStoredQueryAlias", {})) as string;
+    expect(await r.query("items:readN", { id })).toBe(1);
   });
 });
 

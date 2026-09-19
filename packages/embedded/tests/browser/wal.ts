@@ -42,7 +42,7 @@ async function run(storageId: string): Promise<WalResult> {
   let rowsBefore = 0;
   try {
     for (let index = 0; index < ROW_COUNT; index += 1) {
-      await state.runner.runMutation(createDocument, {});
+      await state.runner.mutation(createDocument, {});
     }
     rowsBefore = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
     walBefore = walSize(state.opfs, storagePath);

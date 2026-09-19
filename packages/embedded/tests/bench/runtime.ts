@@ -54,12 +54,12 @@ interface ColdScenario {
 const scenarios: ColdScenario[] = [
   {
     name: "query.get.cache_miss",
-    run: (harness) => harness.runner.runQuery(runtimeBenchRevs.get, { id: harness.ids[0] }),
+    run: (harness) => harness.runner.query(runtimeBenchRevs.get, { id: harness.ids[0] }),
   },
   ...[20, 100, 1_000].map((limit) => ({
     name: `query.index.take${limit}.cache_miss`,
     run: (harness: RuntimeBenchHarness) =>
-      harness.runner.runQuery(runtimeBenchRevs.listByChannel, {
+      harness.runner.query(runtimeBenchRevs.listByChannel, {
         channel: harness.channel,
         limit,
       }),
@@ -67,7 +67,7 @@ const scenarios: ColdScenario[] = [
   {
     name: "query.index.count.cache_miss",
     run: (harness) =>
-      harness.runner.runQuery(runtimeBenchRevs.countByChannel, { channel: harness.channel }),
+      harness.runner.query(runtimeBenchRevs.countByChannel, { channel: harness.channel }),
   },
 ];
 
