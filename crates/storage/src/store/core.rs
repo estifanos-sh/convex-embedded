@@ -34,15 +34,65 @@ impl From<&MutableKey> for String {
     }
 }
 
+/// Refuses a store whose bootstrap layout is missing, corrupt, or not the current one, and
+/// activates its generation on the driver otherwise.
+fn validate_layout(driver: &TursoDriver) -> Result<(), StorageError> {
+    let mut has_tables = false;
+    let mut has_bootstrap = false;
+    driver.run_rows(sql::bootstrap::LIST_TABLES, Vec::new(), |row| {
+        has_tables = true;
+        if text_ref_at(row, 0)? == sql::bootstrap::BOOTSTRAP {
+            has_bootstrap = true;
+        }
+        Ok(())
+    })?;
+    if has_tables && !has_bootstrap {
+        return Err(StorageError::IncompatibleStore(
+            "the store has no current bootstrap layout; the store was preserved".to_owned(),
+        ));
+    }
+    if !has_bootstrap {
+        return Ok(());
+    }
+    let active_contract = driver
+        .run_row(
+            sql::bootstrap::READ_BOOTSTRAP,
+            vec![text_value(sql::bootstrap::ACTIVE_CONTRACT_KEY)],
+            |row| {
+                let bytes = blob_at(row, 0)?;
+                serde_json::from_slice::<StoreContract>(&bytes).map_err(|error| {
+                    StorageError::IncompatibleStore(format!(
+                        "bootstrap active contract is corrupt: {error}; the store was preserved"
+                    ))
+                })
+            },
+        )?
+        .ok_or_else(|| {
+            StorageError::IncompatibleStore(
+                "bootstrap has no active contract; the store was preserved".to_owned(),
+            )
+        })?;
+    if !contract_matches_current_layout(&active_contract) {
+        return Err(StorageError::IncompatibleStore(
+            "the active contract does not match the current exact physical layout; the store was preserved"
+                .to_owned(),
+        ));
+    }
+    let generation = bootstrap_i64_read(driver, sql::bootstrap::ACTIVE_GENERATION_KEY)?
+        .ok_or_else(|| {
+            StorageError::IncompatibleStore(
+                "bootstrap has no active generation; the store was preserved".to_owned(),
+            )
+        })?;
+    driver.generation_write(generation);
+    Ok(())
+}
+
 impl EmbeddedStore {
     pub fn open(path: &str) -> Result<Self, StorageError> {
         Self::open_with_identity_key(path, "")
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "opening validates the physical layout before exposing the store"
-    )]
     pub fn open_with_identity_key(path: &str, identity_key: &str) -> Result<Self, StorageError> {
         let path_key = lock_key(path);
         let operation_lock = path_lock(path);
@@ -52,53 +102,7 @@ impl EmbeddedStore {
             let _guard = lock(&operation_lock);
             TursoDriver::open(path)?
         };
-        let mut has_tables = false;
-        let mut has_bootstrap = false;
-        driver.run_rows(sql::bootstrap::LIST_TABLES, Vec::new(), |row| {
-            has_tables = true;
-            if text_ref_at(row, 0)? == sql::bootstrap::BOOTSTRAP {
-                has_bootstrap = true;
-            }
-            Ok(())
-        })?;
-        if has_tables && !has_bootstrap {
-            return Err(StorageError::IncompatibleStore(
-                "the store has no current bootstrap layout; the store was preserved".to_owned(),
-            ));
-        }
-        if has_bootstrap {
-            let active_contract = driver
-                .run_row(
-                    sql::bootstrap::READ_BOOTSTRAP,
-                    vec![text_value(sql::bootstrap::ACTIVE_CONTRACT_KEY.to_owned())],
-                    |row| {
-                        let bytes = blob_at(row, 0)?;
-                        serde_json::from_slice::<StoreContract>(&bytes).map_err(|error| {
-                            StorageError::IncompatibleStore(format!(
-                                "bootstrap active contract is corrupt: {error}; the store was preserved"
-                            ))
-                        })
-                    },
-                )?
-                .ok_or_else(|| {
-                    StorageError::IncompatibleStore(
-                        "bootstrap has no active contract; the store was preserved".to_owned(),
-                    )
-                })?;
-            if !contract_matches_current_layout(&active_contract) {
-                return Err(StorageError::IncompatibleStore(
-                    "the active contract does not match the current exact physical layout; the store was preserved"
-                        .to_owned(),
-                ));
-            }
-            let generation = bootstrap_i64_read(&driver, sql::bootstrap::ACTIVE_GENERATION_KEY)?
-                .ok_or_else(|| {
-                    StorageError::IncompatibleStore(
-                        "bootstrap has no active generation; the store was preserved".to_owned(),
-                    )
-                })?;
-            driver.generation_write(generation);
-        }
+        validate_layout(&driver)?;
         Ok(Self {
             instance: NEXT_STORE_INSTANCE.fetch_add(1, Ordering::Relaxed),
             driver,

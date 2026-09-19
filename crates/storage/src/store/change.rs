@@ -212,10 +212,6 @@ impl EmbeddedStore {
         clippy::too_many_arguments,
         reason = "the durable page key and cursor position cross the storage boundary together"
     )]
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the cursor walk keeps each durable retention boundary in one state machine"
-    )]
     fn merge_change_steady_page_unlocked(
         &self,
         table: &str,
@@ -231,18 +227,7 @@ impl EmbeddedStore {
             return change_page_with_cursor(
                 Vec::new(),
                 cursor_scope,
-                &merge::change::ChangeCursor {
-                    version: u64::try_from(version).map_err(|_| {
-                        StorageError::Unsatisfiable("merge change version is invalid".to_owned())
-                    })?,
-                    phase: merge::change::ChangeCursorPhase::Steady {
-                        ordinal: u16::try_from(ordinal).map_err(|_| {
-                            StorageError::Unsatisfiable(
-                                "merge change ordinal exceeds its canonical bound".to_owned(),
-                            )
-                        })?,
-                    },
-                },
+                &steady_cursor(version, ordinal)?,
             );
         }
         let rows = self.merge_change_versions_read_unlocked(
@@ -258,24 +243,7 @@ impl EmbeddedStore {
             if row.version < version || row.epoch != manifest.epoch || row.kind != manifest.kind {
                 continue;
             }
-            let items: Vec<merge::change::ChangeItem> = serde_json::from_slice(&row.items_json)
-                .map_err(|error| {
-                    StorageError::Unsatisfiable(format!(
-                        "stored merge change items are invalid: {error}"
-                    ))
-                })?;
-            if items.len() != row.item_count || items.is_empty() {
-                return Err(StorageError::Unsatisfiable(
-                    "stored merge change item count is invalid".to_owned(),
-                ));
-            }
-            if row.reset
-                != (items.len() == 1 && matches!(items[0], merge::change::ChangeItem::Reset(_)))
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "stored merge change reset marker is invalid".to_owned(),
-                ));
-            }
+            let items = stored_change_items(&row)?;
             let start = if row.version == version { ordinal } else { 0 };
             if start > items.len() {
                 return Err(StorageError::Unsatisfiable(
@@ -289,20 +257,7 @@ impl EmbeddedStore {
                 return change_page_with_cursor(
                     page,
                     cursor_scope,
-                    &merge::change::ChangeCursor {
-                        version: u64::try_from(row.version).map_err(|_| {
-                            StorageError::Unsatisfiable(
-                                "merge change version is invalid".to_owned(),
-                            )
-                        })?,
-                        phase: merge::change::ChangeCursorPhase::Steady {
-                            ordinal: u16::try_from(next).map_err(|_| {
-                                StorageError::Unsatisfiable(
-                                    "merge change ordinal exceeds its canonical bound".to_owned(),
-                                )
-                            })?,
-                        },
-                    },
+                    &steady_cursor(row.version, next)?,
                 );
             }
             if page.len() == limit {
@@ -312,14 +267,7 @@ impl EmbeddedStore {
                 return change_page_with_cursor(
                     page,
                     cursor_scope,
-                    &merge::change::ChangeCursor {
-                        version: u64::try_from(next_version).map_err(|_| {
-                            StorageError::Unsatisfiable(
-                                "merge change version is invalid".to_owned(),
-                            )
-                        })?,
-                        phase: merge::change::ChangeCursorPhase::Steady { ordinal: 0 },
-                    },
+                    &steady_cursor(next_version, 0)?,
                 );
             }
         }
@@ -668,6 +616,45 @@ fn baseline_offset(value: &[u8]) -> Result<usize, StorageError> {
     })
 }
 
+fn steady_cursor(
+    version: i64,
+    ordinal: usize,
+) -> Result<merge::change::ChangeCursor, StorageError> {
+    Ok(merge::change::ChangeCursor {
+        version: u64::try_from(version).map_err(|_| {
+            StorageError::Unsatisfiable("merge change version is invalid".to_owned())
+        })?,
+        phase: merge::change::ChangeCursorPhase::Steady {
+            ordinal: u16::try_from(ordinal).map_err(|_| {
+                StorageError::Unsatisfiable(
+                    "merge change ordinal exceeds its canonical bound".to_owned(),
+                )
+            })?,
+        },
+    })
+}
+
+/// A retained version's items, refused when the row's own count or reset marker disagrees.
+fn stored_change_items(
+    row: &StoredMergeChangeVersion,
+) -> Result<Vec<merge::change::ChangeItem>, StorageError> {
+    let items: Vec<merge::change::ChangeItem> =
+        serde_json::from_slice(&row.items_json).map_err(|error| {
+            StorageError::Unsatisfiable(format!("stored merge change items are invalid: {error}"))
+        })?;
+    if items.len() != row.item_count || items.is_empty() {
+        return Err(StorageError::Unsatisfiable(
+            "stored merge change item count is invalid".to_owned(),
+        ));
+    }
+    if row.reset != (items.len() == 1 && matches!(items[0], merge::change::ChangeItem::Reset(_))) {
+        return Err(StorageError::Unsatisfiable(
+            "stored merge change reset marker is invalid".to_owned(),
+        ));
+    }
+    Ok(items)
+}
+
 fn take_change_items(
     items: &[merge::change::ChangeItem],
     offset: usize,
@@ -742,247 +729,93 @@ fn tokenized_change_page_bytes(
         })
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "each change item preserves its token-bearing shape at the storage boundary"
-)]
 fn tokenized_change_item(
     scope: merge::checkpoint::CausalScope,
     item: &merge::change::ChangeItem,
 ) -> Result<crate::field::MergeChangeItem, StorageError> {
+    use crate::field::MergeChangeKind as Kind;
     use merge::change::ChangeItem;
 
-    let (kind, version, is_last, origin, container, owners, data) = match item {
-        ChangeItem::Reset(change) => (
-            crate::field::MergeChangeKind::Reset,
-            &change.version,
-            change.is_last,
-            &change.origin,
-            &change.container,
-            &change.owners,
-            crate::field::MergeChangeData::Empty {},
+    let (kind, version, is_last, origin, container, owners) = match item {
+        ChangeItem::Reset(c) => (
+            Kind::Reset,
+            &c.version,
+            c.is_last,
+            &c.origin,
+            &c.container,
+            &c.owners,
         ),
-        ChangeItem::Register(change) => (
-            crate::field::MergeChangeKind::Register,
-            &change.version,
-            change.is_last,
-            &change.origin,
-            &change.container,
-            &change.owners,
-            crate::field::MergeChangeData::Register {
-                value: change
-                    .value
-                    .as_ref()
-                    .map(|entry| {
-                        Ok::<_, StorageError>(crate::field::MergeChangeValueEntry {
-                            operation_id: native_identity_token(
-                                scope,
-                                &entry.operation_id,
-                                merge::token::IdentityKind::Operation,
-                            )?,
-                            value: native_change_value(scope, &entry.value)?,
-                        })
-                    })
-                    .transpose()?,
-            },
+        ChangeItem::Register(c) => (
+            Kind::Register,
+            &c.version,
+            c.is_last,
+            &c.origin,
+            &c.container,
+            &c.owners,
         ),
-        ChangeItem::Count(change) => (
-            crate::field::MergeChangeKind::Count,
-            &change.version,
-            change.is_last,
-            &change.origin,
-            &change.container,
-            &change.owners,
-            crate::field::MergeChangeData::Count {
-                value: change.value.clone(),
-            },
+        ChangeItem::Count(c) => (
+            Kind::Count,
+            &c.version,
+            c.is_last,
+            &c.origin,
+            &c.container,
+            &c.owners,
         ),
-        ChangeItem::Set(change) => (
-            crate::field::MergeChangeKind::Set,
-            &change.version,
-            change.is_last,
-            &change.origin,
-            &change.container,
-            &change.owners,
-            crate::field::MergeChangeData::Set {
-                value: native_change_value(scope, &change.value)?,
-                present: change.present,
-            },
+        ChangeItem::Set(c) => (
+            Kind::Set,
+            &c.version,
+            c.is_last,
+            &c.origin,
+            &c.container,
+            &c.owners,
         ),
-        ChangeItem::Map(change) => (
-            crate::field::MergeChangeKind::Map,
-            &change.version,
-            change.is_last,
-            &change.origin,
-            &change.container,
-            &change.owners,
-            crate::field::MergeChangeData::Map {
-                key: change.key.clone(),
-                value: change
-                    .value
-                    .as_ref()
-                    .map(|entry| {
-                        Ok::<_, StorageError>(crate::field::MergeChangeMapEntry {
-                            key: entry.key.clone(),
-                            operation_id: native_identity_token(
-                                scope,
-                                &entry.operation_id,
-                                merge::token::IdentityKind::Operation,
-                            )?,
-                            value: native_change_value(scope, &entry.value)?,
-                        })
-                    })
-                    .transpose()?,
-            },
+        ChangeItem::Map(c) => (
+            Kind::Map,
+            &c.version,
+            c.is_last,
+            &c.origin,
+            &c.container,
+            &c.owners,
         ),
-        ChangeItem::Sequence(change) => (
-            crate::field::MergeChangeKind::Sequence,
-            &change.version,
-            change.is_last,
-            &change.origin,
-            &change.container,
-            &change.owners,
-            crate::field::MergeChangeData::Sequence {
-                left: change
-                    .left
-                    .as_deref()
-                    .map(|id| native_identity_token(scope, id, merge::token::IdentityKind::Element))
-                    .transpose()?,
-                right: change
-                    .right
-                    .as_deref()
-                    .map(|id| native_identity_token(scope, id, merge::token::IdentityKind::Element))
-                    .transpose()?,
-                removed: change
-                    .removed
-                    .iter()
-                    .map(|id| native_identity_token(scope, id, merge::token::IdentityKind::Element))
-                    .collect::<Result<_, _>>()?,
-                values: change
-                    .values
-                    .iter()
-                    .map(|entry| {
-                        Ok(crate::field::MergeChangeSequenceEntry {
-                            id: native_identity_token(
-                                scope,
-                                &entry.id,
-                                merge::token::IdentityKind::Element,
-                            )?,
-                            position_id: native_identity_token(
-                                scope,
-                                &entry.position_id,
-                                merge::token::IdentityKind::Position,
-                            )?,
-                            value: native_change_value(scope, &entry.value)?,
-                        })
-                    })
-                    .collect::<Result<_, StorageError>>()?,
-            },
+        ChangeItem::Sequence(c) => (
+            Kind::Sequence,
+            &c.version,
+            c.is_last,
+            &c.origin,
+            &c.container,
+            &c.owners,
         ),
-        ChangeItem::Text(change) => (
-            crate::field::MergeChangeKind::Text,
-            &change.version,
-            change.is_last,
-            &change.origin,
-            &change.container,
-            &change.owners,
-            crate::field::MergeChangeData::Text {
-                left: change
-                    .left
-                    .as_deref()
-                    .map(|id| native_scalar_token(scope, id))
-                    .transpose()?,
-                right: change
-                    .right
-                    .as_deref()
-                    .map(|id| native_scalar_token(scope, id))
-                    .transpose()?,
-                removed: change
-                    .removed
-                    .iter()
-                    .map(|id| native_scalar_token(scope, id))
-                    .collect::<Result<_, _>>()?,
-                values: change
-                    .values
-                    .iter()
-                    .map(|entry| {
-                        Ok(crate::field::MergeChangeTextRun {
-                            text: entry.text.clone(),
-                            scalar_ids: entry
-                                .scalar_ids
-                                .iter()
-                                .map(|id| native_scalar_token(scope, id))
-                                .collect::<Result<_, _>>()?,
-                        })
-                    })
-                    .collect::<Result<_, StorageError>>()?,
-            },
+        ChangeItem::Text(c) => (
+            Kind::Text,
+            &c.version,
+            c.is_last,
+            &c.origin,
+            &c.container,
+            &c.owners,
         ),
-        ChangeItem::TextMark(change) => (
-            crate::field::MergeChangeKind::TextMark,
-            &change.version,
-            change.is_last,
-            &change.origin,
-            &change.container,
-            &change.owners,
-            crate::field::MergeChangeData::TextMark {
-                key: change.key.clone(),
-                scalar_ids: change
-                    .scalar_ids
-                    .iter()
-                    .map(|id| native_scalar_token(scope, id))
-                    .collect::<Result<_, _>>()?,
-                value: change
-                    .value
-                    .as_ref()
-                    .map(|entry| {
-                        Ok::<_, StorageError>(crate::field::MergeChangeValueEntry {
-                            operation_id: native_identity_token(
-                                scope,
-                                &entry.operation_id,
-                                merge::token::IdentityKind::Operation,
-                            )?,
-                            value: native_change_value(scope, &entry.value)?,
-                        })
-                    })
-                    .transpose()?,
-            },
+        ChangeItem::TextMark(c) => (
+            Kind::TextMark,
+            &c.version,
+            c.is_last,
+            &c.origin,
+            &c.container,
+            &c.owners,
         ),
-        ChangeItem::Tree(change) => (
-            crate::field::MergeChangeKind::Tree,
-            &change.version,
-            change.is_last,
-            &change.origin,
-            &change.container,
-            &change.owners,
-            crate::field::MergeChangeData::Tree {
-                node_id: native_identity_token(
-                    scope,
-                    &change.node_id,
-                    merge::token::IdentityKind::Node,
-                )?,
-                previous: change
-                    .previous
-                    .as_ref()
-                    .map(|entry| native_tree_entry(scope, entry))
-                    .transpose()?,
-                value: change
-                    .value
-                    .as_ref()
-                    .map(|entry| native_tree_entry(scope, entry))
-                    .transpose()?,
-            },
+        ChangeItem::Tree(c) => (
+            Kind::Tree,
+            &c.version,
+            c.is_last,
+            &c.origin,
+            &c.container,
+            &c.owners,
         ),
-        ChangeItem::Container(change) => (
-            crate::field::MergeChangeKind::Container,
-            &change.version,
-            change.is_last,
-            &change.origin,
-            &change.container,
-            &change.owners,
-            crate::field::MergeChangeData::Container {
-                state: change.state,
-            },
+        ChangeItem::Container(c) => (
+            Kind::Container,
+            &c.version,
+            c.is_last,
+            &c.origin,
+            &c.container,
+            &c.owners,
         ),
     };
     Ok(crate::field::MergeChangeItem {
@@ -995,7 +828,139 @@ fn tokenized_change_item(
             .iter()
             .map(|address| native_change_address_token(scope, address))
             .collect::<Result<_, _>>()?,
-        data,
+        data: tokenized_change_data(scope, item)?,
+    })
+}
+
+fn tokenized_change_data(
+    scope: merge::checkpoint::CausalScope,
+    item: &merge::change::ChangeItem,
+) -> Result<crate::field::MergeChangeData, StorageError> {
+    use crate::field::MergeChangeData as Data;
+    use merge::change::ChangeItem;
+    use merge::token::IdentityKind;
+
+    let element = |id: &String| native_identity_token(scope, id, IdentityKind::Element);
+    let scalar = |id: &String| native_scalar_token(scope, id);
+    Ok(match item {
+        ChangeItem::Reset(_) => Data::Empty {},
+        ChangeItem::Register(change) => Data::Register {
+            value: change
+                .value
+                .as_ref()
+                .map(|entry| tokenized_value_entry(scope, &entry.operation_id, &entry.value))
+                .transpose()?,
+        },
+        ChangeItem::Count(change) => Data::Count {
+            value: change.value.clone(),
+        },
+        ChangeItem::Set(change) => Data::Set {
+            value: native_change_value(scope, &change.value)?,
+            present: change.present,
+        },
+        ChangeItem::Map(change) => Data::Map {
+            key: change.key.clone(),
+            value: change
+                .value
+                .as_ref()
+                .map(|entry| {
+                    let value = tokenized_value_entry(scope, &entry.operation_id, &entry.value)?;
+                    Ok::<_, StorageError>(crate::field::MergeChangeMapEntry {
+                        key: entry.key.clone(),
+                        operation_id: value.operation_id,
+                        value: value.value,
+                    })
+                })
+                .transpose()?,
+        },
+        ChangeItem::Sequence(change) => Data::Sequence {
+            left: change.left.as_ref().map(element).transpose()?,
+            right: change.right.as_ref().map(element).transpose()?,
+            removed: change
+                .removed
+                .iter()
+                .map(element)
+                .collect::<Result<_, _>>()?,
+            values: change
+                .values
+                .iter()
+                .map(|entry| tokenized_sequence_entry(scope, entry))
+                .collect::<Result<_, _>>()?,
+        },
+        ChangeItem::Text(change) => Data::Text {
+            left: change.left.as_ref().map(scalar).transpose()?,
+            right: change.right.as_ref().map(scalar).transpose()?,
+            removed: change
+                .removed
+                .iter()
+                .map(scalar)
+                .collect::<Result<_, _>>()?,
+            values: change
+                .values
+                .iter()
+                .map(|entry| {
+                    Ok(crate::field::MergeChangeTextRun {
+                        text: entry.text.clone(),
+                        scalar_ids: entry
+                            .scalar_ids
+                            .iter()
+                            .map(scalar)
+                            .collect::<Result<_, _>>()?,
+                    })
+                })
+                .collect::<Result<_, StorageError>>()?,
+        },
+        ChangeItem::TextMark(change) => Data::TextMark {
+            key: change.key.clone(),
+            scalar_ids: change
+                .scalar_ids
+                .iter()
+                .map(scalar)
+                .collect::<Result<_, _>>()?,
+            value: change
+                .value
+                .as_ref()
+                .map(|entry| tokenized_value_entry(scope, &entry.operation_id, &entry.value))
+                .transpose()?,
+        },
+        ChangeItem::Tree(change) => {
+            let tree = |entry: &merge::change::TreeEntry| native_tree_entry(scope, entry);
+            Data::Tree {
+                node_id: native_identity_token(scope, &change.node_id, IdentityKind::Node)?,
+                previous: change.previous.as_ref().map(tree).transpose()?,
+                value: change.value.as_ref().map(tree).transpose()?,
+            }
+        }
+        ChangeItem::Container(change) => Data::Container {
+            state: change.state,
+        },
+    })
+}
+
+fn tokenized_sequence_entry(
+    scope: merge::checkpoint::CausalScope,
+    entry: &merge::change::SequenceEntry,
+) -> Result<crate::field::MergeChangeSequenceEntry, StorageError> {
+    use merge::token::IdentityKind;
+    Ok(crate::field::MergeChangeSequenceEntry {
+        id: native_identity_token(scope, &entry.id, IdentityKind::Element)?,
+        position_id: native_identity_token(scope, &entry.position_id, IdentityKind::Position)?,
+        value: native_change_value(scope, &entry.value)?,
+    })
+}
+
+fn tokenized_value_entry(
+    scope: merge::checkpoint::CausalScope,
+    operation_id: &str,
+    value: &merge::protocol::CanonicalValue,
+) -> Result<crate::field::MergeChangeValueEntry, StorageError> {
+    Ok(crate::field::MergeChangeValueEntry {
+        operation_id: native_identity_token(
+            scope,
+            operation_id,
+            merge::token::IdentityKind::Operation,
+        )?,
+        value: native_change_value(scope, value)?,
     })
 }
 

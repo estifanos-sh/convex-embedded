@@ -202,7 +202,6 @@ impl EmbeddedStore {
         materialized
     }
 
-    #[allow(clippy::too_many_lines)]
     fn materialize_origin_record_unlocked(
         &self,
         kind: OriginKind,
@@ -210,360 +209,405 @@ impl EmbeddedStore {
         value: &serde_json::Value,
     ) -> Result<(), StorageError> {
         match kind {
-            OriginKind::Identity => {
-                let selector = std::str::from_utf8(&record.record_key).map_err(|error| {
-                    StorageError::Decode {
-                        expected: "identity selector key",
-                        index: 0,
-                        got: error.to_string(),
-                    }
-                })?;
-                self.write_meta_for_identity_unlocked(
-                    selector,
-                    IDENTITY_STATE_META,
-                    std::str::from_utf8(&record.payload).map_err(|error| StorageError::Decode {
-                        expected: "identity state JSON",
-                        index: 0,
-                        got: error.to_string(),
-                    })?,
-                )
-            }
-            OriginKind::DeviceDocument => {
-                let table_name = json_str(value, "table")?;
-                let table = self.runtime(table_name)?;
-                if table.def.placement != TablePlacement::Device {
-                    return Err(StorageError::Unsatisfiable(format!(
-                        "originated device document targets non-device table {table_name}"
-                    )));
-                }
-                let data = json_str(value, "data")?;
-                let object =
-                    serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data)
-                        .map_err(|error| json_decode(&error.to_string()))?;
-                let columns = crate::field::extract_cols(&table.def, &object)?;
-                self.doc_write_unlocked(
-                    &DocWrite {
-                        table: table_name.to_owned(),
-                        id: json_str(value, "id")?.to_owned(),
-                        data: data.to_owned(),
-                        cols: columns,
-                        creation_time: json_f64(value, "creationTime")?,
-                    },
-                    &table,
-                    false,
-                )
-            }
-            OriginKind::LocalField => {
-                let table_name = json_str(value, "table")?;
-                let field = json_str(value, "field")?;
-                let table = lock(&self.tables).get(table_name).cloned();
-                let Some(table) = table else {
-                    return Ok(());
-                };
-                if table.def.placement != TablePlacement::Replicated
-                    || !table
-                        .def
-                        .local_fields
-                        .iter()
-                        .any(|candidate| candidate.field == field)
-                {
-                    return Ok(());
-                }
-                self.driver.execute(
-                    sql::merge_state::write_local_field(),
-                    vec![
-                        text_value(&record.identity_key),
-                        text_value(table_name),
-                        text_value(json_str(value, "id")?.to_owned()),
-                        text_value(field),
-                        text_value(
-                            serde_json::to_string(json_value(value, "value")?)
-                                .map_err(|error| json_decode(&error.to_string()))?,
-                        ),
-                        Value::from_f64(0.0),
-                    ],
-                )
-            }
+            OriginKind::Identity => self.materialize_identity_unlocked(record),
+            OriginKind::DeviceDocument => self.materialize_device_document_unlocked(value),
+            OriginKind::LocalField => self.materialize_local_field_unlocked(record, value),
             OriginKind::Mutation => self.materialize_mutation_unlocked(record, value),
-            OriginKind::PushEnvelope => {
-                let commit_seq = json_i64(value, "commitSeq")?;
-                self.commit_seq_note_unlocked(commit_seq);
-                let mutation_id = json_str(value, "mutationId")?;
-                let mutation_time = value
-                    .get("mutationTime")
-                    .and_then(serde_json::Value::as_f64)
-                    .unwrap_or(0.0);
-                let local_inserts = value
-                    .get("localInserts")
-                    .and_then(serde_json::Value::as_array)
-                    .into_iter()
-                    .flatten()
-                    .filter_map(serde_json::Value::as_str)
-                    .collect::<FxHashSet<_>>();
-                for after_image in value
-                    .get("afterImages")
-                    .and_then(serde_json::Value::as_array)
-                    .into_iter()
-                    .flatten()
-                {
-                    let table_name = json_str(after_image, "table")?;
-                    let document_id = json_str(after_image, "rowId")?;
-                    let Some(table) = lock(&self.tables).get(table_name).cloned() else {
-                        continue;
-                    };
-                    if table.def.placement != TablePlacement::Replicated {
-                        continue;
-                    }
-                    let content = json_str(after_image, "content")?;
-                    let op = match content {
-                        "value" => {
-                            let data = json_value(after_image, "value")?;
-                            let object = data
-                                .as_object()
-                                .ok_or_else(|| json_decode("push after-image value"))?;
-                            let Ok(cols) = crate::field::extract_cols(&table.def, object) else {
-                                continue;
-                            };
-                            let doc_write = DocWrite {
-                                table: table_name.to_owned(),
-                                id: document_id.to_owned(),
-                                data: serde_json::to_string(data)
-                                    .map_err(|error| json_decode(&error.to_string()))?,
-                                cols,
-                                creation_time: after_image
-                                    .get("creationTime")
-                                    .and_then(serde_json::Value::as_f64)
-                                    .unwrap_or(0.0),
-                            };
-                            self.doc_write_unlocked(&doc_write, &table, false)?;
-                            RowChangeOp::Write
-                        }
-                        "deleted" => RowChangeOp::Delete,
-                        other => {
-                            return Err(StorageError::Decode {
-                                expected: "push after-image content",
-                                index: 0,
-                                got: other.to_owned(),
-                            });
-                        }
-                    };
-                    self.write_dirty_head_unlocked(
-                        &RowKey {
-                            table: table_name.to_owned(),
-                            document_id: document_id.to_owned(),
-                        },
-                        op,
-                        commit_seq,
-                        millis(mutation_time),
-                        mutation_time,
-                        local_inserts.contains(document_id),
-                    )?;
-                }
-                self.driver.execute(
-                    sql::replication::write_remote_cursor(),
-                    vec![
-                        text_value(&record.identity_key),
-                        text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
-                        Value::from_i64(commit_seq),
-                        text_value(
-                            std::str::from_utf8(&record.payload)
-                                .map_err(|error| json_decode(&error.to_string()))?
-                                .to_owned(),
-                        ),
-                        Value::from_i64(json_optional_i64(value, "nowMs")?.unwrap_or(0)),
-                    ],
-                )
-            }
-            OriginKind::Schedule => {
-                let job = ScheduledJob {
-                    job_id: json_str(value, "jobId")?.to_owned(),
-                    kind: crate::types::ScheduledFunctionKind::parse(json_str(value, "kind")?)
-                        .ok_or_else(|| json_decode("scheduled function kind"))?,
-                    name: json_str(value, "name")?.to_owned(),
-                    args: json_str(value, "args")?.to_owned(),
-                    due_time: json_i64(value, "dueTime")?,
-                    state: ScheduledState::decode(
-                        json_str(value, "state")?,
-                        json_optional_i64(value, "leaseUntil")?,
-                    )
-                    .ok_or_else(|| json_decode("scheduled state"))?,
-                    created_time: json_i64(value, "createdTime")?,
-                    updated_time: json_i64(value, "updatedTime")?,
-                };
-                self.schedule_write_unlocked(&job)
-            }
-            OriginKind::Upload => {
-                let lease = UploadLease::decode(
-                    json_str(value, "lease")?,
-                    json_optional_str(value, "owner")?.map(str::to_owned),
-                    json_optional_i64(value, "leaseUntil")?,
-                )
-                .ok_or_else(|| json_decode("upload lease"))?;
-                self.upload_write_unlocked(&PendingUpload {
-                    local_storage_id: json_str(value, "localStorageId")?.to_owned(),
-                    sha256: json_str(value, "sha256")?.to_owned(),
-                    size: json_i64(value, "size")?,
-                    content_type: json_optional_str(value, "contentType")?.map(str::to_owned),
-                    lease,
-                    created_time: json_i64(value, "createdTime")?,
-                    updated_time: json_i64(value, "updatedTime")?,
-                })
-            }
+            OriginKind::PushEnvelope => self.materialize_push_envelope_unlocked(record, value),
+            OriginKind::Schedule => self.materialize_schedule_unlocked(value),
+            OriginKind::Upload => self.materialize_upload_unlocked(value),
             OriginKind::Blob => self.materialize_blob_unlocked(record, value),
             OriginKind::Revision => self.materialize_revision_unlocked(record, value),
             OriginKind::MergeEffect => Ok(()),
-            OriginKind::IdMapping => {
-                let convex_id = json_optional_str(value, "convexId")?.map(str::to_owned);
-                let mapping = IdMappingContent::decode(json_str(value, "state")?, convex_id)
-                    .ok_or_else(|| json_decode("id mapping state"))?;
-                self.id_write_unlocked(&IdMapping {
-                    table: json_str(value, "table")?.to_owned(),
-                    local_id: json_str(value, "localId")?.to_owned(),
-                    mapping,
-                    created_time: json_i64(value, "createdTime")?,
-                    updated_time: json_i64(value, "updatedTime")?,
-                })
-            }
-            OriginKind::RemoteProjection => {
-                let table_name = json_str(value, "table")?;
-                let local_id = json_str(value, "localDocumentId")?;
-                let server_id = json_str(value, "serverDocumentId")?;
-                let definition = self.replicated_def(table_name)?;
-                let table = self.runtime(table_name)?;
-                let head = RowHead {
-                    table: table_name.to_owned(),
-                    local_document_id: local_id.to_owned(),
-                    current_rev_id: json_str(value, "currentRevId")?.to_owned(),
-                    server_document_id: server_id.to_owned(),
-                    projection_hash: json_str(value, "projectionHash")?.to_owned(),
-                    current_root_id: json_optional_str(value, "currentRootId")?.map(str::to_owned),
-                    current_node_id: json_optional_str(value, "currentNodeId")?.map(str::to_owned),
-                    server_base: json_optional_str(value, "serverBase")?.map(str::to_owned),
-                    server_row: json_optional_str(value, "serverRow")?.map(str::to_owned),
-                    logical_clock: json_f64(value, "logicalClock")?,
-                    updated_time: json_i64(value, "updatedTime")?,
-                };
-                if self
-                    .read_dirty_head_unlocked(table_name, local_id)?
-                    .is_none()
-                {
-                    if let Some(row) = head.server_row.as_deref() {
-                        let write =
-                            remote_doc_encode(&definition, local_id, row, head.updated_time)?;
-                        self.doc_write_unlocked(&write, &table, false)?;
-                    }
-                }
-                self.remote_doc_write_unlocked(&head)
-            }
+            OriginKind::IdMapping => self.materialize_id_mapping_unlocked(value),
+            OriginKind::RemoteProjection => self.materialize_remote_projection_unlocked(value),
             OriginKind::RemoteMembership => {
-                let table_name = json_str(value, "table")?;
-                let server_id = json_str(value, "serverDocumentId")?;
-                self.replicated_def(table_name)?;
-                if self
-                    .remote_doc_id_read_unlocked(table_name, server_id)?
-                    .is_none()
-                {
-                    return Err(StorageError::IncompatibleStore(format!(
-                        "remote membership {table_name}:{server_id} has no carried projection"
-                    )));
-                }
-                self.driver.execute(
-                    sql::projections::write_membership(),
-                    vec![
-                        text_value(&record.identity_key),
-                        text_value(json_str(value, "subscription")?.to_owned()),
-                        text_value(table_name),
-                        text_value(server_id),
-                        json_optional_str(value, "rangeLower")?.map_or(Value::Null, text_value),
-                        json_optional_str(value, "rangeUpper")?.map_or(Value::Null, text_value),
-                        json_optional_str(value, "rangeOrder")?.map_or(Value::Null, text_value),
-                    ],
-                )?;
-                self.remote_subscription_state_cache_invalidate_unlocked(json_str(
-                    value,
-                    "subscription",
-                )?);
-                Ok(())
+                self.materialize_remote_membership_unlocked(record, value)
             }
-            OriginKind::RemoteResult => self
-                .result_write_unlocked(&ResultEntry {
-                    key: json_str(value, "key")?.to_owned(),
-                    function: json_str(value, "function")?.to_owned(),
-                    args: json_str(value, "args")?.to_owned(),
-                    schema_hash: json_str(value, "schemaHash")?.to_owned(),
-                    module_hash: json_str(value, "moduleHash")?.to_owned(),
-                    skeleton: decode_base64_field(value, "skeleton")?,
-                    paths: decode_base64_field(value, "paths")?,
-                    skeleton_hash: json_str(value, "skeletonHash")?.to_owned(),
-                    clock: json_f64(value, "clock")?,
-                })
-                .map(|_| ()),
-            OriginKind::RemoteCursor => {
-                let subscription = json_str(value, "subscription")?;
-                let expected = decode_base64_field(value, "stateHash")?;
-                let actual = self.remote_subscription_state_hash_unlocked(subscription)?;
-                if expected != actual {
-                    return Err(StorageError::IncompatibleStore(format!(
-                        "carried pull cursor for {subscription} does not match its projections and membership"
-                    )));
-                }
-                let result_key = json_optional_str(value, "resultKey")?;
-                let result_hash = json_optional_str(value, "resultHash")?;
-                let result_projection_hash = json_optional_str(value, "resultProjectionHash")?;
-                if result_key.is_some() != result_hash.is_some()
-                    || result_key.is_some() != result_projection_hash.is_some()
-                {
-                    return Err(StorageError::IncompatibleStore(format!(
-                        "carried pull cursor for {subscription} has an incomplete retained-result dependency"
-                    )));
-                }
-                if let (Some(result_key), Some(expected), Some(expected_projection)) =
-                    (result_key, result_hash, result_projection_hash)
-                {
-                    let result = self.result_read_unlocked(result_key)?.ok_or_else(|| {
-                        StorageError::IncompatibleStore(format!(
-                            "carried pull cursor for {subscription} is missing retained result {result_key}"
-                        ))
-                    })?;
-                    let expected = base64::decode(expected).map_err(|error| {
-                        StorageError::IncompatibleStore(format!(
-                            "carried pull cursor for {subscription} has an invalid retained-result hash: {error}"
-                        ))
-                    })?;
-                    if expected != remote_result_content_hash(&result) {
-                        return Err(StorageError::IncompatibleStore(format!(
-                            "carried pull cursor for {subscription} does not match retained result {result_key}"
-                        )));
-                    }
-                    let expected_projection = base64::decode(expected_projection)
-                        .map_err(|error| {
-                            StorageError::IncompatibleStore(format!(
-                                "carried pull cursor for {subscription} has an invalid result projection hash: {error}"
-                            ))
-                        })?;
-                    if expected_projection
-                        != self.remote_result_projection_hash_unlocked(&result)?
-                    {
-                        return Err(StorageError::IncompatibleStore(format!(
-                            "carried pull cursor for {subscription} does not match the retained result projections"
-                        )));
-                    }
-                }
-                self.driver.execute(
-                    sql::replication::write_remote_cursor(),
-                    vec![
-                        text_value(&record.identity_key),
-                        text_value(remote_cursor_key_encode(subscription)),
-                        Value::from_i64(0),
-                        json_optional_str(value, "cursor")?.map_or(Value::Null, text_value),
-                        Value::from_i64(json_i64(value, "updatedTime")?),
-                    ],
-                )
-            }
+            OriginKind::RemoteResult => self.materialize_remote_result_unlocked(value),
+            OriginKind::RemoteCursor => self.materialize_remote_cursor_unlocked(record, value),
             OriginKind::CandidatePolicy => Err(StorageError::IncompatibleStore(
                 "candidate queue policy metadata reached materialization".to_owned(),
             )),
         }
+    }
+
+    fn materialize_identity_unlocked(&self, record: &OriginRecord) -> Result<(), StorageError> {
+        let selector =
+            std::str::from_utf8(&record.record_key).map_err(|error| StorageError::Decode {
+                expected: "identity selector key",
+                index: 0,
+                got: error.to_string(),
+            })?;
+        self.write_meta_for_identity_unlocked(
+            selector,
+            IDENTITY_STATE_META,
+            std::str::from_utf8(&record.payload).map_err(|error| StorageError::Decode {
+                expected: "identity state JSON",
+                index: 0,
+                got: error.to_string(),
+            })?,
+        )
+    }
+
+    fn materialize_device_document_unlocked(
+        &self,
+        value: &serde_json::Value,
+    ) -> Result<(), StorageError> {
+        let table_name = json_str(value, "table")?;
+        let table = self.runtime(table_name)?;
+        if table.def.placement != TablePlacement::Device {
+            return Err(StorageError::Unsatisfiable(format!(
+                "originated device document targets non-device table {table_name}"
+            )));
+        }
+        let data = json_str(value, "data")?;
+        let object = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data)
+            .map_err(|error| json_decode(&error.to_string()))?;
+        let columns = crate::field::extract_cols(&table.def, &object)?;
+        self.doc_write_unlocked(
+            &DocWrite {
+                table: table_name.to_owned(),
+                id: json_str(value, "id")?.to_owned(),
+                data: data.to_owned(),
+                cols: columns,
+                creation_time: json_f64(value, "creationTime")?,
+            },
+            &table,
+            false,
+        )
+    }
+
+    fn materialize_local_field_unlocked(
+        &self,
+        record: &OriginRecord,
+        value: &serde_json::Value,
+    ) -> Result<(), StorageError> {
+        let table_name = json_str(value, "table")?;
+        let field = json_str(value, "field")?;
+        let table = lock(&self.tables).get(table_name).cloned();
+        let Some(table) = table else {
+            return Ok(());
+        };
+        if table.def.placement != TablePlacement::Replicated
+            || !table
+                .def
+                .local_fields
+                .iter()
+                .any(|candidate| candidate.field == field)
+        {
+            return Ok(());
+        }
+        self.driver.execute(
+            sql::merge_state::write_local_field(),
+            vec![
+                text_value(&record.identity_key),
+                text_value(table_name),
+                text_value(json_str(value, "id")?.to_owned()),
+                text_value(field),
+                text_value(
+                    serde_json::to_string(json_value(value, "value")?)
+                        .map_err(|error| json_decode(&error.to_string()))?,
+                ),
+                Value::from_f64(0.0),
+            ],
+        )
+    }
+
+    fn materialize_push_envelope_unlocked(
+        &self,
+        record: &OriginRecord,
+        value: &serde_json::Value,
+    ) -> Result<(), StorageError> {
+        let commit_seq = json_i64(value, "commitSeq")?;
+        self.commit_seq_note_unlocked(commit_seq);
+        let mutation_id = json_str(value, "mutationId")?;
+        let mutation_time = value
+            .get("mutationTime")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0);
+        let local_inserts = value
+            .get("localInserts")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .collect::<FxHashSet<_>>();
+        for after_image in value
+            .get("afterImages")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let table_name = json_str(after_image, "table")?;
+            let document_id = json_str(after_image, "rowId")?;
+            let Some(table) = lock(&self.tables).get(table_name).cloned() else {
+                continue;
+            };
+            if table.def.placement != TablePlacement::Replicated {
+                continue;
+            }
+            let content = json_str(after_image, "content")?;
+            let op = match content {
+                "value" => {
+                    let data = json_value(after_image, "value")?;
+                    let object = data
+                        .as_object()
+                        .ok_or_else(|| json_decode("push after-image value"))?;
+                    let Ok(cols) = crate::field::extract_cols(&table.def, object) else {
+                        continue;
+                    };
+                    let doc_write = DocWrite {
+                        table: table_name.to_owned(),
+                        id: document_id.to_owned(),
+                        data: serde_json::to_string(data)
+                            .map_err(|error| json_decode(&error.to_string()))?,
+                        cols,
+                        creation_time: after_image
+                            .get("creationTime")
+                            .and_then(serde_json::Value::as_f64)
+                            .unwrap_or(0.0),
+                    };
+                    self.doc_write_unlocked(&doc_write, &table, false)?;
+                    RowChangeOp::Write
+                }
+                "deleted" => RowChangeOp::Delete,
+                other => {
+                    return Err(StorageError::Decode {
+                        expected: "push after-image content",
+                        index: 0,
+                        got: other.to_owned(),
+                    });
+                }
+            };
+            self.write_dirty_head_unlocked(
+                &RowKey {
+                    table: table_name.to_owned(),
+                    document_id: document_id.to_owned(),
+                },
+                op,
+                commit_seq,
+                millis(mutation_time),
+                mutation_time,
+                local_inserts.contains(document_id),
+            )?;
+        }
+        self.driver.execute(
+            sql::replication::write_remote_cursor(),
+            vec![
+                text_value(&record.identity_key),
+                text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
+                Value::from_i64(commit_seq),
+                text_value(
+                    std::str::from_utf8(&record.payload)
+                        .map_err(|error| json_decode(&error.to_string()))?
+                        .to_owned(),
+                ),
+                Value::from_i64(json_optional_i64(value, "nowMs")?.unwrap_or(0)),
+            ],
+        )
+    }
+
+    fn materialize_schedule_unlocked(&self, value: &serde_json::Value) -> Result<(), StorageError> {
+        let job = ScheduledJob {
+            job_id: json_str(value, "jobId")?.to_owned(),
+            kind: crate::types::ScheduledFunctionKind::parse(json_str(value, "kind")?)
+                .ok_or_else(|| json_decode("scheduled function kind"))?,
+            name: json_str(value, "name")?.to_owned(),
+            args: json_str(value, "args")?.to_owned(),
+            due_time: json_i64(value, "dueTime")?,
+            state: ScheduledState::decode(
+                json_str(value, "state")?,
+                json_optional_i64(value, "leaseUntil")?,
+            )
+            .ok_or_else(|| json_decode("scheduled state"))?,
+            created_time: json_i64(value, "createdTime")?,
+            updated_time: json_i64(value, "updatedTime")?,
+        };
+        self.schedule_write_unlocked(&job)
+    }
+
+    fn materialize_upload_unlocked(&self, value: &serde_json::Value) -> Result<(), StorageError> {
+        let lease = UploadLease::decode(
+            json_str(value, "lease")?,
+            json_optional_str(value, "owner")?.map(str::to_owned),
+            json_optional_i64(value, "leaseUntil")?,
+        )
+        .ok_or_else(|| json_decode("upload lease"))?;
+        self.upload_write_unlocked(&PendingUpload {
+            local_storage_id: json_str(value, "localStorageId")?.to_owned(),
+            sha256: json_str(value, "sha256")?.to_owned(),
+            size: json_i64(value, "size")?,
+            content_type: json_optional_str(value, "contentType")?.map(str::to_owned),
+            lease,
+            created_time: json_i64(value, "createdTime")?,
+            updated_time: json_i64(value, "updatedTime")?,
+        })
+    }
+
+    fn materialize_id_mapping_unlocked(
+        &self,
+        value: &serde_json::Value,
+    ) -> Result<(), StorageError> {
+        let convex_id = json_optional_str(value, "convexId")?.map(str::to_owned);
+        let mapping = IdMappingContent::decode(json_str(value, "state")?, convex_id)
+            .ok_or_else(|| json_decode("id mapping state"))?;
+        self.id_write_unlocked(&IdMapping {
+            table: json_str(value, "table")?.to_owned(),
+            local_id: json_str(value, "localId")?.to_owned(),
+            mapping,
+            created_time: json_i64(value, "createdTime")?,
+            updated_time: json_i64(value, "updatedTime")?,
+        })
+    }
+
+    fn materialize_remote_projection_unlocked(
+        &self,
+        value: &serde_json::Value,
+    ) -> Result<(), StorageError> {
+        let table_name = json_str(value, "table")?;
+        let local_id = json_str(value, "localDocumentId")?;
+        let server_id = json_str(value, "serverDocumentId")?;
+        let definition = self.replicated_def(table_name)?;
+        let table = self.runtime(table_name)?;
+        let head = RowHead {
+            table: table_name.to_owned(),
+            local_document_id: local_id.to_owned(),
+            current_rev_id: json_str(value, "currentRevId")?.to_owned(),
+            server_document_id: server_id.to_owned(),
+            projection_hash: json_str(value, "projectionHash")?.to_owned(),
+            current_root_id: json_optional_str(value, "currentRootId")?.map(str::to_owned),
+            current_node_id: json_optional_str(value, "currentNodeId")?.map(str::to_owned),
+            server_base: json_optional_str(value, "serverBase")?.map(str::to_owned),
+            server_row: json_optional_str(value, "serverRow")?.map(str::to_owned),
+            logical_clock: json_f64(value, "logicalClock")?,
+            updated_time: json_i64(value, "updatedTime")?,
+        };
+        if self
+            .read_dirty_head_unlocked(table_name, local_id)?
+            .is_none()
+        {
+            if let Some(row) = head.server_row.as_deref() {
+                let write = remote_doc_encode(&definition, local_id, row, head.updated_time)?;
+                self.doc_write_unlocked(&write, &table, false)?;
+            }
+        }
+        self.remote_doc_write_unlocked(&head)
+    }
+
+    fn materialize_remote_membership_unlocked(
+        &self,
+        record: &OriginRecord,
+        value: &serde_json::Value,
+    ) -> Result<(), StorageError> {
+        let table_name = json_str(value, "table")?;
+        let server_id = json_str(value, "serverDocumentId")?;
+        self.replicated_def(table_name)?;
+        if self
+            .remote_doc_id_read_unlocked(table_name, server_id)?
+            .is_none()
+        {
+            return Err(StorageError::IncompatibleStore(format!(
+                "remote membership {table_name}:{server_id} has no carried projection"
+            )));
+        }
+        self.driver.execute(
+            sql::projections::write_membership(),
+            vec![
+                text_value(&record.identity_key),
+                text_value(json_str(value, "subscription")?.to_owned()),
+                text_value(table_name),
+                text_value(server_id),
+                json_optional_str(value, "rangeLower")?.map_or(Value::Null, text_value),
+                json_optional_str(value, "rangeUpper")?.map_or(Value::Null, text_value),
+                json_optional_str(value, "rangeOrder")?.map_or(Value::Null, text_value),
+            ],
+        )?;
+        self.remote_subscription_state_cache_invalidate_unlocked(json_str(value, "subscription")?);
+        Ok(())
+    }
+
+    fn materialize_remote_result_unlocked(
+        &self,
+        value: &serde_json::Value,
+    ) -> Result<(), StorageError> {
+        self.result_write_unlocked(&ResultEntry {
+            key: json_str(value, "key")?.to_owned(),
+            function: json_str(value, "function")?.to_owned(),
+            args: json_str(value, "args")?.to_owned(),
+            schema_hash: json_str(value, "schemaHash")?.to_owned(),
+            module_hash: json_str(value, "moduleHash")?.to_owned(),
+            skeleton: decode_base64_field(value, "skeleton")?,
+            paths: decode_base64_field(value, "paths")?,
+            skeleton_hash: json_str(value, "skeletonHash")?.to_owned(),
+            clock: json_f64(value, "clock")?,
+        })
+        .map(|_| ())
+    }
+
+    fn materialize_remote_cursor_unlocked(
+        &self,
+        record: &OriginRecord,
+        value: &serde_json::Value,
+    ) -> Result<(), StorageError> {
+        let subscription = json_str(value, "subscription")?;
+        let expected = decode_base64_field(value, "stateHash")?;
+        let actual = self.remote_subscription_state_hash_unlocked(subscription)?;
+        if expected != actual {
+            return Err(StorageError::IncompatibleStore(format!(
+                "carried pull cursor for {subscription} does not match its projections and membership"
+            )));
+        }
+        let result_key = json_optional_str(value, "resultKey")?;
+        let result_hash = json_optional_str(value, "resultHash")?;
+        let result_projection_hash = json_optional_str(value, "resultProjectionHash")?;
+        if result_key.is_some() != result_hash.is_some()
+            || result_key.is_some() != result_projection_hash.is_some()
+        {
+            return Err(StorageError::IncompatibleStore(format!(
+                "carried pull cursor for {subscription} has an incomplete retained-result dependency"
+            )));
+        }
+        if let (Some(result_key), Some(expected), Some(expected_projection)) =
+            (result_key, result_hash, result_projection_hash)
+        {
+            let result = self.result_read_unlocked(result_key)?.ok_or_else(|| {
+                StorageError::IncompatibleStore(format!(
+                    "carried pull cursor for {subscription} is missing retained result {result_key}"
+                ))
+            })?;
+            let expected = base64::decode(expected).map_err(|error| {
+                StorageError::IncompatibleStore(format!(
+                    "carried pull cursor for {subscription} has an invalid retained-result hash: {error}"
+                ))
+            })?;
+            if expected != remote_result_content_hash(&result) {
+                return Err(StorageError::IncompatibleStore(format!(
+                    "carried pull cursor for {subscription} does not match retained result {result_key}"
+                )));
+            }
+            let expected_projection = base64::decode(expected_projection)
+                .map_err(|error| {
+                    StorageError::IncompatibleStore(format!(
+                        "carried pull cursor for {subscription} has an invalid result projection hash: {error}"
+                    ))
+                })?;
+            if expected_projection != self.remote_result_projection_hash_unlocked(&result)? {
+                return Err(StorageError::IncompatibleStore(format!(
+                    "carried pull cursor for {subscription} does not match the retained result projections"
+                )));
+            }
+        }
+        self.driver.execute(
+            sql::replication::write_remote_cursor(),
+            vec![
+                text_value(&record.identity_key),
+                text_value(remote_cursor_key_encode(subscription)),
+                Value::from_i64(0),
+                json_optional_str(value, "cursor")?.map_or(Value::Null, text_value),
+                Value::from_i64(json_i64(value, "updatedTime")?),
+            ],
+        )
     }
 
     pub(in crate::store) fn origin_payload_read_unlocked(

@@ -139,10 +139,6 @@ fn container(
     value
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "the projection dispatch keeps every container kind's recursive ownership traversal together"
-)]
 fn observe(
     table: &JsonValue,
     observed: &JsonValue,
@@ -216,68 +212,70 @@ fn observe(
             }
             Ok(JsonValue::Array(projected))
         }
-        Some("tree") => {
-            let roots = observed
-                .get("roots")
-                .and_then(JsonValue::as_array)
-                .ok_or_else(|| invalid_observation("tree roots"))?;
-            let mut built = HashMap::<String, JsonValue>::new();
-            let mut pending = roots
-                .iter()
-                .rev()
-                .map(|node| (node, false))
-                .collect::<Vec<_>>();
-            while let Some((node, expanded)) = pending.pop() {
-                let (_, _, children) = tree_node_parts(node)?;
-                if !expanded {
-                    pending.push((node, true));
-                    pending.extend(children.iter().rev().map(|child| (child, false)));
-                    continue;
-                }
-                let (id, value, children) = tree_node_parts(node)?;
-                let projected_children = children
-                    .iter()
-                    .map(|child| {
-                        let child_id = child
-                            .get("id")
-                            .and_then(JsonValue::as_str)
-                            .ok_or_else(|| invalid_observation("tree node id"))?;
-                        built
-                            .remove(child_id)
-                            .ok_or_else(|| invalid_observation("tree child"))
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                let mut projected = JsonMap::new();
-                projected.insert("id".to_owned(), JsonValue::String(id.to_owned()));
-                projected.insert("value".to_owned(), scalar(table, value, path)?);
-                projected.insert("children".to_owned(), JsonValue::Array(projected_children));
-                built.insert(id.to_owned(), JsonValue::Object(projected));
-            }
-            let projected = roots
-                .iter()
-                .map(|root| {
-                    let id = root
-                        .get("id")
-                        .and_then(JsonValue::as_str)
-                        .ok_or_else(|| invalid_observation("tree node id"))?;
-                    built
-                        .remove(id)
-                        .ok_or_else(|| invalid_observation("tree root"))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(JsonValue::Array(projected))
-        }
+        Some("tree") => tree(table, observed, path),
         _ => Err(StorageError::Unsatisfiable(
             "merge container observation names no kind".to_owned(),
         )),
     }
 }
 
-fn tree_node_parts(node: &JsonValue) -> Result<(&str, &JsonValue, &[JsonValue]), StorageError> {
-    let id = node
-        .get("id")
+/// A tree as nested `{ id, value, children }` objects, built children first without recursion.
+fn tree(
+    table: &JsonValue,
+    observed: &JsonValue,
+    path: &mut Vec<String>,
+) -> Result<JsonValue, StorageError> {
+    let roots = observed
+        .get("roots")
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| invalid_observation("tree roots"))?;
+    let mut built = HashMap::<String, JsonValue>::new();
+    let mut pending = roots
+        .iter()
+        .rev()
+        .map(|node| (node, false))
+        .collect::<Vec<_>>();
+    while let Some((node, expanded)) = pending.pop() {
+        let (_, _, children) = tree_node_parts(node)?;
+        if !expanded {
+            pending.push((node, true));
+            pending.extend(children.iter().rev().map(|child| (child, false)));
+            continue;
+        }
+        let (id, value, children) = tree_node_parts(node)?;
+        let projected_children = children
+            .iter()
+            .map(|child| {
+                built
+                    .remove(node_id(child)?)
+                    .ok_or_else(|| invalid_observation("tree child"))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut projected = JsonMap::new();
+        projected.insert("id".to_owned(), JsonValue::String(id.to_owned()));
+        projected.insert("value".to_owned(), scalar(table, value, path)?);
+        projected.insert("children".to_owned(), JsonValue::Array(projected_children));
+        built.insert(id.to_owned(), JsonValue::Object(projected));
+    }
+    let projected = roots
+        .iter()
+        .map(|root| {
+            built
+                .remove(node_id(root)?)
+                .ok_or_else(|| invalid_observation("tree root"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(JsonValue::Array(projected))
+}
+
+fn node_id(node: &JsonValue) -> Result<&str, StorageError> {
+    node.get("id")
         .and_then(JsonValue::as_str)
-        .ok_or_else(|| invalid_observation("tree node id"))?;
+        .ok_or_else(|| invalid_observation("tree node id"))
+}
+
+fn tree_node_parts(node: &JsonValue) -> Result<(&str, &JsonValue, &[JsonValue]), StorageError> {
+    let id = node_id(node)?;
     let value = node
         .get("value")
         .ok_or_else(|| invalid_observation("tree node value"))?;
