@@ -39,7 +39,12 @@ export function encode(value: unknown): string {
 }
 
 export function decode(value: string): Value {
-  return jsonToConvex(JSON.parse(value) as JSONValue);
+  return jsonToConvex(json(value));
+}
+
+/** Parsed JSON text: without a reviver, `JSON.parse` yields nothing outside `JSONValue`. */
+export function json(text: string): JSONValue {
+  return JSON.parse(text) as JSONValue;
 }
 
 export function encodeError(error: unknown): string {
@@ -58,13 +63,13 @@ export function encodeError(error: unknown): string {
 }
 
 export function decodeError(encoded: string): Error {
-  let json: JSONValue;
+  let value: JSONValue;
   try {
-    json = JSON.parse(encoded) as JSONValue;
+    value = json(encoded);
   } catch {
     return new Error(encoded);
   }
-  const parsed = typeof json === "object" && json !== null && !Array.isArray(json) ? json : {};
+  const parsed = typeof value === "object" && value !== null && !Array.isArray(value) ? value : {};
   if (parsed.kind === "convex") return new ConvexError(jsonToConvex(parsed.data ?? null));
   const error = new Error(typeof parsed.message === "string" ? parsed.message : encoded);
   if (typeof parsed.name === "string" && parsed.name) error.name = parsed.name;
@@ -72,20 +77,28 @@ export function decodeError(encoded: string): Error {
 }
 
 // A tree `check` has produced or `freezeChecked` has walked is a Convex value by construction;
-// these two are the only places that claim so.
+// `checked` is the one place that claims so, and `compare` the one place a value the store or a
+// handler already holds is handed to Convex's ordering without a walk.
 /** The value when it is already a checked Convex value, else `undefined`. */
 export function checked(value: unknown): Value | undefined {
-  if (value === null) return null;
-  if (value === commitTsPlaceholder) return commitTsPlaceholder;
-  if (typeof value === "object") return checkedTrees.has(value) ? (value as Value) : undefined;
-  return typeof value === "bigint" ? undefined : (value as Value);
+  switch (typeof value) {
+    case "string":
+    case "number":
+    case "boolean":
+      return value;
+    case "object":
+      if (value === null) return null;
+      if (value === commitTsPlaceholder) return commitTsPlaceholder;
+      return checkedTrees.has(value) ? (value as Value) : undefined;
+    default:
+      return undefined;
+  }
 }
 
 export function check(value: unknown): Value {
-  if (typeof value === "object" && value !== null && shareableChecked.has(value)) {
-    return value as Value;
-  }
-  return markChecked(checkInner(value, true, "value", 0)) as Value;
+  const known = checked(value);
+  if (typeof known === "object" && known !== null && shareableChecked.has(known)) return known;
+  return markChecked(value === undefined ? null : checkInner(value, "value", 0));
 }
 
 function markChecked<T>(value: T): T {
@@ -179,10 +192,9 @@ function freezeNormalizedObjectWithEstimate(value: object): number {
   return bytes;
 }
 
-function checkInner(value: unknown, topLevel: boolean, path: string, depth: number): unknown {
-  if (value === undefined) return topLevel ? null : undefined;
+function checkInner(value: unknown, path: string, depth: number): Value {
   if (value === null) return null;
-  if (value === commitTsPlaceholder) return value;
+  if (value === commitTsPlaceholder) return commitTsPlaceholder;
   switch (typeof value) {
     case "string":
       assertWellFormed(value, path);
@@ -216,9 +228,9 @@ function checkInner(value: unknown, topLevel: boolean, path: string, depth: numb
       );
     }
     let pending = false;
-    const out = value.map((entry, index) => {
+    const out = value.map((entry: unknown, index) => {
       if (entry === undefined) throw new Error(`undefined array element at ${path}[${index}]`);
-      const checked = checkInner(entry, false, `${path}[${index}]`, depth + 1);
+      const checked = checkInner(entry, `${path}[${index}]`, depth + 1);
       pending ||= hasPendingCommitTs(checked);
       return checked;
     });
@@ -227,10 +239,10 @@ function checkInner(value: unknown, topLevel: boolean, path: string, depth: numb
   const object = plain(value);
   if (!object) throw new Error(`${path} must be a plain Convex object`);
 
-  const out: Record<string, unknown> = {};
+  const out: Record<string, Value | undefined> = {};
   let pending = false;
   forEachObjectField(object, path, (key, v) => {
-    const checked = checkInner(v, false, `${path}.${key}`, depth + 1);
+    const checked = v === undefined ? undefined : checkInner(v, `${path}.${key}`, depth + 1);
     pending ||= hasPendingCommitTs(checked);
     out[key] = checked;
   });
@@ -350,8 +362,11 @@ function reviveValue(value: unknown): unknown {
   const record = plain(value);
   if (record === undefined) return value;
   const keys = Object.keys(record);
-  if (keys.length === 1 && keys[0].startsWith("$")) {
-    return jsonToConvex(record as JSONValue);
+  const [tag = ""] = keys;
+  const tagged = record[tag];
+  // Convex's tagged encodings carry a string (`$integer`, `$float`, `$bytes`) or `null`.
+  if (keys.length === 1 && tag.startsWith("$") && (typeof tagged === "string" || tagged === null)) {
+    return jsonToConvex({ [tag]: tagged });
   }
   let pending = false;
   for (const key of keys) {
@@ -405,17 +420,17 @@ export function equals(a: unknown, b: unknown): boolean {
 export function compare(a: unknown, b: unknown): number {
   const aPending = a === commitTsPlaceholder || pendingColumn(a) !== undefined;
   const bPending = b === commitTsPlaceholder || pendingColumn(b) !== undefined;
-  const maxInt64 = (1n << 63n) - 1n;
+  const held = (value: unknown) => value as Value | undefined;
   if (aPending) {
     if (bPending) return 0;
-    if (b === maxInt64) return -1;
-    return compareValues(maxInt64, b as Value | undefined);
+    if (b === MAX_INT64) return -1;
+    return compareValues(MAX_INT64, held(b));
   }
   if (bPending) {
-    if (a === maxInt64) return 1;
-    return compareValues(a as Value | undefined, maxInt64);
+    if (a === MAX_INT64) return 1;
+    return compareValues(held(a), MAX_INT64);
   }
-  return compareValues(a as Value | undefined, b as Value | undefined);
+  return compareValues(held(a), held(b));
 }
 
 /** The value as a plain object, or `undefined` for anything with another prototype. */

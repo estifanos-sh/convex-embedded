@@ -86,7 +86,7 @@
     "nonNull": 2
   },
   "packages/embedded/src/runtime/codec.ts": {
-    "as": 12
+    "as": 4
   },
   "packages/embedded/src/runtime/components.ts": {
     "as": 1
