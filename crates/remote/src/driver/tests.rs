@@ -13,11 +13,15 @@ use futures_util::{future::BoxFuture, FutureExt};
 use tokio::sync::{mpsc, oneshot, Notify};
 
 use super::{
-    apply_merge_history_page, function_result_error, parse_identity_response,
-    rejected_target_should_retain, rejected_write_targets, ActiveRemoteWrite,
-    AuthoritativeLocalAddress, MergeFetch, MergePlan, InflightRemotePush, InflightRemotePushKind,
-    PendingRemoteWrite, PreparedMerge, PullSubscription, RemoteCommand, RemoteDriver, RemoteScope,
-    RemoteSubscription, RemoteWrite, ReplayLane, WriteAdmission,
+    history::{
+        append_causal_effects, append_checkpoint_chunks, apply_merge_history_page, MergeFetch,
+        MergePlan, PreparedMerge,
+    },
+    session::{function_result_error, parse_identity_response},
+    verdict::{rejected_target_should_retain, rejected_write_targets, AuthoritativeLocalAddress},
+    ActiveRemoteWrite, InflightRemotePush, InflightRemotePushKind, PendingRemoteWrite,
+    PullSubscription, RemoteCommand, RemoteDriver, RemoteScope, RemoteSubscription, RemoteWrite,
+    ReplayLane, WriteAdmission,
 };
 use crate::{
     config::{RemoteConfig, RemoteFunction},
@@ -3550,17 +3554,17 @@ fn causal_pages_reject_reordered_cursors_and_reused_effect_ids() {
         hash: crate::push::sha256_hex(&[1]),
     };
     let mut effects = Vec::new();
-    super::append_causal_effects(vec![first.clone()], &mut effects).unwrap();
+    append_causal_effects(vec![first.clone()], &mut effects).unwrap();
     let reordered = crate::pull::PullEffect {
         cursor: "cursor-0".to_owned(),
         ..first.clone()
     };
-    assert!(super::append_causal_effects(vec![reordered], &mut effects).is_err());
+    assert!(append_causal_effects(vec![reordered], &mut effects).is_err());
     let duplicate = crate::pull::PullEffect {
         cursor: "cursor-2".to_owned(),
         ..first
     };
-    assert!(super::append_causal_effects(vec![duplicate], &mut effects).is_err());
+    assert!(append_causal_effects(vec![duplicate], &mut effects).is_err());
 }
 
 fn checkpoint_chunks(bytes: &[u8], ordinal: usize) -> Vec<crate::pull::CheckpointChunk> {
@@ -3582,7 +3586,7 @@ fn checkpoint_chunks_span_17_33_and_hosted_maximum_boundaries() {
     let mut ordinal = 0;
     let mut chunk_count = 0;
 
-    super::append_checkpoint_chunks(
+    append_checkpoint_chunks(
         checkpoint_chunks(&expected[..17], 0),
         &mut assembled,
         &mut ordinal,
@@ -3591,7 +3595,7 @@ fn checkpoint_chunks_span_17_33_and_hosted_maximum_boundaries() {
     .unwrap();
     assert_eq!(ordinal, 17);
 
-    super::append_checkpoint_chunks(
+    append_checkpoint_chunks(
         checkpoint_chunks(&expected[17..33], 17),
         &mut assembled,
         &mut ordinal,
@@ -3600,7 +3604,7 @@ fn checkpoint_chunks_span_17_33_and_hosted_maximum_boundaries() {
     .unwrap();
     assert_eq!(ordinal, 33);
 
-    super::append_checkpoint_chunks(
+    append_checkpoint_chunks(
         checkpoint_chunks(&expected[33..], 33),
         &mut assembled,
         &mut ordinal,
@@ -3613,7 +3617,7 @@ fn checkpoint_chunks_span_17_33_and_hosted_maximum_boundaries() {
     let mut overflow_bytes = Vec::new();
     let mut overflow_ordinal = 0;
     let mut overflow_count = 0;
-    assert!(super::append_checkpoint_chunks(
+    assert!(append_checkpoint_chunks(
         checkpoint_chunks(
             &(0..=super::MAX_CHECKPOINT_CHUNKS as u8).collect::<Vec<_>>(),
             0,
@@ -3645,8 +3649,7 @@ fn checkpoint_chunks_accept_the_full_hosted_compaction_limit() {
     let mut assembled = Vec::new();
     let mut ordinal = 0;
     let mut chunk_count = 0;
-    super::append_checkpoint_chunks(chunks, &mut assembled, &mut ordinal, &mut chunk_count)
-        .unwrap();
+    append_checkpoint_chunks(chunks, &mut assembled, &mut ordinal, &mut chunk_count).unwrap();
     assert_eq!(ordinal, super::MAX_CHECKPOINT_CHUNKS);
     assert_eq!(assembled.len(), super::MAX_CHECKPOINT_BYTES);
 }
@@ -4077,8 +4080,13 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
         .unwrap()
         .expect("the splice authors a pending effect");
 
-    let mut envelope: serde_json::Value =
-        serde_json::from_str(&merge_row_envelope_json("edit", 1, &local_id, &pending.hash)).unwrap();
+    let mut envelope: serde_json::Value = serde_json::from_str(&merge_row_envelope_json(
+        "edit",
+        1,
+        &local_id,
+        &pending.hash,
+    ))
+    .unwrap();
     envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
     envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
     store
@@ -4275,8 +4283,13 @@ async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_he
         })
         .unwrap()
         .expect("the splice authors a pending effect");
-    let mut envelope: serde_json::Value =
-        serde_json::from_str(&merge_row_envelope_json("edit", 1, &local_id, &pending.hash)).unwrap();
+    let mut envelope: serde_json::Value = serde_json::from_str(&merge_row_envelope_json(
+        "edit",
+        1,
+        &local_id,
+        &pending.hash,
+    ))
+    .unwrap();
     envelope["merge"][0]["intent"] = pending.intent.clone().unwrap();
     envelope["merge"][0]["actorId"] = pending.actor_id.clone().unwrap().into();
     store
@@ -6391,7 +6404,9 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
         SystemRemoteClock::default(),
     );
 
-    store.merge_manifest_write(&manifest(1, "cursor-8")).unwrap();
+    store
+        .merge_manifest_write(&manifest(1, "cursor-8"))
+        .unwrap();
     let MergePlan::Inline(inline) = driver.plan_merge(&hosted).unwrap() else {
         panic!("a replica one effect behind reads that effect off the result");
     };
@@ -6406,7 +6421,9 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
     );
     assert_eq!(change.accepted_cursor.as_deref(), Some("cursor-9"));
 
-    store.merge_manifest_write(&manifest(2, "cursor-5")).unwrap();
+    store
+        .merge_manifest_write(&manifest(2, "cursor-5"))
+        .unwrap();
     assert!(
         matches!(driver.plan_merge(&hosted).unwrap(), MergePlan::Fetch(_)),
         "a replica behind the window still fetches its history"

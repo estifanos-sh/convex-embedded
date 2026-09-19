@@ -1,0 +1,902 @@
+//! The pull lane: live subscriptions, their cursors, and the page writes their results become.
+
+use std::collections::BTreeSet;
+
+use convex::base_client::FunctionResult;
+use sha2::{Digest, Sha256};
+use storage::{AuthoritativeRow, WIRE_ENDPOINT_PULL};
+
+use super::{
+    canonical_json, history::PreparedMerge, remote_subscription_key,
+    session::function_result_error, sha256_hex, ActiveRemoteWrite, PendingRemoteWrite,
+    PullSubscription, RemoteDriver, RemoteSubscription, RemoteWrite, WriteAdmission,
+};
+use crate::{
+    codec,
+    config::RemoteFunction,
+    protocol, pull,
+    store::{RemoteClock, RemoteStore},
+    transport::RemoteTransport,
+    upload::RemoteUploader,
+    RemoteError, RemoteResult, RemoteTick,
+};
+
+/// What resolving one subscription's hosted cursor boundary produced.
+///
+/// `Missing` is a status, not a fault of the turn: the wire already reports it as `CursorPage.found`,
+/// and an evicted boundary is gone for good. Carrying it as a value rather than an error is what lets
+/// the pull settle this one subscription and leave every other subscription, the settlement write,
+/// and the push lane to finish the turn.
+enum CursorResolution {
+    Resolved {
+        pull_args: serde_json::Value,
+        cursor: Option<String>,
+    },
+    Missing,
+}
+
+impl<T, S, C, U> RemoteDriver<T, S, C, U>
+where
+    T: RemoteTransport,
+    S: RemoteStore,
+    C: RemoteClock,
+    U: RemoteUploader,
+{
+    pub(super) async fn queue_changed_subscription_results(
+        &mut self,
+        admission: WriteAdmission,
+    ) -> RemoteResult<RemoteTick> {
+        if self.remote_write_active.is_some() {
+            return Ok(RemoteTick::default());
+        }
+        let pending = self.pull_changed_results(&BTreeSet::new());
+        let mut tick = RemoteTick::default();
+        for (key, result) in pending {
+            tick.pull_attempted += 1;
+            tick.merge(self.enqueue_pull_result(result, &key).await?);
+        }
+        tick.merge(self.start_next_remote_write(admission));
+        Ok(tick)
+    }
+
+    pub(super) async fn ensure_live_subscription(
+        &mut self,
+        _tables: &[String],
+    ) -> RemoteResult<RemoteTick> {
+        let mut tick = RemoteTick::default();
+        let (added, subscribed) = self.subscribe_missing().await?;
+        tick.merge(subscribed);
+        tick.merge(self.remove_retired_subscriptions()?);
+        tick.sent += self.flush_outbound().await?;
+
+        let mut pending = Vec::new();
+        for (key, subscriber_id) in added {
+            let deadline = self.deadline_after(self.config.timing.operation_timeout);
+            let (result, query_tick) = self
+                .wait_for_query_result_with_tick(subscriber_id, deadline)
+                .await?;
+            tick.merge(query_tick);
+            pending.push((key, result));
+        }
+        let pending_keys = pending
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect::<std::collections::BTreeSet<_>>();
+        pending.extend(self.pull_changed_results(&pending_keys));
+        for (key, result) in pending {
+            tick.pull_attempted += 1;
+            tick.merge(self.enqueue_pull_result(result, &key).await?);
+        }
+        tick.merge(self.start_next_remote_write(WriteAdmission::Next));
+        tick.sent += self.flush_outbound().await?;
+        Ok(tick)
+    }
+
+    pub(super) async fn subscribe_missing(
+        &mut self,
+    ) -> RemoteResult<(Vec<(String, convex::base_client::SubscriberId)>, RemoteTick)> {
+        let mut added = Vec::new();
+        let mut tick = RemoteTick::default();
+        for subscription in self.scope.subscriptions.clone() {
+            let key = remote_subscription_key(&subscription)?;
+            if self
+                .pull_subscriptions
+                .iter()
+                .any(|active| active.key == key)
+                || self.cursor_boundary_missing.contains(&key)
+            {
+                continue;
+            }
+            let (active, subscribed) = self.pull_subscribe(subscription, key.clone()).await?;
+            tick.merge(subscribed);
+            let Some(active) = active else {
+                tick.merge(self.report_missing_cursor_boundary(key));
+                continue;
+            };
+            added.push((key, active.subscriber_id));
+            self.pull_subscriptions.push(active);
+        }
+        Ok((added, tick))
+    }
+
+    /// Settle one subscription whose hosted cursor boundary is gone, as a diagnostic on this tick
+    /// rather than a failure of it.
+    ///
+    /// The boundary cannot come back, so the subscription is held exactly as
+    /// [`Self::pull_result_already_failed`] holds a manifest that can never apply — reported once,
+    /// then silent. It is survivable for the same reason: the failure is scoped to the one
+    /// subscription whose args named the evicted boundary, and every other subscription, the
+    /// settlement write, and the push lane still have work this turn that is unaffected by it.
+    fn report_missing_cursor_boundary(&mut self, key: String) -> RemoteTick {
+        let error = RemoteError::Protocol(format!(
+            "hosted cursor boundary was not found for subscription {key}"
+        ));
+        self.cursor_boundary_missing.insert(key);
+        RemoteTick {
+            pull_attempted: 1,
+            pull_diagnostics: 1,
+            pull_error: Some(error.describe()),
+            ..RemoteTick::default()
+        }
+    }
+
+    pub(super) fn remove_retired_subscriptions(&mut self) -> RemoteResult<RemoteTick> {
+        let desired = self
+            .scope
+            .subscriptions
+            .iter()
+            .map(remote_subscription_key)
+            .collect::<RemoteResult<BTreeSet<_>>>()?;
+        self.scope_pending_removals
+            .retain(|key| !desired.contains(key));
+        self.cursor_boundary_missing
+            .retain(|key| desired.contains(key));
+        let tick = RemoteTick::default();
+        for key in std::mem::take(&mut self.scope_pending_removals) {
+            if self
+                .remote_write_active
+                .as_ref()
+                .is_some_and(|active| active.pending.subscription == key)
+            {
+                self.scope_pending_removals.insert(key);
+                continue;
+            }
+            if let Some(index) = self
+                .pull_subscriptions
+                .iter()
+                .position(|subscription| subscription.key == key)
+            {
+                let active = self.pull_subscriptions.remove(index);
+                self.base.unsubscribe(active.subscriber_id);
+            }
+            self.remote_write_pending.remove(&key);
+            self.remote_write_order.retain(|queued| queued != &key);
+            self.stage_remote_write(PendingRemoteWrite {
+                pull_changes: 0,
+                result: None,
+                subscription: key,
+                write: RemoteWrite::SubscriptionDelete {
+                    now_ms: self.clock.now_ms()?,
+                },
+            });
+        }
+        Ok(tick)
+    }
+
+    async fn pull_subscribe(
+        &mut self,
+        subscription: RemoteSubscription,
+        key: String,
+    ) -> RemoteResult<(Option<PullSubscription>, RemoteTick)> {
+        let (resolution, mut tick) = self
+            .resolve_subscription_cursor(&subscription, &key)
+            .await?;
+        let CursorResolution::Resolved { pull_args, cursor } = resolution else {
+            return Ok((None, tick));
+        };
+        let args = pull::args(&self.config.runtime, &pull_args)?;
+        tick.sent += self.ensure_connected().await?;
+        let path = RemoteFunction::parse(&subscription.pull_fn)?.into_udf_path();
+        let subscriber_id = self.base.subscribe(path, args);
+        match self.flush_outbound().await {
+            Ok(sent) => tick.sent += sent,
+            Err(e) => {
+                self.base.unsubscribe(subscriber_id);
+                self.flush_outbound().await.ok();
+                return Err(e);
+            }
+        }
+        Ok((
+            Some(PullSubscription {
+                last_result: None,
+                last_failed_result: None,
+                key,
+                subscriber_id,
+                cursor,
+            }),
+            tick,
+        ))
+    }
+
+    async fn resolve_subscription_cursor(
+        &mut self,
+        subscription: &RemoteSubscription,
+        key: &str,
+    ) -> RemoteResult<(CursorResolution, RemoteTick)> {
+        let Some(request) = &subscription.cursor else {
+            return Ok((
+                CursorResolution::Resolved {
+                    pull_args: subscription.pull_args.clone(),
+                    cursor: None,
+                },
+                RemoteTick::default(),
+            ));
+        };
+        let mut tick = RemoteTick::default();
+        let hosted = if let Some(cursor) = self.store.remote_cursor_read(key)? {
+            cursor
+        } else {
+            let mut cursor = None;
+            let mut resolved = None;
+            for _ in 0..1_024 {
+                let args = pull::cursor_args(
+                    &self.config.runtime,
+                    &subscription.pull_fn,
+                    &subscription.pull_args,
+                    &request.path,
+                    &request.boundary,
+                    cursor.as_deref(),
+                )?;
+                let (result, queried) = self
+                    .query_with_tick(protocol::pull_function()?, args)
+                    .await?;
+                tick.merge(queried);
+                let FunctionResult::Value(value) = result else {
+                    return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
+                };
+                let page = pull::decode_cursor(value)?;
+                if page.found {
+                    resolved = page.cursor;
+                    break;
+                }
+                if page.is_done || page.cursor.is_none() {
+                    break;
+                }
+                cursor = page.cursor;
+            }
+            let Some(resolved) = resolved else {
+                return Ok((CursorResolution::Missing, tick));
+            };
+            resolved
+        };
+        let mut args = subscription.pull_args.clone();
+        json_pointer_write(
+            &mut args,
+            &request.path,
+            serde_json::Value::String(hosted.clone()),
+        )?;
+        Ok((
+            CursorResolution::Resolved {
+                pull_args: args,
+                cursor: Some(hosted),
+            },
+            tick,
+        ))
+    }
+
+    fn pull_changed_results(
+        &self,
+        pending_keys: &BTreeSet<String>,
+    ) -> Vec<(String, FunctionResult)> {
+        self.pull_subscriptions
+            .iter()
+            .filter(|subscription| !pending_keys.contains(&subscription.key))
+            .filter_map(|subscription| {
+                self.base
+                    .latest_results()
+                    .get(&subscription.subscriber_id)
+                    .filter(|result| {
+                        self.observed_remote_result(&subscription.key) != Some(*result)
+                    })
+                    .cloned()
+                    .map(|result| (subscription.key.clone(), result))
+            })
+            .collect()
+    }
+
+    pub(super) fn pull_subscriptions_clear(&mut self) {
+        self.retire_prefetch_window();
+        for subscription in self.pull_subscriptions.drain(..) {
+            self.base.unsubscribe(subscription.subscriber_id);
+        }
+    }
+
+    pub(super) async fn enqueue_pull_result(
+        &mut self,
+        result: FunctionResult,
+        subscription: &str,
+    ) -> RemoteResult<RemoteTick> {
+        if self
+            .observed_remote_result(subscription)
+            .is_some_and(|observed| observed == &result)
+        {
+            return Ok(RemoteTick::default());
+        }
+        if self.pull_result_already_failed(subscription, &result) {
+            return Ok(RemoteTick::default());
+        }
+        let descriptor = self
+            .scope
+            .subscriptions
+            .iter()
+            .find(|candidate| {
+                remote_subscription_key(candidate).ok().as_deref() == Some(subscription)
+            })
+            .cloned()
+            .ok_or_else(|| {
+                RemoteError::Protocol("pull result has no active descriptor".to_owned())
+            })?;
+        match self
+            .stage_prepared_pull_result(result.clone(), subscription, &descriptor)
+            .await
+        {
+            Ok(()) => {
+                self.clear_pull_failure(subscription);
+                Ok(RemoteTick::default())
+            }
+            Err(error) if error.is_transient() => Err(error),
+            Err(error) => {
+                self.record_pull_failure(subscription, result);
+                Ok(RemoteTick {
+                    pull_diagnostics: 1,
+                    pull_error: Some(error.describe()),
+                    ..RemoteTick::default()
+                })
+            }
+        }
+    }
+
+    async fn stage_prepared_pull_result(
+        &mut self,
+        result: FunctionResult,
+        subscription: &str,
+        descriptor: &RemoteSubscription,
+    ) -> RemoteResult<()> {
+        let (page, merge, result) = self
+            .prepare_pull_result(result, subscription, descriptor)
+            .await?;
+        let prepared = self.prepare_remote_write(&page, merge, result, subscription)?;
+        self.stage_remote_write(prepared);
+        Ok(())
+    }
+
+    /// A retained result whose application already failed permanently is not re-attempted until the
+    /// live manifest changes. Without this gate a checkpoint prefix the server can no longer supply
+    /// (e.g. after a component wipe) re-issues a fresh one-shot pull on every tick — an unbounded hot
+    /// loop with no convergence.
+    fn pull_result_already_failed(&self, subscription: &str, result: &FunctionResult) -> bool {
+        self.pull_subscriptions
+            .iter()
+            .find(|active| active.key == subscription)
+            .and_then(|active| active.last_failed_result.as_ref())
+            .is_some_and(|failed| failed == result)
+    }
+
+    fn record_pull_failure(&mut self, subscription: &str, result: FunctionResult) {
+        if let Some(active) = self
+            .pull_subscriptions
+            .iter_mut()
+            .find(|active| active.key == subscription)
+        {
+            active.last_failed_result = Some(result);
+        }
+    }
+
+    fn clear_pull_failure(&mut self, subscription: &str) {
+        if let Some(active) = self
+            .pull_subscriptions
+            .iter_mut()
+            .find(|active| active.key == subscription)
+        {
+            active.last_failed_result = None;
+        }
+    }
+
+    pub(super) fn stage_remote_write(&mut self, pending: PendingRemoteWrite) {
+        if !self
+            .remote_write_pending
+            .contains_key(&pending.subscription)
+        {
+            self.remote_write_order
+                .push_back(pending.subscription.clone());
+        }
+        self.remote_write_pending
+            .insert(pending.subscription.clone(), pending);
+    }
+
+    pub(super) async fn prepare_pull_result(
+        &mut self,
+        mut result: FunctionResult,
+        subscription: &str,
+        descriptor: &RemoteSubscription,
+    ) -> RemoteResult<(pull::PullPage, Vec<PreparedMerge>, FunctionResult)> {
+        let mut stale_restarts = 0usize;
+        let mut carried: Option<(Vec<pull::PullMerge>, Vec<PreparedMerge>)> = None;
+        'manifest: loop {
+            let FunctionResult::Value(value) = result.clone() else {
+                return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
+            };
+            let page = pull::decode(value)?;
+            let prepared_merge = match self
+                .prepare_page_merge(descriptor, &page.merge, carried.as_ref())
+                .await
+            {
+                Ok(prepared) => prepared,
+                Err(RemoteError::StaleCheckpoint) => {
+                    stale_restarts += 1;
+                    if stale_restarts > 4 {
+                        return Err(RemoteError::Protocol(
+                            "checkpoint manifest kept changing during bounded restart".to_owned(),
+                        ));
+                    }
+                    let refreshed = self
+                        .refresh_stale_pull_result(subscription, descriptor, &result)
+                        .await?;
+                    if refreshed == result {
+                        return Err(RemoteError::Protocol(
+                            "live pull returned the same stale checkpoint manifest".to_owned(),
+                        ));
+                    }
+                    result = refreshed;
+                    continue 'manifest;
+                }
+                Err(error) => return Err(error),
+            };
+            let latest = self
+                .pull_subscriptions
+                .iter()
+                .find(|active| active.key == subscription)
+                .and_then(|active| self.base.latest_results().get(&active.subscriber_id))
+                .cloned();
+            if let Some(latest) = latest.filter(|latest| latest != &result) {
+                // A newer result is prepared instead, so the page written is the freshest one
+                // known — the next push witnesses its rows. The history already fetched carries
+                // over: a field whose tail the fetch already read past is not fetched again, and
+                // under live typing that is nearly every restart, since the tail moves on every
+                // round trip while the rows rarely do.
+                carried = Some((page.merge, prepared_merge));
+                result = latest;
+                continue;
+            }
+            return Ok((page, prepared_merge, result));
+        }
+    }
+
+    async fn refresh_stale_pull_result(
+        &mut self,
+        subscription: &str,
+        descriptor: &RemoteSubscription,
+        current: &FunctionResult,
+    ) -> RemoteResult<FunctionResult> {
+        let latest = self
+            .pull_subscriptions
+            .iter()
+            .find(|active| active.key == subscription)
+            .and_then(|active| self.base.latest_results().get(&active.subscriber_id))
+            .cloned();
+        if let Some(latest) = latest.filter(|latest| latest != current) {
+            return Ok(latest);
+        }
+        let args = pull::live_args(
+            &self.config.runtime,
+            &descriptor.pull_fn,
+            &descriptor.pull_args,
+        )?;
+        self.query(protocol::pull_function()?, args).await
+    }
+
+    pub(super) fn prepare_remote_write(
+        &mut self,
+        page: &pull::PullPage,
+        merge: Vec<PreparedMerge>,
+        result: FunctionResult,
+        subscription: &str,
+    ) -> RemoteResult<PendingRemoteWrite> {
+        let page_members = page
+            .members
+            .iter()
+            .cloned()
+            .map(remote_member)
+            .collect::<Vec<_>>();
+        let pulled_at = self.clock.now_ms()?;
+        // Every row in this result is authoritative as of the transition that last moved the
+        // results; a settlement that committed later carries a later clock and wins in the store.
+        let authoritative_at = self.results_ts;
+        let mut projections = Vec::new();
+        for change in &page.changes {
+            let pull::PullChangeBody::Row(row) = &change.body;
+            if self.pull_change_is_settled(change, row)? {
+                continue;
+            }
+            projections.push(pull_projection_record(
+                row.table.clone(),
+                row.id.clone(),
+                pull_change_hash(row),
+                change.plain_hash.clone(),
+                row.row.clone(),
+                change.rev.clone(),
+                None,
+                authoritative_at,
+                pulled_at,
+            ));
+        }
+        let merge_changes = merge
+            .into_iter()
+            .filter_map(|prepared| prepared.change)
+            .collect::<Vec<_>>();
+        let cursor = self
+            .pull_subscriptions
+            .iter()
+            .find(|active| active.key == subscription)
+            .and_then(|active| active.cursor.clone());
+        let result_entry = page
+            .result
+            .as_ref()
+            .map(|payload| self.result_entry(subscription, payload, &projections, pulled_at))
+            .transpose()?;
+        let pull_changes = projections.len();
+        Ok(PendingRemoteWrite {
+            pull_changes,
+            result: Some(result),
+            subscription: subscription.to_owned(),
+            write: RemoteWrite::Page(storage::RemotePageWrite {
+                subscription: subscription.to_owned(),
+                members: page_members,
+                projections,
+                merge: merge_changes,
+                blobs: Vec::new(),
+                cursor,
+                received_time: pulled_at,
+                result: result_entry.map(Box::new),
+            }),
+        })
+    }
+
+    /// Assemble the retained authored-result cache entry (Cut 7 §2/§3) for the writing pull page. The
+    /// skeleton is the Convex-value codec with matched subtrees encoded as `null`; `paths` is the codec of `resultRows`,
+    /// and `skeleton_hash` covers BOTH so a paths-only change still leaves the zero-write fast path.
+    fn result_entry(
+        &self,
+        subscription: &str,
+        payload: &pull::PullResult,
+        projections: &[storage::AuthoritativeRow],
+        pulled_at: i64,
+    ) -> RemoteResult<storage::ResultEntry> {
+        let descriptor = self
+            .scope
+            .subscriptions
+            .iter()
+            .find(|candidate| {
+                remote_subscription_key(candidate).is_ok_and(|key| key == subscription)
+            })
+            .ok_or_else(|| {
+                RemoteError::Protocol(
+                    "retained result has no live subscription descriptor".to_owned(),
+                )
+            })?;
+        let args_key =
+            serde_json::to_string(&canonical_json(&descriptor.pull_args)).map_err(|error| {
+                RemoteError::Protocol(format!("result args encode failed: {error}"))
+            })?;
+        let key = descriptor.result_cache_key.clone().ok_or_else(|| {
+            RemoteError::Protocol(
+                "retained result subscription is missing its TS-authoritative cache key".to_owned(),
+            )
+        })?;
+        let skeleton = serde_json::to_vec(&canonical_json(&serde_json::Value::from(
+            payload.skeleton.clone(),
+        )))
+        .map_err(|error| {
+            RemoteError::Protocol(format!("result skeleton encode failed: {error}"))
+        })?;
+        let rows = serde_json::Value::Array(
+            payload
+                .rows
+                .iter()
+                .map(|row| {
+                    serde_json::json!({
+                        "path": row.path,
+                        "table": row.table,
+                        "rowId": row.row_id,
+                    })
+                })
+                .collect(),
+        );
+        let paths = serde_json::to_vec(&canonical_json(&rows)).map_err(|error| {
+            RemoteError::Protocol(format!("result paths encode failed: {error}"))
+        })?;
+        let mut digest_input = skeleton.clone();
+        digest_input.extend_from_slice(&paths);
+        let skeleton_hash = sha256_hex(&digest_input);
+        let clock = projections
+            .iter()
+            .filter_map(|record| record.logical_clock)
+            .filter(|value| value.is_finite())
+            .fold(None, |acc, value| {
+                Some(acc.map_or(value, |current: f64| current.max(value)))
+            })
+            .unwrap_or(pulled_at as f64);
+        Ok(storage::ResultEntry {
+            key,
+            function: descriptor.pull_fn.clone(),
+            args: args_key,
+            schema_hash: self.config.runtime.schema_hash.clone(),
+            module_hash: self.config.runtime.module_graph_hash.clone(),
+            skeleton,
+            paths,
+            skeleton_hash,
+            clock,
+        })
+    }
+
+    /// Whether the store already holds what this delivered change carries, and may therefore skip it.
+    ///
+    /// Acceptance must never be derived from `last_result`: Convex delivers subscription
+    /// *transitions*, so a driver whose in-memory acceptance outlives the data it described is never
+    /// woken to reconsider, and a store emptied underneath it (devtools reset, storage clearing, OPFS
+    /// eviction) can never be refilled. One indexed point read per changed row in the delivered page
+    /// keeps the decision a statement about durable state, bounded by page size.
+    fn pull_change_is_settled(
+        &self,
+        change: &pull::PullChange,
+        row: &storage::RowChange,
+    ) -> RemoteResult<bool> {
+        let Some(projection) = self.store.remote_projection_read(&row.table, &row.id)? else {
+            return Ok(false);
+        };
+        if projection.server_base.as_deref() != Some(change.plain_hash.as_str())
+            || projection.current_root_id != change.rev
+        {
+            return Ok(false);
+        }
+        if row.row.is_none() {
+            return Ok(true);
+        }
+        // A membership exit retains the projection metadata but drops the materialized document, so
+        // an equal hash alone does not mean the row is readable. Re-entry must rematerialize it.
+        Ok(self
+            .store
+            .doc_read(&row.table, &projection.local_document_id)?
+            .is_some())
+    }
+
+    pub(super) fn observed_remote_result(&self, subscription: &str) -> Option<&FunctionResult> {
+        self.remote_write_pending
+            .get(subscription)
+            .and_then(|pending| pending.result.as_ref())
+            .or_else(|| {
+                self.remote_write_active
+                    .as_ref()
+                    .filter(|active| active.pending.subscription == subscription)
+                    .and_then(|active| active.pending.result.as_ref())
+            })
+            .or_else(|| {
+                self.pull_subscriptions
+                    .iter()
+                    .find(|active| active.key == subscription)
+                    .and_then(|active| active.last_result.as_ref())
+            })
+    }
+
+    pub(super) fn start_next_remote_write(&mut self, admission: WriteAdmission) -> RemoteTick {
+        let tick = RemoteTick::default();
+        if admission == WriteAdmission::ActiveOnly || !self.inflight_remote_push.is_empty() {
+            return tick;
+        }
+        while self.remote_write_active.is_none() {
+            let Some(subscription) = self.remote_write_order.pop_front() else {
+                break;
+            };
+            let Some(pending) = self.remote_write_pending.remove(&subscription) else {
+                continue;
+            };
+            let future = match &pending.write {
+                RemoteWrite::Page(pull) => self.store.remote_page_write(pull.clone()),
+                RemoteWrite::SubscriptionDelete { now_ms } => self
+                    .store
+                    .remote_subscription_delete_queue(subscription, *now_ms),
+            };
+            self.remote_write_started_at = self.clock.monotonic_ms();
+            self.remote_write_active = Some(ActiveRemoteWrite { future, pending });
+        }
+        tick
+    }
+
+    pub(super) async fn finish_active_remote_write_before_replay(
+        &mut self,
+    ) -> RemoteResult<RemoteTick> {
+        if self.remote_write_active.is_none() {
+            return Ok(RemoteTick::default());
+        }
+        self.drive_remote_write(WriteAdmission::ActiveOnly).await
+    }
+
+    pub(super) async fn complete_remote_write(
+        &mut self,
+        apply: Result<storage::RemotePageWriteResult, storage::StorageError>,
+    ) -> RemoteResult<RemoteTick> {
+        #[cfg(test)]
+        self.actor_trace
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push("remote_write");
+        let active = self.remote_write_active.take().ok_or_else(|| {
+            RemoteError::Protocol("remote write completed without active work".to_owned())
+        })?;
+        let apply = match apply {
+            Ok(apply) => apply,
+            Err(error @ storage::StorageError::Desync { .. }) => {
+                return self.recover_remote_page_desync(active.pending, error).await;
+            }
+            Err(error) => return Err(error.into()),
+        };
+        self.desync_reprocessing
+            .remove(&active.pending.subscription);
+        let mut tick = RemoteTick::default();
+        tick.pull_snapshots += 1;
+        let merge_rows = apply.merge.clone();
+        tick.pull_changes_applied += active.pending.pull_changes;
+        tick.rows_applied += apply.projection.committed.len();
+        tick.retained_revisions.extend(apply.projection.reroots);
+        for commit in &apply.projection.committed {
+            for table in &commit.changed_tables {
+                if !tick.changed_tables.contains(table) {
+                    tick.changed_tables.push(table.clone());
+                }
+            }
+        }
+        for change in &merge_rows {
+            if !tick.changed_tables.contains(&change.table) {
+                tick.changed_tables.push(change.table.clone());
+            }
+        }
+        if let Some(key) = apply.result_changed {
+            if !tick.changed_results.contains(&key) {
+                tick.changed_results.push(key);
+            }
+        }
+        self.commit_remote_result(&active.pending);
+        tick.merge(self.remove_retired_subscriptions()?);
+        if active.pending.result.is_some() {
+            self.replay_lane = self.replay_lane.release_remote_write_wait();
+        }
+        Ok(tick)
+    }
+
+    /// Answer a page-commit disclosure violation: recover once, then settle it as a failure state.
+    ///
+    /// A first violation is treated as driver state that is merely behind the store. The in-memory
+    /// pull acceptance is dropped and the delivered result is reprocessed from scratch against the
+    /// store, which is enough whenever the store moved underneath a live driver. A second violation
+    /// on the same subscription's page means the deployment's disclosed members genuinely cannot be
+    /// resolved by this replica: that is `EMBEDDED_DESYNC`, reported on the tick as the pull lane's
+    /// first failure so the replication status becomes `error` without a new status value.
+    async fn recover_remote_page_desync(
+        &mut self,
+        pending: PendingRemoteWrite,
+        error: storage::StorageError,
+    ) -> RemoteResult<RemoteTick> {
+        let subscription = pending.subscription;
+        let descriptor = pending.result.as_ref().and_then(|_| {
+            self.scope
+                .subscriptions
+                .iter()
+                .find(|candidate| {
+                    remote_subscription_key(candidate).ok().as_deref() == Some(&subscription)
+                })
+                .cloned()
+        });
+        let (Some(result), Some(descriptor)) = (pending.result, descriptor) else {
+            return Err(error.into());
+        };
+        if self.desync_reprocessing.insert(subscription.clone()) {
+            if let Some(active) = self
+                .pull_subscriptions
+                .iter_mut()
+                .find(|active| active.key == subscription)
+            {
+                active.last_result = None;
+                active.last_failed_result = None;
+            }
+            match self
+                .stage_prepared_pull_result(result.clone(), &subscription, &descriptor)
+                .await
+            {
+                Ok(()) => return Ok(RemoteTick::default()),
+                Err(reprocess) if reprocess.is_transient() => return Err(reprocess),
+                Err(_) => {}
+            }
+        }
+        self.desync_reprocessing.remove(&subscription);
+        self.record_pull_failure(&subscription, result);
+        Ok(RemoteTick {
+            pull_diagnostics: 1,
+            pull_error: Some(RemoteError::from(error).describe()),
+            ..RemoteTick::default()
+        })
+    }
+
+    fn commit_remote_result(&mut self, pending: &PendingRemoteWrite) {
+        let Some(result) = &pending.result else {
+            return;
+        };
+        if let Some(active) = self
+            .pull_subscriptions
+            .iter_mut()
+            .find(|active| active.key == pending.subscription)
+        {
+            active.last_result = Some(result.clone());
+        }
+    }
+}
+
+fn json_pointer_write(
+    value: &mut serde_json::Value,
+    pointer: &str,
+    replacement: serde_json::Value,
+) -> RemoteResult<()> {
+    let slot = value.pointer_mut(pointer).ok_or_else(|| {
+        RemoteError::Protocol("pagination cursor path is missing from query arguments".to_owned())
+    })?;
+    *slot = replacement;
+    Ok(())
+}
+
+/// Content identity for a pull change's projection record: the LWW `server_base` stored after
+/// adoption. Ordering is by pull `seq` (`logical_clock`), so this only distinguishes equal-seq
+/// re-delivery; a stable hash of `(table, id, row)` suffices.
+fn pull_change_hash(change: &storage::RowChange) -> String {
+    let mut hash = Sha256::new();
+    hash.update(change.table.as_bytes());
+    hash.update([0u8]);
+    hash.update(change.id.as_bytes());
+    hash.update([0u8]);
+    match &change.row {
+        Some(row) => hash.update(row.as_bytes()),
+        None => hash.update(b"__deleted__"),
+    }
+    format!("sha256:{}", codec::hex(&hash.finalize()))
+}
+
+fn remote_member(member: pull::PullMember) -> storage::RemoteMember {
+    storage::RemoteMember {
+        table: member.table,
+        server_document_id: member.id,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pull_projection_record(
+    table: String,
+    server_document_id: String,
+    projection_hash: String,
+    plain_hash: String,
+    row: Option<String>,
+    current_root_id: Option<String>,
+    current_node_id: Option<String>,
+    logical_clock: Option<f64>,
+    received_time: i64,
+) -> AuthoritativeRow {
+    AuthoritativeRow {
+        current_node_id,
+        current_root_id,
+        local_document_id: None,
+        logical_clock,
+        plain_hash,
+        projection_hash,
+        received_time,
+        row,
+        server_document_id,
+        table,
+    }
+}

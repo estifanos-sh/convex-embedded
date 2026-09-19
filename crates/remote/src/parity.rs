@@ -230,7 +230,9 @@ fn remote_corpus_decodes_every_response_variant() {
     let corpus = corpus();
     let responses = field(&corpus, "responses");
     let identity = field(responses, "identity");
-    assert!(driver::parse_identity_response(identity, &[CURRENT_WIRE_CONTRACT_ID]).is_ok());
+    assert!(
+        driver::session::parse_identity_response(identity, &[CURRENT_WIRE_CONTRACT_ID]).is_ok()
+    );
 
     let pull_responses = field(responses, "pull");
     assert!(pull::decode(as_convex(field(pull_responses, "live").clone())).is_ok());
@@ -270,7 +272,7 @@ fn remote_corpus_rejections_fail_closed() {
             .expect("rejection target should be a string");
         let rejected =
             match target {
-                "identity" => driver::parse_identity_response(
+                "identity" => driver::session::parse_identity_response(
                     field(rejection, "json"),
                     &[CURRENT_WIRE_CONTRACT_ID],
                 )
