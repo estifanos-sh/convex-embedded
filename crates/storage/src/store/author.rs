@@ -516,9 +516,7 @@ impl EmbeddedStore {
             };
             self.merge_effect_append_unlocked(&effect)?;
             let mut next_manifest = manifest;
-            next_manifest.version = next_manifest.version.checked_add(1).ok_or_else(|| {
-                StorageError::Unsatisfiable("merge manifest version overflow".to_owned())
-            })?;
+            next_manifest.advance()?;
             next_manifest.frontier = doc.frontier();
             self.merge_manifest_write_unlocked(&next_manifest)?;
             let change = crate::field::MergeChangeVersion::derive(
@@ -847,9 +845,7 @@ impl EmbeddedStore {
         };
         self.merge_effect_append_unlocked(&effect)?;
         let mut next_manifest = manifest;
-        next_manifest.version = next_manifest.version.checked_add(1).ok_or_else(|| {
-            StorageError::Unsatisfiable("merge manifest version overflow".to_owned())
-        })?;
+        next_manifest.advance()?;
         next_manifest.frontier = doc.frontier();
         self.merge_manifest_write_unlocked(&next_manifest)?;
         let change = before.map_or_else(

@@ -411,9 +411,7 @@ impl EmbeddedStore {
             }
             let before = materialized.fork();
             materialized.admit(frame)?;
-            manifest.version = manifest.version.checked_add(1).ok_or_else(|| {
-                StorageError::Unsatisfiable("merge manifest version overflow".to_owned())
-            })?;
+            manifest.advance()?;
             manifest.accepted_frontier = materialized.frontier_without(pending);
             manifest.frontier = materialized.frontier();
             self.merge_manifest_write_unlocked(manifest)?;

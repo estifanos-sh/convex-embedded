@@ -1,6 +1,7 @@
 use serde_json::Value as JsonValue;
 
 use super::doc::{MergeFieldKind, MergeOperation, Order, RowChange};
+use crate::StorageError;
 
 /// A read-set bound: a Convex value plus its inclusivity. Mirrors the wire `Bound`
 /// (`{ value, inclusive }`) shared by the push read-set and pull read-range scope.
@@ -171,6 +172,16 @@ pub struct MergeFieldManifest {
     pub accepted_frontier: Vec<u8>,
     pub accepted_cursor: Option<String>,
     pub checkpoint: Option<MergeCheckpointRef>,
+}
+
+impl MergeFieldManifest {
+    /// Moves the manifest to its next version; a version that cannot grow refuses the write.
+    pub fn advance(&mut self) -> Result<(), StorageError> {
+        self.version = self.version.checked_add(1).ok_or_else(|| {
+            StorageError::Unsatisfiable("merge manifest version overflow".to_owned())
+        })?;
+        Ok(())
+    }
 }
 
 pub struct MergeObservation {
