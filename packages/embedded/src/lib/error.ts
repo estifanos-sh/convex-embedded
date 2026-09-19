@@ -5,9 +5,8 @@ export function errorMessage(error: unknown): string {
 
 /** @internal */
 export function reportListenerError(error: unknown): void {
-  const report = (globalThis as { reportError?: (value: unknown) => void }).reportError;
-  if (report) {
-    report(error);
+  if ("reportError" in globalThis && typeof globalThis.reportError === "function") {
+    globalThis.reportError(error);
     return;
   }
   queueMicrotask(() => {

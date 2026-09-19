@@ -1,10 +1,8 @@
 export interface EntropyStream {
   random(): number;
-  uuid(): string;
+  uuid(): `${string}-${string}-${string}-${string}-${string}`;
   fill<T extends ArrayBufferView>(view: T): T;
 }
-
-const HEX = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, "0"));
 
 const INTEGER_VIEWS = new Set([
   "Int8Array",
@@ -48,11 +46,12 @@ export function seedEntropy(seed: string): EntropyStream {
     }
     return out;
   };
-  const uuid = (): string => {
+  const uuid = (): `${string}-${string}-${string}-${string}-${string}` => {
     const b = bytes(16);
     b[6] = (b[6] & 0x0f) | 0x40;
     b[8] = (b[8] & 0x3f) | 0x80;
-    return `${HEX[b[0]]}${HEX[b[1]]}${HEX[b[2]]}${HEX[b[3]]}-${HEX[b[4]]}${HEX[b[5]]}-${HEX[b[6]]}${HEX[b[7]]}-${HEX[b[8]]}${HEX[b[9]]}-${HEX[b[10]]}${HEX[b[11]]}${HEX[b[12]]}${HEX[b[13]]}${HEX[b[14]]}${HEX[b[15]]}`;
+    const hex = Array.from(b, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
   };
   const fill = <T extends ArrayBufferView>(view: T): T => {
     if (!INTEGER_VIEWS.has(view?.constructor?.name ?? "")) {
@@ -75,7 +74,7 @@ export async function withEntropy<T>(
   const stream = seedEntropy(seed);
   const realNow = Date.now;
   const realRandom = Math.random;
-  const crypto = (globalThis as { crypto?: Crypto }).crypto;
+  const crypto = globalThis.crypto;
   const realUuid = crypto ? crypto.randomUUID.bind(crypto) : undefined;
   const realFill = crypto ? crypto.getRandomValues.bind(crypto) : undefined;
   const ownUuid = crypto ? Object.hasOwn(crypto, "randomUUID") : false;
@@ -83,9 +82,8 @@ export async function withEntropy<T>(
   Date.now = () => mutationTime;
   Math.random = () => stream.random();
   if (crypto) {
-    (crypto as { randomUUID: unknown }).randomUUID = () => stream.uuid();
-    (crypto as { getRandomValues: unknown }).getRandomValues = (view: ArrayBufferView) =>
-      stream.fill(view);
+    crypto.randomUUID = () => stream.uuid();
+    crypto.getRandomValues = (view) => (view === null ? view : stream.fill(view));
   }
   try {
     return await run();
@@ -93,10 +91,10 @@ export async function withEntropy<T>(
     Date.now = realNow;
     Math.random = realRandom;
     if (crypto) {
-      if (ownUuid) (crypto as { randomUUID: unknown }).randomUUID = realUuid;
-      else delete (crypto as { randomUUID?: unknown }).randomUUID;
-      if (ownFill) (crypto as { getRandomValues: unknown }).getRandomValues = realFill;
-      else delete (crypto as { getRandomValues?: unknown }).getRandomValues;
+      if (ownUuid && realUuid) crypto.randomUUID = realUuid;
+      else Reflect.deleteProperty(crypto, "randomUUID");
+      if (ownFill && realFill) crypto.getRandomValues = realFill;
+      else Reflect.deleteProperty(crypto, "getRandomValues");
     }
   }
 }

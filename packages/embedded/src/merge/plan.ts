@@ -334,6 +334,8 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
   const symbols = new WeakMap<object, SymbolInfo>();
   const operations: Record<string, unknown>[] = [];
   let nextSlot = 1;
+  // Plan symbols carry their kind only as a phantom type; the casts on symbols, the root, and
+  // the group are where the builder's runtime table becomes those types.
   const symbol = <Kind extends string>(kind: Kind, slot = nextSlot++): PlanSymbol<Kind> => {
     const value = Object.freeze({}) as PlanSymbol<Kind>;
     symbols.set(value, { kind, slot });
@@ -359,9 +361,10 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
   };
   const encodedInfo = (value: unknown): SymbolInfo | undefined => {
     if (!plainRecord(value) || value.type !== "symbol") return undefined;
-    if (!Number.isSafeInteger(value.slot) || typeof value.kind !== "string")
+    const { slot, kind } = value;
+    if (typeof slot !== "number" || !Number.isSafeInteger(slot) || typeof kind !== "string")
       throw new Error("Invalid planned symbol");
-    return { slot: value.slot as number, kind: value.kind };
+    return { slot, kind };
   };
   const identity = (
     value: unknown,
@@ -380,7 +383,7 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
       scalarOffset: value.scalarOffset,
     };
   };
-  const value = (input: PlanValue): unknown => {
+  const value = (input: unknown): unknown => {
     if (
       input === null ||
       typeof input === "boolean" ||
@@ -400,9 +403,7 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
     if (concrete(input)) return copiedToken(input);
     if (Array.isArray(input)) return input.map(value);
     if (!plainRecord(input)) throw new Error("Invalid planned value");
-    return Object.fromEntries(
-      Object.entries(input).map(([key, item]) => [key, value(item as PlanValue)]),
-    );
+    return Object.fromEntries(Object.entries(input).map(([key, item]) => [key, value(item)]));
   };
   const anchor = (
     input: PlanPlacementAnchor,
@@ -469,7 +470,7 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
         operation({
           op: "set.add",
           target: identity(target, "container:set"),
-          value: value(added as PlanValue),
+          value: value(added),
         }),
       retract: ({
         target,
@@ -481,7 +482,7 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
         operation({
           op: "set.retract",
           target: identity(target, "container:set"),
-          value: value(removed as PlanValue),
+          value: value(removed),
         }),
     }),
     map: Object.freeze({
@@ -538,7 +539,8 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
           value: marked,
           affinity,
         }: Parameters<PlanGroup<RootKind>["text"]["mark"]["assign"]>[0]) => {
-          if (typeof key !== "string" || !validAffinity(affinity))
+          const bounds = markAffinity(affinity);
+          if (typeof key !== "string" || bounds === undefined)
             throw new Error("Text marks require a key and explicit boundary affinity");
           return operation({
             op: "text.mark.assign",
@@ -546,7 +548,7 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
             scalarIds: selectors(scalarIds, scalar),
             key,
             value: value(marked),
-            affinity: { ...affinity },
+            affinity: bounds,
           });
         },
         retract: ({
@@ -555,14 +557,15 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
           key,
           affinity,
         }: Parameters<PlanGroup<RootKind>["text"]["mark"]["retract"]>[0]) => {
-          if (typeof key !== "string" || !validAffinity(affinity))
+          const bounds = markAffinity(affinity);
+          if (typeof key !== "string" || bounds === undefined)
             throw new Error("Text marks require a key and explicit boundary affinity");
           return operation({
             op: "text.mark.retract",
             target: identity(target, "container:text"),
             scalarIds: selectors(scalarIds, scalar),
             key,
-            affinity: { ...affinity },
+            affinity: bounds,
           });
         },
       }),
@@ -644,10 +647,10 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
         }),
     }),
   });
-  const token = (input: PlanToken) => ({
-    bytes: Array.from(new Uint8Array(copiedToken(input).bytes)),
-    key: input.key,
-  });
+  const token = (input: unknown) => {
+    const copied = copiedToken(input);
+    return { bytes: Array.from(new Uint8Array(copied.bytes)), key: copied.key };
+  };
   const output = (kind: string) => {
     if (kind.startsWith("container:")) return "container";
     if (kind === "text-write" || kind === "operation") return "operation";
@@ -667,28 +670,23 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
         ...(scalarOffset === undefined ? {} : { scalarOffset }),
       };
     }
-    return { type: "external", token: token(input as PlanToken) };
+    return { type: "external", token: token(input) };
   };
   const target = (input: unknown): Record<string, unknown> => {
     const found = planned(input) ?? encodedInfo(input);
     if (found) {
       return found.slot === 0 ? { type: "root" } : { type: "slot", slot: found.slot - 1 };
     }
-    return { type: "external", token: token(input as PlanToken) };
+    return { type: "external", token: token(input) };
   };
-  const scalarRef = (input: {
-    operationId: unknown;
-    scalarOffset: number;
-  }): Record<string, unknown> =>
-    (planned(input.operationId) ?? encodedInfo(input.operationId)) !== undefined
-      ? ref(input.operationId, input.scalarOffset)
-      : {
-          type: "externalScalar",
-          selector: {
-            operationId: token(input.operationId as PlanToken),
-            scalarOffset: input.scalarOffset,
-          },
-        };
+  const scalarRef = (input: unknown): Record<string, unknown> => {
+    if (!plainRecord(input) || typeof input.scalarOffset !== "number")
+      throw new Error("Invalid planned scalar selector");
+    const { operationId, scalarOffset } = input;
+    return (planned(operationId) ?? encodedInfo(operationId)) !== undefined
+      ? ref(operationId, scalarOffset)
+      : { type: "externalScalar", selector: { operationId: token(operationId), scalarOffset } };
+  };
   const authorValue = (input: unknown): Record<string, unknown> => {
     if (input === null) return { type: "null" };
     if (typeof input === "boolean") return { type: "boolean", value: input };
@@ -721,7 +719,7 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
       return {
         type: "container",
         kind: input.kind,
-        ref: { type: "external", token: token((input as { id: PlanToken }).id) },
+        ref: { type: "external", token: token(input.id) },
       };
     }
     return {
@@ -747,7 +745,7 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
   };
   const command = (entry: Record<string, unknown>): Record<string, unknown> => {
     const { op, output: created, target: addressed, at, value: payload, ...rest } = entry;
-    const base = { ...rest } as Record<string, unknown>;
+    const base: Record<string, unknown> = { ...rest };
     if (typeof op !== "string") throw new Error("Invalid planned command");
     if (op === "container.create")
       return { type: "containerCreate", slot: ref(created).slot, kind: base.kind };
@@ -757,30 +755,20 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
       .join("");
     if (addressed !== undefined) base.target = target(addressed);
     if (payload !== undefined) base.value = authorValue(payload);
-    if ("delta" in base) base.delta = (base.delta as bigint).toString();
+    if (typeof base.delta === "bigint") base.delta = base.delta.toString();
     if (at !== undefined) {
-      const anchor = at as { type: string; anchor?: unknown };
+      if (!plainRecord(at) || typeof at.type !== "string")
+        throw new Error("Invalid planned anchor");
       base.anchor =
-        anchor.type === "start" || anchor.type === "end"
-          ? { type: anchor.type }
-          : {
-              type: anchor.type,
-              ref:
-                op === "text.insert"
-                  ? scalarRef(anchor.anchor as { operationId: unknown; scalarOffset: number })
-                  : ref(anchor.anchor),
-            };
+        at.type === "start" || at.type === "end"
+          ? { type: at.type }
+          : { type: at.type, ref: op === "text.insert" ? scalarRef(at.anchor) : ref(at.anchor) };
     }
     if (created !== undefined) {
-      const slot = ref(
-        plainRecord(created) && "id" in created ? (created as { id: unknown }).id : created,
-      ).slot;
-      base.slot = slot;
+      base.slot = ref(plainRecord(created) && "id" in created ? created.id : created).slot;
     }
-    if ("scalarIds" in base) {
-      base.scalars = (base.scalarIds as Array<{ operationId: unknown; scalarOffset: number }>).map(
-        scalarRef,
-      );
+    if (Array.isArray(base.scalarIds)) {
+      base.scalars = base.scalarIds.map(scalarRef);
       delete base.scalarIds;
     }
     if ("element" in base) base.element = ref(base.element);
@@ -792,7 +780,7 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
     template: Result,
     execution: PlanExecution,
   ): ResolvePlanResult<Result> => {
-    const resolved = (expected: PlanResult, actual: unknown): unknown => {
+    const resolved = (expected: unknown, actual: unknown): unknown => {
       if (planned(expected)) return copiedToken(actual);
       const expectedToken = concrete(expected);
       if (expectedToken) {
@@ -818,14 +806,11 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
       }
       if (!plainRecord(expected) || !plainRecord(actual))
         throw new Error("Invalid planned result object");
-      const fields: Record<string, unknown> = expected;
-      const keys = Object.keys(fields);
+      const keys = Object.keys(expected);
       if (keys.length !== Object.keys(actual).length || keys.some((key) => !(key in actual)))
         throw new Error("Invalid planned result object");
       return Object.freeze(
-        Object.fromEntries(
-          keys.map((key) => [key, resolved(fields[key] as PlanResult, actual[key])]),
-        ),
+        Object.fromEntries(keys.map((key) => [key, resolved(expected[key], actual[key])])),
       );
     };
     return resolved(template, execution.result) as ResolvePlanResult<Result>;
@@ -847,15 +832,16 @@ function selectors<T>(values: readonly T[], encode: (value: T) => Record<string,
   return values.map(encode);
 }
 
-function validAffinity(
-  value: unknown,
-): value is { start: "fixed" | "expand"; end: "fixed" | "expand" } {
-  return (
-    typeof value === "object" &&
-    value !== null &&
-    ["fixed", "expand"].includes((value as { start?: unknown }).start as string) &&
-    ["fixed", "expand"].includes((value as { end?: unknown }).end as string)
-  );
+type Boundary = "fixed" | "expand";
+const boundary = (value: unknown): Boundary | undefined =>
+  value === "fixed" || value === "expand" ? value : undefined;
+/** The mark's boundary affinity as declared, or `undefined` when either side is missing. */
+function markAffinity(value: unknown): { start: Boundary; end: Boundary } | undefined {
+  if (typeof value !== "object" || value === null || !("start" in value && "end" in value))
+    return undefined;
+  const start = boundary(value.start);
+  const end = boundary(value.end);
+  return start === undefined || end === undefined ? undefined : { start, end };
 }
 
 function sameBytes(left: ArrayBuffer, right: ArrayBuffer): boolean {

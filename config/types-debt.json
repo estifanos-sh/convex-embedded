@@ -99,29 +99,14 @@
     "asUnknown": 1,
     "as": 2
   },
-  "packages/embedded/src/lib/base64.ts": {
-    "nonNull": 9
-  },
-  "packages/embedded/src/lib/entropy.ts": {
-    "as": 7
-  },
   "packages/embedded/src/lib/error.ts": {
-    "as": 2
+    "as": 1
   },
   "packages/embedded/src/lib/hash.ts": {
     "asNever": 1,
     "as": 1
   },
-  "packages/embedded/src/lib/random.ts": {
-    "as": 1
-  },
   "packages/embedded/src/lib/record.ts": {
-    "as": 1
-  },
-  "packages/embedded/src/lib/sha.ts": {
-    "nonNull": 23
-  },
-  "packages/embedded/src/lib/time.ts": {
     "as": 1
   },
   "packages/embedded/src/local/internal.ts": {
@@ -161,7 +146,7 @@
   },
   "packages/embedded/src/merge/plan.ts": {
     "nonNull": 1,
-    "as": 23
+    "as": 5
   },
   "packages/embedded/src/merge/project.ts": {
     "asUnknown": 1,

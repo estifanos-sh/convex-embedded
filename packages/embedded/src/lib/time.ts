@@ -1,7 +1,3 @@
-type MonotonicClock = {
-  now(): number;
-};
-
 export interface EmbeddedScheduler {
   now(): number;
   wait(delayMs: number, run: () => void): () => void;
@@ -10,7 +6,7 @@ export interface EmbeddedScheduler {
 
 function platformScheduler(): EmbeddedScheduler {
   return {
-    now: () => (globalThis as { performance: MonotonicClock }).performance.now(),
+    now: () => globalThis.performance.now(),
     wait(delayMs, run) {
       const timer = setTimeout(run, delayMs);
       return () => clearTimeout(timer);

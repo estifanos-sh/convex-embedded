@@ -7,11 +7,7 @@ export function mutationReplicaId(): string {
 }
 
 export function randomId(prefix: string): string {
-  const crypto = (
-    globalThis as {
-      crypto?: { getRandomValues?: (array: Uint8Array) => Uint8Array; randomUUID?: () => string };
-    }
-  ).crypto;
+  const crypto = globalThis.crypto;
   const uuid = crypto?.randomUUID?.();
   if (uuid) return `${prefix}:${uuid}`;
   const bytes = new Uint8Array(16);

@@ -3,13 +3,8 @@ export function sha256Text(text: string): string {
 }
 
 export function sha256Bytes(bytes: Uint8Array): string {
-  const digest = sha256Digest(bytes);
-  let out = "";
-  for (let at = 0; at < 32; at += 1) out += HEX[digest[at]!];
-  return out;
+  return Array.from(sha256Digest(bytes), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
-
-const HEX = Array.from({ length: 256 }, (_, byte) => byte.toString(16).padStart(2, "0"));
 
 /** The raw 32-byte digest. The hot callers hash bytes into bytes and never want the hex text. */
 export function sha256Digest(bytes: Uint8Array): Uint8Array {
@@ -22,34 +17,40 @@ export function sha256Digest(bytes: Uint8Array): Uint8Array {
   view.setUint32(paddedLength - 8, Math.floor(bitLength / 0x1_0000_0000));
   view.setUint32(paddedLength - 4, bitLength >>> 0);
 
-  const state = new Uint32Array([
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-  ]);
-  const words = new Uint32Array(64);
+  let h0 = 0x6a09e667;
+  let h1 = 0xbb67ae85;
+  let h2 = 0x3c6ef372;
+  let h3 = 0xa54ff53a;
+  let h4 = 0x510e527f;
+  let h5 = 0x9b05688c;
+  let h6 = 0x1f83d9ab;
+  let h7 = 0x5be0cd19;
+  const schedule = new DataView(new ArrayBuffer(64 * 4));
+  const word = (index: number): number => schedule.getUint32(index * 4);
   for (let offset = 0; offset < padded.length; offset += 64) {
     for (let index = 0; index < 16; index += 1) {
-      words[index] = view.getUint32(offset + index * 4);
+      schedule.setUint32(index * 4, view.getUint32(offset + index * 4));
     }
     for (let index = 16; index < 64; index += 1) {
-      const left = words[index - 15]!;
-      const right = words[index - 2]!;
+      const left = word(index - 15);
+      const right = word(index - 2);
       const s0 = rotateRight(left, 7) ^ rotateRight(left, 18) ^ (left >>> 3);
       const s1 = rotateRight(right, 17) ^ rotateRight(right, 19) ^ (right >>> 10);
-      words[index] = (words[index - 16]! + s0 + words[index - 7]! + s1) >>> 0;
+      schedule.setUint32(index * 4, (word(index - 16) + s0 + word(index - 7) + s1) >>> 0);
     }
 
-    let a = state[0]!;
-    let b = state[1]!;
-    let c = state[2]!;
-    let d = state[3]!;
-    let e = state[4]!;
-    let f = state[5]!;
-    let g = state[6]!;
-    let h = state[7]!;
-    for (let index = 0; index < 64; index += 1) {
+    let a = h0;
+    let b = h1;
+    let c = h2;
+    let d = h3;
+    let e = h4;
+    let f = h5;
+    let g = h6;
+    let h = h7;
+    for (const [index, round] of ROUND.entries()) {
       const s1 = rotateRight(e, 6) ^ rotateRight(e, 11) ^ rotateRight(e, 25);
       const choose = (e & f) ^ (~e & g);
-      const first = (h + s1 + choose + ROUND[index]! + words[index]!) >>> 0;
+      const first = (h + s1 + choose + round + word(index)) >>> 0;
       const s0 = rotateRight(a, 2) ^ rotateRight(a, 13) ^ rotateRight(a, 22);
       const majority = (a & b) ^ (a & c) ^ (b & c);
       const second = (s0 + majority) >>> 0;
@@ -62,24 +63,20 @@ export function sha256Digest(bytes: Uint8Array): Uint8Array {
       b = a;
       a = (first + second) >>> 0;
     }
-    state[0] = (state[0]! + a) >>> 0;
-    state[1] = (state[1]! + b) >>> 0;
-    state[2] = (state[2]! + c) >>> 0;
-    state[3] = (state[3]! + d) >>> 0;
-    state[4] = (state[4]! + e) >>> 0;
-    state[5] = (state[5]! + f) >>> 0;
-    state[6] = (state[6]! + g) >>> 0;
-    state[7] = (state[7]! + h) >>> 0;
+    h0 = (h0 + a) >>> 0;
+    h1 = (h1 + b) >>> 0;
+    h2 = (h2 + c) >>> 0;
+    h3 = (h3 + d) >>> 0;
+    h4 = (h4 + e) >>> 0;
+    h5 = (h5 + f) >>> 0;
+    h6 = (h6 + g) >>> 0;
+    h7 = (h7 + h) >>> 0;
   }
-  const digest = new Uint8Array(32);
-  for (let index = 0; index < 8; index += 1) {
-    const word = state[index]!;
-    digest[index * 4] = word >>> 24;
-    digest[index * 4 + 1] = (word >>> 16) & 0xff;
-    digest[index * 4 + 2] = (word >>> 8) & 0xff;
-    digest[index * 4 + 3] = word & 0xff;
+  const digest = new DataView(new ArrayBuffer(32));
+  for (const [index, value] of [h0, h1, h2, h3, h4, h5, h6, h7].entries()) {
+    digest.setUint32(index * 4, value);
   }
-  return digest;
+  return new Uint8Array(digest.buffer);
 }
 
 function rotateRight(value: number, count: number): number {
