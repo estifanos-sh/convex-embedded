@@ -1,3 +1,4 @@
+import type { LeaderState } from "../../src/browser/coordinator/leader";
 import type { WorkerRunner } from "../../src/browser/proxy";
 import type { StoreRecovery } from "../../src/browser/recovery";
 import type { WorkerRemote } from "../../src/browser/runtime";
@@ -27,3 +28,5 @@ export const reader = (sketch: Sketch<RuntimeStorageReader>): RuntimeStorageRead
   sketch as RuntimeStorageReader;
 
 export const backend = (sketch: Sketch<StorageBackend>): StorageBackend => sketch as StorageBackend;
+
+export const leader = (sketch: Sketch<LeaderState>): LeaderState => sketch as LeaderState;

@@ -496,9 +496,7 @@
     "as": 1
   },
   "packages/embedded/tests/unit/coordinator.ts": {
-    "nonNull": 9,
-    "asUnknown": 2,
-    "as": 8
+    "nonNull": 1
   },
   "packages/embedded/tests/unit/devtools-diagnostics.ts": {
     "asUnknown": 1,

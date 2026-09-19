@@ -18,13 +18,11 @@ import {
 } from "../../src/browser/protocol";
 import { createCoordinatorRuntime } from "../../src/browser/coordinator/runtime";
 import type { CoordinatorEnv } from "../../src/browser/coordinator/env";
-import {
-  attachFollower,
-  LeaderRuntime,
-  type LeaderState,
-} from "../../src/browser/coordinator/leader";
+import { attachFollower, LeaderRuntime } from "../../src/browser/coordinator/leader";
 import { createRemoteTransport, type WorkerState } from "../../src/browser/runtime";
 import { createRecordingIngress } from "../testkit/ingress";
+import { leader as fakeLeader } from "../testkit/fake";
+import { at, fields, first as one, forged, text } from "../testkit/value";
 import {
   controlChannelName,
   ControlOp,
@@ -561,7 +559,7 @@ describe("browser deployment coordination", () => {
     const newIdentity = identity({ moduleGraphHash: "new" });
     const ownerMessages: WorkerResponse[] = [];
     const followerMessages: PeerMessage[] = [];
-    const leader = {
+    const leader = fakeLeader({
       runners: new Map([
         [
           "owner",
@@ -581,7 +579,7 @@ describe("browser deployment coordination", () => {
       leaderFence: "0",
       scope: runtimeScope(oldIdentity),
       storagePath: "convex-embedded-documents.db",
-    } as unknown as LeaderState;
+    });
     const channel = recordingChannel(followerMessages);
     let openedChannel: string | undefined;
 
@@ -720,8 +718,7 @@ describe("browser deployment coordination", () => {
         }),
       }),
     );
-    const snapshot = messages[1] as Extract<PeerMessage, { op: typeof PeerOp.Response }>;
-    expect("settlements" in snapshot.response).toBe(false);
+    expect(at(messages, 1, "response")).not.toHaveProperty("settlements");
   });
 
   test("forwards a live remote settlement vector without replaying it in snapshots", () => {
@@ -772,7 +769,7 @@ describe("browser deployment coordination", () => {
 
     leader.addLocalRunner(runner("first", firstResponses));
     expect(firstResponses).toHaveLength(1);
-    expect("settlements" in firstResponses[0]!).toBe(false);
+    expect(firstResponses[0]).not.toHaveProperty("settlements");
 
     runtime.emitRemote?.(event, [
       {
@@ -797,7 +794,7 @@ describe("browser deployment coordination", () => {
 
     leader.addLocalRunner(runner("later", laterResponses));
     expect(laterResponses).toHaveLength(1);
-    expect("settlements" in laterResponses[0]!).toBe(false);
+    expect(laterResponses[0]).not.toHaveProperty("settlements");
   });
 
   test("promotes one follower and replays an unresolved request after leader death", async () => {
@@ -950,10 +947,8 @@ describe("browser deployment coordination", () => {
     const handoffOrder: string[] = [];
     channels.onSend = (message) => {
       if (
-        typeof message === "object" &&
-        message !== null &&
-        (message as { op?: unknown; leaderId?: unknown }).op === ControlOp.BroadcastLeader &&
-        (message as { leaderId?: unknown }).leaderId === "worker-second-incarnation"
+        at(message, "op") === ControlOp.BroadcastLeader &&
+        at(message, "leaderId") === "worker-second-incarnation"
       ) {
         handoffOrder.push("barrier");
       }
@@ -962,9 +957,7 @@ describe("browser deployment coordination", () => {
     const secondResponses: WorkerResponse[] = [];
     const firstRuntime = remoteRuntime();
     const secondRuntime = remoteRuntime(handoffOrder);
-    (
-      secondRuntime.store as unknown as { leader: { fence: { write(): Promise<string> } } }
-    ).leader.fence.write = async () => {
+    fields(at(secondRuntime.store, "leader", "fence")).write = async () => {
       handoffOrder.push("fence");
       return "10";
     };
@@ -992,7 +985,7 @@ describe("browser deployment coordination", () => {
       type: "remote",
     });
     await waitUntil(() => remoteEvents(secondResponses).some((event) => event.sequence === 99));
-    const oldEvent = remoteEvents(secondResponses).find((event) => event.sequence === 99)!;
+    const oldEvent = one(remoteEvents(secondResponses).filter((event) => event.sequence === 99));
 
     await first.close();
     second.handle({ runnerId: "second", id: 99, op: WorkerCommand.StorageOwnerWrite });
@@ -1009,9 +1002,11 @@ describe("browser deployment coordination", () => {
       type: "remote",
     });
     await waitUntil(() => remoteEvents(secondResponses).some((event) => event.sequence === 1));
-    const nextEvent = remoteEvents(secondResponses).find(
-      (event) => event.sequence === 1 && event.status === "offline",
-    )!;
+    const nextEvent = one(
+      remoteEvents(secondResponses).filter(
+        (event) => event.sequence === 1 && event.status === "offline",
+      ),
+    );
 
     expect(oldEvent.incarnation).toBe("leader-first-incarnation");
     expect(nextEvent.incarnation).toBe("leader-second-incarnation");
@@ -1024,14 +1019,14 @@ describe("browser deployment coordination", () => {
     );
     stalePeer.postMessage({
       leaderEpoch: "leader-first-incarnation",
-      leaderFence: oldEvent.leaderFence!,
+      leaderFence: text(oldEvent.leaderFence),
       leaderId: "first-incarnation",
       op: PeerOp.Attached,
       coordinationId: BrowserCoordinationContractId,
     } satisfies PeerMessage);
     stalePeer.postMessage({
       leaderEpoch: "leader-first-incarnation",
-      leaderFence: oldEvent.leaderFence!,
+      leaderFence: text(oldEvent.leaderFence),
       op: PeerOp.Response,
       coordinationId: BrowserCoordinationContractId,
       response: { id: 777, op: WorkerEvent.Result, result: "late-first-result" },
@@ -1401,9 +1396,9 @@ class LockQueue implements LockManagerLike {
   request<T>(name: string, callback: () => T | Promise<T>): Promise<T> {
     return new Promise<T>((resolve, reject) => {
       const queue = this.queues.get(name) ?? [];
-      queue.push({ callback, reject, resolve: resolve as (value: unknown) => void });
+      queue.push({ callback, reject, resolve: (value) => resolve(forged(value)) });
       this.queues.set(name, queue);
-      if (queue.length === 1) void this.run(name, queue[0]!);
+      if (queue.length === 1) void this.run(name, one(queue));
     });
   }
 
@@ -1423,7 +1418,7 @@ class LockQueue implements LockManagerLike {
       const queue = this.queues.get(name);
       queue?.shift();
       if (!queue?.length) this.queues.delete(name);
-      else void this.run(name, queue[0]!);
+      else void this.run(name, one(queue));
     }
   }
 }
@@ -1494,7 +1489,11 @@ function recordingChannel(messages: PeerMessage[]): BroadcastChannelLike {
   return {
     addEventListener: () => undefined,
     close: () => undefined,
-    postMessage: (message) => messages.push(message as PeerMessage),
+    postMessage: (message) => {
+      const decoded = peerMessage(message);
+      if (!decoded) throw new Error("recording channel received a non-peer message");
+      messages.push(decoded);
+    },
     removeEventListener: () => undefined,
   };
 }
