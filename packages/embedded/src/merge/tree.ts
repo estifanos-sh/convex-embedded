@@ -1,7 +1,7 @@
 export function buildTree<Node>(
   roots: readonly Node[],
   id: (node: Node) => string,
-  childrenOf: (node: Node) => readonly Node[],
+  branches: (node: Node) => readonly Node[],
   value: (node: Node) => unknown,
 ): unknown[] {
   const children = new Map<string, readonly Node[]>();
@@ -11,7 +11,7 @@ export function buildTree<Node>(
     const step = pending.pop()!;
     const key = id(step.node);
     if (!step.expanded) {
-      const nodeChildren = childrenOf(step.node);
+      const nodeChildren = branches(step.node);
       children.set(key, nodeChildren);
       pending.push({ node: step.node, expanded: true });
       for (let index = nodeChildren.length - 1; index >= 0; index -= 1) {

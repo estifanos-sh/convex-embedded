@@ -12,7 +12,7 @@ import {
   outerOwner,
   scalarId,
 } from "../../testkit/merge/identity.js";
-import { hex, fromHex, identityKey, provisionalLineage } from "../../../src/merge/identity.js";
+import { hex, unhex, identityKey, provisionalLineage } from "../../../src/merge/identity.js";
 
 /**
  * The corpus writes a long string as `{ repeat, count }` rather than as a literal, so a
@@ -60,7 +60,7 @@ describe("causal identity derivations", () => {
   it("composes every identity from its parts, in bytes and in text", () => {
     expect(corpus.valid.length).toBeGreaterThan(0);
     for (const vector of corpus.valid) {
-      const actor = fromHex(vector.actorHex);
+      const actor = unhex(vector.actorHex);
       const group = groupId(actor, BigInt(vector.counter));
       const operation = operationId(group, vector.ordinal);
       const scalar = scalarId(operation, vector.scalarOffset);
@@ -75,7 +75,7 @@ describe("causal identity derivations", () => {
 
   it("fingerprints a canonical group by its length and bytes together", async () => {
     for (const vector of corpus.fingerprints) {
-      expect(await groupFingerprint(fromHex(vector.canonicalHex)), vector.name).toBe(
+      expect(await groupFingerprint(unhex(vector.canonicalHex)), vector.name).toBe(
         vector.digestHex,
       );
     }
@@ -92,7 +92,7 @@ describe("causal identity derivations", () => {
   it("derives an outer owner from the principal and replay id alone", async () => {
     for (const vector of corpus.outerOwners) {
       expect(
-        await outerOwner(fromHex(vector.identityKeyHex), authored(vector.replayId)),
+        await outerOwner(unhex(vector.identityKeyHex), authored(vector.replayId)),
         vector.name,
       ).toBe(vector.expected);
     }
@@ -102,7 +102,7 @@ describe("causal identity derivations", () => {
     for (const vector of corpus.provisionalLineages) {
       expect(
         await provisionalLineage(
-          fromHex(vector.identityKeyHex),
+          unhex(vector.identityKeyHex),
           authored(vector.mutationId),
           vector.insertOrdinal,
           authored(vector.table),

@@ -1,5 +1,5 @@
 import { encodeGroup, encodeOperation, type GroupHeader } from "../../../src/merge/author.js";
-import { compareBytes, concat, fromHex, hex } from "../../../src/merge/identity.js";
+import { compareBytes, concat, unhex, hex } from "../../../src/merge/identity.js";
 import {
   CONTAINER_KINDS,
   readAuthored,
@@ -186,7 +186,7 @@ export class GroupAuthor {
     const owner = this.requireKind(container, "tree");
     const order = this.trees.get(this.treeScope(owner ?? "", state.parent));
     const after = this.resolveAnchor(state, order);
-    const parent = state.parent === null ? null : fromHex(state.parent);
+    const parent = state.parent === null ? null : unhex(state.parent);
     if (container === null) {
       this.requireMember(this.nodes.get(""), parent, 25);
       const insertionIndex = this.insertionIndex(order, after, 25);
@@ -343,15 +343,15 @@ export class GroupAuthor {
     if (state.affinity === "left") {
       if (state.anchor === "start") return null;
       if (state.anchor === "end" || !order.includes(state.anchor)) refuse("invalidReference");
-      return fromHex(state.anchor);
+      return unhex(state.anchor);
     }
     if (state.anchor === "end") {
       const last = order.at(-1);
-      return last === undefined ? null : fromHex(last);
+      return last === undefined ? null : unhex(last);
     }
     const right = order.indexOf(state.anchor);
     if (right < 0) refuse("invalidReference");
-    return right === 0 ? null : fromHex(order[right - 1]!);
+    return right === 0 ? null : unhex(order[right - 1]!);
   }
 
   private insertionIndex(

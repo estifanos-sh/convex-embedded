@@ -20,7 +20,7 @@ const OTHER = "99887766554433221100ffeeddccbbaa";
 
 const encoder = new TextEncoder();
 
-const fromHex = (text: string): Uint8Array =>
+const unhex = (text: string): Uint8Array =>
   Uint8Array.from(text.match(/../g)!, (pair) => Number.parseInt(pair, 16));
 
 const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
@@ -39,7 +39,7 @@ const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
  * foot of this file pin the derivation against bytes `crates/storage/src/merge/state.rs` wrote.
  */
 const authorContextRoot = (epoch: bigint, context: readonly ClockEntry[]): Uint8Array =>
-  fromHex(contextRoot(new Uint8Array(32), epoch, context).slice(3));
+  unhex(contextRoot(new Uint8Array(32), epoch, context).slice(3));
 
 /**
  * One canonical group frame, authored the way the client authors one.
@@ -114,7 +114,7 @@ const textInsert = (after: Uint8Array | null, text: string): AuthoredOperation =
 
 describe("native merge actor identity", () => {
   test("accepts one canonical nonzero actor id", () => {
-    expect(actorFromId(ACTOR)).toEqual(fromHex(ACTOR));
+    expect(actorFromId(ACTOR)).toEqual(unhex(ACTOR));
   });
 
   test.each([
@@ -148,7 +148,7 @@ describe("native merge verification", () => {
     ["refuses a group carrying text the intent never asked for", ACTOR, 0n, "hi there", "refused"],
   ] as const)("%s", async (_name, actorId, counter, text, verdict) => {
     const engine = new FieldEngine();
-    const candidate = await frame(fromHex(actorId), counter, [textInsert(null, text)]);
+    const candidate = await frame(unhex(actorId), counter, [textInsert(null, text)]);
     expect(await engine.verify(request("text", ACTOR, splice(0, 0, "hi")), buffer(candidate))).toBe(
       verdict,
     );
@@ -156,7 +156,7 @@ describe("native merge verification", () => {
 
   test("refuses bytes that are not a canonical frame", async () => {
     const engine = new FieldEngine();
-    const candidate = await frame(fromHex(ACTOR), 0n, [textInsert(null, "hi")]);
+    const candidate = await frame(unhex(ACTOR), 0n, [textInsert(null, "hi")]);
     expect(
       await engine.verify(
         request("text", ACTOR, splice(0, 0, "hi")),
@@ -167,7 +167,7 @@ describe("native merge verification", () => {
 
   test("refuses a request carrying the removed peerId field", async () => {
     const engine = new FieldEngine();
-    const candidate = await frame(fromHex(ACTOR), 0n, [textInsert(null, "hi")]);
+    const candidate = await frame(unhex(ACTOR), 0n, [textInsert(null, "hi")]);
     const legacy = encoder.encode(
       JSON.stringify({ kind: "text", peerId: ACTOR, intent: splice(0, 0, "hi") }),
     ).buffer as ArrayBuffer;
@@ -176,7 +176,7 @@ describe("native merge verification", () => {
 
   test("resolves a splice index against the causal base the field already holds", async () => {
     const engine = new FieldEngine();
-    const actor = fromHex(ACTOR);
+    const actor = unhex(ACTOR);
     const first = await frame(actor, 0n, [textInsert(null, "hi")]);
     engine.import(buffer(first));
 
@@ -202,7 +202,7 @@ describe("native merge verification", () => {
 
   test("refuses a splice that runs past the end of the field", async () => {
     const engine = new FieldEngine();
-    const actor = fromHex(ACTOR);
+    const actor = unhex(ACTOR);
     engine.import(buffer(await frame(actor, 0n, [textInsert(null, "hi")])));
     const candidate = await frame(actor, 1n, [textInsert(null, "x")]);
     expect(await engine.verify(request("text", ACTOR, splice(9, 0, "x")), buffer(candidate))).toBe(
@@ -212,7 +212,7 @@ describe("native merge verification", () => {
 
   test("refuses a group whose identity the field already holds", async () => {
     const engine = new FieldEngine();
-    const actor = fromHex(ACTOR);
+    const actor = unhex(ACTOR);
     const first = await frame(actor, 0n, [textInsert(null, "hi")]);
     engine.import(buffer(first));
     expect(await engine.verify(request("text", ACTOR, splice(0, 0, "hi")), buffer(first))).toBe(
@@ -222,7 +222,7 @@ describe("native merge verification", () => {
 
   test("admits a count delta and refuses one the intent did not name", async () => {
     const engine = new FieldEngine();
-    const actor = fromHex(ACTOR);
+    const actor = unhex(ACTOR);
     const add = (delta: bigint) =>
       frame(actor, 0n, [{ type: "countAdd", address: null, delta } satisfies AuthoredOperation]);
     expect(
@@ -235,7 +235,7 @@ describe("native merge verification", () => {
 
   test("admits a set member spelled as either the integer or the float that denotes it", async () => {
     const engine = new FieldEngine();
-    const actor = fromHex(ACTOR);
+    const actor = unhex(ACTOR);
     const exact = await frame(actor, 0n, [
       { type: "setAdd", address: null, value: { kind: "bigint", value: 7n } },
     ]);
@@ -262,13 +262,13 @@ describe("native merge verification", () => {
     });
     expect(await engine.verify(intent, buffer(seed))).toBe("admitted");
 
-    engine.import(buffer(await frame(fromHex(ACTOR), 0n, [textInsert(null, "hi")])));
+    engine.import(buffer(await frame(unhex(ACTOR), 0n, [textInsert(null, "hi")])));
     expect(await engine.verify(intent, buffer(seed))).toBe("refused");
   });
 
   test("stands a seeded operation on the seed group the client authored under it", async () => {
     const engine = new FieldEngine();
-    const actor = fromHex(ACTOR);
+    const actor = unhex(ACTOR);
     // The client authors the seed under the reserved actor first, so the operation that follows
     // resolves its index against the seeded text — and stands on the seed causally too, which is
     // the context its author-context root has to name.
@@ -285,7 +285,7 @@ describe("native merge verification", () => {
 
   test("admits a structural apply on its declared digest and its author", async () => {
     const engine = new FieldEngine();
-    const actor = fromHex(ACTOR);
+    const actor = unhex(ACTOR);
     const candidate = await frame(actor, 0n, [
       { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
     ]);
@@ -311,7 +311,7 @@ describe("native merge verification", () => {
    */
   test("defers a structural apply standing on a group this field has not held", async () => {
     const engine = new FieldEngine();
-    const actor = fromHex(ACTOR);
+    const actor = unhex(ACTOR);
     const candidate = await frame(actor, 4n, [
       { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
     ]);
@@ -328,7 +328,7 @@ describe("native merge verification", () => {
       ["set", { type: "setAdd", address: null, value: { kind: "string", value: "native" } }],
     ];
     for (const [kind, operation] of cases) {
-      const candidate = await frame(fromHex(ACTOR), 0n, [operation]);
+      const candidate = await frame(unhex(ACTOR), 0n, [operation]);
       const updateHash = await bytesHash(buffer(candidate));
       expect(
         await new FieldEngine().verify(
@@ -356,7 +356,7 @@ describe("native merge verification", () => {
 
   test("refuses a structural doc apply whose root is text without changing the field", async () => {
     const engine = new FieldEngine();
-    const candidate = await frame(fromHex(ACTOR), 0n, [textInsert(null, "wrong root")]);
+    const candidate = await frame(unhex(ACTOR), 0n, [textInsert(null, "wrong root")]);
     const updateHash = await bytesHash(buffer(candidate));
 
     expect(
@@ -367,7 +367,7 @@ describe("native merge verification", () => {
 
   test("refuses a forged structural container collision without changing the field", async () => {
     const engine = new FieldEngine();
-    const actor = fromHex(ACTOR);
+    const actor = unhex(ACTOR);
     const first = await frame(actor, 0n, [
       { type: "mapAssign", address: null, key: encoder.encode("a"), value: { kind: "null" } },
     ]);
@@ -395,7 +395,7 @@ describe("native merge verification", () => {
 
   test("refuses an intent the field's kind cannot author, rather than raising", async () => {
     const engine = new FieldEngine();
-    const actor = fromHex(ACTOR);
+    const actor = unhex(ACTOR);
     const candidate = await frame(actor, 0n, [textInsert(null, "hi")]);
     // A splice against a structural field, an initialization whose seed the kind cannot carry, and
     // an edit that authors nothing are all answers rather than faults: the caller asked whether
@@ -419,7 +419,7 @@ describe("native merge verification", () => {
 
   test("refuses a group authored into another epoch", async () => {
     const engine = new FieldEngine();
-    const candidate = await frame(fromHex(ACTOR), 0n, [textInsert(null, "hi")], 3n);
+    const candidate = await frame(unhex(ACTOR), 0n, [textInsert(null, "hi")], 3n);
     expect(await engine.verify(request("text", ACTOR, splice(0, 0, "hi")), buffer(candidate))).toBe(
       "refused",
     );
@@ -427,7 +427,7 @@ describe("native merge verification", () => {
 });
 
 describe("native merge materialization", () => {
-  const actor = fromHex(ACTOR);
+  const actor = unhex(ACTOR);
 
   test("reads an empty field as its kind's empty value", async () => {
     const engine = new FieldEngine();
@@ -458,8 +458,8 @@ describe("native merge materialization", () => {
    */
   test("places a group whose author context this delivery order never reached", async () => {
     const engine = new FieldEngine();
-    const alpha = fromHex("ffffffffffffffffffffffffffffffff");
-    const beta = fromHex("00000000000000000000000000000009");
+    const alpha = unhex("ffffffffffffffffffffffffffffffff");
+    const beta = unhex("00000000000000000000000000000009");
     engine.import(buffer(await frame(alpha, 0n, [textInsert(null, "a")])));
     engine.import(buffer(await frame(beta, 0n, [textInsert(null, "bc")])));
     engine.import(
@@ -476,7 +476,7 @@ describe("native merge materialization", () => {
     "places a first remote edit at its authored position for actor %s",
     async (actorId) => {
       const engine = new FieldEngine();
-      const editActor = fromHex(actorId);
+      const editActor = unhex(actorId);
       engine.import(buffer(await frame(SEED_ACTOR, 0n, [textInsert(null, "abc")])));
       engine.import(
         buffer(
@@ -573,7 +573,7 @@ describe("native merge materialization", () => {
 });
 
 describe("native merge checkpoints", () => {
-  const actor = fromHex(ACTOR);
+  const actor = unhex(ACTOR);
 
   test("carries the field's groups verbatim and reads back as the same field", async () => {
     const engine = new FieldEngine();
@@ -609,7 +609,7 @@ describe("native merge checkpoints", () => {
     const base = await frame(actor, 0n, [{ type: "countAdd", address: null, delta: 1n }]);
     const next = await frame(actor, 1n, [{ type: "countAdd", address: null, delta: 2n }]);
     const foreign = await frame(
-      fromHex(OTHER),
+      unhex(OTHER),
       0n,
       [{ type: "countAdd", address: null, delta: 4n }],
       1n,
@@ -671,12 +671,12 @@ describe("native merge author-context admission", () => {
   });
 
   test("the first edit stands on the empty clock and the next on the first", () => {
-    const first = fromHex(CLIENT_FIRST).subarray(CONTEXT_ROOT_AT, CONTEXT_ROOT_AT + 32);
-    const second = fromHex(CLIENT_SECOND).subarray(CONTEXT_ROOT_AT, CONTEXT_ROOT_AT + 32);
+    const first = unhex(CLIENT_FIRST).subarray(CONTEXT_ROOT_AT, CONTEXT_ROOT_AT + 32);
+    const second = unhex(CLIENT_SECOND).subarray(CONTEXT_ROOT_AT, CONTEXT_ROOT_AT + 32);
     expect(hex(first)).toBe(contextRoot(new Uint8Array(32), 0n, []).slice(3));
     expect(hex(second)).toBe(
       contextRoot(new Uint8Array(32), 0n, [
-        { actor: fromHex(CLIENT_ACTOR), counter: 0n, height: 1n },
+        { actor: unhex(CLIENT_ACTOR), counter: 0n, height: 1n },
       ]).slice(3),
     );
   });
@@ -686,18 +686,18 @@ describe("native merge author-context admission", () => {
     expect(
       await engine.verify(
         request("text", CLIENT_ACTOR, splice(0, 0, "base")),
-        buffer(fromHex(CLIENT_FIRST)),
+        buffer(unhex(CLIENT_FIRST)),
       ),
     ).toBe("admitted");
   });
 
   test("admits the second edit a real client authors against the field it already holds", async () => {
     const engine = new FieldEngine();
-    engine.import(buffer(fromHex(CLIENT_FIRST)));
+    engine.import(buffer(unhex(CLIENT_FIRST)));
     expect(
       await engine.verify(
         request("text", CLIENT_ACTOR, splice(0, 0, "-two")),
-        buffer(fromHex(CLIENT_SECOND)),
+        buffer(unhex(CLIENT_SECOND)),
       ),
     ).toBe("admitted");
   });
@@ -712,15 +712,15 @@ describe("native merge author-context admission", () => {
     expect(
       await engine.verify(
         request("text", CLIENT_ACTOR, splice(0, 0, "base")),
-        buffer(withUnknownContextRoot(fromHex(CLIENT_FIRST))),
+        buffer(withUnknownContextRoot(unhex(CLIENT_FIRST))),
       ),
     ).toBe("refused");
 
-    engine.import(buffer(fromHex(CLIENT_FIRST)));
+    engine.import(buffer(unhex(CLIENT_FIRST)));
     expect(
       await engine.verify(
         request("text", CLIENT_ACTOR, splice(0, 0, "-two")),
-        buffer(withUnknownContextRoot(fromHex(CLIENT_SECOND))),
+        buffer(withUnknownContextRoot(unhex(CLIENT_SECOND))),
       ),
     ).toBe("refused");
   });
@@ -731,9 +731,9 @@ describe("native merge author-context admission", () => {
    */
   test("refuses a root drawn from a state the field has not reached yet", async () => {
     const engine = new FieldEngine();
-    const ahead = fromHex(CLIENT_FIRST).slice();
+    const ahead = unhex(CLIENT_FIRST).slice();
     ahead.set(
-      fromHex(CLIENT_SECOND).subarray(CONTEXT_ROOT_AT, CONTEXT_ROOT_AT + 32),
+      unhex(CLIENT_SECOND).subarray(CONTEXT_ROOT_AT, CONTEXT_ROOT_AT + 32),
       CONTEXT_ROOT_AT,
     );
     expect(
@@ -743,7 +743,7 @@ describe("native merge author-context admission", () => {
 });
 
 describe("native merge nested containers", () => {
-  const actor = fromHex(ACTOR);
+  const actor = unhex(ACTOR);
 
   const operationId = (counter: bigint, ordinal: number): Uint8Array => {
     const out = new Uint8Array(25);

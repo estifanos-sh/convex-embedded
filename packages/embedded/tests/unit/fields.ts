@@ -77,7 +77,7 @@ import { getFunctionName } from "convex/server";
 import { commitTsPlaceholder } from "../../src/runtime/pending";
 import { GroupAuthor } from "../testkit/merge/author";
 import { claimedContextRoot } from "../../src/merge/context";
-import { fromHex } from "../../src/merge/identity";
+import { unhex } from "../../src/merge/identity";
 import { ConvexError } from "convex/values";
 import { bytesHash } from "../../src/lib/hash";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
@@ -1852,18 +1852,18 @@ async function structuralEffect(input: {
 }): Promise<CommitEffect> {
   const epoch = input.epoch ?? 0n;
   const context = (input.context ?? []).map((leaf) => ({
-    actor: fromHex(leaf.actorId),
+    actor: unhex(leaf.actorId),
     counter: leaf.counter,
     height: leaf.height,
   }));
   const groupId = new Uint8Array(24);
-  groupId.set(fromHex(input.actorId));
+  groupId.set(unhex(input.actorId));
   new DataView(groupId.buffer).setBigUint64(16, input.counter, false);
   const author = new GroupAuthor(
     {
       groupId,
       epoch,
-      authorContextRoot: fromHex(claimedContextRoot(epoch, context)),
+      authorContextRoot: unhex(claimedContextRoot(epoch, context)),
       authorContext: context,
     },
     "map",

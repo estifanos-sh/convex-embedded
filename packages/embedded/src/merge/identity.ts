@@ -21,7 +21,7 @@ const fail = (code: IdentityRejection): never => {
 export const hex = (bytes: Uint8Array): string =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 
-export const fromHex = (text: string): Uint8Array => {
+export const unhex = (text: string): Uint8Array => {
   // Lowercase only: two spellings of one identity would be two index keys for one thing.
   if (!/^(?:[0-9a-f]{2})*$/.test(text)) fail("nonCanonicalText");
   return Uint8Array.from(text.match(/../g) ?? [], (pair) => Number.parseInt(pair, 16));

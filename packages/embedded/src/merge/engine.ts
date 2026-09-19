@@ -66,7 +66,7 @@ const comparePriority = (left: Priority, right: Priority): number => {
   return left[3] < right[3] ? -1 : left[3] > right[3] ? 1 : 0;
 };
 
-const ordinalOf = (operation: Operation): bigint =>
+const ordinal = (operation: Operation): bigint =>
   BigInt(operation.id.slice(operation.id.lastIndexOf(":") + 1));
 
 /**
@@ -142,19 +142,19 @@ export const visibleOperationsFromGroups = (
   allGroups: readonly Group[],
   reachable: ReadonlyMap<string, Group>,
 ): Located[] => {
-  const heightOf = heights(new Map(allGroups.map((group) => [group.id, group])));
-  const priorityOf = (group: Group, operation: Operation): Priority => [
-    heightOf.get(group.id) ?? 0n,
+  const height = heights(new Map(allGroups.map((group) => [group.id, group])));
+  const priority = (group: Group, operation: Operation): Priority => [
+    height.get(group.id) ?? 0n,
     group.actorId,
     BigInt(group.counter),
-    ordinalOf(operation),
+    ordinal(operation),
   ];
 
   const controls = new Map<string, { priority: Priority; visible: boolean }>();
   for (const group of reachable.values()) {
     for (const operation of group.operations) {
       if (operation.type !== "groupVisibilityAssign") continue;
-      const candidate = priorityOf(group, operation);
+      const candidate = priority(group, operation);
       const target = operation.groupId as string;
       const previous = controls.get(target);
       if (previous === undefined || comparePriority(previous.priority, candidate) < 0) {
@@ -169,7 +169,7 @@ export const visibleOperationsFromGroups = (
     if (!control && controls.get(group.id)?.visible === false) continue;
     for (const operation of group.operations) {
       if (operation.type === "groupVisibilityAssign") continue;
-      located.push({ group, operation, priority: priorityOf(group, operation) });
+      located.push({ group, operation, priority: priority(group, operation) });
     }
   }
   located.sort((left, right) => comparePriority(left.priority, right.priority));
@@ -187,7 +187,7 @@ export const locatedOperations = (
   scenario: { readonly epoch: string; readonly groups: readonly Group[] },
   delivery: readonly string[],
 ): Located[] => {
-  const heightOf = heights(new Map(scenario.groups.map((group) => [group.id, group])));
+  const height = heights(new Map(scenario.groups.map((group) => [group.id, group])));
   const located: Located[] = [];
   for (const group of reachableGroups(scenario, delivery).values()) {
     for (const operation of group.operations) {
@@ -196,10 +196,10 @@ export const locatedOperations = (
         group,
         operation,
         priority: [
-          heightOf.get(group.id) ?? 0n,
+          height.get(group.id) ?? 0n,
           group.actorId,
           BigInt(group.counter),
-          ordinalOf(operation),
+          ordinal(operation),
         ],
       });
     }
@@ -212,13 +212,13 @@ export const locatedOperations = (
 export const visibleOperations = (
   scenario: { readonly epoch: string; readonly groups: readonly Group[] },
   delivery: readonly string[],
-): { located: Located[]; heightOf: ReadonlyMap<string, bigint> } => {
+): { located: Located[]; height: ReadonlyMap<string, bigint> } => {
   const reachable = reachableGroups(scenario, delivery);
   return {
     located: visibleOperationsFromGroups(scenario.groups, reachable),
-    heightOf: heights(new Map(scenario.groups.map((group) => [group.id, group]))),
+    height: heights(new Map(scenario.groups.map((group) => [group.id, group]))),
   };
 };
 
-export { comparePriority, ordinalOf, heights, reachableGroups };
+export { comparePriority, ordinal, heights, reachableGroups };
 export type { Priority };

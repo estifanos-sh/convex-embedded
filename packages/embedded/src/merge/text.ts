@@ -6,13 +6,7 @@
  * decision is made against the topology that author could see, never the one that exists now.
  */
 
-import {
-  comparePriority,
-  ordinalOf,
-  visibleOperations,
-  type Group,
-  type Located,
-} from "./engine.js";
+import { comparePriority, ordinal, visibleOperations, type Group, type Located } from "./engine.js";
 import { field, type Scenario } from "./state.js";
 import { byBytes } from "./observe.js";
 
@@ -88,8 +82,8 @@ export const authorView = (scenario: Scenario, source: Located): Located[] => {
     groups.map(({ id }) => id),
   );
   const result = [...view.located];
-  const ordinal = Number(ordinalOf(source.operation));
-  for (const operation of source.group.operations.slice(0, ordinal)) {
+  const authored = Number(ordinal(source.operation));
+  for (const operation of source.group.operations.slice(0, authored)) {
     if (operation.type === "groupVisibilityAssign") continue;
     result.push({ group: source.group, operation, priority: source.priority });
   }
@@ -121,7 +115,7 @@ export const markCoversScalar = (
     transitiveDependencies(scenario, mark.group).has(scalar.contributor) ||
     (scalar.contributor === mark.group.id &&
       BigInt(scalar.operation.slice(scalar.operation.lastIndexOf(":") + 1)) <
-        ordinalOf(mark.operation));
+        ordinal(mark.operation));
   if (known) return false;
 
   const authorRetracted = new Set(

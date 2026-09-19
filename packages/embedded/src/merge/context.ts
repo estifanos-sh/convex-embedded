@@ -47,13 +47,13 @@ const actorBytes = (actor: string): Uint8Array | null => {
   return out;
 };
 
-const counterOf = (counter: string): bigint | null => {
+const digits = (counter: string): bigint | null => {
   if (!/^[0-9]+$/.test(counter)) return null;
   return BigInt(counter);
 };
 
 /** The published root is `cc_` plus the digest; the wire carries the digest alone. */
-const rootOf = (epoch: bigint, trie: ClockTrie): string =>
+const digest = (epoch: bigint, trie: ClockTrie): string =>
   trie.contextRoot(LINEAGE, epoch).slice(3);
 
 /** The group a context leaf names, spelled as the engine keys groups. */
@@ -112,7 +112,7 @@ export class ContextClock {
 
   constructor(epoch: bigint) {
     this.#epoch = epoch;
-    this.#root = rootOf(epoch, this.#trie);
+    this.#root = digest(epoch, this.#trie);
     this.#resolved.set(this.#root, { height: 1n, dependencies: [] });
   }
 
@@ -155,7 +155,7 @@ export class ContextClock {
   apply(group: ClockGroup, context: ResolvedContext): void {
     if (!this.#usable) return;
     const actor = actorBytes(group.actorId);
-    const counter = counterOf(group.counter);
+    const counter = digits(group.counter);
     if (actor === null || counter === null) {
       this.#usable = false;
       return;
@@ -167,7 +167,7 @@ export class ContextClock {
       this.#leaves.set(group.actorId, leaf);
       this.#trie = this.#trie.with(leaf);
     }
-    this.#root = rootOf(this.#epoch, this.#trie);
+    this.#root = digest(this.#epoch, this.#trie);
     if (!this.#resolved.has(this.#root)) {
       let maximum = 0n;
       for (const leaf of this.#leaves.values()) if (leaf.height > maximum) maximum = leaf.height;

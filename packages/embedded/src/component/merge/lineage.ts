@@ -2,7 +2,7 @@ import type { DataModelFromSchemaDefinition, GenericMutationCtx } from "convex/s
 import type schema from "../schema";
 import {
   fieldLineageKey,
-  fromHex,
+  unhex,
   identityKeyFromSnapshot,
   provisionalLineage,
 } from "../../merge/identity";
@@ -55,13 +55,13 @@ export async function lineageEnsure(
   if (insert !== undefined) {
     const identity = await identityKeyFromSnapshot(await ctx.auth.getUserIdentity());
     const provisional = await provisionalLineage(
-      fromHex(identity.slice(3)),
+      unhex(identity.slice(3)),
       insert.mutationId,
       insert.ordinal,
       address.table,
       address.field,
     );
-    key = await fieldLineageKey({ kind: "provisional", digest: fromHex(provisional.slice(3)) });
+    key = await fieldLineageKey({ kind: "provisional", digest: unhex(provisional.slice(3)) });
   }
   const prior = await ctx.db
     .query("lineages")

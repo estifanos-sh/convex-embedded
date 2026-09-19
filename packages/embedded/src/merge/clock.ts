@@ -105,9 +105,9 @@ export const contextRoot = (
   lineageKey: Uint8Array,
   epoch: bigint,
   entries: readonly ClockEntry[],
-): string => contextRootOf(lineageKey, epoch, clockRoot(entries));
+): string => nodeRoot(lineageKey, epoch, clockRoot(entries));
 
-const contextRootOf = (lineageKey: Uint8Array, epoch: bigint, clock: Node): string => {
+const nodeRoot = (lineageKey: Uint8Array, epoch: bigint, clock: Node): string => {
   const root = sha256Sync(
     concat(Uint8Array.of(3), domain.CONTEXT, lineageKey, u64(epoch), clock.hash, u64(clock.max)),
   );
@@ -167,6 +167,6 @@ export class ClockTrie {
   }
 
   contextRoot(lineageKey: Uint8Array, epoch: bigint): string {
-    return contextRootOf(lineageKey, epoch, this.#root ?? { hash: emptyHash(0), max: 0n });
+    return nodeRoot(lineageKey, epoch, this.#root ?? { hash: emptyHash(0), max: 0n });
   }
 }

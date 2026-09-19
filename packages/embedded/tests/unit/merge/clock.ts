@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
 import { ClockTrie, clockRoot, contextRoot, type ClockEntry } from "../../../src/merge/clock.js";
-import { concat, fromHex } from "../../../src/merge/identity.js";
+import { concat, unhex } from "../../../src/merge/identity.js";
 
 const corpus = JSON.parse(
   readFileSync(
@@ -58,7 +58,7 @@ const expand = (runs: (typeof corpus.contexts)[number]["entryRuns"]): ClockEntry
   runs.flatMap((run) => {
     const start = BigInt(`0x${run.startActorId}`);
     return Array.from({ length: run.count }, (_, offset) => ({
-      actor: fromHex((start + BigInt(offset)).toString(16).padStart(32, "0")),
+      actor: unhex((start + BigInt(offset)).toString(16).padStart(32, "0")),
       counter: BigInt(run.throughCounter),
       height: BigInt(run.terminalHeight),
     }));

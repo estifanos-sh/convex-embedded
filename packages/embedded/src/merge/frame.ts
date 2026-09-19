@@ -56,7 +56,7 @@ const float = (bits: bigint): number => {
  * and `+0` and `-0` are one number but two values. A container reference carries no kind on the
  * wire; `withDerivedContainers` resolves it after the complete group has been decoded.
  */
-export const scalarOf = (value: MergeValue): MergeScalar => {
+const scalar = (value: MergeValue): MergeScalar => {
   switch (value.kind) {
     case "null":
       return { type: "null" };
@@ -77,11 +77,11 @@ export const scalarOf = (value: MergeValue): MergeScalar => {
     case "container":
       return { type: "container", containerId: operationText(value.operationId), kind: "text" };
     case "array":
-      return { type: "array", items: value.items.map(scalarOf) };
+      return { type: "array", items: value.items.map(scalar) };
     case "object":
       return {
         type: "object",
-        entries: value.entries.map((entry) => ({ key: entry.key, value: scalarOf(entry.value) })),
+        entries: value.entries.map((entry) => ({ key: entry.key, value: scalar(entry.value) })),
       };
   }
 };
@@ -90,7 +90,7 @@ const utf8 = new TextDecoder("utf-8", { fatal: true });
 
 const text = (bytes: Uint8Array): string => utf8.decode(bytes);
 
-const affinityOf = (bits: number) => ({
+const affinity = (bits: number) => ({
   start: (bits & 0b10) === 0 ? "fixed" : "expand",
   end: (bits & 0b01) === 0 ? "fixed" : "expand",
 });
@@ -217,7 +217,7 @@ const publicationsIn = (value: MergeScalar, container: string, path: ValuePath):
   return 0;
 };
 
-const operationOf = (authored: AuthoredOperation, id: string): Operation => {
+const readable = (authored: AuthoredOperation, id: string): Operation => {
   switch (authored.type) {
     case "containerCreate":
       return {
@@ -240,7 +240,7 @@ const operationOf = (authored: AuthoredOperation, id: string): Operation => {
         type: authored.type,
         id,
         containerId: address(authored.address),
-        value: scalarOf(authored.value),
+        value: scalar(authored.value),
       };
     case "countAdd":
       return {
@@ -255,7 +255,7 @@ const operationOf = (authored: AuthoredOperation, id: string): Operation => {
         id,
         containerId: address(authored.address),
         key: text(authored.key),
-        value: scalarOf(authored.value),
+        value: scalar(authored.value),
       };
     case "mapRetract":
       return {
@@ -271,7 +271,7 @@ const operationOf = (authored: AuthoredOperation, id: string): Operation => {
         containerId: address(authored.address),
         elementId: id,
         afterPositionId: optionalOperation(authored.after),
-        value: scalarOf(authored.value),
+        value: scalar(authored.value),
       };
     case "sequenceMove":
       return {
@@ -310,8 +310,8 @@ const operationOf = (authored: AuthoredOperation, id: string): Operation => {
         containerId: address(authored.address),
         scalarIds: authored.scalarIds.map(scalarText),
         key: text(authored.key),
-        value: scalarOf(authored.value),
-        affinity: affinityOf(authored.affinity),
+        value: scalar(authored.value),
+        affinity: affinity(authored.affinity),
       };
     case "textMarkRetract":
       return {
@@ -320,7 +320,7 @@ const operationOf = (authored: AuthoredOperation, id: string): Operation => {
         containerId: address(authored.address),
         scalarIds: authored.scalarIds.map(scalarText),
         key: text(authored.key),
-        affinity: affinityOf(authored.affinity),
+        affinity: affinity(authored.affinity),
       };
     case "treeInsert":
       return {
@@ -330,7 +330,7 @@ const operationOf = (authored: AuthoredOperation, id: string): Operation => {
         nodeId: id,
         parentNodeId: optionalOperation(authored.parent),
         afterPositionId: optionalOperation(authored.after),
-        value: scalarOf(authored.value),
+        value: scalar(authored.value),
       };
     case "treeMove":
       return {
@@ -406,7 +406,7 @@ export const readableGroup = (
     epoch,
     dependencyGroupIds: [],
     operations: withDerivedContainers(
-      operations.map((authored, ordinal) => operationOf(authored, `${id}:${ordinal}`)),
+      operations.map((authored, ordinal) => readable(authored, `${id}:${ordinal}`)),
     ),
   };
 };

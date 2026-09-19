@@ -8,7 +8,7 @@
 import {
   comparePriority,
   heights,
-  ordinalOf,
+  ordinal,
   visibleOperationsFromGroups,
   type Container,
   type ContainerKind,
@@ -75,7 +75,7 @@ export const deriveCoverage = (scenario: Scenario): Coverage => {
   // Ordered over every authored operation, hidden or not: coverage is a fact about what a
   // retraction's author saw, so a retraction that is currently hidden still has one — and revealing
   // it later must not be the moment its coverage is first decided.
-  const heightOf = heights(definitions);
+  const height = heights(definitions);
   const ordered = scenario.groups
     .flatMap((group) =>
       group.operations
@@ -84,10 +84,10 @@ export const deriveCoverage = (scenario: Scenario): Coverage => {
           group,
           operation,
           priority: [
-            heightOf.get(group.id) ?? 0n,
+            height.get(group.id) ?? 0n,
             group.actorId,
             BigInt(group.counter),
-            ordinalOf(operation),
+            ordinal(operation),
           ] as const,
         })),
     )
@@ -106,11 +106,11 @@ export const deriveCoverage = (scenario: Scenario): Coverage => {
       cut.set(id, group);
       pending.push(...group.dependencyGroupIds);
     }
-    const ordinal = Number(ordinalOf(source.operation));
-    if (ordinal > 0) {
+    const authored = Number(ordinal(source.operation));
+    if (authored > 0) {
       cut.set(source.group.id, {
         ...source.group,
-        operations: source.group.operations.slice(0, ordinal),
+        operations: source.group.operations.slice(0, authored),
       });
     }
     const view = visibleOperationsFromGroups(scenario.groups, cut);

@@ -1,5 +1,5 @@
 import { record } from "../../lib/record";
-import { hex, compareBytes, fromHex } from "../../merge/identity.js";
+import { hex, compareBytes, unhex } from "../../merge/identity.js";
 
 /**
  * A field is its frames and the order they arrived in. Nothing is cached across a `reset`, and
@@ -76,7 +76,7 @@ const checkpointFrames = (source: Uint8Array): Uint8Array[] => {
 
 export const actorFromId = (actorId: string): Uint8Array | null => {
   if (!/^[0-9a-f]{32}$/.test(actorId)) return null;
-  const actor = fromHex(actorId);
+  const actor = unhex(actorId);
   return actor.some((byte) => byte !== 0) ? actor : null;
 };
 
@@ -89,7 +89,7 @@ export const actorFromId = (actorId: string): Uint8Array | null => {
  * exact integer it reads as, and {@link valueAdmits} accepts the float spelling of the same
  * magnitude — the one place the component cannot re-derive the client's bytes exactly.
  */
-const valueOf = (json: unknown): MergeValue => {
+const mergeValue = (json: unknown): MergeValue => {
   if (json === null || json === undefined) return { kind: "null" };
   if (typeof json === "boolean") return { kind: "boolean", value: json };
   if (typeof json === "string") return { kind: "string", value: json };
@@ -102,9 +102,9 @@ const valueOf = (json: unknown): MergeValue => {
     view.setFloat64(0, json, false);
     return { kind: "number", bits: view.getBigUint64(0, false) };
   }
-  if (Array.isArray(json)) return { kind: "array", items: json.map(valueOf) };
+  if (Array.isArray(json)) return { kind: "array", items: json.map(mergeValue) };
   const entries = Object.entries(record(json) ?? {})
-    .map(([key, value]) => ({ key, value: valueOf(value) }))
+    .map(([key, value]) => ({ key, value: mergeValue(value) }))
     // Ordered by the key's raw UTF-8 bytes, because that is the only order the decoder accepts and
     // the order the client's own map gives it.
     .sort((left, right) => compareBytes(encoder.encode(left.key), encoder.encode(right.key)));
@@ -215,7 +215,7 @@ const seedOperations = (kind: MergeKind, seed: unknown): AuthoredOperation[] | n
   }
   if (kind === "set") {
     if (!Array.isArray(seed)) return [];
-    return seed.map((member) => ({ type: "setAdd", address: null, value: valueOf(member) }));
+    return seed.map((member) => ({ type: "setAdd", address: null, value: mergeValue(member) }));
   }
   const fields = record(seed);
   if (fields === undefined) return null;
@@ -225,7 +225,7 @@ const seedOperations = (kind: MergeKind, seed: unknown): AuthoredOperation[] | n
       type: "mapAssign",
       address: null,
       key: encoder.encode(key),
-      value: valueOf(value),
+      value: mergeValue(value),
     }));
 };
 
@@ -624,9 +624,9 @@ export class FieldEngine {
     this.#admit(
       encodeGroup(
         {
-          groupId: groupIdOf(actor, this.#nextCounter(hex(actor))),
+          groupId: groupId(actor, this.#nextCounter(hex(actor))),
           epoch: BigInt(this.#epoch()),
-          authorContextRoot: fromHex(root),
+          authorContextRoot: unhex(root),
           authorContext: this.#clock.leaves(),
         },
         operations,
@@ -707,7 +707,7 @@ export class FieldEngine {
       return [{ type: "countAdd", address: null, delta: saturate(delta) }];
     }
     if (kind === "set" && (intent.op === "add" || intent.op === "delete")) {
-      const value = valueOf(intent["value"]);
+      const value = mergeValue(intent["value"]);
       return [{ type: intent.op === "add" ? "setAdd" : "setRetract", address: null, value }];
     }
     if (kind === "text" && intent.op === "splice") {
@@ -749,7 +749,7 @@ export const decodeUpdate = (bytes: Uint8Array): UpdateFrame[] => {
   return frames;
 };
 
-const groupIdOf = (actor: Uint8Array, counter: bigint): Uint8Array => {
+const groupId = (actor: Uint8Array, counter: bigint): Uint8Array => {
   const out = new Uint8Array(24);
   out.set(actor);
   new DataView(out.buffer).setBigUint64(ACTOR_BYTES, counter, false);
