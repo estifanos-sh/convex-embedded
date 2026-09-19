@@ -1,3 +1,7 @@
+import type { GenericValidator, ValidatorJSON } from "convex/values";
+
+import { at, forged } from "./value";
+
 /**
  * What Convex stamps on a registered function and keeps off its declared type: the handler and
  * the validator exports. Tests reach them here, in one place, instead of casting at every call.
@@ -30,6 +34,9 @@ export const args = (fn: unknown): unknown => JSON.parse(internals(fn).exportArg
 
 /** A registered function's exported return validator, parsed. */
 export const returns = (fn: unknown): unknown => JSON.parse(internals(fn).exportReturns());
+
+/** A validator's exported JSON, the getter Convex marks internal. */
+export const json = (validator: GenericValidator): ValidatorJSON => forged(at(validator, "json"));
 
 /** A schema definition's export, the JSON text Convex keeps off the declared type. */
 export function exported(schema: unknown): string {

@@ -354,11 +354,6 @@
   "packages/embedded/tests/runtime/stream.ts": {
     "as": 17
   },
-  "packages/embedded/tests/server/placement.ts": {
-    "asNever": 4,
-    "asUnknown": 7,
-    "as": 13
-  },
   "packages/embedded/tests/storage/conformance.ts": {
     "asNever": 1
   },
@@ -625,12 +620,6 @@
   "packages/embedded/tests/unit/pending.ts": {
     "asNever": 1,
     "as": 1
-  },
-  "packages/embedded/tests/unit/placement.ts": {
-    "any": 6,
-    "nonNull": 1,
-    "asUnknown": 3,
-    "as": 7
   },
   "packages/embedded/tests/unit/proxy.ts": {
     "nonNull": 1,

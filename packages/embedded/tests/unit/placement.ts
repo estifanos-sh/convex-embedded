@@ -1,5 +1,5 @@
 import { defineTable } from "convex/server";
-import type { GenericId, Validator, ValidatorJSON } from "convex/values";
+import type { GenericValidator } from "convex/values";
 import { v } from "convex/values";
 import { describe, expect, expectTypeOf, test } from "vitest";
 
@@ -17,6 +17,9 @@ import {
 } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { validateJson } from "../../src/runtime/validate";
+import { branded } from "../testkit/id";
+import * as fn from "../testkit/registered";
+import { at, fields, pluck } from "../testkit/value";
 
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({
@@ -50,17 +53,17 @@ describe("embedded schema placement", () => {
   });
 
   test("the empty-document guard agrees with the reader that would reject the row", () => {
-    const admits: Validator<any, "required", any>[] = [
+    const admits: GenericValidator[] = [
       v.record(v.string(), v.any()),
       v.any(),
       v.object({}),
       v.object({ blocks: v.optional(v.array(v.any())) }),
     ];
-    const refuses: Validator<any, "required", any>[] = [
+    const refuses: GenericValidator[] = [
       v.object({ blocks: v.array(v.any()) }),
       v.object({ nested: v.object({ inner: v.string() }) }),
     ];
-    const convert = (projection: Validator<any, "required", any>) => () =>
+    const convert = (projection: GenericValidator) => () =>
       analyzeEmbeddedSchema(
         defineEmbeddedSchema({ docs: replicatedTable({ body: e.doc(projection) }) }),
       );
@@ -68,15 +71,11 @@ describe("embedded schema placement", () => {
     // Both readings of every projection must agree or a row passes declaration and fails its read.
     for (const projection of admits) {
       expect(convert(projection)).not.toThrow();
-      expect(() =>
-        validateJson({}, (projection as unknown as { json: ValidatorJSON }).json, "body"),
-      ).not.toThrow();
+      expect(() => validateJson({}, fn.json(projection), "body")).not.toThrow();
     }
     for (const projection of refuses) {
       expect(convert(projection)).toThrow(/an empty document does not satisfy/);
-      expect(() =>
-        validateJson({}, (projection as unknown as { json: ValidatorJSON }).json, "body"),
-      ).toThrow(/is required but absent/);
+      expect(() => validateJson({}, fn.json(projection), "body")).toThrow(/is required but absent/);
     }
   });
 
@@ -125,11 +124,12 @@ describe("embedded schema placement", () => {
   });
 
   test("exports only server tables and fields to Convex", () => {
-    const exported = JSON.parse((schema as unknown as { export(): string }).export()) as {
-      tables: { tableName: string; documentType: { value: Record<string, unknown> } }[];
-    };
-    expect(exported.tables.map((table) => table.tableName)).toEqual(["documents", "receipts"]);
-    expect(Object.keys(exported.tables[0]!.documentType.value)).toEqual(["secret", "title"]);
+    const exported: unknown = JSON.parse(fn.exported(schema));
+    expect(pluck(at(exported, "tables"), "tableName")).toEqual(["documents", "receipts"]);
+    expect(Object.keys(fields(at(exported, "tables", 0, "documentType", "value")))).toEqual([
+      "secret",
+      "title",
+    ]);
   });
 
   test("projects the local store and preserves placement validators", () => {
@@ -203,7 +203,7 @@ describe("embedded schema placement", () => {
 
     const deviceWithoutOverlay: DeviceDocument = {
       _creationTime: 1,
-      _id: "documents:1" as GenericId<"documents">,
+      _id: branded("documents", "documents:1"),
       body: "",
       title: "hello",
     };

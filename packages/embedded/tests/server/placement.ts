@@ -1,4 +1,3 @@
-import type { ComponentApi } from "../../src/component/_generated/component";
 import { defineTable } from "convex/server";
 import { v } from "convex/values";
 import { describe, expect, test } from "vitest";
@@ -8,6 +7,10 @@ import { defineEmbeddedSchema, localTable, replicatedTable } from "../../src/sch
 import { defineEmbedded } from "../../src/server/define";
 import { componentPath, referencePath } from "../../src/server/hosted";
 import { e } from "../../src/schema/values";
+import { component as componentApi, reference } from "../testkit/component";
+import { branded } from "../testkit/id";
+import * as fn from "../testkit/registered";
+import { at, forged } from "../testkit/value";
 
 const schema = defineEmbeddedSchema({
   documents: replicatedTable({
@@ -19,9 +22,7 @@ const schema = defineEmbeddedSchema({
   preferences: localTable({ compact: v.boolean() }),
 });
 
-const component = {
-  protocol: { installation: {}, pull: { [Symbol.for("toReferencePath")]: "embedded" } },
-} as unknown as ComponentApi<"embedded">;
+const component = componentApi({ protocol: { installation: {}, pull: reference("embedded") } });
 
 describe("explicit function placement", () => {
   test("exposes placement namespaces without boolean routing", () => {
@@ -38,16 +39,10 @@ describe("explicit function placement", () => {
     const remote = embedded.remote.query({ args: {}, handler: async () => null });
     const remoteAction = embedded.remote.action({ args: {}, handler: async () => null });
     const local = defineLocal(schema).query({ args: {}, handler: async () => null });
-    expect((replicated as unknown as { __embeddedPlacement: string }).__embeddedPlacement).toBe(
-      "replicated",
-    );
-    expect((remote as unknown as { __embeddedPlacement: string }).__embeddedPlacement).toBe(
-      "remote",
-    );
-    expect((remoteAction as unknown as { __embeddedPlacement: string }).__embeddedPlacement).toBe(
-      "remote",
-    );
-    expect((local as unknown as { __embeddedPlacement: string }).__embeddedPlacement).toBe("local");
+    expect(at(replicated, "__embeddedPlacement")).toBe("replicated");
+    expect(at(remote, "__embeddedPlacement")).toBe("remote");
+    expect(at(remoteAction, "__embeddedPlacement")).toBe("remote");
+    expect(at(local, "__embeddedPlacement")).toBe("local");
   });
 
   test("types handlers with their placement-specific document shape", () => {
@@ -113,10 +108,10 @@ describe("explicit function placement", () => {
     const embedded = defineEmbedded({ component, schema });
     const query = embedded.replicated.query({
       args: {},
-      handler: async (ctx) => await ctx.db.get("documents", "documents:1" as never),
+      handler: async (ctx) => await ctx.db.get("documents", branded("documents", "documents:1")),
     });
-    const handler = (query as unknown as { _handler: Function })._handler;
-    const result = await handler(
+    const result = await fn.invoke(
+      query,
       {
         db: {
           get: async () => ({
@@ -143,13 +138,17 @@ describe("explicit function placement", () => {
     const mutation = embedded.replicated.mutation({
       args: {},
       handler: async (ctx) => {
-        const current = await ctx.db.get("documents", "documents:1" as never);
+        const current = await ctx.db.get("documents", branded("documents", "documents:1"));
         expect(current).not.toHaveProperty("secret");
-        await ctx.db.replace("documents", "documents:1" as never, { title: "next" } as never);
+        await ctx.db.replace(
+          "documents",
+          branded("documents", "documents:1"),
+          forged({ title: "next" }),
+        );
       },
     });
-    const handler = (mutation as unknown as { _handler: Function })._handler;
-    await handler(
+    await fn.invoke(
+      mutation,
       {
         auth: { getUserIdentity: async () => null },
         db: {
