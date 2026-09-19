@@ -47,33 +47,17 @@
   "packages/embedded/src/browser/worker.ts": {
     "as": 2
   },
-  "packages/embedded/src/component/file.ts": {
-    "as": 2
-  },
   "packages/embedded/src/component/merge.ts": {
-    "as": 5
+    "as": 3
   },
   "packages/embedded/src/component/merge/context.ts": {
     "nonNull": 1
-  },
-  "packages/embedded/src/component/merge/engine.ts": {
-    "nonNull": 15,
-    "as": 13
   },
   "packages/embedded/src/component/merge/field.ts": {
     "nonNull": 1
   },
   "packages/embedded/src/component/mutation.ts": {
-    "as": 3
-  },
-  "packages/embedded/src/component/protocol.ts": {
-    "nonNull": 8,
-    "as": 11
-  },
-  "packages/embedded/src/component/rev.ts": {
-    "any": 5,
-    "nonNull": 28,
-    "as": 5
+    "as": 1
   },
   "packages/embedded/src/devtools/core/source.ts": {
     "as": 2
@@ -93,7 +77,7 @@
     "as": 4
   },
   "packages/embedded/src/local/types.ts": {
-    "any": 18
+    "any": 1
   },
   "packages/embedded/src/merge/plan.ts": {
     "as": 5
@@ -186,7 +170,6 @@
     "as": 1
   },
   "packages/embedded/src/schema/define.ts": {
-    "any": 25,
     "nonNull": 4,
     "asUnknown": 2,
     "as": 7
@@ -209,19 +192,17 @@
     "as": 6
   },
   "packages/embedded/src/server/define.ts": {
-    "any": 12,
-    "nonNull": 2,
-    "asUnknown": 2,
-    "as": 40
+    "any": 3,
+    "asUnknown": 1,
+    "as": 7
   },
   "packages/embedded/src/server/hosted.ts": {
     "as": 1
   },
   "packages/embedded/src/server/query.ts": {
-    "any": 5,
-    "nonNull": 1,
-    "asUnknown": 2,
-    "as": 10
+    "any": 1,
+    "asUnknown": 1,
+    "as": 5
   },
   "packages/embedded/src/storage/artifact.ts": {
     "as": 1
