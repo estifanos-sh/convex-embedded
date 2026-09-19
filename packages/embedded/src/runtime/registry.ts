@@ -1,4 +1,3 @@
-import { makeFunctionReference } from "convex/server";
 import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
 import { record } from "../lib/record";
 import { embeddedComponentModules } from "../component/local";
@@ -149,15 +148,19 @@ export function describeRef(ref: FunctionReference): string {
   }
 }
 
-export function embeddedComponentReference(path: string): FunctionReference {
-  return makeFunctionReference(`_reference/childComponent/embedded/${path}`);
-}
-
 const TO_REFERENCE_PATH: unique symbol = Symbol.for("toReferencePath");
 
+// A child-component reference is only its path under Convex's reference symbol, the shape
+// Convex's own component proxy produces; the cast stands in for that proxy.
+export function embeddedComponentReference(path: string): FunctionReference {
+  const reference = { [TO_REFERENCE_PATH]: `_reference/childComponent/embedded/${path}` };
+  return reference as unknown as FunctionReference;
+}
+
+// Convex's component references are proxies that answer the symbol on read, not on `in`.
 export function extractReferencePath(ref: FunctionReference): string | null {
-  if (typeof ref !== "object" || !(TO_REFERENCE_PATH in ref)) return null;
-  const value = ref[TO_REFERENCE_PATH];
+  if (typeof ref !== "object") return null;
+  const value: unknown = Reflect.get(ref, TO_REFERENCE_PATH);
   return typeof value === "string" ? value : null;
 }
 
