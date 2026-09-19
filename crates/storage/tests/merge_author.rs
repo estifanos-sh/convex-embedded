@@ -211,7 +211,7 @@ fn commit_field_author(
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: MergeOperation::MergeApply {
+                    operation: MergeOperation::FieldMerge {
                         update: encoded.into_update(),
                     },
                 }],
@@ -491,7 +491,7 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
             },
             field: "body".to_owned(),
             seed: None,
-            operation: MergeOperation::MergeApply {
+            operation: MergeOperation::FieldMerge {
                 update: prepared.update_for_testkit().to_vec(),
             },
         }],
@@ -699,7 +699,7 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: MergeOperation::MergeApply {
+                    operation: MergeOperation::FieldMerge {
                         update: visibility.update_for_testkit().to_vec(),
                     },
                 }],
@@ -747,7 +747,7 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: MergeOperation::MergeApply {
+                    operation: MergeOperation::FieldMerge {
                         update: restored.update_for_testkit().to_vec(),
                     },
                 }],

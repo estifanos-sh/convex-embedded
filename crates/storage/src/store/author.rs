@@ -805,7 +805,7 @@ impl EmbeddedStore {
             reservation.map_or(request.actor_id.as_str(), |value| value.actor_id.as_str());
         let effect_actor_id = match &request.intent {
             crate::types::MergeRepositoryIntentKind::Operation(
-                crate::types::MergeOperation::MergeApply { update },
+                crate::types::MergeOperation::FieldMerge { update },
             ) => crate::field::update_actor(update)?,
             _ => request.actor_id.clone(),
         };

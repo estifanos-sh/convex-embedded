@@ -108,7 +108,7 @@ fn document_operation(kind: MergeFieldKind) -> MergeOperation {
                     }],
                 )
                 .expect("author map test update");
-            MergeOperation::MergeApply { update }
+            MergeOperation::FieldMerge { update }
         }
     }
 }
@@ -1356,7 +1356,7 @@ fn operation(kind: MergeFieldKind) -> MergeRepositoryIntentKind {
                     }],
                 )
                 .expect("author a structural update");
-            MergeOperation::MergeApply { update }
+            MergeOperation::FieldMerge { update }
         }
     };
     MergeRepositoryIntentKind::Operation(operation)
@@ -1650,7 +1650,7 @@ fn structural_updates_authored_on_prior_history_keep_their_documents_peer() {
             .merge_repository_intent_apply(&repository_intent(
                 &format!("effect-{phase}"),
                 MergeFieldKind::Doc,
-                MergeRepositoryIntentKind::Operation(MergeOperation::MergeApply { update }),
+                MergeRepositoryIntentKind::Operation(MergeOperation::FieldMerge { update }),
                 phase as i64 + 1,
             ))
             .expect("apply a structural update authored on the field's existing history")
@@ -1698,7 +1698,7 @@ fn structural_doc_update_refuses_a_text_root_without_persisting() {
         .merge_repository_intent_apply(&repository_intent(
             "wrong-root",
             MergeFieldKind::Doc,
-            MergeRepositoryIntentKind::Operation(MergeOperation::MergeApply { update }),
+            MergeRepositoryIntentKind::Operation(MergeOperation::FieldMerge { update }),
             1,
         ))
         .expect_err("a document field must reject a text-root structural update");
@@ -1736,7 +1736,7 @@ fn structural_updates_refuse_every_mismatched_declared_root_without_persisting()
             .merge_repository_intent_apply(&repository_intent(
                 "wrong-root-matrix",
                 declared,
-                MergeRepositoryIntentKind::Operation(MergeOperation::MergeApply { update }),
+                MergeRepositoryIntentKind::Operation(MergeOperation::FieldMerge { update }),
                 1,
             ))
             .expect_err("a mismatched structural root must be refused");
@@ -1773,7 +1773,7 @@ fn structural_update_accepts_the_declared_text_root_without_reauthoring() {
         .merge_repository_intent_apply(&repository_intent(
             "text-root",
             MergeFieldKind::Text,
-            MergeRepositoryIntentKind::Operation(MergeOperation::MergeApply {
+            MergeRepositoryIntentKind::Operation(MergeOperation::FieldMerge {
                 update: update.clone(),
             }),
             1,
@@ -1811,7 +1811,7 @@ fn structural_updates_preserve_bytes_for_every_declared_root() {
             .merge_repository_intent_apply(&repository_intent(
                 "declared-root",
                 kind,
-                MergeRepositoryIntentKind::Operation(MergeOperation::MergeApply {
+                MergeRepositoryIntentKind::Operation(MergeOperation::FieldMerge {
                     update: update.clone(),
                 }),
                 1,

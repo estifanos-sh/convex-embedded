@@ -86,7 +86,7 @@ fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: MergeOperation::MergeApply { update },
+                    operation: MergeOperation::FieldMerge { update },
                 }],
                 ..WriteBatch::default()
             },

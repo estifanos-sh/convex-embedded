@@ -689,7 +689,7 @@ export function createWriter<DM extends GenericDataModel>(
       id,
       field,
       seed: mergeSeed(current, field, declared.kind),
-      kind: "merge.apply" as const,
+      kind: "field.merge" as const,
       update: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
     };
     const projection = await store.merge.value.read(table, id, field, [...mergeOps, op]);
@@ -873,7 +873,7 @@ export function createWriter<DM extends GenericDataModel>(
         field: string,
         change: { update: ArrayBuffer },
       ): Promise<void> => {
-        await applyOpaqueUpdate("merge.apply", table, id, field, change);
+        await applyOpaqueUpdate("field.merge", table, id, field, change);
       },
     },
     async get<T extends TableNamesInDataModel<DM>>(

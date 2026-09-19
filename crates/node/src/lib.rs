@@ -3518,10 +3518,10 @@ fn to_merge_op(op: JsMergeOp) -> napi::Result<MergeOp> {
                 .delta
                 .ok_or_else(|| napi::Error::from_reason("count.add merge op missing delta"))?,
         },
-        "merge.apply" => MergeOperation::MergeApply {
+        "field.merge" => MergeOperation::FieldMerge {
             update: op
                 .update
-                .ok_or_else(|| napi::Error::from_reason("merge.apply merge op missing update"))?
+                .ok_or_else(|| napi::Error::from_reason("field.merge merge op missing update"))?
                 .to_vec(),
         },
         "set.add" => MergeOperation::SetAdd {

@@ -314,7 +314,7 @@ describe("native storage details", () => {
   });
 
   test("native authors carry every root's sealed bytes through field.merge into storage", async () => {
-    const store = await open(tmp("native_root_merge_apply.db"));
+    const store = await open(tmp("native_root_field_merge.db"));
     await store.setup(rootSchema);
     const rowId = "roots|00000000000040008000000000000001";
     await commitRoot(store, rowId, "roots:server");

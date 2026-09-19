@@ -257,7 +257,7 @@ export type BindingMergeOp =
       id: string;
       field: string;
       seedJson: string;
-      kind: "merge.apply";
+      kind: "field.merge";
       update: Uint8Array;
     }
   | {
@@ -1481,7 +1481,7 @@ function toBindingMergeOp(op: NonNullable<WriteBatch["mergeOps"]>[number]): Bind
   switch (op.kind) {
     case "count.add":
       return { ...op, seedJson: encode(op.seed) };
-    case "merge.apply":
+    case "field.merge":
       return { ...op, seedJson: encode(op.seed), update: new Uint8Array(op.update) };
     case "set.add":
     case "set.delete":

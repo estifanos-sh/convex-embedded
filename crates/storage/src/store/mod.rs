@@ -584,7 +584,7 @@ fn merge_intent_needs_writer(intent: &crate::types::MergeRepositoryIntentKind) -
         intent,
         crate::types::MergeRepositoryIntentKind::Initializer { .. }
             | crate::types::MergeRepositoryIntentKind::Operation(
-                crate::types::MergeOperation::MergeApply { .. }
+                crate::types::MergeOperation::FieldMerge { .. }
             )
     )
 }

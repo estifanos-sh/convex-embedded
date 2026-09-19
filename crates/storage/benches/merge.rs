@@ -120,7 +120,7 @@ fn commit_authored(store: &EmbeddedStore, update: Vec<u8>, mutation_id: String) 
                     },
                     field: "body".into(),
                     seed: None,
-                    operation: MergeOperation::MergeApply { update },
+                    operation: MergeOperation::FieldMerge { update },
                 }],
                 ..WriteBatch::default()
             },
@@ -224,7 +224,7 @@ fn seeded(scalars: usize, shape: MarkShape) -> SeededText {
                     },
                     field: "body".into(),
                     seed: None,
-                    operation: MergeOperation::MergeApply {
+                    operation: MergeOperation::FieldMerge {
                         update: encoded.into_update(),
                     },
                 }],

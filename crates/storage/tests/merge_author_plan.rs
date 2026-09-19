@@ -106,7 +106,7 @@ fn commit_update(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: MergeOperation::MergeApply { update },
+                    operation: MergeOperation::FieldMerge { update },
                 }],
                 ..WriteBatch::default()
             },
@@ -258,7 +258,7 @@ fn stateless_plan_stages_nothing_until_its_update_commits_through_the_mutation_q
                     },
                     field: "body".to_owned(),
                     seed: None,
-                    operation: MergeOperation::MergeApply {
+                    operation: MergeOperation::FieldMerge {
                         update: execution.update.clone(),
                     },
                 }],

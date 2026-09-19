@@ -1,5 +1,5 @@
 {
-  "bindingContractId": "sha256:15fceab600c17506e0d93ee5c1ed8a05164c845c7fca004cec49296659a5d8fe",
+  "bindingContractId": "sha256:88462b843cb9ae185040b9691213a56db2ef22650c2031999b76ed3eefe8d5c1",
   "wireContractId": "sha256:48393afc62d531d6b8c52c7da48600d497f6f0d6c85415fa3022ece9c62d8080",
   "schema": {
     "hash": "storage-parity",
@@ -50,7 +50,7 @@
           "id": "documents:1",
           "field": "body",
           "seedJson": "\"before\"",
-          "kind": "merge.apply",
+          "kind": "field.merge",
           "update": { "$bytes": "AQID" }
         }
       ],

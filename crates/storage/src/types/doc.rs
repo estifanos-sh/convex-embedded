@@ -617,8 +617,8 @@ impl<'de> Deserialize<'de> for MergeOp {
             "count.add" => MergeOperation::CountAdd {
                 delta: required(wire.delta, "count.add missing delta")?,
             },
-            "merge.apply" => MergeOperation::MergeApply {
-                update: required(wire.update, "merge.apply missing update")?,
+            "field.merge" => MergeOperation::FieldMerge {
+                update: required(wire.update, "field.merge missing update")?,
             },
             "set.add" => MergeOperation::SetAdd {
                 value_json: required(wire.value_json, "set.add missing valueJson")?,
@@ -653,7 +653,7 @@ pub enum MergeOperation {
     CountAdd {
         delta: f64,
     },
-    MergeApply {
+    FieldMerge {
         update: Vec<u8>,
     },
     SetAdd {

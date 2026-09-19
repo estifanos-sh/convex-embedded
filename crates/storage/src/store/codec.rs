@@ -592,7 +592,7 @@ fn merge_intent_json(
                 got: error.to_string(),
             })?,
         }),
-        MergeOperation::MergeApply { update } => serde_json::json!({
+        MergeOperation::FieldMerge { update } => serde_json::json!({
             "op": "apply",
             "updateHash": hex(&Sha256::digest(update)),
         }),

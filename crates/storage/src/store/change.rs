@@ -1410,7 +1410,7 @@ mod tests {
                 field: "body".to_owned(),
                 kind: MergeFieldKind::Doc,
                 intent: MergeRepositoryIntentKind::Operation(
-                    crate::types::MergeOperation::MergeApply {
+                    crate::types::MergeOperation::FieldMerge {
                         update: map_frame_with_key(ACTOR, "later", "later"),
                     },
                 ),

@@ -394,7 +394,7 @@ pub(crate) fn apply_repository_intent(
             // A structural update arrives already authored, by an application-owned field rather
             // than by this store. It is admitted as it stands: re-authoring it would mint a second
             // identity for operations that already have one, which is the divergence no merge heals.
-            if let MergeOperation::MergeApply { update } = operation {
+            if let MergeOperation::FieldMerge { update } = operation {
                 field.validate_update(kind, update)?;
                 field.admit(update)?;
                 return Ok(Some(update.clone()));
