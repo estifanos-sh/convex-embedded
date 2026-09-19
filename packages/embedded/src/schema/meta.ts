@@ -1,6 +1,6 @@
 import type { GenericValidator, Validator, ValidatorJSON, VOptional } from "convex/values";
 
-const EMBEDDED_FIELD = Symbol.for("convex-embedded:field");
+const EMBEDDED_FIELD: unique symbol = Symbol.for("convex-embedded:field");
 declare const EMBEDDED_FIELD_TYPE: unique symbol;
 declare const EMBEDDED_MERGE_TYPE: unique symbol;
 
@@ -36,14 +36,20 @@ export type EmbeddedFieldMeta =
   | { placement: "remote" }
   | { placement: "local" };
 
-type EmbeddedFieldValidator = GenericValidator & {
-  readonly [EMBEDDED_FIELD]?: EmbeddedFieldMeta;
-};
+type Annotated<Meta extends EmbeddedFieldMeta> = Meta extends { merge: EmbeddedMergeMeta }
+  ? EmbeddedMergeValidator
+  : unknown;
 
-export function withEmbeddedFieldMeta<T extends GenericValidator>(
+/**
+ * Stamps a validator with its embedded placement (and merge kind) and wraps `asOptional` so the
+ * stamp survives it. The stamp lives on the validator under a global symbol so every copy of this
+ * module in a process reads the same one; the cast here is where that runtime stamp becomes the
+ * phantom type the schema's inference reads.
+ */
+export function withEmbeddedFieldMeta<T extends GenericValidator, Meta extends EmbeddedFieldMeta>(
   validator: T,
-  meta: EmbeddedFieldMeta,
-): T {
+  meta: Meta,
+): EmbeddedAnnotatedValidator<T, Meta["placement"], Annotated<Meta>> {
   if (embeddedFieldMeta(validator) !== null) {
     throw new Error("embedded field annotations cannot be combined");
   }
@@ -53,6 +59,7 @@ export function withEmbeddedFieldMeta<T extends GenericValidator>(
     value: Object.freeze(meta),
     writable: false,
   });
+  // Convex keeps `asOptional` off the declared surface, like `json`.
   const optional = (validator as unknown as { asOptional(): GenericValidator }).asOptional.bind(
     validator,
   );
@@ -62,16 +69,24 @@ export function withEmbeddedFieldMeta<T extends GenericValidator>(
     value: () => withEmbeddedFieldMeta(optional(), meta),
     writable: false,
   });
-  return validator;
+  return validator as EmbeddedAnnotatedValidator<T, Meta["placement"], Annotated<Meta>>;
 }
 
+/** The embedded stamp on a validator, or `null` for a plain Convex validator or any other value. */
 export function embeddedFieldMeta(value: unknown): EmbeddedFieldMeta | null {
   if (
     typeof value !== "object" ||
     value === null ||
-    (value as { isConvexValidator?: unknown }).isConvexValidator !== true
+    !("isConvexValidator" in value) ||
+    value.isConvexValidator !== true ||
+    !(EMBEDDED_FIELD in value)
   ) {
     return null;
   }
-  return (value as EmbeddedFieldValidator)[EMBEDDED_FIELD] ?? null;
+  return value[EMBEDDED_FIELD] as EmbeddedFieldMeta;
+}
+
+/** A validator's JSON form; Convex keeps the getter internal. */
+export function validatorJson(validator: GenericValidator): ValidatorJSON {
+  return (validator as unknown as { json: ValidatorJSON }).json;
 }

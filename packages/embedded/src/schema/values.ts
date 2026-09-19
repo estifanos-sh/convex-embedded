@@ -1,9 +1,10 @@
 import { v } from "convex/values";
-import type { Infer, Validator, ValidatorJSON } from "convex/values";
+import type { GenericValidator, VArray, VFloat64, VString } from "convex/values";
 
 import {
   type EmbeddedAnnotatedValidator,
   type EmbeddedMergeValidator,
+  validatorJson,
   withEmbeddedFieldMeta,
 } from "./meta";
 
@@ -16,7 +17,7 @@ import {
  * @remarks Use the {@link e} helpers to create these annotations instead of constructing them.
  */
 export type EmbeddedValue<
-  Value extends Validator<any, any, any>,
+  Value extends GenericValidator,
   Placement extends "replicated" | "remote" | "local",
   Collaborative extends boolean = false,
 > = EmbeddedAnnotatedValidator<
@@ -26,19 +27,13 @@ export type EmbeddedValue<
 >;
 
 /** Creates a replicated collaborative text-field validator. */
-function text(): EmbeddedValue<Validator<string>, "replicated", true> {
-  return withEmbeddedFieldMeta(v.string(), {
-    merge: { kind: "text" },
-    placement: "replicated",
-  }) as unknown as EmbeddedValue<Validator<string>, "replicated", true>;
+function text(): EmbeddedValue<VString, "replicated", true> {
+  return withEmbeddedFieldMeta(v.string(), { merge: { kind: "text" }, placement: "replicated" });
 }
 
 /** Creates a replicated collaborative counter-field validator. */
-function count(): EmbeddedValue<Validator<number>, "replicated", true> {
-  return withEmbeddedFieldMeta(v.number(), {
-    merge: { kind: "count" },
-    placement: "replicated",
-  }) as unknown as EmbeddedValue<Validator<number>, "replicated", true>;
+function count(): EmbeddedValue<VFloat64, "replicated", true> {
+  return withEmbeddedFieldMeta(v.number(), { merge: { kind: "count" }, placement: "replicated" });
 }
 
 /**
@@ -47,14 +42,13 @@ function count(): EmbeddedValue<Validator<number>, "replicated", true> {
  * @typeParam T The validator describing the materialized document projection.
  * @param projection The document projection validator.
  */
-function doc<T extends Validator<any, "required", any>>(
+function doc<T extends GenericValidator & { isOptional: "required" }>(
   projection: T,
 ): EmbeddedValue<T, "replicated", true> {
-  const json = (projection as unknown as { json: ValidatorJSON }).json;
   return withEmbeddedFieldMeta(projection, {
-    merge: { kind: "doc", projection: json },
+    merge: { kind: "doc", projection: validatorJson(projection) },
     placement: "replicated",
-  }) as EmbeddedValue<T, "replicated", true>;
+  });
 }
 
 /**
@@ -63,14 +57,13 @@ function doc<T extends Validator<any, "required", any>>(
  * @typeParam T The validator for each set member.
  * @param member The member validator.
  */
-function set<T extends Validator<any, "required", any>>(
+function set<T extends GenericValidator & { isOptional: "required" }>(
   member: T,
-): EmbeddedValue<Validator<Infer<T>[]>, "replicated", true> {
-  const json = (member as unknown as { json: ValidatorJSON }).json;
+): EmbeddedValue<VArray<T["type"][], T>, "replicated", true> {
   return withEmbeddedFieldMeta(v.array(member), {
-    merge: { kind: "set", member: json },
+    merge: { kind: "set", member: validatorJson(member) },
     placement: "replicated",
-  }) as unknown as EmbeddedValue<Validator<Infer<T>[]>, "replicated", true>;
+  });
 }
 
 /**
@@ -79,11 +72,8 @@ function set<T extends Validator<any, "required", any>>(
  * @typeParam T The underlying Convex validator.
  * @param member The validator to annotate.
  */
-function remote<T extends Validator<any, any, any>>(member: T): EmbeddedValue<T, "remote"> {
-  return withEmbeddedFieldMeta(member, { placement: "remote" }) as EmbeddedAnnotatedValidator<
-    T,
-    "remote"
-  >;
+function remote<T extends GenericValidator>(member: T): EmbeddedValue<T, "remote"> {
+  return withEmbeddedFieldMeta(member, { placement: "remote" });
 }
 
 /**
@@ -92,11 +82,8 @@ function remote<T extends Validator<any, any, any>>(member: T): EmbeddedValue<T,
  * @typeParam T The underlying Convex validator.
  * @param member The validator to annotate.
  */
-function local<T extends Validator<any, any, any>>(member: T): EmbeddedValue<T, "local"> {
-  return withEmbeddedFieldMeta(member, { placement: "local" }) as EmbeddedAnnotatedValidator<
-    T,
-    "local"
-  >;
+function local<T extends GenericValidator>(member: T): EmbeddedValue<T, "local"> {
+  return withEmbeddedFieldMeta(member, { placement: "local" });
 }
 
 /**

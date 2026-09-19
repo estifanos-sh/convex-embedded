@@ -33,6 +33,7 @@ import type {
 import componentSchema from "../component/schema";
 import {
   embeddedFieldMeta,
+  validatorJson,
   type EmbeddedMergeMeta,
   type EmbeddedMergeValidator,
   type EmbeddedFieldPlacement,
@@ -761,10 +762,6 @@ function analyzePlacement(
     list.sort();
   }
   return placements;
-}
-
-function validatorJson(validator: GenericValidator): ValidatorJSON {
-  return (validator as unknown as { json: ValidatorJSON }).json;
 }
 
 function exportTables(
