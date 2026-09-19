@@ -2554,10 +2554,6 @@ impl RemoteStore for NapiRemoteStore {
         self.wait_ms.load(Ordering::Relaxed)
     }
 
-    fn schema_table_names(&self) -> Result<Vec<String>, StorageError> {
-        self.run(|store| Ok(store.schema_table_names()))
-    }
-
     fn identity_write(
         &self,
         identity_key: &str,

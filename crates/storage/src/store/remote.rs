@@ -1058,12 +1058,6 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    pub fn schema_table_names(&self) -> Vec<String> {
-        let mut names: Vec<_> = lock(&self.tables).keys().cloned().collect();
-        names.sort();
-        names
-    }
-
     #[allow(clippy::too_many_lines)]
     pub(super) fn remote_doc_page_write_unlocked(
         &self,

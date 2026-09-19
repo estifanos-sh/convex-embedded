@@ -483,9 +483,6 @@ impl RemoteStore for MobileRemoteStore {
     fn store_job_count(&self) -> usize {
         self.job_count.load(Ordering::Relaxed)
     }
-    fn schema_table_names(&self) -> Result<Vec<String>, StorageError> {
-        self.run(|s| Ok(s.schema_table_names()))
-    }
     fn identity_write(&self, key: &str, json: Option<&str>) -> Result<(), StorageError> {
         let key = key.to_owned();
         let json = json.map(str::to_owned);

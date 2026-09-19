@@ -25,7 +25,6 @@ pub trait RemoteStore {
         0
     }
 
-    fn schema_table_names(&self) -> Result<Vec<String>, StorageError>;
     fn identity_write(
         &self,
         _identity_key: &str,
@@ -164,9 +163,6 @@ impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
     }
     fn store_write_count(&self) -> usize {
         0
-    }
-    fn schema_table_names(&self) -> Result<Vec<String>, StorageError> {
-        Ok(storage::EmbeddedStore::schema_table_names(self))
     }
     fn identity_write(
         &self,
@@ -325,9 +321,6 @@ impl<S: RemoteStore + ?Sized> RemoteStore for Box<S> {
     }
     fn store_wait_ms(&self) -> u64 {
         self.as_ref().store_wait_ms()
-    }
-    fn schema_table_names(&self) -> Result<Vec<String>, StorageError> {
-        self.as_ref().schema_table_names()
     }
     fn identity_write(
         &self,
@@ -493,10 +486,6 @@ mod tests {
             self.record("store_write_count");
             0
         }
-        fn schema_table_names(&self) -> Result<Vec<String>, StorageError> {
-            self.record("schema_table_names");
-            Ok(Vec::new())
-        }
         fn identity_write(
             &self,
             _identity_key: &str,
@@ -653,10 +642,9 @@ mod tests {
         }
     }
 
-    const EVERY_METHOD: [&str; 26] = [
+    const EVERY_METHOD: [&str; 25] = [
         "store_job_count",
         "store_write_count",
-        "schema_table_names",
         "identity_write",
         "replica_id",
         "remote_consumed_seq",
@@ -695,7 +683,6 @@ mod tests {
 
         let _ = boxed.store_job_count();
         let _ = boxed.store_write_count();
-        let _ = boxed.schema_table_names();
         let _ = boxed.identity_write("k", None);
         let _ = boxed.replica_id();
         let _ = boxed.remote_consumed_seq();
