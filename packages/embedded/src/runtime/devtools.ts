@@ -19,7 +19,7 @@ import type { Core } from "./core";
 import { emitCommit, emitDeletes } from "./emit";
 import type { Watch } from "./watch";
 import { fullStore, type ServiceStore } from "./service";
-import { SYSTEM_MODULES, toRunnable, type RunnableFunction } from "./registry";
+import { SYSTEM_MODULES, runnable, type RunnableFunction } from "./registry";
 
 export interface RunnerDevtoolsTable {
   name: string;
@@ -206,7 +206,7 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
           (async () => {
             const module = await registry.loadModule(rootScope, moduleId);
             return Object.entries(module).flatMap(([name, value]) => {
-              const fn = toRunnable(value);
+              const fn = runnable(value);
               if (!fn) return [];
               return [
                 {
@@ -318,7 +318,7 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
       rootScope.schema.get(table)?.placement === "device" ? "device" : "replicated",
     );
     await root.rows.patch(table, id, checkObject(fields));
-    await commitDirectWrite(table, root.toBatch());
+    await commitDirectWrite(table, root.batch());
   }
 
   async function devtoolsDelete(table: string, id: string): Promise<void> {
@@ -340,7 +340,7 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
     );
     if ((await root.rows.get(id)) === null) return;
     await root.rows.delete(table, id);
-    await commitDirectWrite(table, root.toBatch());
+    await commitDirectWrite(table, root.batch());
   }
 
   async function commitDirectWrite(table: string, batch: WriteBatch): Promise<void> {

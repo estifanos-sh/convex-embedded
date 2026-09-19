@@ -21,6 +21,7 @@ import {
   type RuntimeStorageReader,
   type TableDef,
 } from "../storage/types";
+import { base64url, unbase64url } from "../lib/base64";
 import { hashDocument, hashValue } from "../lib/hash";
 import {
   disclosedFields,
@@ -948,7 +949,7 @@ function boundsHavePendingCommitTs(bounds: Bound[] | undefined): boolean {
 }
 
 const END = Symbol("end-cursor");
-const PAGE_CURSOR_END = toBase64Url(JSON.stringify({ e: true }));
+const PAGE_CURSOR_END = base64url(JSON.stringify({ e: true }));
 
 function encodePageCursor(key: KeyTuple, fields: readonly OrderField[]): string {
   const missing: number[] = [];
@@ -959,7 +960,7 @@ function encodePageCursor(key: KeyTuple, fields: readonly OrderField[]): string 
     }
     return convexToJson(value as Value);
   });
-  return toBase64Url(
+  return base64url(
     JSON.stringify({ f: fields.map((field) => field.field), k: values, u: missing }),
   );
 }
@@ -982,7 +983,7 @@ function cursorParts(cursor: string): {
 } {
   let parsed: JSONValue;
   try {
-    parsed = JSON.parse(fromBase64Url(cursor)) as JSONValue;
+    parsed = JSON.parse(unbase64url(cursor)) as JSONValue;
   } catch {
     throw invalidCursor(cursor);
   }
@@ -1039,20 +1040,6 @@ export function pageCursorBoundary(cursor: string):
       missing.has(index) ? { field, missing: true } : { field, value: keys[index] },
     ),
   };
-}
-
-function toBase64Url(text: string): string {
-  const bytes = new TextEncoder().encode(text);
-  let binary = "";
-  for (const byte of bytes) binary += String.fromCharCode(byte);
-  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
-}
-
-function fromBase64Url(encoded: string): string {
-  const binary = atob(encoded.replace(/-/g, "+").replace(/_/g, "/"));
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
-  return new TextDecoder().decode(bytes);
 }
 
 function unique<T>(values: T[]): T[] {

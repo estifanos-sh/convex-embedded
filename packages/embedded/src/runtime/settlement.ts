@@ -42,19 +42,17 @@ export type EmbeddedMutationSettlement =
       readonly retainedRevisions: readonly EmbeddedRetainedRevision[];
     };
 
-function toEmbeddedMutationCause(cause: RemoteMutationCause): EmbeddedMutationCause {
+function cause(remote: RemoteMutationCause): EmbeddedMutationCause {
   return Object.freeze(
-    cause.code === undefined
-      ? { message: cause.message }
-      : { code: cause.code, message: cause.message },
+    remote.code === undefined
+      ? { message: remote.message }
+      : { code: remote.code, message: remote.message },
   );
 }
 
-export function toEmbeddedMutationSettlement(
-  settlement: RemoteMutationSettlement,
-): EmbeddedMutationSettlement {
+export function settlement(remote: RemoteMutationSettlement): EmbeddedMutationSettlement {
   const retainedRevisions = Object.freeze(
-    settlement.retainedRevisions.map((revision) =>
+    remote.retainedRevisions.map((revision) =>
       Object.freeze({
         id: revision.id,
         revId: revision.revId,
@@ -62,36 +60,32 @@ export function toEmbeddedMutationSettlement(
       }),
     ),
   );
-  const hosted = settlement.hostedMs === undefined ? {} : { hostedMs: settlement.hostedMs };
-  switch (settlement.outcome) {
+  const hosted = remote.hostedMs === undefined ? {} : { hostedMs: remote.hostedMs };
+  switch (remote.outcome) {
     case "applied":
       return Object.freeze({
-        functionName: settlement.functionName,
+        functionName: remote.functionName,
         ...hosted,
-        mutationId: settlement.mutationId,
+        mutationId: remote.mutationId,
         outcome: "applied",
       });
     case "conflict":
       return Object.freeze({
-        ...(settlement.cause === undefined
-          ? {}
-          : { cause: toEmbeddedMutationCause(settlement.cause) }),
-        code: settlement.code,
-        functionName: settlement.functionName,
+        ...(remote.cause === undefined ? {} : { cause: cause(remote.cause) }),
+        code: remote.code,
+        functionName: remote.functionName,
         ...hosted,
-        mutationId: settlement.mutationId,
+        mutationId: remote.mutationId,
         outcome: "conflict",
         retainedRevisions,
       });
     case "rejected":
       return Object.freeze({
-        ...(settlement.cause === undefined
-          ? {}
-          : { cause: toEmbeddedMutationCause(settlement.cause) }),
-        code: settlement.code,
-        functionName: settlement.functionName,
+        ...(remote.cause === undefined ? {} : { cause: cause(remote.cause) }),
+        code: remote.code,
+        functionName: remote.functionName,
         ...hosted,
-        mutationId: settlement.mutationId,
+        mutationId: remote.mutationId,
         outcome: "rejected",
         retainedRevisions,
       });

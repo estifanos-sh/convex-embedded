@@ -7,7 +7,7 @@ import { validatorIdReferences, validatorIdValues, type ValidatorIdValue } from 
 import type { RuntimeStorageWriter, StoreSchema, WriteBatch } from "../storage/types";
 import { assertNoPendingCommitTs, pendingCommitTsRead } from "./pending";
 import { assertValueWalk, cloneTree, check, checkObject } from "./codec";
-import { hostedToLocal, toSchema, type Schema } from "./database";
+import { mapped, tables, type Schema } from "./database";
 import { ROOT_INSTANCE, type ComponentInstancePath } from "./components";
 import type { FunctionPlacement, FunctionReference, RegisteredFunction } from "./functions";
 import { functionName } from "./service";
@@ -104,7 +104,7 @@ export function createRootScope(modules: ModuleMap, storeSchema: StoreSchema): R
   return {
     instancePath: ROOT_INSTANCE,
     modules,
-    schema: toSchema({
+    schema: tables({
       ...storeSchema,
       tables: storeSchema.tables.filter((table) => !table.name.startsWith("__e_")),
     }),
@@ -134,7 +134,7 @@ export function resolveFunctionAddress(
     scope: {
       instancePath: instance,
       modules: embeddedComponentModules,
-      schema: toSchema(embeddedComponentStoreSchema()),
+      schema: tables(embeddedComponentStoreSchema()),
     },
   };
 }
@@ -168,7 +168,7 @@ export const SYSTEM_MODULES: ReadonlySet<string> = new Set([
   "http",
 ]);
 
-export function toRunnable(
+export function runnable(
   value: unknown,
   builtInPlacement?: FunctionPlacement,
 ): RunnableFunction | undefined {
@@ -269,8 +269,8 @@ export async function mapHostedArguments(
   store: RuntimeStorageWriter,
   value: Record<string, unknown>,
 ): Promise<Record<string, unknown> | undefined> {
-  const mapped = await mapHostedValue(store, value);
-  return mapped === blockedHostedValue ? undefined : (mapped as Record<string, unknown>);
+  const hosted = await mapHostedValue(store, value);
+  return hosted === blockedHostedValue ? undefined : (hosted as Record<string, unknown>);
 }
 
 const blockedHostedValue = Symbol("blockedHostedValue");
@@ -286,8 +286,8 @@ async function mapHostedValue(store: RuntimeStorageWriter, value: unknown): Prom
     return blockedHostedValue;
   }
   if (Array.isArray(value)) {
-    const mapped = await Promise.all(value.map((item) => mapHostedValue(store, item)));
-    return mapped.includes(blockedHostedValue) ? blockedHostedValue : mapped;
+    const items = await Promise.all(value.map((item) => mapHostedValue(store, item)));
+    return items.includes(blockedHostedValue) ? blockedHostedValue : items;
   }
   if (value === null || typeof value !== "object" || value instanceof ArrayBuffer) return value;
   const entries = await Promise.all(
@@ -336,7 +336,7 @@ export async function admitArgs(
   const handlerArgs = cloneTree(args) as Record<string, unknown>;
   const validationArgs = cloneTree(args) as Record<string, unknown>;
   for (const ref of hosted) {
-    const localId = await hostedToLocal(store, ref.table, ref.id);
+    const localId = await mapped(store, ref.table, ref.id);
     if (localId !== undefined) {
       jsonPointerSlot(handlerArgs, ref.path)?.write(localId);
       jsonPointerSlot(validationArgs, ref.path)?.write(localId);
@@ -360,7 +360,7 @@ export async function resolveMutationArgs(
   if (hosted.length === 0) return validateArgs(fn, args, argsChecked, allowPending);
   const resolved = cloneTree(args) as Record<string, unknown>;
   for (const ref of hosted) {
-    const localId = await hostedToLocal(store, ref.table, ref.id);
+    const localId = await mapped(store, ref.table, ref.id);
     if (localId === undefined) {
       throw new EmbeddedUnsupportedError(
         `mutation argument at ${ref.path} references a hosted ${ref.table} id that is not disclosed locally`,
@@ -400,7 +400,7 @@ async function ingestLocalModules(
       stampLocal(moduleId, exports);
       for (const [exportName, value] of Object.entries(exports)) {
         if (!localFunction(value)) continue;
-        const registration = toRunnable(value);
+        const registration = runnable(value);
         if (registration) table.set(`${moduleId}:${exportName}`, registration);
       }
     }),
@@ -437,10 +437,7 @@ async function loadFunctionUncached(
   const file = sep < 0 ? fullName : fullName.slice(0, sep);
   const name = sep < 0 ? "default" : fullName.slice(sep + 1);
   const module = await loadModule(modules, moduleCache, instancePath, file);
-  const registered = toRunnable(
-    module[name],
-    instancePath === "embedded" ? "replicated" : undefined,
-  );
+  const registered = runnable(module[name], instancePath === "embedded" ? "replicated" : undefined);
   if (!registered) throw new Error(`not a registered function: ${fullName}`);
   return registered;
 }

@@ -158,7 +158,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
     ): Promise<MergeRevisionSnapshot[]> => {
       const table = String(revision.table);
       const rowId = String(revision.rowId);
-      const batch = root.toBatch().rootBatch;
+      const batch = root.batch().rootBatch;
       return await store.merge.materialize.read(table, rowId, batch.mergeOps ?? []);
     };
     if (componentRevision === "create" && options.revisionReplay) {
@@ -456,7 +456,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
         !localSchedules &&
         !hasPendingCommitTs(validated);
       const oneDocWrite = canCommitOneDocWrite ? root.oneDocWrite() : undefined;
-      const batchInfo = oneDocWrite ? undefined : root.toBatch(watching);
+      const batchInfo = oneDocWrite ? undefined : root.batch(watching);
       const resultHasCommitTs = hasPendingCommitTs(validated);
       const batchHasCommitTs = batchInfo?.batch.pendingCommitTs === true;
       const afterImagesHaveCommitTs =

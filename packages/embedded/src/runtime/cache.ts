@@ -1,11 +1,11 @@
 import { record } from "../lib/record";
 import { readPointer } from "../lib/pointer";
+import { jsonToConvex } from "convex/values";
 import type { JSONValue } from "convex/values";
 import type { ResultEntry, RuntimeStorageReader } from "../storage/types";
 import { capability } from "../schema/document";
 import { hashDocument } from "../lib/hash";
 import { pointerPart, validatorIdReferences } from "../schema/id";
-import { fromJson } from "./codec";
 import { tableFromId } from "./doc";
 
 export interface ResultRow {
@@ -15,7 +15,7 @@ export interface ResultRow {
 }
 
 export function decodeSkeleton(bytes: Uint8Array): unknown {
-  return fromJson(JSON.parse(new TextDecoder().decode(bytes)) as JSONValue);
+  return jsonToConvex(JSON.parse(new TextDecoder().decode(bytes)) as JSONValue);
 }
 
 interface ResultPaths {

@@ -1,5 +1,6 @@
+import { jsonToConvex } from "convex/values";
 import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
-import { assertValueWalk, equals, fromJson, checked, plain } from "./codec";
+import { assertValueWalk, equals, checked, plain } from "./codec";
 import { commitTsPlaceholder } from "./pending";
 import { tableFromId } from "./doc";
 
@@ -148,7 +149,7 @@ const checkJsonByType = {
     return undefined;
   },
   literal(value, validator, path) {
-    return equals(value, fromJson(validator.value))
+    return equals(value, jsonToConvex(validator.value))
       ? undefined
       : `${path} must be the literal value${received(value)}`;
   },

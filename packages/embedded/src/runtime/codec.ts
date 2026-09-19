@@ -33,11 +33,7 @@ export function encode(value: unknown): string {
 }
 
 export function decode(value: string): Value {
-  return fromJson(JSON.parse(value) as JSONValue);
-}
-
-export function fromJson(value: JSONValue): Value {
-  return jsonToConvex(value);
+  return jsonToConvex(JSON.parse(value) as JSONValue);
 }
 
 export function encodeError(error: unknown): string {
@@ -63,7 +59,7 @@ export function decodeError(encoded: string): Error {
     return new Error(encoded);
   }
   const parsed = typeof json === "object" && json !== null && !Array.isArray(json) ? json : {};
-  if (parsed.kind === "convex") return new ConvexError(fromJson(parsed.data ?? null));
+  if (parsed.kind === "convex") return new ConvexError(jsonToConvex(parsed.data ?? null));
   const error = new Error(typeof parsed.message === "string" ? parsed.message : encoded);
   if (typeof parsed.name === "string" && parsed.name) error.name = parsed.name;
   return error;
@@ -349,7 +345,7 @@ function reviveValue(value: unknown): unknown {
   if (record === undefined) return value;
   const keys = Object.keys(record);
   if (keys.length === 1 && keys[0].startsWith("$")) {
-    return fromJson(record as JSONValue);
+    return jsonToConvex(record as JSONValue);
   }
   let pending = false;
   for (const key of keys) {

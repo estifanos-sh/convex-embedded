@@ -12,7 +12,7 @@ import type { RemoteTick, ResultEntry, StoredDoc } from "../../src/storage/types
 import { docField, type DocFieldCapability } from "../../src/schema/document";
 import { defineFunctions } from "../testkit/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
-import { createReader, toSchema } from "../../src/runtime/database";
+import { createReader, tables } from "../../src/runtime/database";
 import type { ReadAuthority } from "../../src/runtime/cache";
 import type { ReadTracker } from "../../src/runtime/query";
 import { createRunner, type Runner } from "../../src/runtime/runner";
@@ -1234,7 +1234,7 @@ describe("retained-result cache read path", () => {
   });
 
   test("db.get resolves a mapped hosted id to its local row; unmapped stays foreign+null", async () => {
-    const schema = toSchema(runtimeSchema);
+    const schema = tables(runtimeSchema);
     const probe = (): { authority: ReadAuthority; points: string[]; tracker: ReadTracker } => {
       const points: string[] = [];
       const authority: ReadAuthority = {

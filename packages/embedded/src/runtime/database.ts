@@ -58,7 +58,7 @@ import { assertNoPendingCommitTs, commitTsPlaceholder, hasPendingCommitTs } from
 
 export type Schema = Map<string, TableDef>;
 
-export function toSchema(schema: StoreSchema): Schema {
+export function tables(schema: StoreSchema): Schema {
   return new Map(schema.tables.map((t) => [t.name, t]));
 }
 
@@ -403,7 +403,7 @@ export function createReader<DM extends GenericDataModel>(
         throw new Error(`get: id does not belong to table ${table}`);
       }
       if (store.remote !== undefined) {
-        const localId = await hostedToLocal(store, table, id);
+        const localId = await mapped(store, table, id);
         if (localId !== undefined) return readPoint(localId);
       }
       // An unmapped hosted id can only be resolved by a later disclosure of the table.
@@ -464,7 +464,7 @@ export function createWriter<DM extends GenericDataModel>(
   restore(snapshot: WriterSnapshot): void;
   snapshot(): WriterSnapshot;
   oneDocWrite: () => OneDocWriteCommit | undefined;
-  toBatch: () => WriteBatch;
+  batch: () => WriteBatch;
 } {
   const docWritesByTable = new Map<
     string,
@@ -1045,7 +1045,7 @@ export function createWriter<DM extends GenericDataModel>(
     });
   };
 
-  const toBatch = (): WriteBatch => {
+  const batch = (): WriteBatch => {
     const docWrites: DocWrite[] = [];
     const mergeOnlyIds: DeleteIn[] = [];
     const dataOnlyIds: DeleteIn[] = [];
@@ -1172,7 +1172,7 @@ export function createWriter<DM extends GenericDataModel>(
     restore,
     snapshot,
     oneDocWrite,
-    toBatch,
+    batch,
   };
 }
 
@@ -1320,7 +1320,8 @@ function systemReader<DM extends GenericDataModel>(
   };
 }
 
-export async function hostedToLocal(
+/** The local id a hosted id is mapped to, or `undefined` when no mapping knows it. */
+export async function mapped(
   store: RuntimeStorageReader,
   table: string,
   hostedId: string,

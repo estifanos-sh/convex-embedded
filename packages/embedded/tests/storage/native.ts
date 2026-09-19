@@ -5,7 +5,7 @@ import { temporaryPath as tmp } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
 import { commitTsPlaceholder } from "../../src/runtime/pending";
-import { createWriter, toSchema } from "../../src/runtime/database";
+import { createWriter, tables } from "../../src/runtime/database";
 import { openNativeFieldBackend } from "../../src/runtime/field";
 import { FieldEngine } from "../../src/component/merge/engine";
 import { bindField, type ContainerRef } from "../../src/merge/binding";
@@ -327,9 +327,9 @@ describe("native storage details", () => {
         { table: "roots", rowId, field, kind },
         async (update) => {
           published.push(update.slice(0));
-          const writer = createWriter(store, toSchema(rootSchema));
+          const writer = createWriter(store, tables(rootSchema));
           await writer.db.field.merge("roots" as never, rowId as never, field, { update });
-          const result = await store.commit(writer.toBatch());
+          const result = await store.commit(writer.batch());
           committed.push(
             ...(result.mergeOps ?? []).map((operation) => ({
               kind: operation.kind,
@@ -408,9 +408,9 @@ describe("native storage details", () => {
     await commitRoot(store, rowId, "roots:observation");
 
     const apply = async (update: ArrayBuffer) => {
-      const writer = createWriter(store, toSchema(rootSchema));
+      const writer = createWriter(store, tables(rootSchema));
       await writer.db.field.merge("roots" as never, rowId as never, "doc", { update });
-      await store.commit(writer.toBatch());
+      await store.commit(writer.batch());
     };
     const doc = bindField(
       await openNativeFieldBackend(
@@ -497,9 +497,9 @@ describe("native storage details", () => {
       { table: "roots", rowId, field: "doc", kind: "doc" },
       async (update) => {
         published.push(update.slice(0));
-        const writer = createWriter(store, toSchema(rootSchema));
+        const writer = createWriter(store, tables(rootSchema));
         await writer.db.field.merge("roots" as never, rowId as never, "doc", { update });
-        const result = await store.commit(writer.toBatch());
+        const result = await store.commit(writer.batch());
         committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
       },
     );
@@ -584,9 +584,9 @@ describe("native storage details", () => {
     const committed: string[] = [];
     const apply = async (update: ArrayBuffer) => {
       published.push(update.slice(0));
-      const writer = createWriter(store, toSchema(rootSchema));
+      const writer = createWriter(store, tables(rootSchema));
       await writer.db.field.merge("roots" as never, rowId as never, "doc", { update });
-      const result = await store.commit(writer.toBatch());
+      const result = await store.commit(writer.batch());
       committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
     };
     const doc = bindField(
@@ -815,9 +815,9 @@ describe("native storage details", () => {
         store.nativeField!,
         { table: "roots", rowId, field, kind },
         async (update) => {
-          const writer = createWriter(store, toSchema(rootSchema));
+          const writer = createWriter(store, tables(rootSchema));
           await writer.db.field.merge("roots" as never, rowId as never, field, { update });
-          await store.commit(writer.toBatch());
+          await store.commit(writer.batch());
         },
       );
     const doc = bindField(await openField("doc", "doc"), "map");

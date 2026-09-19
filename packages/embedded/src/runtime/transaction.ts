@@ -35,7 +35,7 @@ export interface ScopedMutationTransaction {
   revisionRestore(expectation: RevisionRestoreExpectation): void;
   restore(snapshot: ScopedMutationSnapshot): void;
   snapshot(): ScopedMutationSnapshot;
-  toBatch(watching?: boolean): ScopedMutationBatch;
+  batch(watching?: boolean): ScopedMutationBatch;
   validateRevisionRestores(): Promise<void>;
   writer(scope: RuntimeScope): ReturnType<typeof createWriter>;
 }
@@ -90,11 +90,11 @@ export function createMutationTransaction(
         writers: new Map([...writers].map(([instancePath, w]) => [instancePath, w.snapshot()])),
       };
     },
-    toBatch(watching = false) {
+    batch(watching = false) {
       if (writers.size === 1) {
         const rootWriter = writers.get(ROOT_INSTANCE);
         if (rootWriter) {
-          const batch = rootWriter.toBatch();
+          const batch = rootWriter.batch();
           return {
             batch,
             change: watching ? Change.batch(ROOT_INSTANCE, batch) : undefined,
@@ -116,7 +116,7 @@ export function createMutationTransaction(
       let pendingCommitTs = false;
       let rootBatch: WriteBatch = { deletes: [], docWrites: [] };
       for (const [instancePath, w] of writers) {
-        const batch = w.toBatch();
+        const batch = w.batch();
         pendingCommitTs ||= batch.pendingCommitTs === true;
         if (instancePath === ROOT_INSTANCE) rootBatch = batch;
         change?.add(Change.batch(instancePath, batch));

@@ -4,7 +4,7 @@ import { describe, expect, expectTypeOf, test } from "vitest";
 
 import type { LocalBuilders } from "../../src/local/types";
 import { defineLocal, localFunction } from "../../src/local/internal";
-import { createWriter, toSchema } from "../../src/runtime/database";
+import { createWriter, tables } from "../../src/runtime/database";
 import { defineFunctions } from "../testkit/functions";
 import { createRunner, type LocalModuleMap, type Runner } from "../../src/runtime/runner";
 import {
@@ -43,7 +43,7 @@ const schema: StoreSchema = {
 
 test("device writer merges and stages local fields without touching the wire row", async () => {
   const store = fakeStore();
-  const writer = createWriter(store, toSchema(schema), undefined, "device");
+  const writer = createWriter(store, tables(schema), undefined, "device");
   const id = "documents|00000000000040008000000000000001";
 
   await expect(writer.db.get("documents" as never, id as never)).resolves.toMatchObject({
@@ -53,7 +53,7 @@ test("device writer merges and stages local fields without touching the wire row
   });
   await writer.db.patch("documents" as never, id as never, { expanded: false } as never);
 
-  const batch = writer.toBatch();
+  const batch = writer.batch();
   expect(batch.docWrites).toEqual([]);
   expect(batch.localFieldWrites).toEqual([
     { table: "documents", id, field: "expanded", value: false },
@@ -84,12 +84,12 @@ test("setup patches a local field the source manifest recorded without a validat
     ...schema,
     tables: schema.tables.filter((table) => table.name !== "documents"),
   });
-  const writer = createWriter(fakeStore(), toSchema(workspace), undefined, "device");
+  const writer = createWriter(fakeStore(), tables(workspace), undefined, "device");
   const id = "documents|00000000000040008000000000000001";
 
   await writer.db.patch("documents" as never, id as never, { expanded: false } as never);
 
-  expect(writer.toBatch().localFieldWrites).toEqual([
+  expect(writer.batch().localFieldWrites).toEqual([
     { table: "documents", id, field: "expanded", value: false },
   ]);
   await expect(
@@ -98,9 +98,9 @@ test("setup patches a local field the source manifest recorded without a validat
 });
 
 test("device writer uses ordinary document batches for local tables", async () => {
-  const writer = createWriter(fakeStore(), toSchema(schema), undefined, "device");
+  const writer = createWriter(fakeStore(), tables(schema), undefined, "device");
   const id = await writer.db.insert("preferences" as never, { compact: true } as never);
-  const batch = writer.toBatch();
+  const batch = writer.batch();
   expect(batch.docWrites).toHaveLength(1);
   expect(batch.docWrites[0]).toMatchObject({ table: "preferences", id, data: { compact: true } });
   expect(batch.freshIds).toEqual([]);
@@ -108,14 +108,14 @@ test("device writer uses ordinary document batches for local tables", async () =
 });
 
 test("replicated writer rejects device fields before staging a base row", async () => {
-  const writer = createWriter(fakeStore(), toSchema(schema));
+  const writer = createWriter(fakeStore(), tables(schema));
 
   await expect(
     Promise.resolve().then(() =>
       writer.db.insert("documents" as never, { expanded: true, title: "must stay local" } as never),
     ),
   ).rejects.toThrow(/device-only field documents\.expanded/);
-  expect(writer.toBatch().docWrites).toEqual([]);
+  expect(writer.batch().docWrites).toEqual([]);
 });
 
 test("routes a remote function from the trusted manifest without loading a device module", async () => {

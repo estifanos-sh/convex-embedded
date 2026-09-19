@@ -153,7 +153,7 @@ export function startRemoteLoop(
               error: pullDiagnostic,
               nextRunAt: nextAllowedRunAt,
               status: "error",
-              tick: toRemoteEventTick(tick),
+              tick: diagnostic(tick),
               type: "remote",
             },
             tick,
@@ -171,7 +171,7 @@ export function startRemoteLoop(
               at: getTimerTime(),
               attempt,
               status: "offline",
-              tick: toRemoteEventTick(tick),
+              tick: diagnostic(tick),
               type: "remote",
             },
             tick,
@@ -186,7 +186,7 @@ export function startRemoteLoop(
               at: getTimerTime(),
               attempt,
               status: remotePendingIsEmpty(tick.pending) ? "idle" : "connected",
-              tick: toRemoteEventTick(tick),
+              tick: diagnostic(tick),
               type: "remote",
             },
             tick,
@@ -201,7 +201,7 @@ export function startRemoteLoop(
             attempt,
             ...(delay === undefined ? {} : { nextRunAt: getTimerTime() + delay }),
             status: remotePendingIsEmpty(tick.pending) ? "idle" : "tick",
-            tick: toRemoteEventTick(tick),
+            tick: diagnostic(tick),
             type: "remote",
           },
           tick,
@@ -283,7 +283,7 @@ export function startRemoteLoop(
   };
 }
 
-export function toRemoteEventTick(tick: RemoteTick): NonNullable<EmbeddedRemoteEvent["tick"]> {
-  const { settlements: _settlements, ...diagnostic } = tick;
-  return { ...diagnostic, retainedRevisions: diagnostic.retainedRevisions.length };
+export function diagnostic(tick: RemoteTick): NonNullable<EmbeddedRemoteEvent["tick"]> {
+  const { settlements: _settlements, ...rest } = tick;
+  return { ...rest, retainedRevisions: rest.retainedRevisions.length };
 }

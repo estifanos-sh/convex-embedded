@@ -34,3 +34,18 @@ export function unbase64(value: string): Uint8Array<ArrayBuffer> {
   }
   return bytes;
 }
+
+/** Text as URL-safe, unpadded base64. */
+export function base64url(text: string): string {
+  return base64(new TextEncoder().encode(text))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replace(/=+$/, "");
+}
+
+export function unbase64url(encoded: string): string {
+  const standard = encoded.replaceAll("-", "+").replaceAll("_", "/");
+  return new TextDecoder().decode(
+    unbase64(standard.padEnd(Math.ceil(standard.length / 4) * 4, "=")),
+  );
+}

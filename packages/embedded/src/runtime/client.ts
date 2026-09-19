@@ -32,7 +32,7 @@ import type {
 import { localFunction, localGraphHash, localReferenceName } from "../local/internal";
 import { remoteDeploymentMismatch } from "../lib/error";
 import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
-import { toEmbeddedMutationSettlement, type EmbeddedMutationSettlement } from "./settlement";
+import { settlement, type EmbeddedMutationSettlement } from "./settlement";
 export type {
   EmbeddedMutationCause,
   EmbeddedMutationSettlement,
@@ -67,7 +67,7 @@ import {
   REMOTE_REPLICATE_ERROR_DELAY_MS,
   REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
   startRemoteLoop,
-  toRemoteEventTick,
+  diagnostic,
 } from "./replicate";
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import type {
@@ -589,9 +589,9 @@ export class EmbeddedClient {
     ...args: [Record<string, Value>?]
   ): Promise<unknown> {
     const runner = await this.runner();
-    const reference = toReference(query, runner.local.configured);
-    const name = functionName(reference);
-    const checked = toArgs(args[0]);
+    const target = reference(query, runner.local.configured);
+    const name = functionName(target);
+    const checked = frozen(args[0]);
     return await this.record("query", name, checked, async () => {
       const route = await this.route(runner, name, checked, "query");
       if (route.execution === "hosted") {
@@ -599,7 +599,7 @@ export class EmbeddedClient {
           client.query(makeFunctionReference<"query">(name), route.args),
         );
       }
-      return runner.query(reference, checked, { auth: await this.currentAuth() });
+      return runner.query(target, checked, { auth: await this.currentAuth() });
     });
   }
 
@@ -625,9 +625,9 @@ export class EmbeddedClient {
     ...args: [Record<string, Value>?]
   ): Promise<unknown> {
     const runner = await this.runner();
-    const reference = toReference(mutation, runner.local.configured);
-    const name = functionName(reference);
-    const checked = toArgs(args[0]);
+    const target = reference(mutation, runner.local.configured);
+    const name = functionName(target);
+    const checked = frozen(args[0]);
     let timing: RunMutationTiming | undefined;
     return await this.record(
       "mutation",
@@ -652,7 +652,7 @@ export class EmbeddedClient {
           options.mutationId = `${this.runnerId}:${this.nextMutationId++}`;
           options.pushCall = { fn: name, rngSeed: randomId("rng") };
         }
-        return runner.mutation(reference, checked, options);
+        return runner.mutation(target, checked, options);
       },
       (operation) => {
         if (timing) operation.timing = timing;
@@ -679,7 +679,7 @@ export class EmbeddedClient {
   ): Promise<unknown> {
     const runner = await this.runner();
     const name = functionName(action);
-    const checked = toArgs(args[0]);
+    const checked = frozen(args[0]);
     return await this.record("action", name, checked, async () => {
       const route = await this.route(runner, name, checked, "action");
       if (route.execution !== "hosted") {
@@ -743,7 +743,7 @@ export class EmbeddedClient {
     ...args: [Record<string, Value>?]
   ): Watch<unknown> {
     this.ensureOpen();
-    const checked = toArgs(args[0]);
+    const checked = frozen(args[0]);
     const name = referenceKey(query);
     const key = JSON.stringify({ name, args: convexToJson(checked as Value) });
     return {
@@ -835,13 +835,13 @@ export class EmbeddedClient {
       closed: this.closed,
       operations: this.debugOperations.map((operation) => ({ ...operation })),
       queries: [...this.queries.values()].map((query) => ({
-        args: toDebugValue(query.args),
+        args: debugValue(query.args),
         error: query.error === undefined ? undefined : errorMessage(query.error),
         hasValue: query.value !== undefined,
         key: query.key,
         name: query.name,
         subscribers: query.callbacks.size,
-        value: query.value === undefined ? undefined : toDebugValue(query.value),
+        value: query.value === undefined ? undefined : debugValue(query.value),
       })),
       uploads: this.debugUploads.map((upload) => ({ ...upload })),
     };
@@ -928,7 +928,7 @@ export class EmbeddedClient {
             : {
                 run: async (setupRunner) => {
                   await setupRunner.action(
-                    toReference(setup, setupRunner.local.configured),
+                    reference(setup, setupRunner.local.configured),
                     {},
                     { allowInternal: true, auth: null },
                   );
@@ -950,7 +950,7 @@ export class EmbeddedClient {
         const remote = store.remote;
         const startRemote = async () => {
           await remote.start({
-            ...toRemoteStartOptions(hosted, this.auth, {
+            ...remoteOptions(hosted, this.auth, {
               schemaHash: schema.hash ?? "local",
               moduleGraphHash,
               contractId: CURRENT_WIRE_CONTRACT_ID,
@@ -983,7 +983,7 @@ export class EmbeddedClient {
           } catch (error) {
             if (this.closed) return;
             this.setReplication({
-              error: toConnectionError(
+              error: connectionError(
                 error,
                 "EMBEDDED_REPLICATION",
                 "Embedded remote replication failed to start",
@@ -1093,8 +1093,8 @@ export class EmbeddedClient {
       if (state.stop) return;
       const { runner } = await this.state;
       if (!live()) return;
-      const reference = toReference(query, runner.local.configured);
-      state.name = functionName(reference);
+      const target = reference(query, runner.local.configured);
+      state.name = functionName(target);
       const route = await this.route(runner, state.name, args, "query");
       if (!live()) return;
       if (route.execution === "hosted") {
@@ -1107,7 +1107,7 @@ export class EmbeddedClient {
         return;
       }
       state.stop = runner.watch(
-        reference,
+        target,
         args,
         (value) => publish(value, undefined),
         (error) => publish(undefined, error),
@@ -1142,7 +1142,7 @@ export class EmbeddedClient {
     const startedAt = getTimerTime();
     const spanId = `client:${this.nextSpanId++}`;
     const operation: DevtoolsOperation = {
-      args: toDebugValue(args),
+      args: debugValue(args),
       id: this.nextDebugOperationId++,
       kind,
       name,
@@ -1156,7 +1156,7 @@ export class EmbeddedClient {
     try {
       const result = await run(true);
       finish?.(operation);
-      operation.result = toDebugValue(result);
+      operation.result = debugValue(result);
       operation.resultSize = debugSize(operation.result);
       operation.status = "success";
       return result;
@@ -1207,10 +1207,10 @@ export class EmbeddedClient {
   }
 
   private failLocalStart(cause: unknown): void {
-    const error = toConnectionError(cause, "EMBEDDED_RUNTIME");
+    const error = connectionError(cause, "EMBEDDED_RUNTIME");
     this.setLocal({ error, status: "failed" });
     this.blockReplication(
-      toConnectionError(cause, "EMBEDDED_RUNTIME", "Embedded runtime failed to start"),
+      connectionError(cause, "EMBEDDED_RUNTIME", "Embedded runtime failed to start"),
     );
   }
 
@@ -1227,8 +1227,8 @@ export class EmbeddedClient {
 
   private publishMutationSettlements(settlements: readonly RemoteMutationSettlement[]): void {
     if (this.closed) return;
-    for (const settlement of settlements) {
-      const next = toEmbeddedMutationSettlement(settlement);
+    for (const remote of settlements) {
+      const next = settlement(remote);
       for (const listener of Array.from(this.settlementListeners)) {
         try {
           listener(next);
@@ -1261,7 +1261,7 @@ export class EmbeddedClient {
       }
       if ((event.tick?.pullSnapshots ?? 0) > 0) this.replicationPullError = undefined;
       if ((event.tick?.pullDiagnostics ?? 0) > 0) {
-        this.replicationPullError = toConnectionError(
+        this.replicationPullError = connectionError(
           event.error ?? event.tick?.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR,
           "EMBEDDED_REPLICATION",
         );
@@ -1272,7 +1272,7 @@ export class EmbeddedClient {
           error:
             event.error?.includes("remote command channel closed") && this.replicationPullError
               ? this.replicationPullError
-              : toConnectionError(
+              : connectionError(
                   event.error ?? "Remote replication failed.",
                   "EMBEDDED_REPLICATION",
                 ),
@@ -1334,7 +1334,7 @@ export class EmbeddedClient {
       return;
     }
     if (event.degradation === "failed") {
-      const error = toConnectionError(
+      const error = connectionError(
         event.error ?? "The embedded runtime failed.",
         "EMBEDDED_RUNTIME",
       );
@@ -1508,7 +1508,7 @@ export function createEmbeddedAuthState(): EmbeddedAuthState {
   return { identity: null };
 }
 
-function toRemoteStartOptions(
+function remoteOptions(
   options: ConvexEmbeddedRemoteOptions,
   auth: EmbeddedAuthState,
   runtime: { schemaHash: string; moduleGraphHash: string; contractId: string },
@@ -1566,12 +1566,12 @@ function remoteTickEvent(tick: RemoteTick): EmbeddedRemoteEvent {
     attempt: 0,
     ...(status === "error" ? { error: tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR } : {}),
     status,
-    tick: toRemoteEventTick(tick),
+    tick: diagnostic(tick),
     type: "remote",
   };
 }
 
-function toArgs(args: Record<string, Value> | undefined): Record<string, unknown> {
+function frozen(args: Record<string, Value> | undefined): Record<string, unknown> {
   const checked = checkObject(args ?? {});
   freezeChecked(checked);
   return checked;
@@ -1593,7 +1593,7 @@ function referenceKey(ref: FunctionReference<FunctionKind> | LocalFunction): str
 const localWatchKeys = new WeakMap<object, string>();
 let nextLocalWatchKey = 0;
 
-function toReference(
+function reference(
   ref: FunctionReference<FunctionKind> | LocalFunction,
   localConfigured: boolean,
 ): RuntimeReference {
@@ -1658,7 +1658,7 @@ export function validateLoadedSetupIdentity(
   }
 }
 
-function toDebugValue(value: unknown): unknown {
+function debugValue(value: unknown): unknown {
   try {
     return JSON.parse(JSON.stringify(convexToJson(value as Value)));
   } catch {
@@ -1674,7 +1674,7 @@ function debugSize(value: unknown): number {
   }
 }
 
-function toConnectionError(
+function connectionError(
   error: unknown,
   fallback: EmbeddedConnectionErrorCode,
   prefix?: string,
