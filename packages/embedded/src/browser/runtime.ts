@@ -28,6 +28,7 @@ import type {
   StoreSchema,
 } from "../storage/types";
 import { getTimerTime } from "../lib/time";
+import { number, record, text } from "../lib/record";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { loadWasmModule, PthreadRegistry, type WasmSource } from "./artifact";
 import { LaneWork, remoteTickChangesStore, type StoreRecovery } from "./recovery";
@@ -101,25 +102,23 @@ const RUNTIME_PHASE_BY_DEBUG: Record<string, EmbeddedRuntimePhase> = {
 function runtimeEventFromDebug(phase: string, detail: unknown): EmbeddedRuntimeEvent | undefined {
   const mapped = RUNTIME_PHASE_BY_DEBUG[phase];
   if (mapped) return { at: getTimerTime(), phase: mapped, type: "runtime" };
+  const fields = record(detail) ?? {};
   if (phase === "worker:opfs:acquire:retry" || phase === "worker:opfs:acquire:reclaimed") {
-    const record = (detail ?? {}) as { attempt?: number; waitedMs?: number };
     return {
       at: getTimerTime(),
-      attempt: record.attempt,
+      attempt: number(fields.attempt),
       degradation:
         phase === "worker:opfs:acquire:retry" ? "opfs-acquire-retry" : "opfs-acquire-reclaimed",
       type: "runtime",
-      waitedMs: record.waitedMs,
+      waitedMs: number(fields.waitedMs),
     };
   }
   if (phase === "worker:storage:temporary") {
-    const record = (detail ?? {}) as { error?: string };
-    return runtimeDegradation("temporary-storage", { error: record.error });
+    return runtimeDegradation("temporary-storage", { error: text(fields.error) });
   }
   if (phase === "worker:wasm:thread:error" || phase === "worker:wasm:thread:messageerror") {
-    const record = (detail ?? {}) as { message?: string };
     return runtimeDegradation("failed", {
-      error: record.message ?? "embedded storage worker thread crashed",
+      error: text(fields.message) ?? "embedded storage worker thread crashed",
     });
   }
   return undefined;
@@ -204,12 +203,8 @@ export async function initFromMessage(
 
 async function importEmbeddedBundle(): Promise<typeof import("virtual:convex-embedded")> {
   try {
-    const browserWindow = (
-      globalThis as typeof globalThis & {
-        window?: { __convexAllowFunctionsInBrowser?: boolean };
-      }
-    ).window;
-    if (browserWindow) browserWindow.__convexAllowFunctionsInBrowser = true;
+    // Convex refuses to register functions on a page unless this flag is set on its window.
+    Reflect.set(globalThis, "__convexAllowFunctionsInBrowser", true);
     return await import("virtual:convex-embedded");
   } catch (cause) {
     throw Object.assign(
@@ -231,6 +226,10 @@ async function validateBrowserSetup(
     throw new Error("Candidate setup graph identity does not match the worker runtime.");
   }
   await validateLocalSetup(setup, localModules, "local");
+}
+
+function diagnostic({ settlements: _settlements, ...tick }: RemoteTick) {
+  return { ...tick, retainedRevisions: tick.retainedRevisions.length };
 }
 
 interface RemoteEventDetail {
@@ -276,7 +275,7 @@ export class WorkerRemote {
   private authPending?: Map<number, RemoteAuthPending>;
   private authRequestId = 0;
 
-  constructor(private readonly host: WorkerState) {}
+  constructor(private readonly host: Omit<WorkerState, "remote">) {}
 
   /** Whether a start retry is scheduled. */
   get retrying(): boolean {
@@ -595,16 +594,7 @@ export class WorkerRemote {
     const sequence = ++this.eventSequence;
     const now = getTimerTime();
     const settlements = detail.tick?.settlements ?? [];
-    const tick =
-      detail.tick === undefined
-        ? undefined
-        : (() => {
-            const { settlements: _settlements, ...diagnosticTick } = detail.tick!;
-            return {
-              ...diagnosticTick,
-              retainedRevisions: diagnosticTick.retainedRevisions.length,
-            };
-          })();
+    const tick = detail.tick && diagnostic(detail.tick);
     const event: EmbeddedRemoteEvent = {
       at: now,
       attempt: detail.attempt ?? 0,
@@ -793,13 +783,8 @@ export async function transferRemoteUpload(
   } catch (cause) {
     throw Object.assign(new Error("upload response was not JSON"), { cause });
   }
-  const storageId =
-    parsed && typeof parsed === "object"
-      ? (parsed as { storageId?: unknown }).storageId
-      : undefined;
-  if (typeof storageId !== "string") {
-    throw new Error("upload response missing storageId");
-  }
+  const storageId = text(record(parsed)?.storageId);
+  if (storageId === undefined) throw new Error("upload response missing storageId");
   return { storageId };
 }
 
@@ -1061,36 +1046,34 @@ export async function initRuntime(options: {
     };
     let runner: Runner;
     runtimeEvent?.({ at: getTimerTime(), phase: "store-setup", type: "runtime" });
-    if (options.setup !== undefined && options.setup.graphHash !== options.moduleGraphHash) {
+    const setup = options.setup;
+    if (setup !== undefined && setup.graphHash !== options.moduleGraphHash) {
       throw new Error("Candidate setup graph identity does not match the worker runtime.");
     }
     const candidate = await openCandidate<Runner>(store, {
       createRunner: ({ schema: runnerSchema, mode, remote }) =>
-        createRunner(options.modules, store!, runnerSchema, { ...runnerOptions, mode, remote }),
+        createRunner(options.modules, opened.store, runnerSchema, {
+          ...runnerOptions,
+          mode,
+          remote,
+        }),
       localReady: async (candidateRunner) => {
         await candidateRunner.local.ready;
       },
       progress: () => runtimeEvent?.({ at: getTimerTime(), phase: "store-setup", type: "runtime" }),
       remote: options.remote === true,
       runnerSchema: options.storeSchema,
-      setup:
-        options.setup === undefined
-          ? undefined
-          : {
-              run: async (setupRunner) => {
-                await setupRunner.action(
-                  options.setup!.reference,
-                  {},
-                  { allowInternal: true, auth: null },
-                );
-              },
-            },
+      setup: setup && {
+        run: async (setupRunner) => {
+          await setupRunner.action(setup.reference, {}, { allowInternal: true, auth: null });
+        },
+      },
       targetSchema: options.setupSchema,
     });
     runner = candidate.runner;
     if (slowOpenTimer !== undefined) clearTimeout(slowOpenTimer);
     runtimeEvent?.({ at: getTimerTime(), phase: "ready", type: "runtime" });
-    const state = {
+    const host: Omit<WorkerState, "remote"> = {
       emit: options.emit,
       emitRemote: options.emitRemote,
       opfs,
@@ -1099,8 +1082,8 @@ export async function initRuntime(options: {
       stops: new Map(),
       store,
       storageBindingId: opened.storageBindingId,
-    } as WorkerState;
-    state.remote = new WorkerRemote(state);
+    };
+    const state: WorkerState = Object.assign(host, { remote: new WorkerRemote(host) });
     holder.state = state;
     return state;
   } catch (error) {
@@ -1194,11 +1177,10 @@ const UNAVAILABLE_STORAGE_NAMES = new Set([
  * but is not a database. Live-owner contention is neither.
  */
 export function storageFault(error: unknown): "unavailable" | "corrupt" | undefined {
-  const name =
-    typeof error === "object" && error !== null ? (error as { name?: unknown }).name : undefined;
+  const name = text(record(error)?.name);
   const message = errorMessage(error);
   if (
-    (typeof name === "string" && UNAVAILABLE_STORAGE_NAMES.has(name)) ||
+    (name !== undefined && UNAVAILABLE_STORAGE_NAMES.has(name)) ||
     message.includes("requires navigator.storage.getDirectory") ||
     message.includes("storage is unavailable in this browsing context") ||
     message.includes("requires OPFS createSyncAccessHandle support")

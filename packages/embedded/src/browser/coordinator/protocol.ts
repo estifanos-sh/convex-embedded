@@ -1,5 +1,5 @@
 import { embeddedErrorCode } from "../../lib/error";
-import { record } from "../../lib/record";
+import { record, text } from "../../lib/record";
 import {
   WorkerCommand,
   WorkerEvent,
@@ -141,8 +141,6 @@ type Frame = Record<string, unknown>;
 type Control<Op extends ControlOpCode> = Extract<ControlMessage, { op: Op }>;
 type Peer<Op extends PeerOpCode> = Extract<PeerMessage, { op: Op }>;
 
-const text = (value: unknown): string | undefined =>
-  typeof value === "string" ? value : undefined;
 const optionalText = (value: unknown): string | undefined =>
   value === undefined ? undefined : text(value);
 

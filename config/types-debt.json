@@ -27,10 +27,6 @@
   "packages/embedded/src/browser/recovery.ts": {
     "as": 1
   },
-  "packages/embedded/src/browser/runtime.ts": {
-    "nonNull": 3,
-    "as": 6
-  },
   "packages/embedded/src/browser/storage.ts": {
     "as": 1
   },
