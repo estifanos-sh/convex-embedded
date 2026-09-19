@@ -60,7 +60,6 @@ impl EmbeddedStore {
             .is_some())
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn upload_lease_write(
         &self,
         args: UploadLeaseWrite,
@@ -72,107 +71,126 @@ impl EmbeddedStore {
                 owner,
                 now_ms,
                 lease_until,
-            } => {
-                let candidate = self.driver.run_row(
-                    sql::assets::upload_lease_pending_read(),
-                    vec![
-                        text_value(&self.identity_key),
-                        text_value(UploadLease::PENDING.to_owned()),
-                        Value::from_i64(now_ms),
-                        Value::from_i64(1),
-                    ],
-                    row_to_pending_upload,
-                )?;
-                let Some(candidate) = candidate else {
-                    return Ok(None);
-                };
-                self.driver.execute(
-                    sql::assets::upload_lease_next_claimed_write(),
-                    vec![
-                        text_value(UploadLease::CLAIMED.to_owned()),
-                        text_value(&owner),
-                        Value::from_i64(lease_until),
-                        Value::from_i64(now_ms),
-                        text_value(&self.identity_key),
-                        text_value(&candidate.local_storage_id),
-                        text_value(UploadLease::PENDING.to_owned()),
-                        Value::from_i64(now_ms),
-                    ],
-                )?;
-                if self.driver.changes() == 0 {
-                    return Ok(None);
-                }
-                let updated = PendingUpload {
-                    lease: UploadLease::Claimed { owner, lease_until },
-                    updated_time: now_ms,
-                    ..candidate
-                };
-                self.origin_upload_write_unlocked(&updated)?;
-                Ok(Some(updated))
-            }
+            } => self.upload_lease_claim_next_unlocked(owner, now_ms, lease_until),
             UploadLeaseWrite::Pending {
                 local_storage_id,
                 owner,
                 now_ms,
-            } => {
-                self.driver.execute(
-                    sql::assets::upload_lease_pending_write(),
-                    vec![
-                        text_value(UploadLease::PENDING.to_owned()),
-                        Value::from_i64(now_ms),
-                        text_value(&self.identity_key),
-                        text_value(&local_storage_id),
-                        text_value(owner),
-                    ],
-                )?;
-                if let Some(updated) = self.driver.run_row(
-                    sql::assets::read_upload(),
-                    vec![text_value(&self.identity_key), text_value(local_storage_id)],
-                    row_to_pending_upload,
-                )? {
-                    self.origin_upload_write_unlocked(&updated)?;
-                }
-                Ok(None)
-            }
+            } => self.upload_lease_release_unlocked(&local_storage_id, &owner, now_ms),
             UploadLeaseWrite::Claimed {
                 local_storage_id: Some(local_storage_id),
                 owner,
                 now_ms,
                 lease_until,
-            } => {
-                let row = self.driver.run_row(
-                    sql::assets::read_upload(),
-                    vec![
-                        text_value(&self.identity_key),
-                        text_value(&local_storage_id),
-                    ],
-                    row_to_pending_upload,
-                )?;
-                self.driver.execute(
-                    sql::assets::upload_lease_claimed_write(),
-                    vec![
-                        Value::from_i64(lease_until),
-                        Value::from_i64(now_ms),
-                        text_value(&self.identity_key),
-                        text_value(local_storage_id),
-                        text_value(&owner),
-                        text_value(UploadLease::CLAIMED.to_owned()),
-                    ],
-                )?;
-                if self.driver.changes() == 0 {
-                    return Ok(None);
-                }
-                let updated = row.map(|row| PendingUpload {
-                    lease: UploadLease::Claimed { owner, lease_until },
-                    updated_time: now_ms,
-                    ..row
-                });
-                if let Some(updated) = &updated {
-                    self.origin_upload_write_unlocked(updated)?;
-                }
-                Ok(updated)
-            }
+            } => self.upload_lease_claim_unlocked(&local_storage_id, owner, now_ms, lease_until),
         })
+    }
+
+    fn upload_lease_claim_next_unlocked(
+        &self,
+        owner: String,
+        now_ms: i64,
+        lease_until: i64,
+    ) -> Result<Option<PendingUpload>, StorageError> {
+        let candidate = self.driver.run_row(
+            sql::assets::upload_lease_pending_read(),
+            vec![
+                text_value(&self.identity_key),
+                text_value(UploadLease::PENDING),
+                Value::from_i64(now_ms),
+                Value::from_i64(1),
+            ],
+            row_to_pending_upload,
+        )?;
+        let Some(candidate) = candidate else {
+            return Ok(None);
+        };
+        self.driver.execute(
+            sql::assets::upload_lease_next_claimed_write(),
+            vec![
+                text_value(UploadLease::CLAIMED),
+                text_value(&owner),
+                Value::from_i64(lease_until),
+                Value::from_i64(now_ms),
+                text_value(&self.identity_key),
+                text_value(&candidate.local_storage_id),
+                text_value(UploadLease::PENDING),
+                Value::from_i64(now_ms),
+            ],
+        )?;
+        if self.driver.changes() == 0 {
+            return Ok(None);
+        }
+        let updated = PendingUpload {
+            lease: UploadLease::Claimed { owner, lease_until },
+            updated_time: now_ms,
+            ..candidate
+        };
+        self.origin_upload_write_unlocked(&updated)?;
+        Ok(Some(updated))
+    }
+
+    fn upload_lease_release_unlocked(
+        &self,
+        local_storage_id: &str,
+        owner: &str,
+        now_ms: i64,
+    ) -> Result<Option<PendingUpload>, StorageError> {
+        self.driver.execute(
+            sql::assets::upload_lease_pending_write(),
+            vec![
+                text_value(UploadLease::PENDING),
+                Value::from_i64(now_ms),
+                text_value(&self.identity_key),
+                text_value(local_storage_id),
+                text_value(owner),
+            ],
+        )?;
+        if let Some(updated) = self.driver.run_row(
+            sql::assets::read_upload(),
+            vec![text_value(&self.identity_key), text_value(local_storage_id)],
+            row_to_pending_upload,
+        )? {
+            self.origin_upload_write_unlocked(&updated)?;
+        }
+        Ok(None)
+    }
+
+    fn upload_lease_claim_unlocked(
+        &self,
+        local_storage_id: &str,
+        owner: String,
+        now_ms: i64,
+        lease_until: i64,
+    ) -> Result<Option<PendingUpload>, StorageError> {
+        let row = self.driver.run_row(
+            sql::assets::read_upload(),
+            vec![text_value(&self.identity_key), text_value(local_storage_id)],
+            row_to_pending_upload,
+        )?;
+        self.driver.execute(
+            sql::assets::upload_lease_claimed_write(),
+            vec![
+                Value::from_i64(lease_until),
+                Value::from_i64(now_ms),
+                text_value(&self.identity_key),
+                text_value(local_storage_id),
+                text_value(&owner),
+                text_value(UploadLease::CLAIMED),
+            ],
+        )?;
+        if self.driver.changes() == 0 {
+            return Ok(None);
+        }
+        let updated = row.map(|row| PendingUpload {
+            lease: UploadLease::Claimed { owner, lease_until },
+            updated_time: now_ms,
+            ..row
+        });
+        if let Some(updated) = &updated {
+            self.origin_upload_write_unlocked(updated)?;
+        }
+        Ok(updated)
     }
 
     pub fn upload_delete(&self, local_storage_id: &str) -> Result<(), StorageError> {
@@ -205,7 +223,7 @@ impl EmbeddedStore {
                 sql::replication::read_id_mapping(),
                 vec![
                     text_value(&self.identity_key),
-                    text_value("_storage".to_owned()),
+                    text_value("_storage"),
                     text_value(local_storage_id),
                 ],
                 row_to_id_mapping,
@@ -216,7 +234,7 @@ impl EmbeddedStore {
                     text_value(&self.identity_key),
                     text_value(local_storage_id),
                     text_value(owner),
-                    text_value(UploadLease::CLAIMED.to_owned()),
+                    text_value(UploadLease::CLAIMED),
                 ],
             )?;
             let completed = self.driver.changes() > 0;

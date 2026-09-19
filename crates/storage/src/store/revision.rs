@@ -270,7 +270,7 @@ impl EmbeddedStore {
                 text_value(&self.identity_key),
                 text_value(table),
                 text_value(document_id),
-                text_value("main".to_owned()),
+                text_value("main"),
             ]
         };
         self.driver.execute(sql::revisions::delete_rev(), params())

@@ -48,7 +48,7 @@ impl EmbeddedStore {
             sql::replication::read_id_mapping(),
             vec![
                 text_value(&self.identity_key),
-                text_value("_storage".to_owned()),
+                text_value("_storage"),
                 text_value(storage_id),
             ],
             row_to_id_mapping,
