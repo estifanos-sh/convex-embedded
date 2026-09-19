@@ -7,7 +7,7 @@ import type {
   UserIdentity,
 } from "convex/server";
 import { ConvexClient, type AuthTokenFetcher } from "convex/browser";
-import { equals, freezeChecked, checkObject } from "./codec";
+import { check, checkObject, equals, freezeChecked } from "./codec";
 import type { FunctionReference as RuntimeReference } from "./functions";
 import { functionName } from "./service";
 import {
@@ -26,8 +26,8 @@ import type {
   LocalFunctionArgs,
   LocalFunctionReturns,
   LocalAction,
-  LocalMutation,
-  LocalQuery,
+  PublicLocalMutation,
+  PublicLocalQuery,
 } from "../local/types";
 import { localFunction, localGraphHash, localReferenceName } from "../local/internal";
 import { remoteDeploymentMismatch } from "../lib/error";
@@ -316,10 +316,7 @@ interface QueryState<T = unknown> {
 }
 
 type FunctionKind = "query" | "mutation" | "action";
-type LocalFunction =
-  | LocalQuery<"public", any, any>
-  | LocalMutation<"public", any, any>
-  | LocalSetupAction;
+type LocalFunction = PublicLocalQuery | PublicLocalMutation | LocalSetupAction;
 type LocalRoute = Extract<RunnerRoute, { execution: "local" }>;
 
 /**
@@ -580,12 +577,12 @@ export class EmbeddedClient {
     query: Query,
     ...args: OptionalRestArgs<Query>
   ): Promise<FunctionReturnType<Query>>;
-  query<Query extends LocalQuery<"public", any, any>>(
+  query<Query extends PublicLocalQuery>(
     query: Query,
     ...args: LocalArgs<Query>
   ): LocalFunctionReturns<Query>;
   async query(
-    query: FunctionReference<"query"> | LocalQuery<"public", any, any>,
+    query: FunctionReference<"query"> | PublicLocalQuery,
     ...args: [Record<string, Value>?]
   ): Promise<unknown> {
     const runner = await this.runner();
@@ -616,12 +613,12 @@ export class EmbeddedClient {
     mutation: Mutation,
     ...args: OptionalRestArgs<Mutation>
   ): Promise<FunctionReturnType<Mutation>>;
-  mutation<Mutation extends LocalMutation<"public", any, any>>(
+  mutation<Mutation extends PublicLocalMutation>(
     mutation: Mutation,
     ...args: LocalArgs<Mutation>
   ): LocalFunctionReturns<Mutation>;
   async mutation(
-    mutation: FunctionReference<"mutation"> | LocalMutation<"public", any, any>,
+    mutation: FunctionReference<"mutation"> | PublicLocalMutation,
     ...args: [Record<string, Value>?]
   ): Promise<unknown> {
     const runner = await this.runner();
@@ -734,18 +731,18 @@ export class EmbeddedClient {
     query: Query,
     ...args: OptionalRestArgs<Query>
   ): Watch<FunctionReturnType<Query>>;
-  watchQuery<Query extends LocalQuery<"public", any, any>>(
+  watchQuery<Query extends PublicLocalQuery>(
     query: Query,
     ...args: LocalArgs<Query>
   ): Watch<Awaited<LocalFunctionReturns<Query>>>;
   watchQuery(
-    query: FunctionReference<"query"> | LocalQuery<"public", any, any>,
+    query: FunctionReference<"query"> | PublicLocalQuery,
     ...args: [Record<string, Value>?]
   ): Watch<unknown> {
     this.ensureOpen();
     const checked = frozen(args[0]);
     const name = referenceKey(query);
-    const key = JSON.stringify({ name, args: convexToJson(checked as Value) });
+    const key = JSON.stringify({ name, args: convexToJson(checked) });
     return {
       onUpdate: (callback) => this.listen(query, key, name, checked, callback),
       localQueryResult: () => {
@@ -1037,7 +1034,7 @@ export class EmbeddedClient {
   }
 
   private listen(
-    query: FunctionReference<"query"> | LocalQuery<"public", any, any>,
+    query: FunctionReference<"query"> | PublicLocalQuery,
     key: string,
     name: string,
     args: Record<string, unknown>,
@@ -1074,7 +1071,7 @@ export class EmbeddedClient {
   }
 
   private async startQuery(
-    query: FunctionReference<"query"> | LocalQuery<"public", any, any>,
+    query: FunctionReference<"query"> | PublicLocalQuery,
     args: Record<string, unknown>,
     state: QueryState,
   ): Promise<void> {
@@ -1571,7 +1568,7 @@ function remoteTickEvent(tick: RemoteTick): EmbeddedRemoteEvent {
   };
 }
 
-function frozen(args: Record<string, Value> | undefined): Record<string, unknown> {
+function frozen(args: Record<string, Value> | undefined): Record<string, Value | undefined> {
   const checked = checkObject(args ?? {});
   freezeChecked(checked);
   return checked;
@@ -1581,11 +1578,11 @@ function referenceKey(ref: FunctionReference<FunctionKind> | LocalFunction): str
   if (!localFunction(ref)) return functionName(ref);
   const name = localReferenceName(ref);
   if (name !== undefined) return name;
-  let key = localWatchKeys.get(ref as object);
+  let key = localWatchKeys.get(ref);
   if (key === undefined) {
     nextLocalWatchKey += 1;
     key = `local#${nextLocalWatchKey}`;
-    localWatchKeys.set(ref as object, key);
+    localWatchKeys.set(ref, key);
   }
   return key;
 }
@@ -1660,7 +1657,7 @@ export function validateLoadedSetupIdentity(
 
 function debugValue(value: unknown): unknown {
   try {
-    return JSON.parse(JSON.stringify(convexToJson(value as Value)));
+    return JSON.parse(JSON.stringify(convexToJson(check(value))));
   } catch {
     return String(value);
   }
@@ -1683,12 +1680,8 @@ function connectionError(
   return Object.freeze({ code: connectionErrorCode(error) ?? fallback, message });
 }
 
-const NARROWER_CODES: ReadonlySet<string> = new Set(EMBEDDED_NARROWER_CONNECTION_ERROR_CODES);
-
 function narrowerCode(value: string | undefined): EmbeddedConnectionErrorCode | undefined {
-  return value !== undefined && NARROWER_CODES.has(value)
-    ? (value as EmbeddedConnectionErrorCode)
-    : undefined;
+  return EMBEDDED_NARROWER_CONNECTION_ERROR_CODES.find((code) => code === value);
 }
 
 function connectionErrorCode(error: unknown): EmbeddedConnectionErrorCode | undefined {

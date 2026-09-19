@@ -1,4 +1,6 @@
+import { makeFunctionReference } from "convex/server";
 import type { GenericValidator, PropertyValidators, ValidatorJSON } from "convex/values";
+import { record } from "../lib/record";
 import { embeddedComponentModules } from "../component/local";
 import { embeddedComponentStoreSchema } from "../schema/define";
 import { EmbeddedUnsupportedError } from "../lib/error";
@@ -148,16 +150,14 @@ export function describeRef(ref: FunctionReference): string {
 }
 
 export function embeddedComponentReference(path: string): FunctionReference {
-  return {
-    [TO_REFERENCE_PATH]: `_reference/childComponent/embedded/${path}`,
-  } as unknown as FunctionReference;
+  return makeFunctionReference(`_reference/childComponent/embedded/${path}`);
 }
 
-const TO_REFERENCE_PATH = Symbol.for("toReferencePath");
+const TO_REFERENCE_PATH: unique symbol = Symbol.for("toReferencePath");
 
 export function extractReferencePath(ref: FunctionReference): string | null {
-  if (typeof ref !== "object" || ref === null) return null;
-  const value = (ref as Record<PropertyKey, unknown>)[TO_REFERENCE_PATH];
+  if (typeof ref !== "object" || !(TO_REFERENCE_PATH in ref)) return null;
+  const value = ref[TO_REFERENCE_PATH];
   return typeof value === "string" ? value : null;
 }
 
@@ -270,7 +270,7 @@ export async function mapHostedArguments(
   value: Record<string, unknown>,
 ): Promise<Record<string, unknown> | undefined> {
   const hosted = await mapHostedValue(store, value);
-  return hosted === blockedHostedValue ? undefined : (hosted as Record<string, unknown>);
+  return hosted === blockedHostedValue ? undefined : record(hosted);
 }
 
 const blockedHostedValue = Symbol("blockedHostedValue");
@@ -333,8 +333,8 @@ export async function admitArgs(
   if (store.remote === undefined) return validateArgs(fn, args);
   const hosted = hostedIdArgs(fn, args);
   if (hosted.length === 0) return validateArgs(fn, args);
-  const handlerArgs = cloneTree(args) as Record<string, unknown>;
-  const validationArgs = cloneTree(args) as Record<string, unknown>;
+  const handlerArgs = cloneTree(args);
+  const validationArgs = cloneTree(args);
   for (const ref of hosted) {
     const localId = await mapped(store, ref.table, ref.id);
     if (localId !== undefined) {
@@ -358,7 +358,7 @@ export async function resolveMutationArgs(
   if (store.remote === undefined) return validateArgs(fn, args, argsChecked, allowPending);
   const hosted = hostedIdArgs(fn, args);
   if (hosted.length === 0) return validateArgs(fn, args, argsChecked, allowPending);
-  const resolved = cloneTree(args) as Record<string, unknown>;
+  const resolved = cloneTree(args);
   for (const ref of hosted) {
     const localId = await mapped(store, ref.table, ref.id);
     if (localId === undefined) {
@@ -396,7 +396,7 @@ async function ingestLocalModules(
 ): Promise<void> {
   await Promise.all(
     Object.entries(localModules).map(async ([moduleId, load]) => {
-      const exports = (await load()) as Record<string, unknown>;
+      const exports = record(await load()) ?? {};
       stampLocal(moduleId, exports);
       for (const [exportName, value] of Object.entries(exports)) {
         if (!localFunction(value)) continue;
@@ -474,12 +474,16 @@ function embeddedPlacement(
   throw new Error("Embedded function registration is missing explicit placement metadata.");
 }
 
+// Convex's registered functions carry their validators as `exportArgs()`/`exportReturns()`
+// JSON text; the parse is the one place that text becomes the declared shape.
 function exportedValidator(value: unknown): ValidatorJSON | undefined {
   if (typeof value !== "function") return undefined;
-  return JSON.parse(value() as string) as ValidatorJSON;
+  const text: unknown = value();
+  return typeof text === "string" ? (JSON.parse(text) as ValidatorJSON) : undefined;
 }
 
 function exportedReturns(value: unknown): ValidatorJSON | null | undefined {
   if (typeof value !== "function") return undefined;
-  return JSON.parse(value() as string) as ValidatorJSON | null;
+  const text: unknown = value();
+  return typeof text === "string" ? (JSON.parse(text) as ValidatorJSON | null) : undefined;
 }

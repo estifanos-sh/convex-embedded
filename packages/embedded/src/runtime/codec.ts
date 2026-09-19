@@ -1,5 +1,11 @@
 import { record } from "../lib/record";
-import { compareValues, ConvexError, convexToJson, jsonToConvex } from "convex/values";
+import {
+  CommitTsPlaceholder,
+  compareValues,
+  ConvexError,
+  convexToJson,
+  jsonToConvex,
+} from "convex/values";
 import type { JSONValue, Value } from "convex/values";
 import { commitTsPlaceholder, hasPendingCommitTs, markPendingTree } from "./pending";
 import { pendingColumn } from "../storage/types";
@@ -378,9 +384,17 @@ function cloneTreeInner(value: unknown): unknown {
   return markPendingTree(markChecked(out), pending);
 }
 
-export function checkObject(value: object): Record<string, unknown> {
-  const out = plain(check(value));
-  if (!out) throw new Error("expected a Convex object");
+export function checkObject(value: object): Record<string, Value | undefined> {
+  const out = check(value);
+  if (
+    typeof out !== "object" ||
+    out === null ||
+    out instanceof CommitTsPlaceholder ||
+    Array.isArray(out) ||
+    out instanceof ArrayBuffer
+  ) {
+    throw new Error("expected a Convex object");
+  }
   return out;
 }
 

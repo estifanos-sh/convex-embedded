@@ -92,9 +92,7 @@
     "as": 2
   },
   "packages/embedded/src/runtime/client.ts": {
-    "any": 20,
-    "nonNull": 2,
-    "as": 5
+    "nonNull": 2
   },
   "packages/embedded/src/runtime/codec.ts": {
     "as": 12
@@ -144,8 +142,8 @@
   },
   "packages/embedded/src/runtime/registry.ts": {
     "nonNull": 1,
-    "asUnknown": 2,
-    "as": 16
+    "asUnknown": 1,
+    "as": 7
   },
   "packages/embedded/src/runtime/scheduler.ts": {
     "nonNull": 1,
