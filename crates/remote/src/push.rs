@@ -13,7 +13,6 @@ use storage::{
 
 use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
 
-#[allow(clippy::too_many_lines)]
 pub fn mutation_args(
     envelope: &PushEnvelope,
     replica_id: &str,
@@ -31,39 +30,37 @@ pub fn mutation_args(
             "Embedded mutation arguments must be an object".to_owned(),
         ));
     }
-    let request = BTreeMap::from([
-        ("kind".to_owned(), Value::String("mutation".to_owned())),
-        ("replicaId".to_owned(), Value::String(replica_id)),
-        ("commitSeq".to_owned(), Value::Int64(envelope.commit_seq)),
-        ("consumedSeq".to_owned(), Value::Int64(consumed_seq)),
-        (
-            "functionName".to_owned(),
-            Value::String(envelope.function.clone()),
-        ),
-        ("args".to_owned(), args),
-        (
-            "mutationId".to_owned(),
-            Value::String(envelope.mutation_id.clone()),
-        ),
-        (
-            "replayId".to_owned(),
-            Value::String(envelope.replay_id.clone()),
-        ),
-        (
-            "logicalFingerprint".to_owned(),
+    let mut request = BTreeMap::from([
+        entry("kind", Value::String("mutation".to_owned())),
+        entry("replicaId", Value::String(replica_id)),
+        entry("commitSeq", Value::Int64(envelope.commit_seq)),
+        entry("consumedSeq", Value::Int64(consumed_seq)),
+        entry("functionName", Value::String(envelope.function.clone())),
+        entry("args", args),
+        entry("mutationId", Value::String(envelope.mutation_id.clone())),
+        entry("replayId", Value::String(envelope.replay_id.clone())),
+        entry(
+            "logicalFingerprint",
             Value::String(envelope.logical_fingerprint.clone()),
         ),
-        ("runtime".to_owned(), encode_runtime(&envelope.runtime)),
-        (
-            "resultHash".to_owned(),
-            Value::String(envelope.result_hash.clone()),
-        ),
-        (
-            "inserts".to_owned(),
+        entry("runtime", encode_runtime(&envelope.runtime)),
+        entry("resultHash", Value::String(envelope.result_hash.clone())),
+        entry("mutationTime", Value::Float64(envelope.mutation_time_hlc)),
+        entry("randomSeed", Value::String(envelope.rng_seed.clone())),
+    ]);
+    request.extend(effects(envelope)?);
+    Ok(BTreeMap::from([entry("request", Value::Object(request))]))
+}
+
+/// Everything the mutation did that the hosted replay must reproduce or verify.
+fn effects(envelope: &PushEnvelope) -> RemoteResult<[(String, Value); 7]> {
+    Ok([
+        entry(
+            "inserts",
             Value::Array(envelope.inserts.iter().map(encode_insert_ref).collect()),
         ),
-        (
-            "reads".to_owned(),
+        entry(
+            "reads",
             Value::Array(
                 envelope
                     .read_set
@@ -72,24 +69,16 @@ pub fn mutation_args(
                     .collect::<RemoteResult<Vec<_>>>()?,
             ),
         ),
-        (
-            "mutationTime".to_owned(),
-            Value::Float64(envelope.mutation_time_hlc),
-        ),
-        (
-            "randomSeed".to_owned(),
-            Value::String(envelope.rng_seed.clone()),
-        ),
-        (
-            "schedules".to_owned(),
+        entry(
+            "schedules",
             Value::Array(envelope.schedules.iter().map(encode_schedule_ref).collect()),
         ),
-        (
-            "uploads".to_owned(),
+        entry(
+            "uploads",
             Value::Array(envelope.uploads.iter().map(encode_upload_ref).collect()),
         ),
-        (
-            "merge".to_owned(),
+        entry(
+            "merge",
             Value::Array(
                 envelope
                     .merge
@@ -98,8 +87,8 @@ pub fn mutation_args(
                     .collect::<RemoteResult<Vec<_>>>()?,
             ),
         ),
-        (
-            "revisionCheckpoints".to_owned(),
+        entry(
+            "revisionCheckpoints",
             Value::Array(
                 envelope
                     .revision_checkpoints
@@ -108,8 +97,8 @@ pub fn mutation_args(
                     .collect(),
             ),
         ),
-        (
-            "afterImages".to_owned(),
+        entry(
+            "afterImages",
             Value::Array(
                 envelope
                     .after_images
@@ -118,11 +107,11 @@ pub fn mutation_args(
                     .collect::<RemoteResult<Vec<_>>>()?,
             ),
         ),
-    ]);
-    Ok(BTreeMap::from([(
-        "request".to_owned(),
-        Value::Object(request),
-    )]))
+    ])
+}
+
+fn entry(name: &str, value: Value) -> (String, Value) {
+    (name.to_owned(), value)
 }
 
 pub(crate) fn progress_args(
@@ -137,15 +126,12 @@ pub(crate) fn progress_args(
         ));
     }
     let request = BTreeMap::from([
-        ("kind".to_owned(), Value::String("progress".to_owned())),
-        ("replicaId".to_owned(), Value::String(replica_id)),
-        ("consumedSeq".to_owned(), Value::Int64(consumed_seq)),
-        ("runtime".to_owned(), encode_runtime(runtime)),
+        entry("kind", Value::String("progress".to_owned())),
+        entry("replicaId", Value::String(replica_id)),
+        entry("consumedSeq", Value::Int64(consumed_seq)),
+        entry("runtime", encode_runtime(runtime)),
     ]);
-    Ok(BTreeMap::from([(
-        "request".to_owned(),
-        Value::Object(request),
-    )]))
+    Ok(BTreeMap::from([entry("request", Value::Object(request))]))
 }
 
 pub(crate) fn replica_id_hex(replica_id: [u8; 16]) -> String {
@@ -174,8 +160,8 @@ fn exact_replica_id(value: &str) -> RemoteResult<String> {
 
 fn encode_revision_candidate(candidate: &RevisionCandidate) -> RemoteResult<Value> {
     let mut fields = BTreeMap::from([
-        ("table".to_owned(), Value::String(candidate.table.clone())),
-        ("rowId".to_owned(), Value::String(candidate.row_id.clone())),
+        entry("table", Value::String(candidate.table.clone())),
+        entry("rowId", Value::String(candidate.row_id.clone())),
     ]);
     match &candidate.content {
         RevisionContent::Value(value) => {
@@ -191,12 +177,9 @@ fn encode_revision_candidate(candidate: &RevisionCandidate) -> RemoteResult<Valu
 
 fn encode_revision_checkpoint(checkpoint: &RevisionCheckpoint) -> Value {
     Value::Object(BTreeMap::from([
-        (
-            "ordinal".to_owned(),
-            Value::Float64(checkpoint.ordinal as f64),
-        ),
-        (
-            "operation".to_owned(),
+        entry("ordinal", Value::Float64(checkpoint.ordinal as f64)),
+        entry(
+            "operation",
             Value::String(
                 match checkpoint.operation {
                     RevisionCheckpointOperation::Create => "create",
@@ -205,19 +188,19 @@ fn encode_revision_checkpoint(checkpoint: &RevisionCheckpoint) -> Value {
                 .to_owned(),
             ),
         ),
-        ("table".to_owned(), Value::String(checkpoint.table.clone())),
-        ("rowId".to_owned(), Value::String(checkpoint.row_id.clone())),
-        (
-            "snapshots".to_owned(),
+        entry("table", Value::String(checkpoint.table.clone())),
+        entry("rowId", Value::String(checkpoint.row_id.clone())),
+        entry(
+            "snapshots",
             Value::Array(
                 checkpoint
                     .snapshots
                     .iter()
                     .map(|snapshot| {
                         Value::Object(BTreeMap::from([
-                            ("field".to_owned(), Value::String(snapshot.field.clone())),
-                            (
-                                "kind".to_owned(),
+                            entry("field", Value::String(snapshot.field.clone())),
+                            entry(
+                                "kind",
                                 Value::String(
                                     match snapshot.kind {
                                         MergeFieldKind::Text => "text",
@@ -228,8 +211,8 @@ fn encode_revision_checkpoint(checkpoint: &RevisionCheckpoint) -> Value {
                                     .to_owned(),
                                 ),
                             ),
-                            ("bytes".to_owned(), Value::Bytes(snapshot.bytes.clone())),
-                            ("hash".to_owned(), Value::String(snapshot.hash.clone())),
+                            entry("bytes", Value::Bytes(snapshot.bytes.clone())),
+                            entry("hash", Value::String(snapshot.hash.clone())),
                         ]))
                     })
                     .collect(),
@@ -240,55 +223,34 @@ fn encode_revision_checkpoint(checkpoint: &RevisionCheckpoint) -> Value {
 
 fn encode_runtime(runtime: &RuntimeWireIdentity) -> Value {
     Value::Object(BTreeMap::from([
-        (
-            "schemaHash".to_owned(),
-            Value::String(runtime.schema_hash.clone()),
-        ),
-        (
-            "moduleGraphHash".to_owned(),
+        entry("schemaHash", Value::String(runtime.schema_hash.clone())),
+        entry(
+            "moduleGraphHash",
             Value::String(runtime.module_graph_hash.clone()),
         ),
-        (
-            "contractId".to_owned(),
-            Value::String(runtime.contract_id.clone()),
-        ),
+        entry("contractId", Value::String(runtime.contract_id.clone())),
     ]))
 }
 
 fn encode_insert_ref(insert: &InsertRef) -> Value {
     Value::Object(BTreeMap::from([
-        (
-            "mutationId".to_owned(),
-            Value::String(insert.mutation_id.clone()),
-        ),
-        ("ordinal".to_owned(), Value::Float64(insert.ordinal as f64)),
-        ("table".to_owned(), Value::String(insert.table.clone())),
+        entry("mutationId", Value::String(insert.mutation_id.clone())),
+        entry("ordinal", Value::Float64(insert.ordinal as f64)),
+        entry("table", Value::String(insert.table.clone())),
     ]))
 }
 
 fn encode_schedule_ref(reference: &ScheduleRef) -> Value {
     Value::Object(BTreeMap::from([
-        (
-            "mutationId".to_owned(),
-            Value::String(reference.mutation_id.clone()),
-        ),
-        (
-            "ordinal".to_owned(),
-            Value::Float64(reference.ordinal as f64),
-        ),
+        entry("mutationId", Value::String(reference.mutation_id.clone())),
+        entry("ordinal", Value::Float64(reference.ordinal as f64)),
     ]))
 }
 
 fn encode_upload_ref(reference: &UploadRef) -> Value {
     Value::Object(BTreeMap::from([
-        (
-            "mutationId".to_owned(),
-            Value::String(reference.mutation_id.clone()),
-        ),
-        (
-            "ordinal".to_owned(),
-            Value::Float64(reference.ordinal as f64),
-        ),
+        entry("mutationId", Value::String(reference.mutation_id.clone())),
+        entry("ordinal", Value::Float64(reference.ordinal as f64)),
     ]))
 }
 
@@ -301,22 +263,22 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
             content_hash,
             merge,
         } => BTreeMap::from([
-            ("kind".to_owned(), Value::String("point".to_owned())),
-            ("table".to_owned(), Value::String(table.clone())),
-            ("rowId".to_owned(), Value::String(id.clone())),
-            ("plainHash".to_owned(), Value::String(content_hash.clone())),
-            (
-                "merge".to_owned(),
+            entry("kind", Value::String("point".to_owned())),
+            entry("table", Value::String(table.clone())),
+            entry("rowId", Value::String(id.clone())),
+            entry("plainHash", Value::String(content_hash.clone())),
+            entry(
+                "merge",
                 Value::Array(merge.iter().map(encode_merge_read_witness).collect()),
             ),
         ]),
         BaseVersion::Range(range) => {
             let mut fields = BTreeMap::from([
-                ("kind".to_owned(), Value::String("range".to_owned())),
-                ("table".to_owned(), Value::String(range.table.clone())),
-                ("index".to_owned(), Value::String(range.index.clone())),
-                (
-                    "equality".to_owned(),
+                entry("kind", Value::String("range".to_owned())),
+                entry("table", Value::String(range.table.clone())),
+                entry("index", Value::String(range.index.clone())),
+                entry(
+                    "equality",
                     Value::Array(
                         range
                             .equality
@@ -325,8 +287,8 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
                             .collect::<RemoteResult<Vec<_>>>()?,
                     ),
                 ),
-                (
-                    "order".to_owned(),
+                entry(
+                    "order",
                     Value::String(
                         match range.order {
                             Order::Asc => "asc",
@@ -335,10 +297,7 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
                         .to_owned(),
                     ),
                 ),
-                (
-                    "membersHash".to_owned(),
-                    Value::String(range.members_hash.clone()),
-                ),
+                entry("membersHash", Value::String(range.members_hash.clone())),
             ]);
             if let Some(lower) = &range.lower {
                 fields.insert("lower".to_owned(), encode_bound(lower)?);
@@ -359,8 +318,8 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
 /// `{ field, epoch, cursor }`; an explicit null `cursor` is rejected.
 fn encode_merge_read_witness(witness: &MergeReadWitness) -> Value {
     let mut fields = BTreeMap::from([
-        ("field".to_owned(), Value::String(witness.field.clone())),
-        ("epoch".to_owned(), Value::Float64(witness.epoch as f64)),
+        entry("field", Value::String(witness.field.clone())),
+        entry("epoch", Value::Float64(witness.epoch as f64)),
     ]);
     if let Some(cursor) = &witness.cursor {
         fields.insert("cursor".to_owned(), Value::String(cursor.clone()));
@@ -370,8 +329,8 @@ fn encode_merge_read_witness(witness: &MergeReadWitness) -> Value {
 
 fn encode_read_equality(equality: &ReadEquality) -> RemoteResult<Value> {
     let mut fields = BTreeMap::from([
-        ("field".to_owned(), Value::String(equality.field.clone())),
-        ("value".to_owned(), json_to_convex(equality.value.clone())?),
+        entry("field", Value::String(equality.field.clone())),
+        entry("value", json_to_convex(equality.value.clone())?),
     ]);
     if equality.commit_ts {
         fields.insert("commitTs".to_owned(), Value::Boolean(true));
@@ -381,9 +340,9 @@ fn encode_read_equality(equality: &ReadEquality) -> RemoteResult<Value> {
 
 fn encode_bound(bound: &ReadBound) -> RemoteResult<Value> {
     let mut fields = BTreeMap::from([
-        ("value".to_owned(), json_to_convex(bound.value.clone())?),
-        ("field".to_owned(), Value::String(bound.field.clone())),
-        ("inclusive".to_owned(), Value::Boolean(bound.inclusive)),
+        entry("value", json_to_convex(bound.value.clone())?),
+        entry("field", Value::String(bound.field.clone())),
+        entry("inclusive", Value::Boolean(bound.inclusive)),
     ]);
     if bound.commit_ts {
         fields.insert("commitTs".to_owned(), Value::Boolean(true));
@@ -393,16 +352,13 @@ fn encode_bound(bound: &ReadBound) -> RemoteResult<Value> {
 
 fn encode_merge_effect(effect: &MergeEffect) -> RemoteResult<Value> {
     let fields = BTreeMap::from([
-        (
-            "effectId".to_owned(),
-            Value::String(effect.effect_id.clone()),
-        ),
-        ("actorId".to_owned(), Value::String(effect.actor_id.clone())),
-        ("table".to_owned(), Value::String(effect.table.clone())),
-        ("rowId".to_owned(), Value::String(effect.row_id.clone())),
-        ("field".to_owned(), Value::String(effect.field.clone())),
-        (
-            "kind".to_owned(),
+        entry("effectId", Value::String(effect.effect_id.clone())),
+        entry("actorId", Value::String(effect.actor_id.clone())),
+        entry("table", Value::String(effect.table.clone())),
+        entry("rowId", Value::String(effect.row_id.clone())),
+        entry("field", Value::String(effect.field.clone())),
+        entry(
+            "kind",
             Value::String(
                 match effect.kind {
                     MergeFieldKind::Text => "text",
@@ -413,9 +369,9 @@ fn encode_merge_effect(effect: &MergeEffect) -> RemoteResult<Value> {
                 .to_owned(),
             ),
         ),
-        ("payload".to_owned(), Value::Bytes(effect.payload.clone())),
-        ("hash".to_owned(), Value::String(effect.hash.clone())),
-        ("intent".to_owned(), json_to_convex(effect.intent.clone())?),
+        entry("payload", Value::Bytes(effect.payload.clone())),
+        entry("hash", Value::String(effect.hash.clone())),
+        entry("intent", json_to_convex(effect.intent.clone())?),
     ]);
     Ok(Value::Object(fields))
 }
