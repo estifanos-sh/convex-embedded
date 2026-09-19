@@ -67,12 +67,13 @@ impl<'a> Reader<'a> {
     /// Minimal LEB128. A redundant continuation byte is noncanonical rather than merely wasteful:
     /// two spellings of one length would be two spellings of one group. A canonically spelled
     /// value too wide for the field is a limit, not a malformed frame.
-    fn vu32(&mut self) -> Result<u32, WireError> {
-        self.0.vu32().map_err(|error| match error {
+    fn vu32(&mut self) -> Result<usize, WireError> {
+        let value = self.0.vu32().map_err(|error| match error {
             VarintError::Truncated => WireError::Truncated,
             VarintError::NonCanonical => WireError::NonCanonical,
             VarintError::Overflow => WireError::LimitExceeded,
-        })
+        })?;
+        usize::try_from(value).map_err(|_| WireError::LimitExceeded)
     }
 
     fn rest(&self) -> &'a [u8] {
@@ -170,7 +171,7 @@ fn check_scalar_offset(bytes: &[u8]) -> Result<(), WireError> {
 }
 
 fn read_string(reader: &mut Reader<'_>) -> Result<String, WireError> {
-    let length = reader.vu32()? as usize;
+    let length = reader.vu32()?;
     let bytes = reader.take(length)?;
     String::from_utf8(bytes.to_vec()).map_err(|_| WireError::NonCanonical)
 }
@@ -178,7 +179,7 @@ fn read_string(reader: &mut Reader<'_>) -> Result<String, WireError> {
 /// A nonempty, strictly ascending run of scalar identities. Strictness is what rejects a duplicate,
 /// and ascending by raw bytes is what gives one set of scalars exactly one encoding.
 fn read_scalar_ids(reader: &mut Reader<'_>) -> Result<Vec<String>, WireError> {
-    let count = reader.vu32()? as usize;
+    let count = reader.vu32()?;
     if count == 0 {
         return Err(WireError::NonCanonical);
     }
@@ -253,7 +254,7 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
             bits: hex(reader.take(8)?),
         }),
         0x06 => {
-            let length = reader.vu32()? as usize;
+            let length = reader.vu32()?;
             let bytes = reader.take(length)?;
             Ok(CanonicalValue::Bytes {
                 base64: base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -268,7 +269,7 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
             })
         }
         0x08 => {
-            let count = reader.vu32()? as usize;
+            let count = reader.vu32()?;
             if count > 8_192 {
                 return Err(WireError::LimitExceeded);
             }
@@ -279,7 +280,7 @@ fn read_value(reader: &mut Reader<'_>, depth: usize) -> Result<CanonicalValue, W
             Ok(CanonicalValue::Array { items })
         }
         0x09 => {
-            let count = reader.vu32()? as usize;
+            let count = reader.vu32()?;
             if count > 1_024 {
                 return Err(WireError::LimitExceeded);
             }
@@ -465,8 +466,8 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
     if bytes.len() < PRELUDE_BYTES {
         return Err(WireError::Truncated);
     }
-    let declared = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-    if declared != bytes.len() {
+    let declared = usize::try_from(u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]));
+    if declared != Ok(bytes.len()) {
         return Err(WireError::DeclaredLengthMismatch);
     }
 
@@ -479,8 +480,7 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
     // Every frame commits to the clock its author held, the empty clock included. The codec reads
     // the digest structurally; whether any clock digests to it is the engine's question, and the
     // all-zero bytes are simply a root no clock produces.
-    let root: [u8; 32] = bytes[36..68].try_into().expect("thirty-two prelude bytes");
-    let context_root = Some(root);
+    let context_root = Some(bytes[36..68].try_into().map_err(|_| WireError::Truncated)?);
     let operation_count = usize::from(u16::from_be_bytes([bytes[68], bytes[69]]));
     if operation_count == 0 {
         return Err(WireError::EmptyGroup);
@@ -510,7 +510,7 @@ pub fn decode_group(bytes: &[u8]) -> Result<Group, WireError> {
     }
     let mut context: Vec<crate::checkpoint::ActorClockLeaf> = Vec::with_capacity(leaf_count);
     for leaf in rest.as_chunks::<LEAF_BYTES>().0 {
-        let actor: [u8; 16] = leaf[..16].try_into().expect("sixteen actor bytes");
+        let actor: [u8; 16] = leaf[..16].try_into().map_err(|_| WireError::Truncated)?;
         if context
             .last()
             .is_some_and(|previous| previous.actor >= actor)
@@ -586,7 +586,6 @@ fn container_kind(tag: u8) -> Result<ContainerKind, WireError> {
     })
 }
 
-#[allow(clippy::too_many_lines)]
 fn read_addressed(
     reader: &mut Reader<'_>,
     id: &str,
@@ -654,6 +653,17 @@ fn read_addressed(
             container_id,
             element_id: operation_text(&read_identity(reader, OPERATION_ID_BYTES)?),
         },
+        _ => return read_text_or_tree(reader, id, container_id, tag),
+    })
+}
+
+fn read_text_or_tree(
+    reader: &mut Reader<'_>,
+    id: String,
+    container_id: String,
+    tag: u8,
+) -> Result<Operation, WireError> {
+    Ok(match tag {
         0x0a => {
             let after_scalar_id = read_optional_scalar(reader)?;
             let text = read_string(reader)?;

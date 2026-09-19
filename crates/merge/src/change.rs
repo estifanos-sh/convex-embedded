@@ -727,10 +727,6 @@ fn change_nullable<T>(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "exhaustive change-type payload matrix"
-)]
 pub fn encode_change_item(item: &ChangeItem, actors: &ChangeActors) -> Result<Vec<u8>, String> {
     macro_rules! common {
         ($change:expr, $tag:expr) => {
@@ -766,81 +762,91 @@ pub fn encode_change_item(item: &ChangeItem, actors: &ChangeActors) -> Result<Ve
     for owner in owners {
         change_address(owner, actors, &mut output)?;
     }
+    change_payload(item, actors, &mut output)?;
+    Ok(output)
+}
+
+/// The change-type payload that follows the shared prefix.
+fn change_payload(
+    item: &ChangeItem,
+    actors: &ChangeActors,
+    output: &mut Vec<u8>,
+) -> Result<(), String> {
     match item {
         ChangeItem::Reset(_) => {}
         ChangeItem::Register(change) => {
-            change_nullable(change.value.as_ref(), &mut output, |entry, output| {
+            change_nullable(change.value.as_ref(), output, |entry, output| {
                 output.extend_from_slice(&change_operation_id(actors, &entry.operation_id)?);
                 change_value(&entry.value, actors, 0, output)
             })?;
         }
-        ChangeItem::Count(change) => change_exact_count(&change.value, &mut output)?,
+        ChangeItem::Count(change) => change_exact_count(&change.value, output)?,
         ChangeItem::Set(change) => {
-            change_value(&change.value, actors, 0, &mut output)?;
+            change_value(&change.value, actors, 0, output)?;
             output.push(u8::from(change.present));
         }
         ChangeItem::Map(change) => {
-            change_string(&change.key, &mut output)?;
-            change_nullable(change.value.as_ref(), &mut output, |entry, output| {
+            change_string(&change.key, output)?;
+            change_nullable(change.value.as_ref(), output, |entry, output| {
                 change_string(&entry.key, output)?;
                 output.extend_from_slice(&change_operation_id(actors, &entry.operation_id)?);
                 change_value(&entry.value, actors, 0, output)
             })?;
         }
         ChangeItem::Sequence(change) => {
-            change_nullable(change.left.as_ref(), &mut output, |id, output| {
+            change_nullable(change.left.as_ref(), output, |id, output| {
                 output.extend_from_slice(&change_operation_id(actors, id)?);
                 Ok(())
             })?;
-            change_nullable(change.right.as_ref(), &mut output, |id, output| {
+            change_nullable(change.right.as_ref(), output, |id, output| {
                 output.extend_from_slice(&change_operation_id(actors, id)?);
                 Ok(())
             })?;
-            change_len(change.removed.len(), &mut output)?;
+            change_len(change.removed.len(), output)?;
             for id in &change.removed {
                 output.extend_from_slice(&change_operation_id(actors, id)?);
             }
-            change_len(change.values.len(), &mut output)?;
+            change_len(change.values.len(), output)?;
             for entry in &change.values {
                 output.extend_from_slice(&change_operation_id(actors, &entry.id)?);
                 output.extend_from_slice(&change_operation_id(actors, &entry.position_id)?);
-                change_value(&entry.value, actors, 0, &mut output)?;
+                change_value(&entry.value, actors, 0, output)?;
             }
         }
         ChangeItem::Text(change) => {
-            change_nullable(change.left.as_ref(), &mut output, |id, output| {
+            change_nullable(change.left.as_ref(), output, |id, output| {
                 output.extend_from_slice(&change_scalar_id(actors, id)?);
                 Ok(())
             })?;
-            change_nullable(change.right.as_ref(), &mut output, |id, output| {
+            change_nullable(change.right.as_ref(), output, |id, output| {
                 output.extend_from_slice(&change_scalar_id(actors, id)?);
                 Ok(())
             })?;
-            change_len(change.removed.len(), &mut output)?;
+            change_len(change.removed.len(), output)?;
             for id in &change.removed {
                 output.extend_from_slice(&change_scalar_id(actors, id)?);
             }
-            change_len(change.values.len(), &mut output)?;
+            change_len(change.values.len(), output)?;
             for run in &change.values {
                 if run.text.chars().count() != run.scalar_ids.len() {
                     return Err(
                         "a text run's scalar ids must match its Unicode scalar count".to_owned(),
                     );
                 }
-                change_string(&run.text, &mut output)?;
-                change_len(run.scalar_ids.len(), &mut output)?;
+                change_string(&run.text, output)?;
+                change_len(run.scalar_ids.len(), output)?;
                 for id in &run.scalar_ids {
                     output.extend_from_slice(&change_scalar_id(actors, id)?);
                 }
             }
         }
         ChangeItem::TextMark(change) => {
-            change_string(&change.key, &mut output)?;
-            change_len(change.scalar_ids.len(), &mut output)?;
+            change_string(&change.key, output)?;
+            change_len(change.scalar_ids.len(), output)?;
             for id in &change.scalar_ids {
                 output.extend_from_slice(&change_scalar_id(actors, id)?);
             }
-            change_nullable(change.value.as_ref(), &mut output, |entry, output| {
+            change_nullable(change.value.as_ref(), output, |entry, output| {
                 change_string(&entry.key, output)?;
                 output.extend_from_slice(&change_operation_id(actors, &entry.operation_id)?);
                 change_value(&entry.value, actors, 0, output)
@@ -857,15 +863,15 @@ pub fn encode_change_item(item: &ChangeItem, actors: &ChangeActors) -> Result<Ve
                 change_value(&entry.value, actors, 0, output)
             };
             output.extend_from_slice(&change_operation_id(actors, &change.node_id)?);
-            change_nullable(change.previous.as_ref(), &mut output, encode_entry)?;
-            change_nullable(change.value.as_ref(), &mut output, encode_entry)?;
+            change_nullable(change.previous.as_ref(), output, encode_entry)?;
+            change_nullable(change.value.as_ref(), output, encode_entry)?;
         }
         ChangeItem::Container(change) => output.push(match change.state {
             ContainerStateTag::Active => 0,
             ContainerStateTag::Dormant => 1,
         }),
     }
-    Ok(output)
+    Ok(())
 }
 
 pub fn measure_change_version(

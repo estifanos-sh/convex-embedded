@@ -156,7 +156,7 @@ impl<'a> Reader<'a> {
 
     /// Advances over `N` bytes and returns them as an array.
     pub fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
-        Some(self.take(N)?.try_into().expect("checked width"))
+        self.take(N)?.try_into().ok()
     }
 
     /// Advances over `domain` and reports whether the bytes there were exactly it.
