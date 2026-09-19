@@ -1,4 +1,4 @@
-import type { GenericDataModel, UserIdentity } from "convex/server";
+import type { UserIdentity } from "convex/server";
 import { convexToJson } from "convex/values";
 import type { Value } from "convex/values";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
@@ -10,9 +10,11 @@ import type {
   ScheduledJob,
 } from "../storage/types";
 import { callSafely } from "./call";
-import { decode, decodeError, encode, encodeError, equals } from "./codec";
+import { decode, decodeError, encode, encodeError, equals, record } from "./codec";
 import { namespaceStore } from "./components";
-import type { DatabaseReader } from "./database";
+import type { createWriter } from "./database";
+
+type Rows = ReturnType<typeof createWriter>["rows"];
 import { emitCommit } from "./emit";
 import type { Core } from "./core";
 import { authService, type QueryExecutor } from "./execute";
@@ -160,7 +162,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
       return await store.crdt.materialize.read(table, rowId, batch.crdtOps ?? []);
     };
     if (componentRevision === "create" && options.revisionReplay) {
-      await validateRevisionCreate(root.writer(core.scope).db, args);
+      await validateRevisionCreate(root.writer(core.scope).rows, args);
       const ordinal = options.revisionReplay.nextOrdinal;
       const checkpointOrdinal = options.revisionReplay.nextCheckpointOrdinal;
       const snapshots = await captureRevisionSnapshots(args);
@@ -192,7 +194,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
       tx !== undefined,
     );
     if (componentRevision === "create") {
-      await validateRevisionCreate(root.writer(core.scope).db, checked);
+      await validateRevisionCreate(root.writer(core.scope).rows, checked);
       const snapshots = await captureRevisionSnapshots(checked);
       return await run(
         embeddedComponentReference("rev/createLocal"),
@@ -219,7 +221,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
     }
     const displaced =
       componentRevision === "restore"
-        ? await revisionCurrent(root.writer(core.scope).db, checked)
+        ? await revisionCurrent(root.writer(core.scope).rows, checked)
         : undefined;
     if (componentRevision === "restore" && displaced !== undefined) {
       const target = (await query.run(embeddedComponentReference("rev/get"), checked, {
@@ -608,16 +610,13 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
   return { run };
 }
 
-async function validateRevisionCreate(
-  db: DatabaseReader<GenericDataModel>,
-  args: Record<string, unknown>,
-): Promise<void> {
-  const current = await revisionCurrent(db, args);
+async function validateRevisionCreate(rows: Rows, args: Record<string, unknown>): Promise<void> {
+  const current = await revisionCurrent(rows, args);
   const expected: RevisionRestoreExpectation = {
     table: String(args.table),
     rowId: String(args.rowId),
     deleted: args.deleted === true,
-    ...(args.deleted === true ? {} : { value: args.value as Record<string, unknown> }),
+    ...(args.deleted === true ? {} : { value: record(args.value) }),
   };
   if (
     current.deleted !== expected.deleted ||
@@ -628,12 +627,12 @@ async function validateRevisionCreate(
 }
 
 async function revisionCurrent(
-  db: DatabaseReader<GenericDataModel>,
+  rows: Rows,
   args: Record<string, unknown>,
 ): Promise<RevisionRestoreExpectation> {
   const table = String(args.table);
   const rowId = String(args.rowId);
-  const current = (await db.get(table as never, rowId as never)) as Record<string, unknown> | null;
+  const current = await rows.get(rowId);
   return current === null
     ? { table, rowId, deleted: true }
     : { table, rowId, deleted: false, value: documentValue(current) };

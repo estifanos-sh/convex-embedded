@@ -384,7 +384,7 @@ function cloneTreeInner(value: unknown): unknown {
   return markPendingTree(markNormalized(out), pending);
 }
 
-export function normalizeObject(value: Record<string, unknown>): Record<string, unknown> {
+export function normalizeObject(value: object): Record<string, unknown> {
   const out = record(normalizeCopy(value));
   if (!out) throw new Error("expected a Convex object");
   return out;

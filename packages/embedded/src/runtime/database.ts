@@ -26,7 +26,7 @@ import {
   omitHiddenFields,
   type DisclosureMap,
 } from "../schema/disclosure";
-import { cloneTree, equals } from "./codec";
+import { cloneTree, equals, record } from "./codec";
 import {
   assertFiniteDelta,
   assertIntentField,
@@ -40,7 +40,7 @@ import {
   validateTextSplice,
 } from "../schema/field";
 import type { GenericId as Id } from "convex/values";
-import { type Query, QueryBuilder, type QueryOverlay, type ReadTracker } from "./query";
+import { type Query, QueryBuilder, type QueryOverlay, type ReadTracker, typedDoc } from "./query";
 import { validateJson } from "./validate";
 import {
   assertNoSystemFieldConflict,
@@ -391,16 +391,9 @@ export function createReader<DM extends GenericDataModel>(
               ),
         );
         tracker?.authority?.readPoint(stored !== undefined && stored !== null, localId);
-        return (await completePointRead(
-          store,
-          def,
-          table,
-          localId,
-          stored,
-          tracker,
-          view,
-          disclosure,
-        )) as unknown as Doc<DM, T> | null;
+        return typedDoc<DM, T>(
+          await completePointRead(store, def, table, localId, stored, tracker, view, disclosure),
+        );
       };
       const owner = tableFromId(id);
       if (owner === table) return readPoint(id);
@@ -446,6 +439,12 @@ export function createWriter<DM extends GenericDataModel>(
   disclosure?: DisclosureMap,
 ): {
   db: DatabaseWriter<DM>;
+  /** The rows the handler-facing `db` types: what the runtime itself reads and writes. */
+  rows: {
+    get(id: string): Promise<RawDoc | null>;
+    patch(table: string, id: string, partial: Record<string, unknown>): Promise<void>;
+    delete(table: string, id: string): Promise<void>;
+  };
   crdtRestore(restore: CrdtRestore): void;
   revisionRestore(expectation: {
     table: string;
@@ -731,6 +730,109 @@ export function createWriter<DM extends GenericDataModel>(
     });
   }
 
+  const patchRow = async (
+    table: string,
+    id: string,
+    partial: Record<string, unknown>,
+  ): Promise<void> => {
+    if (tableFromId(id) !== table) throw new Error(`patch: id does not belong to table ${table}`);
+    const current = await read(id);
+    if (!current) throw new Error(`patch: document not found: ${id}`);
+    assertNoSystemFieldConflict("patch", partial, { creationTime: current._creationTime, id });
+    const def = tableDef(schema, table);
+    assertViewTable(def, view);
+    if (view === "device" && def.placement === "replicated") {
+      assertLocalFieldPatch(def, partial);
+      const local = new Set((def.localFields ?? []).map(({ field }) => field));
+      for (const [field, value] of Object.entries(partial)) {
+        if (!local.has(field)) continue;
+        const key = `${table}\u0000${id}\u0000${field}`;
+        if (value === undefined) {
+          if (localFieldWrites.get(key)?.pendingCommitTs === true) pendingCommitTsCount -= 1;
+          localFieldWrites.delete(key);
+          localFieldDeletes.set(key, { table, id, field });
+        } else {
+          localFieldDeletes.delete(key);
+          const pendingCommitTs = hasPendingCommitTs(value);
+          if (localFieldWrites.get(key)?.pendingCommitTs === true) pendingCommitTsCount -= 1;
+          if (pendingCommitTs) pendingCommitTsCount += 1;
+          localFieldWrites.set(key, {
+            table,
+            id,
+            field,
+            value: cloneTree(value),
+            ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
+          });
+        }
+      }
+      const next = { ...current, ...partial };
+      for (const [field, value] of Object.entries(partial)) {
+        if (value === undefined) delete next[field];
+      }
+      let views = deviceViewsByTable.get(table);
+      if (!views) deviceViewsByTable.set(table, (views = new Map()));
+      views.set(id, next);
+      return;
+    }
+    assertNoExplicitCrdtWrite(def, "patch", partial);
+    const merged = { ...current, ...partial };
+    const mergedData = dataOf(merged);
+    const previous = docWritesByTable.get(table)?.get(id);
+    if (!patchTouchesIndexedColumn(def, partial)) {
+      const fresh = freshIds.some((row) => row.table === table && row.id === id);
+      const previousCols =
+        previous && !previous.dataOnly && Array.isArray(previous.input.cols)
+          ? previous.input.cols
+          : undefined;
+      stage(def, id, mergedData, current._creationTime, {
+        cols: previousCols,
+        dataOnly: !fresh && !previousCols,
+      });
+      return;
+    }
+    const mergedCols = extractColEntries(def, mergedData);
+    stage(def, id, mergedData, current._creationTime, {
+      cols: mergedCols,
+      dataOnly: colsEqual(extractColEntries(def, current), mergedCols),
+    });
+  };
+
+  const deleteRow = async (table: string, id: string): Promise<void> => {
+    const def = tableDef(schema, table);
+    assertViewTable(def, view);
+    if (view === "device" && def.placement === "replicated") {
+      throw new Error(`Local functions cannot delete replicated table ${table}.`);
+    }
+    if (tableFromId(id) !== table) throw new Error(`delete: id does not belong to table ${table}`);
+    const current = await read(id);
+    if (!current) throw new Error(`delete: document not found: ${id}`);
+    const existingMapping = view === "replicated" ? await store.id.read(table, id) : undefined;
+    const convexId =
+      existingMapping?.mapping === "mapped" || existingMapping?.mapping === "deleted"
+        ? existingMapping.convexId
+        : undefined;
+    const restore = revisionRestores.get(`${table}\u0000${id}`);
+    const deletedWrite = docWritesByTable.get(table)?.get(id);
+    if (deletedWrite?.input.pendingCommitTs === true) pendingCommitTsCount -= 1;
+    docWritesByTable.get(table)?.delete(id);
+    tableDeletes(table).add(id);
+    for (let index = crdtOps.length - 1; index >= 0; index -= 1) {
+      const op = crdtOps[index]!;
+      if (op.table === table && op.id === id) crdtOps.splice(index, 1);
+    }
+    if (view === "replicated") {
+      idMappings.push({
+        table,
+        localId: id,
+        ...(convexId === undefined ? {} : { convexId }),
+        mapping: "deleted",
+        createdTime: existingMapping?.createdTime ?? current._creationTime,
+        updatedTime: store.clock.read(),
+      });
+    }
+    if (restore?.deleted) revisionRestores.delete(`${table}\u0000${id}`);
+  };
+
   const db: DatabaseWriter<DM> = {
     vars: { commitTs: commitTsPlaceholder },
     count: {
@@ -781,7 +883,7 @@ export function createWriter<DM extends GenericDataModel>(
       const { table, id: parsedId } = getArgs(tableOrId as string, maybeId as string | undefined);
       const owner = tableFromId(parsedId);
       if (owner === table) {
-        return (await read(parsedId, OBSERVED, true)) as unknown as Doc<DM, T> | null;
+        return typedDoc<DM, T>(await read(parsedId, OBSERVED, true));
       }
       if (owner !== undefined) {
         throw new Error(`get: id does not belong to table ${table}`);
@@ -851,80 +953,19 @@ export function createWriter<DM extends GenericDataModel>(
       idOrPartial: Id<T> | Partial<WithoutSystemFields<Doc<DM, T>>>,
       maybePartial?: Partial<WithoutSystemFields<Doc<DM, T>>>,
     ): Promise<void> {
-      const { table, id } = writeArgs(tableOrId as string, idOrPartial, maybePartial);
-      if (tableFromId(id) !== table) throw new Error(`patch: id does not belong to table ${table}`);
-      const current = await read(id);
-      if (!current) throw new Error(`patch: document not found: ${id}`);
-      const partial = (maybePartial ?? idOrPartial) as Record<string, unknown>;
-      assertNoSystemFieldConflict("patch", partial, { creationTime: current._creationTime, id });
-      const def = tableDef(schema, table);
-      assertViewTable(def, view);
-      if (view === "device" && def.placement === "replicated") {
-        assertLocalFieldPatch(def, partial);
-        const local = new Set((def.localFields ?? []).map(({ field }) => field));
-        for (const [field, value] of Object.entries(partial)) {
-          if (!local.has(field)) continue;
-          const key = `${table}\u0000${id}\u0000${field}`;
-          if (value === undefined) {
-            if (localFieldWrites.get(key)?.pendingCommitTs === true) pendingCommitTsCount -= 1;
-            localFieldWrites.delete(key);
-            localFieldDeletes.set(key, { table, id, field });
-          } else {
-            localFieldDeletes.delete(key);
-            const pendingCommitTs = hasPendingCommitTs(value);
-            if (localFieldWrites.get(key)?.pendingCommitTs === true) pendingCommitTsCount -= 1;
-            if (pendingCommitTs) pendingCommitTsCount += 1;
-            localFieldWrites.set(key, {
-              table,
-              id,
-              field,
-              value: cloneTree(value),
-              ...(pendingCommitTs ? { pendingCommitTs: true } : {}),
-            });
-          }
-        }
-        const next = { ...current, ...partial };
-        for (const [field, value] of Object.entries(partial)) {
-          if (value === undefined) delete next[field];
-        }
-        let views = deviceViewsByTable.get(table);
-        if (!views) deviceViewsByTable.set(table, (views = new Map()));
-        views.set(id, next);
-        return;
-      }
-      assertNoExplicitCrdtWrite(def, "patch", partial);
-      const merged = { ...current, ...partial };
-      const mergedData = dataOf(merged);
-      const previous = docWritesByTable.get(table)?.get(id);
-      if (!patchTouchesIndexedColumn(def, partial)) {
-        const fresh = freshIds.some((row) => row.table === table && row.id === id);
-        const previousCols =
-          previous && !previous.dataOnly && Array.isArray(previous.input.cols)
-            ? previous.input.cols
-            : undefined;
-        stage(def, id, mergedData, current._creationTime, {
-          cols: previousCols,
-          dataOnly: !fresh && !previousCols,
-        });
-        return;
-      }
-      const mergedCols = extractColEntries(def, mergedData);
-      stage(def, id, mergedData, current._creationTime, {
-        cols: mergedCols,
-        dataOnly: colsEqual(extractColEntries(def, current), mergedCols),
-      });
+      const { table, id, value } = writeArgs(tableOrId, idOrPartial, maybePartial);
+      await patchRow(table, id, value);
     },
     async replace<T extends TableNamesInDataModel<DM>>(
       tableOrId: T | Id<T>,
       idOrValue: Id<T> | WithoutSystemFields<Doc<DM, T>>,
       maybeValue?: WithoutSystemFields<Doc<DM, T>>,
     ): Promise<void> {
-      const { table, id } = writeArgs(tableOrId as string, idOrValue, maybeValue);
+      const { table, id, value } = writeArgs(tableOrId, idOrValue, maybeValue);
       if (tableFromId(id) !== table)
         throw new Error(`replace: id does not belong to table ${table}`);
       const current = await read(id);
       if (!current) throw new Error(`replace: document not found: ${id}`);
-      const value = (maybeValue ?? idOrValue) as Record<string, unknown>;
       assertNoSystemFieldConflict("replace", value, { creationTime: current._creationTime, id });
       const def = tableDef(schema, table);
       assertViewTable(def, view);
@@ -974,41 +1015,8 @@ export function createWriter<DM extends GenericDataModel>(
       tableOrId: TableNamesInDataModel<DM> | Id<TableNamesInDataModel<DM>>,
       maybeId?: Id<TableNamesInDataModel<DM>>,
     ): Promise<void> {
-      const { table, id } = getArgs(tableOrId as string, maybeId as string | undefined);
-      const def = tableDef(schema, table);
-      assertViewTable(def, view);
-      if (view === "device" && def.placement === "replicated") {
-        throw new Error(`Local functions cannot delete replicated table ${table}.`);
-      }
-      if (tableFromId(id) !== table)
-        throw new Error(`delete: id does not belong to table ${table}`);
-      const current = await read(id);
-      if (!current) throw new Error(`delete: document not found: ${id}`);
-      const existingMapping = view === "replicated" ? await store.id.read(table, id) : undefined;
-      const convexId =
-        existingMapping?.mapping === "mapped" || existingMapping?.mapping === "deleted"
-          ? existingMapping.convexId
-          : undefined;
-      const restore = revisionRestores.get(`${table}\u0000${id}`);
-      const deletedWrite = docWritesByTable.get(table)?.get(id);
-      if (deletedWrite?.input.pendingCommitTs === true) pendingCommitTsCount -= 1;
-      docWritesByTable.get(table)?.delete(id);
-      tableDeletes(table).add(id);
-      for (let index = crdtOps.length - 1; index >= 0; index -= 1) {
-        const op = crdtOps[index]!;
-        if (op.table === table && op.id === id) crdtOps.splice(index, 1);
-      }
-      if (view === "replicated") {
-        idMappings.push({
-          table,
-          localId: id,
-          ...(convexId === undefined ? {} : { convexId }),
-          mapping: "deleted",
-          createdTime: existingMapping?.createdTime ?? current._creationTime,
-          updatedTime: store.clock.read(),
-        });
-      }
-      if (restore?.deleted) revisionRestores.delete(`${table}\u0000${id}`);
+      const { table, id } = getArgs(tableOrId, maybeId);
+      await deleteRow(table, id);
     },
   };
 
@@ -1156,6 +1164,7 @@ export function createWriter<DM extends GenericDataModel>(
 
   return {
     db,
+    rows: { get: (id) => read(id), patch: patchRow, delete: deleteRow },
     crdtRestore: (crdtRestore) => crdtRestores.push(crdtRestore),
     revisionRestore,
     restoreDocument,
@@ -1209,13 +1218,13 @@ function withValueAtPath(
   next: unknown,
 ): Record<string, unknown> {
   const segments = field.split(".");
-  const root = cloneTree(value) as Record<string, unknown>;
+  const root = cloneTree(value);
   let cursor = root;
   for (const segment of segments.slice(0, -1)) {
-    const child = cursor[segment];
-    const object = typeof child === "object" && child !== null ? child : {};
-    cursor[segment] = cloneTree(object) as Record<string, unknown>;
-    cursor = cursor[segment] as Record<string, unknown>;
+    const child = record(cursor[segment]) ?? {};
+    const next = cloneTree(child);
+    cursor[segment] = next;
+    cursor = next;
   }
   cursor[segments.at(-1)!] = cloneTree(next);
   return root;
@@ -1255,13 +1264,16 @@ function getArgs(tableOrId: string, maybeId?: string): { table: string; id: stri
   return { table: tableFromId(tableOrId) ?? "", id: tableOrId };
 }
 
-function writeArgs(
+function writeArgs<V extends Record<string, unknown>>(
   tableOrId: string,
-  idOrValue: unknown,
-  maybeValue: unknown,
-): { table: string; id: string } {
-  if (maybeValue !== undefined) return { table: tableOrId, id: idOrValue as string };
-  return { table: tableFromId(tableOrId) ?? "", id: tableOrId };
+  idOrValue: string | V,
+  maybeValue: V | undefined,
+): { table: string; id: string; value: V } {
+  if (typeof idOrValue === "string") {
+    if (maybeValue === undefined) throw new Error("A table write needs the document value.");
+    return { table: tableOrId, id: idOrValue, value: maybeValue };
+  }
+  return { table: tableFromId(tableOrId) ?? "", id: tableOrId, value: idOrValue };
 }
 
 function systemReader<DM extends GenericDataModel>(
@@ -1281,13 +1293,13 @@ function systemReader<DM extends GenericDataModel>(
       }
       const metadata = await store.file.read(id);
       if (!metadata) return null;
-      return {
+      return typedDoc<DM, T>({
         _id: metadata.storageId,
         _creationTime: metadata.createdTime,
         contentType: metadata.contentType,
         sha256: metadata.sha256,
         size: metadata.size,
-      } as unknown as Doc<DM, T>;
+      });
     },
     normalizeId<T extends TableNamesInDataModel<DM>>(table: T, id: string): Id<T> | null {
       return table === "_storage" && tableFromId(id) === table ? (id as Id<T>) : null;

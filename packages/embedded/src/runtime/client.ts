@@ -1,7 +1,6 @@
 import { convexToJson, type Value } from "convex/values";
-import { getFunctionName } from "convex/server";
+import { makeFunctionReference } from "convex/server";
 import type {
-  FunctionArgs,
   FunctionReference,
   FunctionReturnType,
   OptionalRestArgs,
@@ -9,6 +8,8 @@ import type {
 } from "convex/server";
 import { ConvexClient, type AuthTokenFetcher } from "convex/browser";
 import { equals, freezeNormalizedTree, normalizeObject } from "./codec";
+import type { FunctionReference as RuntimeReference } from "./functions";
+import { functionName } from "./service";
 import {
   createRunner,
   LOCAL_UNCONFIGURED_ERROR,
@@ -315,6 +316,10 @@ interface QueryState<T = unknown> {
 }
 
 type FunctionKind = "query" | "mutation" | "action";
+type LocalFunction =
+  | LocalQuery<"public", any, any>
+  | LocalMutation<"public", any, any>
+  | LocalSetupAction;
 type LocalRoute = Extract<RunnerRoute, { execution: "local" }>;
 
 /**
@@ -456,6 +461,10 @@ export class EmbeddedClient {
   open(): Promise<void>;
   open<Setup extends LocalSetupAction>(setup: ValidLocalSetup<Setup>): Promise<void>;
   open(setup?: LocalSetupAction): Promise<void> {
+    return this.start(setup);
+  }
+
+  private start(setup: LocalSetupAction | undefined): Promise<void> {
     if (this.closed) return Promise.reject(new EmbeddedClosedError());
     if (this.opened) {
       if (this.openIdentity !== setupIdentity(setup)) {
@@ -581,10 +590,15 @@ export class EmbeddedClient {
   ): Promise<unknown> {
     const runner = await this.runner();
     const reference = toReference(query, runner.local.configured);
+    const name = functionName(reference);
     const normalized = toArgs(args[0]);
-    return await this.record("query", getFunctionName(reference), normalized, async () => {
-      const route = await this.route(runner, reference, normalized, "query");
-      if (route.execution === "hosted") return this.runHosted("query", reference, route.args);
+    return await this.record("query", name, normalized, async () => {
+      const route = await this.route(runner, name, normalized, "query");
+      if (route.execution === "hosted") {
+        return this.runHosted((client) =>
+          client.query(makeFunctionReference<"query">(name), route.args),
+        );
+      }
       return runner.query(reference, normalized, { auth: await this.currentAuth() });
     });
   }
@@ -612,15 +626,21 @@ export class EmbeddedClient {
   ): Promise<unknown> {
     const runner = await this.runner();
     const reference = toReference(mutation, runner.local.configured);
+    const name = functionName(reference);
     const normalized = toArgs(args[0]);
     let timing: RunMutationTiming | undefined;
     return await this.record(
       "mutation",
-      getFunctionName(reference),
+      name,
       normalized,
       async (observed) => {
-        const route = await this.route(runner, reference, normalized, "mutation");
-        if (route.execution === "hosted") return this.runHosted("mutation", reference, route.args);
+        const route = await this.route(runner, name, normalized, "mutation");
+        if (route.execution === "hosted") {
+          return this.runHosted(
+            (client) => client.mutation(makeFunctionReference<"mutation">(name), route.args),
+            "mutation",
+          );
+        }
         const options: RunMutationOptions = { auth: await this.currentAuth() };
         if (observed) {
           options.onTiming = (value) => {
@@ -630,7 +650,7 @@ export class EmbeddedClient {
         if (route.placement === "replicated") {
           options.mutationIsFresh = true;
           options.mutationId = `${this.runnerId}:${this.nextMutationId++}`;
-          options.pushCall = { fn: getFunctionName(reference), rngSeed: randomId("rng") };
+          options.pushCall = { fn: name, rngSeed: randomId("rng") };
         }
         return runner.mutation(reference, normalized, options);
       },
@@ -649,19 +669,27 @@ export class EmbeddedClient {
    * @returns The action's result.
    * @throws {@link EmbeddedOfflineError} when no hosted deployment is available.
    */
-  async action<Action extends FunctionReference<"action">>(
+  action<Action extends FunctionReference<"action">>(
     action: Action,
     ...args: OptionalRestArgs<Action>
-  ): Promise<FunctionReturnType<Action>> {
+  ): Promise<FunctionReturnType<Action>>;
+  async action(
+    action: FunctionReference<"action">,
+    ...args: [Record<string, Value>?]
+  ): Promise<unknown> {
     const runner = await this.runner();
+    const name = functionName(action);
     const normalized = toArgs(args[0]);
-    return (await this.record("action", getFunctionName(action), normalized, async () => {
-      const route = await this.route(runner, action, normalized, "action");
+    return await this.record("action", name, normalized, async () => {
+      const route = await this.route(runner, name, normalized, "action");
       if (route.execution !== "hosted") {
         throw new Error("Actions must resolve to hosted execution.");
       }
-      return this.runHosted("action", action, route.args);
-    })) as FunctionReturnType<Action>;
+      return this.runHosted(
+        (client) => client.action(makeFunctionReference<"action">(name), route.args),
+        "action",
+      );
+    });
   }
 
   protected async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
@@ -794,8 +822,7 @@ export class EmbeddedClient {
       this.setReplication(
         this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
       );
-      if (setup === undefined) await this.open();
-      else await this.open(setup as never);
+      await this.start(setup);
     })().finally(() => {
       this.resetStorePromise = undefined;
     });
@@ -821,9 +848,13 @@ export class EmbeddedClient {
   }
 
   private async runDevtoolsFunction(input: DevtoolsRunFunctionInput): Promise<unknown> {
-    if (input.kind === "query") return this.query(input.path as never, input.args as never);
-    if (input.kind === "mutation") return this.mutation(input.path as never, input.args as never);
-    return this.action(input.path as never, input.args as never);
+    if (input.kind === "query") {
+      return this.query(makeFunctionReference<"query">(input.path), input.args);
+    }
+    if (input.kind === "mutation") {
+      return this.mutation(makeFunctionReference<"mutation">(input.path), input.args);
+    }
+    return this.action(makeFunctionReference<"action">(input.path), input.args);
   }
 
   protected async __pullRemoteOnce(): Promise<RemoteTick | undefined> {
@@ -1063,13 +1094,13 @@ export class EmbeddedClient {
       const { runner } = await this.state;
       if (!live()) return;
       const reference = toReference(query, runner.local.configured);
-      state.name = getFunctionName(reference);
-      const route = await this.route(runner, reference, args, "query");
+      state.name = functionName(reference);
+      const route = await this.route(runner, state.name, args, "query");
       if (!live()) return;
       if (route.execution === "hosted") {
         state.stop = this.requireHostedClient().onUpdate(
-          reference,
-          route.args as FunctionArgs<FunctionReference<"query">>,
+          makeFunctionReference<"query">(state.name),
+          route.args,
           (value) => publish(value, undefined),
           (error) => publish(undefined, error),
         );
@@ -1345,11 +1376,11 @@ export class EmbeddedClient {
   // a blocked hosted route waits for the remote pull that can unblock it.
   private async route(
     runner: Runner,
-    ref: FunctionReference<FunctionKind>,
+    name: string,
     args: Record<string, unknown>,
     kind: FunctionKind,
   ): Promise<Exclude<RunnerRoute, { execution: "blocked" }>> {
-    const key = `${kind}:${getFunctionName(ref)}`;
+    const key = `${kind}:${name}`;
     const cached = this.localRoutes.get(key);
     if (cached) return cached;
     const deadline = getTimerTime() + (this.hosted?.operationTimeoutMs ?? 30_000);
@@ -1362,7 +1393,7 @@ export class EmbeddedClient {
         if (event.type === "data" && event.source === "remote") wake?.();
       });
       try {
-        const route = await runner.route(ref, args, kind);
+        const route = await runner.route(name, args, kind);
         if (route.execution === "local") this.localRoutes.set(key, route);
         if (route.execution !== "blocked") return route;
         if (!this.hosted) throw new EmbeddedOfflineError();
@@ -1383,24 +1414,18 @@ export class EmbeddedClient {
     }
   }
 
+  // A hosted write that never settled is indeterminate: the deployment may have committed it.
   private async runHosted(
-    kind: FunctionKind,
-    ref: FunctionReference<FunctionKind>,
-    args: Record<string, unknown>,
+    run: (client: ConvexClient) => Promise<unknown>,
+    write?: "mutation" | "action",
   ): Promise<unknown> {
     const client = this.requireHostedClient();
     try {
-      const operation =
-        kind === "query"
-          ? client.query(ref as never, args as never)
-          : kind === "mutation"
-            ? client.mutation(ref as never, args as never)
-            : client.action(ref as never, args as never);
-      return await hostedOperation(operation, this.hosted?.operationTimeoutMs);
+      return await hostedOperation(run(client), this.hosted?.operationTimeoutMs);
     } catch (error) {
-      if (kind === "query" || !(error instanceof HostedTransportError)) throw error;
+      if (write === undefined || !(error instanceof HostedTransportError)) throw error;
       throw new EmbeddedHostedWriteIndeterminateError(
-        `Hosted ${kind} did not return a definitive result: ${errorMessage(error)}`,
+        `Hosted ${write} did not return a definitive result: ${errorMessage(error)}`,
         { cause: error },
       );
     }
@@ -1546,14 +1571,14 @@ function remoteTickEvent(tick: RemoteTick): EmbeddedRemoteEvent {
   };
 }
 
-function toArgs(args: unknown): Record<string, unknown> {
-  const normalized = normalizeObject((args ?? {}) as Record<string, unknown>);
+function toArgs(args: Record<string, Value> | undefined): Record<string, unknown> {
+  const normalized = normalizeObject(args ?? {});
   freezeNormalizedTree(normalized);
   return normalized;
 }
 
-function referenceKey(ref: unknown): string {
-  if (!isLocalFunction(ref)) return getFunctionName(ref as FunctionReference<any>);
+function referenceKey(ref: FunctionReference<FunctionKind> | LocalFunction): string {
+  if (!isLocalFunction(ref)) return functionName(ref);
   const name = localReferenceName(ref);
   if (name !== undefined) return name;
   let key = localWatchKeys.get(ref as object);
@@ -1568,8 +1593,11 @@ function referenceKey(ref: unknown): string {
 const localWatchKeys = new WeakMap<object, string>();
 let nextLocalWatchKey = 0;
 
-function toReference(ref: unknown, localConfigured: boolean): FunctionReference<any> {
-  if (!isLocalFunction(ref)) return ref as FunctionReference<any>;
+function toReference(
+  ref: FunctionReference<FunctionKind> | LocalFunction,
+  localConfigured: boolean,
+): RuntimeReference {
+  if (!isLocalFunction(ref)) return ref;
   const name = localReferenceName(ref);
   if (name === undefined) {
     throw new Error(
@@ -1578,7 +1606,7 @@ function toReference(ref: unknown, localConfigured: boolean): FunctionReference<
         : LOCAL_UNCONFIGURED_ERROR,
     );
   }
-  return name as unknown as FunctionReference<any>;
+  return name;
 }
 
 function setupIdentity(setup: LocalSetupAction | undefined): string {
@@ -1586,14 +1614,17 @@ function setupIdentity(setup: LocalSetupAction | undefined): string {
   if (!isLocalFunction(setup) || setup.kind !== "action" || setup.visibility !== "internal") {
     throw new TypeError("client.open() accepts only a stamped internal local action.");
   }
-  const definition = setup as unknown as { args?: unknown; returns?: { kind?: unknown } };
+  const definition: Record<string, unknown> = setup;
   const args = definition.args;
   const empty =
     typeof args === "object" &&
     args !== null &&
     !Array.isArray(args) &&
     Object.keys(args).length === 0;
-  if (!empty || definition.returns?.kind !== "null") {
+  const returns = definition.returns;
+  const returnsNull =
+    typeof returns === "object" && returns !== null && "kind" in returns && returns.kind === "null";
+  if (!empty || !returnsNull) {
     throw new TypeError(
       "client.open() setup must declare empty arguments and a null return validator.",
     );

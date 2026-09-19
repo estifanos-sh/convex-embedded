@@ -11,7 +11,7 @@ import type {
 import { errorMessage } from "../lib/error";
 import { decodeFrame } from "../merge/frame";
 import { hex } from "../merge/identity";
-import { normalizeCopy } from "./codec";
+import { normalizeObject } from "./codec";
 import { createWriter } from "./database";
 import { Change } from "./change";
 import type { Core } from "./core";
@@ -281,7 +281,7 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
       return {
         cursor: page.cursor,
         isDone: page.cursor === null,
-        rows: page.docs.map((doc) => normalizeCopy(doc) as Record<string, unknown>),
+        rows: page.docs.map((doc) => normalizeObject(doc)),
         table,
       };
     }
@@ -294,7 +294,7 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
           : table === "_pending_uploads"
             ? snapshot.storage.uploads
             : table === "_scheduled_jobs"
-              ? snapshot.scheduler.jobs.map((job) => normalizeCopy(job) as Record<string, unknown>)
+              ? snapshot.scheduler.jobs.map((job) => normalizeObject(job))
               : undefined;
     if (!rows) throw new Error(`unknown table: ${table}`);
     return pageRows(table, rows, cursor, pageSize);
@@ -316,7 +316,7 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
       undefined,
       rootScope.schema.get(table)?.placement === "device" ? "device" : "replicated",
     );
-    await root.db.patch(table as never, id as never, normalizeCopy(fields) as never);
+    await root.rows.patch(table, id, normalizeObject(fields));
     await commitDirectWrite(table, root.toBatch());
   }
 
@@ -337,8 +337,8 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
       undefined,
       rootScope.schema.get(table)?.placement === "device" ? "device" : "replicated",
     );
-    if ((await root.db.get(table as never, id as never)) === null) return;
-    await root.db.delete(table as never, id as never);
+    if ((await root.rows.get(id)) === null) return;
+    await root.rows.delete(table, id);
     await commitDirectWrite(table, root.toBatch());
   }
 
@@ -392,13 +392,11 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
     const mapped = appTables.filter((def) => def.placement === "replicated").map((def) => def.name);
     for (const table of [...mapped, "_storage"]) {
       for (const mapping of await service.id.page.read(table)) {
-        idMappings.push(normalizeCopy(mapping) as Record<string, unknown>);
+        idMappings.push(normalizeObject(mapping));
       }
     }
     const uploads = service.upload
-      ? (await service.upload.read()).map(
-          (upload) => normalizeCopy(upload) as Record<string, unknown>,
-        )
+      ? (await service.upload.read()).map((upload) => normalizeObject(upload))
       : [];
     const dirtyHeads = service.dirtyHeadsDebugRead ? await service.dirtyHeadsDebugRead() : [];
     const projections: Record<string, unknown>[] = [];
@@ -406,7 +404,7 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
       for (const mapping of idMappings) {
         if (typeof mapping.table !== "string" || typeof mapping.localId !== "string") continue;
         const projection = await service.remoteDocDebugRead(mapping.table, mapping.localId);
-        if (projection) projections.push(normalizeCopy(projection) as Record<string, unknown>);
+        if (projection) projections.push(normalizeObject(projection));
       }
     }
     const storageIds = new Set<string>();
@@ -422,7 +420,7 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
     if (service.file) {
       for (const storageId of storageIds) {
         const metadata = await service.file.read(storageId);
-        if (metadata) files.push(normalizeCopy(metadata) as Record<string, unknown>);
+        if (metadata) files.push(normalizeObject(metadata));
       }
     }
     return { dirtyHeads, files, idMappings, projections, uploads };

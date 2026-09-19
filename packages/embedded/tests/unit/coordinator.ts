@@ -247,6 +247,13 @@ describe("browser deployment coordination", () => {
         stops: new Map(),
         store: {
           close: async () => closed.push("store"),
+          leader: {
+            fence: {
+              write: async () => {
+                throw new Error("This storage binding does not support durable leader fencing.");
+              },
+            },
+          },
           remote: { close: async () => closed.push("remote") },
         },
       }),

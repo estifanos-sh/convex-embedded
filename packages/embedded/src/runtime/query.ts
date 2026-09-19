@@ -324,17 +324,20 @@ export class QueryBuilder<
   }
 
   async collect(): Promise<Doc<DM, T>[]> {
-    const query = this.consumeForUse();
-    const overlay = query.activeOverlay();
-    const bounds = query.buildBounds();
-    if (query.canUseDirectStorage(bounds, overlay)) {
-      return (await query.collectDirect(bounds, query.limitCount)) as unknown as Doc<DM, T>[];
-    }
+    return typed<DM, T>(await this.consumeForUse().rows());
+  }
+
+  // Every stored row passed schema validation on write, so a raw row is the table's document.
+  private async rows(): Promise<RawDoc[]> {
+    const overlay = this.activeOverlay();
+    const bounds = this.buildBounds();
+    if (this.canUseDirectStorage(bounds, overlay))
+      return this.collectDirect(bounds, this.limitCount);
     const docs: RawDoc[] = [];
-    for await (const batch of query.batches(undefined, undefined, overlay, bounds)) {
+    for await (const batch of this.batches(undefined, undefined, overlay, bounds)) {
       for (const doc of batch) docs.push(doc);
     }
-    return docs as unknown as Doc<DM, T>[];
+    return docs;
   }
 
   async count(): Promise<number> {
@@ -361,25 +364,18 @@ export class QueryBuilder<
   }
 
   async first(): Promise<Doc<DM, T> | null> {
-    const query = this.consumeForUse().withPlan({ limit: 1 });
-    const overlay = query.activeOverlay();
-    const bounds = query.buildBounds();
-    if (query.canUseDirectStorage(bounds, overlay)) {
-      return ((await query.collectDirect(bounds, 1))[0] as unknown as Doc<DM, T>) ?? null;
-    }
-    return ((await query.collect())[0] as Doc<DM, T>) ?? null;
+    const [first] = typed<DM, T>(await this.consumeForUse().withPlan({ limit: 1 }).rows());
+    return first ?? null;
   }
 
   async unique(): Promise<Doc<DM, T> | null> {
-    const rows = await this.take(2);
-    if (rows.length > 1) {
-      const firstId = rows[0]!._id as string;
-      const secondId = rows[1]!._id as string;
+    const [first, second] = await this.take(2);
+    if (second !== undefined) {
       throw new Error(
-        `unique() query returned more than one result from table ${this.def.name}:\n [${firstId}, ${secondId}, ...]`,
+        `unique() query returned more than one result from table ${this.def.name}:\n [${first?._id}, ${second._id}, ...]`,
       );
     }
-    return rows[0] ?? null;
+    return first ?? null;
   }
 
   limit(n: number): OrderedQuery<DM, T> {
@@ -433,7 +429,7 @@ export class QueryBuilder<
       return {
         continueCursor: options.endCursor ?? PAGE_CURSOR_END,
         isDone: end === END && exhausted,
-        page: page as unknown as Doc<DM, T>[],
+        page: typed<DM, T>(page),
         pageStatus: null,
         splitCursor: null,
       };
@@ -444,7 +440,7 @@ export class QueryBuilder<
           ? PAGE_CURSOR_END
           : encodePageCursor(lastKey, orderFields),
       isDone: exhausted,
-      page: page as unknown as Doc<DM, T>[],
+      page: typed<DM, T>(page),
       pageStatus: null,
       splitCursor: null,
     };
@@ -1106,6 +1102,20 @@ function createFilterBuilder<
     },
   };
   return builder as unknown as ConvexFilterBuilder<NamedTableInfo<DM, T>>;
+}
+
+// The one place a stored row becomes the table's typed document: rows passed schema validation
+// on write, and the schema is what the data model was generated from.
+export function typed<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>>(
+  docs: readonly RawDoc[],
+): Doc<DM, T>[] {
+  return docs as unknown as Doc<DM, T>[];
+}
+
+export function typedDoc<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>>(
+  doc: RawDoc | null,
+): Doc<DM, T> | null {
+  return typed<DM, T>(doc === null ? [] : [doc])[0] ?? null;
 }
 
 function expr<T>(evalFn: (doc: RawDoc) => T): RuntimeExpression<T> {

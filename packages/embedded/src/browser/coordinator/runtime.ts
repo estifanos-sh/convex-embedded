@@ -6,7 +6,6 @@ import {
   serializeError,
   WorkerCommand,
   WorkerEvent,
-  type WorkerCommandCode,
   type WorkerRequest,
   type WorkerResponse,
 } from "../protocol";
@@ -141,124 +140,6 @@ type RuntimeRequest = Exclude<
   >
 >;
 
-type LocalRequestHandler<T extends WorkerRequest = WorkerRequest> = (
-  runtime: FunctionalCoordinatorRuntime,
-  request: T,
-) => void;
-
-type ControlHandler<T extends ControlMessage = ControlMessage> = (
-  runtime: FunctionalCoordinatorRuntime,
-  message: T,
-) => void;
-
-type PeerHandler<T extends PeerMessage = PeerMessage> = (
-  runtime: FunctionalCoordinatorRuntime,
-  message: T,
-) => void;
-
-const localRequestHandlers = new Map<WorkerCommandCode, LocalRequestHandler>([
-  [WorkerCommand.Close, (runtime, request) => runtime.handleClose(request as never)],
-  [
-    WorkerCommand.StorageOwnerWrite,
-    (runtime, request) => runtime.handleStorageOwnerWrite(request as never),
-  ],
-  [
-    WorkerCommand.Init,
-    (runtime, request) =>
-      runtime.postLocal({
-        error: serializeError(new Error("Convex embedded worker is already initialized.")),
-        id: request.id,
-        op: WorkerEvent.Result,
-      }),
-  ],
-  [
-    WorkerCommand.AuthTokenResult,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [WorkerCommand.Mutation, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
-  [WorkerCommand.Action, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
-  [WorkerCommand.Query, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
-  [WorkerCommand.DocRead, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
-  [
-    WorkerCommand.CrdtFieldHasPending,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [
-    WorkerCommand.CrdtFieldManifestRead,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [
-    WorkerCommand.CrdtFieldMaterializedRead,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [
-    WorkerCommand.CrdtFieldRefusalCount,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [
-    WorkerCommand.CrdtFieldRefusalGet,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [
-    WorkerCommand.CrdtFieldRefusalList,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [
-    WorkerCommand.CrdtFieldChangeList,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [
-    WorkerCommand.CrdtFieldRefusalRemove,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [
-    WorkerCommand.CrdtFieldVisibilityEncode,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [
-    WorkerCommand.CrdtFieldAuthorExecute,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [WorkerCommand.Route, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
-  [
-    WorkerCommand.IdentityRead,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [
-    WorkerCommand.IdentityWrite,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [
-    WorkerCommand.RemoteIdentityRead,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [
-    WorkerCommand.RemoteNetworkWrite,
-    (runtime, request) => runtime.handleRuntimeRequest(request as never),
-  ],
-  [WorkerCommand.Upload, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
-  [WorkerCommand.Devtools, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
-  [WorkerCommand.WatchStart, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
-  [WorkerCommand.WatchStop, (runtime, request) => runtime.handleRuntimeRequest(request as never)],
-]);
-
-const controlHandlers = new Map<number, ControlHandler>([
-  [ControlOp.SeekLeader, (runtime, message) => runtime.handleSeekLeader(message as never)],
-  [
-    ControlOp.BroadcastLeader,
-    (runtime, message) => runtime.handleBroadcastLeader(message as never),
-  ],
-]);
-
-const peerHandlers = new Map<number, PeerHandler>([
-  [PeerOp.Attach, (runtime, message) => runtime.handleAttach(message as never)],
-  [PeerOp.Attached, (runtime, message) => runtime.handleAttached(message as never)],
-  [PeerOp.Rejected, (runtime, message) => runtime.handleRejected(message as never)],
-  [PeerOp.Request, (runtime, message) => runtime.handlePeerRequest(message as never)],
-  [PeerOp.RequestAck, (runtime, message) => runtime.handleRequestAck(message as never)],
-  [PeerOp.Response, (runtime, message) => runtime.handlePeerResponse(message as never)],
-]);
-
 export function createConvexEmbeddedCoordinatedWorkerFromMessage(): void {
   const state = workerCoordinatorState();
   workerGlobal().onmessage = (event) => {
@@ -390,7 +271,20 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
   }
 
   handle(request: WorkerRequest): void {
-    localRequestHandlers.get(request.op)?.(this, request as never);
+    switch (request.op) {
+      case WorkerCommand.Close:
+        return this.handleClose(request);
+      case WorkerCommand.StorageOwnerWrite:
+        return this.handleStorageOwnerWrite(request);
+      case WorkerCommand.Init:
+        return this.postLocal({
+          error: serializeError(new Error("Convex embedded worker is already initialized.")),
+          id: request.id,
+          op: WorkerEvent.Result,
+        });
+      default:
+        return this.handleRuntimeRequest(request);
+    }
   }
 
   async close(): Promise<void> {
@@ -855,16 +749,8 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     }
   }
 
-  private async writeLeaderFence(runtime: import("../runtime").WorkerState): Promise<string> {
-    const allocator = (
-      runtime.store as unknown as {
-        leader?: { fence?: { write?: () => Promise<string> } };
-      }
-    ).leader?.fence;
-    if (!allocator?.write) {
-      throw new Error("This browser storage binding does not support durable leader fencing.");
-    }
-    const fence = canonicalFence(await allocator.write());
+  private async writeLeaderFence(runtime: WorkerState): Promise<string> {
+    const fence = canonicalFence(await runtime.store.leader.fence.write());
     if (fence === undefined) {
       throw new Error("Browser storage returned a non-canonical durable leader fence.");
     }
@@ -1142,7 +1028,12 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
       }
       return;
     }
-    controlHandlers.get(message.op)?.(this, message as never);
+    switch (message.op) {
+      case ControlOp.SeekLeader:
+        return this.handleSeekLeader(message);
+      case ControlOp.BroadcastLeader:
+        return this.handleBroadcastLeader(message);
+    }
   };
 
   private readonly onPeerMessage = (frame: unknown): void => {
@@ -1158,7 +1049,20 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
       }
       return;
     }
-    peerHandlers.get(message.op)?.(this, message as never);
+    switch (message.op) {
+      case PeerOp.Attach:
+        return this.handleAttach(message);
+      case PeerOp.Attached:
+        return this.handleAttached(message);
+      case PeerOp.Rejected:
+        return this.handleRejected(message);
+      case PeerOp.Request:
+        return this.handlePeerRequest(message);
+      case PeerOp.RequestAck:
+        return this.handleRequestAck(message);
+      case PeerOp.Response:
+        return this.handlePeerResponse(message);
+    }
   };
 }
 
