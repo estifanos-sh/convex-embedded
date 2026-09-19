@@ -3069,15 +3069,15 @@ fn js_remote_tick(tick: remote::RemoteTick) -> JsRemoteTick {
         sent: saturating_u32(tick.sent),
         store_jobs: saturating_u32(tick.store_jobs),
         store_writes: saturating_u32(tick.store_writes),
-        store_wait_ms: tick.store_wait_ms as f64,
-        turn_ms: tick.turn_ms as f64,
-        push_hosted_ms_max: tick.push_hosted_ms_max as f64,
-        receive_ms: tick.receive_ms as f64,
-        settle_ms: tick.settle_ms as f64,
-        dispatch_ms: tick.dispatch_ms as f64,
-        plan_ms: tick.plan_ms as f64,
-        page_write_ms: tick.page_write_ms as f64,
-        hosted_wait_ms: tick.hosted_wait_ms as f64,
+        store_wait_ms: js_ms(tick.store_wait_ms),
+        turn_ms: js_ms(tick.turn_ms),
+        push_hosted_ms_max: js_ms(tick.push_hosted_ms_max),
+        receive_ms: js_ms(tick.receive_ms),
+        settle_ms: js_ms(tick.settle_ms),
+        dispatch_ms: js_ms(tick.dispatch_ms),
+        plan_ms: js_ms(tick.plan_ms),
+        page_write_ms: js_ms(tick.page_write_ms),
+        hosted_wait_ms: js_ms(tick.hosted_wait_ms),
         pull_changes_applied: saturating_u32(tick.pull_changes_applied),
         pull_snapshots: saturating_u32(tick.pull_snapshots),
         pull_diagnostics: saturating_u32(tick.pull_diagnostics),
@@ -3105,7 +3105,7 @@ fn js_reroot(reroot: storage::RetainedRevision) -> JsReroot {
 fn js_remote_mutation_settlement(
     settlement: remote::RemoteMutationSettlement,
 ) -> JsRemoteMutationSettlement {
-    let hosted_ms = settlement.hosted_ms() as f64;
+    let hosted_ms = js_ms(settlement.hosted_ms());
     let (mutation_id, function_name, outcome, cause, retained_revisions) = settlement.into_parts();
     JsRemoteMutationSettlement {
         mutation_id,
@@ -3135,6 +3135,17 @@ fn js_remote_doc_push(pushed: remote::driver::RemoteDocPush) -> JsRemoteDocPush 
 
 fn saturating_u32(value: usize) -> u32 {
     u32::try_from(value).unwrap_or(u32::MAX)
+}
+
+/// A duration for JavaScript: exact below 49 days, the saturated bound beyond.
+fn js_ms(value: u64) -> f64 {
+    f64::from(u32::try_from(value).unwrap_or(u32::MAX))
+}
+
+/// Integral milliseconds from JavaScript, or the error a fraction or an out-of-range double is.
+fn js_integral_ms(value: f64) -> napi::Result<i64> {
+    remote::integral(value)
+        .ok_or_else(|| napi::Error::from_reason("pushEnvelopeNowMs must be integral milliseconds"))
 }
 
 /// The guarded state is an Option swap; a poisoned guard is safe to recover.
@@ -3604,7 +3615,10 @@ fn to_commit_options(options: Option<JsCommitOptions>) -> napi::Result<CommitOpt
                 options.mutation_args,
                 options.mutation_result,
                 options.push_envelope_json,
-                options.push_envelope_now_ms.map(|value| value as i64),
+                options
+                    .push_envelope_now_ms
+                    .map(js_integral_ms)
+                    .transpose()?,
                 options.mutation_is_fresh,
                 options.include_changes,
             )?;
@@ -4519,7 +4533,14 @@ mod tests {
         let path = dir.join(format!(
             "node_real_pull_reroot_{}.db",
             u64::from(std::process::id()) * 1_000
-                + u64::from(storage::clock::wall_ms().unwrap() as u32,)
+                + u64::try_from(
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_millis()
+                        % 1_000,
+                )
+                .unwrap()
         ));
         let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
         store.setup(&reroot_schema()).unwrap();
@@ -4789,7 +4810,7 @@ mod tests {
             page_size: value
                 .get("pageSize")
                 .and_then(serde_json::Value::as_u64)
-                .map(|size| size as u32),
+                .map(|size| u32::try_from(size).unwrap()),
             cursor: optional_text(value, "cursor"),
             resume_after_key: optional_list(value, "resumeAfterKey")
                 .map(|values| values.iter().map(js_scalar).collect()),
@@ -5085,7 +5106,7 @@ mod tests {
             serde_json::Value::Array(bytes) => Some(Uint8Array::new(
                 bytes
                     .iter()
-                    .map(|byte| byte.as_u64().expect("byte") as u8)
+                    .map(|byte| u8::try_from(byte.as_u64().expect("byte")).unwrap())
                     .collect(),
             )),
             serde_json::Value::Object(marker) => marker

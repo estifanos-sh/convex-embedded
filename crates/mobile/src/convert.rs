@@ -34,7 +34,16 @@ pub(crate) fn commit_options(value: Option<model::CommitOptions>) -> BridgeResul
         value.mutation_args,
         value.mutation_result,
         value.push_envelope_json,
-        value.push_envelope_now_ms.map(|time| time as i64),
+        value
+            .push_envelope_now_ms
+            .map(|time| {
+                remote::integral(time).ok_or_else(|| {
+                    BridgeError::Protocol(
+                        "pushEnvelopeNowMs must be integral milliseconds".to_owned(),
+                    )
+                })
+            })
+            .transpose()?,
         value.mutation_is_fresh.unwrap_or(false),
         value.include_changes.unwrap_or(true),
     )

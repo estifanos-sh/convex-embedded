@@ -209,21 +209,20 @@ fn serialization_error(message: impl Display) -> serde_json::Error {
     <serde_json::Error as ser::Error>::custom(message)
 }
 
+// JavaScript keeps an integer exact up to 2^53 - 1; anything beyond travels as its digits.
+const MAX_SAFE_INTEGER: u128 = 9_007_199_254_740_991;
+
 fn integer(value: i128) -> serde_json::Value {
-    const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
-    if value.unsigned_abs() > MAX_SAFE_INTEGER as u128 {
-        serde_json::json!({"$integer": value.to_string()})
-    } else {
-        serde_json::Value::from(value as i64)
+    match i64::try_from(value) {
+        Ok(exact) if value.unsigned_abs() <= MAX_SAFE_INTEGER => serde_json::Value::from(exact),
+        _ => serde_json::json!({"$integer": value.to_string()}),
     }
 }
 
 fn unsigned_integer(value: u128) -> serde_json::Value {
-    const MAX_SAFE_INTEGER: u128 = 9_007_199_254_740_991;
-    if value > MAX_SAFE_INTEGER {
-        serde_json::json!({"$integer": value.to_string()})
-    } else {
-        serde_json::Value::from(value as u64)
+    match u64::try_from(value) {
+        Ok(exact) if value <= MAX_SAFE_INTEGER => serde_json::Value::from(exact),
+        _ => serde_json::json!({"$integer": value.to_string()}),
     }
 }
 
@@ -770,9 +769,12 @@ fn inflate(value: &mut serde_json::Value, buffers: &[Vec<u8>]) -> BridgeResult<(
         serde_json::Value::Object(fields) => {
             if fields.len() == 1 {
                 if let Some(index) = fields.get("$buffer").and_then(serde_json::Value::as_u64) {
-                    let bytes = buffers.get(index as usize).ok_or_else(|| {
-                        BridgeError::Protocol(format!("buffer index {index} is out of range"))
-                    })?;
+                    let bytes = usize::try_from(index)
+                        .ok()
+                        .and_then(|index| buffers.get(index))
+                        .ok_or_else(|| {
+                            BridgeError::Protocol(format!("buffer index {index} is out of range"))
+                        })?;
                     *value = serde_json::Value::Array(
                         bytes
                             .iter()
@@ -914,54 +916,55 @@ impl<'a> Reader<'a> {
     }
 }
 
-fn map(bytes: &mut Vec<u8>, len: usize) {
-    if len < 16 {
-        bytes.push(0x80 | len as u8);
-    } else {
-        bytes.push(0xde);
-        bytes.extend_from_slice(&(len as u16).to_be_bytes());
+/// One msgpack length prefix. A format's fixed form carries lengths under `fixed`'s limit in its
+/// tag byte; `narrow` is its 8-bit form when it has one; `wide` are its 16- and 32-bit forms.
+fn length(
+    bytes: &mut Vec<u8>,
+    len: usize,
+    fixed: Option<(u8, u8)>,
+    narrow: Option<u8>,
+    wide: [u8; 2],
+) {
+    let small = u8::try_from(len).ok();
+    if let (Some((tag, limit)), Some(len)) = (fixed, small) {
+        if len < limit {
+            bytes.push(tag | len);
+            return;
+        }
     }
+    if let (Some(tag), Some(len)) = (narrow, small) {
+        bytes.extend_from_slice(&[tag, len]);
+    } else if let Ok(len) = u16::try_from(len) {
+        bytes.push(wide[0]);
+        bytes.extend_from_slice(&len.to_be_bytes());
+    } else {
+        bytes.push(wide[1]);
+        let len = u32::try_from(len).expect("a bridge payload stays below 4 GiB");
+        bytes.extend_from_slice(&len.to_be_bytes());
+    }
+}
+
+fn map(bytes: &mut Vec<u8>, len: usize) {
+    length(bytes, len, Some((0x80, 16)), None, [0xde, 0xdf]);
 }
 
 fn array(bytes: &mut Vec<u8>, len: usize) {
-    if len < 16 {
-        bytes.push(0x90 | len as u8);
-    } else if u16::try_from(len).is_ok() {
-        bytes.push(0xdc);
-        bytes.extend_from_slice(&(len as u16).to_be_bytes());
-    } else {
-        bytes.push(0xdd);
-        bytes.extend_from_slice(&(len as u32).to_be_bytes());
-    }
+    length(bytes, len, Some((0x90, 16)), None, [0xdc, 0xdd]);
 }
 
 fn string(bytes: &mut Vec<u8>, value: &str) {
-    let len = value.len();
-    if len < 32 {
-        bytes.push(0xa0 | len as u8);
-    } else if u8::try_from(len).is_ok() {
-        bytes.extend_from_slice(&[0xd9, len as u8]);
-    } else if u16::try_from(len).is_ok() {
-        bytes.push(0xda);
-        bytes.extend_from_slice(&(len as u16).to_be_bytes());
-    } else {
-        bytes.push(0xdb);
-        bytes.extend_from_slice(&(len as u32).to_be_bytes());
-    }
+    length(
+        bytes,
+        value.len(),
+        Some((0xa0, 32)),
+        Some(0xd9),
+        [0xda, 0xdb],
+    );
     bytes.extend_from_slice(value.as_bytes());
 }
 
 fn binary(bytes: &mut Vec<u8>, value: &[u8]) {
-    let len = value.len();
-    if u8::try_from(len).is_ok() {
-        bytes.extend_from_slice(&[0xc4, len as u8]);
-    } else if u16::try_from(len).is_ok() {
-        bytes.push(0xc5);
-        bytes.extend_from_slice(&(len as u16).to_be_bytes());
-    } else {
-        bytes.push(0xc6);
-        bytes.extend_from_slice(&(len as u32).to_be_bytes());
-    }
+    length(bytes, value.len(), None, Some(0xc4), [0xc5, 0xc6]);
     bytes.extend_from_slice(value);
 }
 
