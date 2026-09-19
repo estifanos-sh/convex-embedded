@@ -162,10 +162,6 @@ impl EmbeddedStore {
         Ok(Some(n.unwrap_or(0)))
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the bounded SQL scan and its cursor/result assembly share one transaction boundary"
-    )]
     pub(super) fn read_page(
         &self,
         spec: &ReadSpec,
@@ -194,7 +190,6 @@ impl EmbeddedStore {
             compile_page_read(spec, &table, projection, resume)
         })?;
         let positions = key_positions(&plan.columns, projection);
-
         let mut params = vec![text_value(&self.identity_key)];
         params.extend(read_page_params(
             spec,
@@ -202,71 +197,29 @@ impl EmbeddedStore {
             cursor_values.as_deref(),
             page_size,
         )?);
-
-        let mut count = 0usize;
-        let mut last_keys: Option<Vec<ColValue>> = None;
-        let mut docs = Vec::new();
-        let mut ids = String::from("[");
-        let mut cts = String::from("[");
-        let mut page_local_ids: Vec<String> = Vec::new();
+        let mut scan = PageScan::new(projection, page_size);
         {
             let _guard = lock(&self.operation_lock);
             self.driver.run_rows(&plan.sql, params, |row| {
-                if count + 1 == page_size {
-                    last_keys = Some(
-                        plan.columns
-                            .iter()
-                            .zip(&positions)
-                            .map(|(col, &i)| order_col_value_at(row, i, col))
-                            .collect::<Result<_, _>>()?,
-                    );
-                }
-                if count < page_size {
-                    match projection {
-                        Projection::Docs => {
-                            let id = text_ref_at(row, 0)?.to_owned();
-                            let mut stored = String::new();
-                            append_doc(&mut stored, row)?;
-                            page_local_ids.push(id.clone());
-                            docs.push((id, stored));
-                        }
-                        Projection::Keys => {
-                            if count > 0 {
-                                ids.push(',');
-                                cts.push(',');
-                            }
-                            append_json_string(&mut ids, text_ref_at(row, 0)?);
-                            append_f64(&mut cts, real_at(row, 1)?)?;
-                        }
-                    }
-                }
-                count += 1;
-                Ok(())
+                scan.row(row, &plan.columns, &positions)
             })?;
         }
-
+        let ids = scan
+            .docs
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
         let text = match projection {
             Projection::Docs => {
                 let fields = page_merge_fields(&table, spec.merge.as_deref());
-                let rows = self.materialize_merge_rows_fields_unlocked(&table, &fields, &docs)?;
-                let mut text = String::from("[");
-                for (index, row) in rows.iter().enumerate() {
-                    if index > 0 {
-                        text.push(',');
-                    }
-                    text.push_str(row);
-                }
-                text.push(']');
-                text
+                let rows =
+                    self.materialize_merge_rows_fields_unlocked(&table, &fields, &scan.docs)?;
+                format!("[{}]", rows.join(","))
             }
-            Projection::Keys => {
-                ids.push(']');
-                cts.push(']');
-                format!("{{\"ids\":{ids},\"cts\":{cts}}}")
-            }
+            Projection::Keys => format!("{{\"ids\":{}],\"cts\":{}]}}", scan.ids, scan.cts),
         };
-        let cursor = if count > page_size {
-            let keys = last_keys.ok_or(StorageError::Decode {
+        let cursor = if scan.count > page_size {
+            let keys = scan.last_keys.ok_or(StorageError::Decode {
                 expected: "cursor key values",
                 index: 0,
                 got: "missing last page row".to_owned(),
@@ -275,13 +228,11 @@ impl EmbeddedStore {
         } else {
             None
         };
-        let versions = self.page_versions(&spec.table, &page_local_ids)?;
-        let local_fields = self.page_local_fields(&spec.table, &page_local_ids)?;
         Ok(Page {
             text,
             cursor,
-            versions,
-            local_fields,
+            versions: self.page_versions(&spec.table, &ids)?,
+            local_fields: self.page_local_fields(&spec.table, &ids)?,
         })
     }
 
@@ -1220,5 +1171,68 @@ impl EmbeddedStore {
                 panic!("rev-graph invariant violated: {violation}");
             }
         }
+    }
+}
+
+/// One bounded page read as its rows arrive: `page_size` rows are kept, the row after them only
+/// proves there is a next page, and the last kept row's order key becomes the cursor.
+struct PageScan {
+    projection: Projection,
+    page_size: usize,
+    count: usize,
+    last_keys: Option<Vec<ColValue>>,
+    docs: Vec<(String, String)>,
+    ids: String,
+    cts: String,
+}
+
+impl PageScan {
+    fn new(projection: Projection, page_size: usize) -> Self {
+        Self {
+            projection,
+            page_size,
+            count: 0,
+            last_keys: None,
+            docs: Vec::new(),
+            ids: String::from("["),
+            cts: String::from("["),
+        }
+    }
+
+    fn row(
+        &mut self,
+        row: &turso_core::Row,
+        columns: &[String],
+        positions: &[usize],
+    ) -> Result<(), StorageError> {
+        if self.count + 1 == self.page_size {
+            self.last_keys = Some(
+                columns
+                    .iter()
+                    .zip(positions)
+                    .map(|(col, &i)| order_col_value_at(row, i, col))
+                    .collect::<Result<_, _>>()?,
+            );
+        }
+        if self.count < self.page_size {
+            match self.projection {
+                Projection::Docs => {
+                    let id = text_ref_at(row, 0)?.to_owned();
+                    let mut stored = String::new();
+                    append_doc(&mut stored, row)?;
+                    self.docs.push((id, stored));
+                }
+                Projection::Keys => {
+                    if self.count > 0 {
+                        self.ids.push(',');
+                        self.cts.push(',');
+                    }
+                    append_json_string(&mut self.ids, text_ref_at(row, 0)?);
+                    append_f64(&mut self.cts, real_at(row, 1)?)?;
+                }
+            }
+        }
+        self.count += 1;
+        Ok(())
     }
 }
