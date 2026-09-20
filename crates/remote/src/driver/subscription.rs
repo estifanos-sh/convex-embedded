@@ -740,6 +740,22 @@ where
                     .recover_remote_page_desync(active.subscription, active.result, error)
                     .await;
             }
+            // The store refused this page and rolled it back: held as this subscription's
+            // failure, the way a manifest that can never apply is held, so the other
+            // subscriptions, the settlements, and the push lane keep their turn. A page the
+            // deployment delivers again identically stays refused without a retry.
+            Err(error) if !error.is_transient() => {
+                let error = RemoteError::from(error);
+                if let Some(result) = active.result {
+                    self.record_pull_failure(&active.subscription, result);
+                    self.replay_lane = self.replay_lane.release_remote_write_wait();
+                }
+                return Ok(RemoteTick {
+                    pull_diagnostics: 1,
+                    pull_error: Some(error.describe()),
+                    ..RemoteTick::default()
+                });
+            }
             Err(error) => return Err(error.into()),
         };
         self.desync_reprocessing.remove(&active.subscription);

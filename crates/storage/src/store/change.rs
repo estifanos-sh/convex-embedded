@@ -2,11 +2,11 @@ use sha2::{Digest, Sha256};
 use turso_core::Value;
 
 use super::{blob_at, int_at, lock, text_at, text_value, EmbeddedStore};
+use crate::error::StorageError;
 use crate::field::{
     MergeChangePage, MergeChangeVersion, CHANGE_PAGE_ITEM_LIMIT, CHANGE_RETAINED_BYTE_LIMIT,
     CHANGE_RETAINED_VERSION_LIMIT, CHANGE_VERSION_BYTE_LIMIT,
 };
-use crate::error::StorageError;
 use crate::sql;
 
 const CHANGE_TRIM_STRIDE: i64 = 64;

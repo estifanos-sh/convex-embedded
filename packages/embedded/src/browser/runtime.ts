@@ -436,10 +436,24 @@ export class WorkerRemote {
       url: remote.url,
     });
     if (stale()) return;
-    void host.store.remoteRun().catch((error: unknown) => {
-      if (stale()) return;
-      this.error(error);
-    });
+    // The resident actor runs for the store's lifetime; if it returns, the driver is gone and
+    // every command on its channel fails from here on. A fresh actor is started in its place,
+    // backing off like a start that failed.
+    void host.store.remoteRun().then(
+      () => {
+        if (stale()) return;
+        void this.restart(
+          remote,
+          debug,
+          post,
+          new Error("Browser remote replication actor exited."),
+        );
+      },
+      (error: unknown) => {
+        if (stale()) return;
+        void this.restart(remote, debug, post, error);
+      },
+    );
     if (!host.store.remote.identity) {
       throw new Error("Browser remote replication requires identity negotiation support.");
     }
@@ -459,6 +473,26 @@ export class WorkerRemote {
       (phase, detail) => postDebug(debug, phase, detail, post),
       eventGeneration,
     );
+  }
+
+  private async restart(
+    remote: RemoteInit,
+    debug: boolean | undefined,
+    post: Post,
+    error: unknown,
+  ): Promise<void> {
+    postDebug(debug, "worker:remote:exit", describeError(error), post);
+    this.error(error);
+    const attempt = this.startAttempt;
+    await this.close();
+    if (this.host.closed) return;
+    this.startAttempt = attempt;
+    if (remoteDeploymentMismatch(error)) {
+      this.emit("error", { error });
+      return;
+    }
+    const nextRunIn = this.schedule(remote, debug, post);
+    this.emit(this.networkOnline === false ? "offline" : "starting", { error, nextRunIn });
   }
 
   private schedule(remote: RemoteInit, debug: boolean | undefined, post: Post): number | undefined {
