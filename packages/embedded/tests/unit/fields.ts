@@ -68,6 +68,7 @@ import { embeddedComponentModules } from "../../src/component/local";
 import {
   causalRead,
   commit,
+  detach,
   fold as foldAction,
   foldRead,
   foldWrite,
@@ -819,6 +820,29 @@ describe("merge maintenance", () => {
         },
       ],
     });
+  });
+
+  test("a direct hosted delete detaches the row's fields through the detach mutation", async () => {
+    const field = {
+      _id: "field:1",
+      table: "documents",
+      rowId: "documents:1",
+      field: "body",
+      detached: false,
+    };
+    const patches: Array<{ table: string; id: string; value: Record<string, unknown> }> = [];
+    const db = {
+      query: (table: string) => ({
+        withIndex: () => ({ take: async () => (table === "fields" ? [field] : []) }),
+      }),
+      patch: async (table: string, id: string, value: Record<string, unknown>) => {
+        patches.push({ table, id, value });
+      },
+    };
+    await fn.invoke(detach, { db }, { rows: [{ table: "documents", rowId: "documents:1" }] });
+    expect(patches).toEqual([
+      { table: "fields", id: "field:1", value: { detached: true, updatedAt: expect.any(Number) } },
+    ]);
   });
 
   test("exposes no compaction entry point to applications", async () => {

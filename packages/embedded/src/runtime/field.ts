@@ -222,6 +222,7 @@ async function heldManifest(
   store: NativeFieldSurface,
   address: MergeFieldAddress,
   subscribeCommitted: ((listener: (change: Change) => void) => () => void) | undefined,
+  subscribeRefused: ((listener: (error: string) => void) => () => void) | undefined,
 ): Promise<Awaited<ReturnType<NativeFieldSurface["mergeManifestRead"]>>> {
   const read = () =>
     store.mergeManifestRead({ table: address.table, rowId: address.rowId, field: address.field });
@@ -230,14 +231,26 @@ async function heldManifest(
     if (subscribeCommitted === undefined) {
       throw new Error("Authorized merge field's history has not been replicated to this device");
     }
-    await new Promise<void>((resolve) => {
-      const release = subscribeCommitted((change) => {
-        if (!change.tables.has(address.table) && !change.rows.has(address.table)) return;
-        release();
-        resolve();
-      });
+    // The disclosing page lands as a commit on the field's table. A page the store refused lands
+    // as a replication error instead; the field is read again and, if it is still not held, the
+    // wait ends with that refusal rather than never.
+    const refused = await new Promise<string | undefined>((resolve) => {
+      const stops: Array<() => void> = [];
+      const settle = (error: string | undefined) => {
+        for (const stop of stops) stop();
+        resolve(error);
+      };
+      stops.push(
+        subscribeCommitted((change) => {
+          if (change.tables.has(address.table) || change.rows.has(address.table)) settle(undefined);
+        }),
+      );
+      if (subscribeRefused) stops.push(subscribeRefused(settle));
     });
     manifest = await read();
+    if (refused !== undefined && manifest?.held === false) {
+      throw new Error(`Authorized merge field's history was refused by this device: ${refused}`);
+    }
   }
   return manifest;
 }
@@ -248,8 +261,9 @@ export async function openNativeFieldBackend<S>(
   apply: (update: ArrayBuffer) => Promise<void>,
   subscribeCommitted?: (listener: (change: Change) => void) => () => void,
   subscribeSettlements?: (listener: FieldSettlementListener) => () => void,
+  subscribeRefused?: (listener: (error: string) => void) => () => void,
 ): Promise<FieldBackend<S>> {
-  const manifest = await heldManifest(store, address, subscribeCommitted);
+  const manifest = await heldManifest(store, address, subscribeCommitted, subscribeRefused);
   const manifestEpoch = manifest?.epoch ?? 0;
   if (
     typeof manifestEpoch === "number" &&

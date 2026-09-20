@@ -112,7 +112,14 @@ export function openBodyController(options: {
       closed = true;
       closing = (async () => {
         try {
-          await opening?.catch(() => undefined);
+          // A field still waiting for its history is released once it arrives, or never; the
+          // page does not wait on it to move on.
+          if (binding === undefined) {
+            void opening?.then(
+              () => binding?.close(),
+              () => undefined,
+            );
+          }
           await binding?.close();
         } finally {
           stopStatus?.();

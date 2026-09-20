@@ -530,6 +530,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         },
       Name
     >;
+    detach: FunctionReference<
+      "mutation",
+      "internal",
+      { rows: Array<{ rowId: string; table: string }> },
+      null,
+      Name
+    >;
     materialize: FunctionReference<
       "query",
       "internal",

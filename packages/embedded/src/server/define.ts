@@ -694,19 +694,23 @@ function buildMutationBuilder<
                 ctx.meta.getRequestMetadata(),
               ]);
         const functionName = metadata.name;
-        if (metadata.visibility !== "public") {
+        if (
+          metadata.visibility !== "public" ||
+          replay === undefined ||
+          requestMetadata === undefined
+        ) {
           capture.rejectHostedMerge();
-          return await definition.handler(
+          const result = await definition.handler(
             hostedIntentCtx(ctx, capture.db, tableNames, placements, manifest),
             authoredArgs,
           );
-        }
-        if (replay === undefined || requestMetadata === undefined) {
-          capture.rejectHostedMerge();
-          return await definition.handler(
-            hostedIntentCtx(ctx, capture.db, tableNames, placements, manifest),
-            authoredArgs,
-          );
+          // A direct call has no commit to detach through; the rows it deleted are reported
+          // so their fields do not outlive them attached.
+          const deleted = await capture.deletedMergeRows();
+          if (deleted.length > 0) {
+            await ctx.runMutation(component.protocol.detach, { rows: deleted });
+          }
+          return result;
         }
         assertReplicaId(replay.replicaId);
         assertReplicatedTarget(manifest, functionName, "mutation");
@@ -1945,6 +1949,18 @@ class WriteCapture implements Projection {
 
   async read(table: string, id: GenericId<string>): Promise<GenericDocument | null> {
     return this.project(table, await this.row(table, id));
+  }
+
+  /** Rows of collaborative tables this mutation deleted, whose fields the component still holds. */
+  async deletedMergeRows(): Promise<Array<{ table: string; rowId: string }>> {
+    const rows: Array<{ table: string; rowId: string }> = [];
+    for (const touched of this.touched.values()) {
+      if (touched.inserted || !this.mergeFields.has(touched.table)) continue;
+      if ((await this.known(touched.table, touched.id)) === null) {
+        rows.push({ table: touched.table, rowId: touched.id });
+      }
+    }
+    return rows;
   }
 
   /** The row as the deployment holds it, read once per transaction until this capture writes it. */

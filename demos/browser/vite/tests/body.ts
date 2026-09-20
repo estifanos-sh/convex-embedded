@@ -189,8 +189,9 @@ test("body controller closes a field that resolves after release begins", async 
 
   const opening = controller.open();
   const closing = controller.close();
+  await closing;
+  expect(close).not.toHaveBeenCalled();
   resolve(tracked);
   await opening;
-  await closing;
-  expect(close).toHaveBeenCalledOnce();
+  await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
 });

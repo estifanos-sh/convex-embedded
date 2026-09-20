@@ -1319,6 +1319,30 @@ export const witnessRead = query({
   },
 });
 
+/**
+ * Detach the collaborative fields of rows a hosted mutation deleted outside a replay.
+ *
+ * A replayed commit detaches as part of `commit`; a mutation invoked on the deployment directly
+ * has no commit, so the app wrapper reports its deletions here. Detaching is the same either way:
+ * the history stays for the revisions that reference it until the app removes it.
+ */
+export const detach = mutation({
+  args: {
+    rows: v.array(v.object({ table: v.string(), rowId: v.string() })),
+  },
+  returns: v.null(),
+  handler: async (ctx, args) => {
+    if (args.rows.length > MAX_CHANGES) {
+      throw new Error(`Embedded detach accepts at most ${MAX_CHANGES} rows.`);
+    }
+    await mergeDetach(
+      ctx,
+      args.rows.map((row) => ({ op: "del" as const, ...row })),
+    );
+    return null;
+  },
+});
+
 async function mergeDetach(
   ctx: MutationCtx,
   changes: Array<{ op: "put" | "del"; table: string; rowId: string }>,

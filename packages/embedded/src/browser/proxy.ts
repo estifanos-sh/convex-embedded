@@ -307,6 +307,10 @@ export class WorkerRunner implements Runner {
         apply,
         (listener) => this.changes.subscribe(listener),
         (listener) => subscribe(this.fieldSettlementListeners, listener),
+        (listener) =>
+          this.connection.subscribe((frame) => {
+            if (frame.replication?.status === "error") listener(frame.replication.error.message);
+          }),
       ),
     settled: (rejected: boolean) => this.settleFields(rejected),
   };
