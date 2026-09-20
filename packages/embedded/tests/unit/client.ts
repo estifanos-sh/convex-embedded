@@ -1,4 +1,10 @@
-import { createFrameRunner, HOSTED, prebuiltClient } from "../testkit/runtime";
+import {
+  commitSpan,
+  createEventRunner,
+  emptyRemoteTick,
+  HOSTED,
+  prebuiltClient,
+} from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 import { makeFunctionReference } from "convex/server";
 
@@ -17,13 +23,20 @@ import type { FieldBackend } from "../../src/merge/binding";
 import type { MergeFieldAddress } from "../../src/runtime/field";
 import { WorkerEvent, type RuntimeIdentity } from "../../src/browser/protocol";
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
+import {
+  failed,
+  type ConnectionFrame,
+  type ConnectionListener,
+} from "../../src/runtime/connection";
+import type { Span } from "../../src/runtime/trace";
 import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import type { Runner } from "../../src/runtime/runner";
+import type { RemoteMutationSettlement, RemoteTick } from "../../src/storage/types";
 import { setEmbeddedIdentity } from "../../src/browser/identity";
 import { defineLocal, stampLocal } from "../../src/local/internal";
 import { locks as pageLocks } from "../testkit/browser/locks";
-import { at, forged, text } from "../testkit/value";
+import { at, forged, method, text } from "../testkit/value";
 import { runner as fakeRunner, worker, type Sketch } from "../testkit/fake";
 import { defineEmbeddedSchema } from "../../src/schema/define";
 import { v } from "convex/values";
@@ -41,7 +54,7 @@ test("mutation replica identity requires cryptographic entropy", () => {
   ]) {
     vi.stubGlobal("crypto", crypto);
     try {
-      expect(() => prebuiltClient({ runner: createFrameRunner().runner })).toThrow();
+      expect(() => prebuiltClient({ runner: createEventRunner().runner })).toThrow();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -68,7 +81,8 @@ function lifecycleWorker(): Sketch<WorkerRunner> {
     query: async () => undefined,
     local: { configured: false },
     storage: { owner: { write: async () => undefined } },
-    events: { subscribe: () => () => undefined },
+    connection: { subscribe: () => () => undefined },
+    trace: { subscribe: () => () => undefined },
   };
 }
 
@@ -81,6 +95,13 @@ function identity(storageId: string): RuntimeIdentity {
     storageId,
     storageBindingId: CURRENT_STORAGE_BINDING_CONTRACT_ID,
   };
+}
+
+async function remoteClient() {
+  const { runner, emit } = createEventRunner();
+  const client = prebuiltClient({ runner }, { hosted: HOSTED });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  return { client, emit };
 }
 
 describe("browser page lifecycle", () => {
@@ -225,14 +246,14 @@ describe("browser page lifecycle", () => {
     expect(closed).toEqual(["worker-0:terminate", "worker-1:close"]);
   });
 
-  test("forwards a terminal degradation without replacing the worker behind open handles", async () => {
-    let emit: ((event: EmbeddedEvent) => void) | undefined;
+  test("forwards a failed local frame without replacing the worker behind open handles", async () => {
+    let publish: ConnectionListener | undefined;
     let opened = 0;
     const runner = worker({
       ...lifecycleWorker(),
-      events: {
-        subscribe: (listener: (event: EmbeddedEvent) => void) => {
-          emit = listener;
+      connection: {
+        subscribe: (listener: ConnectionListener) => {
+          publish = listener;
           return () => undefined;
         },
       },
@@ -245,30 +266,63 @@ describe("browser page lifecycle", () => {
         runner,
       };
     });
-    const events: EmbeddedEvent[] = [];
-    runtime.events.subscribe((event) => events.push(event));
+    const frames: ConnectionFrame[] = [];
+    runtime.connection.subscribe((frame) => frames.push(frame));
 
-    emit?.({
-      at: 1,
-      degradation: "failed",
-      error: "embedded store instance wedged on pull lane",
-      type: "runtime",
-    });
+    publish?.(failed("embedded store instance wedged on pull lane"));
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(opened).toBe(1);
-    expect(events.at(-1)).toMatchObject({ degradation: "failed", type: "runtime" });
+    expect(frames.at(-1)).toEqual({
+      local: {
+        error: { code: "EMBEDDED_RUNTIME", message: "embedded store instance wedged on pull lane" },
+        status: "failed",
+      },
+    });
     await runtime.close();
   });
 
+  test("relays the worker's spans only while the page trace has a listener", () => {
+    const stops: string[] = [];
+    let publish: ((span: Span) => void) | undefined;
+    const runner = worker({
+      ...lifecycleWorker(),
+      trace: {
+        subscribe: (listener: (span: Span) => void) => {
+          publish = listener;
+          return () => {
+            stops.push("worker");
+            publish = undefined;
+          };
+        },
+      },
+    });
+    const runtime = new BrowserLifecycleRunner(() => ({
+      close: () => undefined,
+      closeNow: () => undefined,
+      runner,
+    }));
+    expect(publish).toBeUndefined();
+
+    const spans: Span[] = [];
+    const stop = runtime.trace.subscribe((span) => spans.push(span));
+    const span = commitSpan("local", ["documents"]);
+    publish?.(span);
+    stop();
+
+    expect(spans).toEqual([span]);
+    expect(stops).toEqual(["worker"]);
+    expect(publish).toBeUndefined();
+  });
+
   test("keeps a temporary memory store alive while the page is hidden", async () => {
-    let emit: ((event: EmbeddedEvent) => void) | undefined;
+    let publish: ConnectionListener | undefined;
     let terminated = 0;
     const runner = worker({
       ...lifecycleWorker(),
-      events: {
-        subscribe: (listener: (event: EmbeddedEvent) => void) => {
-          emit = listener;
+      connection: {
+        subscribe: (listener: ConnectionListener) => {
+          publish = listener;
           return () => undefined;
         },
       },
@@ -282,7 +336,7 @@ describe("browser page lifecycle", () => {
     }));
     const network = vi.spyOn(runner.remote.network, "write");
 
-    emit?.({ at: 1, degradation: "temporary-storage", type: "runtime" });
+    publish?.({ local: { persistence: "temporary", status: "ready" } });
     await runtime.remote.network.write(false);
     network.mockRejectedValueOnce(new Error("network state replay failed"));
     runtime.suspend();
@@ -307,7 +361,8 @@ describe("browser page lifecycle", () => {
         scope: { write: async () => undefined },
       },
       query: async () => undefined,
-      events: { subscribe: () => () => undefined },
+      connection: { subscribe: () => () => undefined },
+      trace: { subscribe: () => () => undefined },
     });
     const runtime = new BrowserLifecycleRunner(() => ({
       close: () => undefined,
@@ -770,8 +825,8 @@ describe("connection invariants", () => {
           throw new Error("identity partition unavailable");
         },
       },
-      trace: { subscribe: () => () => cleanup.push("trace") },
-      connection: { subscribe: () => () => cleanup.push("connection") },
+      events: { subscribe: () => () => cleanup.push("events") },
+      settlements: { subscribe: () => () => cleanup.push("settlements") },
     });
     const client = prebuiltClient(
       { close: async () => void cleanup.push("owner"), runner },
@@ -779,11 +834,11 @@ describe("connection invariants", () => {
     );
     try {
       await expect(client.open()).rejects.toThrow("identity partition unavailable");
-      expect(cleanup).toEqual(["trace", "connection", "owner"]);
-      expect(client.connection.get().local.status).toBe("failed");
+      expect(cleanup).toEqual(["events", "settlements", "owner"]);
+      expect(client.connectionState().local.status).toBe("failed");
 
       await client.close();
-      expect(cleanup).toEqual(["trace", "connection", "owner"]);
+      expect(cleanup).toEqual(["events", "settlements", "owner"]);
     } finally {
       await client.close();
     }
@@ -798,8 +853,8 @@ describe("connection invariants", () => {
     const runner = fakeRunner({
       local: { configured: false },
       identity: { read: async () => undefined, write: async () => undefined },
-      trace: { subscribe: () => () => cleanup.push("trace") },
-      connection: { subscribe: () => () => cleanup.push("connection") },
+      events: { subscribe: () => () => cleanup.push("events") },
+      settlements: { subscribe: () => () => cleanup.push("settlements") },
     });
     const client = prebuiltClient(pendingStart);
     await Promise.resolve();
@@ -813,7 +868,7 @@ describe("connection invariants", () => {
 
     resolveStart({ close: () => void cleanup.push("owner"), runner });
     await closing;
-    expect(cleanup).toEqual(["trace", "connection", "owner"]);
+    expect(cleanup).toEqual(["events", "settlements", "owner"]);
   });
 
   test("local mutations do not allocate replication metadata", async () => {
@@ -826,7 +881,7 @@ describe("connection invariants", () => {
         runOptions = options;
         return "saved";
       },
-      trace: { subscribe: () => () => undefined },
+      events: { subscribe: () => () => undefined },
     });
     const client = prebuiltClient({ runner });
     try {
@@ -836,13 +891,18 @@ describe("connection invariants", () => {
       await expect(client.mutation(mutation, {})).resolves.toBe("saved");
       expect(runOptions).not.toHaveProperty("mutationId");
       expect(runOptions).not.toHaveProperty("pushCall");
-      expect(runOptions).toHaveProperty("parent", expect.stringMatching(/^client:\d+$/));
+      expect(runOptions).not.toHaveProperty("onTiming");
+
+      const stopDevtools = readDevtoolsBridge(client).subscribe(() => undefined);
+      await expect(client.mutation(mutation, {})).resolves.toBe("saved");
+      expect(runOptions).toHaveProperty("onTiming", expect.any(Function));
+      stopDevtools();
     } finally {
       await client.close();
     }
   });
 
-  test("does not retain upload diagnostics unless the trace is observed", async () => {
+  test("does not retain upload diagnostics unless the private devtools bridge observes", async () => {
     let uploads = 0;
     const runner = fakeRunner({
       local: { configured: false },
@@ -851,7 +911,7 @@ describe("connection invariants", () => {
         return { storageId: `upload-${uploads}` };
       },
       identity: { read: async () => undefined, write: async () => undefined },
-      trace: { subscribe: () => () => undefined },
+      events: { subscribe: () => () => undefined },
     });
     class TestClient extends EmbeddedClient {
       override upload(url: string, blob: Blob): Promise<{ storageId: string }> {
@@ -866,10 +926,8 @@ describe("connection invariants", () => {
       const bridge = readDevtoolsBridge(client);
       expect(bridge.snapshot().uploads).toEqual([]);
 
-      const spans: string[] = [];
-      const stop = client.trace.subscribe((span) => spans.push(span.name));
+      const stop = bridge.subscribe(() => undefined);
       await expect(client.upload("/upload/two", blob)).resolves.toEqual({ storageId: "upload-2" });
-      expect(spans).toEqual(["client.upload", "client.upload"]);
       expect(bridge.snapshot().uploads).toMatchObject([
         {
           contentType: "text/plain",
@@ -885,8 +943,269 @@ describe("connection invariants", () => {
     }
   });
 
+  test("local readiness never implies remote readiness", async () => {
+    const { client, emit } = await remoteClient();
+    try {
+      expect(client.connectionState()).toMatchObject({
+        local: { status: "ready" },
+        replication: { status: "starting" },
+      });
+
+      emit?.({ at: 1, attempt: 0, status: "started", type: "remote" });
+      expect(client.connectionState().replication.status).toBe("starting");
+
+      emit?.({ at: 2, attempt: 1, status: "connected", type: "remote" });
+      expect(client.connectionState().replication).toEqual({ status: "online", sync: "pending" });
+
+      emit?.({ at: 3, attempt: 2, status: "tick", type: "remote" });
+      expect(client.connectionState().replication).toEqual({ status: "online", sync: "pending" });
+
+      emit?.({
+        at: 4,
+        attempt: 3,
+        status: "idle",
+        tick: remoteTickEventTick({
+          pending: {
+            inflight: 0,
+            mutations: 0,
+            scope: 0,
+            settlements: 0,
+            uploads: 0,
+          },
+        }),
+        type: "remote",
+      });
+      expect(client.connectionState().replication).toEqual({ status: "online", sync: "idle" });
+
+      emit?.({ at: 5, attempt: 4, status: "connected", type: "remote" });
+      emit?.({ at: 6, attempt: 5, status: "tick", type: "remote" });
+      expect(client.connectionState().replication).toEqual({ status: "online", sync: "idle" });
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("progress after an offline transition does not claim convergence", async () => {
+    const { client, emit } = await remoteClient();
+    try {
+      emit?.({ at: 1, attempt: 1, status: "offline", type: "remote" });
+      emit?.({ at: 2, attempt: 2, status: "tick", type: "remote" });
+      expect(client.connectionState().replication).toEqual({ status: "offline" });
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("a desync pull diagnostic surfaces its own code as a replication error, not blocked", async () => {
+    const { client, emit } = await remoteClient();
+    try {
+      emit?.({
+        at: 1,
+        attempt: 1,
+        status: "tick",
+        tick: {
+          changedTables: [],
+          pending: { inflight: 0, mutations: 0, scope: 0, settlements: 0, uploads: 0 },
+          pullAttempted: 0,
+          pullDiagnostics: 1,
+          pullError:
+            "EMBEDDED_DESYNC: the deployment's disclosed members cannot be resolved by this replica: documents srv1",
+          pushAccepted: 0,
+          pushAttempted: 0,
+          pushConflicts: 0,
+          pushFailed: 0,
+          pushRebases: 0,
+          pushed: 0,
+          received: 0,
+          reconnected: false,
+          retainedRevisions: 0,
+          rowsApplied: 0,
+          sent: 0,
+          storeJobs: 0,
+        },
+        type: "remote",
+      });
+      expect(client.connectionState().replication).toEqual({
+        error: {
+          code: "EMBEDDED_DESYNC",
+          message:
+            "EMBEDDED_DESYNC: the deployment's disclosed members cannot be resolved by this replica: documents srv1",
+        },
+        status: "error",
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("a permanent pull diagnostic survives reconnect events until a snapshot succeeds", async () => {
+    const { runner, emit } = createEventRunner();
+    const client = prebuiltClient({ runner }, { hosted: HOSTED });
+    const tick = {
+      changedTables: [],
+      pending: {
+        inflight: 0,
+        mutations: 0,
+        scope: 0,
+        settlements: 0,
+        uploads: 0,
+      },
+      pullAttempted: 0,
+      pushAccepted: 0,
+      pushAttempted: 0,
+      pushConflicts: 0,
+      pushFailed: 0,
+      pushRebases: 0,
+      pushed: 0,
+      received: 0,
+      reconnected: false,
+      retainedRevisions: 0,
+      rowsApplied: 0,
+      sent: 0,
+      storeJobs: 0,
+    };
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      emit?.({
+        at: 1,
+        attempt: 1,
+        error: "snapshot could not be applied",
+        status: "error",
+        tick: { ...tick, pullDiagnostics: 1, pullError: "snapshot could not be applied" },
+        type: "remote",
+      });
+      emit?.({
+        at: 2,
+        attempt: 2,
+        error: "[convex-embedded:remote] remote command channel closed",
+        status: "error",
+        type: "remote",
+      });
+      expect(client.connectionState()).toEqual({
+        local: { persistence: "durable", status: "ready" },
+        replication: {
+          error: { code: "EMBEDDED_REPLICATION", message: "snapshot could not be applied" },
+          status: "error",
+        },
+      });
+      emit?.({
+        at: 3,
+        attempt: 3,
+        status: "offline",
+        tick: { ...tick, connected: false },
+        type: "remote",
+      });
+      emit?.({
+        at: 4,
+        attempt: 4,
+        status: "idle",
+        tick: { ...tick, connected: true },
+        type: "remote",
+      });
+      expect(client.connectionState()).toEqual({
+        local: { persistence: "durable", status: "ready" },
+        replication: {
+          error: { code: "EMBEDDED_REPLICATION", message: "snapshot could not be applied" },
+          status: "error",
+        },
+      });
+
+      emit?.({
+        at: 5,
+        attempt: 5,
+        status: "idle",
+        tick: { ...tick, connected: true, pullSnapshots: 1 },
+        type: "remote",
+      });
+      expect(client.connectionState().replication).toEqual({ status: "online", sync: "idle" });
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("a retryable remote diagnostic remains connecting instead of becoming terminal", async () => {
+    const { client, emit } = await remoteClient();
+    try {
+      emit?.({
+        at: 1,
+        attempt: 1,
+        error: "network unavailable",
+        nextRunAt: 501,
+        status: "starting",
+        type: "remote",
+      });
+
+      expect(client.connectionState()).toEqual({
+        local: { persistence: "durable", status: "ready" },
+        replication: { status: "starting" },
+      });
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("generation and sequence fences reject stale connection regressions", async () => {
+    const { client, emit } = await remoteClient();
+    try {
+      emit?.({
+        at: 1,
+        attempt: 1,
+        generation: 2,
+        incarnation: "first-owner",
+        sequence: 1,
+        status: "connected",
+        type: "remote",
+      });
+      emit?.({ at: 2, attempt: 1, generation: 1, sequence: 99, status: "offline", type: "remote" });
+      emit?.({ at: 3, attempt: 1, generation: 2, sequence: 1, status: "offline", type: "remote" });
+      expect(client.connectionState().replication).toEqual({ status: "online", sync: "pending" });
+
+      emit?.({ at: 4, attempt: 1, generation: 2, sequence: 2, status: "started", type: "remote" });
+      expect(client.connectionState().replication).toEqual({ status: "online", sync: "pending" });
+
+      emit?.({
+        at: 5,
+        attempt: 1,
+        generation: 2,
+        incarnation: "next-owner",
+        sequence: 1,
+        status: "offline",
+        type: "remote",
+      });
+      expect(client.connectionState().replication).toEqual({ status: "offline" });
+    } finally {
+      await client.close();
+    }
+  });
+
+  test("idle cannot claim synced while the authoritative actor has pending work", async () => {
+    const { client, emit } = await remoteClient();
+    try {
+      emit?.({
+        at: 1,
+        attempt: 1,
+        generation: 1,
+        sequence: 1,
+        status: "idle",
+        tick: remoteTickEventTick({
+          pending: {
+            inflight: 1,
+            mutations: 1,
+            scope: 0,
+            settlements: 0,
+            uploads: 0,
+          },
+        }),
+        type: "remote",
+      });
+      expect(client.connectionState().replication).toEqual({ status: "online", sync: "pending" });
+    } finally {
+      await client.close();
+    }
+  });
+
   test("publishes only changed nested connection snapshots and closes terminally", async () => {
-    const { runner, frame } = createFrameRunner();
+    const { runner, emit } = createEventRunner();
     const client = prebuiltClient({ runner }, { hosted: HOSTED });
     const states: unknown[] = [];
     const reported: unknown[] = [];
@@ -898,20 +1217,34 @@ describe("connection invariants", () => {
     });
     try {
       await new Promise((resolve) => setTimeout(resolve, 0));
-      frame({ replication: { status: "online", sync: "pending" } });
+      emit?.({ at: 0, attempt: 0, status: "connected", type: "remote" });
       const lateStates: unknown[] = [];
-      const stopLate = client.connection.subscribe((state) => lateStates.push(state));
+      const stopLate = client.subscribeToConnectionState((state) => lateStates.push(state));
       await client.open();
       expect(lateStates).toEqual([]);
       stopLate();
 
-      const stopThrowing = client.connection.subscribe(() => {
+      const stopThrowing = client.subscribeToConnectionState(() => {
         throw new Error("listener failure");
       });
-      const stop = client.connection.subscribe((state) => states.push(state));
+      const stop = client.subscribeToConnectionState((state) => states.push(state));
 
-      frame({ replication: { status: "online", sync: "pending" } });
-      frame({ replication: { status: "online", sync: "idle" } });
+      emit?.({ at: 1, attempt: 1, status: "connected", type: "remote" });
+      emit?.({
+        at: 2,
+        attempt: 2,
+        status: "idle",
+        tick: remoteTickEventTick({
+          pending: {
+            inflight: 0,
+            mutations: 0,
+            scope: 0,
+            settlements: 0,
+            uploads: 0,
+          },
+        }),
+        type: "remote",
+      });
       expect(states).toEqual([]);
       await Promise.resolve();
       expect(states).toEqual([
@@ -922,7 +1255,21 @@ describe("connection invariants", () => {
       ]);
       expect(reported).toHaveLength(1);
 
-      frame({ replication: { status: "online", sync: "idle" } });
+      emit?.({
+        at: 3,
+        attempt: 3,
+        status: "idle",
+        tick: remoteTickEventTick({
+          pending: {
+            inflight: 0,
+            mutations: 0,
+            scope: 0,
+            settlements: 0,
+            uploads: 0,
+          },
+        }),
+        type: "remote",
+      });
       await Promise.resolve();
       expect(states).toHaveLength(1);
       stop();
@@ -930,21 +1277,21 @@ describe("connection invariants", () => {
       stopThrowing();
       await client.close();
       await Promise.resolve();
-      expect(client.connection.get()).toEqual({
+      expect(client.connectionState()).toEqual({
         local: { status: "closed" },
         replication: { status: "closed" },
       });
 
       let postCloseCalls = 0;
-      const stopPostClose = client.connection.subscribe(() => {
+      const stopPostClose = client.subscribeToConnectionState(() => {
         postCloseCalls += 1;
       });
-      frame({ replication: { status: "online", sync: "pending" } });
+      emit?.({ at: 4, attempt: 4, status: "connected", type: "remote" });
       await Promise.resolve();
       expect(postCloseCalls).toBe(0);
       stopPostClose();
       stopPostClose();
-      expect(client.connection.get()).toEqual({
+      expect(client.connectionState()).toEqual({
         local: { status: "closed" },
         replication: { status: "closed" },
       });
@@ -961,4 +1308,333 @@ describe("connection invariants", () => {
       await client.close();
     }
   });
+
+  test("delivers terminal settlements only from the durable settlement vector", async () => {
+    const runner = fakeRunner({
+      local: { configured: false },
+      identity: { read: async () => undefined, write: async () => undefined },
+      invalidate: () => undefined,
+      rerun: () => undefined,
+      events: { subscribe: () => () => undefined },
+    });
+    const client = prebuiltClient({ runner });
+    const settlements: unknown[] = [];
+    const late: unknown[] = [];
+    const diagnostics: EmbeddedEvent[] = [];
+    const stop = client.subscribeToMutationSettlements((settlement) =>
+      settlements.push(settlement),
+    );
+    const stopDiagnostics = readDevtoolsBridge(client).subscribe((event) =>
+      diagnostics.push(event),
+    );
+    try {
+      await client.open();
+      const processRemoteTick = method(client, "processRemoteTick");
+      const process = (tick: RemoteTick, target: Runner) => processRemoteTick(tick, target);
+
+      process({ ...emptyRemoteTick(), pushAccepted: 1, pushFailed: 1, pushRebases: 3 }, runner);
+      expect(settlements).toEqual([]);
+
+      process(
+        {
+          ...emptyRemoteTick(),
+          settlements: [
+            {
+              functionName: "todos:create",
+              mutationId: "m1",
+              outcome: "applied",
+              retainedRevisions: [],
+            },
+            {
+              code: "EMBEDDED_CONFLICT",
+              functionName: "todos:edit",
+              mutationId: "m2",
+              outcome: "conflict",
+              retainedRevisions: [{ id: "doc", revId: "r1", table: "todos" }],
+            },
+            {
+              code: "EMBEDDED_REJECTED",
+              functionName: "todos:remove",
+              mutationId: "m3",
+              outcome: "rejected",
+              retainedRevisions: [{ id: "doc", revId: "r2", table: "todos" }],
+            },
+          ] satisfies RemoteMutationSettlement[],
+        },
+        runner,
+      );
+      expect(settlements).toEqual([
+        { functionName: "todos:create", mutationId: "m1", outcome: "applied" },
+        {
+          code: "EMBEDDED_CONFLICT",
+          functionName: "todos:edit",
+          mutationId: "m2",
+          outcome: "conflict",
+          retainedRevisions: [{ id: "doc", revId: "r1", table: "todos" }],
+        },
+        {
+          code: "EMBEDDED_REJECTED",
+          functionName: "todos:remove",
+          mutationId: "m3",
+          outcome: "rejected",
+          retainedRevisions: [{ id: "doc", revId: "r2", table: "todos" }],
+        },
+      ]);
+      expect(settlements[0]).not.toHaveProperty("retainedRevisions");
+      expect(at(settlements, 1, "code")).toBe("EMBEDDED_CONFLICT");
+      expect(settlements[2]).not.toHaveProperty("reason");
+      for (const event of diagnostics.filter(
+        (event): event is Extract<EmbeddedEvent, { type: "remote" }> => event.type === "remote",
+      )) {
+        expect("settlements" in event).toBe(false);
+        expect(event.tick === undefined || !("settlements" in event.tick)).toBe(true);
+      }
+
+      const stopLate = client.subscribeToMutationSettlements((settlement) => late.push(settlement));
+      expect(late).toEqual([]);
+      stop();
+      stop();
+      process(
+        {
+          ...emptyRemoteTick(),
+          settlements: [
+            {
+              functionName: "todos:next",
+              mutationId: "m4",
+              outcome: "applied",
+              retainedRevisions: [],
+            },
+          ],
+        },
+        runner,
+      );
+      expect(settlements).toHaveLength(3);
+      expect(late).toEqual([{ functionName: "todos:next", mutationId: "m4", outcome: "applied" }]);
+      stopLate();
+    } finally {
+      stopDiagnostics();
+      await client.close();
+    }
+  });
+
+  test("forwards a browser settlement vector only after its accepted remote event", async () => {
+    let emitEvent: ((event: EmbeddedEvent) => void) | undefined;
+    let emitSettlements:
+      | ((
+          event: Extract<EmbeddedEvent, { type: "remote" }>,
+          settlements: readonly RemoteMutationSettlement[],
+        ) => void)
+      | undefined;
+    const runner = fakeRunner({
+      local: { configured: false },
+      identity: { read: async () => undefined, write: async () => undefined },
+      events: {
+        subscribe: (listener: (event: EmbeddedEvent) => void) => {
+          emitEvent = listener;
+          return () => {
+            emitEvent = undefined;
+          };
+        },
+      },
+      settlements: {
+        subscribe: (
+          listener: (
+            event: Extract<EmbeddedEvent, { type: "remote" }>,
+            settlements: readonly RemoteMutationSettlement[],
+          ) => void,
+        ) => {
+          emitSettlements = listener;
+          return () => {
+            emitSettlements = undefined;
+          };
+        },
+      },
+    });
+    const client = prebuiltClient({ runner }, { hosted: HOSTED });
+    const settlements: unknown[] = [];
+    const statesAtSettlement: unknown[] = [];
+    const diagnostics: EmbeddedEvent[] = [];
+    const stop = client.subscribeToMutationSettlements((settlement) =>
+      settlements.push(settlement),
+    );
+    const stopState = client.subscribeToMutationSettlements(() => {
+      statesAtSettlement.push(client.connectionState());
+    });
+    const stopDiagnostics = readDevtoolsBridge(client).subscribe((event) =>
+      diagnostics.push(event),
+    );
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      const accepted = {
+        at: 1,
+        attempt: 1,
+        generation: 2,
+        sequence: 2,
+        status: "idle",
+        tick: remoteTickEventTick({
+          pending: {
+            inflight: 0,
+            mutations: 0,
+            scope: 0,
+            settlements: 0,
+            uploads: 0,
+          },
+        }),
+        type: "remote",
+      } satisfies Extract<EmbeddedEvent, { type: "remote" }>;
+      const vector = [
+        {
+          functionName: "todos:worker",
+          mutationId: "browser-m1",
+          outcome: "applied",
+          retainedRevisions: [],
+        },
+      ] satisfies RemoteMutationSettlement[];
+
+      emitEvent?.(accepted);
+      emitSettlements?.(accepted, vector);
+      expect(settlements).toEqual([
+        { functionName: "todos:worker", mutationId: "browser-m1", outcome: "applied" },
+      ]);
+      expect(statesAtSettlement).toEqual([
+        {
+          local: { persistence: "durable", status: "ready" },
+          replication: { status: "online", sync: "idle" },
+        },
+      ]);
+      expect(diagnostics.filter((event) => event.type === "remote")).toEqual([accepted]);
+
+      emitEvent?.(accepted);
+      emitSettlements?.(accepted, vector);
+      const stale = { ...accepted, generation: 1, sequence: 99 };
+      emitEvent?.(stale);
+      emitSettlements?.(stale, vector);
+      expect(settlements).toHaveLength(1);
+      expect(diagnostics.filter((event) => event.type === "remote")).toEqual([accepted]);
+    } finally {
+      stop();
+      stopState();
+      stopDiagnostics();
+      await client.close();
+    }
+  });
+
+  test("durable leader terms reject late remote diagnostics, settlements, and devtools events", async () => {
+    let emitEvent: ((event: EmbeddedEvent) => void) | undefined;
+    let emitSettlements:
+      | ((
+          event: Extract<EmbeddedEvent, { type: "remote" }>,
+          settlements: readonly RemoteMutationSettlement[],
+        ) => void)
+      | undefined;
+    const runner = fakeRunner({
+      local: { configured: false },
+      identity: { read: async () => undefined, write: async () => undefined },
+      events: {
+        subscribe: (listener: (event: EmbeddedEvent) => void) => {
+          emitEvent = listener;
+          return () => undefined;
+        },
+      },
+      settlements: {
+        subscribe: (
+          listener: (
+            event: Extract<EmbeddedEvent, { type: "remote" }>,
+            settlements: readonly RemoteMutationSettlement[],
+          ) => void,
+        ) => {
+          emitSettlements = listener;
+          return () => undefined;
+        },
+      },
+    });
+    const client = prebuiltClient({ runner }, { hosted: HOSTED });
+    const settlements: unknown[] = [];
+    const diagnostics: EmbeddedEvent[] = [];
+    const stopSettlements = client.subscribeToMutationSettlements((settlement) =>
+      settlements.push(settlement),
+    );
+    const stopDiagnostics = readDevtoolsBridge(client).subscribe((event) =>
+      diagnostics.push(event),
+    );
+    try {
+      await client.open();
+      const term9 = {
+        at: 1,
+        attempt: 1,
+        generation: 1,
+        incarnation: "session-9",
+        leaderFence: "9",
+        sequence: 1,
+        status: "connected",
+        type: "remote",
+      } satisfies Extract<EmbeddedEvent, { type: "remote" }>;
+      const term10 = {
+        ...term9,
+        at: 2,
+        incarnation: "session-10",
+        leaderFence: "10",
+        sequence: 1,
+        status: "idle",
+      } satisfies Extract<EmbeddedEvent, { type: "remote" }>;
+      const missingSession = {
+        ...term10,
+        at: 3,
+        incarnation: undefined,
+        sequence: 2,
+        status: "offline",
+      } satisfies Extract<EmbeddedEvent, { type: "remote" }>;
+      const late9 = { ...term9, at: 3, sequence: 99, status: "offline" } as const;
+      const settlement = (mutationId: string) => [
+        {
+          functionName: "todos:write",
+          mutationId,
+          outcome: "applied" as const,
+          retainedRevisions: [],
+        },
+      ];
+
+      emitEvent?.(term9);
+      emitSettlements?.(term9, settlement("term-9"));
+      emitEvent?.(term10);
+      emitSettlements?.(term10, settlement("term-10"));
+      emitEvent?.(missingSession);
+      emitSettlements?.(missingSession, settlement("missing-session"));
+      emitEvent?.(late9);
+      emitSettlements?.(late9, settlement("late-9"));
+
+      expect(client.connectionState().replication).toEqual({ status: "online", sync: "pending" });
+      expect(settlements).toEqual([
+        { functionName: "todos:write", mutationId: "term-9", outcome: "applied" },
+        { functionName: "todos:write", mutationId: "term-10", outcome: "applied" },
+      ]);
+      expect(diagnostics.filter((event) => event.type === "remote")).toEqual([term9, term10]);
+    } finally {
+      stopSettlements();
+      stopDiagnostics();
+      await client.close();
+    }
+  });
 });
+
+function remoteTickEventTick(
+  overrides: Partial<NonNullable<Extract<EmbeddedEvent, { type: "remote" }>["tick"]>>,
+): NonNullable<Extract<EmbeddedEvent, { type: "remote" }>["tick"]> {
+  return {
+    changedTables: [],
+    pullAttempted: 0,
+    pushAccepted: 0,
+    pushAttempted: 0,
+    pushConflicts: 0,
+    pushFailed: 0,
+    pushRebases: 0,
+    pushed: 0,
+    received: 0,
+    reconnected: false,
+    retainedRevisions: 0,
+    rowsApplied: 0,
+    sent: 0,
+    storeJobs: 0,
+    ...overrides,
+  };
+}

@@ -4,6 +4,7 @@ import { withEntropy } from "../lib/entropy";
 import type { MergeFieldsByTable } from "./cache";
 import { invalidationKey } from "./components";
 import type { UploadUrl } from "./file";
+import type { Trace } from "./trace";
 import {
   createFunctionRegistry,
   createRootScope,
@@ -26,6 +27,7 @@ export interface CoreOptions {
   moduleGraphHash?: string;
   manifest?: RuntimeFunctionManifest;
   remote?: boolean;
+  trace?: Trace;
 }
 
 export interface CacheCounters {

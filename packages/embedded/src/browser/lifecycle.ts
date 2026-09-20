@@ -1,8 +1,8 @@
 import type { UserIdentity } from "convex/server";
 
 import { EmbeddedClosedError, EmbeddedError } from "../lib/error";
-import type { DiagnosticEventListener, EmbeddedRemoteEvent } from "../runtime/events";
-import { createTrace } from "../runtime/trace";
+import { callSafely } from "../runtime/call";
+import type { ConnectionListener } from "../runtime/connection";
 import type { FunctionReference } from "../runtime/functions";
 import type {
   Runner,
@@ -12,8 +12,8 @@ import type {
   RunOptions,
   StopOnUpdate,
 } from "../runtime/runner";
-import type { RemoteIdentity, RemoteMutationSettlement } from "../storage/types";
-import { subscribe } from "./listener";
+import type { RemoteIdentity } from "../storage/types";
+import { relay, subscribe } from "./listener";
 import type { WorkerRunner } from "./proxy";
 
 export interface BrowserRunnerHandle {
@@ -35,13 +35,11 @@ interface RetainedWatch {
 export class BrowserLifecycleRunner implements Runner {
   private active: BrowserRunnerHandle | undefined;
   private closed = false;
-  private eventStop: StopOnUpdate | undefined;
-  private settlementStop: StopOnUpdate | undefined;
+  private connectionStop: StopOnUpdate | undefined;
+  private traceStop: StopOnUpdate | undefined;
   private generation = 0;
-  private readonly listeners = new Set<DiagnosticEventListener>();
-  private readonly settlementListeners = new Set<
-    (event: EmbeddedRemoteEvent, settlements: readonly RemoteMutationSettlement[]) => void
-  >();
+  private listening = false;
+  private readonly connectionListeners = new Set<ConnectionListener>();
   private networkOnline: boolean | undefined;
   private temporaryStorage = false;
   private suspended = false;
@@ -138,22 +136,15 @@ export class BrowserLifecycleRunner implements Runner {
     return await this.current().devtools(request);
   }
 
-  readonly events = {
-    subscribe: (listener: DiagnosticEventListener): StopOnUpdate =>
-      subscribe(this.listeners, listener),
-  };
+  /** One trace across worker generations; the active worker's spans are relayed while listened. */
+  readonly trace = relay("page", (listening) => {
+    this.listening = listening;
+    this.bindTrace();
+  });
 
-  readonly trace = createTrace("page");
-
-  readonly changes = { subscribe: (): StopOnUpdate => () => undefined };
-
-  readonly settlements = {
-    subscribe: (
-      listener: (
-        event: EmbeddedRemoteEvent,
-        settlements: readonly RemoteMutationSettlement[],
-      ) => void,
-    ): StopOnUpdate => subscribe(this.settlementListeners, listener),
+  readonly connection = {
+    subscribe: (listener: ConnectionListener): StopOnUpdate =>
+      subscribe(this.connectionListeners, listener),
   };
 
   invalidate(_changedTables: string[], _source: "local" | "remote"): void {
@@ -196,10 +187,7 @@ export class BrowserLifecycleRunner implements Runner {
     if (this.closed || this.suspended) return;
     this.suspended = true;
     this.generation += 1;
-    this.eventStop?.();
-    this.eventStop = undefined;
-    this.settlementStop?.();
-    this.settlementStop = undefined;
+    this.unbindEvents();
     for (const watch of this.watches) {
       watch.stop?.();
       watch.stop = undefined;
@@ -229,10 +217,7 @@ export class BrowserLifecycleRunner implements Runner {
       if (this.generation !== generation || this.closed || this.temporaryStorage) return;
       this.suspended = true;
       this.active = undefined;
-      this.eventStop?.();
-      this.eventStop = undefined;
-      this.settlementStop?.();
-      this.settlementStop = undefined;
+      this.unbindEvents();
       active.closeNow();
       for (const watch of this.watches) watch.stop = undefined;
     }
@@ -243,10 +228,7 @@ export class BrowserLifecycleRunner implements Runner {
     this.closed = true;
     this.suspended = false;
     this.generation += 1;
-    this.eventStop?.();
-    this.eventStop = undefined;
-    this.settlementStop?.();
-    this.settlementStop = undefined;
+    this.unbindEvents();
     for (const watch of this.watches) {
       watch.stopped = true;
       watch.stop?.();
@@ -279,36 +261,38 @@ export class BrowserLifecycleRunner implements Runner {
   }
 
   private bindEvents(active: BrowserRunnerHandle): void {
-    this.eventStop?.();
-    this.settlementStop?.();
+    this.connectionStop?.();
     const generation = this.generation;
-    this.eventStop = active.runner.events.subscribe((event) => {
+    this.connectionStop = active.runner.connection.subscribe((frame) => {
       if (this.suspended || this.closed || generation !== this.generation) return;
-      if (event.type === "runtime" && event.degradation === "temporary-storage") {
+      if (frame.local?.status === "ready" && frame.local.persistence === "temporary") {
         this.temporaryStorage = true;
       }
-      for (const listener of Array.from(this.listeners)) {
-        try {
-          listener(event);
-        } catch (error) {
-          queueMicrotask(() => {
-            throw error;
-          });
-        }
+      for (const listener of Array.from(this.connectionListeners)) {
+        callSafely(() => listener(frame));
       }
     });
-    this.settlementStop = active.runner.settlements?.subscribe((event, settlements) => {
-      if (this.suspended || this.closed || generation !== this.generation) return;
-      for (const listener of Array.from(this.settlementListeners)) {
-        try {
-          listener(event, settlements);
-        } catch (error) {
-          queueMicrotask(() => {
-            throw error;
-          });
-        }
+    this.bindTrace();
+  }
+
+  private bindTrace(): void {
+    this.traceStop?.();
+    this.traceStop = undefined;
+    const active = this.active;
+    if (!this.listening || !active || this.suspended || this.closed) return;
+    const generation = this.generation;
+    this.traceStop = active.runner.trace.subscribe((span) => {
+      if (!this.suspended && !this.closed && generation === this.generation) {
+        this.trace.publish(span);
       }
     });
+  }
+
+  private unbindEvents(): void {
+    this.connectionStop?.();
+    this.connectionStop = undefined;
+    this.traceStop?.();
+    this.traceStop = undefined;
   }
 
   private current(): WorkerRunner {

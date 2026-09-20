@@ -1,4 +1,4 @@
-import { withRemote } from "../testkit/runtime";
+import { withRemote, workerPage } from "../testkit/runtime";
 import { describe, expect, test } from "vitest";
 
 import {
@@ -12,7 +12,8 @@ import {
   type RecoveryTimer,
 } from "../../src/browser/recovery";
 import { deferred } from "../../src/lib/promise";
-import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
+import type { ConnectionFrame } from "../../src/runtime/connection";
+import type { Span } from "../../src/runtime/trace";
 import type { RemoteTick } from "../../src/storage/types";
 import { LeaderRuntime, type LeaderRecoveryHooks } from "../../src/browser/coordinator/leader";
 import { WorkerCommand, WorkerEvent, type WorkerResponse } from "../../src/browser/protocol";
@@ -773,7 +774,7 @@ describe("stale-generation start continuation", () => {
       runner: {
         local: { configured: false },
         upload: async () => ({ storageId: "" }),
-        changes: { subscribe: () => () => undefined },
+        events: { subscribe: () => () => undefined },
       },
       stops: new Map(),
       store: {
@@ -817,21 +818,21 @@ describe("stale-generation start continuation", () => {
 
   test("a stopped startup cannot install identity or a remote loop in the next event generation", async () => {
     const calls: string[] = [];
-    const events: unknown[] = [];
+    const frames: ConnectionFrame[] = [];
     const gate = deferred<void>();
     const state = remoteStartState(calls, gate.promise);
-    state.emit = (event) => events.push(event);
+    state.page = workerPage({ frames });
 
     const ready = state.remote.ensure(remoteOptions, false, () => undefined);
     expect(state.remote.eventGeneration).toBe(1);
     await state.remote.close();
     expect(state.remote.eventGeneration).toBe(2);
-    const eventsAfterStop = events.length;
+    const framesAfterStop = frames.length;
     gate.resolve();
     await ready;
 
     expect(calls).toEqual(["start", "close"]);
-    expect(events).toHaveLength(eventsAfterStop);
+    expect(frames).toHaveLength(framesAfterStop);
     expect(state.remote.stop).toBeUndefined();
   });
 
@@ -854,27 +855,29 @@ describe("stale-generation start continuation", () => {
 
   test("a retryable startup failure reports connecting backoff instead of terminal error", async () => {
     const calls: string[] = [];
-    const events: EmbeddedEvent[] = [];
+    const frames: ConnectionFrame[] = [];
+    const spans: Span[] = [];
     const gate = deferred<void>();
     gate.promise.catch(() => undefined);
     const state = remoteStartState(calls, gate.promise);
-    state.emit = (event) => events.push(event);
+    state.page = workerPage({ frames, spans });
 
     const ready = state.remote.ensure(remoteOptions, false, () => undefined);
     gate.reject(new Error("network unavailable"));
     await ready;
 
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        error: "network unavailable",
-        nextRunAt: expect.any(Number),
-        status: "starting",
-        type: "remote",
-      }),
+    expect(frames.at(-1)).toEqual({ replication: { status: "starting" } });
+    expect(frames).not.toContainEqual(
+      expect.objectContaining({ replication: expect.objectContaining({ status: "error" }) }),
     );
-    expect(events).not.toContainEqual(
-      expect.objectContaining({ error: "network unavailable", status: "error", type: "remote" }),
-    );
+    expect(spans.filter((span) => span.end !== undefined).map((span) => span.name)).toEqual([
+      "remote.attach",
+      "remote.retry",
+    ]);
+    expect(spans.at(-1)).toMatchObject({
+      attributes: { attempt: 1, next_run_at: expect.any(Number) },
+      error: "network unavailable",
+    });
     expect(state.remote.retrying).toBe(true);
     await state.remote.close();
   });
@@ -941,7 +944,7 @@ describe("dead-instance fast-fail", () => {
         ran.push("mutation");
         return null;
       },
-      changes: { subscribe: () => () => undefined },
+      events: { subscribe: () => () => undefined },
     });
     const leader = recoveryLeader(runtime);
     const recovery = leader.enableRecovery(idleHooks);
@@ -949,16 +952,17 @@ describe("dead-instance fast-fail", () => {
     return { leader, ran, runtime };
   }
 
-  test("publishes degraded runtime state before asking the page to dispose", async () => {
+  test("publishes a failed local frame before asking the page to dispose", async () => {
     const order: string[] = [];
-    const runtime = recoveryWorkerState({ changes: { subscribe: () => () => undefined } });
+    const runtime = recoveryWorkerState({});
     const leader = recoveryLeader(runtime);
     leader.addLocalRunner({
       activeMutations: 0,
       id: "client",
+      listening: false,
       post: (response) => {
-        if (response.op === WorkerEvent.Event && response.event.type === "runtime") {
-          order.push(`runtime:${response.event.degradation ?? response.event.phase}`);
+        if (response.op === WorkerEvent.Connection && response.frame.local !== undefined) {
+          order.push(`local:${response.frame.local.status}`);
         }
       },
       remoteConfigured: true,
@@ -974,7 +978,7 @@ describe("dead-instance fast-fail", () => {
     await drainMicrotasks();
 
     expect(order.at(-1)).toBe("page-dispose");
-    expect(order.slice(0, -1)).toContain("runtime:failed");
+    expect(order.slice(0, -1)).toContain("local:failed");
     await leader.close();
   });
 
@@ -995,6 +999,7 @@ describe("dead-instance fast-fail", () => {
       const client = {
         activeMutations: 0,
         id: "client",
+        listening: false,
         post: (response: WorkerResponse) => responses.push(response),
         remoteConfigured: true,
         watches: new Map(),

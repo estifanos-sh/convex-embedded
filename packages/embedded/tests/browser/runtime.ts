@@ -1167,14 +1167,10 @@ function hostedRemoteUrl(): string {
   return url;
 }
 
-interface RuntimeEvent {
+interface OpenEvent {
   at: number;
-  attempt?: number;
-  degradation?: string;
-  error?: string;
-  phase?: string;
-  type: "runtime";
-  waitedMs?: number;
+  attributes?: Record<string, unknown>;
+  name: string;
 }
 
 interface BootResult {
@@ -1182,7 +1178,7 @@ interface BootResult {
   openSetupMs: number;
   phases: Record<string, number>;
   rows: number;
-  runtimeEvents: RuntimeEvent[];
+  open: { end?: number; events: OpenEvent[]; name: string } | undefined;
 }
 
 interface SeedResult {
@@ -1433,10 +1429,9 @@ describe("browser boot stress", () => {
     await withTimeout(seedStore(storageId, 60), "seed lifecycle store");
     const booted = await bootStore(storageId);
 
-    const phases = booted.runtimeEvents
-      .filter((event) => event.phase !== undefined && event.degradation === undefined)
-      .map((event) => event.phase);
-    await mark("boot lifecycle events", { phases, total: booted.runtimeEvents.length });
+    const events = booted.open?.events ?? [];
+    const phases = events.filter((event) => event.name !== "degraded").map((event) => event.name);
+    await mark("boot lifecycle events", { phases, total: events.length });
 
     expect(phases[0]).toBe("opfs-register");
     expect(phases.at(-1)).toBe("ready");
@@ -1450,7 +1445,7 @@ describe("browser boot stress", () => {
       "store-setup",
       "ready",
     ]);
-    expect(booted.runtimeEvents.every((event) => event.type === "runtime")).toBe(true);
+    expect(booted.open?.end).toBeDefined();
     expect(booted.rows).toBe(60);
   }, 90_000);
 
@@ -1459,14 +1454,14 @@ describe("browser boot stress", () => {
     await withTimeout(seedStore(storageId, 600), "seed slow-open store");
     const booted = await bootStore(storageId, { storageWaitNoticeMs: 1 });
 
-    const slow = booted.runtimeEvents.find((event) => event.degradation === "slow-open");
-    await mark("boot slow-open notice", {
-      slowOpen: slow ?? null,
-      total: booted.runtimeEvents.length,
-    });
+    const events = booted.open?.events ?? [];
+    const slow = events.find(
+      (event) => event.name === "degraded" && event.attributes?.kind === "slow-open",
+    );
+    await mark("boot slow-open notice", { slowOpen: slow ?? null, total: events.length });
     expect(slow).toBeDefined();
-    expect(slow?.waitedMs).toBeGreaterThanOrEqual(0);
-    expect(booted.runtimeEvents.some((event) => event.phase === "ready")).toBe(true);
+    expect(slow?.attributes?.waited_ms).toBeGreaterThanOrEqual(0);
+    expect(events.some((event) => event.name === "ready")).toBe(true);
     expect(booted.rows).toBe(600);
   }, 90_000);
 });

@@ -6,11 +6,17 @@ import {
   type EmbeddedClientOptions,
   type EmbeddedRuntimeStart,
 } from "../../src/runtime/client";
-import { WorkerRemote, type WorkerState } from "../../src/browser/runtime";
+import {
+  WorkerRemote,
+  workerTrace,
+  type WorkerPage,
+  type WorkerState,
+} from "../../src/browser/runtime";
 import type { ConnectionFrame } from "../../src/runtime/connection";
+import type { DiagnosticEvent } from "../../src/runtime/events";
 import type { Runner } from "../../src/runtime/runner";
-import { createTrace, type Trace } from "../../src/runtime/trace";
-import type { RemoteSurface, RemoteTick } from "../../src/storage/types";
+import type { Span } from "../../src/runtime/trace";
+import type { RemoteTick } from "../../src/storage/types";
 
 import { getTimerTime } from "../../src/lib/time";
 
@@ -40,50 +46,20 @@ export function prebuiltClient(
 
 export const HOSTED = { url: "https://hosted.example" } as const;
 
-/** A runner that owns nothing but the trace and the connection frames a client applies. */
-export function createFrameRunner(): {
-  runner: Runner;
-  frame: (frame: ConnectionFrame) => void;
-  trace: Trace;
-} {
-  const listeners = new Set<(frame: ConnectionFrame) => void>();
-  const trace = createTrace("test");
+export function createEventRunner(): { runner: Runner; emit: (event: DiagnosticEvent) => void } {
+  let listener: ((event: DiagnosticEvent) => void) | undefined;
   const runner = {
     local: { configured: false },
     identity: { read: async () => undefined, write: async () => undefined },
-    invalidate: () => undefined,
     remote: { identity: { read: async () => undefined } },
-    rerun: () => undefined,
-    trace,
-    changes: { subscribe: () => () => undefined },
-    connection: {
-      subscribe: (listener: (frame: ConnectionFrame) => void) => {
-        listeners.add(listener);
-        return () => {
-          listeners.delete(listener);
-        };
+    events: {
+      subscribe: (callback: (event: DiagnosticEvent) => void) => {
+        listener = callback;
+        return () => undefined;
       },
     },
   } as unknown as Runner;
-  return {
-    runner,
-    trace,
-    frame: (frame) => {
-      for (const listener of listeners) listener(frame);
-    },
-  };
-}
-
-/** A remote surface whose pulls return the ticks queued on it, empty when none is queued. */
-export function fakeRemote(ticks: RemoteTick[] = []): RemoteSurface {
-  return {
-    start: async () => undefined,
-    close: async () => undefined,
-    pull: async () => ticks.shift() ?? emptyRemoteTick(),
-    identity: async () => ({ identity: null, contractId: "test" }),
-    doc: { push: async () => ({ state: "settled", tick: emptyRemoteTick() }) },
-    scope: { write: async () => undefined },
-  };
+  return { runner, emit: (event) => listener?.(event) };
 }
 
 export function emptyRemoteTick(): RemoteTick {
@@ -151,6 +127,32 @@ export async function waitUntil<T>(
 /** A worker state double with its remote attached, the way `initRuntime` builds one. */
 export function withRemote(state: object, remote: Partial<WorkerRemote> = {}): WorkerState {
   const built = state as WorkerState;
+  built.trace ??= workerTrace(() => built.page);
   built.remote = Object.assign(new WorkerRemote(built), remote);
   return built;
+}
+
+/** A closed `store.commit` span naming `tables`, as the worker trace publishes one. */
+export function commitSpan(source: "local" | "remote", tables: string[]): Span {
+  const at = getTimerTime();
+  return {
+    attributes: { source, tables },
+    end: at,
+    events: [],
+    id: `test:${++counter}`,
+    name: "store.commit",
+    start: at,
+  };
+}
+
+/** A page side that records what the worker sends it. */
+export function workerPage(
+  record: { frames?: ConnectionFrame[]; spans?: Span[]; settled?: boolean[] } = {},
+): WorkerPage {
+  return {
+    frame: (frame) => void record.frames?.push(frame),
+    listening: () => true,
+    settled: (rejected) => void record.settled?.push(rejected),
+    span: (span) => void record.spans?.push(span),
+  };
 }

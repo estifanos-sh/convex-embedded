@@ -1,6 +1,6 @@
 import { randomId } from "../../lib/random";
 import { deferred, type Deferred } from "../../lib/promise";
-import { getTimerTime } from "../../lib/time";
+
 import { assertSameBundleIdentity, createRuntimeIdentity, runtimeScope } from "../identity";
 import {
   serializeError,
@@ -37,6 +37,7 @@ import {
   type InitRequest,
   type PeerMessage,
 } from "./protocol";
+import { failed } from "../../runtime/connection";
 import type { WorkerState } from "../runtime";
 import { DEFAULT_COORDINATOR_TIMEOUTS, localRunnerKey, type CoordinatorTimeouts } from "./state";
 
@@ -220,6 +221,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     const localRunner: LeaderRunner = {
       activeMutations: 0,
       id: localRunnerKey(workerId, init.runnerId),
+      listening: false,
       post: (response) => this.postRuntimeResponse(response),
       remoteConfigured: init.remote !== undefined,
       watches: new Map(),
@@ -469,15 +471,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     const error = new Error(message.error.message);
     error.name = message.error.name ?? "Error";
     if (message.code === RejectCode.DeploymentMismatch) {
-      this.postLocal({
-        event: {
-          at: getTimerTime(),
-          degradation: "deployment-mismatch",
-          error: error.message,
-          type: "runtime",
-        },
-        op: WorkerEvent.Event,
-      });
+      this.postLocal({ frame: failed(error), op: WorkerEvent.Connection });
       this.postDebug("worker:coordination:deployment-mismatch", {
         leaderEpoch: message.leaderEpoch,
       });
@@ -1127,9 +1121,7 @@ function mergeEnv(overrides: CoordinatorEnvOverrides): CoordinatorEnv {
     openRuntime:
       overrides.openRuntime ??
       ((request, post) =>
-        import("../runtime").then(({ initFromMessage }) =>
-          initFromMessage(request, post, { events: false, remote: false }),
-        )),
+        import("../runtime").then(({ initFromMessage }) => initFromMessage(request, post))),
     postLocal: overrides.postLocal ?? ((response) => workerGlobal().postMessage?.(response)),
     randomId: overrides.randomId ?? randomId,
     setTimer: overrides.setTimer ?? ((callback, ms) => setTimeout(callback, ms)),

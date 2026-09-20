@@ -1,12 +1,14 @@
 import { describe, expect, test, vi } from "vitest";
 
-import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
+import type { ConnectionFrame } from "../../src/runtime/connection";
+import type { Span } from "../../src/runtime/trace";
 import { WorkerRunner } from "../../src/browser/proxy";
-import { WorkerEvent, type EmbeddedWorker } from "../../src/browser/protocol";
+import { WorkerCommand, WorkerEvent, type EmbeddedWorker } from "../../src/browser/protocol";
+import { commitSpan } from "../testkit/runtime";
 
 interface FakeWorker extends EmbeddedWorker {
   emit(type: "error" | "message" | "messageerror", event: unknown): void;
-  requests: Array<{ id?: number }>;
+  requests: Array<{ id?: number; op?: number }>;
   terminated: boolean;
 }
 
@@ -24,7 +26,7 @@ function fakeWorker(): FakeWorker {
       listeners.get(type)?.delete(callback);
     },
     postMessage(message) {
-      this.requests.push(message as { id?: number });
+      this.requests.push(message as { id?: number; op?: number });
     },
     start() {},
     terminate() {
@@ -55,11 +57,9 @@ describe("worker runner death surfacing", () => {
     runner.terminate();
   });
 
-  test("forwards an exact terminal settlement vector only through the private worker transport", () => {
+  test("a settled frame refreshes every field handle once, refusals first", () => {
     const worker = fakeWorker();
     const runner = new WorkerRunner(worker);
-    const diagnostics: EmbeddedEvent[] = [];
-    const settlements: unknown[] = [];
     const order: string[] = [];
     const fieldListeners = (
       runner as unknown as {
@@ -73,60 +73,71 @@ describe("worker runner death surfacing", () => {
       throw new Error("field listener failed");
     });
     fieldListeners.add(() => order.push("field-after-error"));
-    runner.events.subscribe((event) => diagnostics.push(event));
-    runner.settlements.subscribe((event, next) => {
-      order.push("public");
-      expect(event).toBe(diagnostics[0]);
-      settlements.push(...next);
-    });
+
+    worker.emit("message", { data: { op: WorkerEvent.Settled, rejected: false } });
+    worker.emit("message", { data: { op: WorkerEvent.Settled, rejected: true } });
+
+    expect(order).toEqual([
+      "field-applied",
+      "field-after-error",
+      "field-rejected",
+      "field-after-error",
+    ]);
+  });
+
+  test("publishes forwarded spans into the page trace and tells the worker when anyone listens", async () => {
+    const worker = fakeWorker();
+    const runner = new WorkerRunner(worker, { storagePath: "test.db" });
+    await Promise.resolve();
+    worker.emit("message", { data: { id: worker.requests[0]?.id, op: WorkerEvent.Result } });
+    await runner.initialized();
+    const spans: Span[] = [];
+    const span = commitSpan("remote", ["documents"]);
+
+    worker.emit("message", { data: { op: WorkerEvent.Span, span } });
+    const stop = runner.trace.subscribe((received) => spans.push(received));
+    await Promise.resolve();
+    worker.emit("message", { data: { op: WorkerEvent.Span, span } });
+    stop();
+    await Promise.resolve();
+
+    expect(spans).toEqual([span]);
+    expect(worker.requests.filter((request) => request.op === WorkerCommand.TraceListen)).toEqual([
+      expect.objectContaining({ listen: true, op: WorkerCommand.TraceListen }),
+      expect.objectContaining({ listen: false, op: WorkerCommand.TraceListen }),
+    ]);
+    runner.terminate();
+  });
+
+  test("delivers decoded connection frames and drops a frame that fails to decode", () => {
+    const worker = fakeWorker();
+    const runner = new WorkerRunner(worker);
+    const frames: ConnectionFrame[] = [];
+    runner.connection.subscribe((frame) => frames.push(frame));
 
     worker.emit("message", {
       data: {
-        event: {
-          at: 1,
-          attempt: 1,
-          status: "idle",
-          tick: {
-            changedTables: [],
-            pullAttempted: 0,
-            pushAccepted: 0,
-            pushAttempted: 0,
-            pushConflicts: 0,
-            pushFailed: 0,
-            pushRebases: 0,
-            pushed: 0,
-            received: 0,
-            reconnected: false,
-            retainedRevisions: 0,
-            rowsApplied: 0,
-            sent: 0,
-            storeJobs: 0,
-          },
-          type: "remote",
+        frame: {
+          fence: { generation: 1, incarnation: "leader", leader: "3", sequence: 2 },
+          replication: { status: "online", sync: "idle" },
         },
-        op: WorkerEvent.Event,
-        settlements: [
-          {
-            functionName: "todos:create",
-            mutationId: "worker-settlement",
-            outcome: "applied",
-            retainedRevisions: [],
-          },
-        ],
+        op: WorkerEvent.Connection,
+      },
+    });
+    worker.emit("message", {
+      data: {
+        frame: { replication: { status: "online", sync: "soon" } },
+        op: WorkerEvent.Connection,
       },
     });
 
-    expect(diagnostics).toHaveLength(1);
-    expect(order).toEqual(["field-applied", "field-after-error", "public"]);
-    expect("settlements" in diagnostics[0]!).toBe(false);
-    expect(settlements).toEqual([
+    expect(frames).toEqual([
       {
-        functionName: "todos:create",
-        mutationId: "worker-settlement",
-        outcome: "applied",
-        retainedRevisions: [],
+        fence: { generation: 1, incarnation: "leader", leader: "3", sequence: 2 },
+        replication: { status: "online", sync: "idle" },
       },
     ]);
+    runner.terminate();
   });
 
   test("releases external ownership whenever the runner is disposed", () => {
@@ -207,19 +218,13 @@ describe("worker runner death surfacing", () => {
 
       await vi.advanceTimersByTimeAsync(14_900);
       worker.emit("message", {
-        data: {
-          event: { at: 14_900, phase: "store-open", type: "runtime" },
-          op: WorkerEvent.Event,
-        },
+        data: { frame: { local: { status: "starting" } }, op: WorkerEvent.Connection },
       });
       await vi.advanceTimersByTimeAsync(14_900);
       expect(worker.terminated).toBe(false);
 
       worker.emit("message", {
-        data: {
-          event: { at: 29_800, attempt: 1, status: "started", type: "remote" },
-          op: WorkerEvent.Event,
-        },
+        data: { frame: { replication: { status: "starting" } }, op: WorkerEvent.Connection },
       });
       await vi.advanceTimersByTimeAsync(100);
 
@@ -254,10 +259,7 @@ describe("worker runner death surfacing", () => {
       expect(worker.requests).toHaveLength(2);
       await vi.advanceTimersByTimeAsync(49);
       worker.emit("message", {
-        data: {
-          event: { at: 49, phase: "store-wal-write", type: "runtime" },
-          op: WorkerEvent.Event,
-        },
+        data: { frame: { local: { status: "starting" } }, op: WorkerEvent.Connection },
       });
       await vi.advanceTimersByTimeAsync(1);
 
@@ -269,11 +271,11 @@ describe("worker runner death surfacing", () => {
     }
   });
 
-  test("surfaces a runtime failed event when the worker errors", () => {
+  test("reports a failed local runtime when the worker errors", () => {
     const worker = fakeWorker();
     const runner = new WorkerRunner(worker);
-    const events: EmbeddedEvent[] = [];
-    runner.events.subscribe((event) => events.push(event));
+    const frames: ConnectionFrame[] = [];
+    runner.connection.subscribe((frame) => frames.push(frame));
 
     worker.emit("error", {
       colno: 7,
@@ -283,30 +285,31 @@ describe("worker runner death surfacing", () => {
       type: "error",
     });
 
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        degradation: "failed",
-        type: "runtime",
-      }),
-    );
-    const runtimeEvent = events.find((event) => event.type === "runtime");
-    expect(runtimeEvent && "error" in runtimeEvent ? runtimeEvent.error : undefined).toContain(
-      "unreachable executed",
-    );
+    expect(frames).toEqual([
+      {
+        local: {
+          error: {
+            code: "EMBEDDED_RUNTIME",
+            message: "RuntimeError: unreachable executed (browser-worker-abc123.mjs:42:7)",
+          },
+          status: "failed",
+        },
+      },
+    ]);
     expect(worker.terminated).toBe(true);
   });
 
-  test("surfaces a runtime failed event when the worker posts a messageerror", () => {
+  test("reports a failed local runtime once when the worker posts a messageerror", () => {
     const worker = fakeWorker();
     const runner = new WorkerRunner(worker);
-    const events: EmbeddedEvent[] = [];
-    runner.events.subscribe((event) => events.push(event));
+    const frames: ConnectionFrame[] = [];
+    runner.connection.subscribe((frame) => frames.push(frame));
 
     worker.emit("messageerror", { type: "messageerror" });
+    worker.emit("messageerror", { type: "messageerror" });
 
-    expect(events.filter((event) => event.type === "runtime")).toHaveLength(1);
-    expect(events).toContainEqual(
-      expect.objectContaining({ degradation: "failed", type: "runtime" }),
-    );
+    expect(frames).toEqual([
+      expect.objectContaining({ local: expect.objectContaining({ status: "failed" }) }),
+    ]);
   });
 });

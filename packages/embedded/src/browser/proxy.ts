@@ -8,13 +8,7 @@ import type {
   StopOnUpdate,
 } from "../runtime/runner";
 import { functionName } from "../runtime/service";
-import { createTrace } from "../runtime/trace";
-import type {
-  DiagnosticEvent,
-  DiagnosticEventListener,
-  EmbeddedRemoteEvent,
-  EmbeddedRuntimeEvent,
-} from "../runtime/events";
+import { failed, type ConnectionFrame, type ConnectionListener } from "../runtime/connection";
 import type { ConvexEmbeddedRemoteOptions } from "../runtime/client";
 import type { FunctionReference } from "../runtime/functions";
 import { getTimerTime } from "../lib/time";
@@ -28,10 +22,10 @@ import type {
   NativeFieldRefusal,
   NativeFieldRefusalPage,
   RemoteIdentity,
-  RemoteMutationSettlement,
 } from "../storage/types";
 import { openNativeFieldBackend, type FieldSettlementListener } from "../runtime/field";
-import { subscribe } from "./listener";
+import type { Span } from "../runtime/trace";
+import { relay, subscribe } from "./listener";
 import {
   copyNativeVisibilityGroup,
   deserializeError,
@@ -93,23 +87,6 @@ const DEFAULT_INIT_TIMEOUT_MS = 15_000;
 const DEFAULT_ACCEPTED_RESULT_TIMEOUT_MS = 300_000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 1_000;
 
-const INIT_PROGRESS_PHASES = new Set([
-  "opfs-register",
-  "remote-attach",
-  "ready",
-  "store-wal-write",
-  "store-open",
-  "store-setup",
-  "wasm-load",
-]);
-
-const INIT_PROGRESS_DEGRADATIONS = new Set([
-  "opfs-acquire-reclaimed",
-  "opfs-acquire-retry",
-  "temporary-storage",
-  "slow-open",
-]);
-
 type Response<Op extends WorkerResponse["op"]> = Extract<WorkerResponse, { op: Op }>;
 
 type WorkerEventHandlers = {
@@ -123,7 +100,9 @@ const workerEventHandlers: WorkerEventHandlers = {
   [WorkerEvent.WatchPatched]: (runner, message) => runner.handleWatchPatched(message),
   [WorkerEvent.WatchFailed]: (runner, message) => runner.handleWatchFailed(message),
   [WorkerEvent.Debug]: (runner, message) => runner.handleDebug(message),
-  [WorkerEvent.Event]: (runner, message) => runner.handleEvent(message),
+  [WorkerEvent.Span]: (runner, message) => runner.handleSpan(message),
+  [WorkerEvent.Connection]: (runner, message) => runner.handleConnection(message),
+  [WorkerEvent.Settled]: (runner, message) => runner.handleSettled(message),
   [WorkerEvent.AuthTokenRequest]: (runner, message) => runner.handleAuthTokenRequest(message),
   [WorkerEvent.Terminal]: (runner, message) => runner.handleTerminal(message),
 };
@@ -157,11 +136,8 @@ export class WorkerRunner implements Runner {
   private readonly initTimeoutMs: number;
   private readonly onDispose: ((error: Error) => void) | undefined;
   private readonly requestTimeoutMs: number;
-  private readonly eventListeners = new Set<DiagnosticEventListener>();
+  private readonly connectionListeners = new Set<ConnectionListener>();
   private readonly fieldSettlementListeners = new Set<FieldSettlementListener>();
-  private readonly settlementListeners = new Set<
-    (event: EmbeddedRemoteEvent, settlements: readonly RemoteMutationSettlement[]) => void
-  >();
   private readonly remoteAuth:
     | ((args: { forceRefreshToken: boolean }) => Promise<string | null> | string | null)
     | undefined;
@@ -337,10 +313,17 @@ export class WorkerRunner implements Runner {
 
   readonly field: NonNullable<Runner["field"]> = {
     open: (address, apply) =>
-      openNativeFieldBackend(this.browserFieldSurface(), address, apply, undefined, (listener) => {
-        this.fieldSettlementListeners.add(listener);
-        return () => this.fieldSettlementListeners.delete(listener);
-      }),
+      openNativeFieldBackend(
+        this.browserFieldSurface(),
+        address,
+        apply,
+        (listener) =>
+          this.trace.subscribe((span) => {
+            const commit = committed(span);
+            if (commit) listener({ ...commit, deletes: [], docWrites: [], type: "data" });
+          }),
+        (listener) => subscribe(this.fieldSettlementListeners, listener),
+      ),
     settled: (rejected: boolean) => this.settleFields(rejected),
   };
 
@@ -576,10 +559,7 @@ export class WorkerRunner implements Runner {
         op: WorkerCommand.Mutation,
         rngSeed: randomId("rng"),
       },
-      {
-        onAccepted: options.onAccepted,
-        timeoutMs: this.requestTimeoutMs,
-      },
+      { onAccepted: options.onAccepted, timeoutMs: this.requestTimeoutMs },
     );
   }
 
@@ -644,10 +624,29 @@ export class WorkerRunner implements Runner {
     );
   }
 
-  readonly events = {
-    subscribe: (listener: DiagnosticEventListener): StopOnUpdate =>
-      subscribe(this.eventListeners, listener),
+  /** Spans the worker forwards, published here while anyone listens. */
+  readonly trace = relay("page", (listening) => this.listen(listening));
+
+  readonly connection = {
+    subscribe: (listener: ConnectionListener): StopOnUpdate =>
+      subscribe(this.connectionListeners, listener),
   };
+
+  private listen(listening: boolean): void {
+    void this.ready
+      .then(() =>
+        this.request(
+          {
+            runnerId: this.runnerId,
+            id: this.allocateId(),
+            listen: listening,
+            op: WorkerCommand.TraceListen,
+          },
+          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+        ),
+      )
+      .catch(() => undefined);
+  }
 
   private settleFields(rejected: boolean): void {
     for (const listener of Array.from(this.fieldSettlementListeners)) {
@@ -655,22 +654,13 @@ export class WorkerRunner implements Runner {
     }
   }
 
-  readonly settlements = {
-    subscribe: (
-      listener: (
-        event: EmbeddedRemoteEvent,
-        settlements: readonly RemoteMutationSettlement[],
-      ) => void,
-    ): StopOnUpdate => subscribe(this.settlementListeners, listener),
-  };
+  private publish(frame: ConnectionFrame): void {
+    for (const listener of Array.from(this.connectionListeners)) callSafely(() => listener(frame));
+  }
 
   invalidate(): void {}
 
   rerun(): void {}
-
-  readonly trace = createTrace("page");
-
-  readonly changes = { subscribe: (): StopOnUpdate => () => undefined };
 
   watch(
     ref: FunctionReference,
@@ -939,30 +929,18 @@ export class WorkerRunner implements Runner {
     debugHook()?.({ detail: message.detail, phase: message.phase, source: "worker" });
   }
 
-  handleEvent(message: Response<typeof WorkerEvent.Event>): void {
-    if (initProgress(message.event)) this.writeInitProgress();
-    if (message.settlements?.length && message.event.type === "remote") {
-      this.settleFields(message.settlements.some((settlement) => settlement.outcome !== "applied"));
-    }
-    for (const listener of Array.from(this.eventListeners)) {
-      try {
-        listener(message.event);
-      } catch (error) {
-        queueMicrotask(() => {
-          throw error;
-        });
-      }
-    }
-    if (!message.settlements?.length || message.event.type !== "remote") return;
-    for (const listener of Array.from(this.settlementListeners)) {
-      try {
-        listener(message.event, message.settlements);
-      } catch (error) {
-        queueMicrotask(() => {
-          throw error;
-        });
-      }
-    }
+  handleSpan(message: Response<typeof WorkerEvent.Span>): void {
+    this.trace.publish(message.span);
+  }
+
+  // A local `starting` frame is the worker's open progress: the init watchdog re-arms on it.
+  handleConnection(message: Response<typeof WorkerEvent.Connection>): void {
+    if (message.frame.local?.status === "starting") this.writeInitProgress();
+    this.publish(message.frame);
+  }
+
+  handleSettled(message: Response<typeof WorkerEvent.Settled>): void {
+    this.settleFields(message.rejected);
   }
 
   handleAuthTokenRequest(message: Response<typeof WorkerEvent.AuthTokenRequest>): void {
@@ -998,28 +976,9 @@ export class WorkerRunner implements Runner {
 
   private readonly onWorkerError = (event: unknown): void => {
     const error = workerEventError(event);
-    this.emitRuntimeFailed(error);
+    if (!this.closed) this.publish(failed(error));
     this.dispose(error);
   };
-
-  private emitRuntimeFailed(error: Error): void {
-    if (this.closed) return;
-    const event: EmbeddedRuntimeEvent = {
-      at: getTimerTime(),
-      degradation: "failed",
-      error: error.message,
-      type: "runtime",
-    };
-    for (const listener of Array.from(this.eventListeners)) {
-      try {
-        listener(event);
-      } catch (listenerError) {
-        queueMicrotask(() => {
-          throw listenerError;
-        });
-      }
-    }
-  }
 
   private rejectAcceptedMutation(id: number): void {
     const pending = this.pending.get(id);
@@ -1034,10 +993,17 @@ export class WorkerRunner implements Runner {
   }
 }
 
-function initProgress(event: DiagnosticEvent): boolean {
-  if (event.type !== "runtime") return false;
-  if (event.phase !== undefined && INIT_PROGRESS_PHASES.has(event.phase)) return true;
-  return event.degradation !== undefined && INIT_PROGRESS_DEGRADATIONS.has(event.degradation);
+/** A closed `store.commit` span as the table change a field handle refreshes on, or `undefined`. */
+function committed(
+  span: Span,
+): { at: number; changedTables: string[]; source: "local" | "remote" } | undefined {
+  if (span.name !== "store.commit" || span.end === undefined) return undefined;
+  const { source, tables } = span.attributes;
+  if (source !== "local" && source !== "remote") return undefined;
+  const changedTables = Array.isArray(tables)
+    ? tables.flatMap((table) => (typeof table === "string" ? [table] : []))
+    : [];
+  return { at: span.end, changedTables, source };
 }
 
 function commandName(op: WorkerCommandCode): string {
@@ -1072,6 +1038,7 @@ const workerCommandNames = new Map<WorkerCommandCode, string>([
   [WorkerCommand.RemoteIdentityRead, "remoteIdentityRead"],
   [WorkerCommand.RemoteNetworkWrite, "remoteNetworkWrite"],
   [WorkerCommand.StorageOwnerWrite, "storageOwnerWrite"],
+  [WorkerCommand.TraceListen, "traceListen"],
 ]);
 
 function workerEventError(event: unknown): Error {

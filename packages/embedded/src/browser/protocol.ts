@@ -3,9 +3,10 @@ import { ConvexError } from "convex/values";
 
 import { decodeError, encodeError } from "../runtime/codec";
 import { EmbeddedError, embeddedError, type EmbeddedErrorCode } from "../lib/error";
+import type { ConnectionFrame } from "../runtime/connection";
 import type { RunnerDevtoolsRequest } from "../runtime/runner";
-import type { DiagnosticEvent } from "../runtime/events";
-import type { NativeVisibilityGroup, RemoteMutationSettlement } from "../storage/types";
+import type { Span } from "../runtime/trace";
+import type { NativeVisibilityGroup } from "../storage/types";
 
 export type EmbeddedWorker = {
   addEventListener(type: "message", callback: (event: { data: unknown }) => void): void;
@@ -65,6 +66,7 @@ export const WorkerCommand = {
   MergeFieldRefusalRemove: 29,
   MergeFieldChangeList: 30,
   MergeFieldHasPending: 31,
+  TraceListen: 32,
 } as const;
 
 export type WorkerCommandCode = (typeof WorkerCommand)[keyof typeof WorkerCommand];
@@ -75,10 +77,12 @@ export const WorkerEvent = {
   WatchUpdated: 3,
   WatchFailed: 4,
   Debug: 5,
-  Event: 6,
+  Span: 6,
   AuthTokenRequest: 7,
   WatchPatched: 8,
   Terminal: 9,
+  Connection: 10,
+  Settled: 11,
 } as const;
 
 export type WorkerRequest =
@@ -89,6 +93,12 @@ export type WorkerRequest =
       op: typeof WorkerCommand.MergeFieldHasPending;
       rowId: string;
       table: string;
+    }
+  | {
+      runnerId: string;
+      id: number;
+      listen: boolean;
+      op: typeof WorkerCommand.TraceListen;
     }
   | {
       runnerId: string;
@@ -340,9 +350,17 @@ export type WorkerResponse =
       phase: string;
     }
   | {
-      event: DiagnosticEvent;
-      op: typeof WorkerEvent.Event;
-      settlements?: RemoteMutationSettlement[];
+      op: typeof WorkerEvent.Span;
+      span: Span;
+    }
+  | {
+      frame: ConnectionFrame;
+      op: typeof WorkerEvent.Connection;
+    }
+  | {
+      op: typeof WorkerEvent.Settled;
+      /** Whether any settlement in the tick was refused; the page's field handles refresh on it. */
+      rejected: boolean;
     }
   | {
       authRequestId: number;

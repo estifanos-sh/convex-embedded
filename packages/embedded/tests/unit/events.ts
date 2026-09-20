@@ -1,9 +1,9 @@
-import { withRemote } from "../testkit/runtime";
+import { withRemote, workerPage } from "../testkit/runtime";
 import { describe, expect, test } from "vitest";
 
 import type { WorkerState, WorkerRemote } from "../../src/browser/runtime";
-import { ReplicationLog } from "../../src/devtools/core/replication";
-import type { DiagnosticEvent } from "../../src/runtime/events";
+import type { ConnectionFrame } from "../../src/runtime/connection";
+import type { Span } from "../../src/runtime/trace";
 import type { RemoteTick } from "../../src/storage/types";
 
 function remoteTick(overrides: Partial<RemoteTick>): RemoteTick {
@@ -41,21 +41,20 @@ function remoteTick(overrides: Partial<RemoteTick>): RemoteTick {
 }
 
 function offlineWorker(
-  emit: (event: DiagnosticEvent) => void,
+  record: { frames: ConnectionFrame[]; spans: Span[] },
   socket: WorkerRemote["socket"],
 ): WorkerState {
   const state = withRemote({
-    emit,
-    runner: {
-      local: { configured: false },
-      invalidate: () => undefined,
-      rerun: () => undefined,
-      events: { subscribe: () => () => undefined },
-    },
+    page: workerPage(record),
+    runner: { local: { configured: false }, invalidate: () => undefined, rerun: () => undefined },
     store: { remote: {} },
   });
   state.remote = Object.assign(state.remote, { networkOnline: false, socket });
   return state;
+}
+
+function recorder(): { frames: ConnectionFrame[]; spans: Span[] } {
+  return { frames: [], spans: [] };
 }
 
 describe("a browser remote status the network fence refuses", () => {
@@ -65,36 +64,22 @@ describe("a browser remote status the network fence refuses", () => {
    * eight envelopes reads as one, so the refusal has to be narrowed to the claim.
    */
   test("still reports the counters that arrived with it", () => {
-    const events: DiagnosticEvent[] = [];
-    const state = offlineWorker((event) => void events.push(event), { kind: "open" });
+    const record = recorder();
+    const state = offlineWorker(record, { kind: "open" });
 
     state.remote.observe(remoteTick({ pushAccepted: 8, rowsApplied: 41 }), 0);
 
-    expect(events).toEqual([
+    expect(record.frames).toEqual([{ replication: { status: "offline" } }]);
+    expect(record.spans.filter((span) => span.end !== undefined)).toEqual([
       expect.objectContaining({
-        status: "offline",
-        tick: expect.objectContaining({ pushAccepted: 8, rowsApplied: 41 }),
-        type: "remote",
+        attributes: expect.objectContaining({
+          "push.accepted": 8,
+          rows_applied: 41,
+          status: "offline",
+        }),
+        name: "remote.tick",
       }),
     ]);
-  });
-
-  test("hands those counters to the devtools totals the replication tab sums", () => {
-    const log = new ReplicationLog();
-    const state = offlineWorker(
-      (event) => {
-        if (event.type === "remote") log.record(event);
-      },
-      { kind: "open" },
-    );
-
-    state.remote.observe(remoteTick({ pushAccepted: 8, rowsApplied: 41 }), 0);
-
-    expect(log.read().totals).toMatchObject({
-      pushAccepted: 8,
-      rowsApplied: 41,
-      ticks: 1,
-    });
   });
 
   /**
@@ -104,17 +89,15 @@ describe("a browser remote status the network fence refuses", () => {
    * `connectionState().replication` would never rest at `offline`.
    */
   test("reports a disconnected tick as offline rather than starting", () => {
-    const events: DiagnosticEvent[] = [];
-    const state = offlineWorker((event) => void events.push(event), { kind: "idle" });
+    const record = recorder();
+    const state = offlineWorker(record, { kind: "idle" });
 
     state.remote.observe(remoteTick({ rowsApplied: 1 }), 0);
 
-    expect(events).toEqual([
-      expect.objectContaining({
-        status: "offline",
-        tick: expect.objectContaining({ rowsApplied: 1 }),
-        type: "remote",
-      }),
-    ]);
+    expect(record.frames).toEqual([{ replication: { status: "offline" } }]);
+    expect(record.spans.at(-1)).toMatchObject({
+      attributes: expect.objectContaining({ rows_applied: 1, status: "offline" }),
+      name: "remote.tick",
+    });
   });
 });

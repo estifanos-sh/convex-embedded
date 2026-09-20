@@ -15,7 +15,7 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
  */
 import { makeFunctionReference } from "convex/server";
 
-import type { EmbeddedRuntimeEvent } from "../../src/runtime/events";
+import type { Span } from "../../src/runtime/trace";
 import { OpfsDirectory, registerTursoFiles } from "../../src/browser/opfs";
 import { initRuntime, openStoreInstance, type WorkerState } from "../../src/browser/runtime";
 import type { StoreSchema } from "../../src/storage/types";
@@ -82,7 +82,8 @@ interface BootResult {
   rows: number;
   openSetupMs: number;
   acquired: BootPhaseTimings;
-  runtimeEvents: EmbeddedRuntimeEvent[];
+  /** The closed `runtime.open` span, with the boot milestones as its events. */
+  open: Span | undefined;
 }
 
 interface SeedResult {
@@ -290,13 +291,19 @@ async function boot(request: BootRequest): Promise<BootResult> {
   const path = storagePath(request.storageId);
   const phases: BootPhaseTimings = {};
   const acquired: BootPhaseTimings = {};
-  const runtimeEvents: EmbeddedRuntimeEvent[] = [];
+  let open: Span | undefined;
   const starts = new Map<string, number>();
   const openSetupStartedAt = getTimerTime();
   const state = await initRuntime({
-    emit: undefined,
     modules,
-    onRuntimeEvent: (event) => runtimeEvents.push(event),
+    page: {
+      frame: () => undefined,
+      listening: () => true,
+      settled: () => undefined,
+      span: (span) => {
+        if (span.name === "runtime.open" && span.end !== undefined) open = span;
+      },
+    },
     storageWaitNoticeMs: request.storageWaitNoticeMs,
     onDebug: (phase: string, detail?: unknown) => {
       const at = getTimerTime();
@@ -331,7 +338,7 @@ async function boot(request: BootRequest): Promise<BootResult> {
     openSetupMs: getTimerTime() - openSetupStartedAt,
     phases,
     rows,
-    runtimeEvents,
+    open,
   };
 }
 

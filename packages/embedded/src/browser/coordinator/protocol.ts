@@ -1,10 +1,18 @@
-import { embeddedErrorCode } from "../../lib/error";
+import { EMBEDDED_CONNECTION_ERROR_CODES, embeddedErrorCode } from "../../lib/error";
 import { number, optional, record, shaped, text } from "../../lib/record";
+import type {
+  EmbeddedConnectionError,
+  EmbeddedLocalConnectionState,
+  EmbeddedReplicationConnectionState,
+} from "../../runtime/client";
+import type { ConnectionFence, ConnectionFrame } from "../../runtime/connection";
+import type { AttributeValue, Attributes, Span, SpanEvent } from "../../runtime/trace";
 import {
   WorkerCommand,
   WorkerEvent,
   type RuntimeIdentity,
   type SerializedError,
+  type WatchPatch,
   type WorkerRequest,
   type WorkerResponse,
 } from "../protocol";
@@ -345,12 +353,212 @@ function remoteInit(value: unknown): NonNullable<InitRequest["remote"]> | undefi
   });
 }
 
-// Same trust as workerRequest: a response from a worker of this build.
+type Response<Op extends WorkerResponse["op"]> = Extract<WorkerResponse, { op: Op }>;
+
+// A response is decoded field by field: the page trusts the worker's build (the coordination id
+// pinned it) but not its memory, so a frame torn by a dying worker decodes to nothing.
+const responseDecoders: {
+  [Op in WorkerResponse["op"]]: (frame: Frame) => Response<Op> | undefined;
+} = {
+  [WorkerEvent.Result]: (frame) => {
+    const id = number(frame.id);
+    const error = optional(frame.error, serializedError);
+    if (id === undefined || error === undefined) return undefined;
+    return {
+      ...(error === null ? {} : { error }),
+      id,
+      op: WorkerEvent.Result,
+      ...("result" in frame ? { result: frame.result } : {}),
+    };
+  },
+  [WorkerEvent.MutationAccepted]: (frame) =>
+    shaped({
+      id: number(frame.id),
+      mutationId: text(frame.mutationId),
+      op: WorkerEvent.MutationAccepted,
+    }),
+  [WorkerEvent.WatchUpdated]: (frame) => {
+    const watchId = number(frame.watchId);
+    return watchId === undefined
+      ? undefined
+      : { op: WorkerEvent.WatchUpdated, value: frame.value, watchId };
+  },
+  [WorkerEvent.WatchPatched]: (frame) =>
+    shaped({
+      op: WorkerEvent.WatchPatched,
+      patch: watchPatch(frame.patch),
+      watchId: number(frame.watchId),
+    }),
+  [WorkerEvent.WatchFailed]: (frame) =>
+    shaped({
+      error: serializedError(frame.error),
+      op: WorkerEvent.WatchFailed,
+      watchId: number(frame.watchId),
+    }),
+  [WorkerEvent.Debug]: (frame) => {
+    const phase = text(frame.phase);
+    return phase === undefined
+      ? undefined
+      : { ...("detail" in frame ? { detail: frame.detail } : {}), op: WorkerEvent.Debug, phase };
+  },
+  [WorkerEvent.Span]: (frame) => shaped({ op: WorkerEvent.Span, span: span(frame.span) }),
+  [WorkerEvent.Connection]: (frame) =>
+    shaped({ frame: connectionFrame(frame.frame), op: WorkerEvent.Connection }),
+  [WorkerEvent.Settled]: (frame) =>
+    shaped({ op: WorkerEvent.Settled, rejected: flag(frame.rejected) }),
+  [WorkerEvent.AuthTokenRequest]: (frame) =>
+    shaped({
+      authRequestId: number(frame.authRequestId),
+      forceRefreshToken: flag(frame.forceRefreshToken),
+      op: WorkerEvent.AuthTokenRequest,
+    }),
+  [WorkerEvent.Terminal]: (frame) =>
+    shaped({ error: serializedError(frame.error), op: WorkerEvent.Terminal }),
+};
+
+/** The value as a response from a worker of this build, or `undefined`. */
 export function workerResponse(value: unknown): WorkerResponse | undefined {
-  const response = record(value);
-  return response && typeof response.op === "number" && workerEvents.has(response.op)
-    ? (response as WorkerResponse)
-    : undefined;
+  const frame = record(value);
+  const op = frame && Object.values(WorkerEvent).find((code) => code === frame.op);
+  return frame && op !== undefined ? responseDecoders[op](frame) : undefined;
+}
+
+function watchPatch(value: unknown): WatchPatch | undefined {
+  const patch = record(value) ?? {};
+  if (patch.kind !== "arrayRows" || !Array.isArray(patch.changes)) return undefined;
+  const changes: WatchPatch["changes"] = [];
+  for (const change of patch.changes) {
+    const fields = record(change);
+    const index = number(fields?.index);
+    if (fields === undefined || index === undefined) return undefined;
+    changes.push({ index, value: fields.value });
+  }
+  return shaped({ changes, kind: "arrayRows", length: number(patch.length) });
+}
+
+/** The value as a span another runtime published, or `undefined`. */
+export function span(value: unknown): Span | undefined {
+  const fields = record(value) ?? {};
+  return shaped({
+    id: text(fields.id),
+    parent: optional(fields.parent, text),
+    name: text(fields.name),
+    start: number(fields.start),
+    end: optional(fields.end, number),
+    attributes: attributes(fields.attributes),
+    events: list(fields.events, spanEvent),
+    error: optional(fields.error, text),
+  });
+}
+
+function spanEvent(value: unknown): SpanEvent | undefined {
+  const fields = record(value) ?? {};
+  return shaped({
+    name: text(fields.name),
+    at: number(fields.at),
+    attributes: optional(fields.attributes, attributes),
+  });
+}
+
+function attributes(value: unknown): Attributes | undefined {
+  const fields = record(value);
+  if (fields === undefined) return undefined;
+  const out: Record<string, AttributeValue> = {};
+  for (const [key, item] of Object.entries(fields)) {
+    if (item === undefined) continue;
+    const decoded = attributeValue(item);
+    if (decoded === undefined) return undefined;
+    out[key] = decoded;
+  }
+  return out;
+}
+
+function attributeValue(value: unknown): AttributeValue | undefined {
+  if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") {
+    return value;
+  }
+  if (!Array.isArray(value)) return undefined;
+  if (value.every((item) => typeof item === "string")) return value;
+  if (value.every((item) => typeof item === "number")) return value;
+  if (value.every((item) => typeof item === "boolean")) return value;
+  return undefined;
+}
+
+/** The value as a connection frame from the worker, or `undefined`. */
+export function connectionFrame(value: unknown): ConnectionFrame | undefined {
+  const fields = record(value) ?? {};
+  return shaped({
+    local: optional(fields.local, localState),
+    replication: optional(fields.replication, replicationState),
+    fence: optional(fields.fence, connectionFence),
+  });
+}
+
+function connectionFence(value: unknown): ConnectionFence | undefined {
+  const fields = record(value) ?? {};
+  return shaped({
+    leader: fence(fields.leader),
+    incarnation: text(fields.incarnation),
+    generation: number(fields.generation),
+    sequence: number(fields.sequence),
+  });
+}
+
+function localState(value: unknown): EmbeddedLocalConnectionState | undefined {
+  const fields = record(value) ?? {};
+  switch (fields.status) {
+    case "idle":
+    case "starting":
+    case "closed":
+      return { status: fields.status };
+    case "ready":
+      return fields.persistence === "durable" || fields.persistence === "temporary"
+        ? { persistence: fields.persistence, status: "ready" }
+        : undefined;
+    case "failed":
+      return shaped({ error: connectionError(fields.error), status: "failed" });
+    default:
+      return undefined;
+  }
+}
+
+function replicationState(value: unknown): EmbeddedReplicationConnectionState | undefined {
+  const fields = record(value) ?? {};
+  switch (fields.status) {
+    case "disabled":
+    case "starting":
+    case "offline":
+    case "closed":
+      return { status: fields.status };
+    case "online":
+      return fields.sync === "pending" || fields.sync === "idle"
+        ? { status: "online", sync: fields.sync }
+        : undefined;
+    case "blocked":
+    case "error":
+      return shaped({ error: connectionError(fields.error), status: fields.status });
+    default:
+      return undefined;
+  }
+}
+
+function connectionError(value: unknown): EmbeddedConnectionError | undefined {
+  const fields = record(value) ?? {};
+  return shaped({
+    code: EMBEDDED_CONNECTION_ERROR_CODES.find((code) => code === fields.code),
+    message: text(fields.message),
+  });
+}
+
+function list<T>(value: unknown, decode: (item: unknown) => T | undefined): T[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const out: T[] = [];
+  for (const item of value) {
+    const decoded = decode(item);
+    if (decoded === undefined) return undefined;
+    out.push(decoded);
+  }
+  return out;
 }
 
 function serializedError(value: unknown): SerializedError | undefined {
@@ -369,4 +577,3 @@ function safe(value: string): string {
 }
 
 const workerCommands = new Set<number>(Object.values(WorkerCommand));
-const workerEvents = new Set<number>(Object.values(WorkerEvent));

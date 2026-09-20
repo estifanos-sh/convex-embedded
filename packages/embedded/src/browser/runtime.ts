@@ -1,13 +1,8 @@
-import type { ConvexModules } from "../runtime/client";
+import type { ConvexModules, EmbeddedReplicationConnectionState } from "../runtime/client";
+import { connectionError, failed, type ConnectionFrame } from "../runtime/connection";
 import { startRemoteLoop } from "../runtime/replicate";
+import { createTrace, type Attributes, type Span, type Trace } from "../runtime/trace";
 import { openCandidate } from "../storage/candidate";
-import type {
-  DiagnosticEventListener,
-  EmbeddedRemoteEvent,
-  EmbeddedRuntimeDegradation,
-  EmbeddedRuntimeEvent,
-  EmbeddedRuntimePhase,
-} from "../runtime/events";
 import { errorMessage, remoteDeploymentMismatch } from "../lib/error";
 import { createRunner, type Runner } from "../runtime/runner";
 import { validateLocalSetup } from "../local/internal";
@@ -21,13 +16,12 @@ import {
 import type {
   RemoteStartOptions,
   RemotePending,
-  RemoteMutationSettlement,
   RemoteTick,
   RemoteTransportHost,
   RemoteTransportIngress,
   StoreSchema,
 } from "../storage/types";
-import { getTimerTime } from "../lib/time";
+import { getTimerTime, getWallTime } from "../lib/time";
 import { number, record, text } from "../lib/record";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { loadWasmModule, PthreadRegistry, type WasmSource } from "./artifact";
@@ -60,13 +54,21 @@ export type RemoteSocketState =
   | { kind: "open" }
   | { kind: "invalidated"; refusedSocket: boolean };
 
+/** The page side of the worker: where spans, connection frames, and settlements go. */
+export interface WorkerPage {
+  span(span: Span): void;
+  frame(frame: ConnectionFrame): void;
+  settled(rejected: boolean): void;
+  /** Whether any page currently listens to spans; unforwarded spans cost nothing. */
+  listening(): boolean;
+}
+
 export interface WorkerState {
   eventStop?: () => void;
-  emit?: DiagnosticEventListener;
-  emitRemote?: (
-    event: EmbeddedRemoteEvent,
-    settlements: readonly RemoteMutationSettlement[],
-  ) => void;
+  page?: WorkerPage;
+  /** The leader term that fences every replication frame this runtime produces. */
+  term?: { leader: string; incarnation: string };
+  trace: Trace;
   opfs: OpfsDirectory;
   runner: Runner;
   remote: WorkerRemote;
@@ -89,9 +91,17 @@ interface RemoteAuthPending {
 
 const STORAGE_WAIT_NOTICE_MS = 3_000;
 
-export type RuntimeEventSink = (event: EmbeddedRuntimeEvent) => void;
+type RemoteStatus =
+  | "starting"
+  | "started"
+  | "connected"
+  | "tick"
+  | "idle"
+  | "offline"
+  | "error"
+  | "closed";
 
-const RUNTIME_PHASE_BY_DEBUG: Record<string, EmbeddedRuntimePhase> = {
+const OPEN_EVENT_BY_DEBUG: Record<string, string> = {
   "worker:opfs:register:start": "opfs-register",
   "worker:wasm:load:start": "wasm-load",
   "worker:store:open:start": "store-open",
@@ -99,48 +109,56 @@ const RUNTIME_PHASE_BY_DEBUG: Record<string, EmbeddedRuntimePhase> = {
   "worker:store:wal-write:start": "store-wal-write",
 };
 
-function runtimeEventFromDebug(phase: string, detail: unknown): EmbeddedRuntimeEvent | undefined {
-  const mapped = RUNTIME_PHASE_BY_DEBUG[phase];
-  if (mapped) return { at: getTimerTime(), phase: mapped, type: "runtime" };
+/** The open span's event for a debug phase, or `undefined` when the phase is not a milestone. */
+function openEvent(
+  phase: string,
+  detail: unknown,
+): { name: string; attributes?: Attributes } | undefined {
+  const named = OPEN_EVENT_BY_DEBUG[phase];
+  if (named) return { name: named };
   const fields = record(detail) ?? {};
   if (phase === "worker:opfs:acquire:retry" || phase === "worker:opfs:acquire:reclaimed") {
     return {
-      at: getTimerTime(),
-      attempt: number(fields.attempt),
-      degradation:
-        phase === "worker:opfs:acquire:retry" ? "opfs-acquire-retry" : "opfs-acquire-reclaimed",
-      type: "runtime",
-      waitedMs: number(fields.waitedMs),
+      name: "degraded",
+      attributes: {
+        kind:
+          phase === "worker:opfs:acquire:retry" ? "opfs-acquire-retry" : "opfs-acquire-reclaimed",
+        attempt: number(fields.attempt),
+        waited_ms: number(fields.waitedMs),
+      },
     };
   }
   if (phase === "worker:storage:temporary") {
-    return runtimeDegradation("temporary-storage", { error: text(fields.error) });
-  }
-  if (phase === "worker:wasm:thread:error" || phase === "worker:wasm:thread:messageerror") {
-    return runtimeDegradation("failed", {
-      error: text(fields.message) ?? "embedded storage worker thread crashed",
-    });
+    return {
+      name: "degraded",
+      attributes: { kind: "temporary-storage", error: text(fields.error) },
+    };
   }
   return undefined;
 }
 
-function runtimeDegradation(
-  degradation: EmbeddedRuntimeDegradation,
-  detail: { error?: string; waitedMs?: number } = {},
-): EmbeddedRuntimeEvent {
-  return {
-    at: getTimerTime(),
-    degradation,
-    error: detail.error,
-    type: "runtime",
-    waitedMs: detail.waitedMs,
-  };
+const STARTING: ConnectionFrame = { local: { status: "starting" } };
+
+/** The worker's trace: spans go to the page behind `page()` while it listens. */
+export function workerTrace(page: () => WorkerPage | undefined): Trace {
+  return createTrace("worker", {
+    upstream: (span) => {
+      const current = page();
+      if (current?.listening()) current.span(span);
+    },
+    listening: () => page()?.listening() === true,
+  });
+}
+
+export function localCommit(span: Span): boolean {
+  return (
+    span.name === "store.commit" && span.end !== undefined && span.attributes.source === "local"
+  );
 }
 
 export async function initFromMessage(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Init }>,
   postResponse: (message: WorkerResponse) => void = post,
-  options: { events?: boolean; remote?: boolean } = {},
 ): Promise<WorkerState> {
   postDebug(request.debug, "worker:bundle:import:start", undefined, postResponse);
   const embedded = await importEmbeddedBundle();
@@ -164,26 +182,18 @@ export async function initFromMessage(
           ...embedded.embeddedSchema.runtimeStoreSchema,
           setupHash: `${request.setup.reference}\u0000${request.setup.graphHash}`,
         };
-  const state = await initRuntime({
+  return await initRuntime({
     debug: request.debug,
-    emit:
-      options.events === false
-        ? undefined
-        : (event) => postResponse({ event, op: WorkerEvent.Event }),
-    emitRemote:
-      options.events === false
-        ? undefined
-        : (event, settlements) =>
-            postResponse({
-              event,
-              op: WorkerEvent.Event,
-              ...(settlements.length === 0 ? {} : { settlements: [...settlements] }),
-            }),
     localModules: embedded.localModules,
     modules: embedded.modules,
     manifest: embedded.embeddedManifest,
     moduleGraphHash: request.identity?.moduleGraphHash,
-    onRuntimeEvent: (event) => postResponse({ event, op: WorkerEvent.Event }),
+    page: {
+      frame: (frame) => postResponse({ frame, op: WorkerEvent.Connection }),
+      listening: () => true,
+      settled: (rejected) => postResponse({ op: WorkerEvent.Settled, rejected }),
+      span: (span) => postResponse({ op: WorkerEvent.Span, span }),
+    },
     setupSchema: runtimeStoreSchema,
     setup: request.setup,
     storagePath: request.storagePath,
@@ -191,14 +201,6 @@ export async function initFromMessage(
     storeSchema: runtimeStoreSchema,
     remote: request.remote !== undefined,
   });
-  if (request.remote && options.remote !== false) {
-    postResponse({
-      event: { at: getTimerTime(), phase: "remote-attach", type: "runtime" },
-      op: WorkerEvent.Event,
-    });
-    state.remote.ready = state.remote.ensure(request.remote, request.debug, postResponse);
-  }
-  return state;
 }
 
 async function importEmbeddedBundle(): Promise<typeof import("virtual:convex-embedded")> {
@@ -228,20 +230,55 @@ async function validateBrowserSetup(
   await validateLocalSetup(setup, localModules, "local");
 }
 
-function diagnostic({ settlements: _settlements, ...tick }: RemoteTick) {
-  return { ...tick, retainedRevisions: tick.retainedRevisions.length };
-}
-
 interface RemoteEventDetail {
   attempt?: number;
-  durationMs?: number;
   wakeCount?: number;
-  localProgressWakeCount?: number;
   error?: unknown;
-  foreground?: { actorQueueDepth: number; actorQueueMs: number };
   generation?: number;
   nextRunIn?: number;
   tick?: RemoteTick;
+}
+
+function tickAttributes(
+  tick: RemoteTick,
+  detail: RemoteEventDetail,
+  status: RemoteStatus,
+): Attributes {
+  return {
+    attempt: detail.attempt ?? 0,
+    changed_tables: tick.changedTables,
+    dispatch_ms: tick.dispatchMs,
+    "hosted.push_ms_max": tick.pushHostedMsMax,
+    "hosted.wait_ms": tick.hostedWaitMs,
+    page_write_ms: tick.pageWriteMs,
+    "pending.inflight": tick.pending?.inflight,
+    "pending.mutations": tick.pending?.mutations,
+    "pending.scope": tick.pending?.scope,
+    "pending.settlements": tick.pending?.settlements,
+    "pending.uploads": tick.pending?.uploads,
+    plan_ms: tick.planMs,
+    "pull.attempted": tick.pullAttempted,
+    "pull.changes": tick.pullChangesApplied,
+    "pull.diagnostics": tick.pullDiagnostics,
+    "pull.snapshots": tick.pullSnapshots,
+    "push.accepted": tick.pushAccepted,
+    "push.attempted": tick.pushAttempted,
+    "push.conflicts": tick.pushConflicts,
+    "push.failed": tick.pushFailed,
+    "push.rebases": tick.pushRebases,
+    pushed: tick.pushed,
+    receive_ms: tick.receiveMs,
+    received: tick.received,
+    reconnected: tick.reconnected,
+    rows_applied: tick.rowsApplied,
+    sent: tick.sent,
+    settle_ms: tick.settleMs,
+    status,
+    "store.jobs": tick.storeJobs,
+    "store.wait_ms": tick.storeWaitMs,
+    turn_ms: tick.turnMs,
+    wake_count: detail.wakeCount,
+  };
 }
 
 /**
@@ -262,7 +299,9 @@ export class WorkerRemote {
   eventGeneration = 0;
   eventSequence = 0;
   pending?: RemotePending;
-  event?: EmbeddedRemoteEvent;
+  /** The last replication frame, replayed to a runner that attaches later. */
+  frame?: ConnectionFrame;
+  replication: EmbeddedReplicationConnectionState = { status: "starting" };
   networkOnline?: boolean;
   pullWork?: LaneWork;
   pullDiagnostic?: string;
@@ -336,12 +375,15 @@ export class WorkerRemote {
       this.emit(this.networkOnline === false ? "offline" : "starting", {
         generation: eventGeneration,
       });
+      const attach = host.trace.open("remote.attach", { attempt: this.startAttempt });
       try {
         await this.start(remote, debug, post, eventGeneration);
+        host.trace.close(attach);
         if (stale()) return;
         this.startAttempt = 0;
         this.emit("started", { generation: eventGeneration });
       } catch (error) {
+        host.trace.close(attach, error);
         if (stale()) return;
         postDebug(debug, "worker:remote:error", describeError(error), post);
         if (ready !== undefined && this.ready === ready) this.ready = undefined;
@@ -350,11 +392,16 @@ export class WorkerRemote {
         await host.store.remote?.close().catch(() => undefined);
         cancelWake?.();
         if (stale()) return;
-        const terminal = this.mismatch(error);
+        const terminal = remoteDeploymentMismatch(error);
         const nextRunIn =
           terminal || this.networkOnline === false ? undefined : this.schedule(remote, debug, post);
         const status = terminal ? "error" : this.networkOnline === false ? "offline" : "starting";
-        this.emit(status, { error, generation: eventGeneration, nextRunIn });
+        this.emit(status, {
+          attempt: this.startAttempt,
+          error,
+          generation: eventGeneration,
+          nextRunIn,
+        });
       }
     })();
     ready.catch(() => undefined);
@@ -577,13 +624,7 @@ export class WorkerRemote {
     pending.clear();
   }
 
-  private mismatch(error: unknown): boolean {
-    if (!remoteDeploymentMismatch(error)) return false;
-    this.host.emit?.(runtimeDegradation("deployment-mismatch", { error: errorMessage(error) }));
-    return true;
-  }
-
-  emit(status: EmbeddedRemoteEvent["status"], detail: RemoteEventDetail = {}): void {
+  emit(status: RemoteStatus, detail: RemoteEventDetail = {}): void {
     const generation = detail.generation ?? this.eventGeneration;
     if (generation !== this.eventGeneration) return;
     const refused =
@@ -592,30 +633,82 @@ export class WorkerRemote {
     if (refused && detail.tick === undefined) return;
     const reported = refused ? "offline" : status;
     const sequence = ++this.eventSequence;
-    const now = getTimerTime();
-    const settlements = detail.tick?.settlements ?? [];
-    const tick = detail.tick && diagnostic(detail.tick);
-    const event: EmbeddedRemoteEvent = {
-      at: now,
-      attempt: detail.attempt ?? 0,
-      ...(detail.durationMs === undefined ? {} : { durationMs: detail.durationMs }),
-      ...(detail.error === undefined ? {} : { error: errorMessage(detail.error) }),
-      ...(detail.wakeCount === undefined ? {} : { wakeCount: detail.wakeCount }),
-      ...(detail.localProgressWakeCount === undefined
-        ? {}
-        : { localProgressWakeCount: detail.localProgressWakeCount }),
-      foreground: detail.foreground,
-      generation,
-      nextRunAt: detail.nextRunIn === undefined ? undefined : now + detail.nextRunIn,
-      status: reported,
-      sequence,
-      tick,
-      type: "remote",
-      storageBindingId: this.host.storageBindingId,
+    const error = detail.error === undefined ? undefined : errorMessage(detail.error);
+    const { host } = this;
+    this.replication = this.replicationState(reported, error, detail.tick);
+    const frame: ConnectionFrame = {
+      replication: this.replication,
+      ...(host.term === undefined ? {} : { fence: { ...host.term, generation, sequence } }),
     };
-    this.event = event;
-    if (this.host.emitRemote) this.host.emitRemote(event, settlements);
-    else this.host.emit?.(event);
+    this.frame = frame;
+    host.page?.frame(frame);
+    const tick = detail.tick;
+    if (tick === undefined) {
+      if (detail.nextRunIn === undefined) return;
+      const retry = host.trace.open("remote.retry", {
+        attempt: detail.attempt ?? 0,
+        next_run_at: getWallTime() + detail.nextRunIn,
+      });
+      host.trace.close(retry, detail.error);
+      return;
+    }
+    const live = host.trace.open("remote.tick", tickAttributes(tick, detail, reported));
+    for (const reroot of tick.retainedRevisions) {
+      live.event("conflict", { id: reroot.id, rev: reroot.revId, table: reroot.table });
+    }
+    for (const settlement of tick.settlements) {
+      live.event("settled", { mutation: settlement.mutationId, outcome: settlement.outcome });
+    }
+    host.trace.close(live, detail.error);
+    if (tick.settlements.length > 0) {
+      host.page?.settled(tick.settlements.some((settlement) => settlement.outcome !== "applied"));
+    }
+  }
+
+  // The one derivation of the replication state the page reports, from the loop's lifecycle facts
+  // and the tick's pull outcome; the page only applies frames in order.
+  private replicationState(
+    status: RemoteStatus,
+    error: string | undefined,
+    tick: RemoteTick | undefined,
+  ): EmbeddedReplicationConnectionState {
+    const current = this.replication;
+    const pullError =
+      this.pullDiagnostic === undefined
+        ? undefined
+        : connectionError(this.pullDiagnostic, "EMBEDDED_REPLICATION");
+    const pending = tick?.pending;
+    const online = (): EmbeddedReplicationConnectionState => {
+      if (remotePendingIsEmpty(pending)) return { status: "online", sync: "idle" };
+      if (pending !== undefined) return { status: "online", sync: "pending" };
+      return current.status === "online" ? current : { status: "online", sync: "pending" };
+    };
+    if (status === "error") {
+      return {
+        error:
+          error?.includes("remote command channel closed") && pullError
+            ? pullError
+            : connectionError(error ?? "Remote replication failed.", "EMBEDDED_REPLICATION"),
+        status: "error",
+      };
+    }
+    if (pullError !== undefined && status !== "closed")
+      return { error: pullError, status: "error" };
+    switch (status) {
+      case "offline":
+      case "closed":
+      case "starting":
+        return { status };
+      case "started":
+        return current.status === "offline" || current.status === "online"
+          ? current
+          : { status: "starting" };
+      case "tick":
+        if (current.status === "offline") return current;
+        return pending === undefined ? { status: "online", sync: "pending" } : online();
+      default:
+        return online();
+    }
   }
 
   error(error: unknown): void {
@@ -648,7 +741,11 @@ export class WorkerRemote {
 
   // A loop `event` contributes only the lifecycle facts state cannot hold — that the loop
   // started, closed, went offline, or failed — never a competing answer to "is there work left".
-  private status(event?: EmbeddedRemoteEvent): EmbeddedRemoteEvent["status"] {
+  private status(event?: {
+    status: RemoteStatus;
+    tick?: object;
+    nextRunAt?: number;
+  }): RemoteStatus {
     if (event?.status === "error") {
       return event.tick === undefined && event.nextRunAt !== undefined ? "starting" : "error";
     }
@@ -696,37 +793,19 @@ export class WorkerRemote {
       remote,
       host.runner,
       async () => undefined,
-      (frame, tick) => {
+      (event, tick) => {
+        if (event.type !== "remote") return;
         if (tick !== undefined) this.apply(tick);
-        const replication = frame.replication;
-        if (replication === undefined) return;
-        const status =
-          replication.status === "online"
-            ? replication.sync === "idle"
-              ? "idle"
-              : "tick"
-            : replication.status === "error" ||
-                replication.status === "offline" ||
-                replication.status === "closed"
-              ? replication.status
-              : "starting";
-        const error = replication.status === "error" ? replication.error.message : undefined;
-        this.emit(
-          this.status({
-            at: getTimerTime(),
-            attempt: 0,
-            ...(error === undefined ? {} : { error }),
-            status,
-            ...(tick === undefined ? {} : { tick: diagnostic(tick) }),
-            type: "remote",
-          }),
-          {
-            error: error === undefined ? undefined : new Error(error),
-            generation: eventGeneration,
-            tick,
-          },
-        );
+        this.emit(this.status(event), {
+          attempt: event.attempt,
+          error: event.error === undefined ? undefined : new Error(event.error),
+          generation: eventGeneration,
+          wakeCount: event.wakeCount,
+          nextRunIn: event.nextRunAt === undefined ? undefined : event.nextRunAt - getTimerTime(),
+          tick,
+        });
       },
+      undefined,
       {
         fresh: () => eventGeneration === this.eventGeneration,
         lifecycle: {
@@ -738,7 +817,7 @@ export class WorkerRemote {
         },
         paused: () => stopped || this.networkOnline === false,
         terminal: (error) => {
-          if (!this.mismatch(error)) return false;
+          if (!remoteDeploymentMismatch(error)) return false;
           teardown();
           return true;
         },
@@ -749,8 +828,8 @@ export class WorkerRemote {
       control.wake(immediate);
     };
     this.wake = wake;
-    const localStop = host.runner.changes.subscribe((_, source) => {
-      if (source !== "local") return;
+    const localStop = host.trace.subscribe((span) => {
+      if (!localCommit(span)) return;
       this.pending = undefined;
       this.arm();
       this.emit(this.status(), { generation: eventGeneration });
@@ -768,7 +847,7 @@ export class WorkerRemote {
   }
 
   consume(tick: RemoteTick): void {
-    consumeRemoteTick(tick, this.host.runner);
+    consumeRemoteTick(tick, this.host.runner, () => undefined);
   }
 }
 
@@ -997,17 +1076,12 @@ export function createRemoteTransport(
 
 export async function initRuntime(options: {
   debug?: boolean;
-  emit?: DiagnosticEventListener;
-  emitRemote?: (
-    event: EmbeddedRemoteEvent,
-    settlements: readonly RemoteMutationSettlement[],
-  ) => void;
   localModules?: import("../runtime/runner").LocalModuleMap;
   modules: ConvexModules;
   manifest?: import("../runtime/runner").RuntimeFunctionManifest;
   moduleGraphHash?: string;
   onDebug?: (phase: string, detail?: unknown) => void;
-  onRuntimeEvent?: RuntimeEventSink;
+  page?: WorkerPage;
   setupSchema: StoreSchema;
   setup?: { graphHash: string; reference: string };
   remote?: boolean;
@@ -1017,15 +1091,30 @@ export async function initRuntime(options: {
   storeSchema: StoreSchema;
   wasm?: WasmSource;
 }): Promise<WorkerState> {
-  const runtimeEvent = options.onRuntimeEvent;
   const holder: { state?: WorkerState } = {};
+  const page = (): WorkerPage | undefined => holder.state?.page ?? options.page;
+  const trace = workerTrace(page);
+  const opening = trace.open("runtime.open", { runner: "worker", persistence: "durable" });
+  let persistence: "durable" | "temporary" = "durable";
+  const progress = (event: { name: string; attributes?: Attributes }): void => {
+    opening.event(event.name, event.attributes);
+    page()?.frame(STARTING);
+  };
   const debug = (phase: string, detail?: unknown): void => {
     postDebug(options.debug, phase, detail);
     options.onDebug?.(phase, detail);
-    if (runtimeEvent) {
-      const event = runtimeEventFromDebug(phase, detail);
-      if (event) runtimeEvent(event);
+    if (phase === "worker:wasm:thread:error" || phase === "worker:wasm:thread:messageerror") {
+      const message = text(record(detail)?.message) ?? "embedded storage worker thread crashed";
+      page()?.frame(failed(message));
+      return;
     }
+    const event = openEvent(phase, detail);
+    if (event === undefined) return;
+    if (phase === "worker:storage:temporary") {
+      persistence = "temporary";
+      opening.set({ persistence });
+    }
+    progress(event);
   };
   const instanceDebug =
     (generation: number) =>
@@ -1036,11 +1125,12 @@ export async function initRuntime(options: {
       debug(phase, detail);
     };
   const openStartedAt = getTimerTime();
-  const slowOpenTimer = runtimeEvent
-    ? setTimeout(() => {
-        runtimeEvent(runtimeDegradation("slow-open", { waitedMs: getTimerTime() - openStartedAt }));
-      }, options.storageWaitNoticeMs ?? STORAGE_WAIT_NOTICE_MS)
-    : undefined;
+  const slowOpenTimer = setTimeout(() => {
+    progress({
+      name: "degraded",
+      attributes: { kind: "slow-open", waited_ms: getTimerTime() - openStartedAt },
+    });
+  }, options.storageWaitNoticeMs ?? STORAGE_WAIT_NOTICE_MS);
   const opfs = new OpfsDirectory((phase, detail) => debug(phase, detail));
   let store: WasmStore | undefined;
   try {
@@ -1055,14 +1145,14 @@ export async function initRuntime(options: {
       deferNotify: (run: () => void) => {
         setTimeout(run, 0);
       },
-      emit: options.emit,
       localModules: options.localModules,
       moduleGraphHash: options.moduleGraphHash,
       manifest: options.manifest,
       remote: options.remote,
+      trace,
     };
     let runner: Runner;
-    runtimeEvent?.({ at: getTimerTime(), phase: "store-setup", type: "runtime" });
+    progress({ name: "store-setup" });
     const setup = options.setup;
     if (setup !== undefined && setup.graphHash !== options.moduleGraphHash) {
       throw new Error("Candidate setup graph identity does not match the worker runtime.");
@@ -1077,7 +1167,7 @@ export async function initRuntime(options: {
       localReady: async (candidateRunner) => {
         await candidateRunner.local.ready;
       },
-      progress: () => runtimeEvent?.({ at: getTimerTime(), phase: "store-setup", type: "runtime" }),
+      progress: () => progress({ name: "store-setup" }),
       remote: options.remote === true,
       runnerSchema: options.storeSchema,
       setup: setup && {
@@ -1088,28 +1178,31 @@ export async function initRuntime(options: {
       targetSchema: options.setupSchema,
     });
     runner = candidate.runner;
-    if (slowOpenTimer !== undefined) clearTimeout(slowOpenTimer);
-    runtimeEvent?.({ at: getTimerTime(), phase: "ready", type: "runtime" });
+    clearTimeout(slowOpenTimer);
+    opening.event("ready");
+    trace.close(opening);
+    page()?.frame({ local: { persistence, status: "ready" } });
     const host: Omit<WorkerState, "remote"> = {
-      emit: options.emit,
-      emitRemote: options.emitRemote,
       opfs,
+      page: options.page,
       pthreads: opened.pthreads,
       runner,
       stops: new Map(),
       store,
       storageBindingId: opened.storageBindingId,
+      trace,
     };
     const state: WorkerState = Object.assign(host, { remote: new WorkerRemote(host) });
     holder.state = state;
     return state;
   } catch (error) {
-    if (slowOpenTimer !== undefined) clearTimeout(slowOpenTimer);
-    runtimeEvent?.(
-      runtimeDegradation(storageFault(error) === "corrupt" ? "corrupt" : "failed", {
-        error: errorMessage(error),
-      }),
-    );
+    clearTimeout(slowOpenTimer);
+    opening.event("degraded", {
+      kind: storageFault(error) === "corrupt" ? "corrupt" : "failed",
+      error: errorMessage(error),
+    });
+    trace.close(opening, error);
+    page()?.frame(failed(error));
     await store?.close().catch(() => undefined);
     opfs.closeAll();
     throw error;

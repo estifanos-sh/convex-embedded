@@ -1,8 +1,8 @@
 import type { UserIdentity } from "convex/server";
 import { record } from "../../lib/record";
 import { convexToJson } from "convex/values";
-import type { DiagnosticEvent } from "../../runtime/events";
-import { getTimerTime } from "../../lib/time";
+import type { ConnectionFrame } from "../../runtime/connection";
+import type { Span } from "../../runtime/trace";
 import { StoreRecovery, type RecoveryHost } from "../recovery";
 import { assertSameRuntimeIdentity, RuntimeIdentityMismatchError } from "../identity";
 import {
@@ -17,9 +17,9 @@ import {
 } from "../protocol";
 import { checkObject } from "../../runtime/codec";
 import type { StopOnUpdate, WatchUpdateInfo } from "../../runtime/runner";
-import type { RemoteMutationSettlement } from "../../storage/types";
 import { remoteConfigKey } from "../remote";
-import type { WorkerState } from "../runtime";
+import { failed } from "../../runtime/connection";
+import { localCommit, type WorkerState } from "../runtime";
 import type { BroadcastChannelLike, PeerMessage } from "./protocol";
 import {
   AttachRejection,
@@ -34,6 +34,8 @@ import { localRunnerKey } from "./state";
 export interface RunnerState {
   activeMutations: number;
   id: string;
+  /** Whether the page behind this runner asked for spans. */
+  listening: boolean;
   post: (response: WorkerResponse) => void;
   remoteConfigured: boolean;
   watches: Map<number, string>;
@@ -145,13 +147,13 @@ export class LeaderRuntime {
 
   enableRecovery(hooks: LeaderRecoveryHooks): StoreRecovery {
     const host: RecoveryHost = {
-      emitDegraded: (error) => postEvent(this.state, degradedEvent(error)),
+      emitDegraded: (error) => postFrame(this.state, failed(error)),
       emitRemoteError: (error) => this.state.runtime.remote.error(error),
       closeRemoteSocket: () => hooks.closeRemoteSocket(),
       deadInstance: (error) => {
         this.state.runtime.abandoned = true;
         this.state.deadError = error;
-        postEvent(this.state, degradedEvent(error.message));
+        postFrame(this.state, failed(error));
         for (const mutation of this.state.mutations.values()) mutation.reject(error);
         this.state.mutations.clear();
         hooks.onDeadInstance(error);
@@ -160,12 +162,6 @@ export class LeaderRuntime {
     };
     const recovery = new StoreRecovery(host);
     this.state.runtime.recovery = recovery;
-    this.state.eventStop?.();
-    this.state.eventStop = this.state.runtime.runner.changes.subscribe((_, source) => {
-      if (source === "local") {
-        recovery.onStoreChange(this.state.runtime.store.wal.checkpointDue());
-      }
-    });
     return recovery;
   }
 
@@ -247,6 +243,7 @@ const leaderRequestHandlers: LeaderRequestHandlers = {
   [WorkerCommand.RemoteIdentityRead]: handleRemoteIdentityRead,
   [WorkerCommand.RemoteNetworkWrite]: handleRemoteNetworkWrite,
   [WorkerCommand.StorageOwnerWrite]: handleUnexpectedStorageOwnerWrite,
+  [WorkerCommand.TraceListen]: handleTraceListen,
   [WorkerCommand.WatchStart]: handleWatchStart,
   [WorkerCommand.WatchStop]: handleWatchStop,
 };
@@ -271,12 +268,25 @@ export function createLeaderState(options: {
     storagePath: options.storagePath,
     watches: new Map(),
   };
-  options.runtime.emit = (event) => {
-    postEvent(state, event);
+  state.eventStop = options.runtime.trace.subscribe((span) => {
+    if (localCommit(span)) {
+      options.runtime.recovery?.onStoreChange(options.runtime.store.wal.checkpointDue());
+    }
+  });
+  options.runtime.page = {
+    frame: (frame) => postFrame(state, frame),
+    listening: () => {
+      for (const runner of state.runners.values()) if (runner.listening) return true;
+      return false;
+    },
+    settled: (rejected) => {
+      for (const runner of state.runners.values()) {
+        if (runner.remoteConfigured) runner.post({ op: WorkerEvent.Settled, rejected });
+      }
+    },
+    span: (span) => postSpan(state, span),
   };
-  options.runtime.emitRemote = (event, settlements) => {
-    postEvent(state, event, settlements);
-  };
+  options.runtime.term = { incarnation: options.leaderEpoch, leader: options.leaderFence };
   return state;
 }
 
@@ -300,10 +310,6 @@ function abandonedInstanceError(leader: LeaderState): Error {
   );
 }
 
-function degradedEvent(error: string): DiagnosticEvent {
-  return { at: getTimerTime(), degradation: "failed", error, type: "runtime" };
-}
-
 export function attachFollower(
   leader: LeaderState,
   message: Extract<PeerMessage, { op: typeof PeerOp.Attach }>,
@@ -325,12 +331,6 @@ export function attachFollower(
       assertSameRuntimeIdentity(message.identity, leader.identity);
     } catch (error) {
       if (error instanceof RuntimeIdentityMismatchError) {
-        postEvent(leader, {
-          at: getTimerTime(),
-          degradation: "deployment-mismatch",
-          error: error.message,
-          type: "runtime",
-        });
         throw new AttachRejection(RejectCode.DeploymentMismatch, error.message, error.name);
       }
       throw new AttachRejection(
@@ -387,6 +387,7 @@ export function attachFollower(
       leader.runners.set(key, {
         activeMutations: 0,
         id: key,
+        listening: false,
         post,
         remoteConfigured: remote !== undefined,
         watches: new Map(),
@@ -495,6 +496,15 @@ function handleUnexpectedInit(
     id: request.id,
     op: WorkerEvent.Result,
   });
+}
+
+function handleTraceListen(
+  _leader: LeaderState,
+  runner: RunnerState,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.TraceListen }>,
+): void {
+  runner.listening = request.listen;
+  runner.post({ id: request.id, op: WorkerEvent.Result });
 }
 
 function assertActive(leader: LeaderState): void {
@@ -703,33 +713,24 @@ async function handleMergeFieldAuthorExecute(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldAuthorExecute }>,
 ): Promise<void> {
   assertActive(leader);
-  const startedAt = getTimerTime();
-  const executed = leader.runtime.store.mergeFieldAuthorExecute(
-    {
-      table: request.table,
-      rowId: request.rowId,
-      field: request.field,
-      kind: request.kind,
-    },
-    request.plan,
-  );
-  const endedAt = getTimerTime();
-  const spanId = `leader:${request.id}`;
-  postEvent(leader, {
-    at: startedAt,
-    id: spanId,
-    name: "storage.author",
-    phase: "start",
-    type: "span",
-  });
-  postEvent(leader, {
-    at: endedAt,
-    durationMs: Math.max(0, Math.trunc(endedAt - startedAt)),
-    id: spanId,
-    name: "storage.author",
-    phase: "finish",
-    type: "span",
-  });
+  const { trace } = leader.runtime;
+  const live = trace.open("storage.author", { field: request.field, table: request.table });
+  let executed;
+  try {
+    executed = leader.runtime.store.mergeFieldAuthorExecute(
+      {
+        table: request.table,
+        rowId: request.rowId,
+        field: request.field,
+        kind: request.kind,
+      },
+      request.plan,
+    );
+  } catch (error) {
+    trace.close(live, error);
+    throw error;
+  }
+  trace.close(live);
   runner.post({
     id: request.id,
     result: {
@@ -1122,53 +1123,25 @@ function flushRunnerWatchUpdates(leader: LeaderState, runner: RunnerState): void
   }
 }
 
-function postEvent(
-  leader: LeaderState,
-  event: DiagnosticEvent,
-  settlements?: readonly RemoteMutationSettlement[],
-): void {
-  const forwarded =
-    event.type === "remote"
-      ? {
-          ...event,
-          incarnation: leader.leaderEpoch,
-          leaderFence: leader.leaderFence,
-        }
-      : event;
-  const response: WorkerResponse = {
-    event: forwarded,
-    op: WorkerEvent.Event,
-    ...(settlements?.length === 0 || settlements === undefined
-      ? {}
-      : { settlements: [...settlements] }),
-  };
+function postSpan(leader: LeaderState, span: Span): void {
   for (const runner of leader.runners.values()) {
-    if (canReadEvent(runner, forwarded)) runner.post(response);
+    if (runner.listening) runner.post({ op: WorkerEvent.Span, span });
+  }
+}
+
+// Replication frames reach only clients that configured replication.
+function postFrame(leader: LeaderState, frame: ConnectionFrame): void {
+  for (const runner of leader.runners.values()) {
+    if (runner.remoteConfigured || frame.replication === undefined) {
+      runner.post({ frame, op: WorkerEvent.Connection });
+    }
   }
 }
 
 function postRemoteSnapshot(leader: LeaderState, runner: RunnerState): void {
-  if (!runner.remoteConfigured || !leader.runtime.remote.event) return;
-  runner.post({
-    event: {
-      ...leader.runtime.remote.event,
-      incarnation: leader.leaderEpoch,
-      leaderFence: leader.leaderFence,
-    },
-    op: WorkerEvent.Event,
-  });
-}
-
-// Remote-scoped events reach only clients that configured replication.
-function canReadEvent(runner: RunnerState, event: DiagnosticEvent): boolean {
-  return (
-    runner.remoteConfigured ||
-    !(
-      event.type === "remote" ||
-      event.type === "conflict" ||
-      (event.type === "data" && event.source === "remote")
-    )
-  );
+  const frame = leader.runtime.remote.frame;
+  if (!runner.remoteConfigured || frame === undefined) return;
+  runner.post({ frame, op: WorkerEvent.Connection });
 }
 
 function hasRemoteSubscriber(subscribers: ReadonlyMap<string, WatchSubscriber>): boolean {

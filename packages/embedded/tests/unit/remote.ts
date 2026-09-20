@@ -1,17 +1,13 @@
-import { withRemote } from "../testkit/runtime";
+import { commitSpan, withRemote, workerPage } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
 import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
-import { Change } from "../../src/runtime/change";
-import type { ConnectionFrame } from "../../src/runtime/connection";
-import type { CommitSource } from "../../src/runtime/core";
-import type { Span } from "../../src/runtime/trace";
 import { createRemoteTransport, type WorkerState } from "../../src/browser/runtime";
+import type { ConnectionFrame } from "../../src/runtime/connection";
+import type { Span } from "../../src/runtime/trace";
 import { LaneWork, type StoreRecovery } from "../../src/browser/recovery";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS, startRemoteLoop } from "../../src/runtime/replicate";
 import { consumeRemoteTick, remotePendingIsEmpty } from "../../src/runtime/rev";
-import type { Runner } from "../../src/runtime/runner";
-import { createTrace } from "../../src/runtime/trace";
 import type { RemotePending, RemoteStartOptions, RemoteTick } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { withScriptedSocketServer } from "../testkit/socket";
@@ -77,7 +73,9 @@ const OWED_PENDING: RemotePending = { ...EMPTY_PENDING, scope: 1 };
 /** A worker state carrying only what the remote loop and the actor observer read. */
 function workerState(
   overrides: {
-    emit?: (event: EmbeddedEvent) => void;
+    frames?: ConnectionFrame[];
+    spans?: Span[];
+    settled?: boolean[];
     pull?: (localProgress: boolean) => Promise<RemoteTick>;
     connected?: boolean;
     eventGeneration?: number;
@@ -86,12 +84,13 @@ function workerState(
 ): WorkerState {
   return withRemote(
     {
-      emit: overrides.emit ?? (() => undefined),
-      runner: fakeRunner({
+      page: workerPage(overrides),
+      runner: {
         local: { configured: false },
         invalidate: () => undefined,
         rerun: () => undefined,
-      }),
+        events: { subscribe: () => () => undefined },
+      },
       store: {
         remote: {
           close: async () => undefined,
@@ -452,6 +451,7 @@ describe("remote tick activity", () => {
       invalidate,
       rerun: vi.fn(),
     });
+    const emit = vi.fn();
     consumeRemoteTick(
       tick({
         settlements: [
@@ -464,11 +464,12 @@ describe("remote tick activity", () => {
         ],
       }),
       runner,
+      emit,
     );
     expect(settled).toHaveBeenCalledWith(false);
     expect(invalidate).not.toHaveBeenCalled();
 
-    consumeRemoteTick(tick({}), runner);
+    consumeRemoteTick(tick({}), runner, emit);
     expect(settled).toHaveBeenCalledTimes(1);
   });
 
@@ -493,6 +494,7 @@ describe("remote tick activity", () => {
         ],
       }),
       runner,
+      () => undefined,
     );
     expect(settled).toHaveBeenCalledWith(true);
   });
@@ -508,27 +510,30 @@ describe("remote tick activity", () => {
   });
 
   test("late socket events cannot mutate a newer remote generation", () => {
-    const events: EmbeddedEvent[] = [];
+    const frames: ConnectionFrame[] = [];
     const state = withRemote(
-      { emit: (event: EmbeddedEvent) => events.push(event) },
+      { page: workerPage({ frames }), term: { incarnation: "leader", leader: "7" } },
       { eventGeneration: 2, networkOnline: true, socket: { kind: "open" } },
     );
 
     state.remote.connection.write(false, 1);
     expect(state.remote.socket).toEqual({ kind: "open" });
-    expect(events).toEqual([]);
+    expect(frames).toEqual([]);
 
     state.remote.connection.write(false, 2);
     expect(state.remote.socket).toEqual({ kind: "idle" });
-    expect(events.at(-1)).toMatchObject({ generation: 2, sequence: 1, status: "offline" });
+    expect(frames.at(-1)).toEqual({
+      fence: { generation: 2, incarnation: "leader", leader: "7", sequence: 1 },
+      replication: { status: "offline" },
+    });
   });
 
   test("network loss invalidates and breaks the active socket before reconnect wake", () => {
-    const events: EmbeddedEvent[] = [];
+    const frames: ConnectionFrame[] = [];
     let closes = 0;
     const wakes: boolean[] = [];
     const state = withRemote(
-      { emit: (event: EmbeddedEvent) => events.push(event) },
+      { page: workerPage({ frames }) },
       {
         networkOnline: true,
         socket: { kind: "open" },
@@ -543,17 +548,17 @@ describe("remote tick activity", () => {
     expect(closes).toBe(1);
     expect(state.remote.socket).toEqual({ kind: "invalidated", refusedSocket: false });
     expect(wakes).toEqual([false, true]);
-    expect(events).toEqual([
-      expect.objectContaining({ status: "offline", type: "remote" }),
-      expect.objectContaining({ status: "starting", type: "remote" }),
+    expect(frames).toEqual([
+      { replication: { status: "offline" } },
+      { replication: { status: "starting" } },
     ]);
   });
 
   test("defers a startup transport break until the actor wake exists", () => {
-    const events: EmbeddedEvent[] = [];
+    const frames: ConnectionFrame[] = [];
     let closes = 0;
     const state = withRemote(
-      { emit: (event: EmbeddedEvent) => events.push(event) },
+      { page: workerPage({ frames }) },
       { transport: fakeTransport({ close: async () => void (closes += 1) }) },
     );
 
@@ -562,7 +567,7 @@ describe("remote tick activity", () => {
 
     expect(closes).toBe(0);
     expect(state.remote.socket).toEqual({ kind: "invalidated", refusedSocket: false });
-    expect(events.at(-1)).toMatchObject({ status: "starting", type: "remote" });
+    expect(frames.at(-1)).toEqual({ replication: { status: "starting" } });
   });
 
   test("repeated stale connection callbacks do not churn socket close while offline", () => {
@@ -593,7 +598,7 @@ describe("the resident actor's observer", () => {
     state.remote.observe(tick({ connected: true, pullAttempted: 0 }), 0);
 
     expect(state.remote.pending).toEqual(EMPTY_PENDING);
-    expect(state.remote.event).toMatchObject({ status: "idle", type: "remote" });
+    expect(state.remote.frame).toEqual({ replication: { status: "online", sync: "idle" } });
   });
 
   test("reports a tick against a disconnected transport as starting, never idle", () => {
@@ -601,7 +606,7 @@ describe("the resident actor's observer", () => {
 
     state.remote.observe(tick({ pullAttempted: 0 }), 0);
 
-    expect(state.remote.event).toMatchObject({ status: "starting", type: "remote" });
+    expect(state.remote.frame).toEqual({ replication: { status: "starting" } });
   });
 
   test("network-only ticks do not mark a store change", () => {
@@ -635,7 +640,7 @@ describe("the resident actor's observer", () => {
 
     expect(storeChanges).toEqual(["store-change"]);
     expect(state.remote.pending).toEqual(OWED_PENDING);
-    expect(state.remote.event).toMatchObject({ status: "error", type: "remote" });
+    expect(state.remote.frame).toMatchObject({ replication: { status: "error" } });
   });
 
   test("NAPI store-change callbacks do not double-signal through the fallback", () => {
@@ -655,13 +660,13 @@ describe("the resident actor's observer", () => {
     state.runner = fakeRunner({
       invalidate: (tables: string[]) => invalidated.push(tables),
       rerun: () => undefined,
-      changes: { subscribe: () => () => undefined },
+      events: { subscribe: () => () => undefined },
     });
 
     state.remote.observe(tick({ changedTables: ["documents"] }), 2);
 
     expect(invalidated).toEqual([]);
-    expect(state.remote.event).toBeUndefined();
+    expect(state.remote.frame).toBeUndefined();
   });
 
   test("holds the pull lane only while the actor's own pending owes scope work", () => {
@@ -727,25 +732,36 @@ describe("the resident actor's observer", () => {
   });
 
   test("a permanent pull diagnostic holds the error status until a snapshot applies", () => {
-    const state = workerState({});
+    const spans: Span[] = [];
+    const state = workerState({ spans });
 
     state.remote.observe(
       tick({ connected: true, pullDiagnostics: 1, pullError: "apply failed" }),
       0,
     );
-    expect(state.remote.event).toMatchObject({ error: "apply failed", status: "error" });
+    expect(state.remote.frame).toEqual({
+      replication: {
+        error: { code: "EMBEDDED_REPLICATION", message: "apply failed" },
+        status: "error",
+      },
+    });
+    expect(spans.at(-1)).toMatchObject({
+      attributes: { "pull.diagnostics": 1, status: "error" },
+      error: "apply failed",
+      name: "remote.tick",
+    });
 
     state.remote.observe(tick({ connected: true, pullAttempted: 0 }), 0);
-    expect(state.remote.event).toMatchObject({ status: "error" });
+    expect(state.remote.frame).toMatchObject({ replication: { status: "error" } });
 
     state.remote.observe(tick({ connected: true, pullSnapshots: 1 }), 0);
-    expect(state.remote.event).toMatchObject({ status: "idle" });
+    expect(state.remote.frame).toEqual({ replication: { status: "online", sync: "idle" } });
   });
 
-  test("publishes the settlement vectors paired with the event that reports them", () => {
-    const published: (readonly unknown[])[] = [];
-    const state = workerState({});
-    state.emitRemote = (_event, settlements) => void published.push(settlements);
+  test("a tick's settlements reach the page as one refusal flag and as span events", () => {
+    const settled: boolean[] = [];
+    const spans: Span[] = [];
+    const state = workerState({ settled, spans });
 
     state.remote.observe(
       tick({
@@ -756,31 +772,40 @@ describe("the resident actor's observer", () => {
             outcome: "applied",
             retainedRevisions: [],
           },
+          {
+            code: "EMBEDDED_REJECTED",
+            functionName: "documents:write",
+            mutationId: "m2",
+            outcome: "rejected",
+            retainedRevisions: [],
+          },
         ],
       }),
       0,
     );
 
-    expect(published).toEqual([[expect.objectContaining({ mutationId: "m1" })]]);
+    expect(settled).toEqual([true]);
+    expect(spans.at(-1)?.events).toEqual([
+      {
+        at: expect.any(Number),
+        attributes: { mutation: "m1", outcome: "applied" },
+        name: "settled",
+      },
+      {
+        at: expect.any(Number),
+        attributes: { mutation: "m2", outcome: "rejected" },
+        name: "settled",
+      },
+    ]);
   });
 });
-
-/** A runner with the two signals the loop reads: a trace to write into and a change stream. */
-function loopRunner(): Runner {
-  return fakeRunner({
-    invalidate: () => undefined,
-    rerun: () => undefined,
-    trace: createTrace("test"),
-    changes: { subscribe: () => () => undefined },
-  });
-}
 
 describe("the remote replication loop", () => {
   test("transport wakes stay remote-only while local events enter the upload lane", async () => {
     const pulls: boolean[] = [];
-    const spans: Span[] = [];
+    const events: EmbeddedEvent[] = [];
     let emitRemoteWake: (() => void) | undefined;
-    let emitChange: ((change: Change, source: CommitSource) => void) | undefined;
+    let emitEvent: ((event: EmbeddedEvent) => void) | undefined;
     const remote = fakeRemote({
       pull: async (localProgress: boolean) => {
         pulls.push(localProgress);
@@ -788,14 +813,11 @@ describe("the remote replication loop", () => {
       },
       scope: { write: async () => undefined },
     });
-    const trace = createTrace("test");
-    trace.subscribe((span) => spans.push(span));
     const runner = fakeRunner({
       local: { configured: false },
-      trace,
-      changes: {
-        subscribe: (listener: (change: Change, source: CommitSource) => void) => {
-          emitChange = listener;
+      events: {
+        subscribe: (listener: (event: EmbeddedEvent) => void) => {
+          emitEvent = listener;
           return () => undefined;
         },
       },
@@ -812,7 +834,7 @@ describe("the remote replication loop", () => {
       remote,
       runner,
       async () => undefined,
-      () => undefined,
+      (event) => events.push(event),
     );
     try {
       while (pulls.length < 1) await new Promise((resolve) => setTimeout(resolve, 0));
@@ -822,11 +844,23 @@ describe("the remote replication loop", () => {
       while (pulls.length < 2) await new Promise((resolve) => setTimeout(resolve, 0));
       expect(pulls).toEqual([true, false]);
 
-      emitChange?.(Change.wholesale(["documents"]), "local");
+      emitEvent?.(forged({ source: "local", type: "data" }));
       while (pulls.length < 3) await new Promise((resolve) => setTimeout(resolve, 0));
       expect(pulls).toEqual([true, false, true]);
-      const ticks = spans.filter((span) => span.name === "remote.tick" && span.end === undefined);
-      expect(ticks.map((span) => span.attributes.wake_count)).toEqual([0, 1, 1]);
+      const remoteEvents = events.filter(
+        (event): event is Extract<EmbeddedEvent, { type: "remote" }> => event.type === "remote",
+      );
+      expect(
+        remoteEvents.map(({ wakeCount, localProgressWakeCount }) => [
+          wakeCount,
+          localProgressWakeCount,
+        ]),
+      ).toEqual([
+        [undefined, undefined],
+        [undefined, undefined],
+        [1, undefined],
+        [1, 1],
+      ]);
     } finally {
       control.stop();
     }
@@ -835,7 +869,7 @@ describe("the remote replication loop", () => {
   test("a resolved diagnostic turn retains local progress and later local events", async () => {
     vi.useFakeTimers();
     const pulls: boolean[] = [];
-    let emitChange: ((change: Change, source: CommitSource) => void) | undefined;
+    let emitEvent: ((event: EmbeddedEvent) => void) | undefined;
     let releaseSecond!: () => void;
     const secondPull = new Promise<void>((resolve) => {
       releaseSecond = resolve;
@@ -852,10 +886,9 @@ describe("the remote replication loop", () => {
     });
     const runner = fakeRunner({
       local: { configured: false },
-      trace: createTrace("test"),
-      changes: {
-        subscribe: (listener: (change: Change, source: CommitSource) => void) => {
-          emitChange = listener;
+      events: {
+        subscribe: (listener: (event: EmbeddedEvent) => void) => {
+          emitEvent = listener;
           return () => undefined;
         },
       },
@@ -873,7 +906,7 @@ describe("the remote replication loop", () => {
       await vi.advanceTimersByTimeAsync(REMOTE_REPLICATE_ERROR_DELAY_MS);
       expect(pulls).toEqual([true, true]);
 
-      emitChange?.(Change.wholesale(["documents"]), "local");
+      emitEvent?.(forged({ source: "local", type: "data" }));
       releaseSecond();
       await vi.advanceTimersByTimeAsync(0);
       vi.runAllTicks();
@@ -896,7 +929,7 @@ describe("the remote replication loop", () => {
     });
     const control = startRemoteLoop(
       remote,
-      loopRunner(),
+      fakeRunner({}),
       async () => undefined,
       () => undefined,
     );
@@ -913,8 +946,7 @@ describe("the remote replication loop", () => {
   test("pull diagnostics retain backoff while new work wakes the loop", async () => {
     vi.useFakeTimers();
     let pulls = 0;
-    const frames: ConnectionFrame[] = [];
-    const spans: Span[] = [];
+    const events: EmbeddedEvent[] = [];
     const remote = fakeRemote({
       pull: async () => {
         pulls += 1;
@@ -926,29 +958,19 @@ describe("the remote replication loop", () => {
       },
       scope: { write: async () => undefined },
     });
-    const runner = loopRunner();
-    runner.trace.subscribe((span) => spans.push(span));
     const control = startRemoteLoop(
       remote,
-      runner,
+      fakeRunner({}),
       async () => undefined,
-      (frame) => frames.push(frame),
+      (event) => events.push(event),
     );
     try {
       await vi.advanceTimersByTimeAsync(0);
       expect(pulls).toBe(1);
-      expect(frames.at(-1)).toEqual({
-        replication: {
-          error: { code: "EMBEDDED_REPLICATION", message: "query hydration timed out" },
-          status: "error",
-        },
-      });
-      expect(spans.at(-1)).toMatchObject({
-        attributes: {
-          error: "query hydration timed out",
-          next_run_at: REMOTE_REPLICATE_ERROR_DELAY_MS,
-        },
-        name: "remote.tick",
+      expect(events.at(-1)).toMatchObject({
+        error: "query hydration timed out",
+        nextRunAt: REMOTE_REPLICATE_ERROR_DELAY_MS,
+        status: "error",
       });
 
       for (let index = 0; index < 10; index += 1) control.wake();
@@ -987,7 +1009,7 @@ describe("the browser loop over the shared remote schedule", () => {
   });
 
   test("offline then online cannot idle until a fresh generation connects", async () => {
-    const events: EmbeddedEvent[] = [];
+    const frames: ConnectionFrame[] = [];
     let closes = 0;
     let releaseFirstPull!: () => void;
     let pulls = 0;
@@ -995,7 +1017,7 @@ describe("the browser loop over the shared remote schedule", () => {
       releaseFirstPull = resolve;
     });
     const state = workerState({
-      emit: (event: EmbeddedEvent) => events.push(event),
+      frames,
       eventGeneration: 7,
       networkOnline: true,
       pull: async () => {
@@ -1015,29 +1037,60 @@ describe("the browser loop over the shared remote schedule", () => {
 
     expect(closes).toBe(1);
     expect(state.remote.socket).toEqual({ kind: "invalidated", refusedSocket: false });
-    expect(events).toContainEqual(expect.objectContaining({ status: "offline" }));
-    expect(events).toContainEqual(expect.objectContaining({ status: "starting" }));
-    expect(events).not.toContainEqual(expect.objectContaining({ status: "idle" }));
+    expect(frames).toContainEqual({ replication: { status: "offline" } });
+    expect(frames).toContainEqual({ replication: { status: "starting" } });
+    expect(frames).not.toContainEqual({ replication: { status: "online", sync: "idle" } });
 
     state.remote.connection.write(true, 6);
     state.remote.wake?.(true);
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(state.remote.socket).toEqual({ kind: "invalidated", refusedSocket: false });
-    expect(events).not.toContainEqual(expect.objectContaining({ status: "idle" }));
+    expect(frames).not.toContainEqual({ replication: { status: "online", sync: "idle" } });
 
     state.remote.connection.write(true, 7);
     state.remote.wake?.(true);
     await new Promise((resolve) => setTimeout(resolve, 20));
     stop();
 
-    expect(events).toContainEqual(expect.objectContaining({ status: "connected" }));
-    expect(events).toContainEqual(expect.objectContaining({ status: "idle" }));
+    expect(frames).toContainEqual({ replication: { status: "online", sync: "idle" } });
+  });
+
+  test("an online hint clears a failed pull backoff immediately", async () => {
+    const spans: Span[] = [];
+    let pulls = 0;
+    const state = workerState({
+      spans,
+      connected: false,
+      pull: async () => {
+        pulls += 1;
+        if (pulls === 1) throw new Error("network unavailable");
+        return tick({ pullAttempted: 0 });
+      },
+    });
+
+    const stop = state.remote.loop();
+    const failedDeadline = getTimerTime() + 1_000;
+    while (
+      !spans.some((span) => span.name === "remote.retry" && span.error === "network unavailable")
+    ) {
+      if (getTimerTime() >= failedDeadline) throw new Error("first pull did not fail");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+
+    state.remote.network.write(true);
+    const reconnectDeadline = getTimerTime() + 250;
+    while (pulls < 2 && getTimerTime() < reconnectDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    stop();
+
+    expect(pulls).toBe(2);
   });
 
   test("never reports idle while the transport is disconnected", async () => {
-    const events: EmbeddedEvent[] = [];
+    const frames: ConnectionFrame[] = [];
     const state = workerState({
-      emit: (event: EmbeddedEvent) => events.push(event),
+      frames,
       connected: false,
       pull: async () => tick({ pullAttempted: 0 }),
     });
@@ -1046,15 +1099,15 @@ describe("the browser loop over the shared remote schedule", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
     stop();
 
-    expect(events).toContainEqual(expect.objectContaining({ status: "starting", type: "remote" }));
-    expect(events).not.toContainEqual(expect.objectContaining({ status: "idle", type: "remote" }));
+    expect(frames).toContainEqual({ replication: { status: "starting" } });
+    expect(frames).not.toContainEqual({ replication: { status: "online", sync: "idle" } });
   });
 
   test("the remote scheduler makes no attempts while offline and resumes on the online wake", async () => {
-    const events: EmbeddedEvent[] = [];
+    const frames: ConnectionFrame[] = [];
     let pulls = 0;
     const state = workerState({
-      emit: (event: EmbeddedEvent) => events.push(event),
+      frames,
       networkOnline: false,
       pull: async () => {
         pulls += 1;
@@ -1068,7 +1121,7 @@ describe("the browser loop over the shared remote schedule", () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(pulls).toBe(0);
-    expect(events).not.toContainEqual(expect.objectContaining({ status: "idle", type: "remote" }));
+    expect(frames).not.toContainEqual({ replication: { status: "online", sync: "idle" } });
 
     state.remote.network.write(true);
     const resumedDeadline = getTimerTime() + 250;
@@ -1078,6 +1131,45 @@ describe("the browser loop over the shared remote schedule", () => {
     stop();
 
     expect(pulls).toBe(1);
+  });
+
+  test("a turn that fails after an offline hint stays dormant and publicly offline", async () => {
+    const frames: ConnectionFrame[] = [];
+    let rejectPull: ((error: Error) => void) | undefined;
+    let pulls = 0;
+    const state = workerState({
+      frames,
+      networkOnline: true,
+      pull: async () => {
+        pulls += 1;
+        if (pulls > 1) return tick({ pullAttempted: 0 });
+        return await new Promise<RemoteTick>((_resolve, reject) => {
+          rejectPull = reject;
+        });
+      },
+    });
+
+    const stop = state.remote.loop();
+    while (pulls === 0) await new Promise((resolve) => setTimeout(resolve, 0));
+    state.remote.network.write(false);
+    const offlineFrameIndex = frames.length - 1;
+    rejectPull?.(new Error("network unavailable"));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(pulls).toBe(1);
+    expect(frames.at(-1)).toEqual({ replication: { status: "offline" } });
+    expect(frames.slice(offlineFrameIndex)).not.toContainEqual({
+      replication: { status: "starting" },
+    });
+
+    state.remote.network.write(true);
+    const resumedDeadline = getTimerTime() + 250;
+    while (pulls < 2 && getTimerTime() < resumedDeadline) {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+    }
+    stop();
+
+    expect(pulls).toBe(2);
   });
 
   test("sleeps while idle and wakes when the authorized query scope changes", async () => {
@@ -1128,7 +1220,7 @@ describe("the browser loop over the shared remote schedule", () => {
         },
       },
       rerun: () => undefined,
-      changes: { subscribe: () => () => undefined },
+      events: { subscribe: () => () => undefined },
     });
 
     const stop = state.remote.loop();
@@ -1150,31 +1242,21 @@ describe("the browser loop over the shared remote schedule", () => {
   });
 
   test("a local commit withdraws the idle claim until the actor answers", async () => {
-    const events: EmbeddedEvent[] = [];
-    const listeners: ((change: Change, source: CommitSource) => void)[] = [];
+    const frames: ConnectionFrame[] = [];
     const state = workerState({
-      emit: (event: EmbeddedEvent) => events.push(event),
+      frames,
       pull: async () => tick({ connected: true, pullAttempted: 0 }),
     });
-    state.runner = fakeRunner({
-      invalidate: () => undefined,
-      rerun: () => undefined,
-      changes: {
-        subscribe: (listener: (change: Change, source: CommitSource) => void) => {
-          listeners.push(listener);
-          return () => undefined;
-        },
-      },
-    });
+    state.runner = fakeRunner({ invalidate: () => undefined, rerun: () => undefined });
 
     const stop = state.remote.loop();
     await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(events).toContainEqual(expect.objectContaining({ status: "idle", type: "remote" }));
+    expect(frames).toContainEqual({ replication: { status: "online", sync: "idle" } });
 
-    for (const listener of listeners) listener(Change.wholesale(["documents"]), "local");
+    state.trace.publish(commitSpan("local", ["documents"]));
 
     expect(state.remote.pending).toBeUndefined();
-    expect(events.at(-1)).toMatchObject({ status: "tick", type: "remote" });
+    expect(frames.at(-1)).toEqual({ replication: { status: "online", sync: "pending" } });
     stop();
   });
 
@@ -1183,7 +1265,7 @@ describe("the browser loop over the shared remote schedule", () => {
   // state says work is owed. The commit survives only because the wake it raised mid-turn is
   // remembered and re-run, which is what the second pull here is.
   test("a local commit landing mid-pull is not cancelled by that pull's drained snapshot", async () => {
-    const listeners: ((change: Change, source: CommitSource) => void)[] = [];
+    const listeners: ((event: EmbeddedEvent) => void)[] = [];
     let releasePull!: () => void;
     let pulls = 0;
     const inFlight = new Promise<void>((resolve) => {
@@ -1199,8 +1281,8 @@ describe("the browser loop over the shared remote schedule", () => {
     state.runner = fakeRunner({
       invalidate: () => undefined,
       rerun: () => undefined,
-      changes: {
-        subscribe: (listener: (change: Change, source: CommitSource) => void) => {
+      events: {
+        subscribe: (listener: (event: EmbeddedEvent) => void) => {
           listeners.push(listener);
           return () => undefined;
         },
@@ -1209,7 +1291,8 @@ describe("the browser loop over the shared remote schedule", () => {
 
     const stop = state.remote.loop();
     while (pulls === 0) await new Promise((resolve) => setTimeout(resolve, 0));
-    for (const listener of listeners) listener(Change.wholesale(["documents"]), "local");
+    state.trace.publish(commitSpan("local", ["documents"]));
+    for (const listener of listeners) listener(forged({ source: "local", type: "data" }));
     expect(state.remote.pending).toBeUndefined();
 
     releasePull();
@@ -1224,11 +1307,12 @@ describe("the browser loop over the shared remote schedule", () => {
   });
 
   test("stops pulling after a deployment mismatch while leaving the local runtime open", async () => {
-    const events: EmbeddedEvent[] = [];
+    const frames: ConnectionFrame[] = [];
+    const spans: Span[] = [];
     let pulls = 0;
-    let eventSubscriptionStopped = false;
     const state = workerState({
-      emit: (event: EmbeddedEvent) => events.push(event),
+      frames,
+      spans,
       pull: async () => {
         pulls += 1;
         throw new Error(
@@ -1236,35 +1320,37 @@ describe("the browser loop over the shared remote schedule", () => {
         );
       },
     });
-    state.runner = fakeRunner({
-      invalidate: () => undefined,
-      rerun: () => undefined,
-      changes: {
-        subscribe: () => () => {
-          eventSubscriptionStopped = true;
-        },
+    state.runner = fakeRunner({ invalidate: () => undefined, rerun: () => undefined });
+    const stops: string[] = [];
+    const { trace } = state;
+    state.trace = {
+      ...trace,
+      subscribe: (listener) => {
+        const stop = trace.subscribe(listener);
+        return () => {
+          stops.push("trace");
+          stop();
+        };
       },
-    });
+    };
 
     const stop = state.remote.loop();
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(pulls).toBe(1);
-    expect(eventSubscriptionStopped).toBe(true);
+    expect(stops).toEqual(["trace"]);
     expect(state.remote.wake).toBeUndefined();
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        degradation: "deployment-mismatch",
-        type: "runtime",
-      }),
-    );
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        nextRunAt: undefined,
+    expect(frames).toContainEqual({
+      replication: {
+        error: {
+          code: "EMBEDDED_REPLICATION",
+          message:
+            "remote deployment mismatch: embedded:pull failed: Embedded protocol 5 is not supported.",
+        },
         status: "error",
-        type: "remote",
-      }),
-    );
+      },
+    });
+    expect(spans.filter((span) => span.name === "remote.retry")).toEqual([]);
 
     stop();
   });
@@ -1310,12 +1396,13 @@ function restartableState(
 ): WorkerState {
   return withRemote({
     emit: () => undefined,
-    runner: fakeRunner({
+    runner: {
       local: { configured: false },
       upload: async () => ({ storageId: "" }),
       invalidate: () => undefined,
       rerun: () => undefined,
-    }),
+      events: { subscribe: () => () => undefined },
+    },
     store: {
       remoteIngress: ingress,
       remoteRun: async () => new Promise<void>(() => undefined),
@@ -1331,6 +1418,29 @@ function restartableState(
     },
   });
 }
+
+test("worker remote ticks preserve coalesced wake counters", async () => {
+  const spans: Span[] = [];
+  let pulls = 0;
+  const state = workerState({
+    spans,
+    pull: async () => {
+      pulls++;
+      return tick({ connected: true });
+    },
+  });
+  const stop = state.remote.loop();
+  try {
+    while (pulls < 1) await new Promise((resolve) => setTimeout(resolve, 0));
+    state.remote.wake?.();
+    while (pulls < 2) await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(
+      spans.some((span) => span.name === "remote.tick" && span.attributes.wake_count === 1),
+    ).toBe(true);
+  } finally {
+    stop();
+  }
+});
 
 test("startup teardown cancels a wake armed during remote close", async () => {
   vi.useFakeTimers();
