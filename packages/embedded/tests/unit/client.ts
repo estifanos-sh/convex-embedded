@@ -22,7 +22,6 @@ import type { WorkerRunner } from "../../src/browser/proxy";
 import type { FieldBackend } from "../../src/merge/binding";
 import type { MergeFieldAddress } from "../../src/runtime/field";
 import { WorkerEvent, type RuntimeIdentity } from "../../src/browser/protocol";
-import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import type { Runner } from "../../src/runtime/runner";
 import { setEmbeddedIdentity } from "../../src/browser/identity";
@@ -882,7 +881,7 @@ describe("connection invariants", () => {
     }
   });
 
-  test("does not retain upload diagnostics unless the trace is observed", async () => {
+  test("an upload is one client.upload span carrying its size and storage id", async () => {
     let uploads = 0;
     const runner = fakeRunner({
       local: { configured: false },
@@ -902,24 +901,20 @@ describe("connection invariants", () => {
     void client.open();
     const blob = new Blob(["upload"], { type: "text/plain" });
     try {
-      await expect(client.upload("/upload/one", blob)).resolves.toEqual({ storageId: "upload-1" });
-      const bridge = readDevtoolsBridge(client);
-      expect(bridge.snapshot().uploads).toEqual([]);
-
-      const spans: string[] = [];
-      const stop = client.trace.subscribe((span) => spans.push(span.name));
-      await expect(client.upload("/upload/two", blob)).resolves.toEqual({ storageId: "upload-2" });
-      expect(spans).toEqual(["client.upload", "client.upload"]);
-      expect(bridge.snapshot().uploads).toMatchObject([
-        {
-          contentType: "text/plain",
-          size: 6,
-          status: "success",
-          storageId: "upload-2",
-          url: "/upload/two",
-        },
-      ]);
+      const spans: Span[] = [];
+      const stop = client.trace.subscribe((span) => spans.push(span));
+      await expect(client.upload("/upload/two", blob)).resolves.toEqual({ storageId: "upload-1" });
       stop();
+      expect(spans.map((span) => span.name)).toEqual(["client.upload", "client.upload"]);
+      expect(spans.at(-1)).toMatchObject({
+        attributes: {
+          function: "storage.upload",
+          size: 6,
+          content_type: "text/plain",
+          storage_id: "upload-1",
+        },
+        end: expect.any(Number),
+      });
     } finally {
       await client.close();
     }

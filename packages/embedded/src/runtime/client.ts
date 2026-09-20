@@ -38,7 +38,7 @@ import type {
   StorageBackend,
   StoreSchema,
 } from "../storage/types";
-import { getElapsedTime, getTimerTime } from "../lib/time";
+import { getTimerTime } from "../lib/time";
 import {
   EmbeddedClosedError,
   EmbeddedNotOpenError,
@@ -63,14 +63,7 @@ import {
   type EmbeddedConnectionError,
   type EmbeddedConnectionState,
 } from "./connection";
-import {
-  createDevtoolsBridge,
-  type DevtoolsClientSnapshot,
-  type DevtoolsOperation,
-  type DevtoolsOperationKind,
-  type DevtoolsRunFunctionInput,
-  type DevtoolsUpload,
-} from "./bridge";
+import { createDevtoolsBridge, type DevtoolsRunFunctionInput } from "./bridge";
 import { otelMirror, type OpenTelemetry } from "./otel";
 import {
   createTrace,
@@ -317,9 +310,6 @@ export class EmbeddedClient {
     }),
   );
   private remoteStart: Promise<void> | undefined;
-  private nextDebugOperationId = 1;
-  private readonly debugOperations: DevtoolsOperation[] = [];
-  private readonly debugUploads: DevtoolsUpload[] = [];
   private resetStorePromise: Promise<void> | undefined;
   /** The client's own spans and every runtime span published through it. */
   protected readonly tracer: Trace = createTrace("client");
@@ -371,13 +361,9 @@ export class EmbeddedClient {
     uploads.set(this, (url, blob) => this.upload(url, blob));
     createDevtoolsBridge(this, {
       canResetLocalStore: () => this.resettable,
-      clearActivity: () => {
-        this.debugOperations.length = 0;
-      },
       resetLocalStore: () => this.resetLocalStore(),
       runFunction: (input) => this.runDevtoolsFunction(input),
       runtime: async (request) => (await this.runner()).devtools(request),
-      snapshot: () => this.devtoolsSnapshot(),
     });
   }
 
@@ -608,31 +594,12 @@ export class EmbeddedClient {
 
   protected async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
     const runner = await this.runner();
-    if (!this.tracer.listening) return await runner.upload(url, blob);
-    const startedAt = getTimerTime();
-    const upload: DevtoolsUpload = {
-      contentType: blob.type || undefined,
-      size: blob.size,
-      startedAt,
-      status: "pending",
-      url,
-    };
-    this.debugUploads.unshift(upload);
-    this.trimDebug();
-    try {
-      const result = await this.record("upload", "storage.upload", { url }, () =>
-        runner.upload(url, blob),
-      );
-      upload.status = "success";
-      upload.storageId = result.storageId;
+    return this.record("upload", "storage.upload", { url }, async (live) => {
+      live.set({ size: blob.size, content_type: blob.type || undefined });
+      const result = await runner.upload(url, blob);
+      live.set({ storage_id: result.storageId });
       return result;
-    } catch (error) {
-      upload.error = errorMessage(error);
-      upload.status = "error";
-      throw error;
-    } finally {
-      upload.durationMs = getElapsedTime(startedAt);
-    }
+    });
   }
 
   /**
@@ -738,24 +705,6 @@ export class EmbeddedClient {
       this.resetStorePromise = undefined;
     });
     return this.resetStorePromise;
-  }
-
-  private devtoolsSnapshot(): DevtoolsClientSnapshot {
-    return {
-      runnerId: this.runnerId,
-      closed: this.closed,
-      operations: this.debugOperations.map((operation) => ({ ...operation })),
-      queries: [...this.queries.values()].map((query) => ({
-        args: debugValue(query.args),
-        error: query.error === undefined ? undefined : errorMessage(query.error),
-        hasValue: query.value !== undefined,
-        key: query.key,
-        name: query.name,
-        subscribers: query.callbacks.size,
-        value: query.value === undefined ? undefined : debugValue(query.value),
-      })),
-      uploads: this.debugUploads.map((upload) => ({ ...upload })),
-    };
   }
 
   private async runDevtoolsFunction(input: DevtoolsRunFunctionInput): Promise<unknown> {
@@ -1040,56 +989,23 @@ export class EmbeddedClient {
     }
   }
 
+  // Argument and result images are only rendered when someone observes the trace.
   private async record<T>(
-    kind: DevtoolsOperationKind,
+    kind: "query" | "mutation" | "action" | "upload",
     name: string,
     args: unknown,
     run: (live: Live) => Promise<T>,
   ): Promise<T> {
     const observed = this.tracer.listening;
-    const operation: DevtoolsOperation | undefined = observed
-      ? {
-          args: debugValue(args),
-          id: this.nextDebugOperationId++,
-          kind,
-          name,
-          startedAt: getTimerTime(),
-          status: "pending",
-        }
-      : undefined;
-    if (operation) {
-      this.debugOperations.unshift(operation);
-      this.trimDebug();
-    }
     return this.tracer.span(
       `client.${kind}`,
-      { function: name, ...(operation ? { args: JSON.stringify(operation.args) } : {}) },
+      { function: name, ...(observed ? { args: JSON.stringify(debugValue(args)) } : {}) },
       async (live) => {
-        try {
-          const result = await run(live);
-          if (operation) {
-            operation.result = debugValue(result);
-            operation.resultSize = debugSize(operation.result);
-            operation.status = "success";
-            live.set({ result_size: operation.resultSize });
-          }
-          return result;
-        } catch (error) {
-          if (operation) {
-            operation.error = errorMessage(error);
-            operation.status = "error";
-          }
-          throw error;
-        } finally {
-          if (operation) operation.durationMs = getElapsedTime(operation.startedAt);
-        }
+        const result = await run(live);
+        if (observed) live.set({ result_size: debugSize(debugValue(result)) });
+        return result;
       },
     );
-  }
-
-  private trimDebug(): void {
-    this.debugOperations.length = Math.min(this.debugOperations.length, 100);
-    this.debugUploads.length = Math.min(this.debugUploads.length, 50);
   }
 
   /** Applies one ordered connection frame; a closed client accepts only its closing frame. */

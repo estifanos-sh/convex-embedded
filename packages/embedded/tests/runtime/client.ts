@@ -9,7 +9,6 @@ import { v } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
-import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { createEmbeddedDevtoolsSource } from "../../src/devtools/core/source";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import type { LedgerReader } from "../../src/runtime/ledger";
@@ -987,10 +986,8 @@ describe("current embedded client device-only functions", () => {
         stop = watch.onUpdate(resolve);
       });
       try {
+        // A fresh entry would answer undefined until the runner ran it; the shared one answers now.
         expect(client.watch(copy, {}).localQueryResult()).toEqual([true]);
-        expect(devtoolsQueries(client)).toEqual([
-          { key: expect.any(String), name: "local/sync/prefs:readCompact" },
-        ]);
       } finally {
         stop?.();
       }
@@ -1327,11 +1324,6 @@ function prebuiltRunner(localConfigured: boolean): Runner {
     rerun: () => undefined,
     watch: () => () => undefined,
   };
-}
-
-function devtoolsQueries(client: EmbeddedClient): Array<{ key: string; name: string }> {
-  const snapshot = readDevtoolsBridge(client).snapshot();
-  return snapshot.queries.map((query) => ({ key: query.key, name: query.name }));
 }
 
 /**

@@ -23,7 +23,6 @@ import {
 import { benchScenario, type BenchCase } from "./harness/cases";
 import { nodeBenchOptions } from "./harness/node";
 import { ConvexEmbeddedClient } from "../../src/node/client";
-import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import type {
   BindingCommitOptions,
   BindingCountSpec,
@@ -1140,7 +1139,6 @@ async function createClientBenchHarness(harnessOptions: RuntimeBenchHarnessOptio
         })),
       );
     }
-    readDevtoolsBridge(client).clearActivity();
     return { channel, client, close: () => client.close(), ids };
   } catch (error) {
     try {

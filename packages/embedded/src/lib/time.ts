@@ -3,10 +3,6 @@ export function getTimerTime(): number {
   return globalThis.performance.now();
 }
 
-export function getElapsedTime(startedAt: number): number {
-  return Math.max(0, Math.trunc(getTimerTime() - startedAt));
-}
-
 /**
  * Epoch milliseconds for timestamps that leave the process, such as trace spans. Mutation
  * handlers never read this: their time is the store clock, replayed through entropy.
