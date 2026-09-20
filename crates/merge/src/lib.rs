@@ -15,6 +15,7 @@ pub mod engine;
 pub mod hashing;
 mod identity;
 pub mod protocol;
+pub mod rekey;
 pub mod token;
 mod wire;
 

@@ -1,3 +1,4 @@
+import { rekeyUpdate } from "../../src/merge/rekey";
 import { describe, expect, test, vi } from "vitest";
 import { readFileSync } from "node:fs";
 import { convexToJson, type Value } from "convex/values";
@@ -948,8 +949,14 @@ describe("merge maintenance", () => {
   });
 
   test("restore advances the field epoch and removes nothing from the superseded one", async () => {
-    const bytes = new Uint8Array([7, 8, 9]).buffer;
+    const kept = (
+      await structuralEffect({ effectId: "kept", actorId: "aa".repeat(16), counter: 1n, epoch: 1n })
+    ).payload;
+    const bytes = checkpointOf(kept);
     const hash = await bytesHash(bytes);
+    const carried = rekeyUpdate(new Uint8Array(bytes), 2n).buffer;
+    const carriedHash = await bytesHash(carried);
+    expect(carriedHash).not.toBe(hash);
     const revision = {
       _id: "revisions:1",
       revId: "revision:1",
@@ -983,7 +990,7 @@ describe("merge maintenance", () => {
           blobId: "blob:1",
         },
       ],
-      blobs: [{ _id: "blob:1", hash, bytes: 3, chunks: 1, state: "ready" }],
+      blobs: [{ _id: "blob:1", hash, bytes: bytes.byteLength, chunks: 1, state: "ready" }],
       chunks: [{ _id: "blobChunks:1", blobId: "blob:1", ordinal: 0, bytes, hash }],
     });
 
@@ -1015,15 +1022,21 @@ describe("merge maintenance", () => {
           finalKey: expect.any(String),
         },
       },
+      // The restored frames are carried into the new epoch, so the checkpoint is a new blob.
+      { table: "blobs", value: expect.objectContaining({ hash: carriedHash }) },
+      {
+        table: "chunks",
+        value: expect.objectContaining({ ordinal: 0, bytes: carried, hash: carriedHash }),
+      },
       {
         table: "checkpoints",
         value: {
           fieldId: "field:1",
           epoch: 2,
           state: "ready",
-          blobId: "blob:1",
-          bytes: 3,
-          hash,
+          blobId: expect.any(String),
+          bytes: carried.byteLength,
+          hash: carriedHash,
           clock: expect.any(ArrayBuffer),
           createdAt: expect.any(Number),
           updatedAt: expect.any(Number),
@@ -2700,3 +2713,11 @@ describe("merge fold", () => {
     expect(store.table("blobs").map((row) => row._id)).toContain("blob:1");
   });
 });
+
+/** One frame as the checkpoint that folds it: its length, then the frame. */
+function checkpointOf(frame: ArrayBuffer): ArrayBuffer {
+  const out = new Uint8Array(4 + frame.byteLength);
+  new DataView(out.buffer).setUint32(0, frame.byteLength, false);
+  out.set(new Uint8Array(frame), 4);
+  return out.buffer;
+}

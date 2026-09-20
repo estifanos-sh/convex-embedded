@@ -108,6 +108,7 @@ impl EmbeddedStore {
                             .map_or(Value::Null, text_value)
                     }),
                 Value::from_i64(millis(wall_ms()?)),
+                Value::from_i64(i64::from(manifest.held)),
             ],
         )?;
         Ok(true)
@@ -890,6 +891,7 @@ impl EmbeddedStore {
                 accepted_frontier: Vec::new(),
                 accepted_cursor: None,
                 checkpoint: None,
+                held: true,
             };
             self.merge_manifest_write_unlocked(&manifest)?;
             Ok(manifest)
@@ -1203,6 +1205,7 @@ fn merge_manifest_from_row(
         accepted_frontier: blob_at(row, base + 4)?,
         accepted_cursor: optional_text_at(row, base + 5)?,
         checkpoint,
+        held: int_at(row, base + 8)? != 0,
     };
     validate_merge_manifest(&manifest)?;
     Ok(manifest)

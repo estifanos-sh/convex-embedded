@@ -180,6 +180,8 @@ export interface BindingMergeManifest extends BindingMergeFieldRef {
   checkpoint: { hash: string; throughCursor: string | null } | null;
   checkpointHash?: string;
   checkpointThroughCursor?: string | null;
+  /** Whether this replica holds the field's history, rather than a manifest disclosed without it. */
+  held: boolean;
 }
 
 export interface BindingMergeCheckpoint extends BindingMergeFieldRef {

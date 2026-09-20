@@ -820,6 +820,7 @@ fn manifest_response(value: Option<storage::MergeFieldManifest>) -> BridgeResult
             "hash": checkpoint.hash,
             "throughCursor": checkpoint.through_cursor,
         })),
+        "held": value.held,
     });
     Response::with_buffers(&json, vec![value.frontier, value.accepted_frontier])
 }
@@ -1324,6 +1325,7 @@ mod tests {
                 accepted_frontier: vec![3, 4],
                 accepted_cursor: None,
                 checkpoint: None,
+                held: true,
             })?;
             Ok(())
         })

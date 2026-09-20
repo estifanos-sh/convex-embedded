@@ -306,6 +306,7 @@ fn manifest(field: &str, epoch: i64, version: i64) -> MergeFieldManifest {
         accepted_frontier: Vec::new(),
         accepted_cursor: None,
         checkpoint: None,
+        held: true,
     }
 }
 
@@ -579,7 +580,7 @@ fn restore_rotates_the_actor_and_resets_the_counter() {
 }
 
 #[test]
-fn nonempty_restore_preserves_its_wire_epoch_while_advancing_manifest_epoch() {
+fn a_group_authored_after_a_nonempty_restore_carries_the_restored_epoch() {
     let fixture = fixture();
     install_primary_entropy(&fixture);
     let path = storage::testkit::tmp_path("merge-writer-restore-wire-epoch.db");
@@ -642,8 +643,28 @@ fn nonempty_restore_preserves_its_wire_epoch_while_advancing_manifest_epoch() {
         .expect("authored effect");
     let group = merge::decode_group(&effect.payload).expect("decode authored group");
 
-    assert_eq!(group.epoch, "41");
     assert_eq!(effect.epoch, 4);
+    assert_eq!(group.epoch, "4");
+    let installed = store
+        .merge_manifest_read("issues", "row-1", &fixture.field)
+        .expect("read manifest")
+        .expect("manifest");
+    assert_eq!(installed.epoch, 4);
+    let carried = store
+        .merge_checkpoint_read("issues", "row-1", &fixture.field, 4)
+        .expect("read checkpoint")
+        .expect("restored checkpoint");
+    let mut at = 0;
+    while at < carried.bytes.len() {
+        let length =
+            u32::from_be_bytes(carried.bytes[at..at + 4].try_into().expect("length")) as usize;
+        let held = merge::decode_group(&carried.bytes[at + 4..at + 4 + length]).expect("group");
+        assert_eq!(
+            held.epoch, "4",
+            "restored frames are carried into the new epoch"
+        );
+        at += 4 + length;
+    }
 }
 
 #[test]

@@ -59,6 +59,9 @@
   "crates/merge/src/hashing.rs": {
     "unwrap": 1
   },
+  "crates/merge/src/rekey.rs": {
+    "cast": 1
+  },
   "crates/merge/src/wire.rs": {
     "clone": 5
   },
@@ -207,8 +210,9 @@
     "clone": 7
   },
   "crates/storage/src/store/documents.rs": {
-    "clone": 16,
-    "waiver": 2
+    "clone": 32,
+    "waiver": 6,
+    "longFn": 2
   },
   "crates/storage/src/store/effects.rs": {
     "clone": 8

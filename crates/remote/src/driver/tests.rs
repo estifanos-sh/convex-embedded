@@ -3590,6 +3590,7 @@ fn documents_merge_effect_pull(
             checkpoint: None,
             accepted_cursor: effects.last().map(|effect| effect.cursor.clone()),
             effects,
+            lazy: false,
         }],
         blobs: Vec::new(),
         cursor: Some("documents:2".to_owned()),
@@ -3890,6 +3891,7 @@ async fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
             accepted_frontier: Vec::new(),
             accepted_cursor: Some("cursor-9".to_owned()),
             checkpoint: None,
+            held: true,
         })
         .unwrap();
 
@@ -5737,6 +5739,7 @@ async fn merge_rows_a_page_applied_are_not_reported_as_received_messages() {
             checkpoint: None,
             effects: Vec::new(),
             accepted_cursor: Some("cursor-1".to_owned()),
+            lazy: false,
         }),
     }];
     let pending = driver
@@ -6145,6 +6148,7 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
         accepted_frontier: Vec::new(),
         accepted_cursor: accepted.map(str::to_owned),
         checkpoint: None,
+        held: true,
     };
     let hosted = pull::PullMerge {
         table: "documents".to_owned(),
@@ -6259,6 +6263,7 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
             accepted_frontier: Vec::new(),
             accepted_cursor: Some("cursor-5".to_owned()),
             checkpoint: None,
+            held: true,
         })
         .unwrap();
     assert!(
@@ -6299,6 +6304,7 @@ fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
             accepted_frontier: Vec::new(),
             accepted_cursor: None,
             checkpoint: None,
+            held: true,
         })
         .unwrap();
     let effect = |cursor: &str, byte: u8| pull::PullEffect {
@@ -6414,6 +6420,7 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
         accepted_frontier: Vec::new(),
         accepted_cursor: Some(accepted.to_owned()),
         checkpoint: None,
+        held: true,
     };
     let effect = |cursor: &str, byte: u8| pull::PullEffect {
         effect_id: format!("effect-{cursor}"),

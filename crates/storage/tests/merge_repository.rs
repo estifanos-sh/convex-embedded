@@ -162,6 +162,7 @@ fn manifest(
         accepted_frontier: Vec::new(),
         accepted_cursor: None,
         checkpoint,
+        held: true,
     }
 }
 

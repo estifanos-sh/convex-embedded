@@ -287,6 +287,7 @@ fn batched_page_materialization_matches_per_row_with_merge_manifests() {
                 accepted_frontier: Vec::new(),
                 accepted_cursor: None,
                 checkpoint: None,
+                held: true,
             })
             .unwrap();
     }

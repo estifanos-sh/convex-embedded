@@ -307,6 +307,21 @@ export async function runHostedDocumentsSync(
       timeoutMs,
       deviceNames,
     );
+    // The restored history is the new epoch's base for every device, the restorer included: an
+    // edit from a device that did not restore stands on it and reaches the rest.
+    const bodyAfterRestore = `${bodyB} after restore`;
+    await hostedBodyWrite(pageB, (await hostedOne(pageB))._id, {
+      index: bodyB.length,
+      delete: 0,
+      insert: " after restore",
+    });
+    await waitForAllHostedBody(
+      allPages,
+      bodyAfterRestore,
+      "post-restore body edit",
+      timeoutMs,
+      deviceNames,
+    );
     assertHostedStatus(
       ...(await Promise.all(allPages.map((page) => hostedStatus(page)))),
       failures,

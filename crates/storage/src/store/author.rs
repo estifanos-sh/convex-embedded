@@ -370,6 +370,7 @@ impl EmbeddedStore {
             .ok_or_else(|| {
                 StorageError::Unsatisfiable("merge group reservation has no manifest".to_owned())
             })?;
+        require_held(&manifest)?;
         if manifest.epoch != reservation.epoch {
             return Err(StorageError::Unsatisfiable(
                 "merge writer reservation epoch changed before authoring".to_owned(),
@@ -765,6 +766,7 @@ impl EmbeddedStore {
     > {
         validate_merge_repository_intent(request)?;
         let manifest = self.ensure_merge_manifest_unlocked(request)?;
+        require_held(&manifest)?;
         if reservation.is_some_and(|reservation| reservation.epoch != manifest.epoch) {
             return Err(StorageError::Unsatisfiable(
                 "merge writer reservation epoch changed before publication".to_owned(),
@@ -879,4 +881,16 @@ fn change_before(
             doc.engine_snapshot(request.kind)?,
         ))),
     }
+}
+
+/// A group is authored against the field's history; a replica that has only a disclosed
+/// manifest would author against the empty field and stand its group on a lineage it has never
+/// seen.
+fn require_held(manifest: &crate::types::MergeFieldManifest) -> Result<(), StorageError> {
+    if manifest.held {
+        return Ok(());
+    }
+    Err(StorageError::Unsatisfiable(
+        "CRDT field history is not held by this replica yet".to_owned(),
+    ))
 }

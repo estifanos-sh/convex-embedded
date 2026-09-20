@@ -161,6 +161,7 @@ fn open_store(path: &str, kind: MergeFieldKind, epoch: i64) -> EmbeddedStore {
             accepted_frontier: Vec::new(),
             accepted_cursor: None,
             checkpoint: None,
+            held: true,
         })
         .expect("install test manifest");
     store
@@ -829,6 +830,7 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
             accepted_frontier: Vec::new(),
             accepted_cursor: None,
             checkpoint: None,
+            held: true,
         })
         .expect("install manifest");
     storage::testkit::set_merge_actor_draws(vec![[0; 16], actor]);
@@ -1951,6 +1953,7 @@ fn stale_epoch_draft_is_refused_without_an_effect() {
             accepted_frontier: Vec::new(),
             accepted_cursor: None,
             checkpoint: None,
+            held: true,
         })
         .expect("advance epoch");
 

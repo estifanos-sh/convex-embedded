@@ -153,7 +153,9 @@ where
         // and it settles convergence before any round trip.
         if install_checkpoint.is_none()
             && local.as_ref().is_some_and(|local| {
-                local.epoch == merge.epoch && local.accepted_cursor == merge.latest_cursor
+                local.held
+                    && local.epoch == merge.epoch
+                    && local.accepted_cursor == merge.latest_cursor
             })
         {
             return Ok(MergePlan::Converged);
@@ -202,7 +204,7 @@ where
         Ok(MergePlan::Fetch(MergeFetch {
             accepted_matches_latest: local
                 .as_ref()
-                .is_some_and(|local| local.accepted_cursor == merge.latest_cursor),
+                .is_some_and(|local| local.held && local.accepted_cursor == merge.latest_cursor),
             bytes: install_checkpoint
                 .map_or_else(Vec::new, |checkpoint| Vec::with_capacity(checkpoint.bytes)),
             checkpoint: install_checkpoint.cloned(),
@@ -458,7 +460,10 @@ fn lazy_merge_plan(merge: &pull::PullMerge, held: bool) -> MergePlan {
         return MergePlan::Converged;
     }
     MergePlan::Inline(PreparedMerge {
-        change: Some(change(merge, None, Vec::new(), None)),
+        change: Some(storage::RemoteMergeChange {
+            lazy: true,
+            ..change(merge, None, Vec::new(), None)
+        }),
     })
 }
 
@@ -507,6 +512,7 @@ fn change(
         checkpoint,
         effects,
         accepted_cursor,
+        lazy: false,
     }
 }
 

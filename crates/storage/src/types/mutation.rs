@@ -172,6 +172,11 @@ pub struct MergeFieldManifest {
     pub accepted_frontier: Vec<u8>,
     pub accepted_cursor: Option<String>,
     pub checkpoint: Option<MergeCheckpointRef>,
+    /// Whether this replica holds the field's history at this epoch — its own groups, or the
+    /// hosted checkpoint and tail — rather than a manifest a pull disclosed without it. A field
+    /// not held cannot be authored into: its groups would stand on a lineage the replica has
+    /// never seen.
+    pub held: bool,
 }
 
 impl MergeFieldManifest {
@@ -417,6 +422,9 @@ pub struct RemoteMergeChange {
     pub checkpoint: Option<RemoteMergeCheckpoint>,
     pub effects: Vec<RemoteMergeEffect>,
     pub accepted_cursor: Option<String>,
+    /// A manifest disclosed without the field's history: the field exists, and this replica
+    /// holds none of it until a subscription that discloses the field delivers it.
+    pub lazy: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

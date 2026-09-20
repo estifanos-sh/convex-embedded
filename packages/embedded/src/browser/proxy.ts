@@ -329,7 +329,7 @@ export class WorkerRunner implements Runner {
       },
       mergeManifestRead: async ({ table, rowId, field }) => {
         await this.ready;
-        return await this.request<{ epoch: number | bigint } | null | undefined>(
+        return await this.request<{ epoch: number | bigint; held?: boolean } | null | undefined>(
           {
             runnerId: this.runnerId,
             field,

@@ -212,6 +212,36 @@ function errorStatus(error: unknown): NonNullable<FieldStatus["error"]> {
   if (error instanceof Error) return { message: error.message };
   return { message: String(error) };
 }
+/**
+ * The field's manifest once this replica holds the field's history. A row a pull listed
+ * discloses its collaborative fields as manifests without history; a handle opened on one would
+ * author against the empty field. The capability query the handle holds is what brings the
+ * history, so the open waits for the commit that delivers it.
+ */
+async function heldManifest(
+  store: NativeFieldSurface,
+  address: MergeFieldAddress,
+  subscribeCommitted: ((listener: (change: Change) => void) => () => void) | undefined,
+): Promise<Awaited<ReturnType<NativeFieldSurface["mergeManifestRead"]>>> {
+  const read = () =>
+    store.mergeManifestRead({ table: address.table, rowId: address.rowId, field: address.field });
+  let manifest = await read();
+  while (manifest !== null && manifest !== undefined && manifest.held === false) {
+    if (subscribeCommitted === undefined) {
+      throw new Error("Authorized merge field's history has not been replicated to this device");
+    }
+    await new Promise<void>((resolve) => {
+      const release = subscribeCommitted((change) => {
+        if (!change.tables.has(address.table) && !change.rows.has(address.table)) return;
+        release();
+        resolve();
+      });
+    });
+    manifest = await read();
+  }
+  return manifest;
+}
+
 export async function openNativeFieldBackend<S>(
   store: NativeFieldSurface,
   address: MergeFieldAddress,
@@ -219,11 +249,7 @@ export async function openNativeFieldBackend<S>(
   subscribeCommitted?: (listener: (change: Change) => void) => () => void,
   subscribeSettlements?: (listener: FieldSettlementListener) => () => void,
 ): Promise<FieldBackend<S>> {
-  const manifest = await store.mergeManifestRead({
-    table: address.table,
-    rowId: address.rowId,
-    field: address.field,
-  });
+  const manifest = await heldManifest(store, address, subscribeCommitted);
   const manifestEpoch = manifest?.epoch ?? 0;
   if (
     typeof manifestEpoch === "number" &&
@@ -515,18 +541,24 @@ async function openField<
     field: capability.field,
     kind,
   });
-  const backend = await open<S>(address, async (update) => {
-    if (!(update instanceof ArrayBuffer))
-      throw new Error("Native field update must be an ArrayBuffer.");
-    await client.mutation(options.apply, {
-      ...args,
-      update: update.slice(0),
-    });
-  });
   // The capability query is the subscription that discloses this field: a query that merely
   // lists the row replicates the field as a manifest only, so the field's history flows while
-  // the handle holds this watch and stops with it.
+  // the handle holds this watch and stops with it — and the open below waits for it to land.
   const release = client.watch(options.capability, args).onUpdate(() => undefined);
+  let backend: FieldBackend<S>;
+  try {
+    backend = await open<S>(address, async (update) => {
+      if (!(update instanceof ArrayBuffer))
+        throw new Error("Native field update must be an ArrayBuffer.");
+      await client.mutation(options.apply, {
+        ...args,
+        update: update.slice(0),
+      });
+    });
+  } catch (error) {
+    release();
+    throw error;
+  }
   const close = backend.close;
   return {
     ...backend,

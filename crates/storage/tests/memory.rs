@@ -431,6 +431,7 @@ fn immutable_effect_repository_pages_causal_bytes_through_a_field_manifest() {
             accepted_frontier: Vec::new(),
             accepted_cursor: None,
             checkpoint: None,
+            held: true,
         })
         .unwrap();
     let effect = MergeEffectRecord {

@@ -178,6 +178,7 @@ fn storage_observes_canonical_editor_identity_with_one_manifest_revision() {
             accepted_frontier: Vec::new(),
             accepted_cursor: None,
             checkpoint,
+            held: true,
         };
         store
             .merge_manifest_write(&manifest(vector.version - 1, None))

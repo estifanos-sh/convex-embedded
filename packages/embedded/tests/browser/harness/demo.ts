@@ -142,6 +142,14 @@ export class DemoDeployment {
     await this.call("mutation", "documents:del", { id });
   }
 
+  async createRev(id: string): Promise<{ revId: string }> {
+    return await this.call<{ revId: string }>("mutation", "rev:create", { id });
+  }
+
+  async restoreRev(id: string, revId: string): Promise<void> {
+    await this.call("mutation", "rev:restore", { id, revId });
+  }
+
   private async call<T>(kind: "mutation" | "query", path: string, args: unknown): Promise<T> {
     const response = await fetch(`${this.url}/api/${kind}`, {
       body: JSON.stringify({ args, format: "convex_encoded_json", path }),
@@ -437,6 +445,18 @@ export async function writeDemoBody(page: Page, text: string): Promise<void> {
 
 export async function readDemoBody(page: Page): Promise<string> {
   return await page.locator(".bn-editor").first().innerText();
+}
+
+/** Wait until the page reports every local edit pushed and the connection idle. */
+export async function waitForDemoSynced(page: Page): Promise<void> {
+  const label = await pollFor(
+    async () => await page.locator(".syncStatus").getAttribute("aria-label"),
+    (label) => label === "Synced",
+    60_000,
+  );
+  if (label !== "Synced") {
+    throw new Error(`Timed out waiting for the page to sync; status is ${JSON.stringify(label)}`);
+  }
 }
 
 export async function waitForDemoBody(page: Page, expected: string): Promise<string> {

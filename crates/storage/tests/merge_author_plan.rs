@@ -43,6 +43,7 @@ fn store(name: &str, kind: MergeFieldKind) -> EmbeddedStore {
             accepted_frontier: Vec::new(),
             accepted_cursor: None,
             checkpoint: None,
+            held: true,
         })
         .expect("install plan manifest");
     store

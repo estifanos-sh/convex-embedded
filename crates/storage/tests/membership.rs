@@ -283,6 +283,7 @@ fn merge_pull(server_id: &str, checkpoint: &RemoteMergeCheckpoint, clock: f64) -
             checkpoint: Some(checkpoint.clone()),
             effects: Vec::new(),
             accepted_cursor: None,
+            lazy: false,
         }],
         blobs: Vec::new(),
         cursor: Some("cursor:merge".into()),
@@ -1060,6 +1061,7 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         checkpoint: None,
         effects: Vec::new(),
         accepted_cursor: None,
+        lazy: true,
     }];
     store.remote_page_write(&lazy).unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
@@ -1069,6 +1071,28 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         .expect("the lazy manifest is held");
     assert_eq!(manifest.epoch, 1);
     assert!(manifest.accepted_cursor.is_none() && manifest.checkpoint.is_none());
+    assert!(
+        !manifest.held,
+        "a lazy manifest holds none of the field's history"
+    );
+    let Err(refused) = store.merge_field_author_execute(
+        MergeFieldAuthorRequest {
+            table: "issues".to_owned(),
+            row_id: local_id.clone(),
+            field: "body".to_owned(),
+            kind: MergeFieldKind::Text,
+        },
+        MergeAuthorPlan::from_json(
+            &serde_json::json!({"commands": [{"type": "textInsert", "slot": 0,
+                    "target": {"type": "root"}, "anchor": {"type": "end"}, "text": "x"}],
+                    "result": {"type": "null"}})
+            .to_string(),
+        )
+        .expect("plan"),
+    ) else {
+        panic!("a field whose history is not held cannot be authored into");
+    };
+    assert!(refused.to_string().contains("not held"), "{refused}");
 
     let mut disclosed = merge_pull(SERVER_ID, &checkpoint, 2.0);
     disclosed.cursor = Some("cursor:disclosed".into());
@@ -1082,9 +1106,18 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
         checkpoint: Some(checkpoint.clone()),
         effects: vec![update],
         accepted_cursor: Some("cursor:incremental".to_owned()),
+        lazy: false,
     }];
     store.remote_page_write(&disclosed).unwrap();
     assert_eq!(rows(&store)[0]["body"], "remoteA");
+    assert!(
+        store
+            .merge_manifest_read("issues", &local_id, "body")
+            .unwrap()
+            .expect("the disclosed manifest")
+            .held,
+        "the disclosing page hands the field's history to this replica"
+    );
 
     let mut again = lazy.clone();
     again.cursor = Some("cursor:lazy-again".into());
@@ -1118,6 +1151,7 @@ fn duplicate_and_stale_merge_heads_are_idempotent_and_divergence_fails_closed() 
         checkpoint: None,
         effects: vec![update],
         accepted_cursor: Some("cursor:incremental".to_owned()),
+        lazy: false,
     }];
     store.remote_page_write(&incremental).unwrap();
     let effects = store

@@ -21,6 +21,7 @@ const ACCEPTED_FRONTIER: &str = "accepted_frontier";
 const ACCEPTED_CURSOR: &str = "accepted_cursor";
 const CHECKPOINT_HASH: &str = "checkpoint_hash";
 const CHECKPOINT_CURSOR: &str = "checkpoint_cursor";
+const HELD: &str = "held";
 const AFTER_IMAGE: &str = "after_image";
 const ITEMS: &str = "items";
 const ITEM_COUNT: &str = "item_count";
@@ -48,6 +49,7 @@ pub(crate) fn create_merge_manifest() -> &'static str {
                 .col(text_col(CHECKPOINT_HASH).null())
                 .col(text_col(CHECKPOINT_CURSOR).null())
                 .col(integer_col(UPDATED_TIME))
+                .col(integer_col(HELD))
                 .primary_key(
                     Index::create()
                         .col(alias(IDENTITY_KEY))
@@ -193,8 +195,9 @@ pub(crate) fn write_merge_manifest() -> &'static str {
                 CHECKPOINT_HASH,
                 CHECKPOINT_CURSOR,
                 UPDATED_TIME,
+                HELD,
             ],
-            13,
+            14,
             true,
         )
     });
@@ -214,6 +217,7 @@ pub(crate) fn read_merge_manifest() -> &'static str {
                 Expr::col(alias(ACCEPTED_CURSOR)),
                 Expr::col(alias(CHECKPOINT_HASH)),
                 Expr::col(alias(CHECKPOINT_CURSOR)),
+                Expr::col(alias(HELD)),
             ],
             [eq(IDENTITY_KEY), eq(TABLE_NAME), eq(DOCUMENT_ID), eq(FIELD)],
         )
@@ -222,7 +226,7 @@ pub(crate) fn read_merge_manifest() -> &'static str {
 }
 
 pub(crate) fn read_merge_manifests_after() -> &'static str {
-    "SELECT table_name, document_id, field, kind, epoch, manifest_version, frontier, accepted_frontier, accepted_cursor, checkpoint_hash, checkpoint_cursor FROM __embedded_merge_manifest WHERE identity_key = ? AND (table_name > ? OR (table_name = ? AND (document_id > ? OR (document_id = ? AND field > ?)))) ORDER BY table_name, document_id, field LIMIT ?"
+    "SELECT table_name, document_id, field, kind, epoch, manifest_version, frontier, accepted_frontier, accepted_cursor, checkpoint_hash, checkpoint_cursor, held FROM __embedded_merge_manifest WHERE identity_key = ? AND (table_name > ? OR (table_name = ? AND (document_id > ? OR (document_id = ? AND field > ?)))) ORDER BY table_name, document_id, field LIMIT ?"
 }
 
 /// Every manifest for the requested rows of one table, so materializing a page reads the manifest
@@ -241,6 +245,7 @@ pub(crate) fn read_page_merge_manifests(count: usize) -> String {
             Expr::col(alias(ACCEPTED_CURSOR)),
             Expr::col(alias(CHECKPOINT_HASH)),
             Expr::col(alias(CHECKPOINT_CURSOR)),
+            Expr::col(alias(HELD)),
         ],
         [eq(IDENTITY_KEY), eq(TABLE_NAME), any_in(DOCUMENT_ID, count)],
     )

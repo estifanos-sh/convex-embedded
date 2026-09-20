@@ -51,6 +51,7 @@ fn store_at(path: &std::path::Path) -> EmbeddedStore {
             accepted_frontier: Vec::new(),
             accepted_cursor: None,
             checkpoint: None,
+            held: true,
         })
         .expect("manifest");
     store

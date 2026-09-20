@@ -2326,7 +2326,12 @@ impl EmbeddedStore {
         else {
             return Ok(None);
         };
-        let (is_new_manifest, replaces_epoch) = (epoch.new, epoch.replaced);
+        let PullEpoch {
+            new: is_new_manifest,
+            replaced: replaces_epoch,
+            held_changed,
+            ..
+        } = epoch;
         let checkpoint_wrote_manifest = self.admit_pull_checkpoint(
             change,
             &local_id,
@@ -2366,24 +2371,18 @@ impl EmbeddedStore {
             kind: change.kind,
             epoch: change.epoch,
         };
-        let mut wrote_import_group = false;
-        for effect in change
-            .effects
-            .iter()
-            .zip(admit_effect)
-            .filter_map(|(e, admit)| admit.then_some(e))
-        {
-            wrote_import_group |= self.merge_import_update_changes_unlocked(
-                field,
-                &mut manifest,
-                &mut materialized,
-                &pending,
-                &effect.payload,
-            )?;
-        }
+        let wrote_import_group = self.import_pull_effects(
+            field,
+            change,
+            &admit_effect,
+            &mut manifest,
+            &mut materialized,
+            &pending,
+        )?;
         if !wrote_import_group
             && ((!checkpoint_wrote_manifest && (is_new_manifest || replaces_epoch))
-                || accepted_cursor_changed)
+                || accepted_cursor_changed
+                || held_changed)
         {
             if !is_new_manifest || checkpoint_wrote_manifest {
                 manifest.advance()?;
@@ -2506,6 +2505,7 @@ impl EmbeddedStore {
             replaced: existing
                 .as_ref()
                 .is_some_and(|value| value.epoch != change.epoch),
+            held_changed: false,
         };
         let materialized = existing
             .as_ref()
@@ -2527,7 +2527,16 @@ impl EmbeddedStore {
             accepted_frontier: Vec::new(),
             accepted_cursor: None,
             checkpoint: None,
+            held: !change.lazy,
         });
+        // A disclosed page carries the field's history at its epoch, however short: from here on
+        // this replica holds the field. A lazy page never changes what a replica holds.
+        let held_changed = !change.lazy && !manifest.held;
+        manifest.held |= !change.lazy;
+        let epoch = PullEpoch {
+            held_changed,
+            ..epoch
+        };
         if epoch.replaced {
             manifest.epoch = change.epoch;
             manifest.frontier.clear();
@@ -2636,6 +2645,34 @@ impl EmbeddedStore {
             )?;
         }
         Ok(true)
+    }
+
+    /// Imports the admitted effects of a page into the field; whether any wrote an import group.
+    fn import_pull_effects(
+        &self,
+        field: MergeChangeField<'_>,
+        change: &crate::types::RemoteMergeChange,
+        admit_effect: &[bool],
+        manifest: &mut crate::types::MergeFieldManifest,
+        materialized: &mut crate::field::MergeField,
+        pending: &std::collections::HashSet<String>,
+    ) -> Result<bool, StorageError> {
+        let mut wrote_import_group = false;
+        for effect in change
+            .effects
+            .iter()
+            .zip(admit_effect)
+            .filter_map(|(e, admit)| admit.then_some(e))
+        {
+            wrote_import_group |= self.merge_import_update_changes_unlocked(
+                field,
+                manifest,
+                materialized,
+                pending,
+                &effect.payload,
+            )?;
+        }
+        Ok(wrote_import_group)
     }
 
     // Each effect is written at its server cursor; the ones already applied locally are this
@@ -3053,6 +3090,7 @@ struct PullEpoch {
     new: bool,
     previous: i64,
     replaced: bool,
+    held_changed: bool,
 }
 
 // Observation only moves forward; a page planned before a later one landed still carries

@@ -29,6 +29,7 @@ import {
   startDemoHost,
   waitForDemoReady,
   waitForDemoBody,
+  waitForDemoSynced,
   waitForDurableTitle,
   waitForSettlements,
   writeDemoBody,
@@ -358,6 +359,38 @@ describe("browser demo durability", () => {
     await selectDemoDocument(page, title);
     expect(await waitForDemoBody(page, body)).toContain(body);
     await expectNoLoss(page, id);
+  }, 300_000);
+
+  // A restored body is the one history shape a fresh device meets cold: frames written under an
+  // older wire epoch, republished under the field's new epoch. A device that authored the document
+  // already holds that history; one that never saw it must wait for it before its first edit.
+  test("opens a restored body on a fresh device and edits it", async () => {
+    const author = await openPage();
+    const title = titleFor("body-restore");
+    const id = await create(author, title);
+    const kept = `${runId} kept by the snapshot`;
+    await writeDemoBody(author, kept);
+    await waitForDemoSynced(author);
+    const { revId } = await deployment.createRev(id);
+    await writeDemoBody(author, ` ${runId} lost to the restore`);
+    await waitForDemoSynced(author);
+    await deployment.restoreRev(id, revId);
+    await author.reload();
+    await waitForDemoReady(author);
+    await selectDemoDocument(author, title);
+
+    const reader = await openDemoPage(await newContext(), host);
+    await selectDemoDocument(reader, title);
+    const restored = await waitForDemoBody(reader, kept);
+    expect(restored).toContain(kept);
+    expect(restored).not.toContain("lost to the restore");
+
+    const edit = ` ${runId} typed after the restore`;
+    await writeDemoBody(reader, edit);
+    await waitForDemoSynced(reader);
+    await expectNoLoss(reader, id);
+    await expectNoLoss(author, id);
+    expect(await waitForDemoBody(author, edit)).toContain(edit);
   }, 300_000);
 });
 

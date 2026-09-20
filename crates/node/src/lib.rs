@@ -347,6 +347,7 @@ pub struct JsMergeManifest {
     pub accepted_cursor: Option<String>,
     pub checkpoint_hash: Option<String>,
     pub checkpoint_through_cursor: Option<String>,
+    pub held: bool,
 }
 
 #[napi(object)]
@@ -3744,6 +3745,7 @@ fn js_merge_manifest(value: MergeFieldManifest) -> JsMergeManifest {
         checkpoint_through_cursor: value
             .checkpoint
             .and_then(|checkpoint| checkpoint.through_cursor),
+        held: value.held,
     }
 }
 
@@ -5141,6 +5143,7 @@ mod tests {
                 hash: "checkpoint:1".to_owned(),
                 through_cursor: None,
             }),
+            held: true,
         });
         assert_eq!(manifest.table, "documents");
         assert_eq!(manifest.row_id, "documents:1");

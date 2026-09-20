@@ -27,6 +27,7 @@ import { clockEncode, FieldEngine } from "./merge/engine";
 import { fieldStateFold } from "./merge/field";
 import { WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES } from "../contract/generated";
 import { lineageEnsure, lineageRead } from "./merge/lineage";
+import { rekeyUpdate } from "../merge/rekey";
 import {
   mergeKindValidator,
   deleteResult,
@@ -284,18 +285,20 @@ export const restore = mutation({
       .withIndex("by_revid", (q) => q.eq("revId", target.revId))
       .take(MAX_MERGE_FIELDS + 1);
     for (const link of links) {
-      const bytes = link.blobId
+      const kept = link.blobId
         ? await blobBytes(ctx, link.blobId)
         : link.checkpointId
           ? await checkpointBytes(ctx, link.checkpointId)
           : undefined;
-      if (!bytes) throw new Error("Revision merge state is unavailable.");
-      const hash = await bytesHash(bytes);
+      if (!kept) throw new Error("Revision CRDT state is unavailable.");
       let field = await fieldRead(ctx, args.table, args.rowId, link.field);
       const address = { table: args.table, rowId: args.rowId, field: link.field };
       const lineage = await lineageRead(ctx, address);
       const nextEpoch = field ? field.epoch + 1 : lineage ? lineage.epoch + 1 : 0;
       await lineageEnsure(ctx, address, nextEpoch);
+      const bytes =
+        kept.byteLength > 0 ? rekeyUpdate(new Uint8Array(kept), BigInt(nextEpoch)).buffer : kept;
+      const hash = await bytesHash(bytes);
       if (!field) {
         const id = await ctx.db.insert("fields", {
           key: JSON.stringify([args.table, args.rowId, link.field]),

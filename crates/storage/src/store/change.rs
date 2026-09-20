@@ -1459,6 +1459,7 @@ mod tests {
             accepted_frontier: Vec::new(),
             accepted_cursor: None,
             checkpoint: None,
+            held: true,
         };
         store
             .merge_manifest_write_unlocked(&manifest)
@@ -1696,6 +1697,7 @@ mod tests {
             accepted_frontier: second.frontier(),
             accepted_cursor: None,
             checkpoint: None,
+            held: true,
         };
         store
             .merge_manifest_write_unlocked(&manifest)

@@ -442,6 +442,7 @@ impl EmbeddedStore {
                     accepted_frontier: blob_at(row, 7)?,
                     accepted_cursor: optional_text_at(row, 8)?,
                     checkpoint,
+                    held: int_at(row, 11)? != 0,
                 });
                 Ok(())
             },

@@ -815,7 +815,9 @@ export interface NativeFieldSurface {
   mergeFieldHasPending?(field: Omit<NativeFieldAuthorRequest, "kind">): Promise<boolean>;
   mergeManifestRead(
     field: Omit<NativeFieldAuthorRequest, "kind">,
-  ): Promise<{ epoch: number | bigint; version?: number | bigint } | null | undefined>;
+  ): Promise<
+    { epoch: number | bigint; version?: number | bigint; held?: boolean } | null | undefined
+  >;
   mergeMaterializedRead(
     table: string,
     rowId: string,

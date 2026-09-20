@@ -380,6 +380,7 @@ fn remote_doc_page(
             checkpoint,
             effects: Vec::new(),
             accepted_cursor: None,
+            lazy: false,
         }],
         blobs: Vec::new(),
         cursor: Some(format!("cursor:{local_id}:{epoch}")),
@@ -492,6 +493,7 @@ fn remote_merge_epoch_change_rejects_an_existing_manifest_without_lineage() {
             accepted_frontier: Vec::new(),
             accepted_cursor: None,
             checkpoint: None,
+            held: true,
         })
         .unwrap();
     assert!(matches!(
@@ -668,6 +670,7 @@ fn clearing_manifest_before_lineage_is_initialized_preserves_its_epoch_floor() {
             accepted_frontier: Vec::new(),
             accepted_cursor: None,
             checkpoint: None,
+            held: true,
         })
         .unwrap();
 
