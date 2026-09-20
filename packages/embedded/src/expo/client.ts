@@ -2,20 +2,20 @@ import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
 import { record } from "../lib/record";
-import { EmbeddedClient, validateLoadedSetupIdentity } from "../runtime/client";
+import { EmbeddedClient, validateLoadedSetupIdentity, type OpenTelemetry } from "../runtime/client";
 import { localGraphHash, localReferenceName } from "../local/internal";
 import { openExpoStore } from "./store";
 
 export type {
-  AuthTokenFetcher,
   EmbeddedConnectionError,
   EmbeddedConnectionErrorCode,
   EmbeddedConnectionState,
   EmbeddedLocalConnectionState,
-  EmbeddedMutationCause,
-  EmbeddedMutationSettlement,
   EmbeddedReplicationConnectionState,
-  EmbeddedRetainedRevision,
+  EmbeddedSpan,
+  EmbeddedSpanAttributes,
+  EmbeddedSpanEvent,
+  OpenTelemetry,
   Watch,
 } from "../runtime/client";
 export type { ConvexEmbeddedSchema } from "../schema/define";
@@ -39,6 +39,8 @@ export interface ConvexEmbeddedClientOptions {
   receiveTimeoutMs?: number;
   /** Maximum time to wait for an individual hosted mutation operation, in milliseconds. */
   operationTimeoutMs?: number;
+  /** The application's `@opentelemetry/api` module; every diagnostic span is mirrored into it. */
+  otel?: OpenTelemetry;
 }
 
 /**
@@ -70,6 +72,7 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
               operationTimeoutMs: options.operationTimeoutMs,
               receiveTimeoutMs: options.receiveTimeoutMs,
             },
+      otel: options.otel,
       start: async (setup) => {
         const local = await localModuleMetadata(localModules);
         validateLoadedSetupIdentity(setup, local.setupIdentities, embeddedIdentity.moduleGraphHash);

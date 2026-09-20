@@ -8,7 +8,6 @@ import { describe, expect, test } from "vitest";
 import { api } from "../../../../convex/_generated/api";
 import schema from "../../../../convex/schema";
 import { ConvexEmbeddedClient } from "../../src/node/client";
-import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
 import { read as readTime } from "../testkit/time";
@@ -149,7 +148,7 @@ describe("production pull contract", () => {
     });
     await embedded.open();
     let updates = 0;
-    const stop = embedded.watchQuery(api.documents.read, { prefix }).onUpdate(() => {
+    const stop = embedded.watch(api.documents.read, { prefix }).onUpdate(() => {
       updates += 1;
     });
     let unrelated: string | undefined;
@@ -207,7 +206,7 @@ describe("production pull contract", () => {
       url: remoteUrl,
     });
     await embedded.open();
-    const stop = embedded.watchQuery(api.documents.read, { prefix }).onUpdate(() => undefined);
+    const stop = embedded.watch(api.documents.read, { prefix }).onUpdate(() => undefined);
     try {
       let deadline = getTimerTime() + 15_000;
       let local = (await embedded.query(api.documents.read, { slug: prefix }))[0];
@@ -320,7 +319,7 @@ describe("production pull contract", () => {
       url: remoteUrl,
     });
     await first.open();
-    const stopFirst = first.watchQuery(api.documents.read, { prefix }).onUpdate(() => undefined);
+    const stopFirst = first.watch(api.documents.read, { prefix }).onUpdate(() => undefined);
     let second: ConvexEmbeddedClient | undefined;
     let stopSecond: (() => void) | undefined;
     try {
@@ -358,7 +357,7 @@ describe("production pull contract", () => {
         url: remoteUrl,
       });
       await second.open();
-      stopSecond = second.watchQuery(api.documents.read, { prefix }).onUpdate(() => undefined);
+      stopSecond = second.watch(api.documents.read, { prefix }).onUpdate(() => undefined);
       const [fresh] = await waitUntil(
         () => second!.query(api.documents.read, { slug: prefix }),
         (value) => value[0]?.title === expectedText,
@@ -410,15 +409,15 @@ describe("production pull contract", () => {
 
       live = new ConvexEmbeddedClient({ modules: { documents }, path, schema, url: remoteUrl });
       await live.open();
-      stopEvents = readDevtoolsBridge(live).subscribe((event) => {
-        if (event.type === "remote") remoteEvents.push(event);
+      stopEvents = live.trace.subscribe((span) => {
+        if (span.name === "remote.tick" && span.end !== undefined) remoteEvents.push(span);
       });
       expect(await live.query(api.documents.read, { prefix })).toHaveLength(3);
       const args = {
         paginationOpts: { cursor: first.continueCursor, numItems: 1 },
         prefix,
       };
-      stopLive = live.watchQuery(pageDocuments, args).onUpdate(() => undefined);
+      stopLive = live.watch(pageDocuments, args).onUpdate(() => undefined);
       try {
         hostedDocuments = await waitUntil(
           () => hosted.query(api.documents.read, { prefix }),
@@ -429,7 +428,7 @@ describe("production pull contract", () => {
         throw new Error(
           `Offline replay did not settle: ${JSON.stringify({
             cause: error instanceof Error ? error.message : String(error),
-            connection: live.connectionState(),
+            connection: live.connection.get(),
             local: (await live.query(api.documents.read, { prefix })).length,
             remoteEvents,
           })}`,
@@ -469,7 +468,7 @@ describe("production pull contract", () => {
             cause: error instanceof Error ? error.message : String(error),
             current: await live.query(pageDocuments, args),
             hosted: await hosted.query(api.documents.read, { prefix }),
-            connection: live.connectionState(),
+            connection: live.connection.get(),
             remoteEvents,
           })}`,
         );

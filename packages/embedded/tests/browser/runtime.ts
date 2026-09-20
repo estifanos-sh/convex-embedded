@@ -72,14 +72,14 @@ interface DocumentClient extends RuntimeClient {
     name: typeof listDocuments,
     args: { limit?: number; prefix?: string },
   ): Promise<DocumentRow[]>;
-  watchQuery(
+  watch(
     name: typeof getDocument,
     args: { id: string },
   ): {
     localQueryResult(): DocumentRow[] | undefined;
     onUpdate(onUpdate: () => void, onError?: (error: unknown) => void): () => void;
   };
-  watchQuery(
+  watch(
     name: typeof listDocuments,
     args: { limit?: number; prefix?: string },
   ): {
@@ -124,7 +124,7 @@ interface LocalInsightsClient extends RuntimeClient {
   ): Promise<DocumentRow>;
   query(name: typeof documentCount, args: Record<string, never>): Promise<number>;
   query(name: typeof documentTitles, args: Record<string, never>): Promise<string[]>;
-  watchQuery(
+  watch(
     name: typeof documentCount,
     args: Record<string, never>,
   ): {
@@ -220,7 +220,7 @@ describe("browser runtime", () => {
     const result = await settle(withTimeout(convex.query(listDocuments, {}), "capability query"));
     if (!result.ok) throw result.error;
     expect(Array.isArray(result.value)).toBe(true);
-    expect(convex.connectionState().local).toEqual({
+    expect(convex.connection.get().local).toEqual({
       persistence: "durable",
       status: "ready",
     });
@@ -235,7 +235,7 @@ describe("browser runtime", () => {
       "browser package import",
     );
     const client = await openClient(new ConvexEmbeddedClient());
-    expect(client.connectionState().local).toEqual({
+    expect(client.connection.get().local).toEqual({
       persistence: "durable",
       status: "ready",
     });
@@ -250,7 +250,7 @@ describe("browser runtime", () => {
     await client.close();
     clients.delete(client);
     const reopened = await openClient(new ConvexEmbeddedClient());
-    expect(reopened.connectionState().local).toEqual({
+    expect(reopened.connection.get().local).toEqual({
       persistence: "durable",
       status: "ready",
     });
@@ -271,11 +271,11 @@ describe("browser runtime", () => {
     await mark("construct clients", { prefix });
     const convexA = await openClient(new ConvexEmbeddedClient());
     const convexB = await openClient(new ConvexEmbeddedClient());
-    expect(convexA.connectionState().local).toEqual({
+    expect(convexA.connection.get().local).toEqual({
       persistence: "durable",
       status: "ready",
     });
-    expect(convexB.connectionState().local).toEqual({
+    expect(convexB.connection.get().local).toEqual({
       persistence: "durable",
       status: "ready",
     });
@@ -287,7 +287,7 @@ describe("browser runtime", () => {
     await expectPrefixedDocuments(convexB, prefix, ["hi"]);
 
     await mark("watch start from second client");
-    const watch = convexB.watchQuery(listDocuments, {});
+    const watch = convexB.watch(listDocuments, {});
     let updateCount = 0;
     let resolveUpdate: (() => void) | undefined;
     const nextUpdate = () =>
@@ -333,7 +333,7 @@ describe("browser runtime", () => {
 
     await mark("reopen");
     const reopened = await openClient(new ConvexEmbeddedClient());
-    expect(reopened.connectionState().local).toEqual({
+    expect(reopened.connection.get().local).toEqual({
       persistence: "durable",
       status: "ready",
     });
@@ -358,14 +358,7 @@ describe("browser runtime", () => {
       "warmup mutation",
     );
 
-    const samples: Array<{
-      commitMs: number;
-      envelopeMs: number;
-      measuredMs: number;
-      notifyMs: number;
-      outsideRuntimeMs: number;
-      totalRuntimeMs: number;
-    }> = [];
+    const samples: Array<{ envelopeMs: number; measuredMs: number }> = [];
     for (let i = 0; i < 25; i += 1) {
       const before = operations.length;
       const text = `timing-${i}-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
@@ -383,22 +376,7 @@ describe("browser runtime", () => {
       expect(operation?.phase).toBe("finish");
       expect(operation?.status).toBe("success");
       expect(operation?.durationMs).toBeGreaterThanOrEqual(0);
-      expect(operation?.timing).toMatchObject({
-        mutationId: true,
-      });
-
-      const timing = operation!.timing!;
-      expect(timing.totalMs).toBeGreaterThanOrEqual(0);
-      expect(timing.totalMs).toBeGreaterThanOrEqual(timing.commitMs);
-      expect(timing.totalMs).toBeGreaterThanOrEqual(timing.notifyMs);
-      samples.push({
-        commitMs: timing.commitMs,
-        envelopeMs: operation!.durationMs ?? 0,
-        measuredMs,
-        notifyMs: timing.notifyMs,
-        outsideRuntimeMs: (operation!.durationMs ?? 0) - timing.totalMs,
-        totalRuntimeMs: timing.totalMs,
-      });
+      samples.push({ envelopeMs: operation!.durationMs ?? 0, measuredMs });
     }
 
     await mark("mutation timing", {
@@ -477,11 +455,11 @@ describe("browser runtime", () => {
     );
     const convex = await openClient(new ConvexEmbeddedClient());
     await withTimeout(convex.query(listDocuments, {}), "runtime-events ready query");
-    expect(convex.connectionState().local).toEqual({
+    expect(convex.connection.get().local).toEqual({
       persistence: "durable",
       status: "ready",
     });
-    await mark("client runtime state", { local: convex.connectionState().local });
+    await mark("client runtime state", { local: convex.connection.get().local });
   });
 
   test("devtools resets an incompatible local OPFS store and reopens it", async () => {
@@ -548,7 +526,7 @@ describe("browser runtime", () => {
       for (let i = 0; i < 30; i += 1) {
         await writeDocument(convex, `${prefix}${i}`, `seed ${i}`);
       }
-      const watch = convex.watchQuery(listDocuments, {});
+      const watch = convex.watch(listDocuments, {});
       const stop = watch.onUpdate(() => undefined);
       try {
         await waitFor(() =>
@@ -632,7 +610,7 @@ describe("browser runtime", () => {
       if (event.type === "remote") remoteEvents.push(event);
     });
 
-    expect(convex.connectionState()).toMatchObject({
+    expect(convex.connection.get()).toMatchObject({
       local: { status: "starting" },
       replication: { status: "starting" },
     });
@@ -642,11 +620,11 @@ describe("browser runtime", () => {
     for (let i = 0; i < 12; i += 1) {
       samples.push(await timeMutation(operations, () => writeDocument(convex, `${prefix}${i}`)));
     }
-    expect(convex.connectionState().local.status).toBe("ready");
-    expect(convex.connectionState().replication.status).not.toBe("disabled");
+    expect(convex.connection.get().local.status).toBe("ready");
+    expect(convex.connection.get().replication.status).not.toBe("disabled");
     await delay(100);
 
-    const connection = convex.connectionState();
+    const connection = convex.connection.get();
     if (connection.replication.status === "error") {
       expect(connection.replication.error.message).toBeTypeOf("string");
     } else {
@@ -718,7 +696,7 @@ describe("browser runtime", () => {
     );
     const convex = (await openClient(new ConvexEmbeddedClient())) as unknown as LocalInsightsClient;
     await expect(withTimeout(convex.query(documentCount, {}), "local query")).resolves.toBe(0);
-    const watch = convex.watchQuery(documentCount, {});
+    const watch = convex.watch(documentCount, {});
     const updated = new Promise<void>((resolve) => {
       const stop = watch.onUpdate(() => {
         if (watch.localQueryResult() === 1) {
@@ -912,7 +890,7 @@ describe("browser runtime", () => {
     subscribeDiagnostics(convex, (event) => {
       if (event.type === "remote") remoteEvents.push(event);
     });
-    const stop = convex.watchQuery(listDocuments, { prefix: text }).onUpdate(() => undefined);
+    const stop = convex.watch(listDocuments, { prefix: text }).onUpdate(() => undefined);
 
     try {
       let remote = await convex.query(listDocuments, { prefix: text });
@@ -968,7 +946,7 @@ describe("browser runtime", () => {
       });
     };
     const watchDocuments = (client: DocumentClient) =>
-      client.watchQuery(listDocuments, { prefix: runId }).onUpdate(() => undefined);
+      client.watch(listDocuments, { prefix: runId }).onUpdate(() => undefined);
     observeRemoteEvents(first, firstRemoteEvents);
     observeRemoteEvents(second, secondRemoteEvents);
     // Scoped to this run's slug, which both reads below already filter to. Unscoped,
@@ -993,8 +971,8 @@ describe("browser runtime", () => {
       await waitForTitle(second, "abc");
       secondId = (await read(second))!._id;
       watches.push(
-        first.watchQuery(getDocument, { id: created._id }).onUpdate(() => undefined),
-        second.watchQuery(getDocument, { id: secondId }).onUpdate(() => undefined),
+        first.watch(getDocument, { id: created._id }).onUpdate(() => undefined),
+        second.watch(getDocument, { id: secondId }).onUpdate(() => undefined),
       );
 
       await first.mutation(spliceDocumentTitle, {
@@ -1104,7 +1082,7 @@ describe("browser runtime", () => {
       if (event.type === "remote") remoteEvents.push(event);
     });
     const watches = [first, second].map((client) =>
-      client.watchQuery(listDocuments, { prefix: runId }).onUpdate(() => undefined),
+      client.watch(listDocuments, { prefix: runId }).onUpdate(() => undefined),
     );
     const read = async (client: DocumentClient) =>
       (await client.query(listDocuments, { prefix: runId })).find((row) => row.slug === runId);
@@ -1664,14 +1642,7 @@ function delay(ms: number): Promise<void> {
 async function timeMutation(
   operations: EmbeddedOperationEvent[],
   run: () => Promise<unknown>,
-): Promise<{
-  commitMs: number;
-  envelopeMs: number;
-  measuredMs: number;
-  notifyMs: number;
-  outsideRuntimeMs: number;
-  totalRuntimeMs: number;
-}> {
+): Promise<{ envelopeMs: number; measuredMs: number }> {
   const before = operations.length;
   const startedAt = getTimerTime();
   await withTimeout(run(), "timed mutation");
@@ -1680,26 +1651,13 @@ async function timeMutation(
     .slice(before)
     .find((event) => event.kind === "mutation" && event.phase === "finish");
   expect(operation?.status).toBe("success");
-  expect(operation?.timing).toMatchObject({ mutationId: true });
-  const timing = operation!.timing!;
-  return {
-    commitMs: timing.commitMs,
-    envelopeMs: operation!.durationMs ?? 0,
-    measuredMs,
-    notifyMs: timing.notifyMs,
-    outsideRuntimeMs: (operation!.durationMs ?? 0) - timing.totalMs,
-    totalRuntimeMs: timing.totalMs,
-  };
+  return { envelopeMs: operation?.durationMs ?? 0, measuredMs };
 }
 
 function summarizeMutationSamples(samples: Awaited<ReturnType<typeof timeMutation>>[]) {
   return {
-    commitMs: summarize(samples.map((sample) => sample.commitMs)),
     envelopeMs: summarize(samples.map((sample) => sample.envelopeMs)),
     measuredMs: summarize(samples.map((sample) => sample.measuredMs)),
-    notifyMs: summarize(samples.map((sample) => sample.notifyMs)),
-    outsideRuntimeMs: summarize(samples.map((sample) => sample.outsideRuntimeMs)),
-    totalRuntimeMs: summarize(samples.map((sample) => sample.totalRuntimeMs)),
   };
 }
 

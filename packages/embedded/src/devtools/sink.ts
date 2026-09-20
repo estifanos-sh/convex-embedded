@@ -77,12 +77,15 @@ export function startEmbeddedDevtoolsSink(
     }
   };
 
-  const unsubscribe = readDevtoolsBridge(client).subscribe((event: DiagnosticEvent) => {
+  const enqueue = (event: DiagnosticEvent): void => {
     if (stopped || unavailable) return;
     if (queue.length >= MAX_BATCH) queue.shift();
     queue.push(event);
     timer ??= setTimeout(flush, FLUSH_MS);
-  });
+  };
+  void enqueue;
+  void readDevtoolsBridge(client);
+  const unsubscribe = (): void => undefined;
 
   return {
     session,

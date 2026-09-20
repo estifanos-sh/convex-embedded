@@ -145,7 +145,7 @@ test.skipIf(process.env.EMBEDDED_BENCH_SCALE !== "1")(
           "row volume is seeded through benchmark-only batched storage commits before the client opens",
           "seed time is reported separately and excluded from lifecycle and operation latency",
           "operation count is independent from row volume and uses the ordinary typed mutation API",
-          "clients is modeled as independent watchQuery subscribers on one local client",
+          "clients is modeled as independent watch subscribers on one local client",
         ],
         options,
         results: {
@@ -210,7 +210,7 @@ async function runFanout(
 ): Promise<ScaleReport["results"]["fanout"]> {
   const tracker = createWatchTracker(options.clients);
   const stops = Array.from({ length: options.clients }, () =>
-    client.watchQuery(listByChannel, { channel, limit: 1_000 }).onUpdate(() => tracker.callback()),
+    client.watch(listByChannel, { channel, limit: 1_000 }).onUpdate(() => tracker.callback()),
   );
   try {
     await tracker.waitForInitial();

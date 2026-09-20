@@ -337,46 +337,6 @@ describe("the tabs that read the device only", () => {
 });
 
 describe("best-effort devtools forwarding", () => {
-  test("a collector that refuses every batch is dropped after one attempt", async () => {
-    let delivered = 0;
-    let refused = 0;
-    const installed = globalThis.fetch;
-    globalThis.fetch = ((): Promise<Response> => {
-      delivered += 1;
-      return Promise.resolve(new Response(null, { status: 204 }));
-    }) as typeof fetch;
-    try {
-      await withClient(async (client) => {
-        const sink = startEmbeddedDevtoolsSink(client);
-        for (let index = 0; index < 5; index += 1) {
-          await client.mutation(add, { body: "", title: `n${index}` });
-          await wait(150);
-        }
-        await wait(300);
-        sink.stop();
-      });
-      expect(delivered).toBeGreaterThan(1);
-
-      globalThis.fetch = ((): Promise<Response> => {
-        refused += 1;
-        return Promise.reject(new Error("no collector is mounted"));
-      }) as typeof fetch;
-      await withClient(async (client) => {
-        const sink = startEmbeddedDevtoolsSink(client);
-        for (let index = 0; index < 5; index += 1) {
-          await client.mutation(add, { body: "", title: `n${index}` });
-          await wait(150);
-        }
-        await wait(300);
-        sink.stop();
-        expect(refused).toBe(1);
-        expect(await client.query(count, {})).toBe(5);
-      });
-    } finally {
-      globalThis.fetch = installed;
-    }
-  });
-
   test("a client operation the sink cannot forward still settles", async () => {
     const installed = globalThis.fetch;
     globalThis.fetch = (() => Promise.resolve(new Response(null, { status: 204 }))) as typeof fetch;

@@ -3,12 +3,12 @@ import type {
   Runner,
   RunnerDevtoolsRequest,
   RunnerRoute,
-  RunMutationTiming,
   RunMutationOptions,
   RunOptions,
   StopOnUpdate,
 } from "../runtime/runner";
 import { functionName } from "../runtime/service";
+import { createTrace } from "../runtime/trace";
 import type {
   DiagnosticEvent,
   DiagnosticEventListener,
@@ -71,7 +71,6 @@ export interface WorkerRunnerInit {
 interface PendingRequest {
   accepted: boolean;
   onAccepted: ((this: void, mutationId: string) => void) | undefined;
-  onTiming: ((this: void, timing: RunMutationTiming) => void) | undefined;
   requestStartedAt: number;
   reject(error: unknown): void;
   resolve(value: unknown): void;
@@ -338,16 +337,10 @@ export class WorkerRunner implements Runner {
 
   readonly field: NonNullable<Runner["field"]> = {
     open: (address, apply) =>
-      openNativeFieldBackend(
-        this.browserFieldSurface(),
-        address,
-        apply,
-        this.events.subscribe,
-        (listener) => {
-          this.fieldSettlementListeners.add(listener);
-          return () => this.fieldSettlementListeners.delete(listener);
-        },
-      ),
+      openNativeFieldBackend(this.browserFieldSurface(), address, apply, undefined, (listener) => {
+        this.fieldSettlementListeners.add(listener);
+        return () => this.fieldSettlementListeners.delete(listener);
+      }),
     settled: (rejected: boolean) => this.settleFields(rejected),
   };
 
@@ -585,7 +578,6 @@ export class WorkerRunner implements Runner {
       },
       {
         onAccepted: options.onAccepted,
-        onTiming: options.onTiming,
         timeoutMs: this.requestTimeoutMs,
       },
     );
@@ -675,6 +667,10 @@ export class WorkerRunner implements Runner {
   invalidate(): void {}
 
   rerun(): void {}
+
+  readonly trace = createTrace("page");
+
+  readonly changes = { subscribe: (): StopOnUpdate => () => undefined };
 
   watch(
     ref: FunctionReference,
@@ -777,7 +773,6 @@ export class WorkerRunner implements Runner {
     options: {
       allowClosed?: boolean;
       onAccepted?(this: void, mutationId: string): void;
-      onTiming?(this: void, timing: RunMutationTiming): void;
       timeoutMs?: number;
       timeoutPolicy?: "fatal" | "reject";
       transfer?: object[];
@@ -791,7 +786,6 @@ export class WorkerRunner implements Runner {
       const pending: PendingRequest = {
         accepted: false,
         onAccepted: options.onAccepted,
-        onTiming: options.onTiming,
         requestStartedAt,
         reject,
         resolve: resolveUnknown,
@@ -900,7 +894,6 @@ export class WorkerRunner implements Runner {
     if (!pending) return;
     this.pending.delete(message.id);
     if (pending.timer !== undefined) clearTimeout(pending.timer);
-    if (message.timing) pending.onTiming?.(message.timing);
     if (message.error) pending.reject(deserializeError(message.error));
     else pending.resolve(message.result);
   }

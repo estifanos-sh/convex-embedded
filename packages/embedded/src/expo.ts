@@ -29,16 +29,16 @@ export type {
   PlanToken,
 } from "./merge/plan";
 export type {
-  AuthTokenFetcher,
   ConvexEmbeddedClientOptions,
   ConvexEmbeddedSchema,
   EmbeddedConnectionError,
   EmbeddedConnectionErrorCode,
   EmbeddedConnectionState,
   EmbeddedLocalConnectionState,
-  EmbeddedMutationCause,
-  EmbeddedMutationSettlement,
   EmbeddedReplicationConnectionState,
-  EmbeddedRetainedRevision,
+  EmbeddedSpan,
+  EmbeddedSpanAttributes,
+  EmbeddedSpanEvent,
+  OpenTelemetry,
   Watch,
 } from "./expo/client";

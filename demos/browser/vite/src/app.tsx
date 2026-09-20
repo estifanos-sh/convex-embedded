@@ -191,17 +191,15 @@ export function App(): ReactElement {
   const [bodyReopenNonce, setBodyReopenNonce] = useState(0);
   const [bodyStatus, setBodyStatus] = useState<EditorStatus | null>(null);
   const [mobilePane, setMobilePane] = useState<"documents" | "document">("documents");
-  const documentsWatch = useMemo(() => client.watchQuery(listDocuments, { limit: 8 }), []);
+  const documentsWatch = useMemo(() => client.watch(listDocuments, { limit: 8 }), []);
   const documentsQuery = useEmbeddedWatch<DocumentSummary[]>(documentsWatch);
   const selectedDocumentWatch = useMemo(
     () =>
-      selectedDocumentId === null
-        ? null
-        : client.watchQuery(getDocument, { id: selectedDocumentId }),
+      selectedDocumentId === null ? null : client.watch(getDocument, { id: selectedDocumentId }),
     [selectedDocumentId],
   );
   const selectedDocumentQuery = useEmbeddedWatch<DocumentSummary[]>(selectedDocumentWatch);
-  const pinnedWatch = useMemo(() => client.watchQuery(pinnedDocumentsQuery, {}), []);
+  const pinnedWatch = useMemo(() => client.watch(pinnedDocumentsQuery, {}), []);
   const pinnedQuery = useEmbeddedWatch<Id<"documents">[]>(pinnedWatch);
   const pinnedIds = useMemo(
     () => new Set(pinnedQuery.query === "ready" ? pinnedQuery.value : []),
@@ -257,7 +255,7 @@ export function App(): ReactElement {
 
   useEffect(
     () =>
-      client.subscribeToConnectionState((connection) => {
+      client.connection.subscribe((connection) => {
         const current = uploadNoticeRef.current;
         if (current === null || current.phase === "failed" || current.phase === "synced") return;
         if (
@@ -392,7 +390,7 @@ export function App(): ReactElement {
 
   useEffect(() => {
     if (!selectedDocument || !historyOpen || !historyConnected) return;
-    const watch = client.watchQuery(listRevsQuery, {
+    const watch = client.watch(listRevsQuery, {
       where: { id: selectedDocument._id },
       paginationOpts: { cursor: null, numItems: 256 },
     });
@@ -870,11 +868,11 @@ function useConnectionState(): EmbeddedConnectionState {
 }
 
 function subscribeToConnectionState(listener: () => void): () => void {
-  return client.subscribeToConnectionState(listener);
+  return client.connection.subscribe(listener);
 }
 
 function readConnectionState(): EmbeddedConnectionState {
-  return client.connectionState();
+  return client.connection.get();
 }
 
 function UploadStatus(props: {

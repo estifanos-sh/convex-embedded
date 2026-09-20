@@ -61,7 +61,7 @@ export class PerformanceWindow {
     } else if (event.phase === "finish" && event.kind === "mutation") {
       bucket.mutationCount++;
       if (event.status === "error" || event.error !== undefined) bucket.mutationErrors++;
-      const duration = event.timing?.totalMs ?? event.durationMs;
+      const duration = event.durationMs;
       if (duration !== undefined && Number.isFinite(duration) && duration >= 0) {
         bucket.mutationDurationSumMs += duration;
         bucket.mutationDurationMaxMs = Math.max(bucket.mutationDurationMaxMs, duration);

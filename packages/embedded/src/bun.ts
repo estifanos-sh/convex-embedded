@@ -33,7 +33,6 @@ export {
   type ConvexEmbeddedUploadFetchOptions,
 } from "./runtime/upload";
 export type {
-  AuthTokenFetcher,
   ConvexEmbeddedClientOptions,
   ConvexEmbeddedSchema,
   ConvexLocalModules,
@@ -42,9 +41,10 @@ export type {
   EmbeddedConnectionErrorCode,
   EmbeddedConnectionState,
   EmbeddedLocalConnectionState,
-  EmbeddedMutationCause,
-  EmbeddedMutationSettlement,
   EmbeddedReplicationConnectionState,
-  EmbeddedRetainedRevision,
+  EmbeddedSpan,
+  EmbeddedSpanAttributes,
+  EmbeddedSpanEvent,
+  OpenTelemetry,
   Watch,
 } from "./bun/client";

@@ -9,16 +9,15 @@ import * as documents from "../../../../../convex/documents";
 import { api } from "../../../../../convex/_generated/api";
 import type { Id } from "../../../../../convex/_generated/dataModel";
 import schema from "../../../../../convex/schema";
-import { readDevtoolsBridge } from "../../../src/runtime/bridge";
 import { getTimerTime } from "../../../src/lib/time";
 import { ConvexEmbeddedClient } from "../../../src/node/client";
-import type { EmbeddedMutationSettlement } from "../../../src/node/client";
+import type { EmbeddedSpanEvent } from "../../../src/node/client";
 import { setTimeout as sleep } from "node:timers/promises";
 
 /** What the settlement timer starts and stops on. Printed and embedded in every report. */
 export const CAUSAL_TIMER_CONTRACT = [
   "latencyMs starts immediately before ConvexEmbeddedClient.mutation() is called and stops when the",
-  "terminal EmbeddedMutationSettlement for that mutation arrives on the same client. It therefore",
+  "terminal `settled` span event for that mutation arrives on the same client. It therefore",
   "includes local Convex handler execution, the Wasm merge intent, the local SQLite commit, the",
   "remote actor wake, the hosted embedded:push mutation (witnessAssert plus effectVerify plus effect",
   "append), every internal EMBEDDED_REBASE pull/re-run/re-push cycle, and the remote tick that",
@@ -111,7 +110,7 @@ interface Device {
   directory: string;
   remoteErrors: string[];
   stops: Array<() => void>;
-  waiters: Array<(settlement: EmbeddedMutationSettlement | null) => void>;
+  waiters: Array<(settlement: Settled | null) => void>;
 }
 
 interface Sample {
@@ -161,7 +160,7 @@ export async function runCausalBench(
       }
     }
     for (const device of devices) {
-      device.stops.push(device.client.watchQuery(api.documents.read, watch).onUpdate(() => {}));
+      device.stops.push(device.client.watch(api.documents.read, watch).onUpdate(() => {}));
     }
     await convergeAssert(devices, hosted, watch, rows.length);
 
@@ -250,7 +249,7 @@ export async function runCausalBench(
     notes: [
       "Every writer is a real ConvexEmbeddedClient with its own SQLite store. A ConvexHttpClient cannot drive this path: hostedIntentCtx replaces every merge intent method with an EMBEDDED_UNSUPPORTED rejector, so only a client-authored effect reaches the component.",
       "seededEdits counts splice effects appended before measurement. Hosted replay may automatically fold checkpoints, so this count does not measure the retained effect tail.",
-      "rebases come from the remote diagnostic tick counter pushRebases summed per case. EmbeddedMutationSettlement deliberately omits rebases because a rebase is an internal retry, so this counter is the only rebase signal.",
+      "rebases come from the remote diagnostic tick counter pushRebases summed per case. the settled event deliberately omits rebases because a rebase is an internal retry, so this counter is the only rebase signal.",
       "Each device keeps at most one outstanding mutation, so settlements correlate to mutations by per-device FIFO order.",
       "contention.different gives every writer its own row, so no two writers share a merge witness; it is the contention-free control for the same-field case.",
       "Splices target documents.title, which became the schema's merge text field; runs before that change spliced documents.body and keyed rows by title. The splice shape is identical, but every row now also carries an empty structural document body field that the pull enumerates, so these numbers are a new series and are not continuous with earlier artifacts.",
@@ -288,29 +287,37 @@ async function deviceOpen(remoteUrl: string, index: number): Promise<Device> {
     waiters: [],
   };
   await client.open();
-  device.stops.push(
-    client.subscribeToMutationSettlements((settlement) => {
-      device.waiters.shift()?.(settlement);
-    }),
-  );
   const trace = process.env.EMBEDDED_CAUSAL_BENCH_TRACE === "1";
   device.stops.push(
-    readDevtoolsBridge(client).subscribe((event) => {
-      if (trace && (event.type === "remote" || event.type === "runtime")) {
-        console.log(`device ${index} ${JSON.stringify(event)}`);
+    client.trace.subscribe((span) => {
+      if (span.end === undefined) return;
+      if (trace && (span.name.startsWith("remote.") || span.name === "runtime.open")) {
+        console.log(`device ${index} ${JSON.stringify(span)}`);
       }
-      if (event.type !== "remote") return;
-      if (event.error !== undefined) device.remoteErrors.push(event.error);
-      const tick = event.tick;
-      if (tick === undefined) return;
-      device.counters.pushAccepted += tick.pushAccepted;
-      device.counters.pushAttempted += tick.pushAttempted;
-      device.counters.pushConflicts += tick.pushConflicts;
-      device.counters.pushFailed += tick.pushFailed;
-      device.counters.pushRebases += tick.pushRebases;
+      if (span.name !== "remote.tick") return;
+      if (span.error !== undefined) device.remoteErrors.push(span.error);
+      for (const event of span.events) {
+        if (event.name !== "settled") continue;
+        device.waiters.shift()?.(settled(event));
+      }
+      const counter = (key: string) => Number(span.attributes[key] ?? 0);
+      device.counters.pushAccepted += counter("push.accepted");
+      device.counters.pushAttempted += counter("push.attempted");
+      device.counters.pushConflicts += counter("push.conflicts");
+      device.counters.pushFailed += counter("push.failed");
+      device.counters.pushRebases += counter("push.rebases");
     }),
   );
   return device;
+}
+
+interface Settled {
+  code?: string;
+  outcome: string;
+}
+
+function settled(event: EmbeddedSpanEvent): Settled {
+  return { code: String(event.attributes?.code ?? ""), outcome: String(event.attributes?.outcome) };
 }
 
 /**
@@ -393,11 +400,11 @@ async function run(
   if (device.busy) throw new Error("Causal benchmark ran two concurrent mutations on one device.");
   device.busy = true;
   const startedAt = performance.now();
-  let finish: (settlement: EmbeddedMutationSettlement | null) => void = () => {};
-  const settled = new Promise<EmbeddedMutationSettlement | null>((resolve) => {
+  let finish: (settlement: Settled | null) => void = () => {};
+  const settled = new Promise<Settled | null>((resolve) => {
     finish = resolve;
   });
-  const waiter = (settlement: EmbeddedMutationSettlement | null) => {
+  const waiter = (settlement: Settled | null) => {
     finish(settlement);
   };
   device.waiters.push(waiter);
@@ -424,7 +431,7 @@ async function run(
       return { code: "EMBEDDED_SETTLEMENT_TIMEOUT", latencyMs, localMs, settled: false };
     }
     if (settlement.outcome === "applied") return { latencyMs, localMs, settled: true };
-    return { code: settlement.code, latencyMs, localMs, settled: false };
+    return { code: settlement.code ?? "", latencyMs, localMs, settled: false };
   } finally {
     clearTimeout(timer);
     device.busy = false;
@@ -450,10 +457,7 @@ function spliceOne(device: Device, row: Row, insert: string, timeoutMs: number):
   return spliceMany(device, row, [{ delete: 0, index: 0, insert }], timeoutMs);
 }
 
-function waiterDelete(
-  device: Device,
-  waiter: (settlement: EmbeddedMutationSettlement | null) => void,
-): void {
+function waiterDelete(device: Device, waiter: (settlement: Settled | null) => void): void {
   const at = device.waiters.indexOf(waiter);
   if (at === -1) return;
   device.waiters.splice(at, 1);

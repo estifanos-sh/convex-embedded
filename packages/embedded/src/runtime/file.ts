@@ -1,11 +1,9 @@
 import type { FileMetadata, FileStore, RuntimeStorageWriter } from "../storage/types";
-import type { Core } from "./core";
+import { changeSpan, type Core } from "./core";
 import { getTimerTime } from "../lib/time";
 import { createUploadUrl, readUploadToken } from "./upload";
 import { randomId } from "../lib/random";
 import { copyArrayBuffer, localStorageId, sha256Hex } from "../storage/file";
-import { checkObject } from "./codec";
-import { emitFileStore } from "./emit";
 import { fullStore } from "./service";
 
 export interface UploadUrl {
@@ -35,6 +33,8 @@ export interface StorageServiceOptions {
   generated?: string[];
 }
 
+const STORAGE_TABLES = ["_storage", "_pending_uploads", "_id_mappings"];
+
 export function createStorageService(
   core: Core,
   mode: "reader",
@@ -55,7 +55,7 @@ export function createStorageService(
   mode: "reader" | "writer" | "action",
   options: StorageServiceOptions = {},
 ): StorageReaderService | StorageWriterService | StorageActionService {
-  const { uploads, objects, emit } = core;
+  const { uploads, objects } = core;
   const store = options.store ?? core.store;
   const service = fullStore(store);
   const storeBlob = async (blob: Blob, source?: string): Promise<string> => {
@@ -77,7 +77,7 @@ export function createStorageService(
     };
     const input: FileStore = { bytes, metadata };
     await service.file.write(input);
-    emitFileStore(emit, metadata);
+    changeSpan(core.trace, "local", STORAGE_TABLES, { writes: 3 });
     return storageId;
   };
   const getBlob = async (storageId: string): Promise<Blob | null> => {
@@ -118,32 +118,7 @@ export function createStorageService(
       if (url && typeof URL.revokeObjectURL === "function") URL.revokeObjectURL(url);
       objects.delete(storageId);
       await service.file.delete(storageId);
-      const at = getTimerTime();
-      const deletes = [
-        { id: storageId, table: "_storage" },
-        { id: storageId, table: "_pending_uploads" },
-      ];
-      const mapping = await service.id.read("_storage", storageId);
-      const docWrites = mapping
-        ? [
-            {
-              id: `_storage|${storageId}`,
-              row: {
-                ...checkObject(mapping),
-                id: `_storage|${storageId}`,
-              },
-              table: "_id_mappings",
-            },
-          ]
-        : [];
-      emit({
-        at,
-        changedTables: ["_storage", "_pending_uploads", "_id_mappings"],
-        deletes,
-        type: "data",
-        docWrites,
-      });
-      emit({ at, deletes, type: "storage", docWrites });
+      changeSpan(core.trace, "local", STORAGE_TABLES, { deletes: 2 });
     },
     async generateUploadUrl() {
       const token = randomId("upload");

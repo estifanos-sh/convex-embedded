@@ -17,9 +17,8 @@ import { makeFunctionReference } from "convex/server";
 import { v } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import type { DiagnosticEvent } from "../../src/runtime/events";
+import type { Span } from "../../src/runtime/trace";
 import { ConvexEmbeddedClient } from "../../src/node/client";
-import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { defineFunctions } from "../testkit/functions";
 import { createRunner } from "../../src/runtime/runner";
 import { defineEmbeddedSchema, replicatedTable, runtimeStoreSchema } from "../../src/schema/define";
@@ -105,11 +104,9 @@ async function openCountedStore(
 }
 
 function runnerWithEvents(store: StoreAdapter) {
-  const events: DiagnosticEvent[] = [];
-  const runner = createRunner({ messages: modules }, store, runtimeSchema, {
-    emit: (event) => events.push(event),
-    hasEventListeners: () => true,
-  });
+  const events: Span[] = [];
+  const runner = createRunner({ messages: modules }, store, runtimeSchema, {});
+  runner.trace.subscribe((span) => events.push(span));
   return { events, runner };
 }
 
@@ -160,7 +157,7 @@ async function turnCost(
       identityRead: (calls.get("identityRead") ?? 0) / turns,
       idRead: (calls.get("idRead") ?? 0) / turns,
       total: [...calls.values()].reduce((sum, count) => sum + count, 0) / turns,
-      remoteEvents: events.filter((event) => event.type === "remote").length / turns,
+      remoteEvents: events.filter((event) => event.name.startsWith("remote.")).length / turns,
     };
   } finally {
     await store.close();
@@ -253,8 +250,7 @@ describe("local-only watch scope", () => {
       expect(
         events.some(
           (event) =>
-            event.type === "remote" &&
-            event.status === "error" &&
+            event.name === "remote.scope" &&
             event.error?.includes("not a registered function: messages:missing") === true,
         ),
       ).toBe(true);
@@ -274,11 +270,11 @@ describe("local-only watch scope", () => {
       path,
       native: nativeModule(),
     });
-    const events: DiagnosticEvent[] = [];
-    const unsubscribe = readDevtoolsBridge(client).subscribe((event) => events.push(event));
+    const events: Span[] = [];
+    const unsubscribe = client.trace.subscribe((span) => events.push(span));
     try {
       await client.open();
-      const watch = client.watchQuery(list, { channel: "general" });
+      const watch = client.watch(list, { channel: "general" });
       const stop = watch.onUpdate(() => undefined);
       for (let turn = 0; turn < 3; turn += 1) {
         await client.mutation(send, { channel: "general", body: `b${turn}` });
@@ -286,7 +282,7 @@ describe("local-only watch scope", () => {
       }
       stop();
       await tick();
-      expect(events.filter((event) => event.type === "remote")).toEqual([]);
+      expect(events.filter((event) => event.name.startsWith("remote."))).toEqual([]);
       expect(events.length).toBeGreaterThan(0);
     } finally {
       unsubscribe();

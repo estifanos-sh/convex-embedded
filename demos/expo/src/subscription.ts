@@ -18,7 +18,7 @@ export interface EmbeddedQueryWatch<Value> {
 }
 
 export interface EmbeddedQueryClient {
-  watchQuery<Query extends FunctionReference<"query">>(
+  watch<Query extends FunctionReference<"query">>(
     query: Query,
     args: FunctionArgs<Query>,
   ): EmbeddedQueryWatch<FunctionReturnType<Query>>;
@@ -97,7 +97,7 @@ export function openQuerySubscription<Query extends FunctionReference<"query">>(
     };
 
     try {
-      const watch = client.watchQuery(query, args);
+      const watch = client.watch(query, args);
       unsubscribe = watch.onUpdate(() => read(watch));
       if (closed) unsubscribe();
       else read(watch);
@@ -145,7 +145,7 @@ export function useQuerySubscription<Query extends FunctionReference<"query">>(
 
   React.useEffect(() => {
     setState({ status: "loading" });
-    const watch = client.watchQuery(request.query, request.args);
+    const watch = client.watch(request.query, request.args);
     const read = () => {
       try {
         const value = watch.localQueryResult();

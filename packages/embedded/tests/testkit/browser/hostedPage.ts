@@ -191,9 +191,11 @@ export async function installHostedDevicePage(
       ]);
       type BrowserClient = {
         close(): Promise<void>;
-        connectionState(): {
-          local: { error?: { message: string }; status: string };
-          replication: { error?: { message: string }; status: string; sync?: string };
+        connection: {
+          get(): {
+            local: { error?: { message: string }; status: string };
+            replication: { error?: { message: string }; status: string; sync?: string };
+          };
         };
         open(): Promise<void>;
         mutation(name: string, args: Record<string, unknown>): Promise<unknown>;
@@ -203,7 +205,7 @@ export async function installHostedDevicePage(
           capability: string;
         }): Promise<HostedBodyField>;
         query(name: string, args: Record<string, unknown>): Promise<unknown>;
-        watchQuery(
+        watch(
           name: string,
           args: Record<string, unknown>,
         ): {
@@ -309,8 +311,8 @@ export async function installHostedDevicePage(
         // 128-field materialization bound at 65 rows. `prefix` holds the scope inside the run.
         const watch =
           watchTarget.kind === "document"
-            ? client.watchQuery("documents:read", { id: watchTarget.id })
-            : client.watchQuery("documents:read", { limit: queryLimit, prefix: runId });
+            ? client.watch("documents:read", { id: watchTarget.id })
+            : client.watch("documents:read", { limit: queryLimit, prefix: runId });
         stopWatch = watch.onUpdate(
           () => {
             try {
@@ -584,7 +586,7 @@ export async function installHostedDevicePage(
       };
       const state: HostedDeviceState = {
         connectionState: () => {
-          const connection = currentClient().connectionState();
+          const connection = currentClient().connection.get();
           const remote =
             connection.replication.status === "online"
               ? connection.replication.sync === "idle"

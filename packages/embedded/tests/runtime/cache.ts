@@ -5,7 +5,7 @@ import { convexToJson, v } from "convex/values";
 import type { Value } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
-import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
+import type { Span } from "../../src/runtime/trace";
 import { embeddedError, errorMessage } from "../../src/lib/error";
 import type { RemoteTick, ResultEntry, StoredDoc } from "../../src/storage/types";
 import { docField } from "../../src/schema/document";
@@ -275,14 +275,14 @@ function resultTick(changedResults: string[]): RemoteTick {
 }
 
 function pullResultSkeleton(r: Runner, keys: string[]): void {
-  consumeRemoteTick(resultTick(keys), r, () => undefined);
+  consumeRemoteTick(resultTick(keys), r);
 }
 
 function memberTick(changedTables: string[], changedResults: string[]): RemoteTick {
   return { ...resultTick(changedResults), changedTables, rowsApplied: changedTables.length };
 }
 function pullDisclosure(r: Runner, changedTables: string[], changedResults: string[]): void {
-  consumeRemoteTick(memberTick(changedTables, changedResults), r, () => undefined);
+  consumeRemoteTick(memberTick(changedTables, changedResults), r);
 }
 
 async function repeatResultPull(r: Runner, key: string, evaluations: number): Promise<void> {
@@ -312,11 +312,10 @@ async function cacheStats(r: Runner) {
   return { cacheServes: runtime.cacheServes, foreignEvaluations: runtime.foreignEvaluations };
 }
 
-function runner(store: CacheStore, events?: EmbeddedEvent[]): Runner {
-  return createRunner({ cache: functions }, store, runtimeSchema, {
-    remote: true,
-    ...(events ? { emit: (event) => events.push(event) } : {}),
-  });
+function runner(store: CacheStore, spans?: Span[]): Runner {
+  const r = createRunner({ cache: functions }, store, runtimeSchema, { remote: true });
+  if (spans) r.trace.subscribe((span) => spans.push(span));
+  return r;
 }
 
 async function watchChannel(
@@ -345,7 +344,7 @@ async function inlineIdProbe(): Promise<{
   updates: unknown[];
 }> {
   const store = new CacheStore();
-  const events: EmbeddedEvent[] = [];
+  const events: Span[] = [];
   const r = runner(store, events);
   const [own, foreign] = [hostedId(), hostedId()];
   const mine = localId("messages", "own");
@@ -373,7 +372,9 @@ async function inlineIdProbe(): Promise<{
 
   return {
     desyncs: events.flatMap((e) =>
-      e.type === "remote" && String(e.error).includes("EMBEDDED_DESYNC") ? [String(e.error)] : [],
+      e.name === "cache.serve" && String(e.error).includes("EMBEDDED_DESYNC")
+        ? [String(e.error)]
+        : [],
     ),
     foreign,
     mine,
@@ -473,15 +474,17 @@ describe("retained-result cache read path", () => {
     off();
   });
 
-  test("cache-serve emits an internal data event with source 'cache'", async () => {
+  test("cache-serve records a store.commit span with source 'cache'", async () => {
     const store = new CacheStore();
-    const events: EmbeddedEvent[] = [];
+    const events: Span[] = [];
     const r = runner(store, events);
     const { key, off, updates } = await watchChannel(store, r, "cache:agg");
     await store.result.write(makeEntry(key, { total: 9, label: "server" }));
     pullResultSkeleton(r, [key]);
     await nextUpdate(updates, 1);
-    expect(events.some((e) => e.type === "data" && e.source === "cache")).toBe(true);
+    expect(events.some((e) => e.name === "store.commit" && e.attributes.source === "cache")).toBe(
+      true,
+    );
     off();
   });
 
@@ -577,7 +580,7 @@ describe("retained-result cache read path", () => {
 
   test("a projection entry addressing a row the pull never localized is refused, not published", async () => {
     const store = new CacheStore();
-    const events: EmbeddedEvent[] = [];
+    const events: Span[] = [];
     const r = runner(store, events);
     const { key, off, updates } = await watchChannel(store, r, "cache:list");
 
@@ -596,7 +599,7 @@ describe("retained-result cache read path", () => {
       () =>
         events.some(
           (e) =>
-            e.type === "remote" &&
+            e.name === "cache.serve" &&
             e.error ===
               "EMBEDDED_DESYNC: retained result references unmapped id messages/hostedGone at /0/_id: storage invariant",
         ),
@@ -621,7 +624,7 @@ describe("retained-result cache read path", () => {
 
   test("the report gate reopens for a fresh page once a resolvable entry has intervened", async () => {
     const store = new CacheStore();
-    const events: EmbeddedEvent[] = [];
+    const events: Span[] = [];
     const r = runner(store, events);
     const [own, foreign] = [hostedId(), hostedId()];
     const mine = localId("messages", "own");
@@ -634,7 +637,9 @@ describe("retained-result cache read path", () => {
 
     const desyncs = (): string[] =>
       events.flatMap((e) =>
-        e.type === "remote" && String(e.error).includes("EMBEDDED_DESYNC") ? [String(e.error)] : [],
+        e.name === "cache.serve" && String(e.error).includes("EMBEDDED_DESYNC")
+          ? [String(e.error)]
+          : [],
       );
     const evaluate = async (entry: ResultEntry, times: number): Promise<void> => {
       await store.result.write(entry);
@@ -723,7 +728,7 @@ describe("retained-result cache read path", () => {
 
   test("a `v.id` naming a non-replicated table is served, not reported as a desync", async () => {
     const store = new CacheStore();
-    const events: EmbeddedEvent[] = [];
+    const events: Span[] = [];
     const r = runner(store, events);
     const row = localId("messages", "att");
     const hosted = hostedId();
@@ -737,7 +742,7 @@ describe("retained-result cache read path", () => {
     await repeatResultPull(r, key, 4);
 
     expect(
-      events.filter((e) => e.type === "remote" && String(e.error).includes("EMBEDDED_DESYNC")),
+      events.filter((e) => e.name === "cache.serve" && String(e.error).includes("EMBEDDED_DESYNC")),
     ).toEqual([]);
     expect(updates[1]).toEqual([{ _id: row, storageId: storageRef, title: "one" }]);
     off();
@@ -745,7 +750,7 @@ describe("retained-result cache read path", () => {
 
   test("an id the seam cannot attribute to a row refuses the entry without claiming a desync", async () => {
     const store = new CacheStore();
-    const events: EmbeddedEvent[] = [];
+    const events: Span[] = [];
     const r = runner(store, events);
     const updates: unknown[] = [];
     const off = r.watch("cache:authored", { channel: "live" }, (value) => updates.push(value));
@@ -757,14 +762,14 @@ describe("retained-result cache read path", () => {
 
     expect(updates).toEqual([{ mark: "local", ref: { _id: authoredRef } }]);
     expect(
-      events.filter((e) => e.type === "remote" && String(e.error).includes("EMBEDDED_DESYNC")),
+      events.filter((e) => e.name === "cache.serve" && String(e.error).includes("EMBEDDED_DESYNC")),
     ).toEqual([]);
     off();
   });
 
   test("a row-shaped inline id with no local twin leaves the local compute to answer", async () => {
     const store = new CacheStore();
-    const events: EmbeddedEvent[] = [];
+    const events: Span[] = [];
     const r = runner(store, events);
     const gone = hostedId();
     const updates: unknown[] = [];
@@ -786,7 +791,7 @@ describe("retained-result cache read path", () => {
       () =>
         events.some(
           (e) =>
-            e.type === "remote" &&
+            e.name === "cache.serve" &&
             e.error ===
               `EMBEDDED_DESYNC: retained result references unmapped id messages/${gone} at /row/_id: storage invariant`,
         ),

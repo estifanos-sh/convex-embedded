@@ -13,7 +13,7 @@ import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { createEmbeddedDevtoolsSource } from "../../src/devtools/core/source";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import type { LedgerReader } from "../../src/runtime/ledger";
-import type { DiagnosticEvent } from "../../src/runtime/events";
+import { createTrace, type Span } from "../../src/runtime/trace";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS } from "../../src/runtime/replicate";
 import { createConvexEmbeddedUploadFetch, createUploadUrl } from "../../src/runtime/upload";
 import type { Runner } from "../../src/runtime/runner";
@@ -362,7 +362,7 @@ describe("current embedded client", () => {
       native: nativeModule(),
     });
     try {
-      expect(client.connectionState()).toMatchObject({
+      expect(client.connection.get()).toMatchObject({
         local: { status: "idle" },
         replication: { status: "disabled" },
       });
@@ -413,10 +413,10 @@ describe("current embedded client", () => {
     }
   });
 
-  test("reacts through watchQuery", async () => {
+  test("reacts through watch", async () => {
     const client = await createClient("watch");
     try {
-      const watch = client.watchQuery(list, { channel: "general" });
+      const watch = client.watch(list, { channel: "general" });
       let observed: string | undefined;
       const update = new Promise<void>((resolve) => {
         const stop = watch.onUpdate(() => {
@@ -470,7 +470,7 @@ describe("current embedded client", () => {
     try {
       await client.open();
       await expect(client.query(identityRead, {})).resolves.toBe("issuer|cached");
-      client.clearAuth();
+      client.auth.clear();
       await expect(client.query(identityRead, {})).resolves.toBeNull();
     } finally {
       await client.close();
@@ -863,7 +863,7 @@ describe("current embedded client device-only functions", () => {
       "sync/prefs": () => Promise.resolve(prefs),
     });
     try {
-      const watch = client.watchQuery(prefs.readCompact, {});
+      const watch = client.watch(prefs.readCompact, {});
       let observed: boolean[] | undefined;
       const update = new Promise<void>((resolve) => {
         const stop = watch.onUpdate(() => {
@@ -981,13 +981,13 @@ describe("current embedded client device-only functions", () => {
     try {
       await client.mutation(prefs.setCompact, { compact: true });
       const copy = { ...prefs.readCompact };
-      const watch = client.watchQuery(prefs.readCompact, {});
+      const watch = client.watch(prefs.readCompact, {});
       let stop: (() => void) | undefined;
       await new Promise<void>((resolve) => {
         stop = watch.onUpdate(resolve);
       });
       try {
-        expect(client.watchQuery(copy, {}).localQueryResult()).toEqual([true]);
+        expect(client.watch(copy, {}).localQueryResult()).toEqual([true]);
         expect(devtoolsQueries(client)).toEqual([
           { key: expect.any(String), name: "local/sync/prefs:readCompact" },
         ]);
@@ -1044,7 +1044,7 @@ describe("current embedded client local-first remote start", () => {
     try {
       await expect(client.query(list, { channel: "general" })).resolves.toEqual([]);
       expect(control.startCalls()).toBe(1);
-      expect(client.connectionState()).toMatchObject({
+      expect(client.connection.get()).toMatchObject({
         local: { status: "ready" },
         replication: { status: "starting" },
       });
@@ -1062,16 +1062,16 @@ describe("current embedded client local-first remote start", () => {
       await expect(client.query(list, { channel: "general" })).resolves.toEqual([]);
       control.rejectStart(new Error("handshake refused"));
       const deadline = getTimerTime() + 2_000;
-      while (client.connectionState().replication.status !== "error" && getTimerTime() < deadline) {
+      while (client.connection.get().replication.status !== "error" && getTimerTime() < deadline) {
         await new Promise((resolve) => setTimeout(resolve, 5));
       }
-      const state = client.connectionState();
+      const state = client.connection.get();
       expect(state.replication.status).toBe("error");
       if (state.replication.status === "error") {
         expect(state.replication.error.message).toContain("handshake refused");
       }
       await expect(client.query(list, { channel: "general" })).resolves.toEqual([]);
-      expect(client.connectionState().local.status).toBe("ready");
+      expect(client.connection.get().local.status).toBe("ready");
     } finally {
       await client.close();
       rmSync(path, { force: true });
@@ -1087,7 +1087,7 @@ describe("current embedded client local-first remote start", () => {
       const closing = client.close();
       control.resolveStart();
       await closing;
-      expect(client.connectionState().local.status).toBe("closed");
+      expect(client.connection.get().local.status).toBe("closed");
       expect(control.startCalls()).toBe(1);
     } finally {
       rmSync(path, { force: true });
@@ -1107,7 +1107,7 @@ describe("current embedded client local-first remote start", () => {
       ]);
       expect(outcome).toBe("closed");
       await closing;
-      expect(client.connectionState().local.status).toBe("closed");
+      expect(client.connection.get().local.status).toBe("closed");
     } finally {
       rmSync(path, { force: true });
     }
@@ -1120,7 +1120,7 @@ describe("current embedded client local-first remote start", () => {
     try {
       const created = await createRemoteClient("retry-timer", control.remote);
       path = created.path;
-      await waitUntil(() => created.client.connectionState().replication.status === "error");
+      await waitUntil(() => created.client.connection.get().replication.status === "error");
       await waitUntil(() =>
         timers.live().some((timer) => timer.delayMs === REMOTE_REPLICATE_ERROR_DELAY_MS),
       );
@@ -1142,7 +1142,7 @@ describe("current embedded client local-first remote start", () => {
       const created = await createRemoteClient("retry-timer-unref", control.remote);
       path = created.path;
       client = created.client;
-      await waitUntil(() => created.client.connectionState().replication.status === "error");
+      await waitUntil(() => created.client.connection.get().replication.status === "error");
       await waitUntil(() =>
         timers.live().some((timer) => timer.delayMs === REMOTE_REPLICATE_ERROR_DELAY_MS),
       );
@@ -1158,13 +1158,13 @@ describe("current embedded client local-first remote start", () => {
 
   test("does not resolve close while a remote start is still in flight", async () => {
     const control = notifyingRemote();
-    const events: DiagnosticEvent[] = [];
+    const events: Span[] = [];
     let unsubscribe: (() => void) | undefined;
     const { client, path } = await createRemoteClient(
       "close-awaits-start",
       control.remote,
       (created) => {
-        unsubscribe = readDevtoolsBridge(created).subscribe((event) => events.push(event));
+        unsubscribe = created.trace.subscribe((span) => events.push(span));
       },
     );
     try {
@@ -1197,7 +1197,7 @@ describe("current embedded client local-first remote start", () => {
     try {
       await expect(client.query(list, { channel: "general" })).resolves.toEqual([]);
       control.rejectStart(new Error("handshake refused"));
-      await waitUntil(() => client.connectionState().replication.status === "error");
+      await waitUntil(() => client.connection.get().replication.status === "error");
       await expect(client.close()).resolves.toBeUndefined();
     } finally {
       rmSync(path, { force: true });
@@ -1206,22 +1206,22 @@ describe("current embedded client local-first remote start", () => {
 
   test("stops the replication loop on a deployment mismatch instead of retrying it", async () => {
     const control = mismatchedRemote("pull");
-    const events: DiagnosticEvent[] = [];
+    const events: Span[] = [];
     let unsubscribe: (() => void) | undefined;
     const { client, path } = await createRemoteClient(
       "mismatch-pull",
       control.remote,
       (created) => {
-        unsubscribe = readDevtoolsBridge(created).subscribe((event) => events.push(event));
+        unsubscribe = created.trace.subscribe((span) => events.push(span));
       },
     );
     try {
       await client.mutation(send, { channel: "general", body: "wake the loop" });
       await waitUntil(() => control.pullCalls() >= 1, 12_000);
-      await waitUntil(() => client.connectionState().replication.status === "error");
-      const remoteEvents = events.flatMap((event) => (event.type === "remote" ? [event] : []));
-      expect(remoteEvents.filter((event) => event.status === "error")).not.toEqual([]);
-      expect(remoteEvents.filter((event) => event.nextRunAt !== undefined)).toEqual([]);
+      await waitUntil(() => client.connection.get().replication.status === "error");
+      const ticks = events.filter((span) => span.name === "remote.tick" && span.end !== undefined);
+      expect(ticks.filter((span) => span.error !== undefined)).not.toEqual([]);
+      expect(ticks.filter((span) => span.attributes.next_run_at !== undefined)).toEqual([]);
     } finally {
       unsubscribe?.();
       await client.close();
@@ -1236,13 +1236,13 @@ describe("current embedded client local-first remote start", () => {
       const control = mismatchedRemote("start");
       const { client, path } = await createRemoteClient("mismatch-start", control.remote);
       try {
-        await waitUntil(() => client.connectionState().replication.status === "error");
+        await waitUntil(() => client.connection.get().replication.status === "error");
         expect(control.startCalls()).toBe(1);
         await new Promise((resolve) =>
           setTimeout(resolve, REMOTE_REPLICATE_ERROR_DELAY_MS + 2_000),
         );
         expect(control.startCalls()).toBe(1);
-        expect(client.connectionState().replication.status).toBe("error");
+        expect(client.connection.get().replication.status).toBe("error");
       } finally {
         await client.close();
         rmSync(path, { force: true });
@@ -1258,11 +1258,11 @@ describe("current embedded client local-first remote start", () => {
       const { client, path } = await createRemoteClient("recover", control.remote);
       try {
         await expect(client.query(list, { channel: "general" })).resolves.toEqual([]);
-        await waitUntil(() => client.connectionState().replication.status === "error");
+        await waitUntil(() => client.connection.get().replication.status === "error");
         expect(control.startCalls()).toBe(1);
         await waitUntil(() => control.startCalls() >= 2, 12_000);
         await waitUntil(() => control.pullCalls() >= 1, 12_000);
-        await waitUntil(() => client.connectionState().replication.status !== "error", 12_000);
+        await waitUntil(() => client.connection.get().replication.status !== "error", 12_000);
       } finally {
         await client.close();
         rmSync(path, { force: true });
@@ -1290,7 +1290,7 @@ describe("current embedded client hosted transport", () => {
       let stop: (() => void) | undefined;
       try {
         await client.open();
-        stop = client.watchQuery(list, { channel: "general" }).onUpdate(() => undefined);
+        stop = client.watch(list, { channel: "general" }).onUpdate(() => undefined);
         await server.connection(0);
         expect(registered).toContain("online");
         expect(registered).not.toContain("beforeunload");
@@ -1310,6 +1310,8 @@ function prebuiltRunner(localConfigured: boolean): Runner {
     route: async () => ({ execution: "local", placement: "local" }),
     query: async () => undefined,
     mutation: async () => undefined,
+    trace: createTrace("test"),
+    changes: { subscribe: () => () => undefined },
     action: async () => undefined,
     upload: async () => ({ storageId: "unused" }),
     devtools: async () => ({

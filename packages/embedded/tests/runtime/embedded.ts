@@ -26,13 +26,7 @@ import {
 import { convexToJson, ConvexError, v } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
-import type {
-  EmbeddedDataEvent,
-  DiagnosticEvent as EmbeddedEvent,
-  EmbeddedSchedulerEvent,
-  EmbeddedStorageEvent,
-  EmbeddedDataWrite,
-} from "../../src/runtime/events";
+import type { Span } from "../../src/runtime/trace";
 import type {
   CommitOptions,
   CountSpec,
@@ -807,8 +801,10 @@ async function nativeFixture(
 
 async function nativeEventFixture(name: string) {
   const { store, r } = await nativeFixture(name, { messages }, runtimeSchema);
-  const events: EmbeddedEvent[] = [];
-  const unsubscribe = r.events?.subscribe((event) => events.push(event));
+  const events: Span[] = [];
+  const unsubscribe = r.trace.subscribe((span) => {
+    if (span.end !== undefined) events.push(span);
+  });
   return { store, r, events, unsubscribe };
 }
 
@@ -2697,72 +2693,34 @@ describe("runtime", () => {
       localId: deleted,
       mapping: "deleted",
     });
-    const deleteEvent = events.find(
-      (event): event is EmbeddedStorageEvent =>
-        event.type === "storage" &&
-        event.deletes.some((row) => row.table === "_storage" && row.id === deleted),
-    );
-    expect(deleteEvent?.docWrites).toContainEqual(
-      expect.objectContaining({
-        id: `_storage|${deleted}`,
-        row: expect.objectContaining({ localId: deleted, mapping: "deleted" }),
-        table: "_id_mappings",
-      }),
-    );
-    unsubscribe?.();
+    const commits = events.filter((span) => span.name === "store.commit");
+    expect(commits.at(-1)?.attributes).toMatchObject({
+      deletes: 2,
+      source: "local",
+      tables: ["_storage", "_pending_uploads", "_id_mappings"],
+    });
+    unsubscribe();
     await store.close();
   });
 
-  test("scheduler state changes emit persisted rows", async () => {
+  test("scheduler state changes record a commit on the jobs table", async () => {
     const { store, r, events, unsubscribe } = await nativeEventFixture("rt_scheduler_events.db");
 
-    const jobId = text(
-      await r.mutation("messages:scheduleImmediate", {
-        channel: "sched-events",
-      }),
-    );
-    await waitFor(
-      () =>
-        events.some(
-          (event) =>
-            event.type === "scheduler" &&
-            event.docWrites.some(
-              (docWrite) => docWrite.id === jobId && docWrite.row.state === "complete",
-            ),
-        ),
-      "timed out waiting for scheduler completion event",
-    );
-
-    const schedulerRows = events.flatMap((event): EmbeddedDataWrite[] =>
-      event.type === "scheduler" ? event.docWrites : [],
-    );
-    expect(schedulerRows).toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({
-          id: jobId,
-          row: expect.objectContaining({ state: "pending" }),
-          table: "_scheduled_jobs",
-        }),
-        expect.objectContaining({
-          id: jobId,
-          row: expect.objectContaining({ state: "running" }),
-          table: "_scheduled_jobs",
-        }),
-        expect.objectContaining({
-          id: jobId,
-          row: expect.objectContaining({ state: "complete" }),
-          table: "_scheduled_jobs",
-        }),
-      ]),
-    );
+    await r.mutation("messages:scheduleImmediate", { channel: "sched-events" });
+    const jobCommits = () =>
+      events.filter(
+        (span) =>
+          span.name === "store.commit" && span.attributes.tables?.toString() === "_scheduled_jobs",
+      );
+    await waitFor(() => jobCommits().length >= 3, "timed out waiting for scheduler commits");
     expect(await r.query("messages:list", { channel: "sched-events" })).toMatchObject([
       { body: "scheduled" },
     ]);
-    unsubscribe?.();
+    unsubscribe();
     await store.close();
   });
 
-  test("a post-commit diagnostic failure does not reject or replay a durable mutation", async () => {
+  test("a failing trace listener does not reject or replay a durable mutation", async () => {
     let calls = 0;
     const r = createRunner(
       {
@@ -2779,12 +2737,10 @@ describe("runtime", () => {
       },
       new FakeStorage(),
       runtimeSchema,
-      {
-        emit: (event: EmbeddedEvent) => {
-          if (event.type === "data") throw new Error("diagnostic callback failed");
-        },
-      },
     );
+    r.trace.subscribe((span) => {
+      if (span.name === "store.commit") throw new Error("diagnostic callback failed");
+    });
 
     const id = await r.mutation("messages:observedWrite", { channel: "observer" });
 
@@ -2798,10 +2754,11 @@ describe("runtime", () => {
   test("a post-commit scheduler diagnostic failure does not reject its durable schedule", async () => {
     const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_observer.db"));
     await store.setup(runtimeSchema);
-    const r = createRunner({ messages }, store, runtimeSchema, {
-      emit: (event: EmbeddedEvent) => {
-        if (event.type === "scheduler") throw new Error("scheduler diagnostic failed");
-      },
+    const r = createRunner({ messages }, store, runtimeSchema);
+    r.trace.subscribe((span) => {
+      if (span.attributes.tables?.toString() === "_scheduled_jobs") {
+        throw new Error("scheduler diagnostic failed");
+      }
     });
 
     try {
@@ -2853,14 +2810,16 @@ describe("runtime", () => {
     );
     await new Promise((resolve) => setTimeout(resolve, 50));
 
-    expect(events.some((event) => event.type === "scheduler")).toBe(false);
+    expect(events.some((span) => span.attributes.tables?.toString() === "_scheduled_jobs")).toBe(
+      false,
+    );
     expect(await store.schedule.read()).toEqual([]);
     expect(await r.query("messages:list", { channel: "rollback" })).toEqual([]);
-    unsubscribe?.();
+    unsubscribe();
     await store.close();
   });
 
-  test("scheduler cancel emits a canceled docWrite", async () => {
+  test("scheduler cancel records a commit on the jobs table", async () => {
     const { store, r, events, unsubscribe } = await nativeEventFixture("rt_scheduler_cancel.db");
 
     const jobId = text(
@@ -2868,52 +2827,40 @@ describe("runtime", () => {
         channel: "sched-cancel",
       }),
     );
+    const before = events.length;
     await r.mutation("messages:cancelScheduled", { id: jobId });
 
-    const schedulerEvent = events.find(
-      (event): event is EmbeddedSchedulerEvent =>
-        event.type === "scheduler" &&
-        event.docWrites.some(
-          (docWrite) => docWrite.id === jobId && docWrite.row.state === "canceled",
-        ),
-    );
-    expect(schedulerEvent?.deletes).toEqual([]);
+    expect(
+      events.slice(before).some((span) => span.attributes.tables?.toString() === "_scheduled_jobs"),
+    ).toBe(true);
     expect(await store.schedule.read()).toMatchObject([{ jobId, state: "canceled" }]);
-    unsubscribe?.();
+    unsubscribe();
     await store.close();
   });
 
-  test("devtools clear emits row delete events", async () => {
+  test("devtools clear names every emptied table on one commit span", async () => {
     const { store, r, events, unsubscribe } = await nativeEventFixture("rt_clear_events.db");
 
-    const messageId = text(
-      await r.mutation("messages:send", {
-        body: "clear",
-        channel: "clear",
-      }),
-    );
-    const fileId = text(at(await r.action("messages:storeFile", { text: "abc" }), "id"));
-    const jobId = text(await r.mutation("messages:scheduleChild", { channel: "clear" }));
+    await r.mutation("messages:send", { body: "clear", channel: "clear" });
+    await r.action("messages:storeFile", { text: "abc" });
+    await r.mutation("messages:scheduleChild", { channel: "clear" });
     await r.devtools({ kind: "clearData" });
 
-    const clearEvent = events.find(
-      (event): event is EmbeddedDataEvent =>
-        event.type === "data" &&
-        event.deletes.some((row) => row.table === "messages" && row.id === messageId) &&
-        event.deletes.some((row) => row.table === "_storage" && row.id === fileId) &&
-        event.deletes.some((row) => row.table === "_scheduled_jobs" && row.id === jobId),
-    );
-    expect(clearEvent?.deletes).toEqual(
+    const clear = events.find((span) => {
+      const tables = String(span.attributes.tables ?? "");
+      return tables.includes("messages") && tables.includes("_scheduled_jobs");
+    });
+    expect(clear?.attributes.tables).toEqual(
       expect.arrayContaining([
-        { id: messageId, table: "messages" },
-        { id: fileId, table: "_storage" },
-        { id: fileId, table: "_pending_uploads" },
-        { id: `_storage|${fileId}`, table: "_id_mappings" },
-        { id: jobId, table: "_scheduled_jobs" },
+        "messages",
+        "_storage",
+        "_pending_uploads",
+        "_id_mappings",
+        "_scheduled_jobs",
       ]),
     );
     expect(await store.schedule.read()).toEqual([]);
-    unsubscribe?.();
+    unsubscribe();
     await store.close();
   });
 
@@ -3644,10 +3591,7 @@ describe("runtime", () => {
 
   test("onUpdate reruns an index-bounded query only for rows that can fall inside its bounds", async () => {
     const { r, events, unsubscribe } = await nativeEventFixture("rt_on_update_bounded.db");
-    const reruns = () =>
-      events.filter(
-        (event) => event.type === "span" && event.name === "watch.rerun" && event.phase === "start",
-      ).length;
+    const reruns = () => events.filter((span) => span.name === "watch.rerun").length;
     const bounded: unknown[] = [];
     const whole: unknown[] = [];
     const offBounded = r.watch("messages:list", { channel: "live" }, (value) => {

@@ -1,14 +1,13 @@
 import { EmbeddedUnsupportedError } from "../lib/error";
-import type { Core } from "./core";
-import type { DiagnosticEvent, DiagnosticEventListener } from "./events";
+import { changeSpan, type Core } from "./core";
 import type { RuntimeStorageWriter, ScheduleSurface, ScheduledJob } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import { checkObject, decode, encode, plain } from "./codec";
 import { assertNoPendingCommitTs } from "./pending";
 import { createId } from "./doc";
-import { emitSchedulerUpsert } from "./emit";
 import type { FunctionReference } from "./functions";
 import { fullStore, functionName, type RuntimeCalls, type ServiceStore } from "./service";
+import type { Trace } from "./trace";
 
 export interface SchedulerService {
   cancel(jobId: string): Promise<void>;
@@ -36,7 +35,7 @@ type SchedulerStore = Pick<RuntimeStorageWriter, "clock"> & {
 export interface SchedulerHost {
   readonly store: SchedulerStore;
   readonly remoteEnabled: boolean;
-  emit(this: void, event: DiagnosticEvent): void;
+  readonly trace: Trace;
 }
 
 export interface SchedulerOptions {
@@ -76,7 +75,7 @@ export function createSchedulerService(
   calls: RuntimeCalls | undefined,
   options: SchedulerOptions = {},
 ): SchedulerService {
-  const { store, emit } = host;
+  const { store, trace } = host;
   const { pending, scheduled, pendingRows, wake = () => undefined } = options;
   const insert = async (
     delayOrTime: number,
@@ -111,13 +110,13 @@ export function createSchedulerService(
     scheduled?.push(job.jobId);
     const apply = async () => {
       await schedule.write(job);
-      emitSchedulerUpsert(emit, job);
+      jobSpan(trace);
       wake(Math.max(0, job.dueTime - scheduleTime(store)));
     };
     if (pending && pendingRows) {
       pendingRows.push(job);
       pending.push(async () => {
-        emitSchedulerUpsert(emit, job);
+        jobSpan(trace);
         wake(Math.max(0, job.dueTime - scheduleTime(store)));
       });
     } else if (pending) {
@@ -139,7 +138,7 @@ export function createSchedulerService(
       }
       const apply = async () => {
         const job = await schedule.cancel(jobId, scheduleTime(store));
-        if (job) emitSchedulerUpsert(emit, job);
+        if (job) jobSpan(trace);
         wake(0);
       };
       if (pending) pending.push(apply);
@@ -149,7 +148,7 @@ export function createSchedulerService(
 }
 
 export function createSchedulerPump(core: Core, calls: RuntimeCalls): SchedulerPump {
-  const { store, emit } = core;
+  const { store, trace } = core;
   const surface = fullStore(store).schedule;
   if (!surface) return { stop: () => undefined, wake: () => undefined };
   let running = false;
@@ -182,7 +181,7 @@ export function createSchedulerPump(core: Core, calls: RuntimeCalls): SchedulerP
     try {
       do {
         dirty = false;
-        await runScheduledDue(store, surface, calls, emit, () => stopped);
+        await runScheduledDue(store, surface, calls, trace, () => stopped);
       } while (dirty && !stopped);
       if (stopped) return;
       const nextDelay = await nextSchedulerDelay(store, surface);
@@ -216,14 +215,14 @@ async function runScheduledDue(
   store: RuntimeStorageWriter,
   schedule: NonNullable<ServiceStore["schedule"]>,
   calls: RuntimeCalls,
-  emit: DiagnosticEventListener,
+  trace: Trace,
   stopped: () => boolean,
 ): Promise<void> {
   for (;;) {
     if (stopped()) return;
     const job = await schedule.lease.write(scheduleTime(store));
     if (!job) break;
-    emitSchedulerUpsert(emit, job);
+    jobSpan(trace);
     try {
       const args = plain(decode(job.args));
       if (args === undefined) throw new Error("scheduled job arguments must be an object");
@@ -235,10 +234,10 @@ async function runScheduledDue(
         throw new Error("scheduled action runner is unavailable");
       }
       const completed = await schedule.complete(job.jobId, scheduleTime(store));
-      if (completed) emitSchedulerUpsert(emit, completed);
+      if (completed) jobSpan(trace);
     } catch {
       const failed = await schedule.fail(job.jobId, scheduleTime(store));
-      if (failed) emitSchedulerUpsert(emit, failed);
+      if (failed) jobSpan(trace);
     }
   }
 }
@@ -249,6 +248,10 @@ async function nextSchedulerDelay(
 ): Promise<number | undefined> {
   const nextAt = await schedule.wake.read();
   return nextAt === undefined ? undefined : Math.max(0, nextAt - scheduleTime(store));
+}
+
+function jobSpan(trace: Trace): void {
+  changeSpan(trace, "local", ["_scheduled_jobs"], { writes: 1 });
 }
 
 function clampSchedulerDelay(delayMs: number): number {

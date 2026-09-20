@@ -3,6 +3,7 @@ import {
   EmbeddedClient,
   type ConvexLocalModules,
   type ConvexModules,
+  type OpenTelemetry,
   validateLoadedSetupIdentity,
 } from "./client";
 import { record } from "../lib/record";
@@ -41,6 +42,9 @@ export interface NativeClientOptions {
 
   /** Explicit native storage artifact, primarily for a platform adapter or test harness. */
   native?: unknown;
+
+  /** The application's `@opentelemetry/api` module; every diagnostic span is mirrored into it. */
+  otel?: OpenTelemetry;
 }
 
 /** @internal */
@@ -53,6 +57,7 @@ export class NativeEmbeddedClient extends EmbeddedClient {
         options.url === undefined
           ? undefined
           : { url: options.url, convexClientHeader: options.convexClientHeader },
+      otel: options.otel,
       start: async (setup) => {
         const local = options.local ? await namespaceLocalModules(options.local) : undefined;
         validateLoadedSetupIdentity(setup, local?.setupIdentities);

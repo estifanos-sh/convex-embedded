@@ -20,15 +20,15 @@ type DocumentSnapshot = {
 const materializedIdPrefix = "documents|";
 
 function useConnectionState(): EmbeddedConnectionState {
-  const [state, setState] = useState<EmbeddedConnectionState>(() => client.connectionState());
+  const [state, setState] = useState<EmbeddedConnectionState>(() => client.connection.get());
 
   useEffect(() => {
     let active = true;
-    const unsubscribe = client.subscribeToConnectionState(setState);
+    const unsubscribe = client.connection.subscribe(setState);
     void clientReady
       .catch(() => undefined)
       .then(() => {
-        if (active) setState(client.connectionState());
+        if (active) setState(client.connection.get());
       });
     return () => {
       active = false;

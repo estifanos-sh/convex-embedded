@@ -16,7 +16,7 @@ test("loads the packaged WASM through the buffered fallback", async () => {
   const client = new ConvexEmbeddedClient();
   try {
     await client.open();
-    expect(client.connectionState().local).toMatchObject({ status: "ready" });
+    expect(client.connection.get().local).toMatchObject({ status: "ready" });
   } finally {
     await client.close();
     if (descriptor === undefined)

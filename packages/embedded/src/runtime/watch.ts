@@ -2,7 +2,6 @@ import { record } from "../lib/record";
 import type { UserIdentity } from "convex/server";
 import { canonicalJson, resultCacheKey } from "../lib/hash";
 import { errorMessage } from "../lib/error";
-import { getTimerTime } from "../lib/time";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import type { RemoteScope, RemoteSubscription } from "../storage/types";
 import {
@@ -19,7 +18,7 @@ import { callSafely } from "./call";
 import { Change } from "./change";
 import { checkObject, equals, jsonValue } from "./codec";
 import { invalidationKey } from "./components";
-import type { Core, InvalidationKey, Stop } from "./core";
+import { changeSpan, type CommitSource, type Core, type InvalidationKey, type Stop } from "./core";
 import type { RawDoc } from "./doc";
 import type { QueryExecutor } from "./execute";
 import type { FunctionReference } from "./functions";
@@ -42,6 +41,8 @@ export interface WatchOptions {
   remoteScope?: boolean | (() => boolean);
 }
 
+export type ChangeListener = (change: Change, source: CommitSource) => void;
+
 export interface Watch {
   readonly size: number;
   open(
@@ -52,7 +53,9 @@ export interface Watch {
     onError?: OnUpdateErrorCallback,
     options?: WatchOptions,
   ): Stop;
-  invalidate(this: void, change: Change): void;
+  invalidate(this: void, change: Change, source?: CommitSource): void;
+  /** Hears every change handed to `invalidate`, before the watchers are notified. */
+  subscribe(this: void, listener: ChangeListener): Stop;
   publish(this: void): Promise<void>;
   rerun(this: void, keys: string[]): void;
 }
@@ -172,6 +175,7 @@ class Watcher {
 export function createWatch(core: Core, query: QueryExecutor): Watch {
   const { store } = core;
   const watchers = new Map<string, Watcher>();
+  const changeListeners = new Set<ChangeListener>();
   let notifyQueued = false;
   let pendingChange = new Change();
   let remoteScopeKey: string | null = null;
@@ -185,7 +189,7 @@ export function createWatch(core: Core, query: QueryExecutor): Watch {
       watcher.dirty = true;
       return;
     }
-    void core.span("watch.rerun", async () => {
+    void core.trace.span("watch.rerun", { watch: watcher.key }, async () => {
       let reads = new Reads();
       try {
         do {
@@ -244,11 +248,12 @@ export function createWatch(core: Core, query: QueryExecutor): Watch {
     const change = pendingChange;
     pendingChange = new Change();
     if (!watchers.size || change.empty) return;
-    void core.span("watch.notify", async () => notify(change));
+    void core.trace.span("watch.notify", {}, async () => notify(change));
   };
 
-  const invalidate = (change: Change): void => {
+  const invalidate = (change: Change, source: CommitSource = "local"): void => {
     if (change.empty) return;
+    for (const listener of Array.from(changeListeners)) callSafely(() => listener(change, source));
     pendingChange.add(change);
     if (notifyQueued) return;
     notifyQueued = true;
@@ -290,13 +295,7 @@ export function createWatch(core: Core, query: QueryExecutor): Watch {
   };
 
   const emitRemoteError = (error: unknown): void => {
-    core.emit({
-      at: getTimerTime(),
-      attempt: 0,
-      error: errorMessage(error),
-      status: "error",
-      type: "remote",
-    });
+    core.trace.close(core.trace.open("remote.scope", {}), error);
   };
 
   const describe = (watcher: Watcher, identity: string) =>
@@ -399,26 +398,16 @@ export function createWatch(core: Core, query: QueryExecutor): Watch {
     } catch (error) {
       if (error instanceof UnattributableIdError) return { value, cache: false };
       if (!gateDesyncReport(watcher, entry)) return { value, cache: false };
-      core.emit({
-        at: getTimerTime(),
-        attempt: 0,
-        error: `EMBEDDED_DESYNC: ${errorMessage(error)}`,
-        status: "error",
-        type: "remote",
-      });
+      core.trace.close(
+        core.trace.open("cache.serve", {}),
+        `EMBEDDED_DESYNC: ${errorMessage(error)}`,
+      );
       return { value, cache: false };
     }
   };
 
   const emitCacheServe = (tables: Set<InvalidationKey>): void => {
-    core.emit({
-      at: getTimerTime(),
-      changedTables: [...tables],
-      deletes: [],
-      source: "cache",
-      type: "data",
-      docWrites: [],
-    });
+    changeSpan(core.trace, "cache", [...tables]);
   };
 
   async function rerunResults(keys: string[]): Promise<void> {
@@ -454,9 +443,15 @@ export function createWatch(core: Core, query: QueryExecutor): Watch {
 
   return {
     get size() {
-      return watchers.size;
+      return watchers.size + changeListeners.size;
     },
     invalidate,
+    subscribe(listener) {
+      changeListeners.add(listener);
+      return () => {
+        changeListeners.delete(listener);
+      };
+    },
     open(ref, args, callback, onError, options = {}) {
       const detached = checkObject(args);
       const key = watchKey(functionName(ref), { ...detached, __auth: options.auth ?? null });

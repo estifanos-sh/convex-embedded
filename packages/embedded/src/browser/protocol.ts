@@ -3,7 +3,7 @@ import { ConvexError } from "convex/values";
 
 import { decodeError, encodeError } from "../runtime/codec";
 import { EmbeddedError, embeddedError, type EmbeddedErrorCode } from "../lib/error";
-import type { RunnerDevtoolsRequest, RunMutationTiming } from "../runtime/runner";
+import type { RunnerDevtoolsRequest } from "../runtime/runner";
 import type { DiagnosticEvent } from "../runtime/events";
 import type { NativeVisibilityGroup, RemoteMutationSettlement } from "../storage/types";
 
@@ -313,7 +313,6 @@ export type WorkerResponse =
       id: number;
       op: typeof WorkerEvent.Result;
       result?: unknown;
-      timing?: RunMutationTiming;
     }
   | {
       id: number;

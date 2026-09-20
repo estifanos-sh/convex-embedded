@@ -113,7 +113,6 @@ function assertWitness(): void {
     record.kind === "probe" ? ((record.settlements as DemoSettlement[] | undefined) ?? []) : [],
   );
   expect(settlements.filter((settlement) => settlement.outcome !== "applied")).toEqual([]);
-  expect(settlements.flatMap((settlement) => settlement.retainedRevisions ?? [])).toEqual([]);
   expect(records.flatMap((record) => (record.retained as unknown[] | undefined) ?? [])).toEqual([]);
   expect(records.flatMap((record) => (record.failures as string[] | undefined) ?? [])).toEqual([]);
   for (const record of records) {
@@ -395,12 +394,10 @@ function witness(record: Omit<DemoWitnessRecord, "at" | "test">): void {
   } as DemoWitnessRecord);
 }
 
-/** Every terminal settlement this page load saw must be `applied` and must archive nothing. */
+/** Every terminal settlement this page load saw must be `applied`. */
 function expectSettled(probe: DemoProbe): void {
   const failed = probe.settlements.filter((settlement) => settlement.outcome !== "applied");
   expect(failed).toEqual([]);
-  const archived = probe.settlements.flatMap((settlement) => settlement.retainedRevisions ?? []);
-  expect(archived).toEqual([]);
 }
 
 /**

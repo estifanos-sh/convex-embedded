@@ -9,6 +9,7 @@ import {
   EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
 } from "../../src/contract/wire";
 import type { Runner, RunOptions } from "../../src/runtime/runner";
+import { createTrace } from "../../src/runtime/trace";
 
 const read = makeFunctionReference<"query", Record<string, never>, string>("auth:read");
 
@@ -48,7 +49,7 @@ describe("embedded auth partitions", () => {
     });
     const client = prebuiltClient({ runner }, { authState: auth });
 
-    client.clearAuth();
+    client.auth.clear();
     const result = client.query(read, {});
     await Promise.resolve();
     expect(observedAuth).toBeUndefined();
@@ -76,7 +77,7 @@ describe("embedded auth partitions", () => {
     });
     const client = prebuiltClient({ runner }, { authState: auth });
 
-    client.setAuth(async () => "token");
+    client.auth.set(async () => "token");
     await expect(client.query(read, {})).resolves.toBe("ready");
     expect(observedAuth).toEqual(accepted);
     await client.close();
@@ -104,7 +105,7 @@ describe("embedded auth partitions", () => {
     const client = prebuiltClient({ runner });
     const changed = deferred<void>();
 
-    client.setAuth(
+    client.auth.set(
       async () => "token",
       (authenticated) => {
         if (authenticated) changed.resolve(undefined);
@@ -146,6 +147,8 @@ function fakeRunner(options: {
       identity: { read: options.remoteRead ?? (async () => undefined) },
       scope: { write: async () => undefined },
     },
+    trace: createTrace("test"),
+    changes: { subscribe: () => () => undefined },
     watch: () => () => undefined,
   };
 }

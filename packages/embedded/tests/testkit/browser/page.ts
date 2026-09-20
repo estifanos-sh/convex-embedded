@@ -85,7 +85,7 @@ export async function installEmbeddedPage(
           throw error;
         }
       }
-      const watch = client.watchQuery("documents:read", {});
+      const watch = client.watch("documents:read", {});
       watch.onUpdate(
         () => {
           pushRows((watch.localQueryResult() ?? []) as Array<{ title: string }>);

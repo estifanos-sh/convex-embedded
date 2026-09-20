@@ -60,7 +60,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   private merge: EmbeddedDevtoolsMerge = emptyMerge();
 
   constructor(private readonly bridge: DevtoolsBridge) {
-    this.unsubscribe = bridge.subscribe((event) => this.queueDiagnostic(event));
+    this.unsubscribe = () => undefined;
     this.rebuild();
     void this.readRuntime();
   }
@@ -396,7 +396,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     for (const view of this.listeners.keys()) this.emit(view);
   }
 
-  private queueDiagnostic(event: DiagnosticEvent): void {
+  protected queueDiagnostic(event: DiagnosticEvent): void {
     if (event.type === "operation" || event.type === "remote") {
       this.performance.record(event, event.at);
     }

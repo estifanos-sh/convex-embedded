@@ -1,21 +1,13 @@
 import type { GenericDataModel } from "convex/server";
 import type { ValidatorJSON } from "convex/values";
-import type {
-  MergeEffectPage,
-  DirtyHeadDebug,
-  RuntimeStorageWriter,
-  ScheduledJob,
-  StoreSchema,
-  WriteBatch,
-} from "../storage/types";
+import type { MergeEffectPage, DirtyHeadDebug, ScheduledJob, WriteBatch } from "../storage/types";
 import { errorMessage } from "../lib/error";
 import { decodeFrame } from "../merge/frame";
 import { hex } from "../merge/identity";
 import { checkObject } from "./codec";
 import { createWriter } from "./database";
 import { Change } from "./change";
-import type { Core } from "./core";
-import { emitCommit, emitDeletes } from "./emit";
+import { commitSpan, type Core } from "./core";
 import type { Watch } from "./watch";
 import { fullStore, type ServiceStore } from "./service";
 import { SYSTEM_MODULES, runnable, type RunnableFunction } from "./registry";
@@ -313,15 +305,17 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
   }
 
   async function commitDirectWrite(table: string, batch: WriteBatch): Promise<void> {
-    const commit = await core.span("storage.commit", () =>
-      store.commit(
-        batch,
-        rootScope.schema.get(table)?.placement === "device"
-          ? { changes: "omit", source: "device" }
-          : { changes: "omit", mutation: "none", source: "local" },
-      ),
+    const commit = await commitSpan(
+      core.trace,
+      { writes: batch.docWrites.length, deletes: batch.deletes.length },
+      () =>
+        store.commit(
+          batch,
+          rootScope.schema.get(table)?.placement === "device"
+            ? { changes: "omit", source: "device" }
+            : { changes: "omit", mutation: "none", source: "local" },
+        ),
     );
-    if (core.listening) emitCommit(core.emit, commit, batch, "local");
     watch.invalidate(Change.wholesale(commit.changedTables));
   }
 
@@ -330,9 +324,12 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
     if (!service.clear) {
       throw new Error("Convex embedded runtime storage backend does not support clearing data.");
     }
-    const deletes = await clearDeletes(store, storeSchema);
-    await service.clear();
-    emitDeletes(core.emit, deletes, "local");
+    const clear = service.clear.bind(service);
+    await core.trace.span(
+      "store.commit",
+      { source: "local", tables: [...storeSchema.tables.map((table) => table.name), ...SYSTEM] },
+      clear,
+    );
     watch.invalidate(Change.wholesale(core.tables));
   }
 
@@ -563,50 +560,7 @@ function pageRows(
   return { cursor: nextCursor, isDone: nextCursor === null, rows: page, table };
 }
 
-async function clearDeletes(
-  store: RuntimeStorageWriter,
-  schema: StoreSchema,
-): Promise<{ id: string; table: string }[]> {
-  const deletes: { id: string; table: string }[] = [];
-  for (const table of schema.tables) {
-    let cursor: string | undefined;
-    do {
-      const page = await store.key.page.read({
-        cursor,
-        order: "asc",
-        pageSize: 1024,
-        table: table.name,
-      });
-      deletes.push(...page.ids.map((id) => ({ id, table: table.name })));
-      cursor = page.cursor ?? undefined;
-    } while (cursor);
-  }
-
-  const service = fullStore(store);
-  const storageIds = new Set<string>();
-  for (const mapping of await service.id.page.read("_storage")) {
-    storageIds.add(mapping.localId);
-    deletes.push({ id: `_storage|${mapping.localId}`, table: "_id_mappings" });
-  }
-  if (service.upload) {
-    for (const upload of await service.upload.read()) {
-      storageIds.add(upload.localStorageId);
-      deletes.push({ id: upload.localStorageId, table: "_pending_uploads" });
-    }
-  }
-  if (service.file) {
-    for (const storageId of storageIds) {
-      const metadata = await service.file.read(storageId);
-      if (metadata) deletes.push({ id: storageId, table: "_storage" });
-    }
-  }
-  if (service.schedule) {
-    for (const job of await service.schedule.read()) {
-      deletes.push({ id: job.jobId, table: "_scheduled_jobs" });
-    }
-  }
-  return deletes;
-}
+const SYSTEM = ["_storage", "_pending_uploads", "_id_mappings", "_scheduled_jobs"];
 
 function formatValidator(validator: ValidatorJSON): string {
   switch (validator.type) {

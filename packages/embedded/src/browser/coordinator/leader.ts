@@ -16,7 +16,7 @@ import {
   type WorkerResponse,
 } from "../protocol";
 import { checkObject } from "../../runtime/codec";
-import type { RunMutationTiming, StopOnUpdate, WatchUpdateInfo } from "../../runtime/runner";
+import type { StopOnUpdate, WatchUpdateInfo } from "../../runtime/runner";
 import type { RemoteMutationSettlement } from "../../storage/types";
 import { remoteConfigKey } from "../remote";
 import type { WorkerState } from "../runtime";
@@ -43,7 +43,6 @@ export interface RunnerState {
 interface RunningMutation {
   promise: Promise<unknown>;
   reject(error: unknown): void;
-  timing?: RunMutationTiming;
 }
 
 export interface LeaderRecoveryHooks {
@@ -162,11 +161,10 @@ export class LeaderRuntime {
     const recovery = new StoreRecovery(host);
     this.state.runtime.recovery = recovery;
     this.state.eventStop?.();
-    this.state.eventStop = this.state.runtime.runner.events?.subscribe((event) => {
-      if (event.type === "data" && event.source === "local") {
+    this.state.eventStop = this.state.runtime.runner.changes.subscribe((_, source) => {
+      if (source === "local") {
         recovery.onStoreChange(this.state.runtime.store.wal.checkpointDue());
       }
-      postEvent(this.state, event);
     });
     return recovery;
   }
@@ -273,7 +271,6 @@ export function createLeaderState(options: {
     storagePath: options.storagePath,
     watches: new Map(),
   };
-  state.eventStop = options.runtime.runner.events?.subscribe((event) => postEvent(state, event));
   options.runtime.emit = (event) => {
     postEvent(state, event);
   };
@@ -857,9 +854,6 @@ async function handleMutation(
                   mutationId: acceptedMutationId,
                   op: WorkerEvent.MutationAccepted,
                 }),
-              onTiming: (timing) => {
-                entry.timing = timing;
-              },
             })
             .then(resolve, reject);
         }),
@@ -874,7 +868,7 @@ async function handleMutation(
       leader.mutations.set(mutationId, running);
     }
     const result = await running.promise;
-    runner.post({ id: request.id, result, timing: running.timing, op: WorkerEvent.Result });
+    runner.post({ id: request.id, result, op: WorkerEvent.Result });
   } finally {
     runner.activeMutations -= 1;
     flushRunnerWatchUpdates(leader, runner);

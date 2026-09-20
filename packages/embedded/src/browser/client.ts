@@ -25,15 +25,15 @@ declare const Worker:
 declare const navigator: { locks?: PageLockManager } | undefined;
 
 export type {
-  AuthTokenFetcher,
   EmbeddedConnectionError,
   EmbeddedConnectionErrorCode,
   EmbeddedConnectionState,
   EmbeddedLocalConnectionState,
-  EmbeddedMutationCause,
-  EmbeddedMutationSettlement,
   EmbeddedReplicationConnectionState,
-  EmbeddedRetainedRevision,
+  EmbeddedSpan,
+  EmbeddedSpanAttributes,
+  EmbeddedSpanEvent,
+  OpenTelemetry,
   Watch,
 } from "../runtime/client";
 export type { ConvexEmbeddedSchema } from "../schema/define";
@@ -71,7 +71,6 @@ export function setBrowserLocalModules(modules: LocalModuleMap | undefined): voi
  * @public
  */
 export class ConvexEmbeddedClient extends EmbeddedClient {
-  private readonly setSetup: (setup: { graphHash: string; reference: string } | undefined) => void;
   /**
    * Creates a browser client without opening its worker or OPFS store.
    *
@@ -80,13 +79,24 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
   constructor(options: ConvexEmbeddedClientOptions = {}) {
     const authState = createEmbeddedAuthState();
     let browserSetup: { graphHash: string; reference: string } | undefined;
+    const configure = (setup: LocalSetupAction | undefined): void => {
+      if (setup === undefined) return;
+      const { reference, graphHash } = stamp(setup);
+      if (graphHash !== createRuntimeIdentity().moduleGraphHash) {
+        throw new Error(
+          "Candidate setup does not match the loaded browser module graph. Import it from this application build.",
+        );
+      }
+      browserSetup = { graphHash, reference };
+    };
     super({
       authState,
       hosted:
         options.url === undefined
           ? undefined
           : { url: options.url, convexClientHeader: options.convexClientHeader },
-      start: async () => {
+      start: async (setup) => {
+        configure(setup);
         if (browserSetup !== undefined) {
           await validateLocalSetup(browserSetup, browserLocalModules, "browser");
         }
@@ -128,20 +138,6 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
         await resetBrowserTursoFiles(browserStoragePath());
       },
     });
-    this.setSetup = (setup) => {
-      browserSetup = setup;
-    };
-  }
-
-  protected override configureOpen(setup: LocalSetupAction | undefined): void {
-    if (setup === undefined) return;
-    const { reference, graphHash } = stamp(setup);
-    if (graphHash !== createRuntimeIdentity().moduleGraphHash) {
-      throw new Error(
-        "Candidate setup does not match the loaded browser module graph. Import it from this application build.",
-      );
-    }
-    this.setSetup({ graphHash, reference });
   }
 }
 

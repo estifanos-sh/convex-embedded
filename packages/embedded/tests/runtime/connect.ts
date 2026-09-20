@@ -8,17 +8,23 @@ import type { EmbeddedClient } from "../../src/runtime/client";
 import type {
   EmbeddedConnectionState,
   EmbeddedLocalConnectionState,
-  EmbeddedMutationSettlement,
   EmbeddedReplicationConnectionState,
 } from "../../src/runtime/client";
-import type { DiagnosticEvent } from "../../src/runtime/events";
-import type { Runner } from "../../src/runtime/runner";
-import type { RemoteMutationSettlement, RemoteTick } from "../../src/storage/types";
+import { connectionError, type ConnectionFrame } from "../../src/runtime/connection";
+import { startRemoteLoop } from "../../src/runtime/replicate";
+import type { SpanEvent } from "../../src/runtime/trace";
+import type { RemoteMutationSettlement } from "../../src/storage/types";
 import { EMBEDDED_ERROR_CODES } from "../../src/lib/error";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { nativeModule } from "../testkit/native";
-import { emptyRemoteTick, HOSTED, prebuiltClient } from "../testkit/runtime";
+import {
+  createFrameRunner,
+  emptyRemoteTick,
+  fakeRemote,
+  HOSTED,
+  prebuiltClient,
+} from "../testkit/runtime";
 
 /** The two lifecycles' members, restated from the rule rather than from code. */
 const LOCAL_STATUSES = ["idle", "starting", "ready", "failed", "closed"] as const;
@@ -54,64 +60,22 @@ const replicationMembers: Record<EmbeddedReplicationConnectionState["status"], t
   starting: true,
 };
 
-/** Every remote-actor status the diagnostic stream can carry into the connection mapper. */
-const REMOTE_STATUSES = [
-  "starting",
-  "started",
-  "connected",
-  "tick",
-  "idle",
-  "offline",
-  "error",
-  "closed",
-] as const;
-
-interface EventRunner {
-  readonly runner: Runner;
-  readonly emit: (event: DiagnosticEvent) => void;
-}
-
-/** A runner that owns nothing but the diagnostic channel the client maps to connection state. */
-function eventRunner(): EventRunner {
-  let listener: ((event: DiagnosticEvent) => void) | undefined;
-  const runner = {
-    local: { configured: false },
-    identity: { read: async () => undefined, write: async () => undefined },
-    invalidate: () => undefined,
-    remote: { identity: { read: async () => undefined } },
-    rerun: () => undefined,
-    events: {
-      subscribe: (next: (event: DiagnosticEvent) => void) => {
-        listener = next;
-        return () => {
-          listener = undefined;
-        };
-      },
-    },
-    settlements: { subscribe: () => () => undefined },
-  } as unknown as Runner;
-  return {
-    runner,
-    emit: (event) => listener?.(event),
-  };
-}
-
-async function replicatingClient(): Promise<{ client: EmbeddedClient; emit: EventRunner["emit"] }> {
-  const { runner, emit } = eventRunner();
+async function replicatingClient(): Promise<{
+  client: EmbeddedClient;
+  frame: (frame: ConnectionFrame) => void;
+}> {
+  const { runner, frame } = createFrameRunner();
   const client = prebuiltClient({ runner }, { hosted: HOSTED });
   await client.open();
-  return { client, emit };
+  return { client, frame };
 }
 
-function remoteEvent(status: (typeof REMOTE_STATUSES)[number]): DiagnosticEvent {
-  return {
-    at: 1,
-    attempt: 1,
-    ...(status === "error" ? { error: "the replication transport failed" } : {}),
-    status,
-    type: "remote",
-  };
-}
+const REPLICATION_FAULT: ConnectionFrame = {
+  replication: {
+    error: connectionError("the replication transport failed", "EMBEDDED_REPLICATION"),
+    status: "error",
+  },
+};
 
 /** A client whose runtime acquisition rejects: the local-fault half of the rule. */
 function unopenableClient(message: string): EmbeddedClient {
@@ -138,7 +102,7 @@ async function blockedOpen(name: string): Promise<EmbeddedConnectionState> {
     native: nativeModule(),
   });
   await client.open().catch(() => undefined);
-  const state = client.connectionState();
+  const state = client.connection.get();
   await client.close().catch(() => undefined);
   return state;
 }
@@ -155,30 +119,33 @@ function rejection(mutationId: string, message: string): RemoteMutationSettlemen
 }
 
 /**
- * Publish two rejections that share one closed code and differ only in the condition that produced
- * them, and collect what the application receives.
+ * Settle two rejections that share one closed code and differ only in the condition that produced
+ * them, and collect the `settled` events the `remote.tick` span carries.
  */
-async function publishedRejections(): Promise<EmbeddedMutationSettlement[]> {
-  const { runner } = eventRunner();
-  const client = prebuiltClient({ runner });
-  const published: EmbeddedMutationSettlement[] = [];
-  const stop = client.subscribeToMutationSettlements((settlement) => published.push(settlement));
-  await client.open();
-  (
-    client as unknown as { processRemoteTick(tick: RemoteTick, runner: Runner): void }
-  ).processRemoteTick(
-    {
-      ...emptyRemoteTick(),
-      settlements: [
-        rejection("m1", "the draft is over the plan's word budget"),
-        rejection("m2", "the draft names a reviewer who has left"),
-      ],
-    },
+function settledRejections(): SpanEvent[] {
+  const { runner, trace } = createFrameRunner();
+  const events: SpanEvent[] = [];
+  trace.subscribe((span) => {
+    if (span.name === "remote.tick" && span.end !== undefined) events.push(...span.events);
+  });
+  const loop = startRemoteLoop(
+    fakeRemote(),
     runner,
+    async () => undefined,
+    () => undefined,
+    {
+      paused: () => true,
+    },
   );
-  stop();
-  await client.close().catch(() => undefined);
-  return published;
+  loop.tick({
+    ...emptyRemoteTick(),
+    settlements: [
+      rejection("m1", "the draft is over the plan's word budget"),
+      rejection("m2", "the draft names a reviewer who has left"),
+    ],
+  });
+  loop.stop();
+  return events;
 }
 
 describe("two independent connection lifecycles", () => {
@@ -194,29 +161,31 @@ describe("two independent connection lifecycles", () => {
     expect(shared).toEqual(["starting", "closed"]);
   });
 
-  test("no remote actor status is published outside the replication lifecycle", async () => {
-    const observed: string[] = [];
-    for (const status of REMOTE_STATUSES) {
-      const { client, emit } = await replicatingClient();
-      try {
-        emit(remoteEvent(status));
-        const state = client.connectionState();
-        observed.push(state.replication.status);
-        expect(state.local.status in localMembers).toBe(true);
-      } finally {
-        await client.close().catch(() => undefined);
-      }
+  test("a frame moves only the lifecycle it names", async () => {
+    const { client, frame } = await replicatingClient();
+    try {
+      const before = client.connection.get();
+      frame({ replication: { status: "online", sync: "idle" } });
+      const after = client.connection.get();
+      expect(after.local).toBe(before.local);
+      expect(after.replication).toEqual({ status: "online", sync: "idle" });
+      frame({ local: { status: "ready", persistence: "temporary" } });
+      expect(client.connection.get()).toEqual({
+        local: { status: "ready", persistence: "temporary" },
+        replication: { status: "online", sync: "idle" },
+      });
+    } finally {
+      await client.close().catch(() => undefined);
     }
-    expect(observed.filter((status) => !(status in replicationMembers))).toEqual([]);
   });
 });
 
 describe("blocked and error name different faults", () => {
   test("a replication fault while the runtime is usable is error, never blocked", async () => {
-    const { client, emit } = await replicatingClient();
+    const { client, frame } = await replicatingClient();
     try {
-      emit(remoteEvent("error"));
-      expect(client.connectionState().replication.status).toBe("error");
+      frame(REPLICATION_FAULT);
+      expect(client.connection.get().replication.status).toBe("error");
     } finally {
       await client.close().catch(() => undefined);
     }
@@ -231,7 +200,7 @@ describe("blocked and error name different faults", () => {
     const client = unopenableClient("local durable storage could not open");
     try {
       await expect(client.open()).rejects.toThrow("local durable storage could not open");
-      expect(client.connectionState().local.status).toBe("failed");
+      expect(client.connection.get().local.status).toBe("failed");
     } finally {
       await client.close().catch(() => undefined);
     }
@@ -240,32 +209,39 @@ describe("blocked and error name different faults", () => {
   test("a configured remote whose prebuilt runtime never opened is blocked", async () => {
     const client = unopenableClient("local durable storage could not open");
     await client.open().catch(() => undefined);
-    const state = client.connectionState();
+    const state = client.connection.get();
     await client.close().catch(() => undefined);
     expect(state.replication.status).toBe("blocked");
   });
 });
 
 describe("an error code is a closed disposition", () => {
-  test("distinct rejections reach the application under one closed code, each carrying its own cause", async () => {
-    const published = await publishedRejections();
+  test("distinct rejections settle under one closed code, each carrying its own cause", () => {
     expect(
-      published.map((settlement) =>
-        settlement.outcome === "rejected"
-          ? { cause: settlement.cause, code: settlement.code }
-          : settlement.outcome,
-      ),
+      settledRejections().map((event) => ({
+        cause: event.attributes?.cause,
+        code: event.attributes?.code,
+        name: event.name,
+      })),
     ).toEqual([
-      { cause: { message: "the draft is over the plan's word budget" }, code: "EMBEDDED_REJECTED" },
-      { cause: { message: "the draft names a reviewer who has left" }, code: "EMBEDDED_REJECTED" },
+      {
+        cause: "the draft is over the plan's word budget",
+        code: "EMBEDDED_REJECTED",
+        name: "settled",
+      },
+      {
+        cause: "the draft names a reviewer who has left",
+        code: "EMBEDDED_REJECTED",
+        name: "settled",
+      },
     ]);
   });
 
   test("a replication failure reaches the application carrying a code", async () => {
-    const { client, emit } = await replicatingClient();
+    const { client, frame } = await replicatingClient();
     try {
-      emit(remoteEvent("error"));
-      const state = client.connectionState();
+      frame(REPLICATION_FAULT);
+      const state = client.connection.get();
       expect(state.replication).toMatchObject({
         error: { code: expect.any(String) },
         status: "error",
@@ -276,11 +252,130 @@ describe("an error code is a closed disposition", () => {
   });
 
   test("a replication failure's code is a registered closed disposition", async () => {
-    const { client, emit } = await replicatingClient();
-    emit(remoteEvent("error"));
-    const state = client.connectionState();
+    const { client, frame } = await replicatingClient();
+    frame(REPLICATION_FAULT);
+    const state = client.connection.get();
     await client.close().catch(() => undefined);
     const code = (state.replication as { error?: { code?: string } }).error?.code ?? "";
     expect(Object.keys(EMBEDDED_ERROR_CODES)).toContain(code);
+  });
+});
+
+describe("the replication loop frames its own lifecycle", () => {
+  const EMPTY = { inflight: 0, mutations: 0, scope: 0, settlements: 0, uploads: 0 };
+  const DESYNC =
+    "EMBEDDED_DESYNC: the deployment's disclosed members cannot be resolved by this replica: documents srv1";
+
+  function framedLoop(remote = fakeRemote()) {
+    const { runner } = createFrameRunner();
+    const frames: EmbeddedReplicationConnectionState[] = [];
+    const loop = startRemoteLoop(
+      remote,
+      runner,
+      async () => undefined,
+      (frame) => {
+        if (frame.replication) frames.push(frame.replication);
+      },
+      { paused: () => true },
+    );
+    return { frames, loop, last: () => frames.at(-1) };
+  }
+
+  test("a connected tick is online and pending until the actor reports an empty frontier", () => {
+    const { loop, last } = framedLoop();
+    expect(last()).toEqual({ status: "starting" });
+    loop.tick({ ...emptyRemoteTick(), connected: true });
+    expect(last()).toEqual({ status: "online", sync: "pending" });
+    loop.tick(emptyRemoteTick());
+    expect(last()).toEqual({ status: "online", sync: "pending" });
+    loop.tick({ ...emptyRemoteTick(), pending: EMPTY });
+    expect(last()).toEqual({ status: "online", sync: "idle" });
+    loop.tick({ ...emptyRemoteTick(), connected: true });
+    expect(last()).toEqual({ status: "online", sync: "idle" });
+    loop.stop();
+    expect(last()).toEqual({ status: "closed" });
+  });
+
+  test("progress after an offline transition does not claim convergence", () => {
+    const { loop, last } = framedLoop();
+    loop.tick({ ...emptyRemoteTick(), connected: false });
+    loop.tick(emptyRemoteTick());
+    expect(last()).toEqual({ status: "offline" });
+    loop.stop();
+  });
+
+  test("idle cannot claim synced while the authoritative actor has pending work", () => {
+    const { loop, last } = framedLoop();
+    loop.tick({ ...emptyRemoteTick(), pending: { ...EMPTY, inflight: 1, mutations: 1 } });
+    expect(last()).toEqual({ status: "online", sync: "pending" });
+    loop.stop();
+  });
+
+  test("a desync pull diagnostic surfaces its own code as a replication error", () => {
+    const { loop, last } = framedLoop();
+    loop.tick({ ...emptyRemoteTick(), pending: EMPTY, pullDiagnostics: 1, pullError: DESYNC });
+    expect(last()).toEqual({
+      error: { code: "EMBEDDED_DESYNC", message: DESYNC },
+      status: "error",
+    });
+    loop.stop();
+  });
+
+  test("a pull diagnostic survives reconnects until a snapshot applies", () => {
+    const { loop, last } = framedLoop();
+    const failed = {
+      error: { code: "EMBEDDED_REPLICATION", message: "snapshot could not be applied" },
+      status: "error",
+    };
+    loop.tick({
+      ...emptyRemoteTick(),
+      pending: EMPTY,
+      pullDiagnostics: 1,
+      pullError: "snapshot could not be applied",
+    });
+    expect(last()).toEqual(failed);
+    loop.tick({ ...emptyRemoteTick(), pending: EMPTY, connected: false });
+    loop.tick({ ...emptyRemoteTick(), pending: EMPTY, connected: true });
+    expect(last()).toEqual(failed);
+    loop.tick({ ...emptyRemoteTick(), pending: EMPTY, connected: true, pullSnapshots: 1 });
+    expect(last()).toEqual({ status: "online", sync: "idle" });
+    loop.stop();
+  });
+
+  test("a tick records every conflict and settlement as an event on its span", () => {
+    const { runner, trace } = createFrameRunner();
+    const events: SpanEvent[] = [];
+    trace.subscribe((span) => {
+      if (span.name === "remote.tick" && span.end !== undefined) events.push(...span.events);
+    });
+    const loop = startRemoteLoop(
+      fakeRemote(),
+      runner,
+      async () => undefined,
+      () => undefined,
+      {
+        paused: () => true,
+      },
+    );
+    loop.tick({
+      ...emptyRemoteTick(),
+      retainedRevisions: [{ id: "documents:1", revId: "rev1", table: "documents" }],
+      settlements: [
+        {
+          functionName: "documents:save",
+          mutationId: "m1",
+          outcome: "applied",
+          retainedRevisions: [],
+        },
+      ],
+    });
+    loop.stop();
+    expect(events).toMatchObject([
+      { attributes: { id: "documents:1", rev: "rev1", table: "documents" }, name: "conflict" },
+      {
+        attributes: { function: "documents:save", mutation: "m1", outcome: "applied" },
+        name: "settled",
+      },
+    ]);
   });
 });

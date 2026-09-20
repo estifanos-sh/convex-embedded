@@ -10,7 +10,6 @@ import * as documents from "../../../../convex/documents";
 import schema from "../../../../convex/schema";
 import { hashDocument, hashValue } from "../../src/lib/hash";
 import { ConvexEmbeddedClient } from "../../src/node/client";
-import { readDevtoolsBridge } from "../../src/runtime/bridge";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { getTimerTime } from "../../src/lib/time";
 import { fixtureRemoteUrl } from "../testkit/remote";
@@ -441,12 +440,12 @@ describe("current real Convex vertical slice", () => {
     const hosted = new ConvexHttpClient(remoteUrl);
     const client = await openRemoteClient(directory);
     const events: unknown[] = [];
-    const stopEvents = readDevtoolsBridge(client).subscribe((event) => {
-      if (event.type !== "remote" && event.type !== "runtime") return;
-      events.push(event);
+    const stopEvents = client.trace.subscribe((span) => {
+      if (span.end === undefined || !span.name.startsWith("remote.")) return;
+      events.push(span);
       if (events.length > 40) events.shift();
     });
-    const watch = client.watchQuery(api.documents.read, { prefix: slug });
+    const watch = client.watch(api.documents.read, { prefix: slug });
     const stop = watch.onUpdate(() => undefined);
     let hostedId: string | undefined;
     try {
@@ -499,13 +498,13 @@ describe("current real Convex vertical slice", () => {
       updatedAt: readTime(),
     });
     const client = await openRemoteClient(directory);
-    const listWatch = client.watchQuery(api.documents.read, { prefix: slug });
+    const listWatch = client.watch(api.documents.read, { prefix: slug });
     const stopList = listWatch.onUpdate(() => undefined);
     let stopHistory: (() => void) | undefined;
     try {
       const local = await waitForLocalDocument(client, slug, "hosted-watch document");
 
-      const history = client.watchQuery(api.rev.list, {
+      const history = client.watch(api.rev.list, {
         where: { id: local._id },
         paginationOpts: { cursor: null, numItems: 10 },
       });
@@ -541,14 +540,14 @@ describe("current real Convex vertical slice", () => {
     const clients = await Promise.all(directories.map(openRemoteClient));
     const events: unknown[][] = clients.map(() => []);
     const stopEvents = clients.map((client, index) =>
-      readDevtoolsBridge(client).subscribe((event) => {
-        if (event.type !== "remote" && event.type !== "runtime") return;
-        events[index]!.push(event);
+      client.trace.subscribe((span) => {
+        if (span.end === undefined || !span.name.startsWith("remote.")) return;
+        events[index]!.push(span);
         if (events[index]!.length > 20) events[index]!.shift();
       }),
     );
     const watches = clients.map((client) => {
-      const watch = client.watchQuery(api.documents.read, { prefix: slug });
+      const watch = client.watch(api.documents.read, { prefix: slug });
       return watch.onUpdate(() => undefined);
     });
     try {
@@ -632,27 +631,28 @@ describe("current real Convex vertical slice", () => {
     });
     const directory = await mkdtemp(join(tmpdir(), "embedded-merge-revision-"));
     const client = await openRemoteClient(directory);
-    const watch = client.watchQuery(api.documents.read, { prefix: slug });
+    const watch = client.watch(api.documents.read, { prefix: slug });
     const stop = watch.onUpdate(() => undefined);
     let acceptedPushes = 0;
     let received = 0;
     const remoteErrors: string[] = [];
     const remoteTicks: unknown[] = [];
-    const stopEvents = readDevtoolsBridge(client).subscribe((event) => {
-      if (event.type !== "remote") return;
-      acceptedPushes += event.tick?.pushAccepted ?? 0;
-      received += event.tick?.received ?? 0;
-      if (event.tick) {
+    const stopEvents = client.trace.subscribe((span) => {
+      if (span.name !== "remote.tick" || span.end === undefined) return;
+      const counter = (key: string) => Number(span.attributes[key] ?? 0);
+      acceptedPushes += counter("push.accepted");
+      received += counter("received");
+      if (span.attributes["pull.attempted"] !== undefined) {
         remoteTicks.push({
-          pullAttempted: event.tick.pullAttempted,
-          pushAccepted: event.tick.pushAccepted,
-          pushAttempted: event.tick.pushAttempted,
-          pushRebases: event.tick.pushRebases,
-          received: event.tick.received,
-          sent: event.tick.sent,
+          pullAttempted: counter("pull.attempted"),
+          pushAccepted: counter("push.accepted"),
+          pushAttempted: counter("push.attempted"),
+          pushRebases: counter("push.rebases"),
+          received: counter("received"),
+          sent: counter("sent"),
         });
       }
-      if (event.error) remoteErrors.push(event.error);
+      if (span.error) remoteErrors.push(span.error);
     });
     try {
       const local = await waitForLocalDocument(client, slug, "merge revision document");
@@ -727,7 +727,7 @@ describe("current real Convex vertical slice", () => {
       mkdtemp(join(tmpdir(), "embedded-checkpoint-b-")),
     ]);
     const first = await openRemoteClient(directories[0]!);
-    const firstWatch = first.watchQuery(api.documents.read, { prefix: slug });
+    const firstWatch = first.watch(api.documents.read, { prefix: slug });
     const stopFirst = firstWatch.onUpdate(() => undefined);
     let second: ConvexEmbeddedClient | undefined;
     let stopSecond: (() => void) | undefined;
@@ -783,7 +783,7 @@ describe("current real Convex vertical slice", () => {
         }),
       ).rejects.toThrow(/detached merge epoch/i);
       second = await openRemoteClient(directories[1]!);
-      const secondWatch = second.watchQuery(api.documents.read, { prefix: slug });
+      const secondWatch = second.watch(api.documents.read, { prefix: slug });
       stopSecond = secondWatch.onUpdate(() => undefined);
       let deadline = getTimerTime() + 15_000;
       let pulled = (await second.query(api.documents.read, { slug }))[0];
@@ -881,7 +881,7 @@ describe("current real Convex vertical slice", () => {
     });
     const directory = await mkdtemp(join(tmpdir(), "embedded-checkpoint-stream-"));
     const client = await openRemoteClient(directory);
-    const watch = client.watchQuery(api.documents.read, { prefix: slug });
+    const watch = client.watch(api.documents.read, { prefix: slug });
     const stop = watch.onUpdate(() => undefined);
     try {
       const local = await waitForLocalDocument(client, slug, "checkpoint stream document");
@@ -927,7 +927,7 @@ describe("current real Convex vertical slice", () => {
     });
     const directory = await mkdtemp(join(tmpdir(), "embedded-schedule-"));
     const client = await openRemoteClient(directory);
-    const watch = client.watchQuery(api.documents.read, { prefix: slug });
+    const watch = client.watch(api.documents.read, { prefix: slug });
     const stop = watch.onUpdate(() => undefined);
     try {
       const local = await waitForLocalDocument(client, slug, "scheduled document");
@@ -967,18 +967,19 @@ describe("current real Convex vertical slice", () => {
     });
     const directory = await mkdtemp(join(tmpdir(), "embedded-schedule-cancel-"));
     const client = await openRemoteClient(directory);
-    const watch = client.watchQuery(api.documents.read, { prefix: slug });
+    const watch = client.watch(api.documents.read, { prefix: slug });
     const stop = watch.onUpdate(() => undefined);
     let acceptedPushes = 0;
     let failedPushes = 0;
     let conflictPushes = 0;
     const remoteErrors: string[] = [];
-    const stopEvents = readDevtoolsBridge(client).subscribe((event) => {
-      if (event.type !== "remote") return;
-      acceptedPushes += event.tick?.pushAccepted ?? 0;
-      failedPushes += event.tick?.pushFailed ?? 0;
-      conflictPushes += event.tick?.pushConflicts ?? 0;
-      if (event.error) remoteErrors.push(event.error);
+    const stopEvents = client.trace.subscribe((span) => {
+      if (span.name !== "remote.tick" || span.end === undefined) return;
+      const counter = (key: string) => Number(span.attributes[key] ?? 0);
+      acceptedPushes += counter("push.accepted");
+      failedPushes += counter("push.failed");
+      conflictPushes += counter("push.conflicts");
+      if (span.error) remoteErrors.push(span.error);
     });
     try {
       const local = await waitForLocalDocument(client, slug, "schedule cancellation document");
@@ -1014,18 +1015,19 @@ describe("current real Convex vertical slice", () => {
   test("replays generated upload URLs by ordinal", async () => {
     const directory = await mkdtemp(join(tmpdir(), "embedded-upload-url-"));
     const client = await openRemoteClient(directory);
-    const watch = client.watchQuery(api.documents.read, { prefix: crypto.randomUUID() });
+    const watch = client.watch(api.documents.read, { prefix: crypto.randomUUID() });
     const stop = watch.onUpdate(() => undefined);
     let acceptedPushes = 0;
     let attemptedPushes = 0;
     let failedPushes = 0;
     const remoteErrors: string[] = [];
-    const stopEvents = readDevtoolsBridge(client).subscribe((event) => {
-      if (event.type !== "remote") return;
-      acceptedPushes += event.tick?.pushAccepted ?? 0;
-      attemptedPushes += event.tick?.pushAttempted ?? 0;
-      failedPushes += event.tick?.pushFailed ?? 0;
-      if (event.error) remoteErrors.push(event.error);
+    const stopEvents = client.trace.subscribe((span) => {
+      if (span.name !== "remote.tick" || span.end === undefined) return;
+      const counter = (key: string) => Number(span.attributes[key] ?? 0);
+      acceptedPushes += counter("push.accepted");
+      attemptedPushes += counter("push.attempted");
+      failedPushes += counter("push.failed");
+      if (span.error) remoteErrors.push(span.error);
     });
     try {
       const url = await client.mutation(api.upload.url, {});
@@ -1070,12 +1072,10 @@ describe("current real Convex vertical slice", () => {
     const directory = await mkdtemp(join(tmpdir(), "embedded-merge-delta-"));
     const embedded = await openRemoteClient(directory);
     const events: unknown[] = [];
-    const stopEvents = readDevtoolsBridge(embedded).subscribe((event) => {
-      if (event.type === "remote") events.push(event);
+    const stopEvents = embedded.trace.subscribe((span) => {
+      if (span.name === "remote.tick" && span.end !== undefined) events.push(span);
     });
-    const stop = embedded
-      .watchQuery(api.documents.read, { prefix: slug })
-      .onUpdate(() => undefined);
+    const stop = embedded.watch(api.documents.read, { prefix: slug }).onUpdate(() => undefined);
     const request = {
       functionName: "documents:read",
       args: { prefix: slug },

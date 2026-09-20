@@ -155,28 +155,6 @@ function OperationDetail(props: { operation: EmbeddedDevtoolsOperation }) {
         <span>Result size</span>
         <span>{operation().resultSize === undefined ? "" : `${operation().resultSize} chars`}</span>
       </div>
-      <Show when={operation().timing}>
-        {(timing) => (
-          <div class="ce-section ce-kv">
-            <span>Total runtime</span>
-            <span>{formatMs(timing().totalMs)}</span>
-            <span>Prepare</span>
-            <span>{formatMs(timing().prepareMs)}</span>
-            <span>Mutation begin</span>
-            <span>{formatMs(timing().beginMs)}</span>
-            <span>Handler</span>
-            <span>{formatMs(timing().handlerMs)}</span>
-            <span>Batch</span>
-            <span>{formatMs(timing().batchMs)}</span>
-            <span>Result encode</span>
-            <span>{formatMs(timing().resultEncodeMs)}</span>
-            <span>Commit</span>
-            <span>{formatMs(timing().commitMs)}</span>
-            <span>Notify</span>
-            <span>{formatMs(timing().notifyMs)}</span>
-          </div>
-        )}
-      </Show>
       <Show when={operation().error}>
         {(error) => (
           <div class="ce-section">
@@ -197,10 +175,4 @@ function OperationDetail(props: { operation: EmbeddedDevtoolsOperation }) {
       </Show>
     </div>
   );
-}
-
-function formatMs(value: number): string {
-  if (value < 1) return `${value.toFixed(2)}ms`;
-  if (value < 10) return `${value.toFixed(1)}ms`;
-  return `${Math.trunc(value)}ms`;
 }

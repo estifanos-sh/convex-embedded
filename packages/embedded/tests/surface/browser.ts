@@ -18,8 +18,8 @@ describe("browser surface", () => {
     expect(typeof EmbeddedClient.prototype.doc).toBe("function");
     expect("rev" in EmbeddedClient.prototype).toBe(false);
     expect("sync" in EmbeddedClient.prototype).toBe(false);
-    expect(typeof EmbeddedClient.prototype.setAuth).toBe("function");
-    expect(typeof EmbeddedClient.prototype.clearAuth).toBe("function");
-    expect(typeof EmbeddedClient.prototype.connectionState).toBe("function");
+    expect(typeof EmbeddedClient.prototype.watch).toBe("function");
+    expect("setAuth" in EmbeddedClient.prototype).toBe(false);
+    expect("connectionState" in EmbeddedClient.prototype).toBe(false);
   });
 });

@@ -6,7 +6,7 @@ import type { GenericValidator, Value } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
 import type { RemoteTick, ResultEntry, StoredDoc } from "../../src/storage/types";
-import type { DiagnosticEvent as EmbeddedEvent } from "../../src/runtime/events";
+import type { Span } from "../../src/runtime/trace";
 import { decodeSkeleton, reconstruct } from "../../src/runtime/cache";
 import { defineFunctions } from "../testkit/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
@@ -174,11 +174,10 @@ function tick(changedTables: string[], changedResults: string[]): RemoteTick {
   };
 }
 
-function runner(store: SeamStore, events?: EmbeddedEvent[]): Runner {
-  return createRunner({ seam: functions }, store, runtimeSchema, {
-    remote: true,
-    ...(events ? { emit: (event: EmbeddedEvent) => events.push(event) } : {}),
-  });
+function runner(store: SeamStore, spans?: Span[]): Runner {
+  const r = createRunner({ seam: functions }, store, runtimeSchema, { remote: true });
+  if (spans) r.trace.subscribe((span) => spans.push(span));
+  return r;
 }
 
 function runnerWithMappedMessage(id: string): { hosted: string; r: Runner } {
@@ -602,7 +601,7 @@ describe("the read seam", () => {
         key,
       ),
     );
-    consumeRemoteTick(tick(["messages"], [key]), r, () => undefined);
+    consumeRemoteTick(tick(["messages"], [key]), r);
 
     expect(await nextUpdate(updates, 1)).toEqual({ rows: [{ _id: id, title: "local" }], total: 1 });
     expect(errors).toEqual([]);
@@ -611,7 +610,7 @@ describe("the read seam", () => {
 
   test("an inline id the page shipped with no local twin is reported as a desync", async () => {
     const store = new SeamStore();
-    const events: EmbeddedEvent[] = [];
+    const events: Span[] = [];
     const r = runner(store, events);
     const gone = hostedId();
     const updates: unknown[] = [];
@@ -623,7 +622,7 @@ describe("the read seam", () => {
       entryOf({ rows: [{ _id: gone, title: "server" }], total: 1 }, [], [member(gone)], key),
     );
     for (let evaluation = 0; evaluation < 2; evaluation += 1) {
-      consumeRemoteTick(tick(["messages"], [key]), r, () => undefined);
+      consumeRemoteTick(tick(["messages"], [key]), r);
       r.invalidate(["messages"], "remote");
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
@@ -632,7 +631,7 @@ describe("the read seam", () => {
       () => {
         const reported = events.some(
           (event) =>
-            event.type === "remote" &&
+            event.name === "cache.serve" &&
             event.error ===
               `EMBEDDED_DESYNC: retained result references unmapped id messages/${gone} at /rows/0/_id: storage invariant`,
         );
@@ -765,7 +764,7 @@ describe("no widening at the seams", () => {
     await store.result.write(
       entryOf({ rows: [{ _id: hosted, title: "server" }], total: 1 }, [], [member(hosted)], key),
     );
-    consumeRemoteTick(tick([], [key]), r, () => undefined);
+    consumeRemoteTick(tick([], [key]), r);
     const served = await nextUpdate(updates, 1);
     off();
 

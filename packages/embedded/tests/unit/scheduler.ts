@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import { embeddedError } from "../../src/lib/error";
 import { createSchedulerService } from "../../src/runtime/scheduler";
 import type { RuntimeCalls } from "../../src/runtime/service";
+import { createTrace } from "../../src/runtime/trace";
 import type { ScheduledFunctionKind } from "../../src/storage/types";
 
 function fakeHost(remoteEnabled: boolean): Parameters<typeof createSchedulerService>[0] {
@@ -12,7 +13,7 @@ function fakeHost(remoteEnabled: boolean): Parameters<typeof createSchedulerServ
       schedule: { write: async () => undefined, cancel: async () => undefined },
     },
     remoteEnabled,
-    emit: () => undefined,
+    trace: createTrace("test"),
   };
 }
 

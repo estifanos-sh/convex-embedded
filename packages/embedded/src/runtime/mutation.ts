@@ -9,14 +9,12 @@ import type {
   ScheduledFunctionKind,
   ScheduledJob,
 } from "../storage/types";
-import { callSafely } from "./call";
 import { decode, decodeError, encode, encodeError, equals, jsonValue, plain } from "./codec";
 import { namespaceStore } from "./components";
 import type { createWriter } from "./database";
 
 type Rows = ReturnType<typeof createWriter>["rows"];
-import { emitCommit } from "./emit";
-import type { Core } from "./core";
+import { commitSpan, type Core } from "./core";
 import { authService, type QueryExecutor } from "./execute";
 import { createStorageService, type StorageWriterService } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
@@ -37,11 +35,13 @@ import {
   type RuntimeScope,
 } from "./registry";
 import { createSchedulerService, type SchedulerService } from "./scheduler";
+import { functionName } from "./service";
 import {
   createMutationTransaction,
   type RevisionRestoreExpectation,
   type ScopedMutationTransaction,
 } from "./transaction";
+import type { Live } from "./trace";
 import type { Watch } from "./watch";
 
 interface RevisionReplay {
@@ -70,12 +70,11 @@ export interface RunMutationOptions {
   mutationIsFresh?: boolean;
   mutationId?: string;
   onAccepted?(this: void, mutationId: string): void;
-  onTiming?(this: void, timing: import("./events").EmbeddedMutationTiming): void;
+  /** The client span this mutation runs under, when one is open. */
+  parent?: string;
   pushCall?: RunMutationPushCall;
   revisionReplay?: RevisionReplay;
 }
-
-export type RunMutationTiming = import("./events").EmbeddedMutationTiming;
 
 export interface MutationRun extends RunMutationOptions {
   scope?: RuntimeScope;
@@ -103,25 +102,29 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
   const { store } = core;
   const { query, watch, wake } = deps;
   const tables = new Map(core.schema.tables.map((table) => [table.name, table]));
-  const run: MutationExecutor["run"] = async (ref, args, options = {}) => {
+  const run: MutationExecutor["run"] = (ref, args, options = {}) =>
+    options.tx
+      ? execute(ref, args, options)
+      : core.trace.span(
+          "runner.mutation",
+          { mutation: functionName(ref) },
+          (live) => execute(ref, args, options, live),
+          options.parent,
+        );
+  const execute = async (
+    ref: FunctionReference,
+    args: Record<string, unknown>,
+    options: MutationRun,
+    live?: Live,
+  ): Promise<unknown> => {
     const { scope = core.scope, tx, argsChecked = false } = options;
-    const timing =
-      !tx && options.onTiming
-        ? {
-            argsEncodeMs: 0,
-            batchMs: 0,
-            beginMs: 0,
-            commitMs: 0,
-            handlerMs: 0,
-            mutationId: options.mutationId !== undefined,
-            notifyMs: 0,
-            prepareMs: 0,
-            resultEncodeMs: 0,
-            totalMs: 0,
-          }
-        : undefined;
-    const timingStartedAt = timing ? getTimerTime() : 0;
-    let timingPhaseStartedAt = timingStartedAt;
+    let phaseAt = getTimerTime();
+    const phase = (name: string): void => {
+      if (live === undefined) return;
+      const now = getTimerTime();
+      live.set({ [name]: now - phaseAt });
+      phaseAt = now;
+    };
     const resolved = resolveFunctionAddress(ref, scope);
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
     if (fn.kind !== "mutation") throw kindMismatch(fn, ref, "mutation");
@@ -243,34 +246,23 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
         );
       }
     }
-    if (timing) timing.prepareMs = getTimerTime() - timingPhaseStartedAt;
-    timingPhaseStartedAt = timing ? getTimerTime() : 0;
+    phase("prepare_ms");
     // A recorded mutation carries its encoded arguments from here to its terminal commit.
     const recorded =
       options.mutationId !== undefined &&
       !(options.mutationIsFresh && options.pushCall !== undefined)
         ? { mutationId: options.mutationId, args: encode(checked) }
         : undefined;
-    if (timing) {
-      timing.argsEncodeMs = getTimerTime() - timingPhaseStartedAt;
-      timingPhaseStartedAt = getTimerTime();
-    }
+    phase("args_encode_ms");
     if (!tx && recorded !== undefined && store.mutation && !options.mutationIsFresh) {
       const existing = await store.mutation.write({
         args: recorded.args,
         mutationId: recorded.mutationId,
         name: resolved.name,
       });
-      if (timing) {
-        timing.beginMs = getTimerTime() - timingPhaseStartedAt;
-        timingPhaseStartedAt = getTimerTime();
-      }
+      phase("begin_ms");
       options.onAccepted?.(recorded.mutationId);
       if (existing.status === "committed") {
-        if (timing) {
-          timing.totalMs = getTimerTime() - timingStartedAt;
-          options.onTiming?.(timing);
-        }
         return existing.result === undefined ? null : decode(existing.result);
       }
       if (existing.status === "failed") {
@@ -279,7 +271,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
     } else if (!tx && options.mutationId !== undefined) {
       options.onAccepted?.(options.mutationId);
     }
-    if (timing && timing.beginMs === 0) timingPhaseStartedAt = getTimerTime();
+    phaseAt = getTimerTime();
     let validated: unknown;
     const pendingSchedules: Array<() => Promise<void>> = [];
     const pendingScheduleRows: ScheduledJob[] = [];
@@ -427,10 +419,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
         root.writer(core.scope).revisionRestore(restored);
         root.revisionRestore(restored);
       }
-      if (timing) {
-        timing.handlerMs = getTimerTime() - timingPhaseStartedAt;
-        timingPhaseStartedAt = getTimerTime();
-      }
+      phase("handler_ms");
     } catch (error) {
       if (snapshot) root.restore(snapshot);
       if (!tx && recorded !== undefined && store.mutation) {
@@ -457,7 +446,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
       const localSchedules = !core.remoteEnabled && pendingScheduleRows.length > 0;
       const canCommitOneDocWrite =
         !watching &&
-        !core.listening &&
+        !core.trace.listening &&
         !!store.commitOneDocWrite &&
         !options.pushCall &&
         !localSchedules &&
@@ -476,16 +465,10 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
         batchHasCommitTs &&
         batched().rootBatch.docWrites.some((write) => write.pendingCommitTs === true);
       const requiresCommitTs = resultHasCommitTs || batchHasCommitTs;
-      if (timing) {
-        timing.batchMs = getTimerTime() - timingPhaseStartedAt;
-        timingPhaseStartedAt = getTimerTime();
-      }
+      phase("batch_ms");
       const record =
         recorded === undefined ? undefined : { ...recorded, result: encode(validated) };
-      if (timing) {
-        timing.resultEncodeMs = getTimerTime() - timingPhaseStartedAt;
-        timingPhaseStartedAt = getTimerTime();
-      }
+      phase("result_encode_ms");
       let pushEnvelopeJson: string | undefined;
       let pushEnvelopeNowMs: number | undefined;
       if (options.pushCall !== undefined && readSetCollector !== undefined) {
@@ -588,7 +571,15 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
       const commit =
         oneDocWrite && store.commitOneDocWrite
           ? await store.commitOneDocWrite(oneDocWrite, commitOptions)
-          : await core.span("storage.commit", () => store.commit(batched().batch, commitOptions));
+          : await commitSpan(
+              core.trace,
+              {
+                writes:
+                  batched().batch.docWrites.length + (batched().batch.idMappings?.length ?? 0),
+                deletes: batched().batch.deletes.length,
+              },
+              () => store.commit(batched().batch, commitOptions),
+            );
       if (requiresCommitTs && commit.commitTs === undefined) {
         throw new Error(
           "storage committed db.vars.commitTs without returning its allocated timestamp",
@@ -599,18 +590,10 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
       if (commit.commitTs !== undefined && batchInfo !== undefined) {
         resolveBatchCommitTs(batchInfo.batch, commit.commitTs);
       }
-      if (timing) {
-        timing.commitMs = getTimerTime() - timingPhaseStartedAt;
-        timingPhaseStartedAt = getTimerTime();
-      }
-      if (core.listening) emitCommit(core.emit, commit, batched().batch, "local");
+      phase("commit_ms");
       if (pushEnvelopeJson !== undefined) wake.remote();
       if (batchInfo?.change) watch.invalidate(batchInfo.change);
-      if (timing) {
-        timing.notifyMs = getTimerTime() - timingPhaseStartedAt;
-        timing.totalMs = getTimerTime() - timingStartedAt;
-        callSafely(() => options.onTiming?.(timing));
-      }
+      phase("notify_ms");
       for (const apply of pendingSchedules) await apply().catch(() => undefined);
       return resolvedResult;
     } catch (error) {

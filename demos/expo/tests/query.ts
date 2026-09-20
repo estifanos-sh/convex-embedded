@@ -27,7 +27,7 @@ function documentWatch() {
     notify: () => callback(),
   };
   const client: EmbeddedQueryClient = {
-    watchQuery<Query extends FunctionReference<"query">>(): EmbeddedQueryWatch<
+    watch<Query extends FunctionReference<"query">>(): EmbeddedQueryWatch<
       FunctionReturnType<Query>
     > {
       return {
@@ -85,7 +85,7 @@ void describe("embedded query subscriptions", () => {
     let starts = 0;
     let stops = 0;
     const client: EmbeddedQueryClient = {
-      watchQuery<Query extends FunctionReference<"query">>(): EmbeddedQueryWatch<
+      watch<Query extends FunctionReference<"query">>(): EmbeddedQueryWatch<
         FunctionReturnType<Query>
       > {
         starts += 1;

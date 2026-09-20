@@ -331,7 +331,7 @@ function usePinnedDocumentIds(): ReadonlySet<string> {
   const [pinnedIds, setPinnedIds] = React.useState<ReadonlySet<string>>(() => new Set());
 
   React.useEffect(() => {
-    const watch = client.watchQuery(pinnedDocumentsQuery, {});
+    const watch = client.watch(pinnedDocumentsQuery, {});
     const read = () => {
       try {
         setPinnedIds(new Set(watch.localQueryResult() ?? []));

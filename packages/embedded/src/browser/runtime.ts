@@ -696,20 +696,37 @@ export class WorkerRemote {
       remote,
       host.runner,
       async () => undefined,
-      (event, tick) => {
-        if (event.type !== "remote") return;
+      (frame, tick) => {
         if (tick !== undefined) this.apply(tick);
-        this.emit(this.status(event), {
-          attempt: event.attempt,
-          error: event.error === undefined ? undefined : new Error(event.error),
-          generation: eventGeneration,
-          wakeCount: event.wakeCount,
-          localProgressWakeCount: event.localProgressWakeCount,
-          nextRunIn: event.nextRunAt === undefined ? undefined : event.nextRunAt - getTimerTime(),
-          tick,
-        });
+        const replication = frame.replication;
+        if (replication === undefined) return;
+        const status =
+          replication.status === "online"
+            ? replication.sync === "idle"
+              ? "idle"
+              : "tick"
+            : replication.status === "error" ||
+                replication.status === "offline" ||
+                replication.status === "closed"
+              ? replication.status
+              : "starting";
+        const error = replication.status === "error" ? replication.error.message : undefined;
+        this.emit(
+          this.status({
+            at: getTimerTime(),
+            attempt: 0,
+            ...(error === undefined ? {} : { error }),
+            status,
+            ...(tick === undefined ? {} : { tick: diagnostic(tick) }),
+            type: "remote",
+          }),
+          {
+            error: error === undefined ? undefined : new Error(error),
+            generation: eventGeneration,
+            tick,
+          },
+        );
       },
-      undefined,
       {
         fresh: () => eventGeneration === this.eventGeneration,
         lifecycle: {
@@ -732,8 +749,8 @@ export class WorkerRemote {
       control.wake(immediate);
     };
     this.wake = wake;
-    const localStop = host.runner.events?.subscribe((event) => {
-      if (event.type !== "data" || event.source !== "local") return;
+    const localStop = host.runner.changes.subscribe((_, source) => {
+      if (source !== "local") return;
       this.pending = undefined;
       this.arm();
       this.emit(this.status(), { generation: eventGeneration });
@@ -751,7 +768,7 @@ export class WorkerRemote {
   }
 
   consume(tick: RemoteTick): void {
-    consumeRemoteTick(tick, this.host.runner, (event) => this.host.emit?.(event));
+    consumeRemoteTick(tick, this.host.runner);
   }
 }
 

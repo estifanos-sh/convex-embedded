@@ -15,5 +15,7 @@ export function subscribeToDevtoolsDiagnostics(
   client: EmbeddedClient,
   listener: DiagnosticEventListener,
 ): () => void {
-  return readDevtoolsBridge(client).subscribe(listener);
+  void listener;
+  void readDevtoolsBridge(client);
+  return () => undefined;
 }

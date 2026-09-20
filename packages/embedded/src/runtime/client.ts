@@ -19,7 +19,6 @@ import {
   type RunnerRoute,
   type RuntimeFunctionManifest,
   type RunMutationOptions,
-  type RunMutationTiming,
   type StopOnUpdate,
 } from "./runner";
 import type {
@@ -31,29 +30,17 @@ import type {
 } from "../local/types";
 import { localFunction, localGraphHash, localReferenceName } from "../local/internal";
 import { remoteDeploymentMismatch } from "../lib/error";
-import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
-import { settlement, type EmbeddedMutationSettlement } from "./settlement";
-export type {
-  EmbeddedMutationCause,
-  EmbeddedMutationSettlement,
-  EmbeddedRetainedRevision,
-} from "./settlement";
 import { runtimeStoreSchema, type ConvexEmbeddedSchema } from "../schema/define";
 import { openCandidate } from "../storage/candidate";
 import type {
   RemoteStartOptions,
-  RemoteMutationSettlement,
   RemoteSurface,
-  RemoteTick,
   StorageBackend,
   StoreSchema,
 } from "../storage/types";
 import { getElapsedTime, getTimerTime } from "../lib/time";
 import {
-  EMBEDDED_CONNECTION_ERROR_CODES,
-  EMBEDDED_NARROWER_CONNECTION_ERROR_CODES,
   EmbeddedClosedError,
-  EmbeddedError,
   EmbeddedNotOpenError,
   EmbeddedOpenMismatchError,
   EmbeddedHostedDependencyError,
@@ -67,24 +54,32 @@ import {
   REMOTE_REPLICATE_ERROR_DELAY_MS,
   REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
   startRemoteLoop,
-  diagnostic,
+  type RemoteLoopControl,
 } from "./replicate";
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
-import type {
-  DiagnosticEvent,
-  EmbeddedOperationEvent,
-  EmbeddedOperationKind,
-  EmbeddedRemoteEvent,
-  EmbeddedSpanEvent,
-} from "./events";
+import {
+  connectionError,
+  type ConnectionFrame,
+  type EmbeddedConnectionError,
+  type EmbeddedConnectionState,
+} from "./connection";
 import {
   createDevtoolsBridge,
-  type DevtoolsBridge,
   type DevtoolsClientSnapshot,
   type DevtoolsOperation,
+  type DevtoolsOperationKind,
   type DevtoolsRunFunctionInput,
   type DevtoolsUpload,
 } from "./bridge";
+import { otelMirror, type OpenTelemetry } from "./otel";
+import {
+  createTrace,
+  type Attributes,
+  type Live,
+  type Span,
+  type SpanEvent,
+  type Trace,
+} from "./trace";
 import { uploads } from "./upload";
 import {
   openCount,
@@ -114,7 +109,29 @@ export type {
   TextHandle,
   TextOptions,
 } from "./field";
-export type { AuthTokenFetcher } from "convex/browser";
+export type {
+  ConnectionFrame,
+  EmbeddedConnectionError,
+  EmbeddedConnectionErrorCode,
+  EmbeddedConnectionState,
+  EmbeddedLocalConnectionState,
+  EmbeddedReplicationConnectionState,
+} from "./connection";
+export type { OpenTelemetry } from "./otel";
+
+/**
+ * One traced unit of client or runtime work.
+ *
+ * @remarks A span reaches `trace.subscribe` listeners twice: when it opens, without `end`, and
+ * again when it closes with its final attributes, events, and error.
+ */
+export type EmbeddedSpan = Span;
+
+/** A timed point inside an {@link EmbeddedSpan}. */
+export type EmbeddedSpanEvent = SpanEvent;
+
+/** Span attributes: primitives and homogeneous primitive arrays, as OpenTelemetry admits them. */
+export type EmbeddedSpanAttributes = Attributes;
 
 /**
  * A reactive local-query result.
@@ -206,65 +223,14 @@ export interface EmbeddedClientOptions {
   hosted?: ConvexEmbeddedRemoteOptions;
   start(setup?: LocalSetupAction): Promise<EmbeddedStoreStart | EmbeddedRuntimeStart>;
   resetLocalStore?(): Promise<void>;
+  /** The application's `@opentelemetry/api` module; every span is mirrored into its tracer. */
+  otel?: OpenTelemetry;
 }
 
 interface ClientState {
   close: () => Promise<void> | void;
   remote?: RemoteSurface;
   runner: Runner;
-}
-
-/**
- * Current state of the device-local runtime and durable store.
- *
- * @remarks `ready` reports whether the opened store is durable or a temporary fallback. `failed`
- * retains the error that prevented local execution from continuing.
- */
-export type EmbeddedLocalConnectionState =
-  | { readonly status: "idle" }
-  | { readonly status: "starting" }
-  | { readonly status: "ready"; readonly persistence: "durable" | "temporary" }
-  | { readonly status: "failed"; readonly error: EmbeddedConnectionError }
-  | { readonly status: "closed" };
-
-/**
- * Current state of replication with the optional hosted deployment.
- *
- * @remarks `online` distinguishes pending local replication from an idle frontier. `blocked`
- * means the runtime cannot safely continue replication until the reported cause is resolved.
- */
-export type EmbeddedReplicationConnectionState =
-  | { readonly status: "disabled" }
-  | { readonly status: "starting" }
-  | { readonly status: "offline" }
-  | { readonly status: "online"; readonly sync: "pending" | "idle" }
-  | { readonly status: "blocked"; readonly error: EmbeddedConnectionError }
-  | { readonly status: "error"; readonly error: EmbeddedConnectionError }
-  | { readonly status: "closed" };
-
-/**
- * A snapshot of local-runtime and hosted-replication connectivity.
- *
- * @remarks The local and replication state machines are independent: local work can remain
- * available while hosted replication is offline or has a recoverable error.
- */
-export interface EmbeddedConnectionState {
-  readonly local: EmbeddedLocalConnectionState;
-  readonly replication: EmbeddedReplicationConnectionState;
-}
-
-/** Error codes that can place a connection state in `failed`, `blocked`, or `error`. */
-export type EmbeddedConnectionErrorCode = (typeof EMBEDDED_CONNECTION_ERROR_CODES)[number];
-
-/**
- * Failure details attached to a connection state.
- *
- * @remarks `code` is suitable for recovery decisions. `message` is diagnostic context and should
- * not be used as a stable programmatic contract.
- */
-export interface EmbeddedConnectionError {
-  readonly code: EmbeddedConnectionErrorCode;
-  readonly message: string;
 }
 
 /** A value whose subscribers hear each distinct write once, after the current task. */
@@ -337,44 +303,73 @@ export class EmbeddedClient {
   private readonly options: EmbeddedClientOptions;
   private openIdentity: string | undefined;
   private openSetup: LocalSetupAction | undefined;
-  private readonly auth: EmbeddedAuthState;
+  private readonly authState: EmbeddedAuthState;
   private readonly hosted: ConvexEmbeddedRemoteOptions | undefined;
   private hostedClient: ConvexClient | undefined;
   private authGeneration = 0;
   private acceptedAuthGeneration = -1;
   private identityReady: Promise<void> = Promise.resolve();
   private identityRefresh: { generation: number; promise: Promise<boolean> } | undefined;
-  private readonly connection = new Cell<EmbeddedConnectionState>(
+  private readonly cell = new Cell<EmbeddedConnectionState>(
     Object.freeze({
       local: Object.freeze({ status: "idle" } as const),
       replication: Object.freeze({ status: "disabled" } as const),
     }),
   );
-  private persistence: "durable" | "temporary" = "durable";
-  private replicationPullError: EmbeddedConnectionError | undefined;
   private remoteStart: Promise<void> | undefined;
-  private remoteLeaderFence: string | undefined;
-  private remoteLeaderFramed = false;
-  private remoteIncarnation: string | undefined;
-  private remoteGeneration = -1;
-  private remoteSequence = -1;
   private nextDebugOperationId = 1;
-  private nextSpanId = 1;
   private readonly debugOperations: DevtoolsOperation[] = [];
   private readonly debugUploads: DevtoolsUpload[] = [];
-  private readonly settlementListeners = new Set<
-    (settlement: EmbeddedMutationSettlement) => void
-  >();
-  private readonly acceptedRemoteSettlementEvents = new WeakSet<EmbeddedRemoteEvent>();
-  private readonly devtools: DevtoolsBridge;
   private resetStorePromise: Promise<void> | undefined;
+  /** The client's own spans and every runtime span published through it. */
+  protected readonly tracer: Trace = createTrace("client");
+
+  /** Observes every diagnostic span this client and its runtime produce. */
+  readonly trace: { subscribe(listener: (span: Span) => void): () => void } = {
+    subscribe: (listener) => this.tracer.subscribe(listener),
+  };
+
+  /** The local-runtime and hosted-replication state, readable and observable. */
+  readonly connection: {
+    get(): EmbeddedConnectionState;
+    subscribe(listener: (state: EmbeddedConnectionState) => void): () => void;
+  } = {
+    get: () => this.cell.value,
+    subscribe: (listener) => (this.closed ? () => undefined : this.cell.subscribe(listener)),
+  };
+
+  /** Hosted authentication: `set` installs a token provider, `clear` removes it. */
+  readonly auth: {
+    set(fetchToken: AuthTokenFetcher, onChange?: (isAuthenticated: boolean) => void): void;
+    clear(): void;
+  } = {
+    set: (fetchToken, onChange) => {
+      this.ensureNotClosed();
+      this.authState.fetchToken = fetchToken;
+      this.authState.onChange = onChange;
+      this.hostedClient?.setAuth(fetchToken);
+      const generation = ++this.authGeneration;
+      if (this.opened) void this.refreshIdentity(generation);
+    },
+    clear: () => {
+      this.ensureNotClosed();
+      this.authState.fetchToken = undefined;
+      this.authState.identity = null;
+      this.authState.onChange?.(false);
+      this.authState.onChange = undefined;
+      this.hostedClient?.setAuth(async () => null);
+      const generation = ++this.authGeneration;
+      if (this.opened) this.identityReady = this.clearIdentity(generation);
+    },
+  };
 
   constructor(options: EmbeddedClientOptions) {
     this.options = options;
-    this.auth = options.authState ?? createEmbeddedAuthState();
+    this.authState = options.authState ?? createEmbeddedAuthState();
     this.hosted = options.hosted;
+    if (options.otel) this.tracer.subscribe(otelMirror(options.otel));
     uploads.set(this, (url, blob) => this.upload(url, blob));
-    this.devtools = createDevtoolsBridge(this, {
+    createDevtoolsBridge(this, {
       canResetLocalStore: () => this.resettable,
       clearActivity: () => {
         this.debugOperations.length = 0;
@@ -474,17 +469,16 @@ export class EmbeddedClient {
     let identity: string;
     try {
       identity = setupIdentity(setup);
-      this.configureOpen(setup, identity);
     } catch (error) {
       return Promise.reject(error);
     }
     this.opened = true;
     this.openSetup = setup;
     this.openIdentity = identity;
-    this.setLocal({ status: "starting" });
-    this.setReplication(
-      this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
-    );
+    this.apply({
+      local: { status: "starting" },
+      replication: this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
+    });
     this.state = Promise.resolve()
       .then(async () => {
         if (this.closed) throw new EmbeddedClosedError();
@@ -492,78 +486,10 @@ export class EmbeddedClient {
       })
       .then((start) => ("runner" in start ? this.adopt(start) : this.init(start, setup)));
     void this.state.then(
-      () => this.setLocal({ persistence: this.persistence, status: "ready" }),
+      () => this.apply({ local: { persistence: "durable", status: "ready" } }),
       (error) => this.failLocalStart(error),
     );
     return this.state.then(() => undefined);
-  }
-
-  protected configureOpen(_setup: LocalSetupAction | undefined, _identity: string): void {}
-
-  /**
-   * Installs hosted authentication and refreshes the identity used by local execution.
-   *
-   * @param fetchToken Convex token provider.
-   * @param onChange Called after the locally accepted authentication state changes.
-   * @throws {@link EmbeddedClosedError} when shutdown has begun.
-   */
-  setAuth(fetchToken: AuthTokenFetcher, onChange?: (isAuthenticated: boolean) => void): void {
-    this.ensureNotClosed();
-    this.auth.fetchToken = fetchToken;
-    this.auth.onChange = onChange;
-    this.hostedClient?.setAuth(fetchToken);
-    const generation = ++this.authGeneration;
-    if (this.opened) void this.refreshIdentity(generation);
-  }
-
-  /**
-   * Removes hosted authentication and clears the replicated local identity.
-   *
-   * @throws {@link EmbeddedClosedError} when shutdown has begun.
-   */
-  clearAuth(): void {
-    this.ensureNotClosed();
-    this.auth.fetchToken = undefined;
-    this.auth.identity = null;
-    this.auth.onChange?.(false);
-    this.auth.onChange = undefined;
-    this.hostedClient?.setAuth(async () => null);
-    const generation = ++this.authGeneration;
-    if (this.opened) this.identityReady = this.clearIdentity(generation);
-  }
-
-  /** Returns the current local-runtime and hosted-replication state without subscribing. */
-  connectionState(): EmbeddedConnectionState {
-    return this.connection.value;
-  }
-
-  /**
-   * Observes committed connection-state transitions.
-   *
-   * @param callback Receives each changed state snapshot.
-   * @returns An idempotent unsubscriber.
-   */
-  subscribeToConnectionState(
-    callback: (connectionState: EmbeddedConnectionState) => void,
-  ): () => void {
-    if (this.closed) return () => undefined;
-    return this.connection.subscribe(callback);
-  }
-
-  /**
-   * Observes authoritative outcomes for locally replicated mutations.
-   *
-   * @param callback Receives each settled mutation exactly once while subscribed.
-   * @returns An idempotent unsubscriber.
-   */
-  subscribeToMutationSettlements(
-    callback: (settlement: EmbeddedMutationSettlement) => void,
-  ): () => void {
-    if (this.closed) return () => undefined;
-    this.settlementListeners.add(callback);
-    return () => {
-      this.settlementListeners.delete(callback);
-    };
   }
 
   /**
@@ -591,8 +517,9 @@ export class EmbeddedClient {
     const target = reference(query, runner.local.configured);
     const name = functionName(target);
     const checked = frozen(args[0]);
-    return await this.record("query", name, checked, async () => {
+    return await this.record("query", name, checked, async (live) => {
       const route = await this.route(runner, name, checked, "query");
+      live.set({ route: route.execution });
       if (route.execution === "hosted") {
         return this.runHosted((client) =>
           client.query(makeFunctionReference<"query">(name), route.args),
@@ -627,36 +554,23 @@ export class EmbeddedClient {
     const target = reference(mutation, runner.local.configured);
     const name = functionName(target);
     const checked = frozen(args[0]);
-    let timing: RunMutationTiming | undefined;
-    return await this.record(
-      "mutation",
-      name,
-      checked,
-      async (observed) => {
-        const route = await this.route(runner, name, checked, "mutation");
-        if (route.execution === "hosted") {
-          return this.runHosted(
-            (client) => client.mutation(makeFunctionReference<"mutation">(name), route.args),
-            "mutation",
-          );
-        }
-        const options: RunMutationOptions = { auth: await this.currentAuth() };
-        if (observed) {
-          options.onTiming = (value) => {
-            timing = value;
-          };
-        }
-        if (route.placement === "replicated") {
-          options.mutationIsFresh = true;
-          options.mutationId = `${this.runnerId}:${this.nextMutationId++}`;
-          options.pushCall = { fn: name, rngSeed: randomId("rng") };
-        }
-        return runner.mutation(target, checked, options);
-      },
-      (operation) => {
-        if (timing) operation.timing = timing;
-      },
-    );
+    return await this.record("mutation", name, checked, async (live) => {
+      const route = await this.route(runner, name, checked, "mutation");
+      live.set({ route: route.execution });
+      if (route.execution === "hosted") {
+        return this.runHosted(
+          (client) => client.mutation(makeFunctionReference<"mutation">(name), route.args),
+          "mutation",
+        );
+      }
+      const options: RunMutationOptions = { auth: await this.currentAuth(), parent: live.id };
+      if (route.placement === "replicated") {
+        options.mutationIsFresh = true;
+        options.mutationId = `${this.runnerId}:${this.nextMutationId++}`;
+        options.pushCall = { fn: name, rngSeed: randomId("rng") };
+      }
+      return runner.mutation(target, checked, options);
+    });
   }
 
   /**
@@ -679,8 +593,9 @@ export class EmbeddedClient {
     const runner = await this.runner();
     const name = functionName(action);
     const checked = frozen(args[0]);
-    return await this.record("action", name, checked, async () => {
+    return await this.record("action", name, checked, async (live) => {
       const route = await this.route(runner, name, checked, "action");
+      live.set({ route: route.execution });
       if (route.execution !== "hosted") {
         throw new Error("Actions must resolve to hosted execution.");
       }
@@ -693,7 +608,7 @@ export class EmbeddedClient {
 
   protected async upload(url: string, blob: Blob): Promise<{ storageId: string }> {
     const runner = await this.runner();
-    if (!this.devtools.hasListeners()) return await runner.upload(url, blob);
+    if (!this.tracer.listening) return await runner.upload(url, blob);
     const startedAt = getTimerTime();
     const upload: DevtoolsUpload = {
       contentType: blob.type || undefined,
@@ -729,15 +644,15 @@ export class EmbeddedClient {
    * @returns A watcher whose result is updated after each local invalidation.
    * @throws {@link EmbeddedNotOpenError} when the client has not opened.
    */
-  watchQuery<Query extends FunctionReference<"query">>(
+  watch<Query extends FunctionReference<"query">>(
     query: Query,
     ...args: OptionalRestArgs<Query>
   ): Watch<FunctionReturnType<Query>>;
-  watchQuery<Query extends PublicLocalQuery>(
+  watch<Query extends PublicLocalQuery>(
     query: Query,
     ...args: LocalArgs<Query>
   ): Watch<Awaited<LocalFunctionReturns<Query>>>;
-  watchQuery(
+  watch(
     query: FunctionReference<"query"> | PublicLocalQuery,
     ...args: [Record<string, Value>?]
   ): Watch<unknown> {
@@ -763,10 +678,7 @@ export class EmbeddedClient {
   async close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
-    this.replicationPullError = undefined;
-    this.setLocal({ status: "closed" });
-    this.setReplication({ status: "closed" });
-    this.settlementListeners.clear();
+    this.apply({ local: { status: "closed" }, replication: { status: "closed" } });
     for (const state of this.queries.values()) {
       state.stop?.();
       state.stop = undefined;
@@ -797,7 +709,7 @@ export class EmbeddedClient {
     return (
       this.options.resetLocalStore !== undefined &&
       this.opened &&
-      this.connection.value.local.status === "failed"
+      this.cell.value.local.status === "failed"
     );
   }
 
@@ -817,10 +729,10 @@ export class EmbeddedClient {
       this.opened = false;
       this.openSetup = undefined;
       this.openIdentity = undefined;
-      this.setLocal({ status: "idle" });
-      this.setReplication(
-        this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
-      );
+      this.apply({
+        local: { status: "idle" },
+        replication: this.hosted === undefined ? { status: "disabled" } : { status: "starting" },
+      });
       await this.start(setup);
     })().finally(() => {
       this.resetStorePromise = undefined;
@@ -856,24 +768,11 @@ export class EmbeddedClient {
     return this.action(makeFunctionReference<"action">(input.path), input.args);
   }
 
-  protected async __pullRemoteOnce(): Promise<RemoteTick | undefined> {
-    const runner = await this.runner();
-    const { remote } = await this.state;
-    if (!remote) return undefined;
-    const tick = await remote.pull(true);
-    this.processRemoteTick(tick, runner);
-    return tick;
-  }
-
   private async adopt(start: EmbeddedRuntimeStart): Promise<ClientState> {
     const { runner } = start;
     const stops = [
-      runner.events?.subscribe((event) => this.emitDiagnostic(event)),
-      runner.settlements?.subscribe((event, settlements) => {
-        if (this.acceptedRemoteSettlementEvents.delete(event)) {
-          this.publishMutationSettlements(settlements);
-        }
-      }),
+      runner.trace.subscribe((span) => this.tracer.publish(span)),
+      runner.connection?.subscribe((frame) => this.apply(frame)),
     ];
     const close = async (): Promise<void> => {
       for (const stop of stops) stop?.();
@@ -901,13 +800,17 @@ export class EmbeddedClient {
     validateLoadedSetupIdentity(setup, options.localSetupIdentities, options.moduleGraphHash);
     const store = await options.store;
     const hosted = this.hosted;
+    const opening = this.tracer.open("runtime.open", { runner: "local", persistence: "durable" });
     let runner: Runner;
     try {
+      opening.event("store-open");
       const opened = await openCandidate<Runner>(store, {
         createRunner: ({ schema: runnerSchema, mode, remote }) =>
           createRunner(options.modules, store, runnerSchema, {
-            emit: (event) => this.emitDiagnostic(event),
-            hasEventListeners: () => this.devtools.hasListeners(),
+            trace: {
+              upstream: (span) => this.tracer.publish(span),
+              listening: () => this.tracer.listening,
+            },
             localModules: options.localModules,
             manifest: options.manifest,
             mode,
@@ -917,8 +820,7 @@ export class EmbeddedClient {
         localReady: async (candidateRunner) => {
           await candidateRunner.local.ready;
         },
-        progress: () =>
-          this.emitDiagnostic({ at: getTimerTime(), phase: "store-setup", type: "runtime" }),
+        progress: () => opening.event("store-setup"),
         remote: hosted !== undefined,
         runnerSchema: schema,
         setup:
@@ -937,94 +839,105 @@ export class EmbeddedClient {
       });
       runner = opened.runner;
     } catch (error) {
+      this.tracer.close(opening, error);
       await store.close();
       throw error;
     }
-    let stopRemoteLoop: (() => void) | undefined;
+    let loop: RemoteLoopControl | undefined;
+    let attached = false;
     let remoteRetryTimer: (ReturnType<typeof setTimeout> & { unref?(): void }) | undefined;
     let remoteStartAttempt = 0;
     try {
       await this.readCachedIdentity(runner, this.authGeneration);
       if (hosted !== undefined) {
         const remote = store.remote;
-        const startRemote = async () => {
-          await remote.start({
-            ...remoteOptions(hosted, this.auth, {
-              schemaHash: schema.hash ?? "local",
-              moduleGraphHash,
-              contractId: CURRENT_WIRE_CONTRACT_ID,
-            }),
-            notify: (tick) => {
-              this.processRemoteTick(tick, runner);
-            },
-          });
-          await this.refreshRunnerIdentity(runner, this.authGeneration);
-          await runner.remote?.scope.write();
-        };
-        const launchRemoteLoop = () => {
-          stopRemoteLoop = startRemoteLoop(
-            remote,
-            runner,
-            async () => {
-              if (!(await this.refreshIdentity(this.authGeneration))) {
-                throw new Error("Remote replication is waiting for identity negotiation.");
-              }
-            },
-            (event) => this.emitDiagnostic(event),
-            (settlements) => this.publishMutationSettlements(settlements),
-            { terminal: remoteDeploymentMismatch },
-          ).stop;
-        };
-        const attemptRemoteStart = async (): Promise<void> => {
+        opening.event("remote-attach");
+        // The loop exists before the surface starts so a tick the surface delivers while
+        // attaching is consumed; it stays paused until the attach succeeds.
+        loop = startRemoteLoop(
+          remote,
+          runner,
+          async () => {
+            if (!(await this.refreshIdentity(this.authGeneration))) {
+              throw new Error("Remote replication is waiting for identity negotiation.");
+            }
+          },
+          (frame) => this.apply(frame),
+          { paused: () => !attached, terminal: remoteDeploymentMismatch },
+        );
+        const attach = async (): Promise<void> => {
           if (this.closed) return;
+          const attempt = remoteStartAttempt + 1;
+          const attaching = this.tracer.open("remote.attach", { attempt });
           try {
-            await startRemote();
+            await remote.start({
+              ...remoteOptions(hosted, this.authState, {
+                schemaHash: schema.hash ?? "local",
+                moduleGraphHash,
+                contractId: CURRENT_WIRE_CONTRACT_ID,
+              }),
+              notify: (tick) => loop?.tick(tick),
+            });
+            await this.refreshRunnerIdentity(runner, this.authGeneration);
+            await runner.remote?.scope.write();
           } catch (error) {
             if (this.closed) return;
-            this.setReplication({
-              error: connectionError(
-                error,
-                "EMBEDDED_REPLICATION",
-                "Embedded remote replication failed to start",
-              ),
-              status: "error",
+            this.apply({
+              replication: {
+                error: connectionError(
+                  error,
+                  "EMBEDDED_REPLICATION",
+                  "Embedded remote replication failed to start",
+                ),
+                status: "error",
+              },
             });
             await remote.close().catch(() => undefined);
-            if (this.closed || remoteRetryTimer !== undefined) return;
-            if (remoteDeploymentMismatch(error)) return;
+            if (this.closed || remoteRetryTimer !== undefined || remoteDeploymentMismatch(error)) {
+              this.tracer.close(attaching, error);
+              return;
+            }
             const delay = Math.min(
               REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
               REMOTE_REPLICATE_ERROR_DELAY_MS * 2 ** remoteStartAttempt++,
             );
+            attaching.set({ next_run_at: getTimerTime() + delay });
+            this.tracer.close(attaching, error);
             remoteRetryTimer = setTimeout(() => {
               remoteRetryTimer = undefined;
               if (this.closed) return;
-              this.setReplication({ status: "starting" });
-              this.remoteStart = attemptRemoteStart();
+              this.apply({ replication: { status: "starting" } });
+              this.remoteStart = attach();
               void this.remoteStart.catch(() => undefined);
             }, delay);
             remoteRetryTimer.unref?.();
             return;
           }
+          this.tracer.close(attaching);
           if (this.closed) return;
           remoteStartAttempt = 0;
-          launchRemoteLoop();
+          attached = true;
+          loop?.wake();
         };
-        this.remoteStart = attemptRemoteStart();
+        this.remoteStart = attach();
         void this.remoteStart.catch(() => undefined);
       }
     } catch (error) {
+      this.tracer.close(opening, error);
+      loop?.stop();
       await store.remote.close().catch(() => undefined);
       await store.close();
       throw error;
     }
+    opening.event("ready");
+    this.tracer.close(opening);
     return {
       close: async () => {
         if (remoteRetryTimer !== undefined) {
           clearTimeout(remoteRetryTimer);
           remoteRetryTimer = undefined;
         }
-        stopRemoteLoop?.();
+        loop?.stop();
         runner.close?.();
         await store.remote.close().catch(() => undefined);
         await this.remoteStart?.catch(() => undefined);
@@ -1131,53 +1044,50 @@ export class EmbeddedClient {
   }
 
   private async record<T>(
-    kind: EmbeddedOperationKind,
+    kind: DevtoolsOperationKind,
     name: string,
     args: unknown,
-    run: (observed: boolean) => Promise<T>,
-    finish?: (operation: DevtoolsOperation) => void,
+    run: (live: Live) => Promise<T>,
   ): Promise<T> {
-    if (!this.devtools.hasListeners()) return run(false);
-    const startedAt = getTimerTime();
-    const spanId = `client:${this.nextSpanId++}`;
-    const operation: DevtoolsOperation = {
-      args: debugValue(args),
-      id: this.nextDebugOperationId++,
-      kind,
-      name,
-      startedAt,
-      status: "pending",
-    };
-    this.debugOperations.unshift(operation);
-    this.trimDebug();
-    this.emitDiagnostic(operationEvent(operation, "start", startedAt));
-    this.emitDiagnostic(spanEvent(spanId, `client.${kind}`, "start", startedAt));
-    try {
-      const result = await run(true);
-      finish?.(operation);
-      operation.result = debugValue(result);
-      operation.resultSize = debugSize(operation.result);
-      operation.status = "success";
-      return result;
-    } catch (error) {
-      operation.error = errorMessage(error);
-      operation.status = "error";
-      throw error;
-    } finally {
-      const endedAt = getTimerTime();
-      operation.durationMs = getElapsedTime(startedAt);
-      this.emitDiagnostic(operationEvent(operation, "finish", endedAt));
-      this.emitDiagnostic(
-        spanEvent(
-          spanId,
-          `client.${kind}`,
-          "finish",
-          endedAt,
-          operation.durationMs,
-          operation.error,
-        ),
-      );
+    const observed = this.tracer.listening;
+    const operation: DevtoolsOperation | undefined = observed
+      ? {
+          args: debugValue(args),
+          id: this.nextDebugOperationId++,
+          kind,
+          name,
+          startedAt: getTimerTime(),
+          status: "pending",
+        }
+      : undefined;
+    if (operation) {
+      this.debugOperations.unshift(operation);
+      this.trimDebug();
     }
+    return this.tracer.span(
+      `client.${kind}`,
+      { function: name, ...(operation ? { args: JSON.stringify(operation.args) } : {}) },
+      async (live) => {
+        try {
+          const result = await run(live);
+          if (operation) {
+            operation.result = debugValue(result);
+            operation.resultSize = debugSize(operation.result);
+            operation.status = "success";
+            live.set({ result_size: operation.resultSize });
+          }
+          return result;
+        } catch (error) {
+          if (operation) {
+            operation.error = errorMessage(error);
+            operation.status = "error";
+          }
+          throw error;
+        } finally {
+          if (operation) operation.durationMs = getElapsedTime(operation.startedAt);
+        }
+      },
+    );
   }
 
   private trimDebug(): void {
@@ -1185,174 +1095,28 @@ export class EmbeddedClient {
     this.debugUploads.length = Math.min(this.debugUploads.length, 50);
   }
 
-  private setLocal(local: EmbeddedLocalConnectionState): void {
-    if (this.closed && local.status !== "closed") return;
-    this.connection.write(
-      Object.freeze({
-        local: Object.freeze(local),
-        replication: this.connection.value.replication,
-      }),
-    );
-  }
-
-  private setReplication(replication: EmbeddedReplicationConnectionState): void {
-    if (this.closed && replication.status !== "closed") return;
-    this.connection.write(
-      Object.freeze({
-        local: this.connection.value.local,
-        replication: Object.freeze(replication),
-      }),
+  /** Applies one ordered connection frame; a closed client accepts only its closing frame. */
+  protected apply(frame: ConnectionFrame): void {
+    const current = this.cell.value;
+    const local = frame.local ?? current.local;
+    const replication = frame.replication ?? current.replication;
+    if (this.closed && (local.status !== "closed" || replication.status !== "closed")) return;
+    this.cell.write(
+      Object.freeze({ local: Object.freeze(local), replication: Object.freeze(replication) }),
     );
   }
 
   private failLocalStart(cause: unknown): void {
     const error = connectionError(cause, "EMBEDDED_RUNTIME");
-    this.setLocal({ error, status: "failed" });
+    this.apply({ local: { error, status: "failed" } });
     this.blockReplication(
       connectionError(cause, "EMBEDDED_RUNTIME", "Embedded runtime failed to start"),
     );
   }
 
   private blockReplication(error: EmbeddedConnectionError): void {
-    if (this.connection.value.replication.status !== "starting") return;
-    this.setReplication({ error, status: "blocked" });
-  }
-
-  private processRemoteTick(tick: RemoteTick, runner: Runner): void {
-    consumeRemoteTick(tick, runner, (event) => this.emitDiagnostic(event));
-    this.emitDiagnostic(remoteTickEvent(tick));
-    this.publishMutationSettlements(tick.settlements);
-  }
-
-  private publishMutationSettlements(settlements: readonly RemoteMutationSettlement[]): void {
-    if (this.closed) return;
-    for (const remote of settlements) {
-      const next = settlement(remote);
-      for (const listener of Array.from(this.settlementListeners)) {
-        try {
-          listener(next);
-        } catch (error) {
-          reportListenerError(error);
-        }
-      }
-    }
-  }
-
-  private emitDiagnostic(event: DiagnosticEvent): boolean {
-    if (event.type === "runtime") this.updateLocalConnection(event);
-    if (event.type === "remote") {
-      if (!this.admitRemoteLeader(event)) return false;
-      if (event.incarnation !== undefined && event.incarnation !== this.remoteIncarnation) {
-        this.remoteIncarnation = event.incarnation;
-        this.remoteGeneration = -1;
-        this.remoteSequence = -1;
-      }
-      if (event.generation !== undefined) {
-        if (event.generation < this.remoteGeneration) return false;
-        if (event.generation > this.remoteGeneration) {
-          this.remoteGeneration = event.generation;
-          this.remoteSequence = -1;
-        }
-        if (event.sequence !== undefined) {
-          if (event.sequence <= this.remoteSequence) return false;
-          this.remoteSequence = event.sequence;
-        }
-      }
-      if ((event.tick?.pullSnapshots ?? 0) > 0) this.replicationPullError = undefined;
-      if ((event.tick?.pullDiagnostics ?? 0) > 0) {
-        this.replicationPullError = connectionError(
-          event.error ?? event.tick?.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR,
-          "EMBEDDED_REPLICATION",
-        );
-      }
-      const replication = this.connection.value.replication;
-      if (event.status === "error") {
-        this.setReplication({
-          error:
-            event.error?.includes("remote command channel closed") && this.replicationPullError
-              ? this.replicationPullError
-              : connectionError(
-                  event.error ?? "Remote replication failed.",
-                  "EMBEDDED_REPLICATION",
-                ),
-          status: "error",
-        });
-      } else if (this.replicationPullError !== undefined && event.status !== "closed") {
-        this.setReplication({ error: this.replicationPullError, status: "error" });
-      } else if (event.status === "offline") {
-        this.setReplication({ status: "offline" });
-      } else if (event.status === "closed") {
-        this.setReplication({ status: "closed" });
-      } else if (event.status === "starting") {
-        this.setReplication({ status: "starting" });
-      } else if (event.status === "started") {
-        if (replication.status !== "offline" && replication.status !== "online") {
-          this.setReplication({ status: "starting" });
-        }
-      } else if (event.status === "connected") {
-        this.setReplication(this.onlineConnection(event.tick));
-      } else if (event.status === "tick") {
-        if (replication.status !== "offline")
-          this.setReplication(this.onlineConnection(event.tick));
-      } else if (event.status === "idle") {
-        this.setReplication(this.onlineConnection(event.tick));
-      }
-      this.acceptedRemoteSettlementEvents.add(event);
-    }
-    this.devtools.emit(event);
-    return true;
-  }
-
-  // A frame from a stale leader must not move the connection state or deliver settlements.
-  private admitRemoteLeader(event: EmbeddedRemoteEvent): boolean {
-    if (event.leaderFence === undefined) return !this.remoteLeaderFramed;
-    if (!LEADER_FENCE.test(event.leaderFence) || leaderEpoch(event.incarnation) === undefined) {
-      return false;
-    }
-    if (this.remoteLeaderFence !== undefined) {
-      const comparison = compareLeaderFence(event.leaderFence, this.remoteLeaderFence);
-      if (comparison < 0) return false;
-      if (comparison === 0 && event.incarnation !== this.remoteIncarnation) return false;
-      if (comparison > 0) {
-        this.remoteIncarnation = undefined;
-        this.remoteGeneration = -1;
-        this.remoteSequence = -1;
-      }
-    }
-    this.remoteLeaderFence = event.leaderFence;
-    this.remoteLeaderFramed = true;
-    return true;
-  }
-
-  private updateLocalConnection(event: Extract<DiagnosticEvent, { type: "runtime" }>): void {
-    if (event.degradation === "temporary-storage") {
-      this.persistence = "temporary";
-      if (this.connection.value.local.status === "ready") {
-        this.setLocal({ persistence: "temporary", status: "ready" });
-      }
-      return;
-    }
-    if (event.degradation === "failed") {
-      const error = connectionError(
-        event.error ?? "The embedded runtime failed.",
-        "EMBEDDED_RUNTIME",
-      );
-      this.setLocal({ error, status: "failed" });
-      this.blockReplication(error);
-      return;
-    }
-    if (event.phase === "ready") {
-      this.setLocal({ persistence: this.persistence, status: "ready" });
-    }
-  }
-
-  private onlineConnection(
-    tick: EmbeddedRemoteEvent["tick"],
-  ): Extract<EmbeddedReplicationConnectionState, { status: "online" }> {
-    if (remotePendingIsEmpty(tick?.pending)) return { status: "online", sync: "idle" };
-    if (tick?.pending !== undefined) return { status: "online", sync: "pending" };
-    const replication = this.connection.value.replication;
-    return replication.status === "online" ? replication : { status: "online", sync: "pending" };
+    if (this.cell.value.replication.status !== "starting") return;
+    this.apply({ replication: { error, status: "blocked" } });
   }
 
   private async runner(): Promise<Runner> {
@@ -1388,8 +1152,8 @@ export class EmbeddedClient {
       const changed = new Promise<void>((resolve) => {
         wake = resolve;
       });
-      const unsubscribe = runner.events?.subscribe((event) => {
-        if (event.type === "data" && event.source === "remote") wake?.();
+      const unsubscribe = runner.changes.subscribe((_, source) => {
+        if (source === "remote") wake?.();
       });
       try {
         const route = await runner.route(name, args, kind);
@@ -1408,7 +1172,7 @@ export class EmbeddedClient {
           if (timer !== undefined) clearTimeout(timer);
         });
       } finally {
-        unsubscribe?.();
+        unsubscribe();
       }
     }
   }
@@ -1437,7 +1201,7 @@ export class EmbeddedClient {
       logger: false,
       unsavedChangesWarning: false,
     });
-    if (this.auth.fetchToken) client.setAuth(this.auth.fetchToken);
+    if (this.authState.fetchToken) client.setAuth(this.authState.fetchToken);
     this.hostedClient = client;
     return client;
   }
@@ -1460,13 +1224,13 @@ export class EmbeddedClient {
       const accepted = await runner.remote?.identity.read();
       if (!accepted) return false;
       if (generation !== this.authGeneration) return false;
-      this.auth.identity = accepted.identity;
+      this.authState.identity = accepted.identity;
       this.acceptedAuthGeneration = generation;
-      this.auth.onChange?.(accepted.identity !== null);
+      this.authState.onChange?.(accepted.identity !== null);
       return true;
     } catch {
       if (generation !== this.authGeneration) return false;
-      this.auth.onChange?.(this.auth.identity !== null);
+      this.authState.onChange?.(this.authState.identity !== null);
       return false;
     }
   }
@@ -1479,27 +1243,15 @@ export class EmbeddedClient {
 
   private async currentAuth(): Promise<UserIdentity | null> {
     await this.identityReady;
-    return this.auth.identity;
+    return this.authState.identity;
   }
 
   private async readCachedIdentity(runner: Runner, generation: number): Promise<void> {
     const accepted = await runner.identity.read();
     if (!accepted || generation !== this.authGeneration) return;
-    this.auth.identity = accepted.identity;
-    this.auth.onChange?.(accepted.identity !== null);
+    this.authState.identity = accepted.identity;
+    this.authState.onChange?.(accepted.identity !== null);
   }
-}
-
-const LEADER_FENCE = /^(0|[1-9][0-9]*)$/;
-
-function compareLeaderFence(left: string, right: string): -1 | 0 | 1 {
-  if (left.length !== right.length) return left.length < right.length ? -1 : 1;
-  if (left === right) return 0;
-  return left < right ? -1 : 1;
-}
-
-function leaderEpoch(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 && !/\s/.test(value) ? value : undefined;
 }
 
 /** @internal */
@@ -1547,27 +1299,6 @@ class HostedTransportError extends Error {
     super(`Hosted transport failed: ${errorMessage(cause)}`, { cause });
     this.name = "ConvexEmbeddedHostedTransportError";
   }
-}
-
-function remoteTickEvent(tick: RemoteTick): EmbeddedRemoteEvent {
-  const status =
-    tick.pullDiagnostics > 0
-      ? "error"
-      : tick.connected === false
-        ? "offline"
-        : remotePendingIsEmpty(tick.pending)
-          ? "idle"
-          : tick.connected === true
-            ? "connected"
-            : "tick";
-  return {
-    at: getTimerTime(),
-    attempt: 0,
-    ...(status === "error" ? { error: tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR } : {}),
-    status,
-    tick: diagnostic(tick),
-    type: "remote",
-  };
 }
 
 function frozen(args: Record<string, Value> | undefined): Record<string, Value | undefined> {
@@ -1676,62 +1407,4 @@ function debugSize(value: unknown): number {
   } catch {
     return String(value).length;
   }
-}
-
-function connectionError(
-  error: unknown,
-  fallback: EmbeddedConnectionErrorCode,
-  prefix?: string,
-): EmbeddedConnectionError {
-  const message = prefix === undefined ? errorMessage(error) : `${prefix}: ${errorMessage(error)}`;
-  return Object.freeze({ code: connectionErrorCode(error) ?? fallback, message });
-}
-
-function narrowerCode(value: string | undefined): EmbeddedConnectionErrorCode | undefined {
-  return EMBEDDED_NARROWER_CONNECTION_ERROR_CODES.find((code) => code === value);
-}
-
-function connectionErrorCode(error: unknown): EmbeddedConnectionErrorCode | undefined {
-  if (error instanceof EmbeddedError) {
-    const code = narrowerCode(error.code);
-    if (code !== undefined) return code;
-  }
-  const message = errorMessage(error);
-  return narrowerCode(
-    /\[convex-embedded:(EMBEDDED_[A-Z_]+)\]/.exec(message)?.[1] ??
-      /^(EMBEDDED_[A-Z_]+): /.exec(message)?.[1],
-  );
-}
-
-function operationEvent(
-  operation: DevtoolsOperation,
-  phase: EmbeddedOperationEvent["phase"],
-  at: number,
-): EmbeddedOperationEvent {
-  return {
-    args: operation.args,
-    at,
-    durationMs: operation.durationMs,
-    error: operation.error,
-    id: operation.id,
-    kind: operation.kind,
-    name: operation.name,
-    phase,
-    result: operation.result,
-    resultSize: operation.resultSize,
-    status: operation.status,
-    timing: operation.timing,
-    type: "operation",
-  };
-}
-
-function spanEvent(
-  id: string,
-  name: string,
-  phase: EmbeddedSpanEvent["phase"],
-  at: number,
-  durationMs?: number,
-  error?: string,
-): EmbeddedSpanEvent {
-  return { at, durationMs, error, id, name, phase, type: "span" };
 }

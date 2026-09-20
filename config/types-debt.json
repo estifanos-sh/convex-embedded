@@ -254,7 +254,7 @@
     "as": 2
   },
   "packages/embedded/tests/browser/runtime.ts": {
-    "nonNull": 19,
+    "nonNull": 12,
     "asUnknown": 6,
     "as": 25
   },
@@ -329,8 +329,7 @@
     "as": 3
   },
   "packages/embedded/tests/runtime/connect.ts": {
-    "asUnknown": 2,
-    "as": 5
+    "as": 2
   },
   "packages/embedded/tests/runtime/embedded.ts": {
     "as": 3
@@ -401,7 +400,7 @@
     "nonNull": 3,
     "asNever": 1,
     "asUnknown": 2,
-    "as": 9
+    "as": 7
   },
   "packages/embedded/tests/testkit/browser/context.ts": {
     "as": 2

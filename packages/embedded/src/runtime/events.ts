@@ -1,21 +1,8 @@
-export type EmbeddedOperationKind = "query" | "mutation" | "action" | "upload" | "devtools";
+type EmbeddedOperationKind = "query" | "mutation" | "action" | "upload" | "devtools";
 
-export type EmbeddedOperationPhase = "start" | "finish";
+type EmbeddedOperationPhase = "start" | "finish";
 
-export type EmbeddedSpanPhase = "start" | "finish";
-
-export interface EmbeddedMutationTiming {
-  argsEncodeMs: number;
-  batchMs: number;
-  beginMs: number;
-  commitMs: number;
-  handlerMs: number;
-  mutationId: boolean;
-  notifyMs: number;
-  prepareMs: number;
-  resultEncodeMs: number;
-  totalMs: number;
-}
+type EmbeddedSpanPhase = "start" | "finish";
 
 export type EmbeddedRemoteStatus =
   | "starting"
@@ -45,13 +32,13 @@ export type EmbeddedRuntimeDegradation =
   | "corrupt"
   | "failed";
 
-export interface EmbeddedDataWrite {
+interface EmbeddedDataWrite {
   id: string;
   row: Record<string, unknown>;
   table: string;
 }
 
-export interface EmbeddedDataDelete {
+interface EmbeddedDataDelete {
   id: string;
   table: string;
 }
@@ -68,7 +55,6 @@ export interface EmbeddedOperationEvent {
   result?: unknown;
   resultSize?: number;
   status: "pending" | "success" | "error";
-  timing?: EmbeddedMutationTiming;
   type: "operation";
 }
 

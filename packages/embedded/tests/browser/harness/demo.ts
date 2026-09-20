@@ -40,14 +40,13 @@ const contentTypes: Record<string, string> = {
   ".woff2": "font/woff2",
 };
 
-/** One terminal settlement as the demo's own client reported it. */
+/** One terminal settlement as the demo's own client traced it on a `remote.tick` span. */
 export interface DemoSettlement {
   code?: string;
   functionName: string;
   /** Milliseconds between dispatching the push and observing its verdict. */
   hostedMs?: number;
   outcome: "applied" | "conflict" | "rejected";
-  retainedRevisions?: Array<{ id: string; revId: string; table: string }>;
 }
 
 /**
@@ -252,21 +251,43 @@ export async function openDemoPage(context: BrowserContext, host: DemoHost): Pro
       const client = (
         globalThis as unknown as {
           __convexEmbeddedDemoClient?: {
-            connectionState(): {
-              local: { error?: { message: string }; status: string };
-              replication: { error?: { message: string }; status: string };
+            connection: {
+              get(): {
+                local: { error?: { message: string }; status: string };
+                replication: { error?: { message: string }; status: string };
+              };
+              subscribe(callback: (state: unknown) => void): () => void;
             };
-            subscribeToConnectionState(callback: (state: unknown) => void): () => void;
-            subscribeToMutationSettlements(callback: (settlement: unknown) => void): () => void;
+            trace: {
+              subscribe(
+                callback: (span: {
+                  end?: number;
+                  events: Array<{ attributes?: Record<string, unknown>; name: string }>;
+                  name: string;
+                }) => void,
+              ): () => void;
+            };
           };
         }
       ).__convexEmbeddedDemoClient;
       if (!client || seen.has(client)) return;
       seen.add(client);
       probe.clients += 1;
-      client.subscribeToMutationSettlements((settlement) => probe.settlements.push(settlement));
+      client.trace.subscribe((span) => {
+        if (span.name !== "remote.tick" || span.end === undefined) return;
+        for (const event of span.events) {
+          if (event.name !== "settled") continue;
+          const attributes = event.attributes ?? {};
+          probe.settlements.push({
+            code: attributes.code,
+            functionName: attributes.function,
+            hostedMs: attributes.hosted_ms,
+            outcome: attributes.outcome,
+          });
+        }
+      });
       const observeConnection = (): void => {
-        const state = client.connectionState();
+        const state = client.connection.get();
         if (probe.local.at(-1) !== state.local.status) probe.local.push(state.local.status);
         if (probe.replication.at(-1) !== state.replication.status) {
           probe.replication.push(state.replication.status);
@@ -274,7 +295,7 @@ export async function openDemoPage(context: BrowserContext, host: DemoHost): Pro
         const failure = state.local.error?.message ?? state.replication.error?.message;
         if (failure !== undefined && !probe.errors.includes(failure)) probe.errors.push(failure);
       };
-      client.subscribeToConnectionState(observeConnection);
+      client.connection.subscribe(observeConnection);
       observeConnection();
     };
     setInterval(attach, 10);
@@ -310,9 +331,9 @@ export async function waitForDemoReady(page: Page): Promise<void> {
     () =>
       (
         globalThis as unknown as {
-          __convexEmbeddedDemoClient?: { connectionState(): { local: { status: string } } };
+          __convexEmbeddedDemoClient?: { connection: { get(): { local: { status: string } } } };
         }
-      ).__convexEmbeddedDemoClient?.connectionState().local.status === "ready",
+      ).__convexEmbeddedDemoClient?.connection.get().local.status === "ready",
     null,
     { timeout: 90_000 },
   );
@@ -329,9 +350,9 @@ async function readDemoConnectionState(page: Page): Promise<unknown> {
     () =>
       (
         globalThis as unknown as {
-          __convexEmbeddedDemoClient?: { connectionState(): unknown };
+          __convexEmbeddedDemoClient?: { connection: { get(): unknown } };
         }
-      ).__convexEmbeddedDemoClient?.connectionState() ?? null,
+      ).__convexEmbeddedDemoClient?.connection.get() ?? null,
   );
 }
 

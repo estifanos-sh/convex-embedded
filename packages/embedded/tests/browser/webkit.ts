@@ -19,7 +19,7 @@ interface ConnectionState {
 
 interface SmokeClient {
   close(): Promise<void>;
-  connectionState(): ConnectionState;
+  connection: { get(): ConnectionState };
   mutation(
     name: typeof createDocument,
     args: { slug?: string; title?: string; updatedAt?: number },
@@ -29,7 +29,7 @@ interface SmokeClient {
     name: ReturnType<typeof makeFunctionReference>,
     args: Record<string, unknown>,
   ): Promise<unknown>;
-  watchQuery(
+  watch(
     name: ReturnType<typeof makeFunctionReference>,
     args: Record<string, unknown>,
   ): { onUpdate(callback: () => void): () => void };
@@ -65,7 +65,7 @@ function isolate(label: string): void {
 
 async function settle(client: SmokeClient): Promise<ConnectionState> {
   const deadline = getTimerTime() + 20_000;
-  let state = client.connectionState();
+  let state = client.connection.get();
   while (
     getTimerTime() < deadline &&
     (state.local.status === "starting" ||
@@ -73,7 +73,7 @@ async function settle(client: SmokeClient): Promise<ConnectionState> {
       (state.replication.status === "online" && state.replication.sync === "pending"))
   ) {
     await new Promise((resolve) => setTimeout(resolve, 50));
-    state = client.connectionState();
+    state = client.connection.get();
   }
   return state;
 }
@@ -140,7 +140,7 @@ describe("webkit runtime smoke", () => {
       await convex.open();
 
       const args = { limit: 1, prefix: marker };
-      const stop = convex.watchQuery(listDocuments, args).onUpdate(() => undefined);
+      const stop = convex.watch(listDocuments, args).onUpdate(() => undefined);
 
       const startedAt = getTimerTime();
       let count = 0;

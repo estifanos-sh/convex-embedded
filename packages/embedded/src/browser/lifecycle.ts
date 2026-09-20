@@ -2,6 +2,7 @@ import type { UserIdentity } from "convex/server";
 
 import { EmbeddedClosedError, EmbeddedError } from "../lib/error";
 import type { DiagnosticEventListener, EmbeddedRemoteEvent } from "../runtime/events";
+import { createTrace } from "../runtime/trace";
 import type { FunctionReference } from "../runtime/functions";
 import type {
   Runner,
@@ -141,6 +142,10 @@ export class BrowserLifecycleRunner implements Runner {
     subscribe: (listener: DiagnosticEventListener): StopOnUpdate =>
       subscribe(this.listeners, listener),
   };
+
+  readonly trace = createTrace("page");
+
+  readonly changes = { subscribe: (): StopOnUpdate => () => undefined };
 
   readonly settlements = {
     subscribe: (

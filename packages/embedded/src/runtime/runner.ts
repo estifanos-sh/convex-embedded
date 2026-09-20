@@ -1,19 +1,17 @@
 import type { UserIdentity } from "convex/server";
 import type {
   RemoteIdentity,
-  RemoteMutationSettlement,
   RuntimeStorageWriter,
   ScheduledFunctionKind,
   StoreSchema,
 } from "../storage/types";
-import { getTimerTime } from "../lib/time";
 import { callSafely } from "./call";
 import { Change } from "./change";
 import { checkObject } from "./codec";
 import { namespaceStore, ROOT_INSTANCE } from "./components";
-import { createCore, type CoreOptions } from "./core";
+import type { ConnectionFrame } from "./connection";
+import { changeSpan, createCore, type CommitSource, type CoreOptions } from "./core";
 import { createDevtools, type RunnerDevtoolsRequest } from "./devtools";
-import type { DiagnosticEventListener, EmbeddedRemoteEvent } from "./events";
 import { authService, createQueryExecutor, type RunOptions } from "./execute";
 import {
   openNativeFieldBackend,
@@ -40,8 +38,10 @@ import {
 } from "./registry";
 import { createSchedulerPump, createSchedulerService, type SchedulerPump } from "./scheduler";
 import type { RuntimeCalls } from "./service";
+import type { Trace } from "./trace";
 import {
   createWatch,
+  type ChangeListener,
   type OnUpdateCallback,
   type OnUpdateErrorCallback,
   type StopOnUpdate,
@@ -64,7 +64,7 @@ export type {
   WatchUpdateInfo,
 } from "./watch";
 
-export type { RunMutationOptions, RunMutationTiming } from "./mutation";
+export type { RunMutationOptions } from "./mutation";
 // fallow-ignore-next-line unused-type -- public runtime source surface
 export type { RunMutationPushCall } from "./mutation";
 
@@ -131,8 +131,13 @@ export interface Runner {
     open: OpenMergeFieldBackend;
     settled(rejected: boolean): void;
   };
-  invalidate(changedTables: string[], source: "local" | "remote"): void;
+  invalidate(changedTables: string[], source: CommitSource): void;
   rerun(keys: string[]): void;
+  readonly trace: Trace;
+  /** Every change that reached the store, with its source; local mechanics, never public. */
+  readonly changes: { subscribe(listener: ChangeListener): StopOnUpdate };
+  /** Connection frames a runtime produces elsewhere, such as a worker's replication loop. */
+  readonly connection?: { subscribe(listener: (frame: ConnectionFrame) => void): StopOnUpdate };
   readonly remote?: {
     readonly identity: {
       read(): Promise<RemoteIdentity | undefined>;
@@ -143,15 +148,6 @@ export interface Runner {
     readonly wake?: {
       subscribe(listener: () => void): StopOnUpdate;
     };
-  };
-  readonly events?: { subscribe(listener: DiagnosticEventListener): StopOnUpdate };
-  readonly settlements?: {
-    subscribe(
-      listener: (
-        event: EmbeddedRemoteEvent,
-        settlements: readonly RemoteMutationSettlement[],
-      ) => void,
-    ): StopOnUpdate;
   };
   watch(
     ref: FunctionReference,
@@ -290,17 +286,10 @@ export function createRunner(
   if (!core.remoteEnabled && core.mode !== "setup") pump = createSchedulerPump(core, calls);
   pump.wake(0);
 
-  const invalidate = (changedTables: string[], source: "local" | "remote"): void => {
+  const invalidate = (changedTables: string[], source: CommitSource): void => {
     if (!changedTables.length) return;
-    core.emit({
-      at: getTimerTime(),
-      changedTables,
-      deletes: [],
-      source,
-      type: "data",
-      docWrites: [],
-    });
-    watch.invalidate(Change.wholesale(changedTables));
+    changeSpan(core.trace, source, changedTables);
+    watch.invalidate(Change.wholesale(changedTables), source);
   };
 
   const nativeField = store.nativeField;
@@ -311,14 +300,13 @@ export function createRunner(
             {
               ...nativeField,
               mergeFieldAuthorExecute: (request, plan) =>
-                core.span(
-                  "storage.author",
-                  async () => await nativeField.mergeFieldAuthorExecute(request, plan),
+                core.trace.span("storage.author", {}, async () =>
+                  nativeField.mergeFieldAuthorExecute(request, plan),
                 ),
             },
             address,
             apply,
-            core.events.subscribe,
+            watch.subscribe,
             (listener) => {
               settlementListeners.add(listener);
               return () => settlementListeners.delete(listener);
@@ -406,12 +394,15 @@ export function createRunner(
       return action(ref, checkObject(args), core.scope, options);
     },
     async upload(url, blob) {
-      return core.span("runtime.upload", async () =>
-        createStorageService(core, "writer")._handleUpload(url, blob),
-      );
+      const stored = await createStorageService(core, "writer")._handleUpload(url, blob);
+      watch.invalidate(Change.wholesale(STORAGE_TABLES));
+      return stored;
     },
     async devtools(request) {
-      const inspect = () => core.span("runtime.devtools", () => devtools.handle(request));
+      const inspect = () =>
+        core.trace.span("runtime.devtools", { request: request.kind }, () =>
+          devtools.handle(request),
+        );
       return request.kind === "patchDocument" ||
         request.kind === "deleteDocument" ||
         request.kind === "clearData"
@@ -445,7 +436,10 @@ export function createRunner(
         },
       },
     },
-    events: core.events,
+    trace: core.trace,
+    changes: { subscribe: watch.subscribe },
     watch: watch.open,
   };
 }
+
+const STORAGE_TABLES = ["_storage", "_pending_uploads", "_id_mappings"];

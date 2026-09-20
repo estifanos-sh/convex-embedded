@@ -75,7 +75,7 @@ export async function installBrowserScalePage(
         }
         throw new Error(`Timed out waiting for ${label}`);
       };
-      const watch = client.watchQuery("documents:read", { limit: queryLimit });
+      const watch = client.watch("documents:read", { limit: queryLimit });
       const stop = watch.onUpdate(() => {
         updateCount += 1;
         refreshTitles();
@@ -305,7 +305,7 @@ export async function installBrowserBenchPage(
         return rows.filter((row) => row.title.startsWith(prefix));
       };
       const startWatch = async () => {
-        const watch = client.watchQuery("documents:read", { limit: queryLimit });
+        const watch = client.watch("documents:read", { limit: queryLimit });
         const stop = watch.onUpdate(() => undefined);
         watchers.push(stop);
         await waitFor(() => {

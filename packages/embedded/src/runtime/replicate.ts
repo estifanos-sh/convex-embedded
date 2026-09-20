@@ -1,9 +1,14 @@
 import { errorMessage } from "../lib/error";
 import { getTimerTime } from "../lib/time";
 import { consumeRemoteTick, remotePendingIsEmpty, REMOTE_PULL_DIAGNOSTIC_ERROR } from "./rev";
-import type { DiagnosticEvent, EmbeddedRemoteEvent } from "./events";
+import {
+  connectionError,
+  type ConnectionFrame,
+  type EmbeddedReplicationConnectionState,
+} from "./connection";
 import type { Runner } from "./runner";
-import type { RemoteMutationSettlement, RemoteSurface, RemoteTick } from "../storage/types";
+import type { Attributes, Live } from "./trace";
+import type { RemoteSurface, RemoteTick } from "../storage/types";
 
 export const REMOTE_REPLICATE_ERROR_DELAY_MS = 5_000;
 export const REMOTE_REPLICATE_ERROR_MAX_DELAY_MS = 60_000;
@@ -18,21 +23,22 @@ export interface RemoteLoopOptions {
 export interface RemoteLoopControl {
   stop: () => void;
   wake: (immediate?: boolean) => void;
+  /** Consumes a tick the remote surface delivered outside the pull loop. */
+  tick: (tick: RemoteTick) => void;
 }
 
 export function startRemoteLoop(
   remote: RemoteSurface,
   runner: Runner,
   ensureIdentity: () => Promise<void>,
-  emit: (event: DiagnosticEvent, tick?: RemoteTick) => void,
-  publishSettlements?: (settlements: readonly RemoteMutationSettlement[]) => void,
+  connection: (frame: ConnectionFrame, tick?: RemoteTick) => void,
   options?: RemoteLoopOptions,
 ): RemoteLoopControl {
+  const trace = runner.trace;
   let stopped = false;
   let running = false;
   let wakePending = false;
   let wakeCount = 0;
-  let localProgressWakeCount = 0;
   let localProgressPending = true;
   let nextAllowedRunAt = 0;
   let immediateRetry = false;
@@ -40,10 +46,44 @@ export function startRemoteLoop(
   let microtaskPending = false;
   let attempt = 0;
   let consecutiveErrors = 0;
-  let pullDiagnostic: string | undefined;
-  let pullStartedAt = 0;
+  let pullError: EmbeddedReplicationConnectionState | undefined;
+  let replication: EmbeddedReplicationConnectionState = { status: "starting" };
   const paused = () => options?.paused?.() === true;
   const stale = () => options?.fresh?.() === false;
+  const frame = (next: EmbeddedReplicationConnectionState, tick?: RemoteTick): void => {
+    replication = next;
+    connection({ replication: next }, tick);
+  };
+  const online = (tick: RemoteTick): EmbeddedReplicationConnectionState => {
+    if (remotePendingIsEmpty(tick.pending)) return { status: "online", sync: "idle" };
+    if (tick.pending !== undefined) return { status: "online", sync: "pending" };
+    return replication.status === "online" ? replication : { status: "online", sync: "pending" };
+  };
+  const failed = (error: unknown): EmbeddedReplicationConnectionState =>
+    errorMessage(error).includes("remote command channel closed") && pullError
+      ? pullError
+      : { status: "error", error: connectionError(error, "EMBEDDED_REPLICATION") };
+  // The pull error sticks until a snapshot applies; every tick in between reports it.
+  const settle = (tick: RemoteTick, live: Live): void => {
+    if (tick.pullSnapshots > 0) pullError = undefined;
+    if (tick.pullDiagnostics > 0) {
+      const error = tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR;
+      live.set({ error });
+      pullError = { status: "error", error: connectionError(error, "EMBEDDED_REPLICATION") };
+    }
+    consumeRemoteTick(tick, runner);
+    if (pullError) frame(pullError, tick);
+    else if (tick.connected === false) frame({ status: "offline" }, tick);
+    else if (
+      tick.connected === true ||
+      remotePendingIsEmpty(tick.pending) ||
+      replication.status !== "offline"
+    ) {
+      frame(online(tick), tick);
+    } else {
+      connection({}, tick);
+    }
+  };
   const schedule = (delay: number) => {
     if (stopped || paused()) return;
     if (timer !== undefined) {
@@ -61,27 +101,9 @@ export function startRemoteLoop(
     }
     timer = setTimeout(run, delay);
   };
-  const emitRemote = (event: EmbeddedRemoteEvent, tick?: RemoteTick): void => {
-    const requestedWakes = wakeCount;
-    const localWakes = localProgressWakeCount;
-    wakeCount = 0;
-    localProgressWakeCount = 0;
-    emit(
-      {
-        ...event,
-        ...(tick === undefined ? {} : { durationMs: getTimerTime() - pullStartedAt }),
-        ...(requestedWakes === 0 ? {} : { wakeCount: requestedWakes }),
-        ...(localWakes === 0 ? {} : { localProgressWakeCount: localWakes }),
-      },
-      tick,
-    );
-  };
   const wake = (localProgress = false) => {
     wakeCount++;
-    if (localProgress) {
-      localProgressWakeCount++;
-      localProgressPending = true;
-    }
+    if (localProgress) localProgressPending = true;
     if (stopped || paused()) return;
     if (running) {
       wakePending = true;
@@ -104,10 +126,15 @@ export function startRemoteLoop(
     wake();
   };
   scope.write = scheduledScopeWrite;
-  const unsubscribeEvents = runner.events?.subscribe((event) => {
-    if (event.type === "data" && event.source === "local") wake(true);
+  const unsubscribeChanges = runner.changes.subscribe((_, source) => {
+    if (source === "local") wake(true);
   });
   const unsubscribeRemoteWake = runner.remote?.wake?.subscribe(wake);
+  const backoff = (): number =>
+    Math.min(
+      REMOTE_REPLICATE_ERROR_DELAY_MS * 2 ** (consecutiveErrors - 1),
+      REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
+    );
   const run = () => {
     if (stopped || running || paused()) return;
     if (timer !== undefined) {
@@ -121,143 +148,64 @@ export function startRemoteLoop(
     attempt += 1;
     options?.lifecycle?.active();
     let nextDelay: number | undefined;
-    pullStartedAt = getTimerTime();
+    const requestedWakes = wakeCount;
+    wakeCount = 0;
+    const live = trace.open("remote.tick", { attempt, wake_count: requestedWakes });
     void ensureIdentity()
       .then(() => remote.pull(localProgress))
       .then((tick) => {
         if (stale()) return;
         immediateRetry = false;
-        if (tick.pullSnapshots > 0) pullDiagnostic = undefined;
-        if (tick.pullDiagnostics > 0) {
-          pullDiagnostic = tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR;
-        }
-        if (!stopped) {
-          consumeRemoteTick(tick, runner, emit);
-        }
-        const publish = () => {
-          if (!stopped) publishSettlements?.(tick.settlements);
-        };
+        live.set(tickAttributes(tick));
+        tickEvents(tick, live);
+        if (!stopped) settle(tick, live);
         const delay = wakePending ? 0 : undefined;
-        if (pullDiagnostic) {
+        if (pullError) {
           if (localProgress) localProgressPending = true;
           consecutiveErrors += 1;
-          const retryDelay = Math.min(
-            REMOTE_REPLICATE_ERROR_DELAY_MS * 2 ** (consecutiveErrors - 1),
-            REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
-          );
+          const retryDelay = backoff();
           nextAllowedRunAt = getTimerTime() + retryDelay;
-          emitRemote(
-            {
-              at: getTimerTime(),
-              attempt,
-              error: pullDiagnostic,
-              nextRunAt: nextAllowedRunAt,
-              status: "error",
-              tick: diagnostic(tick),
-              type: "remote",
-            },
-            tick,
-          );
-          publish();
+          live.set({ next_run_at: nextAllowedRunAt });
           nextDelay = retryDelay;
           return;
         }
         nextAllowedRunAt = 0;
         consecutiveErrors = 0;
-        if (tick.connected === false) {
-          if (localProgress) localProgressPending = true;
-          emitRemote(
-            {
-              at: getTimerTime(),
-              attempt,
-              status: "offline",
-              tick: diagnostic(tick),
-              type: "remote",
-            },
-            tick,
-          );
-          publish();
-          nextDelay = delay;
-          return;
+        if (tick.connected === false && localProgress) localProgressPending = true;
+        if (tick.connected === undefined && delay !== undefined) {
+          live.set({ next_run_at: getTimerTime() + delay });
         }
-        if (tick.connected === true) {
-          emitRemote(
-            {
-              at: getTimerTime(),
-              attempt,
-              status: remotePendingIsEmpty(tick.pending) ? "idle" : "connected",
-              tick: diagnostic(tick),
-              type: "remote",
-            },
-            tick,
-          );
-          publish();
-          nextDelay = delay;
-          return;
-        }
-        emitRemote(
-          {
-            at: getTimerTime(),
-            attempt,
-            ...(delay === undefined ? {} : { nextRunAt: getTimerTime() + delay }),
-            status: remotePendingIsEmpty(tick.pending) ? "idle" : "tick",
-            tick: diagnostic(tick),
-            type: "remote",
-          },
-          tick,
-        );
-        publish();
         nextDelay = delay;
       })
-      .catch(async (error: unknown) => {
+      .catch((error: unknown) => {
         if (stale()) return;
         if (localProgress) localProgressPending = true;
-        let failure = error;
-        if (options?.terminal?.(failure) === true) {
+        if (options?.terminal?.(error) === true) {
           stopped = true;
-          emitRemote({
-            at: getTimerTime(),
-            attempt,
-            error: errorMessage(failure),
-            status: "error",
-            type: "remote",
-          });
+          frame(failed(error));
+          trace.close(live, error);
           return;
         }
         if (paused()) {
           immediateRetry = false;
           nextAllowedRunAt = 0;
           consecutiveErrors = 0;
-          emitRemote({
-            at: getTimerTime(),
-            attempt,
-            error: errorMessage(failure),
-            status: "offline",
-            type: "remote",
-          });
+          frame({ status: "offline" });
+          trace.close(live, error);
           return;
         }
         const retryImmediately = immediateRetry;
         immediateRetry = false;
         consecutiveErrors += 1;
-        const delay = retryImmediately
-          ? 0
-          : Math.min(
-              REMOTE_REPLICATE_ERROR_DELAY_MS * 2 ** (consecutiveErrors - 1),
-              REMOTE_REPLICATE_ERROR_MAX_DELAY_MS,
-            );
+        const delay = retryImmediately ? 0 : backoff();
         nextAllowedRunAt = getTimerTime() + delay;
-        emitRemote({
-          at: getTimerTime(),
-          attempt,
-          error: errorMessage(failure),
-          nextRunAt: getTimerTime() + delay,
-          status: "error",
-          type: "remote",
-        });
+        live.set({ next_run_at: nextAllowedRunAt });
+        frame(failed(error));
+        trace.close(live, error);
         nextDelay = delay;
       })
       .finally(() => {
+        trace.close(live);
         running = false;
         options?.lifecycle?.settled();
         if (paused()) return;
@@ -268,22 +216,79 @@ export function startRemoteLoop(
         }
       });
   };
-  emit({ at: getTimerTime(), attempt, status: "started", type: "remote" });
+  frame({ status: "starting" });
   queueMicrotask(run);
   return {
     stop: () => {
       stopped = true;
       if (timer !== undefined) clearTimeout(timer);
       if (scope.write === scheduledScopeWrite) scope.write = scopeWrite;
-      unsubscribeEvents?.();
+      unsubscribeChanges();
       unsubscribeRemoteWake?.();
-      emit({ at: getTimerTime(), attempt, status: "closed", type: "remote" });
+      frame({ status: "closed" });
     },
     wake: wakeNow,
+    tick: (tick) => {
+      if (stopped) return;
+      const live = trace.open("remote.tick", tickAttributes(tick));
+      tickEvents(tick, live);
+      settle(tick, live);
+      trace.close(live);
+    },
   };
 }
 
-export function diagnostic(tick: RemoteTick): NonNullable<EmbeddedRemoteEvent["tick"]> {
-  const { settlements: _settlements, ...rest } = tick;
-  return { ...rest, retainedRevisions: rest.retainedRevisions.length };
+function tickAttributes(tick: RemoteTick): Attributes {
+  return {
+    "pull.attempted": tick.pullAttempted,
+    "pull.changes": tick.pullChangesApplied,
+    "pull.snapshots": tick.pullSnapshots,
+    "pull.diagnostics": tick.pullDiagnostics,
+    "push.attempted": tick.pushAttempted,
+    "push.accepted": tick.pushAccepted,
+    "push.conflicts": tick.pushConflicts,
+    "push.rebases": tick.pushRebases,
+    "push.failed": tick.pushFailed,
+    "push.error": tick.pushError,
+    rows_applied: tick.rowsApplied,
+    changed_tables: tick.changedTables,
+    received: tick.received,
+    sent: tick.sent,
+    pushed: tick.pushed,
+    retained_revisions: tick.retainedRevisions.length,
+    "store.jobs": tick.storeJobs,
+    "store.wait_ms": tick.storeWaitMs,
+    turn_ms: tick.turnMs,
+    receive_ms: tick.receiveMs,
+    settle_ms: tick.settleMs,
+    dispatch_ms: tick.dispatchMs,
+    plan_ms: tick.planMs,
+    page_write_ms: tick.pageWriteMs,
+    "hosted.wait_ms": tick.hostedWaitMs,
+    "hosted.push_ms_max": tick.pushHostedMsMax,
+    "pending.inflight": tick.pending?.inflight,
+    "pending.mutations": tick.pending?.mutations,
+    "pending.settlements": tick.pending?.settlements,
+    "pending.uploads": tick.pending?.uploads,
+    "pending.scope": tick.pending?.scope,
+    connected: tick.connected,
+    reconnected: tick.reconnected,
+  };
+}
+
+function tickEvents(tick: RemoteTick, live: Live): void {
+  for (const reroot of tick.retainedRevisions) {
+    live.event("conflict", { table: reroot.table, id: reroot.id, rev: reroot.revId });
+  }
+  for (const settlement of tick.settlements) {
+    live.event("settled", {
+      mutation: settlement.mutationId,
+      function: settlement.functionName,
+      outcome: settlement.outcome,
+      hosted_ms: settlement.hostedMs,
+      ...(settlement.outcome === "applied"
+        ? {}
+        : { code: settlement.code, cause: settlement.cause?.message }),
+    });
+  }
 }

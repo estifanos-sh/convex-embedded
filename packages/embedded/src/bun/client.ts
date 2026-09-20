@@ -2,17 +2,17 @@ import { NativeEmbeddedClient, type NativeClientOptions } from "../runtime/nativ
 import { loadBunNativeModule } from "./native";
 
 export type {
-  AuthTokenFetcher,
   ConvexLocalModules,
   ConvexModules,
   EmbeddedConnectionError,
   EmbeddedConnectionErrorCode,
   EmbeddedConnectionState,
   EmbeddedLocalConnectionState,
-  EmbeddedMutationCause,
-  EmbeddedMutationSettlement,
   EmbeddedReplicationConnectionState,
-  EmbeddedRetainedRevision,
+  EmbeddedSpan,
+  EmbeddedSpanAttributes,
+  EmbeddedSpanEvent,
+  OpenTelemetry,
   Watch,
 } from "../runtime/client";
 export type { ConvexEmbeddedSchema } from "../schema/define";

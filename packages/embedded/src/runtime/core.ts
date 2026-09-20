@@ -1,12 +1,8 @@
-import type { RuntimeStorageWriter, StoreSchema } from "../storage/types";
+import type { CommitResult, RuntimeStorageWriter, StoreSchema } from "../storage/types";
 import type { RunnerMode } from "../storage/candidate";
-import { errorMessage } from "../lib/error";
 import { withEntropy } from "../lib/entropy";
-import { getElapsedTime, getTimerTime } from "../lib/time";
 import type { MergeFieldsByTable } from "./cache";
-import { callSafely } from "./call";
 import { invalidationKey } from "./components";
-import type { DiagnosticEvent, DiagnosticEventListener, EmbeddedSpanEvent } from "./events";
 import type { UploadUrl } from "./file";
 import {
   createFunctionRegistry,
@@ -17,14 +13,14 @@ import {
   type RuntimeFunctionManifest,
   type RuntimeScope,
 } from "./registry";
+import { createTrace, type Trace, type TraceOptions } from "./trace";
 
 export type InvalidationKey = string;
 export type Stop = () => void;
 
 export interface CoreOptions {
   deferNotify?(this: void, run: () => void): void;
-  emit?: DiagnosticEventListener;
-  hasEventListeners?(): boolean;
+  trace?: TraceOptions;
   localModules?: LocalModuleMap;
   mode?: RunnerMode;
   moduleGraphHash?: string;
@@ -59,11 +55,8 @@ export interface Core {
   readonly uploads: Map<string, UploadUrl>;
   readonly objects: Map<string, string>;
   readonly cache: CacheCounters;
-  readonly listening: boolean;
-  readonly events: { subscribe(this: void, listener: DiagnosticEventListener): Stop };
+  readonly trace: Trace;
   table(this: void, name: string): StoreSchema["tables"][number] | undefined;
-  emit(this: void, event: DiagnosticEvent): void;
-  span<T>(this: void, name: string, run: () => Promise<T>): Promise<T>;
   defer(this: void, run: () => void): void;
   queue<T>(this: void, task: () => Promise<T>): Promise<T>;
   entropy<T>(this: void, time: number, seed: string, run: () => T | Promise<T>): Promise<T>;
@@ -78,9 +71,7 @@ export function createCore(
 ): Core {
   const scope = createRootScope(modules, schema);
   const tables = new Map(schema.tables.map((table) => [table.name, table]));
-  const listeners = new Set<DiagnosticEventListener>();
   const defer = options.deferNotify ?? ((run: () => void) => run());
-  let nextSpanId = 1;
   let queued: Promise<void> | null = null;
   let entropySpan: Promise<void> | null = null;
 
@@ -108,52 +99,8 @@ export function createCore(
     uploads: new Map(),
     objects: new Map(),
     cache: { entries: new Set(), serves: 0, misses: 0, foreign: 0 },
-    get listening() {
-      return (
-        listeners.size > 0 ||
-        options.hasEventListeners?.() === true ||
-        (options.hasEventListeners === undefined && options.emit !== undefined)
-      );
-    },
-    events: {
-      subscribe(listener) {
-        listeners.add(listener);
-        return () => {
-          listeners.delete(listener);
-        };
-      },
-    },
+    trace: createTrace("runner", options.trace),
     table: (name) => tables.get(name),
-    emit(event) {
-      if (!core.listening) return;
-      callSafely(() => options.emit?.(event));
-      for (const listener of Array.from(listeners)) callSafely(() => listener(event));
-    },
-    async span(name, run) {
-      if (!core.listening) return run();
-      const id = `runner:${nextSpanId}`;
-      nextSpanId += 1;
-      const startedAt = getTimerTime();
-      core.emit({ at: startedAt, id, name, phase: "start", type: "span" });
-      const finish = (error?: unknown): void =>
-        core.emit({
-          at: getTimerTime(),
-          durationMs: getElapsedTime(startedAt),
-          ...(error === undefined ? {} : { error: errorMessage(error) }),
-          id,
-          name,
-          phase: "finish",
-          type: "span",
-        } satisfies EmbeddedSpanEvent);
-      try {
-        const result = await run();
-        finish();
-        return result;
-      } catch (error) {
-        finish(error);
-        throw error;
-      }
-    },
     defer,
     queue(task) {
       const previous = queued;
@@ -184,6 +131,31 @@ export function createCore(
     },
   };
   return core;
+}
+
+export type CommitSource = "local" | "remote" | "cache";
+
+/** Traces one store commit; the span names the tables it changed once the commit returns. */
+export function commitSpan<T extends Pick<CommitResult, "changedTables" | "commitSeq">>(
+  trace: Trace,
+  counts: { writes: number; deletes: number },
+  run: () => Promise<T>,
+): Promise<T> {
+  return trace.span("store.commit", { source: "local", ...counts }, async (live) => {
+    const commit = await run();
+    live.set({ commit_seq: commit.commitSeq, tables: commit.changedTables });
+    return commit;
+  });
+}
+
+/** Records a change that reached the store outside `commitSpan`: a remote apply, a cache serve. */
+export function changeSpan(
+  trace: Trace,
+  source: CommitSource,
+  tables: readonly string[],
+  counts: { writes?: number; deletes?: number } = {},
+): void {
+  trace.close(trace.open("store.commit", { source, tables: [...tables], ...counts }));
 }
 
 function settled<T>(task: () => Promise<T>): Promise<T> {

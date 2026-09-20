@@ -32,30 +32,28 @@ import type {
 } from "../../src/storage/binding";
 import { encodeColKeys } from "../../src/storage/keys";
 import type { OneDocWriteCommit, WriteBatch } from "../../src/storage/types";
-import type { RunMutationOptions, RunMutationTiming } from "../../src/runtime/runner";
+import type { Runner, RunMutationOptions } from "../../src/runtime/runner";
 import type { StorageArtifactModule } from "../../src/storage/artifact";
 import { freezeChecked, freezeCheckedWithEstimate, reviveDoc } from "../../src/runtime/codec";
 
-type MutationTimingPhase = Exclude<keyof RunMutationTiming, "mutationId">;
 type NativeStoreFactory = StorageArtifactModule["Store"];
 
 interface MutationTimingRecorder {
-  readonly callback?: (timing: RunMutationTiming) => void;
   means(): Partial<Record<string, number>> | undefined;
   reset(): void;
 }
 
 const mutationTimingPhases = [
-  "prepareMs",
-  "argsEncodeMs",
-  "beginMs",
-  "handlerMs",
-  "batchMs",
-  "resultEncodeMs",
-  "commitMs",
-  "notifyMs",
-  "totalMs",
-] as const satisfies readonly MutationTimingPhase[];
+  "prepare_ms",
+  "args_encode_ms",
+  "begin_ms",
+  "handler_ms",
+  "batch_ms",
+  "result_encode_ms",
+  "commit_ms",
+  "notify_ms",
+  "total_ms",
+] as const;
 
 const clientInsert = makeFunctionReference<
   "mutation",
@@ -143,27 +141,23 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
 
   benchScenario("mutation.patch", async () => {
     const harness = await createHarness({ seedRows: options.rows });
-    const phases = createMutationTimingRecorder(options.split);
+    const phases = createMutationTimingRecorder(options.split, harness.runner);
     let index = 0;
     return runtimeCase(
       harness,
       () =>
-        harness.runner.mutation(
-          runtimeBenchRevs.patch,
-          {
-            body: `patched-${index}`,
-            id: harness.ids[index++ % harness.ids.length],
-            updated: index,
-          },
-          mutationTimingOption(phases),
-        ),
+        harness.runner.mutation(runtimeBenchRevs.patch, {
+          body: `patched-${index}`,
+          id: harness.ids[index++ % harness.ids.length],
+          updated: index,
+        }),
       phases,
     );
   });
 
   benchScenario("mutation.patch.with_id", async () => {
     const harness = await createHarness({ seedRows: options.rows });
-    const phases = createMutationTimingRecorder(options.split);
+    const phases = createMutationTimingRecorder(options.split, harness.runner);
     let index = 0;
     return runtimeCase(
       harness,
@@ -176,7 +170,7 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
             id: harness.ids[id % harness.ids.length],
             updated: id,
           },
-          mutationIdTimingOption(`bench-patch:${id}`, phases),
+          mutationIdOption(`bench-patch:${id}`),
         );
       },
       phases,
@@ -185,17 +179,17 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
 
   benchScenario("mutation.rewrite_same_row", async () => {
     const harness = await createHarness({ seedRows: 1 });
-    const phases = createMutationTimingRecorder(options.split);
+    const phases = createMutationTimingRecorder(options.split, harness.runner);
     let sequence = 0;
     return runtimeCase(
       harness,
       () => {
         sequence += 1;
-        return harness.runner.mutation(
-          runtimeBenchRevs.patch,
-          { body: `rewrite-${sequence}`, id: harness.ids[0]!, updated: sequence },
-          mutationTimingOption(phases),
-        );
+        return harness.runner.mutation(runtimeBenchRevs.patch, {
+          body: `rewrite-${sequence}`,
+          id: harness.ids[0]!,
+          updated: sequence,
+        });
       },
       phases,
     );
@@ -205,16 +199,16 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
 
   benchScenario("mutation.read_your_writes", async () => {
     const harness = await createHarness({ seedRows: 0 });
-    const phases = createMutationTimingRecorder(options.split);
+    const phases = createMutationTimingRecorder(options.split, harness.runner);
     let sequence = 0;
     return runtimeCase(
       harness,
       () =>
-        harness.runner.mutation(
-          runtimeBenchRevs.readYourWrites,
-          { body: `ryw-${sequence}`, channel: harness.channel, sequence: sequence++ },
-          mutationTimingOption(phases),
-        ),
+        harness.runner.mutation(runtimeBenchRevs.readYourWrites, {
+          body: `ryw-${sequence}`,
+          channel: harness.channel,
+          sequence: sequence++,
+        }),
       phases,
     );
   });
@@ -227,23 +221,23 @@ function registerRuntimeScenarios(createHarness: HarnessFactory): void {
 function registerInsertMutations(createHarness: HarnessFactory): void {
   benchScenario("mutation.insert", async () => {
     const harness = await createHarness({ seedRows: 0 });
-    const phases = createMutationTimingRecorder(options.split);
+    const phases = createMutationTimingRecorder(options.split, harness.runner);
     let sequence = 0;
     return runtimeCase(
       harness,
       () =>
-        harness.runner.mutation(
-          runtimeBenchRevs.insert,
-          { body: `inserted-${sequence}`, channel: harness.channel, sequence: sequence++ },
-          mutationTimingOption(phases),
-        ),
+        harness.runner.mutation(runtimeBenchRevs.insert, {
+          body: `inserted-${sequence}`,
+          channel: harness.channel,
+          sequence: sequence++,
+        }),
       phases,
     );
   });
 
   benchScenario("mutation.insert.with_id", async () => {
     const harness = await createHarness({ seedRows: 0 });
-    const phases = createMutationTimingRecorder(options.split);
+    const phases = createMutationTimingRecorder(options.split, harness.runner);
     let sequence = 0;
     return runtimeCase(
       harness,
@@ -252,7 +246,7 @@ function registerInsertMutations(createHarness: HarnessFactory): void {
         return harness.runner.mutation(
           runtimeBenchRevs.insert,
           { body: `inserted-with-id-${id}`, channel: harness.channel, sequence: id },
-          mutationIdTimingOption(`bench:${id}`, phases),
+          mutationIdOption(`bench:${id}`),
         );
       },
       phases,
@@ -1158,17 +1152,19 @@ async function createClientBenchHarness(harnessOptions: RuntimeBenchHarnessOptio
   }
 }
 
-function createMutationTimingRecorder(enabled: boolean): MutationTimingRecorder {
+function createMutationTimingRecorder(enabled: boolean, runner: Runner): MutationTimingRecorder {
   if (!enabled) return { means: () => undefined, reset: () => undefined };
-  const totals = new Map<MutationTimingPhase, number>();
+  const totals = new Map<string, number>();
   let count = 0;
+  runner.trace.subscribe((span) => {
+    if (span.name !== "runner.mutation" || span.end === undefined) return;
+    count += 1;
+    for (const key of mutationTimingPhases) {
+      const value = key === "total_ms" ? span.end - span.start : Number(span.attributes[key] ?? 0);
+      totals.set(key, (totals.get(key) ?? 0) + value);
+    }
+  });
   return {
-    callback(timing) {
-      count += 1;
-      for (const key of mutationTimingPhases) {
-        totals.set(key, (totals.get(key) ?? 0) + timing[key]);
-      }
-    },
     means() {
       if (count === 0) return undefined;
       const means: Partial<Record<string, number>> = {};
@@ -1182,17 +1178,8 @@ function createMutationTimingRecorder(enabled: boolean): MutationTimingRecorder 
   };
 }
 
-function mutationTimingOption(recorder: MutationTimingRecorder): RunMutationOptions | undefined {
-  return recorder.callback ? { onTiming: recorder.callback } : undefined;
-}
-
-function mutationIdTimingOption(
-  mutationId: string,
-  recorder: MutationTimingRecorder,
-): RunMutationOptions {
-  return recorder.callback
-    ? { mutationIsFresh: true, mutationId, onTiming: recorder.callback }
-    : { mutationIsFresh: true, mutationId };
+function mutationIdOption(mutationId: string): RunMutationOptions {
+  return { mutationIsFresh: true, mutationId };
 }
 
 function createWatchTracker(expected: number): {

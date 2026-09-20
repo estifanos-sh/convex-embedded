@@ -6,7 +6,7 @@ import type {
 } from "../storage/types";
 import type { FunctionReference } from "convex/server";
 import type { Value } from "convex/values";
-import type { DiagnosticEventListener } from "./events";
+import type { Change } from "./change";
 
 import {
   bindField,
@@ -197,7 +197,7 @@ export async function openNativeFieldBackend<S>(
   store: NativeFieldSurface,
   address: MergeFieldAddress,
   apply: (update: ArrayBuffer) => Promise<void>,
-  subscribeCommitted?: (listener: DiagnosticEventListener) => () => void,
+  subscribeCommitted?: (listener: (change: Change) => void) => () => void,
   subscribeSettlements?: (listener: FieldSettlementListener) => () => void,
 ): Promise<FieldBackend<S>> {
   const manifest = await store.mergeManifestRead({
@@ -331,19 +331,10 @@ export async function openNativeFieldBackend<S>(
       });
   };
   const refreshCommitted = () => requestRefresh("committed");
-  const stopCommitted = subscribeCommitted?.((event) => {
-    if (event.type !== "data") return;
-    const rowChanged =
-      event.docWrites.some(
-        (write) => write.table === address.table && write.id === address.rowId,
-      ) ||
-      event.deletes.some(
-        (deleted) => deleted.table === address.table && deleted.id === address.rowId,
-      );
-    const remoteTableChanged =
-      event.source === "remote" && event.changedTables.includes(address.table);
-    if (!rowChanged && !remoteTableChanged) return;
-    refreshCommitted();
+  const stopCommitted = subscribeCommitted?.((change) => {
+    if (change.tables.has(address.table) || change.rows.get(address.table)?.has(address.rowId)) {
+      refreshCommitted();
+    }
   });
   const ready = () => {
     if (closed || status.lifecycle === "closed") throw new Error("Native field backend is closed");
@@ -512,7 +503,7 @@ export async function openNativeFieldBackend<S>(
 interface MergeFieldClient {
   query(reference: FunctionReference<"query">, args: Record<string, Value>): Promise<unknown>;
   mutation(reference: FunctionReference<"mutation">, args: Record<string, Value>): Promise<unknown>;
-  watchQuery(
+  watch(
     reference: FunctionReference<"query">,
     args: Record<string, Value>,
   ): { onUpdate(callback: () => void): () => void };
@@ -569,7 +560,7 @@ async function openField<
   // The capability query is the subscription that discloses this field: a query that merely
   // lists the row replicates the field as a manifest only, so the field's history flows while
   // the handle holds this watch and stops with it.
-  const release = client.watchQuery(options.capability, args).onUpdate(() => undefined);
+  const release = client.watch(options.capability, args).onUpdate(() => undefined);
   const close = backend.close;
   return {
     ...backend,
