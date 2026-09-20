@@ -1,3 +1,4 @@
+import "./globals";
 import { getTimerTime } from "../../../src/lib/time.js";
 import { devtoolsTestingDistPath } from "../../config/paths.js";
 

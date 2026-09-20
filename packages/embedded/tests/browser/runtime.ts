@@ -2,11 +2,8 @@ import { makeFunctionReference } from "convex/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { commands } from "vitest/browser";
 
-import type {
-  DiagnosticEvent as EmbeddedEvent,
-  EmbeddedOperationEvent,
-  EmbeddedRemoteEvent,
-} from "../../src/runtime/events";
+import type { EmbeddedConnectionState } from "../../src/runtime/connection";
+import type { Span } from "../../src/runtime/trace";
 import { createEmbeddedDevtoolsSource } from "../../dist/devtools/testing.mjs";
 import { defineLocal, localReferenceName } from "../../src/local/internal";
 import { getTimerTime } from "../../src/lib/time";
@@ -89,19 +86,63 @@ interface DocumentClient extends RuntimeClient {
 interface RuntimeClient {
   close(): Promise<void>;
   open(): Promise<void>;
+  readonly trace: { subscribe(listener: (span: Span) => void): () => void };
+  readonly connection: {
+    subscribe(listener: (state: EmbeddedConnectionState) => void): () => void;
+  };
+}
+
+/** A remote turn or replication transition, in the shape the assertions below read. */
+interface RemoteRecord {
+  error?: string;
+  status?: string;
+  tick?: Partial<RemoteTick>;
 }
 
 type DevtoolsSourceClient = Parameters<typeof createEmbeddedDevtoolsSource>[0];
 
-/**
- * Diagnostic events left devtools with the trace rewrite; the assertions below still read the
- * retired event shapes and move to `client.trace.subscribe` spans with the browser stream.
- */
-function subscribeDiagnostics(
-  _client: RuntimeClient,
-  _listener: (event: EmbeddedEvent) => void,
-): () => void {
-  throw new Error("diagnostic events are gone; subscribe to client.trace for spans");
+/** Closed `client.*` spans: one per query, mutation, action, or upload the client ran. */
+function operations(client: RuntimeClient, into: Span[]): () => void {
+  return client.trace.subscribe((span) => {
+    if (span.name.startsWith("client.") && span.end !== undefined) into.push(span);
+  });
+}
+
+function remote(client: RuntimeClient, into: RemoteRecord[]): () => void {
+  const number = (span: Span, key: string): number | undefined => {
+    const value = span.attributes[key];
+    return typeof value === "number" ? value : undefined;
+  };
+  const stopTrace = client.trace.subscribe((span) => {
+    if (span.name !== "remote.tick" || span.end === undefined) return;
+    const error = span.attributes.error;
+    into.push({
+      ...(span.error === undefined && typeof error !== "string"
+        ? {}
+        : { error: span.error ?? String(error) }),
+      tick: {
+        pushAttempted: number(span, "push.attempted"),
+        pushAccepted: number(span, "push.accepted"),
+        pushConflicts: number(span, "push.conflicts"),
+        pushFailed: number(span, "push.failed"),
+        pushRebases: number(span, "push.rebases"),
+      },
+    });
+  });
+  const stopConnection = client.connection.subscribe(({ replication }) => {
+    if (replication.status === "online") {
+      into.push({ status: replication.sync === "idle" ? "idle" : "tick" });
+    } else {
+      into.push({
+        status: replication.status,
+        ...("error" in replication ? { error: replication.error.message } : {}),
+      });
+    }
+  });
+  return () => {
+    stopTrace();
+    stopConnection();
+  };
 }
 
 async function readDevtoolsSnapshot(client: RuntimeClient): Promise<unknown> {
@@ -348,10 +389,8 @@ describe("browser runtime", () => {
       "browser package import",
     );
     const convex = await openClient(new ConvexEmbeddedClient());
-    const operations: EmbeddedOperationEvent[] = [];
-    subscribeDiagnostics(convex, (event) => {
-      if (event.type === "operation") operations.push(event);
-    });
+    const spans: Span[] = [];
+    operations(convex, spans);
 
     await writeDocument(
       convex,
@@ -361,23 +400,19 @@ describe("browser runtime", () => {
 
     const samples: Array<{ envelopeMs: number; measuredMs: number }> = [];
     for (let i = 0; i < 25; i += 1) {
-      const before = operations.length;
+      const before = spans.length;
       const text = `timing-${i}-${getTimerTime()}-${Math.random().toString(36).slice(2)}`;
       const startedAt = getTimerTime();
       await writeDocument(convex, text, `timed mutation ${i}`);
       const measuredMs = getTimerTime() - startedAt;
-      const operation = operations
+      const operation = spans
         .slice(before)
         .find(
-          (event) =>
-            event.kind === "mutation" &&
-            event.name === "documents:write" &&
-            event.phase === "finish",
+          (span) =>
+            span.name === "client.mutation" && span.attributes.function === "documents:write",
         );
-      expect(operation?.phase).toBe("finish");
-      expect(operation?.status).toBe("success");
-      expect(operation?.durationMs).toBeGreaterThanOrEqual(0);
-      samples.push({ envelopeMs: operation!.durationMs ?? 0, measuredMs });
+      expect(operation?.error).toBeUndefined();
+      samples.push({ envelopeMs: duration(operation), measuredMs });
     }
 
     await mark("mutation timing", {
@@ -516,10 +551,8 @@ describe("browser runtime", () => {
     ]);
     const convex = await openClient(new ConvexEmbeddedClient());
     const mounted = mountEmbeddedDevtools(convex, { defaultOpen: true });
-    const operations: EmbeddedOperationEvent[] = [];
-    subscribeDiagnostics(convex, (event) => {
-      if (event.type === "operation") operations.push(event);
-    });
+    const spans: Span[] = [];
+    operations(convex, spans);
 
     try {
       await delay(100);
@@ -536,7 +569,7 @@ describe("browser runtime", () => {
         const samples = [];
         for (let i = 0; i < 16; i += 1) {
           samples.push(
-            await timeMutation(operations, () => writeDocument(convex, `${prefix}sample-${i}`)),
+            await timeMutation(spans, () => writeDocument(convex, `${prefix}sample-${i}`)),
           );
         }
 
@@ -561,10 +594,8 @@ describe("browser runtime", () => {
     const prefix = `timing-reopen-${getTimerTime()}-${Math.random().toString(36).slice(2)}:`;
 
     const first = await openClient(new ConvexEmbeddedClient());
-    const firstOperations: EmbeddedOperationEvent[] = [];
-    subscribeDiagnostics(first, (event) => {
-      if (event.type === "operation") firstOperations.push(event);
-    });
+    const firstOperations: Span[] = [];
+    operations(first, firstOperations);
     const firstSample = await timeMutation(firstOperations, () =>
       writeDocument(first, `${prefix}first`),
     );
@@ -572,10 +603,8 @@ describe("browser runtime", () => {
     clients.delete(first);
 
     const reopened = await openClient(new ConvexEmbeddedClient());
-    const reopenedOperations: EmbeddedOperationEvent[] = [];
-    subscribeDiagnostics(reopened, (event) => {
-      if (event.type === "operation") reopenedOperations.push(event);
-    });
+    const reopenedOperations: Span[] = [];
+    operations(reopened, reopenedOperations);
     const samples = [];
     for (let i = 0; i < 12; i += 1) {
       samples.push(
@@ -604,12 +633,10 @@ describe("browser runtime", () => {
       }),
     );
     const opened = convex.open();
-    const operations: EmbeddedOperationEvent[] = [];
-    const remoteEvents: unknown[] = [];
-    subscribeDiagnostics(convex, (event) => {
-      if (event.type === "operation") operations.push(event);
-      if (event.type === "remote") remoteEvents.push(event);
-    });
+    const spans: Span[] = [];
+    const remoteEvents: RemoteRecord[] = [];
+    operations(convex, spans);
+    remote(convex, remoteEvents);
 
     expect(convex.connection.get()).toMatchObject({
       local: { status: "starting" },
@@ -619,7 +646,7 @@ describe("browser runtime", () => {
     const prefix = `timing-dead-remote-${getTimerTime()}-${Math.random().toString(36).slice(2)}:`;
     const samples = [];
     for (let i = 0; i < 12; i += 1) {
-      samples.push(await timeMutation(operations, () => writeDocument(convex, `${prefix}${i}`)));
+      samples.push(await timeMutation(spans, () => writeDocument(convex, `${prefix}${i}`)));
     }
     expect(convex.connection.get().local.status).toBe("ready");
     expect(convex.connection.get().replication.status).not.toBe("disabled");
@@ -638,15 +665,7 @@ describe("browser runtime", () => {
       samples,
     });
     expect(remoteEvents.length).toBeGreaterThan(0);
-    expect(
-      remoteEvents.some(
-        (event) =>
-          typeof event === "object" &&
-          event !== null &&
-          "status" in event &&
-          (event as { status?: string }).status === "idle",
-      ),
-    ).toBe(false);
+    expect(remoteEvents.some((event) => event.status === "idle")).toBe(false);
   });
 
   test("uploads files through explicit local embedded upload fetch", async () => {
@@ -803,10 +822,8 @@ describe("browser runtime", () => {
         url: remoteUrl,
       }),
     );
-    const events: Array<{ error?: string; status?: string; tick?: RemoteTick }> = [];
-    subscribeDiagnostics(convex, (event) => {
-      if (event.type === "remote") events.push(event);
-    });
+    const events: RemoteRecord[] = [];
+    remote(convex, events);
 
     const created = await convex.mutation(createDocument, {
       slug: text,
@@ -887,10 +904,8 @@ describe("browser runtime", () => {
 
     useIsolatedBrowserStorage("remote-first-edit");
     const convex = await openClient(new ConvexEmbeddedClient({ url: remoteUrl }));
-    const remoteEvents: Array<{ error?: string; status?: string; tick?: RemoteTick }> = [];
-    subscribeDiagnostics(convex, (event) => {
-      if (event.type === "remote") remoteEvents.push(event);
-    });
+    const remoteEvents: RemoteRecord[] = [];
+    remote(convex, remoteEvents);
     const stop = convex.watch(listDocuments, { prefix: text }).onUpdate(() => undefined);
 
     try {
@@ -939,12 +954,10 @@ describe("browser runtime", () => {
     let second = await open(storageIds[1]!);
     let firstId: string | undefined;
     let secondId: string | undefined;
-    const firstRemoteEvents: EmbeddedRemoteEvent[] = [];
-    const secondRemoteEvents: EmbeddedRemoteEvent[] = [];
-    const observeRemoteEvents = (client: DocumentClient, events: EmbeddedRemoteEvent[]) => {
-      subscribeDiagnostics(client, (event) => {
-        if (event.type === "remote") events.push(event);
-      });
+    const firstRemoteEvents: RemoteRecord[] = [];
+    const secondRemoteEvents: RemoteRecord[] = [];
+    const observeRemoteEvents = (client: DocumentClient, events: RemoteRecord[]) => {
+      remote(client, events);
     };
     const watchDocuments = (client: DocumentClient) =>
       client.watch(listDocuments, { prefix: runId }).onUpdate(() => undefined);
@@ -1002,9 +1015,9 @@ describe("browser runtime", () => {
           browserCommands().embeddedRemoteDocumentMatches(remoteUrl, runId, burstTitle),
         ).resolves.toBe(true);
       }, 15_000);
-      const accepted = (events: EmbeddedRemoteEvent[]) =>
+      const accepted = (events: RemoteRecord[]) =>
         events.reduce((total, event) => total + (event.tick?.pushAccepted ?? 0), 0);
-      const rebases = (events: EmbeddedRemoteEvent[]) =>
+      const rebases = (events: RemoteRecord[]) =>
         events.reduce((total, event) => total + (event.tick?.pushRebases ?? 0), 0);
       await waitForWithin(async () => {
         // Nine merge edits originate on the first client (A plus the eight-edit
@@ -1074,14 +1087,10 @@ describe("browser runtime", () => {
     };
     const first = await open("a");
     const second = await open("b");
-    const firstRemoteEvents: Array<{ error?: string; status?: string; tick?: RemoteTick }> = [];
-    const remoteEvents: Array<{ error?: string; status?: string; tick?: RemoteTick }> = [];
-    subscribeDiagnostics(first, (event) => {
-      if (event.type === "remote") firstRemoteEvents.push(event);
-    });
-    subscribeDiagnostics(second, (event) => {
-      if (event.type === "remote") remoteEvents.push(event);
-    });
+    const firstRemoteEvents: RemoteRecord[] = [];
+    const remoteEvents: RemoteRecord[] = [];
+    remote(first, firstRemoteEvents);
+    remote(second, remoteEvents);
     const watches = [first, second].map((client) =>
       client.watch(listDocuments, { prefix: runId }).onUpdate(() => undefined),
     );
@@ -1635,19 +1644,22 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function duration(span: Span | undefined): number {
+  return span?.end === undefined ? 0 : span.end - span.start;
+}
+
 async function timeMutation(
-  operations: EmbeddedOperationEvent[],
+  operations: Span[],
   run: () => Promise<unknown>,
 ): Promise<{ envelopeMs: number; measuredMs: number }> {
   const before = operations.length;
   const startedAt = getTimerTime();
   await withTimeout(run(), "timed mutation");
   const measuredMs = getTimerTime() - startedAt;
-  const operation = operations
-    .slice(before)
-    .find((event) => event.kind === "mutation" && event.phase === "finish");
-  expect(operation?.status).toBe("success");
-  return { envelopeMs: operation?.durationMs ?? 0, measuredMs };
+  const operation = operations.slice(before).find((span) => span.name === "client.mutation");
+  expect(operation).toBeDefined();
+  expect(operation?.error).toBeUndefined();
+  return { envelopeMs: duration(operation), measuredMs };
 }
 
 function summarizeMutationSamples(samples: Awaited<ReturnType<typeof timeMutation>>[]) {

@@ -1,3 +1,4 @@
+import "./globals";
 const disallowedBrowserRuntimeError =
   /leader became unresponsive|worker request|timed out|document write failed/i;
 

@@ -30,7 +30,7 @@ export type {
   EmbeddedDevtoolsReplicationEvent,
   EmbeddedDevtoolsReplicationTotals,
 } from "./replication";
-export type { EmbeddedDevtoolsPerformance, EmbeddedDevtoolsPerformanceBucket } from "./performance";
+export type { EmbeddedDevtoolsPerformance } from "./performance";
 
 export type EmbeddedDevtoolsTable = RunnerDevtoolsTable;
 export type EmbeddedDevtoolsRows = RunnerDevtoolsRows;
