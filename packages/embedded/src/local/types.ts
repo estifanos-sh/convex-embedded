@@ -58,12 +58,12 @@ export type LocalFunction<
   readonly [localFunction]: [Args, Returns];
 };
 
-/** Local-only query declaration. @typeParam Visibility Function visibility. @typeParam Args Argument object. @typeParam Returns Query result. */
 /** Any public local query, as a constraint. */
 export type PublicLocalQuery = LocalQuery<"public", any, any>;
 /** Any public local mutation, as a constraint. */
 export type PublicLocalMutation = LocalMutation<"public", any, any>;
 
+/** Local-only query declaration. @typeParam Visibility Function visibility. @typeParam Args Argument object. @typeParam Returns Query result. */
 export type LocalQuery<Visibility extends FunctionVisibility, Args, Returns> = LocalFunction<
   "query",
   Visibility,
