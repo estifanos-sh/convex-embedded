@@ -60,11 +60,6 @@ export const WorkerCommand = {
   MergeFieldManifestRead: 23,
   MergeFieldMaterializedRead: 24,
   MergeFieldVisibilityEncode: 25,
-  MergeFieldRefusalCount: 26,
-  MergeFieldRefusalGet: 27,
-  MergeFieldRefusalList: 28,
-  MergeFieldRefusalRemove: 29,
-  MergeFieldChangeList: 30,
   MergeFieldHasPending: 31,
   TraceListen: 32,
 } as const;
@@ -197,52 +192,6 @@ export type WorkerRequest =
       op: typeof WorkerCommand.DocRead;
       rowId: string;
       table: string;
-    }
-  | {
-      runnerId: string;
-      field: string;
-      id: number;
-      op: typeof WorkerCommand.MergeFieldRefusalCount;
-      rowId: string;
-      table: string;
-    }
-  | {
-      runnerId: string;
-      field: string;
-      id: number;
-      op: typeof WorkerCommand.MergeFieldRefusalGet;
-      rowId: string;
-      table: string;
-      targetGroupId: { bytes: Uint8Array; key: string };
-    }
-  | {
-      runnerId: string;
-      cursor?: string;
-      field: string;
-      id: number;
-      limit: number;
-      op: typeof WorkerCommand.MergeFieldRefusalList;
-      rowId: string;
-      table: string;
-    }
-  | {
-      runnerId: string;
-      cursor?: string;
-      field: string;
-      id: number;
-      limit: number;
-      op: typeof WorkerCommand.MergeFieldChangeList;
-      rowId: string;
-      table: string;
-    }
-  | {
-      runnerId: string;
-      field: string;
-      id: number;
-      op: typeof WorkerCommand.MergeFieldRefusalRemove;
-      rowId: string;
-      table: string;
-      targetGroupId: { bytes: Uint8Array; key: string };
     }
   | {
       runnerId: string;

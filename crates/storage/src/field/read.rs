@@ -172,12 +172,6 @@ struct IdentityArgs {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PositionArgs {
-    position: MergeToken,
-}
-
-#[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PositionCaptureArgs {
     index: String,
@@ -203,22 +197,9 @@ struct TreeListArgs {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct TextMarkArgs {
-    scalar_id: MergeScalarSelector,
-    key: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct TextMarkListArgs {
     scalar_id: MergeScalarSelector,
     pagination_opts: MergeReadPagination,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct VisibilityArgs {
-    id: MergeToken,
 }
 
 enum MergeMaterializedReadOutput {
@@ -235,26 +216,8 @@ enum MergeMaterializedReadOutput {
     TreePage(MergeReadPage<MergeReadTreeEntry>),
     Text(Option<MergeReadTextScalar>),
     TextPage(MergeReadPage<MergeReadTextRun>),
-    TextMark(Option<MergeReadTextMark>),
     TextMarkPage(MergeReadPage<MergeReadTextMark>),
-    Visibility(Option<MergeReadVisibility>),
     PositionCapture(MergeToken),
-    PositionIndex(String),
-    TreePosition(MergeReadTreePosition),
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MergeReadTreePosition {
-    parent_node_id: Option<MergeToken>,
-    index: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct MergeReadVisibility {
-    id: MergeToken,
-    visible: bool,
 }
 
 pub struct MergeMaterializedReadResult(String);
@@ -292,7 +255,7 @@ impl MergeMaterializedReadOutput {
     fn encode(self) -> Result<MergeMaterializedReadResult, StorageError> {
         let json = match self {
             Self::Activity(value) => serde_json::to_string(&value),
-            Self::Count(value) | Self::PositionIndex(value) => serde_json::to_string(&value),
+            Self::Count(value) => serde_json::to_string(&value),
             Self::Register(value) => match value {
                 None => serde_json::to_string(&Option::<()>::None),
                 Some((operation_id, value)) => serde_json::to_string(&serde_json::json!({
@@ -310,11 +273,8 @@ impl MergeMaterializedReadOutput {
             Self::TreePage(value) => serde_json::to_string(&value),
             Self::Text(value) => serde_json::to_string(&value),
             Self::TextPage(value) => serde_json::to_string(&value),
-            Self::TextMark(value) => serde_json::to_string(&value),
             Self::TextMarkPage(value) => serde_json::to_string(&value),
-            Self::Visibility(value) => serde_json::to_string(&value),
             Self::PositionCapture(value) => serde_json::to_string(&value),
-            Self::TreePosition(value) => serde_json::to_string(&value),
         }
         .map_err(read_error)?;
         Ok(MergeMaterializedReadResult(json))
@@ -360,20 +320,12 @@ impl<'a> MergeMaterializedReader<'a> {
                 });
                 MergeMaterializedReadOutput::Activity(activity)
             }
-            (_, "visibility.get") => {
-                let args = decode_args::<VisibilityArgs>(args)?;
-                MergeMaterializedReadOutput::Visibility(self.group_visibility(&args.id)?)
-            }
             (
                 kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
                 "position.capture",
             ) => MergeMaterializedReadOutput::PositionCapture(
                 self.position_capture(&address, args, kind)?,
             ),
-            (
-                kind @ (ContainerKind::Sequence | ContainerKind::Text | ContainerKind::Tree),
-                "position.locate",
-            ) => self.position_output(&address, args, kind)?,
             (kind, method) => self.container(kind, &address, method, args)?,
         };
         output.encode()
@@ -449,14 +401,6 @@ impl<'a> MergeMaterializedReader<'a> {
                     args.pagination_opts,
                 )?)
             }
-            (ContainerKind::Text, "mark.get") => {
-                let args = decode_args::<TextMarkArgs>(args)?;
-                MergeMaterializedReadOutput::TextMark(self.text_mark_get(
-                    address,
-                    &args.scalar_id,
-                    &args.key,
-                )?)
-            }
             (ContainerKind::Text, "mark.list") => {
                 let args = decode_args::<TextMarkListArgs>(args)?;
                 MergeMaterializedReadOutput::TextMarkPage(self.text_mark_list(
@@ -466,30 +410,6 @@ impl<'a> MergeMaterializedReader<'a> {
                 )?)
             }
             _ => return Err(read_error(format!("unsupported read {kind:?}.{method}"))),
-        })
-    }
-
-    fn position_output(
-        &self,
-        address: &MergeReadContainer,
-        args: serde_json::Value,
-        kind: ContainerKind,
-    ) -> Result<MergeMaterializedReadOutput, StorageError> {
-        let args = decode_args::<PositionArgs>(args)?;
-        let kind = match kind {
-            ContainerKind::Sequence => PositionKind::Sequence,
-            ContainerKind::Text => PositionKind::Text,
-            ContainerKind::Tree => PositionKind::Tree,
-            _ => unreachable!(),
-        };
-        let (parent_node_id, index) = self.position_locate(address, &args.position, kind)?;
-        Ok(if kind == PositionKind::Tree {
-            MergeMaterializedReadOutput::TreePosition(MergeReadTreePosition {
-                parent_node_id,
-                index: index.to_string(),
-            })
-        } else {
-            MergeMaterializedReadOutput::PositionIndex(index.to_string())
         })
     }
 
@@ -1008,56 +928,6 @@ impl<'a> MergeMaterializedReader<'a> {
             .ok_or_else(|| read_error("ordered container is not active"))
     }
 
-    fn position_locate(
-        &self,
-        address: &MergeReadContainer,
-        token: &MergeToken,
-        kind: PositionKind,
-    ) -> Result<(Option<MergeToken>, u64), StorageError> {
-        if position_token_key(&token.bytes) != token.key {
-            return Err(read_error("forged position token"));
-        }
-        let value = decode_position_token(&token.bytes).map_err(read_error)?;
-        let expected_container = self.position_container(address)?;
-        validate_position_token_scope(
-            &value,
-            &self.scope.lineage_key,
-            self.scope.epoch,
-            &expected_container,
-            kind,
-            value.parent,
-        )
-        .map_err(read_error)?;
-        let parent = value.parent_node_id().map_err(read_error)?;
-        self.with_engine(|engine| {
-            let expected_kind = match kind {
-                PositionKind::Sequence => ContainerKind::Sequence,
-                PositionKind::Text => ContainerKind::Text,
-                PositionKind::Tree => ContainerKind::Tree,
-            };
-            let (container, _) = self.resolve_kind(engine, address, expected_kind)?;
-            let parent_name = parent
-                .as_ref()
-                .map(|parent| {
-                    engine
-                        .production_node_name(parent)
-                        .ok_or_else(|| read_error("unknown tree parent"))
-                })
-                .transpose()?;
-            let index = engine
-                .materialized_position_token_index(container, parent_name, &value)
-                .map_err(engine_error)?
-                .ok_or_else(|| read_error("ordered container is not active"))?;
-            Ok((
-                parent
-                    .as_ref()
-                    .map(|parent| self.node_token(parent))
-                    .transpose()?,
-                u64::try_from(index).map_err(read_error)?,
-            ))
-        })
-    }
-
     pub(crate) fn text_mark_list(
         &self,
         address: &MergeReadContainer,
@@ -1089,58 +959,11 @@ impl<'a> MergeMaterializedReader<'a> {
         })
     }
 
-    pub(crate) fn text_mark_get(
-        &self,
-        address: &MergeReadContainer,
-        scalar: &MergeScalarSelector,
-        key: &str,
-    ) -> Result<Option<MergeReadTextMark>, StorageError> {
-        let scalar = self.checked_scalar_selector(scalar)?;
-        self.with_engine(|engine| {
-            let (container, _) = self.resolve_kind(engine, address, ContainerKind::Text)?;
-            engine
-                .materialized_text(container)
-                .ok_or_else(|| read_error("text is not active"))?
-                .into_iter()
-                .find(|entry| entry.production_scalar_id.as_ref() == Some(&scalar))
-                .and_then(|entry| entry.marks.into_iter().find(|mark| mark.key == key))
-                .map(|mark| {
-                    checked_result(MergeReadTextMark {
-                        key: mark.key,
-                        operation_id: self.operation_token(&required(
-                            mark.production_operation_id,
-                            &mark.operation_id,
-                        )?)?,
-                        value: self.value(engine, mark.value)?,
-                    })
-                })
-                .transpose()
-        })
-    }
-
     fn with_engine<T>(
         &self,
         read: impl FnOnce(&Engine) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         self.field.with_materialized_engine(self.root_kind, read)
-    }
-
-    fn group_visibility(
-        &self,
-        token: &MergeToken,
-    ) -> Result<Option<MergeReadVisibility>, StorageError> {
-        let group = super::decode_group_token(self.scope, token)?;
-        self.with_engine(|engine| {
-            engine
-                .ordinary_group_visibility(&group)
-                .map(|visible| {
-                    Ok(MergeReadVisibility {
-                        id: super::group_token(self.scope, &group)?,
-                        visible,
-                    })
-                })
-                .transpose()
-        })
     }
 
     fn resolve<'engine>(
@@ -2010,19 +1833,32 @@ mod tests {
                     .into_json(),
             )
             .expect("captured token");
-            let locate = MergeMaterializedReadRequest::from_json(
+            let list = MergeMaterializedReadRequest::from_json(
                 &serde_json::json!({
                     "address": { "kind": "text", "ref": null },
-                    "method": "position.locate",
-                    "args": { "position": token },
+                    "method": "list",
+                    "args": {
+                        "position": token,
+                        "paginationOpts": { "numItems": 8, "cursor": null },
+                    },
                 })
                 .to_string(),
             )
-            .expect("locate request");
-            assert_eq!(
-                reader.execute(locate).expect("locate position").into_json(),
-                format!("\"{index}\"")
-            );
+            .expect("list request");
+            let page: serde_json::Value = serde_json::from_str(
+                &reader
+                    .execute(list)
+                    .expect("list from position")
+                    .into_json(),
+            )
+            .expect("text page");
+            let text = page["page"]
+                .as_array()
+                .expect("text runs")
+                .iter()
+                .map(|run| run["text"].as_str().expect("run text"))
+                .collect::<String>();
+            assert_eq!(text, &"ab"[index.parse::<usize>().expect("index")..]);
         }
         for index in ["-1", "01", "18446744073709551616"] {
             assert!(reader.execute(capture(index, "left")).is_err(), "{index}");
@@ -2034,7 +1870,7 @@ mod tests {
     #[test]
     #[allow(
         clippy::too_many_lines,
-        reason = "the mark, hidden-anchor, pagination, and locate assertions share one materialized field"
+        reason = "the mark, hidden-anchor, and pagination assertions share one materialized field"
     )]
     fn plain_text_reads_ignore_marks_and_keep_hidden_anchor_pagination() {
         let actor = [3; 16];
@@ -2149,29 +1985,26 @@ mod tests {
             operation_id: hidden.operation_id.clone(),
             scalar_offset: 1,
         };
-        assert!(reader
-            .text_mark_get(&address, &hidden_selector, "bold")
-            .expect("read hidden mark")
-            .is_none());
+        let marks = |selector: &MergeScalarSelector| {
+            reader
+                .text_mark_list(
+                    &address,
+                    selector,
+                    MergeReadPagination {
+                        num_items: 8,
+                        cursor: None,
+                    },
+                )
+                .expect("read marks")
+                .page
+        };
+        assert!(marks(&hidden_selector).is_empty());
         let visible_selector = MergeScalarSelector {
             operation_id: second.page[0].scalar_ids[0].operation_id.clone(),
             scalar_offset: 2,
         };
-        assert_eq!(
-            reader
-                .text_mark_get(&address, &visible_selector, "bold")
-                .expect("read visible mark")
-                .expect("visible mark")
-                .key,
-            "bold"
-        );
+        assert_eq!(marks(&visible_selector)[0].key, "bold");
 
-        assert_eq!(
-            reader
-                .position_locate(&address, &captured_hidden_position, PositionKind::Text)
-                .expect("locate hidden scalar anchor"),
-            (None, 1)
-        );
         let after_hidden = reader
             .text_list(
                 &address,
@@ -2458,21 +2291,22 @@ mod tests {
             )
             .expect("positioned text page");
         assert_eq!(positioned.page[0].text, "😀é");
-        assert_eq!(
-            reader
-                .position_locate(&text_address, &position, PositionKind::Text)
-                .expect("visible text position locates"),
-            (None, 1)
-        );
         let scalar_selector = MergeScalarSelector {
             operation_id: first.page[0].scalar_ids[0].operation_id.clone(),
             scalar_offset: 0,
         };
         assert_eq!(
             reader
-                .text_mark_get(&text_address, &scalar_selector, "bold")
+                .text_mark_list(
+                    &text_address,
+                    &scalar_selector,
+                    MergeReadPagination {
+                        num_items: 8,
+                        cursor: None,
+                    },
+                )
                 .expect("structural scalar selector is accepted")
-                .expect("bold mark")
+                .page[0]
                 .key,
             "bold"
         );
@@ -2486,17 +2320,20 @@ mod tests {
             affinity: PositionAffinity::Left,
             anchor: PositionAnchor::Position(operation(actor, 0, 3)),
         };
-        assert_eq!(
-            reader
-                .position_locate(
-                    &tree_address,
-                    &scoped_position(&tree_position_value),
-                    PositionKind::Tree,
-                )
-                .expect("visible tree position locates")
-                .1,
-            1
-        );
+        let tree_page = |position: &MergeToken| {
+            reader.tree_list(
+                &tree_address,
+                None,
+                Some(position),
+                MergeReadPagination {
+                    num_items: 8,
+                    cursor: None,
+                },
+            )
+        };
+        let after_node =
+            tree_page(&scoped_position(&tree_position_value)).expect("visible tree position lists");
+        assert!(after_node.page.is_empty() && after_node.is_done);
 
         let mut field_lineage_mismatch = position_value.clone();
         field_lineage_mismatch.field_lineage_key[0] ^= 1;
@@ -2574,9 +2411,21 @@ mod tests {
             .collect::<std::collections::BTreeSet<_>>();
         assert_eq!(actual, expected);
         for (name, address, kind, value) in refusals {
-            reader
-                .position_locate(address, &scoped_position(&value), kind)
-                .expect_err(name);
+            let position = scoped_position(&value);
+            let page = MergeReadPagination {
+                num_items: 2,
+                cursor: None,
+            };
+            match kind {
+                PositionKind::Tree => {
+                    tree_page(&position).expect_err(name);
+                }
+                _ => {
+                    reader
+                        .text_list(address, Some(&position), page)
+                        .expect_err(name);
+                }
+            }
         }
         let mut wrong_scope_position = position.clone();
         wrong_scope_position.bytes[24] ^= 1;

@@ -44,7 +44,7 @@ mod lease;
 mod ledger;
 mod mutation;
 mod origin;
-mod refusal;
+mod reject;
 mod remote;
 mod repository;
 mod result;

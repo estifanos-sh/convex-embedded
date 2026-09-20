@@ -216,59 +216,6 @@ describe("Expo native bridge", () => {
     ]);
   });
 
-  test("passes refusal recovery requests as scoped causal references", async () => {
-    const { native, requests } = recordingNative();
-    const binding = new ExpoStoreBinding(native);
-
-    await binding.mergeRefusalGet?.({
-      table: "documents",
-      rowId: "document-1",
-      field: "body",
-      id: { bytes: Uint8Array.of(4), key: "cg_refused" },
-    });
-    await binding.mergeRefusalList?.({
-      table: "documents",
-      rowId: "document-1",
-      field: "body",
-      limit: 1,
-      cursor: "sealed",
-    });
-    await binding.mergeChangeList?.({
-      table: "documents",
-      rowId: "document-1",
-      field: "body",
-      limit: 1,
-      cursor: "sealed-change",
-    });
-    await expect(
-      binding.mergeRefusalRemove?.({
-        table: "documents",
-        rowId: "document-1",
-        field: "body",
-        id: { bytes: Uint8Array.of(4), key: "cg_refused" },
-      }),
-    ).resolves.toBe(true);
-
-    expect(requests.map(({ operation, json }) => ({ operation, json }))).toEqual([
-      {
-        operation: "mergeRefusalGet",
-        json: '[{"table":"documents","rowId":"document-1","field":"body","id":{"bytes":{"$buffer":0},"key":"cg_refused"}}]',
-      },
-      {
-        operation: "mergeRefusalList",
-        json: '[{"table":"documents","rowId":"document-1","field":"body","limit":1,"cursor":"sealed"}]',
-      },
-      {
-        operation: "mergeChangeList",
-        json: '[{"table":"documents","rowId":"document-1","field":"body","limit":1,"cursor":"sealed-change"}]',
-      },
-      {
-        operation: "mergeRefusalRemove",
-        json: '[{"table":"documents","rowId":"document-1","field":"body","id":{"bytes":{"$buffer":0},"key":"cg_refused"}}]',
-      },
-    ]);
-  });
-
   test("preserves every special float bit pattern through JSON", () => {
     const request = decodeRequest(encodeRequest("commit", [Number.NaN, Infinity, -Infinity, -0]));
     expect(JSON.parse(request.json)).toEqual([

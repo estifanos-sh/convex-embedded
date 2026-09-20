@@ -57,7 +57,6 @@ test("body controller forwards ready editor operations", async () => {
     draft: false,
     error: null,
     lifecycle: "ready" as const,
-    refused: 0,
     queued: false,
   }));
   const subscribe = vi.fn(() => () => undefined);
@@ -85,7 +84,6 @@ test("body controller deduplicates equivalent status emissions and preserves tra
     draft: false,
     error: null,
     lifecycle: "ready",
-    refused: 0,
     queued: false,
   };
   let emit: ((status: typeof current) => void) | undefined;
@@ -123,12 +121,12 @@ test("body controller deduplicates equivalent status emissions and preserves tra
 
   await controller.open();
   const ready = controller.status();
-  emit?.({ draft: false, error: null, lifecycle: "ready", refused: 0, queued: false });
-  emit?.({ draft: false, error: null, lifecycle: "ready", refused: 0, queued: false });
+  emit?.({ draft: false, error: null, lifecycle: "ready", queued: false });
+  emit?.({ draft: false, error: null, lifecycle: "ready", queued: false });
   expect(statuses).toHaveLength(2);
   expect(controller.status()).toBe(ready);
 
-  current = { draft: true, error: null, lifecycle: "ready", refused: 0, queued: false };
+  current = { draft: true, error: null, lifecycle: "ready", queued: false };
   emit?.(current);
   expect(statuses).toHaveLength(3);
   expect(controller.status()).not.toBe(ready);
@@ -137,7 +135,6 @@ test("body controller deduplicates equivalent status emissions and preserves tra
     draft: true,
     error: { code: "write", message: "write failed" },
     lifecycle: "ready",
-    refused: 1,
     queued: false,
   };
   emit?.(current);

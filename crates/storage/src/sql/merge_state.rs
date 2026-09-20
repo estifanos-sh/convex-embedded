@@ -1,14 +1,13 @@
 use super::core::{
-    alias, any_in, blob_col, delete_where, eq, integer_col, nullable_text_col, real_col,
-    select_where, strict, text_col, write, BYTES, CREATED_TIME, DOCUMENT_ID, FRONTIER,
-    IDENTITY_KEY, KIND, LOGICAL_CLOCK, SHA256, STATUS, TABLE_NAME, UPDATED_TIME,
+    alias, any_in, blob_col, delete_where, eq, integer_col, real_col, select_where, strict,
+    text_col, write, BYTES, CREATED_TIME, DOCUMENT_ID, FRONTIER, IDENTITY_KEY, KIND, LOGICAL_CLOCK,
+    SHA256, STATUS, TABLE_NAME, UPDATED_TIME,
 };
-use sea_query::{Asterisk, Expr, ExprTrait, Index, SqliteQueryBuilder, Table};
+use sea_query::{Expr, Index, SqliteQueryBuilder, Table};
 use std::sync::LazyLock;
 
 pub(super) const MERGE_MANIFEST: &str = "__embedded_merge_manifest";
 const MERGE_CHANGE_VERSIONS: &str = "__embedded_merge_change_versions";
-const MERGE_REFUSALS: &str = "__embedded_merge_refusals";
 pub(super) const MERGE_EFFECTS: &str = "__embedded_merge_effects";
 pub(super) const MERGE_CHECKPOINT: &str = "__embedded_merge_checkpoint";
 const LOCAL_FIELDS: &str = "__embedded_local_fields";
@@ -27,10 +26,6 @@ const ITEMS: &str = "items";
 const ITEM_COUNT: &str = "item_count";
 const ITEM_BYTES: &str = "item_bytes";
 const RESET: &str = "reset";
-const GROUP_ID: &str = "group_id";
-const REJECTION_CODE: &str = "rejection_code";
-const CAUSE_CODE: &str = "cause_code";
-const CAUSE_MESSAGE: &str = "cause_message";
 const FIELD: &str = "field";
 const VALUE_JSON: &str = "value_json";
 
@@ -91,37 +86,6 @@ pub(crate) fn create_merge_change_versions() -> &'static str {
                         .col(alias(DOCUMENT_ID))
                         .col(alias(FIELD))
                         .col(alias(MANIFEST_VERSION)),
-                )
-                .to_string(SqliteQueryBuilder),
-        )
-    });
-    &SQL
-}
-
-pub(crate) fn create_merge_refusals() -> &'static str {
-    static SQL: LazyLock<String> = LazyLock::new(|| {
-        strict(
-            &Table::create()
-                .table(alias(MERGE_REFUSALS))
-                .if_not_exists()
-                .col(text_col(IDENTITY_KEY))
-                .col(text_col(TABLE_NAME))
-                .col(text_col(DOCUMENT_ID))
-                .col(text_col(FIELD))
-                .col(integer_col(EPOCH))
-                .col(blob_col(GROUP_ID))
-                .col(text_col(EFFECT_ID))
-                .col(text_col(REJECTION_CODE))
-                .col(nullable_text_col(CAUSE_CODE))
-                .col(text_col(CAUSE_MESSAGE))
-                .primary_key(
-                    Index::create()
-                        .col(alias(IDENTITY_KEY))
-                        .col(alias(TABLE_NAME))
-                        .col(alias(DOCUMENT_ID))
-                        .col(alias(FIELD))
-                        .col(alias(EPOCH))
-                        .col(alias(GROUP_ID)),
                 )
                 .to_string(SqliteQueryBuilder),
         )
@@ -342,90 +306,6 @@ pub(crate) fn delete_merge_change_versions_before() -> &'static str {
 pub(crate) fn clear_merge_change_versions() -> &'static str {
     static SQL: LazyLock<String> =
         LazyLock::new(|| delete_where(MERGE_CHANGE_VERSIONS, [eq(IDENTITY_KEY)]));
-    &SQL
-}
-
-pub(crate) fn write_merge_refusal() -> &'static str {
-    static SQL: LazyLock<String> = LazyLock::new(|| {
-        write(
-            MERGE_REFUSALS,
-            [
-                IDENTITY_KEY,
-                TABLE_NAME,
-                DOCUMENT_ID,
-                FIELD,
-                EPOCH,
-                GROUP_ID,
-                EFFECT_ID,
-                REJECTION_CODE,
-                CAUSE_CODE,
-                CAUSE_MESSAGE,
-            ],
-            10,
-            true,
-        )
-    });
-    &SQL
-}
-
-pub(crate) fn read_merge_refusals() -> &'static str {
-    "SELECT group_id, effect_id, rejection_code, cause_code, cause_message FROM __embedded_merge_refusals WHERE identity_key = ? AND table_name = ? AND document_id = ? AND field = ? AND epoch = ? ORDER BY group_id DESC"
-}
-
-pub(crate) fn count_merge_refusals() -> &'static str {
-    static SQL: LazyLock<String> = LazyLock::new(|| {
-        select_where(
-            MERGE_REFUSALS,
-            [Expr::col(Asterisk).count()],
-            [
-                eq(IDENTITY_KEY),
-                eq(TABLE_NAME),
-                eq(DOCUMENT_ID),
-                eq(FIELD),
-                eq(EPOCH),
-            ],
-        )
-    });
-    &SQL
-}
-
-pub(crate) fn delete_merge_refusal() -> &'static str {
-    static SQL: LazyLock<String> = LazyLock::new(|| {
-        delete_where(
-            MERGE_REFUSALS,
-            [
-                eq(IDENTITY_KEY),
-                eq(TABLE_NAME),
-                eq(DOCUMENT_ID),
-                eq(FIELD),
-                eq(EPOCH),
-                eq(GROUP_ID),
-            ],
-        )
-    });
-    &SQL
-}
-
-pub(crate) fn delete_merge_effect() -> &'static str {
-    static SQL: LazyLock<String> = LazyLock::new(|| {
-        delete_where(
-            MERGE_EFFECTS,
-            [
-                eq(IDENTITY_KEY),
-                eq(TABLE_NAME),
-                eq(DOCUMENT_ID),
-                eq(FIELD),
-                eq(EPOCH),
-                eq(EFFECT_ID),
-            ],
-        )
-    });
-    &SQL
-}
-
-pub(crate) fn clear_merge_refusals() -> &'static str {
-    static SQL: LazyLock<String> =
-        LazyLock::new(|| delete_where(MERGE_REFUSALS, [eq(IDENTITY_KEY)]));
     &SQL
 }
 

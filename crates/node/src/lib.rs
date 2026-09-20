@@ -52,11 +52,11 @@ use storage::{
     IndexDef, LocalFieldDef, LocalFieldDelete, LocalFieldWrite, MergeCheckpoint, MergeEffectCursor,
     MergeEffectPage, MergeEffectRecord, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind,
     MergeFieldManifest, MergeMaterialization, MergeMaterializedReadRequest, MergeObservation,
-    MergeOp, MergeOperation, MergeProjectedValue, MergeRefusal, MergeRefusalPage, MergeRestore,
-    MergeToken, MergeVisibilityGroup, MergeWireOp, MigrationCandidate, MigrationStep, MutationCall,
-    MutationRecord, MutationStatus, Order, OriginCursor, OriginPage, Page, PendingUpload, ReadSpec,
-    ResultEntry, RowChange, RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState,
-    StorageError, StoreSchema, TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch,
+    MergeOp, MergeOperation, MergeProjectedValue, MergeRestore, MergeToken, MergeVisibilityGroup,
+    MergeWireOp, MigrationCandidate, MigrationStep, MutationCall, MutationRecord, MutationStatus,
+    Order, OriginCursor, OriginPage, Page, PendingUpload, ReadSpec, ResultEntry, RowChange,
+    RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, StorageError,
+    StoreSchema, TableDef, TablePlacement, UploadLease, UploadLeaseWrite, WriteBatch,
 };
 
 #[napi(js_name = "bindingContractId")]
@@ -384,50 +384,6 @@ pub struct JsMergeEffectPage {
     pub entries: Vec<JsMergeEffect>,
     pub cursor: Option<JsMergeEffectCursor>,
     pub is_done: bool,
-}
-
-#[napi(object)]
-pub struct JsMergeRefusalRef {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub id: JsMergeToken,
-}
-
-#[napi(object)]
-pub struct JsMergeFieldPageRead {
-    pub table: String,
-    pub row_id: String,
-    pub field: String,
-    pub limit: i64,
-    pub cursor: Option<String>,
-}
-
-#[napi(object)]
-pub struct JsMergeRefusalCause {
-    pub code: Option<String>,
-    pub message: String,
-}
-
-#[napi(object)]
-pub struct JsMergeRefusal {
-    pub id: JsMergeToken,
-    pub code: String,
-    pub cause: JsMergeRefusalCause,
-}
-
-#[napi(object)]
-pub struct JsMergeRefusalPage {
-    pub page: Vec<JsMergeRefusal>,
-    pub is_done: bool,
-    pub continue_cursor: String,
-}
-
-#[napi(object)]
-pub struct JsMergeChangePage {
-    pub page: Vec<serde_json::Value>,
-    pub is_done: bool,
-    pub continue_cursor: String,
 }
 
 #[napi(object)]
@@ -1238,87 +1194,6 @@ macro_rules! store_shared_impl {
                             limit,
                         )
                         .map(js_merge_effect_page)
-                })
-                $($awaiting)*
-            }
-
-            #[napi]
-            pub $($asyncness)* fn merge_refusal_count(
-                &self,
-                field: JsMergeFieldRef,
-            ) -> napi::Result<i64> {
-                self.run($($capture)* |store| {
-                    store
-                        .merge_refusal_count(&field.table, &field.row_id, &field.field)
-                        .and_then(|count| {
-                            i64::try_from(count).map_err(|_| {
-                                StorageError::Unsatisfiable(
-                                    "merge refusal count exceeds JavaScript integer range".into(),
-                                )
-                            })
-                        })
-                })
-                $($awaiting)*
-            }
-
-            #[napi]
-            pub $($asyncness)* fn merge_refusal_get(
-                &self,
-                field: JsMergeRefusalRef,
-            ) -> napi::Result<Option<JsMergeRefusal>> {
-                let id = merge_token(field.id);
-                self.run($($capture)* |store| {
-                    store
-                        .merge_refusal_get(&field.table, &field.row_id, &field.field, &id)
-                        .map(|value| value.map(js_merge_refusal))
-                })
-                $($awaiting)*
-            }
-
-            #[napi]
-            pub $($asyncness)* fn merge_refusal_list(
-                &self,
-                request: JsMergeFieldPageRead,
-            ) -> napi::Result<JsMergeRefusalPage> {
-                let limit = usize::try_from(request.limit).map_err(|_| {
-                    napi::Error::from_reason("merge refusal page limit must be nonnegative")
-                })?;
-                self.run($($capture)* |store| {
-                    store
-                        .merge_refusal_page_read(
-                            &request.table,
-                            &request.row_id,
-                            &request.field,
-                            limit,
-                            request.cursor.as_deref(),
-                        )
-                        .map(js_merge_refusal_page)
-                })
-                $($awaiting)*
-            }
-
-            #[napi]
-            pub $($asyncness)* fn merge_refusal_remove(
-                &self,
-                field: JsMergeRefusalRef,
-            ) -> napi::Result<bool> {
-                let id = merge_token(field.id);
-                self.run($($capture)* |store| {
-                    store.merge_refusal_remove(&field.table, &field.row_id, &field.field, &id)
-                })
-                $($awaiting)*
-            }
-
-            #[napi]
-            pub $($asyncness)* fn merge_change_list(
-                &self,
-                request: JsMergeFieldPageRead,
-            ) -> napi::Result<JsMergeChangePage> {
-                let limit = usize::try_from(request.limit).map_err(|_| napi::Error::from_reason("merge change page limit must be nonnegative"))?;
-                self.run($($capture)* |store| {
-                    store.merge_tokenized_change_page_read(
-                        &request.table, &request.row_id, &request.field, limit, request.cursor.as_deref(),
-                    ).map(js_merge_change_page)
                 })
                 $($awaiting)*
             }
@@ -3890,37 +3765,6 @@ fn js_merge_effect_page(value: MergeEffectPage) -> JsMergeEffectPage {
     }
 }
 
-fn js_merge_refusal(value: MergeRefusal) -> JsMergeRefusal {
-    JsMergeRefusal {
-        id: js_merge_token(value.id),
-        code: value.code.as_wire().to_owned(),
-        cause: JsMergeRefusalCause {
-            code: value.cause.code,
-            message: value.cause.message,
-        },
-    }
-}
-
-fn js_merge_refusal_page(value: MergeRefusalPage) -> JsMergeRefusalPage {
-    JsMergeRefusalPage {
-        page: value.page.into_iter().map(js_merge_refusal).collect(),
-        is_done: value.is_done,
-        continue_cursor: value.continue_cursor,
-    }
-}
-
-fn js_merge_change_page(value: storage::MergeTokenizedChangePage) -> JsMergeChangePage {
-    JsMergeChangePage {
-        page: value
-            .page
-            .into_iter()
-            .map(|item| serde_json::to_value(item).expect("tokenized merge change serializes"))
-            .collect(),
-        is_done: value.is_done,
-        continue_cursor: value.continue_cursor,
-    }
-}
-
 fn js_merge_materialization(value: MergeMaterialization) -> JsMergeMaterialization {
     JsMergeMaterialization {
         field: value.field,
@@ -4614,7 +4458,6 @@ mod tests {
                         server_document_id: server_id.into(),
                         table: "issues".into(),
                     }],
-                    merge: None,
                 },
             })
             .unwrap()
@@ -5125,7 +4968,7 @@ mod tests {
         assert_commit_result_converter(&corpus);
         assert_manifest_converter(&corpus);
         assert_effect_converter(&corpus);
-        assert_refusal_and_materialization_converters(&corpus);
+        assert_materialization_converter(&corpus);
     }
 
     fn assert_storage_input_converters(corpus: &serde_json::Value) {
@@ -5303,33 +5146,7 @@ mod tests {
         );
     }
 
-    fn assert_refusal_and_materialization_converters(corpus: &serde_json::Value) {
-        let refusal = super::js_merge_refusal(storage::MergeRefusal {
-            id: storage::MergeToken {
-                bytes: vec![4, 5],
-                key: "group:1".to_owned(),
-            },
-            code: storage::MergeGroupRejectionCode::StaleEpoch,
-            cause: storage::MergeRecoveryCause {
-                code: None,
-                message: "stale epoch".to_owned(),
-            },
-        });
-        assert_eq!(refusal.id.bytes.to_vec(), [4, 5]);
-        assert_eq!(refusal.id.key, "group:1");
-        assert_eq!(
-            refusal.code,
-            corpus["merge"]["refusal"]["code"]
-                .as_str()
-                .expect("refusal code")
-        );
-        assert_eq!(
-            refusal.cause.message,
-            corpus["merge"]["refusal"]["cause"]["message"]
-                .as_str()
-                .expect("refusal message")
-        );
-
+    fn assert_materialization_converter(corpus: &serde_json::Value) {
         let materialized = super::js_merge_materialization(storage::MergeMaterialization {
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Text,

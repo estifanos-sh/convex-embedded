@@ -1,18 +1,14 @@
 import type {
-  ChangedContainer,
   ContainerRef,
   ElementId,
   FieldValue,
-  GroupId,
   Identity,
   MapEntry,
-  MaterializedChange,
   NodeId,
   OperationId,
   Page,
   PaginationOpts,
   Position,
-  Refusal,
   RegisterEntry,
   ScalarId,
   ScalarSelector,
@@ -42,8 +38,6 @@ type Activity = "active" | "dormant" | null;
 type TextScalar<S> = { id: ScalarId<S>; value: string };
 type TextRun<S> = { text: string; scalarIds: readonly ScalarId<S>[] };
 type TextMark<S> = { key: string; operationId: OperationId<S>; value: FieldValue<S> };
-type TreePlacement<S> = { parentNodeId: NodeId<S> | null; index: bigint };
-type Visibility<S> = { id: GroupId<S>; visible: boolean };
 
 interface Kinds<S> {
   register: { get: Read<Empty, RegisterEntry<S, FieldValue<S>> | null> };
@@ -60,7 +54,6 @@ interface Kinds<S> {
     get: Read<{ id: ElementId<S> }, SequenceEntry<S, FieldValue<S>> | null>;
     list: Read<Paged & Placed<S, "sequence">, Page<SequenceEntry<S, FieldValue<S>>>>;
     "position.capture": Read<Capture, Position<S, "sequence">>;
-    "position.locate": Read<{ position: Position<S, "sequence"> }, bigint>;
   };
   tree: {
     get: Read<{ id: NodeId<S> }, TreeEntry<S, FieldValue<S>> | null>;
@@ -69,22 +62,18 @@ interface Kinds<S> {
       Page<TreeEntry<S, FieldValue<S>>>
     >;
     "position.capture": Read<Capture & { parentNodeId: NodeId<S> | null }, Position<S, "tree">>;
-    "position.locate": Read<{ position: Position<S, "tree"> }, TreePlacement<S>>;
   };
   text: {
     get: Read<{ id: ScalarId<S> }, TextScalar<S> | null>;
     list: Read<Paged & Placed<S, "text">, Page<TextRun<S>>>;
     "position.capture": Read<Capture, Position<S, "text">>;
-    "position.locate": Read<{ position: Position<S, "text"> }, bigint>;
-    "mark.get": Read<{ scalarId: ScalarSelector<S>; key: string }, TextMark<S> | null>;
     "mark.list": Read<{ scalarId: ScalarSelector<S> } & Paged, Page<TextMark<S>>>;
   };
 }
-interface Common<S> {
+interface Common {
   activity: Read<Empty, Activity>;
-  "visibility.get": Read<{ id: GroupId<S> }, Visibility<S> | null>;
 }
-type Methods<S, K extends ContainerKind> = Kinds<S>[K] & Common<S>;
+type Methods<S, K extends ContainerKind> = Kinds<S>[K] & Common;
 export type Method<K extends ContainerKind> = keyof Methods<unknown, K> & string;
 export type Args<S, K extends ContainerKind, M extends Method<K>> =
   Methods<S, K>[M] extends Read<infer A, unknown> ? A : never;
@@ -172,7 +161,6 @@ const placed = (args: Paged & Placed<unknown, "sequence" | "text" | "tree">): Js
 });
 const empty = (): Json => ({});
 const identified = (args: { id: Token }): Json => ({ id: token(args.id) });
-const positioned = (args: { position: Token }): Json => ({ position: token(args.position) });
 
 /**
  * A field value as the native reader reads it: tagged, with exact integers and float bits. The
@@ -231,7 +219,7 @@ export function address<S>(input: Address<S>): Json {
 export function requests<S>(): {
   [K in ContainerKind]: { [M in Method<K>]: Encoder<Args<S, K, M>> };
 } {
-  const common = { activity: empty, "visibility.get": identified };
+  const common = { activity: empty };
   return {
     register: { get: empty, ...common },
     count: { get: empty, ...common },
@@ -241,7 +229,6 @@ export function requests<S>(): {
       get: identified,
       list: placed,
       "position.capture": capture,
-      "position.locate": positioned,
       ...common,
     },
     tree: {
@@ -255,15 +242,12 @@ export function requests<S>(): {
         ...capture(args),
         parentNodeId: optionalToken(args.parentNodeId),
       }),
-      "position.locate": positioned,
       ...common,
     },
     text: {
       get: (args) => ({ id: scalar(args.id) }),
       list: placed,
       "position.capture": capture,
-      "position.locate": positioned,
-      "mark.get": (args) => ({ scalarId: selector(args.scalarId), key: key(args.key) }),
       "mark.list": (args) => ({
         scalarId: selector(args.scalarId),
         paginationOpts: pagination(args.paginationOpts),
@@ -414,29 +398,6 @@ const textRun = <S>(input: unknown): TextRun<S> => {
 const textMark = <S>(input: unknown): TextMark<S> => mapEntry<S>(input);
 const activity = (input: unknown): Activity =>
   input === null || input === "active" || input === "dormant" ? input : invalid("activity");
-const visibility = <S>(input: unknown): Visibility<S> => {
-  const object = fields(input, "group visibility");
-  return Object.freeze({
-    id: identity<S, "group">(object.id),
-    visible: boolean(object.visible, "group visibility"),
-  });
-};
-const treePlacement = <S>(input: unknown): TreePlacement<S> => {
-  const object = fields(input, "tree placement");
-  return Object.freeze({
-    parentNodeId: nullable(identity<S, "node">)(object.parentNodeId),
-    index: integer(object.index, "placement index"),
-  });
-};
-const REJECTIONS: readonly Refusal<unknown>["code"][] = [
-  "identityConflict",
-  "staleEpoch",
-  "limitExceeded",
-  "dependencyRejected",
-  "dependencyExcluded",
-  "invalidGroup",
-  "bundleRejected",
-];
 /** A failure cause as a listener may keep it: a bounded message and an optional code. */
 export function cause(input: unknown): { code?: string; message: string } {
   const object = fields(input, "cause");
@@ -446,156 +407,11 @@ export function cause(input: unknown): { code?: string; message: string } {
     ...(object.code === undefined ? {} : { code: string(object.code, "cause code") }),
   });
 }
-export function refusal<S>(input: unknown): Refusal<S> {
-  const object = fields(input, "refusal");
-  return Object.freeze({
-    id: identity<S, "group">(object.id),
-    code:
-      REJECTIONS.find((candidate) => candidate === object.code) ?? invalid("refusal disposition"),
-    cause: cause(object.cause),
-  });
-}
-const changedContainer = <S>(input: unknown): ChangedContainer<S> => {
-  const object = fields(input, "changed container");
-  const containerKind = kind(object.kind);
-  const ref = nullable(identity<S, never>)(object.ref);
-  return Object.freeze({
-    kind: containerKind,
-    ref: ref === null ? null : Object.freeze({ id: ref, kind: containerKind }),
-  });
-};
-const origin = <S>(input: unknown): MaterializedChange<S>["origin"] => {
-  const object = fields(input, "change origin");
-  switch (object.type) {
-    case "authoring":
-    case "import": {
-      const groupId = identity<S, "group">(object.groupId);
-      if (object.groupKind === "ordinary")
-        return Object.freeze({ type: object.type, groupId, groupKind: "ordinary" });
-      if (object.groupKind !== "visibility") invalid("change origin");
-      return Object.freeze({
-        type: object.type,
-        groupId,
-        groupKind: "visibility",
-        targetGroupId: identity<S, "group">(object.targetGroupId),
-        visible: boolean(object.visible, "change origin"),
-      });
-    }
-    case "recovery":
-      if (object.action !== "refusalRemove") invalid("change origin");
-      return Object.freeze({
-        type: "recovery",
-        groupId: identity<S, "group">(object.groupId),
-        action: "refusalRemove",
-      });
-    case "restore":
-      return Object.freeze({
-        type: "restore",
-        previousEpoch: integer(object.previousEpoch, "epoch"),
-        epoch: integer(object.epoch, "epoch"),
-      });
-    case "baseline":
-      return Object.freeze({ type: "baseline" });
-    default:
-      return invalid("change origin");
-  }
-};
-export const changes = <S>(input: unknown): Page<MaterializedChange<S>> => page(change<S>)(input);
-export const refusals = <S>(input: unknown): Page<Refusal<S>> => page(refusal<S>)(input);
-function change<S>(input: unknown): MaterializedChange<S> {
-  const object = fields(input, "change");
-  const base = {
-    version: integer(object.version, "change version"),
-    isLast: boolean(object.isLast, "change"),
-    origin: origin<S>(object.origin),
-    container: changedContainer<S>(object.container),
-    owners: list(changedContainer<S>, "change owners")(object.owners),
-  };
-  const element = identity<S, "element">;
-  switch (object.type) {
-    case "reset":
-      return Object.freeze({ ...base, type: "reset" });
-    case "register":
-      return Object.freeze({
-        ...base,
-        type: "register",
-        value: nullable(registerEntry<S>)(object.value),
-      });
-    case "count":
-      return Object.freeze({ ...base, type: "count", value: integer(object.value, "count") });
-    case "set":
-      return Object.freeze({
-        ...base,
-        type: "set",
-        value: fieldValue<S>(object.value),
-        present: boolean(object.present, "set change"),
-      });
-    case "map":
-      return Object.freeze({
-        ...base,
-        type: "map",
-        key: string(object.key, "map key"),
-        value: nullable(mapEntry<S>)(object.value),
-      });
-    case "sequence":
-      return Object.freeze({
-        ...base,
-        type: "sequence",
-        left: nullable(element)(object.left),
-        right: nullable(element)(object.right),
-        removed: list(element, "removed elements")(object.removed),
-        values: list(sequenceEntry<S>, "sequence values")(object.values),
-      });
-    case "text":
-      return Object.freeze({
-        ...base,
-        type: "text",
-        left: nullable(scalarId<S>)(object.left),
-        right: nullable(scalarId<S>)(object.right),
-        removed: list(scalarId<S>, "removed scalars")(object.removed),
-        values: list(textRun<S>, "text values")(object.values),
-      });
-    case "textMark": {
-      const markKey = string(object.key, "mark key");
-      const entry = nullable(registerEntry<S>)(object.value);
-      return Object.freeze({
-        ...base,
-        type: "textMark",
-        key: markKey,
-        scalarIds: list(scalarId<S>, "marked scalars")(object.scalarIds),
-        value: entry === null ? null : Object.freeze({ key: markKey, ...entry }),
-      });
-    }
-    case "tree":
-      return Object.freeze({
-        ...base,
-        type: "tree",
-        nodeId: identity<S, "node">(object.nodeId),
-        previous: nullable(treeEntry<S>)(object.previous),
-        value: nullable(treeEntry<S>)(object.value),
-      });
-    case "container":
-      return Object.freeze({
-        ...base,
-        type: "container",
-        state:
-          object.state === "active" || object.state === "dormant"
-            ? object.state
-            : invalid("container state"),
-      });
-    default:
-      return invalid("change");
-  }
-}
-
 export function results<S>(): {
   [K in ContainerKind]: { [M in Method<K>]: Decoder<Result<S, K, M>> };
 } {
-  const shared = { activity, "visibility.get": nullable(visibility<S>) };
-  const position = {
-    "position.capture": identity<S, never>,
-    "position.locate": (input: unknown) => integer(input, "located position"),
-  };
+  const shared = { activity };
+  const position = { "position.capture": identity<S, never> };
   return {
     register: { get: nullable(registerEntry<S>), ...shared },
     count: { get: (input) => integer(input, "count"), ...shared },
@@ -614,15 +430,13 @@ export function results<S>(): {
     tree: {
       get: nullable(treeEntry<S>),
       list: page(treeEntry<S>),
-      "position.capture": identity<S, never>,
-      "position.locate": treePlacement<S>,
+      ...position,
       ...shared,
     },
     text: {
       get: nullable(textScalar<S>),
       list: page(textRun<S>),
       ...position,
-      "mark.get": nullable(textMark<S>),
       "mark.list": page(textMark<S>),
       ...shared,
     },

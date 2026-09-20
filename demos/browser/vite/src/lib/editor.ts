@@ -18,7 +18,6 @@ export function equalEditorStatus(a: EditorStatus, b: EditorStatus): boolean {
     a.lifecycle === b.lifecycle &&
     a.draft === b.draft &&
     a.queued === b.queued &&
-    a.refused === b.refused &&
     a.error?.code === b.error?.code &&
     a.error?.message === b.error?.message
   );

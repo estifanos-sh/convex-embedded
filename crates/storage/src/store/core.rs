@@ -1067,7 +1067,6 @@ impl EmbeddedStore {
                 sql::revisions::clear_dirty_heads(),
                 sql::merge_state::clear_merge_manifest(),
                 sql::merge_state::clear_merge_change_versions(),
-                sql::merge_state::clear_merge_refusals(),
                 sql::merge_state::clear_merge_effects(),
                 sql::merge_state::clear_merge_checkpoint(),
                 sql::merge_state::clear_local_fields(),

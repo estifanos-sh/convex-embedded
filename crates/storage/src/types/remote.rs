@@ -170,7 +170,6 @@ pub enum RemoteSettlementOutcome {
         schedules: Vec<String>,
         targets: Vec<RemoteRowTarget>,
         projections: Vec<AuthoritativeRow>,
-        merge: Option<crate::field::MergeRejection>,
     },
 }
 

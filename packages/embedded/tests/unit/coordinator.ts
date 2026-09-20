@@ -1035,67 +1035,6 @@ describe("browser deployment coordination", () => {
     await second.close();
   });
 
-  test("routes change journal pages through the browser leader", async () => {
-    const responses: WorkerResponse[] = [];
-    const mergeChangeList = vi.fn(async () => ({
-      page: [{ type: "reset", version: "9" }],
-      isDone: true,
-      continueCursor: "",
-    }));
-    const runtime = withRemote({
-      opfs: { closeAll: () => undefined },
-      runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
-      stops: new Map(),
-      store: {
-        close: async () => undefined,
-        nativeField: { mergeChangeList },
-      },
-    });
-    const leader = new LeaderRuntime({
-      epoch: "leader",
-      fence: "1",
-      identity: identity(),
-      runtime,
-      scope: runtimeScope(identity()),
-      storagePath: "documents.db",
-    });
-    const runner = {
-      local: { configured: false },
-      activeMutations: 0,
-      id: "runner",
-      listening: false,
-      post: (response: WorkerResponse) => responses.push(response),
-      remoteConfigured: false,
-      watches: new Map(),
-      workerId: "worker",
-    };
-
-    await leader.handle(runner, {
-      runnerId: "runner",
-      cursor: "sealed-change",
-      field: "body",
-      id: 1,
-      limit: 2,
-      op: WorkerCommand.MergeFieldChangeList,
-      rowId: "documents:1",
-      table: "documents",
-    });
-
-    expect(mergeChangeList).toHaveBeenCalledWith({
-      cursor: "sealed-change",
-      field: "body",
-      limit: 2,
-      rowId: "documents:1",
-      table: "documents",
-    });
-    expect(result(responses, 1)?.result).toEqual({
-      page: [{ type: "reset", version: "9" }],
-      isDone: true,
-      continueCursor: "",
-    });
-    await leader.close();
-  });
-
   test("browser field author executes one copied plan without a retained reservation", async () => {
     const responses: WorkerResponse[] = [];
     const execute = vi.fn((request, plan) => {

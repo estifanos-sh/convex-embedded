@@ -15,14 +15,7 @@ import { getTimerTime } from "../lib/time";
 import { callSafely } from "../runtime/call";
 import { randomId } from "../lib/random";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
-import type {
-  NativeFieldChangePage,
-  NativeFieldPageRequest,
-  NativeFieldSurface,
-  NativeFieldRefusal,
-  NativeFieldRefusalPage,
-  RemoteIdentity,
-} from "../storage/types";
+import type { NativeFieldSurface, RemoteIdentity } from "../storage/types";
 import { openNativeFieldBackend, type FieldSettlementListener } from "../runtime/field";
 import { changes, relay, subscribe } from "./listener";
 import {
@@ -41,10 +34,6 @@ import {
 } from "./protocol";
 import { workerResponse } from "./coordinator/protocol";
 import { record } from "../lib/record";
-
-type FieldPageOperation =
-  | typeof WorkerCommand.MergeFieldRefusalList
-  | typeof WorkerCommand.MergeFieldChangeList;
 
 export interface WorkerRunnerInit {
   acceptedResultTimeoutMs?: number;
@@ -367,71 +356,6 @@ export class WorkerRunner implements Runner {
           { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
         );
       },
-      mergeRefusalCount: async ({ table, rowId, field }) => {
-        await this.ready;
-        return await this.request<number | bigint>(
-          {
-            runnerId: this.runnerId,
-            field,
-            id: this.allocateId(),
-            op: WorkerCommand.MergeFieldRefusalCount,
-            rowId,
-            table,
-          },
-          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-        );
-      },
-      mergeRefusalGet: async ({ table, rowId, field, id: targetGroupId }) => {
-        await this.ready;
-        return await this.request<NativeFieldRefusal | null | undefined>(
-          {
-            runnerId: this.runnerId,
-            field,
-            id: this.allocateId(),
-            op: WorkerCommand.MergeFieldRefusalGet,
-            rowId,
-            table,
-            targetGroupId: {
-              bytes: Uint8Array.from(targetGroupId.bytes),
-              key: targetGroupId.key,
-            },
-          },
-          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-        );
-      },
-      mergeRefusalList: async ({ table, rowId, field, limit, cursor }) => {
-        return await this.readFieldPage<NativeFieldRefusalPage>(
-          WorkerCommand.MergeFieldRefusalList,
-          { table, rowId, field, limit, ...(cursor === undefined ? {} : { cursor }) },
-        );
-      },
-      mergeChangeList: async ({ table, rowId, field, limit, cursor }) => {
-        return await this.readFieldPage<NativeFieldChangePage>(WorkerCommand.MergeFieldChangeList, {
-          table,
-          rowId,
-          field,
-          limit,
-          ...(cursor === undefined ? {} : { cursor }),
-        });
-      },
-      mergeRefusalRemove: async ({ table, rowId, field, id: targetGroupId }) => {
-        await this.ready;
-        return await this.request<boolean>(
-          {
-            runnerId: this.runnerId,
-            field,
-            id: this.allocateId(),
-            op: WorkerCommand.MergeFieldRefusalRemove,
-            rowId,
-            table,
-            targetGroupId: {
-              bytes: Uint8Array.from(targetGroupId.bytes),
-              key: targetGroupId.key,
-            },
-          },
-          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-        );
-      },
       mergeFieldAuthorExecute: async (request, plan) => {
         const executed = await this.mergeFieldAuthor.execute(request, plan);
         return {
@@ -469,26 +393,6 @@ export class WorkerRunner implements Runner {
         return copyNativeVisibilityGroup(encoded);
       },
     };
-  }
-
-  private async readFieldPage<Result>(
-    op: FieldPageOperation,
-    { table, rowId, field, limit, cursor }: NativeFieldPageRequest,
-  ): Promise<Result> {
-    await this.ready;
-    return await this.request<Result>(
-      {
-        runnerId: this.runnerId,
-        ...(cursor === undefined ? {} : { cursor }),
-        field,
-        id: this.allocateId(),
-        limit,
-        op,
-        rowId,
-        table,
-      },
-      { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-    );
   }
 
   readonly storage = {
@@ -1005,11 +909,6 @@ const workerCommandNames = new Map<WorkerCommandCode, string>([
   [WorkerCommand.MergeFieldHasPending, "mergeFieldHasPending"],
   [WorkerCommand.MergeFieldManifestRead, "mergeFieldManifestRead"],
   [WorkerCommand.MergeFieldMaterializedRead, "mergeFieldMaterializedRead"],
-  [WorkerCommand.MergeFieldRefusalCount, "mergeFieldRefusalCount"],
-  [WorkerCommand.MergeFieldRefusalGet, "mergeFieldRefusalGet"],
-  [WorkerCommand.MergeFieldRefusalList, "mergeFieldRefusalList"],
-  [WorkerCommand.MergeFieldChangeList, "mergeFieldChangeList"],
-  [WorkerCommand.MergeFieldRefusalRemove, "mergeFieldRefusalRemove"],
   [WorkerCommand.MergeFieldVisibilityEncode, "mergeFieldVisibilityEncode"],
   [WorkerCommand.Mutation, "mutation"],
   [WorkerCommand.Upload, "upload"],

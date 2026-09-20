@@ -8,17 +8,10 @@ const token = (byte: number, key: string) => ({ bytes: Uint8Array.of(byte).buffe
 function backend() {
   const execute = vi.fn<(plan: Plan) => Promise<PlanExecution>>();
   const value = {
-    epoch: () => 1n,
     execute,
     read: () => Promise.reject(new Error("no reads")),
-    changes: () => Promise.reject(new Error("no changes")),
     visibility: async () => ({ id: token(1, "cg_group"), operationId: token(2, "ci_visibility") }),
-    refusal: {
-      get: () => Promise.reject(new Error("no refusals")),
-      list: () => Promise.reject(new Error("no refusals")),
-      remove: async () => undefined,
-    },
-    status: () => ({ lifecycle: "ready" as const, draft: false, error: null, refused: 0 }),
+    status: () => ({ lifecycle: "ready" as const, draft: false, error: null }),
     subscribe: () => () => undefined,
     flush: async () => undefined,
     close: async () => undefined,
@@ -69,19 +62,4 @@ test("callback and execute failures produce no second native call", async () => 
     }),
   ).rejects.toThrow("reject");
   expect(execute).toHaveBeenCalledOnce();
-});
-
-test("stale handles reject before execution", async () => {
-  const { execute, value } = backend();
-  let epoch = 1n;
-  value.epoch = () => epoch;
-  const field = bindField(value, "map");
-  epoch = 2n;
-  await expect(
-    field.group.create((group) => {
-      group.map.assign({ target: group.root, key: "x", value: null });
-      return null;
-    }),
-  ).rejects.toThrow("staleEpoch");
-  expect(execute).not.toHaveBeenCalled();
 });

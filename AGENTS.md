@@ -87,8 +87,9 @@ bounded offsets and page sizes are safe integers. A dynamic container is created
 exactly once in its creating group, and only within its owning field.
 
 Every field has one typed root. `flush` fences local durability only. `close` is idempotent and
-terminal for the handle. Field status describes local lifecycle, draft work, the current error,
-and retained refusals; it is separate from connection status. Connection status is one cell the
+terminal for the handle. Field status describes local lifecycle, draft work, and the current
+error; it is separate from connection status. A rejected group is a `settled` event with
+`outcome: "rejected"` on the `remote.tick` span and nothing else. Connection status is one cell the
 runtime feeds with typed frames; `connection.get` reads it and `connection.subscribe` observes it.
 Diagnostics are spans: named, attributed, timed, and published to `trace.subscribe` when they open
 and when they close. Connection state is never derived from a span. A listener observes an already

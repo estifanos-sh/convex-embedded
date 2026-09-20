@@ -1782,25 +1782,6 @@ pub(crate) fn group_token(
     })
 }
 
-pub(crate) fn decode_group_token(
-    scope: CausalScope,
-    token: &MergeToken,
-) -> Result<merge::GroupId, StorageError> {
-    if group_token_key(&token.bytes) != token.key {
-        return Err(StorageError::Unsatisfiable(
-            "merge group token is forged".to_owned(),
-        ));
-    }
-    let decoded =
-        merge::token::decode_group_token(&token.bytes).map_err(StorageError::Unsatisfiable)?;
-    if decoded.field_lineage_key != scope.lineage_key || decoded.epoch != scope.epoch {
-        return Err(StorageError::Unsatisfiable(
-            "merge group token belongs to another field scope".to_owned(),
-        ));
-    }
-    decoded.group_id().map_err(StorageError::Unsatisfiable)
-}
-
 pub(crate) fn operation_token(
     scope: CausalScope,
     operation: &merge::OperationId,

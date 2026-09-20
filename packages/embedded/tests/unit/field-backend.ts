@@ -82,7 +82,7 @@ test("document fields apply an authored group through the replicated mutation bo
   expect(release).toHaveBeenCalledOnce();
 });
 
-test("an authorized field opens at epoch zero before its first causal operation", async () => {
+test("an authorized field reads before its first causal operation", async () => {
   const backend = await openNativeFieldBackend(
     surface({
       mergeManifestRead: vi.fn(async () => undefined),
@@ -92,7 +92,6 @@ test("an authorized field opens at epoch zero before its first causal operation"
     async () => undefined,
   );
 
-  expect(backend.epoch()).toBe(0n);
   await expect(
     backend.read({
       address: { kind: "map", ref: null },
@@ -190,7 +189,7 @@ test("native field settlement refreshes again when pending status is in flight",
   await backend.close();
 });
 
-test("native field rejection still refreshes pending without refusal APIs", async () => {
+test("native field rejection refreshes pending", async () => {
   let pending = true;
   let settle!: (rejected: boolean) => void;
   const hasPending = vi.fn(async () => pending);
@@ -215,16 +214,14 @@ test("native field rejection still refreshes pending without refusal APIs", asyn
   await backend.close();
 });
 
-test("native field settlement refreshes content and refusals on rejection", async () => {
+test("native field settlement refreshes content on rejection", async () => {
   let pending = true;
   let version = 1n;
-  let refused = 0;
   let settle!: (rejected: boolean) => void;
   const events: string[] = [];
   const backend = await openNativeFieldBackend(
     surface({
       mergeFieldHasPending: vi.fn(async () => pending),
-      mergeRefusalCount: vi.fn(async () => refused),
       mergeManifestRead: vi.fn(async () => ({ epoch: 1n, version })),
       mergeMaterializedRead: vi.fn(async () => "null"),
     }),
@@ -239,12 +236,8 @@ test("native field settlement refreshes content and refusals on rejection", asyn
   backend.subscribe((event) => events.push(event.type));
   pending = false;
   version = 2n;
-  refused = 1;
   settle(true);
-  await vi.waitFor(() => {
-    expect(backend.status().draft).toBe(false);
-    expect(backend.status().refused).toBe(1);
-  });
+  await vi.waitFor(() => expect(backend.status().draft).toBe(false));
   expect(events).toContain("change");
   await backend.close();
 });
@@ -546,7 +539,6 @@ test("native field reads use the registered materialized-read wire values", asyn
     args: { paginationOpts: { numItems: 64, cursor: null } },
   });
 
-  expect(backend.epoch()).toBe(7n);
   expect(JSON.parse(first(reads))).toEqual({
     address: { kind: "map", ref: { id: { bytes: [9], key: "token-9" }, kind: "map" } },
     method: "list",
@@ -566,9 +558,9 @@ test("native field reads use the registered materialized-read wire values", asyn
   });
 });
 
-test("native field input values and stable position indexes retain their exact types", async () => {
+test("native field input values retain their exact types", async () => {
   const requests: unknown[] = [];
-  const responses = ["true", '"18446744073709551615"', '{"parentNodeId":null,"index":"9"}'];
+  const responses = ["true"];
   const store = {
     mergeManifestRead: vi.fn(async () => ({ epoch: 1 })),
     mergeMaterializedRead: vi.fn(
@@ -579,8 +571,6 @@ test("native field input values and stable position indexes retain their exact t
     ),
   };
   const backend = await openNativeFieldBackend(surface(store), address, async () => undefined);
-  const events: Array<{ type: string; value?: { draft: boolean; refused: number } }> = [];
-  backend.subscribe((event) => events.push(event));
   await expect(
     backend.read({
       address: { kind: "set", ref: null },
@@ -594,20 +584,6 @@ test("native field input values and stable position indexes retain their exact t
       },
     }),
   ).resolves.toBe(true);
-  await expect(
-    backend.read({
-      address: { kind: "sequence", ref: null },
-      method: "position.locate",
-      args: { position: token(4) },
-    }),
-  ).resolves.toBe(18446744073709551615n);
-  await expect(
-    backend.read({
-      address: { kind: "tree", ref: null },
-      method: "position.locate",
-      args: { position: token(5) },
-    }),
-  ).resolves.toEqual({ parentNodeId: null, index: 9n });
   expect(requests[0]).toEqual({
     address: { kind: "set", ref: null },
     method: "has",
@@ -635,7 +611,7 @@ test("native text mark reads send selectors without scalar-identity fields", asy
     mergeMaterializedRead: vi.fn(
       async (_table: string, _rowId: string, _field: string, request: string) => {
         requests.push(JSON.parse(request));
-        return requests.length === 1 ? "null" : '{"page":[],"isDone":true,"continueCursor":""}';
+        return '{"page":[],"isDone":true,"continueCursor":""}';
       },
     ),
   };
@@ -655,26 +631,11 @@ test("native text mark reads send selectors without scalar-identity fields", asy
   await expect(
     backend.read({
       address: { kind: "text", ref: null },
-      method: "mark.get",
-      args: { scalarId: scalar, key: "bold" },
-    }),
-  ).resolves.toBeNull();
-  await expect(
-    backend.read({
-      address: { kind: "text", ref: null },
       method: "mark.list",
       args: { scalarId: scalar, paginationOpts: { numItems: 1, cursor: null } },
     }),
   ).resolves.toEqual({ page: [], isDone: true, continueCursor: "" });
   expect(requests).toEqual([
-    {
-      address: { kind: "text", ref: null },
-      method: "mark.get",
-      args: {
-        scalarId: { operationId: { bytes: [4], key: "ci_operation" }, scalarOffset: 0 },
-        key: "bold",
-      },
-    },
     {
       address: { kind: "text", ref: null },
       method: "mark.list",
@@ -684,82 +645,6 @@ test("native text mark reads send selectors without scalar-identity fields", asy
       },
     },
   ]);
-});
-
-test("native change pages keep change tags distinct from tagged field values", async () => {
-  const store = {
-    mergeManifestRead: vi.fn(async () => ({ epoch: 7n })),
-    mergeChangeList: vi.fn(async () => ({
-      page: [
-        {
-          type: "map",
-          version: "10",
-          isLast: true,
-          origin: {
-            type: "authoring",
-            groupKind: "ordinary",
-            groupId: { bytes: [1], key: "cg_group" },
-          },
-          container: { kind: "map", ref: null },
-          owners: [],
-          key: "title",
-          value: {
-            key: "title",
-            operationId: { bytes: [2], key: "ci_operation" },
-            value: { type: "string", value: "Draft" },
-          },
-        },
-        {
-          type: "count",
-          version: "11",
-          isLast: true,
-          origin: { type: "restore", previousEpoch: "6", epoch: "7" },
-          container: { kind: "count", ref: null },
-          owners: [],
-          value: "9007199254740993",
-        },
-        {
-          type: "container",
-          version: "12",
-          isLast: true,
-          origin: { type: "baseline" },
-          container: { kind: "tree", ref: { bytes: [3], key: "ci_container" } },
-          owners: [{ kind: "map", ref: null }],
-          state: "dormant",
-        },
-      ],
-      isDone: true,
-      continueCursor: "",
-    })),
-  };
-  const backend = await openNativeFieldBackend(surface(store), address, async () => undefined);
-
-  const result = await backend.changes({ numItems: 64, cursor: null });
-
-  expect(result.page[0]).toMatchObject({
-    type: "map",
-    version: 10n,
-    origin: { type: "authoring", groupId: { key: "cg_group" } },
-    value: { value: "Draft", operationId: { key: "ci_operation" } },
-  });
-  expect(result.page[1]).toMatchObject({
-    type: "count",
-    version: 11n,
-    origin: { type: "restore", previousEpoch: 6n, epoch: 7n },
-    value: 9007199254740993n,
-  });
-  expect(result.page[2]).toMatchObject({
-    type: "container",
-    version: 12n,
-    container: { ref: { id: { key: "ci_container" }, kind: "tree" } },
-    state: "dormant",
-  });
-  expect(store.mergeChangeList).toHaveBeenCalledWith({
-    table: "documents",
-    rowId: "documents:1",
-    field: "body",
-    limit: 64,
-  });
 });
 
 test("native field container activity and close stay local to the authorized address", async () => {
@@ -799,7 +684,7 @@ test("native field container activity and close stay local to the authorized add
     },
   ]);
   await backend.close();
-  expect(backend.status()).toEqual({ lifecycle: "closed", draft: false, error: null, refused: 0 });
+  expect(backend.status()).toEqual({ lifecycle: "closed", draft: false, error: null });
   await expect(
     backend.read({ address: { kind: "map", ref: null }, method: "get", args: { key: "x" } }),
   ).rejects.toThrow("closed");
@@ -807,126 +692,17 @@ test("native field container activity and close stay local to the authorized add
   expect(() => backend.subscribe(() => undefined)).toThrow("closed");
 });
 
-test("native field refusal recovery reads, removes, and publishes its durable count", async () => {
-  const refusal = {
-    id: { bytes: Uint8Array.of(8), key: "cg_refused" },
-    code: "limitExceeded" as const,
-    cause: { code: "APPLICATION_REFUSED", message: "policy refused" },
-  };
-  const count = vi.fn().mockResolvedValueOnce(1).mockResolvedValueOnce(0);
-  const store = {
-    mergeManifestRead: vi.fn(async () => ({ epoch: 5n })),
-    mergeMaterializedRead: vi.fn(),
-    mergeRefusalCount: count,
-    mergeRefusalGet: vi.fn(async () => refusal),
-    mergeRefusalList: vi.fn(async () => ({ page: [refusal], isDone: true, continueCursor: "" })),
-    mergeRefusalRemove: vi.fn(async () => true),
-  };
-  const backend = await openNativeFieldBackend(surface(store), address, async () => undefined);
-  const events: Array<{ type: string; value?: { draft: boolean; refused: number } }> = [];
-  backend.subscribe((event) => events.push(event));
-
-  expect(backend.status().refused).toBe(1);
-  await expect(backend.refusal.get(token(8, "cg_refused"))).resolves.toEqual({
-    id: { bytes: Uint8Array.of(8).buffer, key: "cg_refused" },
-    code: "limitExceeded",
-    cause: { code: "APPLICATION_REFUSED", message: "policy refused" },
-  });
-  await expect(backend.refusal.list({ numItems: 1, cursor: null })).resolves.toEqual({
-    page: [
-      {
-        id: { bytes: Uint8Array.of(8).buffer, key: "cg_refused" },
-        code: "limitExceeded",
-        cause: { code: "APPLICATION_REFUSED", message: "policy refused" },
-      },
-    ],
-    isDone: true,
-    continueCursor: "",
-  });
-
-  await backend.refusal.remove(token(8, "cg_refused"));
-
-  expect(store.mergeRefusalRemove).toHaveBeenCalledWith({
-    table: "documents",
-    rowId: "documents:1",
-    field: "body",
-    id: { bytes: Uint8Array.of(8), key: "cg_refused" },
-  });
-  expect(backend.status().refused).toBe(0);
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  expect(events.filter((event) => event.type === "change")).toHaveLength(1);
-  expect(events).toContainEqual({
-    type: "status",
-    value: { lifecycle: "ready", draft: true, error: null, refused: 1 },
-  });
-  expect(events).toContainEqual({
-    type: "status",
-    value: { lifecycle: "ready", draft: false, error: null, refused: 0 },
-  });
-});
-
-test("missing and dependent refusal removal do not publish a change", async () => {
-  const refusal = {
-    id: { bytes: Uint8Array.of(8), key: "cg_refused" },
-    code: "limitExceeded" as const,
-    cause: { code: "APPLICATION_REFUSED", message: "policy refused" },
-  };
-  const missing = {
-    mergeManifestRead: vi.fn(async () => ({ epoch: 5n })),
-    mergeMaterializedRead: vi.fn(),
-    mergeRefusalCount: vi.fn(async () => 0),
-    mergeRefusalGet: vi.fn(async () => null),
-    mergeRefusalList: vi.fn(),
-    mergeRefusalRemove: vi.fn(async () => false),
-  };
-  const missingBackend = await openNativeFieldBackend(
-    surface(missing),
-    address,
-    async () => undefined,
-  );
-  const missingEvents: unknown[] = [];
-  missingBackend.subscribe((event) => missingEvents.push(event));
-  await missingBackend.refusal.remove(token(8, "cg_refused"));
-  expect(missing.mergeRefusalRemove).not.toHaveBeenCalled();
-  expect(missingEvents).toEqual([]);
-
-  const dependent = {
-    ...missing,
-    mergeRefusalGet: vi.fn(async () => refusal),
-    mergeRefusalRemove: vi.fn(async () => {
-      throw new Error("remove refusal descendants first");
-    }),
-  };
-  const dependentBackend = await openNativeFieldBackend(
-    surface(dependent),
-    address,
-    async () => undefined,
-  );
-  const dependentEvents: Array<{ type: string }> = [];
-  dependentBackend.subscribe((event) => dependentEvents.push(event));
-  await expect(dependentBackend.refusal.remove(token(8, "cg_refused"))).rejects.toThrow(
-    "remove refusal descendants first",
-  );
-  await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  expect(dependentEvents.filter((event) => event.type === "change")).toEqual([]);
-});
-
 test("storage exposes native primitives only when both are available", async () => {
   const capable = adapter({
     mergeFieldHasPending: vi.fn(async () => false),
     mergeManifestRead: vi.fn(async () => ({ epoch: 2n })),
     mergeMaterializedRead: vi.fn(async () => "null"),
-    mergeRefusalCount: vi.fn(async () => 0),
-    mergeRefusalGet: vi.fn(async () => null),
-    mergeRefusalList: vi.fn(async () => ({ page: [], isDone: true, continueCursor: "" })),
-    mergeRefusalRemove: vi.fn(async () => false),
-    mergeChangeList: vi.fn(async () => ({ page: [], isDone: true, continueCursor: "" })),
     mergeFieldAuthorExecute: vi.fn(),
     mergeFieldVisibilityEncode: vi.fn(),
   });
   expect(capable.nativeField).toBeDefined();
   const backend = await openNativeFieldBackend(native(capable), address, async () => undefined);
-  expect(backend.epoch()).toBe(2n);
+  expect(backend.status()).toEqual({ lifecycle: "ready", draft: false, error: null });
 
   const incomplete = adapter({ mergeManifestRead: vi.fn() });
   expect(incomplete.nativeField).toBeUndefined();
@@ -998,11 +774,8 @@ test("native field publication drives the local status, flush, and change bounda
   });
   await backend.flush();
   expect(events).toContainEqual({ type: "change" });
-  expect(backend.status()).toEqual({ lifecycle: "ready", draft: false, error: null, refused: 0 });
-  await expect(observed).resolves.toEqual([
-    2n,
-    { lifecycle: "ready", draft: false, error: null, refused: 0 },
-  ]);
+  expect(backend.status()).toEqual({ lifecycle: "ready", draft: false, error: null });
+  await expect(observed).resolves.toEqual([2n, { lifecycle: "ready", draft: false, error: null }]);
   expect(execute).toHaveBeenCalledOnce();
 });
 
@@ -1034,7 +807,7 @@ test("native field fallback change callbacks begin after local publication settl
   await published;
   await vi.waitFor(() => expect(observed).toHaveLength(1));
   expect(observed).toEqual([
-    { settled: true, status: { lifecycle: "ready", draft: false, error: null, refused: 0 } },
+    { settled: true, status: { lifecycle: "ready", draft: false, error: null } },
   ]);
 });
 
@@ -1070,7 +843,7 @@ test("native fields publish committed remote imports and restores for their tabl
   version = 2n;
   committed?.(Change.wholesale(["documents"]));
   await vi.waitFor(() =>
-    expect(observed).toEqual([[1n, { lifecycle: "ready", draft: false, error: null, refused: 0 }]]),
+    expect(observed).toEqual([[1n, { lifecycle: "ready", draft: false, error: null }]]),
   );
 
   materialized = '"2"';
@@ -1079,8 +852,8 @@ test("native fields publish committed remote imports and restores for their tabl
   committed?.(Change.wholesale(["documents"]));
   await vi.waitFor(() =>
     expect(observed).toEqual([
-      [1n, { lifecycle: "ready", draft: false, error: null, refused: 0 }],
-      [2n, { lifecycle: "ready", draft: false, error: null, refused: 0 }],
+      [1n, { lifecycle: "ready", draft: false, error: null }],
+      [2n, { lifecycle: "ready", draft: false, error: null }],
     ]),
   );
 
@@ -1088,8 +861,8 @@ test("native fields publish committed remote imports and restores for their tabl
   committed?.(rowChange("documents:1"));
   await Promise.resolve();
   expect(observed).toEqual([
-    [1n, { lifecycle: "ready", draft: false, error: null, refused: 0 }],
-    [2n, { lifecycle: "ready", draft: false, error: null, refused: 0 }],
+    [1n, { lifecycle: "ready", draft: false, error: null }],
+    [2n, { lifecycle: "ready", draft: false, error: null }],
   ]);
 });
 
@@ -1124,22 +897,14 @@ test("native position capture sends canonical exact unsigned indexes", async () 
   ]);
 });
 
-test("restore stales a text handle and a fresh handle uses the new epoch", async () => {
+test("a restore reaches the handle as a committed change and reads continue", async () => {
   let committed: ((change: Change) => void) | undefined;
   let epoch = 4n;
-  const authorOpen = vi.fn();
   const native = {
     mergeManifestRead: vi.fn(async () => ({ epoch, version: 1n })),
-    mergeMaterializedRead: vi.fn(
-      async (_table: string, _rowId: string, _field: string, request: string) => {
-        const method = at(JSON.parse(request), "method");
-        if (method === "position.capture")
-          return JSON.stringify({ bytes: [7], key: "cp_position" });
-        if (method === "position.locate") return '"0"';
-        return JSON.stringify({ page: [], isDone: true, continueCursor: "" });
-      },
+    mergeMaterializedRead: vi.fn(async () =>
+      JSON.stringify({ page: [], isDone: true, continueCursor: "" }),
     ),
-    mergeFieldAuthorOpen: authorOpen,
   };
   const textAddress = { ...address, kind: "text" } as const;
   const backend = await openNativeFieldBackend(
@@ -1154,30 +919,16 @@ test("restore stales a text handle and a fresh handle uses the new epoch", async
     },
   );
   const field = bindField(backend, "text");
-  const position = token(7, "cp_position");
-  await expect(field.root.position.locate({ position })).resolves.toBe(0n);
+  const changes: number[] = [];
+  field.change.subscribe({ listener: () => changes.push(changes.length) });
+  const pageArgs = { paginationOpts: { numItems: 1, cursor: null } };
+  await expect(field.root.list(pageArgs)).resolves.toMatchObject({ page: [] });
 
   epoch = 5n;
   committed?.(Change.wholesale(["documents"]));
-  await vi.waitFor(() => expect(backend.epoch()).toBe(5n));
-
-  await expect(field.root.list({ paginationOpts: { numItems: 1, cursor: null } })).rejects.toThrow(
-    "staleEpoch",
-  );
-  await expect(field.root.position.locate({ position })).rejects.toThrow("staleEpoch");
-  await expect(
-    field.group.create((group) => {
-      group.text.insert({ target: group.root, at: { type: "start" }, text: "blocked" });
-      return null;
-    }),
-  ).rejects.toThrow("staleEpoch");
-  expect(authorOpen).not.toHaveBeenCalled();
-
-  const fresh = bindField(
-    await openNativeFieldBackend(surface(native), textAddress, async () => undefined),
-    "text",
-  );
-  await expect(fresh.root.position.locate({ position })).resolves.toBe(0n);
+  await vi.waitFor(() => expect(changes).toEqual([0]));
+  await expect(field.root.list(pageArgs)).resolves.toMatchObject({ page: [] });
+  expect(native.mergeManifestRead).toHaveBeenCalledTimes(2);
 });
 
 test("native field subscriptions stop idempotently and close detaches committed changes", async () => {
@@ -1210,7 +961,7 @@ test("native field subscriptions stop idempotently and close detaches committed 
   expect(afterClose).toEqual([
     {
       type: "status",
-      value: { lifecycle: "closed", draft: false, error: null, refused: 0 },
+      value: { lifecycle: "closed", draft: false, error: null },
     },
   ]);
   committed?.(Change.wholesale(["documents"]));
@@ -1219,7 +970,7 @@ test("native field subscriptions stop idempotently and close detaches committed 
   expect(afterClose).toEqual([
     {
       type: "status",
-      value: { lifecycle: "closed", draft: false, error: null, refused: 0 },
+      value: { lifecycle: "closed", draft: false, error: null },
     },
   ]);
 });
@@ -1308,5 +1059,5 @@ test("visibility publication has an isolated authorized lifecycle", async () => 
   });
   await backend.flush();
   expect(events).toContainEqual({ type: "change" });
-  expect(backend.status()).toEqual({ lifecycle: "ready", draft: false, error: null, refused: 0 });
+  expect(backend.status()).toEqual({ lifecycle: "ready", draft: false, error: null });
 });

@@ -228,11 +228,6 @@ const leaderRequestHandlers: LeaderRequestHandlers = {
   [WorkerCommand.MergeFieldManifestRead]: handleMergeFieldManifestRead,
   [WorkerCommand.MergeFieldHasPending]: handleMergeFieldHasPending,
   [WorkerCommand.MergeFieldMaterializedRead]: handleMergeFieldMaterializedRead,
-  [WorkerCommand.MergeFieldRefusalCount]: handleMergeFieldRefusalCount,
-  [WorkerCommand.MergeFieldRefusalGet]: handleMergeFieldRefusalGet,
-  [WorkerCommand.MergeFieldRefusalList]: handleMergeFieldRefusalList,
-  [WorkerCommand.MergeFieldChangeList]: handleMergeFieldChangeList,
-  [WorkerCommand.MergeFieldRefusalRemove]: handleMergeFieldRefusalRemove,
   [WorkerCommand.MergeFieldAuthorExecute]: handleMergeFieldAuthorExecute,
   [WorkerCommand.MergeFieldVisibilityEncode]: handleMergeFieldVisibilityEncode,
   [WorkerCommand.Mutation]: handleMutation,
@@ -586,98 +581,6 @@ async function handleMergeFieldMaterializedRead(
     request.requestJson,
   );
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleMergeFieldRefusalCount(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldRefusalCount }>,
-): Promise<void> {
-  assertActive(leader);
-  const field = leader.runtime.store.nativeField;
-  if (!field?.mergeRefusalCount) throw new Error("WASM storage does not support refusal recovery");
-  const result = await field.mergeRefusalCount({
-    table: request.table,
-    rowId: request.rowId,
-    field: request.field,
-  });
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleMergeFieldRefusalGet(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldRefusalGet }>,
-): Promise<void> {
-  assertActive(leader);
-  const field = leader.runtime.store.nativeField;
-  if (!field?.mergeRefusalGet) throw new Error("WASM storage does not support refusal recovery");
-  const result = await field.mergeRefusalGet({
-    table: request.table,
-    rowId: request.rowId,
-    field: request.field,
-    id: {
-      bytes: Uint8Array.from(request.targetGroupId.bytes),
-      key: request.targetGroupId.key,
-    },
-  });
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleMergeFieldRefusalList(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldRefusalList }>,
-): Promise<void> {
-  assertActive(leader);
-  const field = leader.runtime.store.nativeField;
-  if (!field?.mergeRefusalList) throw new Error("WASM storage does not support refusal recovery");
-  const result = await field.mergeRefusalList({
-    table: request.table,
-    rowId: request.rowId,
-    field: request.field,
-    limit: request.limit,
-    ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
-  });
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleMergeFieldChangeList(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldChangeList }>,
-): Promise<void> {
-  assertActive(leader);
-  const field = leader.runtime.store.nativeField;
-  if (!field?.mergeChangeList) throw new Error("WASM storage does not support change journals");
-  const result = await field.mergeChangeList({
-    table: request.table,
-    rowId: request.rowId,
-    field: request.field,
-    limit: request.limit,
-    ...(request.cursor === undefined ? {} : { cursor: request.cursor }),
-  });
-  runner.post({ id: request.id, result, op: WorkerEvent.Result });
-}
-
-async function handleMergeFieldRefusalRemove(
-  leader: LeaderState,
-  runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.MergeFieldRefusalRemove }>,
-): Promise<void> {
-  assertActive(leader);
-  const field = leader.runtime.store.nativeField;
-  if (!field?.mergeRefusalRemove) throw new Error("WASM storage does not support refusal recovery");
-  const removed = await field.mergeRefusalRemove({
-    table: request.table,
-    rowId: request.rowId,
-    field: request.field,
-    id: {
-      bytes: Uint8Array.from(request.targetGroupId.bytes),
-      key: request.targetGroupId.key,
-    },
-  });
-  runner.post({ id: request.id, result: removed, op: WorkerEvent.Result });
 }
 
 async function handleMergeFieldVisibilityEncode(

@@ -712,7 +712,6 @@ mod tests {
                 schedules: Vec::new(),
                 targets: Vec::new(),
                 projections: Vec::new(),
-                merge: None,
             },
         });
         let _ = boxed.merge_manifest_read("t", "i", "f");

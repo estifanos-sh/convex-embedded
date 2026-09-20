@@ -406,48 +406,23 @@ describe("native storage details", () => {
       "map",
     );
     const changes: number[] = [];
-    const statuses: Array<{ lifecycle: string; draft: boolean; refused: number }> = [];
+    const statuses: Array<{ lifecycle: string; draft: boolean }> = [];
     const stopChanges = doc.change.subscribe({ listener: () => changes.push(changes.length) });
     const stopStatuses = doc.status.subscribe({ listener: (status) => statuses.push(status) });
 
-    const group = await doc.group.create((author) => {
+    await doc.group.create((author) => {
       author.map.assign({ target: author.root, key: "title", value: "observed" });
       return null;
     });
     await doc.flush();
     await vi.waitFor(() => expect(changes).toEqual([0]));
-    expect(doc.status.get()).toEqual({ lifecycle: "ready", draft: true, error: null, refused: 0 });
-    expect(statuses).toContainEqual({ lifecycle: "ready", draft: true, error: null, refused: 0 });
-
-    const changePage = await doc.change.list({ paginationOpts: { numItems: 64, cursor: null } });
-    expect(changePage.page).not.toHaveLength(0);
-    expect(changePage.page.some((change) => change.type === "map")).toBe(true);
-    await expect(doc.refusal.get({ id: group.id })).resolves.toBeNull();
-    await expect(
-      doc.refusal.list({ paginationOpts: { numItems: 64, cursor: null } }),
-    ).resolves.toEqual({
-      page: [],
-      isDone: true,
-      continueCursor: "",
-    });
-    await expect(
-      native(store).mergeRefusalRemove?.({
-        table: "roots",
-        rowId,
-        field: "doc",
-        id: { bytes: new Uint8Array(group.id.bytes), key: group.id.key },
-      }),
-    ).resolves.toBe(false);
-    await doc.refusal.remove({ id: group.id });
-    expect(doc.status.get().refused).toBe(0);
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-    expect(changes).toEqual([0]);
+    expect(doc.status.get()).toEqual({ lifecycle: "ready", draft: true, error: null });
+    expect(statuses).toContainEqual({ lifecycle: "ready", draft: true, error: null });
+    await expect(doc.root.get({ key: "title" })).resolves.toMatchObject({ value: "observed" });
 
     await doc.close();
     expect(doc.status.get().lifecycle).toBe("closed");
-    await expect(
-      doc.change.list({ paginationOpts: { numItems: 1, cursor: null } }),
-    ).rejects.toThrow("Field is closed");
+    await expect(doc.root.get({ key: "title" })).rejects.toThrow("Field is closed");
     stopChanges();
     stopStatuses();
 
@@ -546,13 +521,15 @@ describe("native storage details", () => {
     });
     const scalar = first(first(page.page).scalarIds);
     await expect(
-      dynamic.handle.mark.get({ scalarId: scalar, key: markKey }),
-    ).resolves.toMatchObject({ key: markKey, value: markValue });
+      dynamic.handle.mark.list({ scalarId: scalar, paginationOpts: { numItems: 8, cursor: null } }),
+    ).resolves.toMatchObject({ page: [{ key: markKey, value: markValue }], isDone: true });
     const end = await dynamic.handle.position.capture({
       index: 4n,
       affinity: "right",
     });
-    await expect(dynamic.handle.position.locate({ position: end })).resolves.toBe(4n);
+    await expect(
+      dynamic.handle.list({ position: end, paginationOpts: { numItems: 64, cursor: null } }),
+    ).resolves.toMatchObject({ page: [], isDone: true });
 
     await doc.close();
     await store.close();
@@ -752,7 +729,9 @@ describe("native storage details", () => {
       isDone: true,
       continueCursor: "",
     });
-    await expect(sequence.position.locate({ position: sequenceStart })).resolves.toBe(0n);
+    await expect(
+      sequence.list({ position: sequenceStart, paginationOpts: { numItems: 1, cursor: null } }),
+    ).resolves.toMatchObject({ page: [{ value: "first" }] });
     const text = await active("text", "text");
     await expect(
       text.list({ paginationOpts: { numItems: 4, cursor: null } }),
@@ -765,69 +744,15 @@ describe("native storage details", () => {
     await expect(
       tree.list({ parentNodeId: null, paginationOpts: { numItems: 1, cursor: null } }),
     ).resolves.toMatchObject({ page: [{ value: "first" }], isDone: true, continueCursor: "" });
-    await expect(tree.position.locate({ position: treeStart })).resolves.toEqual({
-      parentNodeId: null,
-      index: 0n,
-    });
+    await expect(
+      tree.list({
+        parentNodeId: null,
+        position: treeStart,
+        paginationOpts: { numItems: 1, cursor: null },
+      }),
+    ).resolves.toMatchObject({ page: [{ value: "first" }] });
 
     await reopened.close();
-    await store.close();
-  });
-
-  test("native group visibility reads its winning same-scope control", async () => {
-    const contract = at(materializedRead, "groupVisibility");
-    expect(contract).toEqual({
-      target: "ordinary-same-scope-group-token",
-      cases: [
-        { name: "uncontrolled", expected: true },
-        { name: "winning-hidden-control", expected: false },
-        { name: "winning-visible-control", expected: true },
-      ],
-      winner: "highest-priority-actor-scoped-control",
-      unknown: null,
-      crossScope: "refused",
-    });
-
-    const store = await open(tmp("native_group_visibility_read.db"));
-    await store.setup(rootSchema);
-    const rowId = "roots|00000000000040008000000000000003";
-    await commitRoot(store, rowId, "roots:visibility");
-
-    const openField = async (kind: "doc" | "text", field: "doc" | "text") =>
-      openNativeFieldBackend(
-        native(store),
-        { table: "roots", rowId, field, kind },
-        async (update) => {
-          const writer = createWriter(store, tables(rootSchema));
-          await writer.db.field.merge("roots", branded("roots", rowId), field, { update });
-          await store.commit(writer.batch());
-        },
-      );
-    const doc = bindField(await openField("doc", "doc"), "map");
-    const ordinary = await doc.group.create((group) => {
-      group.map.assign({ target: group.root, key: "title", value: "visible" });
-      return null;
-    });
-    await expect(doc.group.visibility.get({ id: ordinary.id })).resolves.toEqual({
-      id: ordinary.id,
-      visible: true,
-    });
-
-    await doc.group.visibility.assign({ targetGroupId: ordinary.id, visible: false });
-    await expect(doc.group.visibility.get({ id: ordinary.id })).resolves.toEqual({
-      id: ordinary.id,
-      visible: false,
-    });
-
-    const text = bindField(await openField("text", "text"), "text");
-    const foreign = await text.group.create((group) => {
-      group.text.insert({ target: group.root, at: { type: "start" }, text: "foreign" });
-      return null;
-    });
-    await expect(doc.group.visibility.get({ id: forged(foreign.id) })).rejects.toThrow("scope");
-
-    await doc.close();
-    await text.close();
     await store.close();
   });
 

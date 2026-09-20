@@ -5,12 +5,11 @@ mod cursor;
 mod hydrate;
 mod project;
 mod read;
-mod refusal;
 mod row;
 mod state;
 
 pub(crate) use author::MergeEncodedGroup;
-pub(crate) use author::{decode_group_token, group_token, operation_token};
+pub(crate) use author::{group_token, operation_token};
 pub use author::{
     MergeAuthorExecution, MergeAuthorPlan, MergeAuthorValue, MergeFieldAuthorRequest,
     MergeFieldDraft, MergeScalarSelector, MergeToken, MergeVisibilityGroup,
@@ -42,8 +41,4 @@ pub(crate) use project::{drop_json_iteratively, encode_json_iteratively, json_eq
 pub(crate) use read::MergeMaterializedReader;
 pub use read::{MergeMaterializedReadRequest, MergeMaterializedReadResult};
 pub(crate) use read::{MergeReadObjectEntry, MergeReadValue};
-pub use refusal::{
-    MergeGroupRejectionCode, MergeRecoveryCause, MergeRefusal, MergeRefusalPage, MergeRejection,
-};
-pub(crate) use refusal::{REFUSAL_CAUSE_MESSAGE_MAX_SCALARS, REFUSAL_PAGE_MAX_ITEMS};
 pub(crate) use row::{archive_rev_id, extract_cols, projection_to_state, rev_doc_read};

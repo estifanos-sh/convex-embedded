@@ -566,14 +566,12 @@ impl EmbeddedStore {
                 schedules,
                 targets,
                 projections,
-                merge,
             } => self.remote_push_reject_unlocked(
                 settlement,
                 commit_seq,
                 schedules,
                 targets,
                 projections,
-                merge.as_ref(),
             )?,
         };
         Ok(RemoteSettlementWriteResult { projection })
@@ -664,7 +662,6 @@ impl EmbeddedStore {
         schedules: &[String],
         targets: &[crate::types::RemoteRowTarget],
         projections: &[AuthoritativeRow],
-        merge: Option<&crate::field::MergeRejection>,
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         for job_id in schedules {
             self.schedule_fail_unlocked(job_id, settlement.now_ms)?;
@@ -683,7 +680,7 @@ impl EmbeddedStore {
             reroots.extend(reroot);
             committed.extend(commit);
         }
-        self.merge_reject_envelope_unlocked(&settlement.mutation_id, settlement.now_ms, merge)?;
+        self.merge_reject_envelope_unlocked(&settlement.mutation_id)?;
         let authoritative =
             self.remote_settle_applied_unlocked(projections, settlement.expected_commit_seq)?;
         committed.extend(authoritative.committed);
@@ -930,8 +927,6 @@ impl EmbeddedStore {
     pub(super) fn merge_reject_envelope_unlocked(
         &self,
         mutation_id: &str,
-        now_ms: i64,
-        rejection: Option<&crate::field::MergeRejection>,
     ) -> Result<(), StorageError> {
         let payload = self
             .driver
@@ -976,10 +971,8 @@ impl EmbeddedStore {
                     "rejected merge effect hash does not match its queued reference".to_owned(),
                 ));
             }
-            if let Some(rejection) = rejection {
-                self.merge_refusal_retain_unlocked(table, row_id, field, effect_id, rejection)?;
-                changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
-            }
+            self.merge_reject_descendants_unlocked(table, row_id, field, effect_id)?;
+            changed.insert((table.to_owned(), row_id.to_owned(), field.to_owned()));
             match effect.status {
                 crate::types::MergeEffectStatus::Pending => {
                     self.driver.execute(
@@ -1022,7 +1015,6 @@ impl EmbeddedStore {
                 bytes,
             );
         }
-        let _ = now_ms;
         Ok(())
     }
 
@@ -1942,7 +1934,6 @@ impl EmbeddedStore {
                 schedules,
                 targets,
                 projections,
-                ..
             } => self.validate_remote_push_rejected(schedules, targets, projections)?,
         }
         Ok(())

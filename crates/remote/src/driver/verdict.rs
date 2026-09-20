@@ -191,19 +191,6 @@ where
                         })
                         .collect(),
                     projections: Vec::new(),
-                    merge: (!queued.merge.is_empty()).then(|| storage::MergeRejection {
-                        code: storage::MergeGroupRejectionCode::BundleRejected,
-                        cause: storage::MergeRecoveryCause {
-                            code: cause.and_then(|value| value.code().map(str::to_owned)),
-                            message: cause.map_or_else(
-                                || {
-                                    "Authored merge group was rejected before hosted apply."
-                                        .to_owned()
-                                },
-                                |value| value.message().to_owned(),
-                            ),
-                        },
-                    }),
                 },
             })?;
         let mut tick = result_tick;
@@ -645,22 +632,6 @@ fn rejected_outcome(
             })
             .collect(),
         projections,
-        merge: (!queued.merge.is_empty()).then(|| storage::MergeRejection {
-            code: if conflict {
-                storage::MergeGroupRejectionCode::IdentityConflict
-            } else {
-                storage::MergeGroupRejectionCode::BundleRejected
-            },
-            cause: storage::MergeRecoveryCause {
-                code: None,
-                message: if conflict {
-                    "Hosted mutation rejected the authored merge group because its identity conflicted."
-                } else {
-                    "Hosted mutation rejected the authored merge group."
-                }
-                .to_owned(),
-            },
-        }),
     }
 }
 

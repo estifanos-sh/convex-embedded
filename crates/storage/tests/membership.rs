@@ -1881,7 +1881,6 @@ fn rejected_local_resurrection_deletes_the_carried_tombstone_projection() {
                     retain: false,
                 }],
                 projections: vec![],
-                merge: None,
             },
         })
         .unwrap();
@@ -1913,7 +1912,6 @@ fn rejected_settlement(
                 retain: true,
             }],
             projections: Vec::new(),
-            merge: None,
         },
     }
 }
@@ -2024,7 +2022,6 @@ fn older_rejection_preserves_a_newer_dirty_head_and_updates_its_server_base() {
                     retain: false,
                 }],
                 projections: vec![authoritative],
-                merge: None,
             },
         })
         .unwrap();
@@ -2121,7 +2118,6 @@ fn rejected_merge_settlement_restores_the_accepted_opaque_state() {
                         retain: true,
                     }],
                     projections: Vec::new(),
-                    merge: None,
                 },
             })
             .unwrap();

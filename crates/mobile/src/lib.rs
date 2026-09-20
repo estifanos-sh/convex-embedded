@@ -284,53 +284,6 @@ fn history(host: &host::StoreHost, request: &Request) -> BridgeResult<Option<Res
             })?;
             effect_page_response(page)
         }
-        "mergeRefusalCount" => {
-            let (value,): (model::MergeFieldRequest,) = wire::payload(request)?;
-            let count = host.run(move |store| {
-                store.merge_refusal_count(&value.table, &value.row_id, &value.field)
-            })?;
-            Response::value(&count)
-        }
-        "mergeRefusalGet" => {
-            let (value,): (model::MergeRefusalRequest,) = wire::payload(request)?;
-            let refusal = host.run(move |store| {
-                store.merge_refusal_get(&value.table, &value.row_id, &value.field, &value.id)
-            })?;
-            refusal_response(refusal)
-        }
-        "mergeRefusalList" => {
-            let (value,): (model::MergeFieldPageRequest,) = wire::payload(request)?;
-            let page = host.run(move |store| {
-                store.merge_refusal_page_read(
-                    &value.table,
-                    &value.row_id,
-                    &value.field,
-                    value.limit,
-                    value.cursor.as_deref(),
-                )
-            })?;
-            refusal_page_response(page)
-        }
-        "mergeRefusalRemove" => {
-            let (value,): (model::MergeRefusalRequest,) = wire::payload(request)?;
-            let removed = host.run(move |store| {
-                store.merge_refusal_remove(&value.table, &value.row_id, &value.field, &value.id)
-            })?;
-            Response::value(&removed)
-        }
-        "mergeChangeList" => {
-            let (value,): (model::MergeFieldPageRequest,) = wire::payload(request)?;
-            let page = host.run(move |store| {
-                store.merge_tokenized_change_page_read(
-                    &value.table,
-                    &value.row_id,
-                    &value.field,
-                    value.limit,
-                    value.cursor.as_deref(),
-                )
-            })?;
-            Response::value(&page)
-        }
         _ => return Ok(None),
     };
     response.map(Some)
@@ -925,46 +878,6 @@ fn effect_page_response(page: storage::MergeEffectPage) -> BridgeResult<Response
                 "cursor": cursor.cursor,
             })),
             "isDone": page.is_done,
-        }),
-        buffers,
-    )
-}
-
-fn refusal_json(value: &storage::MergeRefusal, id_buffer: usize) -> serde_json::Value {
-    serde_json::json!({
-        "id": {"bytes": {"$buffer": id_buffer}, "key": value.id.key},
-        "code": value.code.as_wire(),
-        "cause": {
-            "code": value.cause.code,
-            "message": value.cause.message,
-        },
-    })
-}
-
-fn refusal_response(value: Option<storage::MergeRefusal>) -> BridgeResult<Response> {
-    let Some(value) = value else {
-        return Response::value(&Option::<serde_json::Value>::None);
-    };
-    let bytes = value.id.bytes.clone();
-    Response::with_buffers(&refusal_json(&value, 0), vec![bytes])
-}
-
-fn refusal_page_response(page: storage::MergeRefusalPage) -> BridgeResult<Response> {
-    let mut buffers = Vec::with_capacity(page.page.len());
-    let refusals = page
-        .page
-        .into_iter()
-        .enumerate()
-        .map(|(index, refusal)| {
-            buffers.push(refusal.id.bytes.clone());
-            refusal_json(&refusal, index)
-        })
-        .collect::<Vec<_>>();
-    Response::with_buffers(
-        &serde_json::json!({
-            "page": refusals,
-            "isDone": page.is_done,
-            "continueCursor": page.continue_cursor,
         }),
         buffers,
     )

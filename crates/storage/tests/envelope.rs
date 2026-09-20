@@ -629,7 +629,6 @@ fn rejected_equal_after_image_settles_without_archiving_a_conflict() {
                     retain: false,
                 }],
                 projections: vec![authoritative],
-                merge: None,
             },
         })
         .unwrap();

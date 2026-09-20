@@ -6,7 +6,6 @@ import { decode } from "../../src/runtime/codec";
 import type {
   ColValue,
   NativeFieldAuthorRequest,
-  NativeFieldChangePage,
   NativeFieldToken,
   StoreSchema,
 } from "../../src/storage/types";
@@ -48,8 +47,7 @@ const corpus = fixture<{
     manifest: unknown;
     effect: unknown;
     materialization: unknown;
-    refusal: { id: unknown } & Record<string, unknown>;
-    changePage: NativeFieldChangePage;
+    group: unknown;
     author: NativeFieldAuthorRequest;
   };
 }>("storage/binding.json");
@@ -225,10 +223,10 @@ describe("storage binding parity corpus", () => {
     );
   });
 
-  test("preserves the native author, refusal, and change operations shared by Node and WASM", async () => {
+  test("preserves the native author operations shared by Node and WASM", async () => {
     let authored: unknown;
     const execution = {
-      groupId: hydrate<NativeFieldToken>(corpus.merge.refusal.id),
+      groupId: hydrate<NativeFieldToken>(corpus.merge.group),
       result: null,
       update: new Uint8Array(),
     };
@@ -247,15 +245,6 @@ describe("storage binding parity corpus", () => {
         return Promise.resolve(execution);
       },
       mergeFieldVisibilityEncode: async () => forged({}),
-      mergeRefusalCount: async () => 1n,
-      mergeRefusalGet: async () => hydrate(corpus.merge.refusal),
-      mergeRefusalList: async () => ({
-        page: [hydrate(corpus.merge.refusal)],
-        isDone: true,
-        continueCursor: "cursor:1",
-      }),
-      mergeRefusalRemove: async () => false,
-      mergeChangeList: async () => corpus.merge.changePage,
     });
     const native = nativeSurface(binding);
     await expect(
@@ -265,29 +254,5 @@ describe("storage binding parity corpus", () => {
       ),
     ).resolves.toBe(execution);
     expect(authored).toEqual(corpus.merge.author);
-    await expect(
-      native.mergeRefusalGet?.({
-        table: "documents",
-        rowId: "documents:1",
-        field: "body",
-        id: hydrate(corpus.merge.refusal.id),
-      }),
-    ).resolves.toMatchObject(hydrate(corpus.merge.refusal));
-    await expect(
-      native.mergeChangeList?.({
-        table: "documents",
-        rowId: "documents:1",
-        field: "body",
-        limit: 1,
-      }),
-    ).resolves.toEqual(corpus.merge.changePage);
-    await expect(
-      native.mergeRefusalRemove?.({
-        table: "documents",
-        rowId: "documents:1",
-        field: "body",
-        id: hydrate(corpus.merge.refusal.id),
-      }),
-    ).resolves.toBe(false);
   });
 });

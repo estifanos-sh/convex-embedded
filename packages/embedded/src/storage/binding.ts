@@ -164,11 +164,6 @@ export interface BindingMergeFieldRef {
   field: string;
 }
 
-export type BindingMergeFieldPageRequest = BindingMergeFieldRef & {
-  limit: number;
-  cursor?: string;
-};
-
 export interface BindingMergeManifest extends BindingMergeFieldRef {
   kind: "text" | "count" | "doc" | "set";
   epoch: number | bigint;
@@ -220,30 +215,6 @@ export interface BindingMergeEffectPage {
   entries: BindingMergeEffect[];
   cursor: BindingMergeEffectCursor | null;
   isDone: boolean;
-}
-
-export interface BindingMergeToken {
-  bytes: Uint8Array;
-  key: string;
-}
-
-export interface BindingMergeRefusal {
-  id: BindingMergeToken;
-  code:
-    | "identityConflict"
-    | "staleEpoch"
-    | "limitExceeded"
-    | "dependencyRejected"
-    | "dependencyExcluded"
-    | "invalidGroup"
-    | "bundleRejected";
-  cause: { code?: string; message: string };
-}
-
-export interface BindingMergeRefusalPage {
-  page: BindingMergeRefusal[];
-  isDone: boolean;
-  continueCursor: string;
 }
 
 export type BindingMergeOp =
@@ -537,15 +508,6 @@ export interface StoreBinding {
     field: BindingMergeFieldRef & { effectId: string },
   ): Promise<BindingMergeEffect | null | undefined>;
   mergeEffectPageRead(request: BindingMergeEffectPageRead): Promise<BindingMergeEffectPage>;
-  mergeRefusalCount?(field: BindingMergeFieldRef): Promise<number | bigint>;
-  mergeRefusalGet?(
-    field: BindingMergeFieldRef & { id: BindingMergeToken },
-  ): Promise<BindingMergeRefusal | null | undefined>;
-  mergeRefusalList?(field: BindingMergeFieldPageRequest): Promise<BindingMergeRefusalPage>;
-  mergeRefusalRemove?(field: BindingMergeFieldRef & { id: BindingMergeToken }): Promise<boolean>;
-  mergeChangeList?(
-    field: BindingMergeFieldPageRequest,
-  ): Promise<import("./types").NativeFieldChangePage>;
   mergeFieldAuthorExecute?: NativeFieldSurface["mergeFieldAuthorExecute"];
   mergeFieldVisibilityEncode?: NativeFieldSurface["mergeFieldVisibilityEncode"];
   mergeMaterializeRead(
@@ -747,32 +709,17 @@ export class StoreAdapter implements StorageBackend {
     const mergeFieldHasPending = inner.mergeFieldHasPending?.bind(inner);
     const mergeFieldAuthorExecute = inner.mergeFieldAuthorExecute?.bind(inner);
     const mergeFieldVisibilityEncode = inner.mergeFieldVisibilityEncode?.bind(inner);
-    const mergeRefusalCount = inner.mergeRefusalCount?.bind(inner);
-    const mergeRefusalGet = inner.mergeRefusalGet?.bind(inner);
-    const mergeRefusalList = inner.mergeRefusalList?.bind(inner);
-    const mergeRefusalRemove = inner.mergeRefusalRemove?.bind(inner);
-    const mergeChangeList = inner.mergeChangeList?.bind(inner);
     if (
       !mergeMaterializedRead ||
       !mergeFieldHasPending ||
       !mergeFieldAuthorExecute ||
-      !mergeFieldVisibilityEncode ||
-      !mergeRefusalCount ||
-      !mergeRefusalGet ||
-      !mergeRefusalList ||
-      !mergeRefusalRemove ||
-      !mergeChangeList
+      !mergeFieldVisibilityEncode
     )
       return undefined;
     return {
       mergeFieldHasPending,
       mergeManifestRead: (field) => inner.mergeManifestRead(field),
       mergeMaterializedRead,
-      mergeRefusalCount,
-      mergeRefusalGet,
-      mergeRefusalList,
-      mergeRefusalRemove,
-      mergeChangeList,
       mergeFieldAuthorExecute: (request, plan) =>
         mergeFieldAuthorExecute(request, structuredClone(plan)),
       mergeFieldVisibilityEncode,

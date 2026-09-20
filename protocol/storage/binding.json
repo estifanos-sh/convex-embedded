@@ -1,5 +1,5 @@
 {
-  "bindingContractId": "sha256:a8b67346c032cbb6324424a3cbaebdf315439b68de98d754c952ef4286a2cea0",
+  "bindingContractId": "sha256:60bb69cc0a7468a6d1ea8f956a6bba1bde4f5c1642b7dc0fc33de647dcf418d3",
   "wireContractId": "sha256:35be45f522dd09337208406645d6d9add05af379193a0c24cc3a366d5ae02b92",
   "schema": {
     "hash": "storage-parity",
@@ -112,16 +112,7 @@
       "createdTime": { "$bigint": "3" },
       "bytes": { "$bytes": "AQID" }
     },
-    "refusal": {
-      "id": { "bytes": { "$bytes": "BAU=" }, "key": "group:1" },
-      "code": "staleEpoch",
-      "cause": { "message": "stale epoch" }
-    },
-    "changePage": {
-      "page": [{ "kind": "effect", "effectId": "effect:1" }],
-      "isDone": true,
-      "continueCursor": "cursor:1"
-    },
+    "group": { "bytes": { "$bytes": "BAU=" }, "key": "group:1" },
     "materialization": [
       { "field": "body", "kind": "text", "bytes": { "$bytes": "AQI=" }, "hash": "materialized:1" }
     ],
@@ -140,9 +131,6 @@
     ["mergeManifestRead", 1],
     ["mergeEffectRead", 1],
     ["mergeEffectPageRead", 1],
-    ["mergeRefusalGet", 1],
-    ["mergeRefusalList", 1],
-    ["mergeChangeList", 1],
     ["blobRead", 1],
     ["blobWrite", 2]
   ],

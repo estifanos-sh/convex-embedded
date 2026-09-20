@@ -1014,13 +1014,6 @@ impl EmbeddedStore {
         self.merge_repository_hydrate_filtered_unlocked(manifest, false, false)
     }
 
-    pub(super) fn merge_repository_hydrate_refusal_unlocked(
-        &self,
-        manifest: &crate::types::MergeFieldManifest,
-    ) -> Result<(MergeField, usize), StorageError> {
-        self.merge_repository_hydrate_filtered_unlocked(manifest, true, true)
-    }
-
     pub(super) fn merge_repository_hydrate_filtered_unlocked(
         &self,
         manifest: &crate::types::MergeFieldManifest,

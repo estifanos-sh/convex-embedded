@@ -173,20 +173,14 @@ test("editor status emits one notification per successful transaction transition
   await binding.apply(target.editor().prosemirrorState.tr.insertText("é", 4));
   await binding.flush();
   expect(
-    statuses.map(({ lifecycle, draft, refused, error, queued }) => ({
-      lifecycle,
-      draft,
-      refused,
-      error,
-      queued,
-    })),
+    statuses.map(({ lifecycle, draft, error, queued }) => ({ lifecycle, draft, error, queued })),
   ).toEqual([
-    { lifecycle: "ready", draft: false, refused: 0, error: null, queued: false },
-    { lifecycle: "ready", draft: true, refused: 0, error: null, queued: true },
-    { lifecycle: "ready", draft: false, refused: 0, error: null, queued: false },
+    { lifecycle: "ready", draft: false, error: null, queued: false },
+    { lifecycle: "ready", draft: true, error: null, queued: true },
+    { lifecycle: "ready", draft: false, error: null, queued: false },
   ]);
 
-  model.emitStatus({ lifecycle: "ready", draft: true, refused: 0, error: null });
+  model.emitStatus({ lifecycle: "ready", draft: true, error: null });
   expect(binding.status()).toMatchObject({ draft: true, queued: false });
   await binding.close();
 });
@@ -202,25 +196,18 @@ test("editor status reports failure and recovery transitions without duplicates"
     .prosemirrorState.tr.addMark(3, 4, target.editor().pmSchema.marks.link.create({ href: 123 }));
 
   await expect(binding.apply(invalid)).rejects.toThrow("mark value");
-  const projections = statuses.map(({ lifecycle, draft, refused, error }) => ({
-    lifecycle,
-    draft,
-    refused,
-    error,
-  }));
+  const projections = statuses.map(({ lifecycle, draft, error }) => ({ lifecycle, draft, error }));
   expect(projections).toEqual([
-    { lifecycle: "ready", draft: false, refused: 0, error: null },
-    { lifecycle: "ready", draft: true, refused: 0, error: null },
+    { lifecycle: "ready", draft: false, error: null },
+    { lifecycle: "ready", draft: true, error: null },
     {
       lifecycle: "ready",
       draft: true,
-      refused: 0,
       error: { message: "Invalid ProseMirror mark value" },
     },
     {
       lifecycle: "ready",
       draft: false,
-      refused: 0,
       error: { message: "Invalid ProseMirror mark value" },
     },
   ]);
@@ -251,8 +238,8 @@ test("editor status caches reads and retains identity for equivalent field emiss
   expect(binding.status()).toBe(ready);
   expect(model.statusReads()).toBe(statusReads);
 
-  model.emitStatus({ lifecycle: "ready", draft: false, error: null, refused: 0 });
-  model.emitStatus({ lifecycle: "ready", draft: false, error: null, refused: 0 });
+  model.emitStatus({ lifecycle: "ready", draft: false, error: null });
+  model.emitStatus({ lifecycle: "ready", draft: false, error: null });
   expect(statuses).toHaveLength(1);
   expect(binding.status()).toBe(statuses[0]);
   expect(model.statusReads()).toBe(statusReads);
@@ -261,7 +248,6 @@ test("editor status caches reads and retains identity for equivalent field emiss
     lifecycle: "ready",
     draft: false,
     error: { code: "one", message: "field warning" },
-    refused: 1,
   });
   expect(statuses).toHaveLength(2);
   expect(binding.status()).toBe(statuses[1]);
@@ -269,7 +255,6 @@ test("editor status caches reads and retains identity for equivalent field emiss
     lifecycle: "ready",
     draft: false,
     error: { code: "two", message: "field warning" },
-    refused: 1,
   });
   expect(statuses).toHaveLength(3);
   expect(binding.status()).toBe(statuses[2]);
@@ -445,7 +430,7 @@ test("continuous input authors immediately and coalesces successors behind a pen
     const first = editor.prosemirrorState.tr.insertText("1", 4);
     await binding.apply(first);
     expect(model.publications()).toBe(2);
-    model.emitStatus({ lifecycle: "ready", draft: true, error: null, refused: 0 });
+    model.emitStatus({ lifecycle: "ready", draft: true, error: null });
     const afterFirst = target.editor().prosemirrorState;
     const second = afterFirst.tr.insertText("2", 5);
     const third = afterFirst.apply(second).tr.insertText("3", 6);
@@ -455,7 +440,7 @@ test("continuous input authors immediately and coalesces successors behind a pen
     const thirdWrite = binding.apply(third);
     await vi.advanceTimersByTimeAsync(20);
     expect(model.publications()).toBe(2);
-    model.emitStatus({ lifecycle: "ready", draft: false, error: null, refused: 0 });
+    model.emitStatus({ lifecycle: "ready", draft: false, error: null });
     await Promise.all([secondWrite, thirdWrite]);
 
     expect(model.publications()).toBe(3);
@@ -474,7 +459,7 @@ test("a batch behind a push that never settles commits once the hold expires", a
   try {
     const first = target.editor().prosemirrorState.tr.insertText("1", 4);
     await binding.apply(first);
-    model.emitStatus({ lifecycle: "ready", draft: true, error: null, refused: 0 });
+    model.emitStatus({ lifecycle: "ready", draft: true, error: null });
     const secondWrite = binding.apply(target.editor().prosemirrorState.tr.insertText("2", 5));
     await vi.advanceTimersByTimeAsync(240);
     expect(model.publications()).toBe(2);

@@ -10,11 +10,10 @@ use serde::Deserialize;
 use serde_json::Value;
 use storage::{
     CommitOptions, CommitPush, EmbeddedStore, IdMapping, IdMappingContent, MergeAuthorValue,
-    MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeFieldManifest,
-    MergeGroupRejectionCode, MergeMaterializedReadRequest, MergeOp, MergeOperation,
-    MergeRecoveryCause, MergeRejection, MergeRemoteWrite, MergeToken, MutationCall,
-    RemoteSettlementOutcome, RemoteSettlementWrite, RowKey, StoreSchema, TableDef, TablePlacement,
-    WriteBatch,
+    MergeEffectStatus, MergeFieldAuthorRequest, MergeFieldDef, MergeFieldKind, MergeFieldManifest,
+    MergeMaterializedReadRequest, MergeOp, MergeOperation, MergeRemoteWrite, MergeToken,
+    MutationCall, RemoteSettlementOutcome, RemoteSettlementWrite, RowKey, StoreSchema, TableDef,
+    TablePlacement, WriteBatch,
 };
 
 #[path = "../../merge/tests/support/protocol.rs"]
@@ -124,27 +123,32 @@ fn assert_scalar_ids(_: &[ScalarId]) {}
 
 fn test_store(name: &str, kind: MergeFieldKind, epoch: i64) -> EmbeddedStore {
     let path = storage::testkit::tmp_path(name);
-    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
-        .expect("open test store");
-    store
-        .setup(&StoreSchema {
-            hash: "6".repeat(64),
-            setup_hash: String::new(),
-            tables: vec![TableDef {
-                name: "notes".to_owned(),
-                placement: TablePlacement::Replicated,
-                columns: Vec::new(),
-                merge_fields: vec![MergeFieldDef {
-                    field: "body".to_owned(),
-                    kind,
-                    optional: false,
-                }],
-                local_fields: Vec::new(),
-                document: None,
-                indexes: Vec::new(),
+    open_store(path.to_str().expect("temporary path is UTF-8"), kind, epoch)
+}
+
+fn notes_schema(kind: MergeFieldKind) -> StoreSchema {
+    StoreSchema {
+        hash: "6".repeat(64),
+        setup_hash: String::new(),
+        tables: vec![TableDef {
+            name: "notes".to_owned(),
+            placement: TablePlacement::Replicated,
+            columns: Vec::new(),
+            merge_fields: vec![MergeFieldDef {
+                field: "body".to_owned(),
+                kind,
+                optional: false,
             }],
-        })
-        .expect("setup test store");
+            local_fields: Vec::new(),
+            document: None,
+            indexes: Vec::new(),
+        }],
+    }
+}
+
+fn open_store(path: &str, kind: MergeFieldKind, epoch: i64) -> EmbeddedStore {
+    let store = EmbeddedStore::open(path).expect("open test store");
+    store.setup(&notes_schema(kind)).expect("setup test store");
     store
         .merge_manifest_write(&MergeFieldManifest {
             table: "notes".to_owned(),
@@ -252,62 +256,44 @@ fn commit_field_author(
     }
 }
 
-#[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "the refusal lifecycle needs its complete descendant ordering and reopen proof in one scenario"
-)]
-fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
-    let behavior: Value = serde_json::from_slice(&read("binding/behavior.json"))
-        .expect("decode binding behavior fixture");
-    let recovery = &behavior["recovery"];
-    assert_eq!(
-        recovery["refusalOrder"],
-        serde_json::json!(["local:3", "local:2", "local:1"])
-    );
-    let code = serde_json::from_value::<MergeGroupRejectionCode>(
-        recovery["terminalCodeSamples"][0].clone(),
-    )
-    .expect("closed rejection code");
-    let cause = serde_json::from_value::<MergeRecoveryCause>(recovery["terminalCause"].clone())
-        .expect("bounded recovery cause");
+fn rejected_settlement(mutation_id: &str, commit_seq: i64, now_ms: i64) -> RemoteSettlementWrite {
+    RemoteSettlementWrite {
+        mutation_id: mutation_id.to_owned(),
+        expected_commit_seq: commit_seq,
+        now_ms,
+        outcome: RemoteSettlementOutcome::Rejected {
+            schedules: Vec::new(),
+            targets: Vec::new(),
+            projections: Vec::new(),
+        },
+    }
+}
 
+fn effect_statuses(store: &EmbeddedStore) -> Vec<MergeEffectStatus> {
+    store
+        .merge_effect_page_read_after("notes", "note-1", "body", 7, None, 8)
+        .expect("read effects")
+        .entries
+        .into_iter()
+        .map(|effect| effect.status)
+        .collect()
+}
+
+fn observation(store: &EmbeddedStore) -> Value {
+    store
+        .merge_observation_read("notes", "note-1", "body")
+        .expect("read observation")
+        .expect("observed field")
+        .observation
+        .clone()
+}
+
+#[test]
+fn a_rejected_group_takes_its_causal_descendants_out_of_materialization() {
     storage::testkit::set_merge_actor_draws(vec![[0x64; 16]]);
-    let path = storage::testkit::tmp_path("merge-refusal-recovery.db");
-    let store = EmbeddedStore::open(path.to_str().expect("UTF-8 path")).expect("open store");
-    store
-        .setup(&StoreSchema {
-            hash: "6".repeat(64),
-            setup_hash: String::new(),
-            tables: vec![TableDef {
-                name: "notes".to_owned(),
-                placement: TablePlacement::Replicated,
-                columns: Vec::new(),
-                merge_fields: vec![MergeFieldDef {
-                    field: "body".to_owned(),
-                    kind: MergeFieldKind::Doc,
-                    optional: false,
-                }],
-                local_fields: Vec::new(),
-                document: None,
-                indexes: Vec::new(),
-            }],
-        })
-        .expect("setup store");
-    store
-        .merge_manifest_write(&MergeFieldManifest {
-            table: "notes".to_owned(),
-            row_id: "note-1".to_owned(),
-            field: "body".to_owned(),
-            kind: MergeFieldKind::Doc,
-            epoch: 7,
-            version: 1,
-            frontier: Vec::new(),
-            accepted_frontier: Vec::new(),
-            accepted_cursor: None,
-            checkpoint: None,
-        })
-        .expect("manifest");
+    let path = storage::testkit::tmp_path("merge-rejection.db");
+    let path = path.to_str().expect("UTF-8 path");
+    let store = open_store(path, MergeFieldKind::Doc, 7);
     install_row_mapping(&store);
 
     let mut committed = Vec::new();
@@ -321,137 +307,47 @@ fn terminal_refusal_is_durable_scoped_ordered_and_removed_descendants_first() {
         committed.push(commit_field_author(
             &store,
             draft,
-            &format!("refusal-{index}"),
+            &format!("rejected-{index}"),
         ));
     }
+    assert_eq!(effect_statuses(&store), vec![MergeEffectStatus::Pending; 3]);
 
     store
-        .remote_settlement_write(&RemoteSettlementWrite {
-            mutation_id: "refusal-0".to_owned(),
-            expected_commit_seq: committed[0].commit_seq,
-            now_ms: 20,
-            outcome: RemoteSettlementOutcome::Rejected {
-                schedules: Vec::new(),
-                targets: Vec::new(),
-                projections: Vec::new(),
-                merge: Some(MergeRejection {
-                    code,
-                    cause: cause.clone(),
-                }),
-            },
-        })
-        .expect("retain terminal refusal");
+        .remote_settlement_write(&rejected_settlement(
+            "rejected-0",
+            committed[0].commit_seq,
+            20,
+        ))
+        .expect("reject the causal root");
+    let empty = serde_json::json!({"": {"kind": "map", "entries": []}});
+    assert_eq!(
+        effect_statuses(&store),
+        vec![MergeEffectStatus::Rejected; 3]
+    );
+    assert_eq!(observation(&store), empty);
 
     let queued = store
         .remote_push_envelope_read(8)
         .expect("hydrate causally rejected suffixes");
     assert_eq!(queued.len(), 2);
-    assert!(queued.iter().all(|envelope| {
-        serde_json::from_str::<serde_json::Value>(envelope)
-            .expect("decode hydrated suffix")
-            .get("merge")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|effects| effects[0].get("payload").is_some())
-    }));
     store
-        .remote_settlement_write(&RemoteSettlementWrite {
-            mutation_id: "refusal-1".to_owned(),
-            expected_commit_seq: committed[1].commit_seq,
-            now_ms: 21,
-            outcome: RemoteSettlementOutcome::Rejected {
-                schedules: Vec::new(),
-                targets: Vec::new(),
-                projections: Vec::new(),
-                merge: Some(MergeRejection {
-                    code,
-                    cause: cause.clone(),
-                }),
-            },
-        })
-        .expect("retain a rejection whose causal root was already rejected");
-
-    assert_eq!(
-        store
-            .merge_refusal_count("notes", "note-1", "body")
-            .unwrap(),
-        3
-    );
-    assert_eq!(
-        store
-            .merge_observation_read("notes", "note-1", "body")
-            .unwrap()
-            .unwrap()
-            .observation,
-        serde_json::json!({"": {"kind": "map", "entries": []}})
-    );
-    let first = store
-        .merge_refusal_page_read("notes", "note-1", "body", 1, None)
-        .expect("first refusal page");
-    let second = store
-        .merge_refusal_page_read("notes", "note-1", "body", 1, Some(&first.continue_cursor))
-        .expect("second refusal page");
-    let third = store
-        .merge_refusal_page_read("notes", "note-1", "body", 1, Some(&second.continue_cursor))
-        .expect("third refusal page");
-    assert_eq!(
-        [
-            first.page[0].id.clone(),
-            second.page[0].id.clone(),
-            third.page[0].id.clone(),
-        ],
-        [
-            committed[2].group_id.clone(),
-            committed[1].group_id.clone(),
-            committed[0].group_id.clone(),
-        ]
-    );
-    assert_eq!(third.page[0].code, code);
-    assert_eq!(
-        first.page[0].code,
-        MergeGroupRejectionCode::DependencyRejected
-    );
-    assert_eq!(first.page[0].cause, cause);
-    assert_eq!(
-        store
-            .merge_refusal_get("notes", "note-1", "body", &first.page[0].id)
-            .expect("get scoped refusal"),
-        Some(first.page[0].clone())
-    );
-    let mut wrong_scope = first.page[0].id.clone();
-    wrong_scope.bytes[0] ^= 1;
-    assert!(store
-        .merge_refusal_get("notes", "note-1", "body", &wrong_scope)
-        .is_err());
-    assert!(third.is_done);
-    assert!(store
-        .merge_refusal_remove("notes", "note-1", "body", &committed[0].group_id)
-        .is_err());
+        .remote_settlement_write(&rejected_settlement(
+            "rejected-1",
+            committed[1].commit_seq,
+            21,
+        ))
+        .expect("a rejection whose causal root was already rejected settles");
 
     drop(store);
-    let store = EmbeddedStore::open(path.to_str().expect("UTF-8 path")).expect("reopen store");
+    let store = EmbeddedStore::open(path).expect("reopen store");
+    store
+        .setup(&notes_schema(MergeFieldKind::Doc))
+        .expect("setup reopened store");
     assert_eq!(
-        store
-            .merge_refusal_count("notes", "note-1", "body")
-            .unwrap(),
-        3
+        effect_statuses(&store),
+        vec![MergeEffectStatus::Rejected; 3]
     );
-    for item in committed.iter().rev() {
-        assert!(store
-            .merge_refusal_remove("notes", "note-1", "body", &item.group_id)
-            .expect("remove next refusal"));
-    }
-    assert!(!store
-        .merge_refusal_remove("notes", "note-1", "body", &committed[0].group_id)
-        .expect("removal is idempotent"));
-    assert_eq!(
-        store
-            .merge_refusal_count("notes", "note-1", "body")
-            .unwrap(),
-        0
-    );
-    assert!(store
-        .merge_refusal_page_read("notes", "note-1", "body", 0, None)
-        .is_err());
+    assert_eq!(observation(&store), empty);
 }
 
 #[test]
@@ -639,46 +535,13 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
         )
         .expect("stage ordinary group");
     let ordinary = commit_field_author(&store, ordinary, "ordinary");
-    let materialized: Value = serde_json::from_slice(&read("binding/materialized-read.json"))
-        .expect("materialized read fixture");
-    assert_eq!(
-        materialized["groupVisibility"],
-        serde_json::json!({
-            "target": "ordinary-same-scope-group-token",
-            "cases": [
-                {"name": "uncontrolled", "expected": true},
-                {"name": "winning-hidden-control", "expected": false},
-                {"name": "winning-visible-control", "expected": true}
-            ],
-            "winner": "highest-priority-actor-scoped-control",
-            "unknown": null,
-            "crossScope": "refused"
-        })
-    );
-    let read_visibility = |id: &MergeToken| {
-        store
-            .merge_materialized_read(
-                "notes",
-                "note-1",
-                "body",
-                MergeMaterializedReadRequest::from_json(
-                    &serde_json::json!({
-                        "address": {"kind": "map", "ref": null},
-                        "method": "visibility.get",
-                        "args": {"id": id},
-                    })
-                    .to_string(),
-                )
-                .expect("visibility request"),
-            )
-            .expect("visibility read")
-            .expect("materialized visibility")
+    let titled = |store: &EmbeddedStore| {
+        !observation(store)[""]["entries"]
+            .as_array()
+            .expect("entries")
+            .is_empty()
     };
-    assert_eq!(
-        serde_json::from_str::<Value>(&read_visibility(&ordinary.group_id).into_json())
-            .expect("uncontrolled visibility"),
-        serde_json::json!({"id": ordinary.group_id, "visible": true})
-    );
+    assert!(titled(&store));
 
     let visibility = store
         .merge_field_visibility_encode(field_author_request(), &ordinary.group_id, false)
@@ -735,12 +598,7 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
     )
     .expect("commit visibility group");
     assert_eq!(committed.merge_ops.len(), 1);
-    assert_eq!(
-        serde_json::from_str::<Value>(&read_visibility(&ordinary.group_id).into_json())
-            .expect("hidden visibility"),
-        serde_json::json!({"id": ordinary.group_id, "visible": false})
-    );
-    assert_eq!(read_visibility(&visibility.group_id).into_json(), "null");
+    assert!(!titled(&store));
     assert!(store
         .merge_field_visibility_encode(field_author_request(), &visibility.group_id, true)
         .is_err());
@@ -782,11 +640,7 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
             ),
         )
         .expect("commit winning visibility control");
-    assert_eq!(
-        serde_json::from_str::<Value>(&read_visibility(&ordinary.group_id).into_json())
-            .expect("restored visibility"),
-        serde_json::json!({"id": ordinary.group_id, "visible": true})
-    );
+    assert!(titled(&store));
 }
 
 #[test]
@@ -1309,62 +1163,28 @@ fn scoped_field_authoring_returns_only_tokens_and_the_durable_editor_observation
     let text_list: Value = serde_json::from_str(&text_list.into_json()).expect("text list result");
     assert_eq!(text_list["page"][0]["text"], "ello");
 
-    let text_locate = serde_json::json!({
+    let mark_list = serde_json::json!({
         "address": {"kind": "text", "ref": {"id": text.id.clone(), "kind": "text"}},
-        "method": "position.locate",
-        "args": {"position": text_middle.clone()},
+        "method": "mark.list",
+        "args": {
+            "scalarId": insertion.scalars[0].clone(),
+            "paginationOpts": {"numItems": 64, "cursor": null},
+        },
     });
-    let text_locate = store
+    let mark_list = store
         .merge_materialized_read(
             "notes",
             "note-1",
             "body",
-            MergeMaterializedReadRequest::from_json(&text_locate.to_string())
-                .expect("text locate request"),
+            MergeMaterializedReadRequest::from_json(&mark_list.to_string())
+                .expect("mark list request"),
         )
-        .expect("text locate")
+        .expect("mark list")
         .expect("text field exists");
-    assert_eq!(text_locate.into_json(), r#""1""#);
-
-    let tree_locate = serde_json::json!({
-        "address": {"kind": "tree", "ref": {"id": tree.id.clone(), "kind": "tree"}},
-        "method": "position.locate",
-        "args": {"position": tree_end.clone()},
-    });
-    let tree_locate = store
-        .merge_materialized_read(
-            "notes",
-            "note-1",
-            "body",
-            MergeMaterializedReadRequest::from_json(&tree_locate.to_string())
-                .expect("tree locate request"),
-        )
-        .expect("tree locate")
-        .expect("tree field exists");
+    let mark_list: Value = serde_json::from_str(&mark_list.into_json()).expect("mark list result");
+    assert_eq!(mark_list["page"][0]["key"], "bold");
     assert_eq!(
-        serde_json::from_str::<Value>(&tree_locate.into_json()).unwrap(),
-        serde_json::json!({"parentNodeId": null, "index": "1"})
-    );
-
-    let mark_get = serde_json::json!({
-        "address": {"kind": "text", "ref": {"id": text.id.clone(), "kind": "text"}},
-        "method": "mark.get",
-        "args": {"scalarId": insertion.scalars[0].clone(), "key": "bold"},
-    });
-    let mark_get = store
-        .merge_materialized_read(
-            "notes",
-            "note-1",
-            "body",
-            MergeMaterializedReadRequest::from_json(&mark_get.to_string())
-                .expect("mark get request"),
-        )
-        .expect("mark get")
-        .expect("text field exists");
-    let mark_get: Value = serde_json::from_str(&mark_get.into_json()).expect("mark get result");
-    assert_eq!(mark_get["key"], "bold");
-    assert_eq!(
-        mark_get["value"],
+        mark_list["page"][0]["value"],
         serde_json::json!({"type": "boolean", "value": true})
     );
 }

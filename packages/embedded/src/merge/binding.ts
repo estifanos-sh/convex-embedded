@@ -111,8 +111,6 @@ export interface FieldStatus {
   draft: boolean;
   /** Last field-level failure, if any. */
   error: { code?: string; message: string } | null;
-  /** Number of retained rejected groups. */
-  refused: number;
 }
 /**
  * Materialized value and winning operation for one map key.
@@ -174,82 +172,6 @@ export interface SequenceHandle<S, V> {
   }): Promise<Page<SequenceEntry<S, V>>>;
   readonly position: PositionHandle<S, "sequence">;
 }
-/** Reason authoritative processing rejected a previously authored group. */
-export type GroupRejectionCode =
-  | "identityConflict"
-  | "staleEpoch"
-  | "limitExceeded"
-  | "dependencyRejected"
-  | "dependencyExcluded"
-  | "invalidGroup"
-  | "bundleRejected";
-/** A rejected group retained for inspection or explicit recovery removal. @typeParam S The field scope. */
-export interface Refusal<S> {
-  id: GroupId<S>;
-  code: GroupRejectionCode;
-  cause: NonNullable<FieldStatus["error"]>;
-}
-/** The container whose materialized state changed, if it remains addressable. @typeParam S The field scope. */
-export interface ChangedContainer<S> {
-  kind: ContainerKind;
-  ref: ContainerRef<S> | null;
-}
-/** Source event that produced a materialized field change. @typeParam S The field scope. */
-export type ChangeOrigin<S> =
-  | { type: "authoring" | "import"; groupId: GroupId<S>; groupKind: "ordinary" }
-  | {
-      type: "authoring" | "import";
-      groupId: GroupId<S>;
-      groupKind: "visibility";
-      targetGroupId: GroupId<S>;
-      visible: boolean;
-    }
-  | { type: "recovery"; groupId: GroupId<S>; action: "refusalRemove" }
-  | { type: "restore"; previousEpoch: bigint; epoch: bigint }
-  | { type: "baseline" };
-type ChangeBase<S> = {
-  version: bigint;
-  isLast: boolean;
-  origin: ChangeOrigin<S>;
-  container: ChangedContainer<S>;
-  owners: readonly ChangedContainer<S>[];
-};
-/** A materialized field delta delivered to change observers. @typeParam S The field scope. */
-export type MaterializedChange<S> = ChangeBase<S> &
-  (
-    | { type: "reset" }
-    | { type: "register"; value: RegisterEntry<S, FieldValue<S>> | null }
-    | { type: "count"; value: bigint }
-    | { type: "set"; value: FieldValue<S>; present: boolean }
-    | { type: "map"; key: string; value: MapEntry<S, FieldValue<S>> | null }
-    | {
-        type: "sequence";
-        left: ElementId<S> | null;
-        right: ElementId<S> | null;
-        removed: readonly ElementId<S>[];
-        values: readonly SequenceEntry<S, FieldValue<S>>[];
-      }
-    | {
-        type: "text";
-        left: ScalarId<S> | null;
-        right: ScalarId<S> | null;
-        removed: readonly ScalarId<S>[];
-        values: readonly { text: string; scalarIds: readonly ScalarId<S>[] }[];
-      }
-    | {
-        type: "textMark";
-        key: string;
-        scalarIds: readonly ScalarId<S>[];
-        value: MapEntry<S, FieldValue<S>> | null;
-      }
-    | {
-        type: "tree";
-        nodeId: NodeId<S>;
-        previous: TreeEntry<S, FieldValue<S>> | null;
-        value: TreeEntry<S, FieldValue<S>> | null;
-      }
-    | { type: "container"; state: "active" | "dormant" }
-  );
 /**
  * Materialized tree node with its parent and sibling-placement identities.
  *
@@ -269,9 +191,6 @@ interface PositionHandle<S, K extends "sequence" | "text" | "tree"> {
       ? { parentNodeId: NodeId<S> | null }
       : object),
   ): Promise<Position<S, K>>;
-  locate(args: {
-    position: Position<S, K>;
-  }): Promise<K extends "tree" ? { parentNodeId: NodeId<S> | null; index: bigint } : bigint>;
 }
 /**
  * Read surface for a map container.
@@ -285,10 +204,6 @@ export interface MapHandle<S, V extends FieldValue<S>> {
 }
 /** Read surface for marks attached to text scalars. @typeParam S The field scope. */
 export interface TextMarkHandle<S> {
-  get(args: {
-    scalarId: ScalarSelector<S>;
-    key: string;
-  }): Promise<{ key: string; operationId: OperationId<S>; value: FieldValue<S> } | null>;
   list(args: {
     scalarId: ScalarSelector<S>;
     paginationOpts: PaginationOpts;
@@ -347,17 +262,10 @@ export type ContainerHandle<
 type Token = Identity<unknown, unknown>;
 /** @internal */
 export interface FieldBackend<S = unknown> {
-  epoch(): bigint;
   execute(plan: Plan): Promise<PlanExecution>;
   read<K extends ContainerKind, M extends Method<K>>(
     request: Request<S, K, M>,
   ): Promise<Result<S, K, M>>;
-  changes(paginationOpts: PaginationOpts): Promise<Page<MaterializedChange<S>>>;
-  readonly refusal: {
-    get(id: GroupId<S>): Promise<Refusal<S> | null>;
-    list(paginationOpts: PaginationOpts): Promise<Page<Refusal<S>>>;
-    remove(id: GroupId<S>): Promise<void>;
-  };
   status(): FieldStatus;
   subscribe(
     listener: (event: { type: "change" } | { type: "status"; value: FieldStatus }) => void,
@@ -372,19 +280,12 @@ export interface FieldBackend<S = unknown> {
 
 const copy = <T>(value: T): T => structuredClone(value);
 function copiedStatus(value: FieldStatus): FieldStatus {
-  if (
-    !value ||
-    !["ready", "closed"].includes(value.lifecycle) ||
-    typeof value.draft !== "boolean" ||
-    !Number.isSafeInteger(value.refused) ||
-    value.refused < 0
-  )
+  if (!value || !["ready", "closed"].includes(value.lifecycle) || typeof value.draft !== "boolean")
     throw new Error("Invalid field status");
   return {
     lifecycle: value.lifecycle,
     draft: value.draft,
     error: value.error === null ? null : cause(value.error),
-    refused: value.refused,
   };
 }
 function copiedToken<S, K>(value: Token | undefined): Identity<S, K> {
@@ -397,12 +298,11 @@ function copiedToken<S, K>(value: Token | undefined): Identity<S, K> {
  *
  * `group.create` invokes its callback synchronously, records no external effects until it returns,
  * and sends exactly one plan to the backend. Positions authored through the builder are stable
- * relative anchors; asynchronous read-side `position.capture` and `position.locate` remain
- * available for inspection.
+ * relative anchors; asynchronous read-side `position.capture` remains available for anchoring.
  *
  * @returns A field handle whose group receipt has `{ id, result }`, with every returned plan symbol
  * resolved to a copied causal identity.
- * @throws If the field is closed or stale, the callback is asynchronous, the projected result is
+ * @throws If the field is closed, the callback is asynchronous, the projected result is
  * unsupported, or the backend rejects the atomic plan.
  *
  * @internal
@@ -417,8 +317,6 @@ export function bindField<
   let control: Promise<unknown> | undefined;
   let closing: Promise<void> | undefined;
   let closed = false;
-  const epoch = backend.epoch();
-  if (epoch < 0n || epoch > 0xffffffffffffffffn) throw new Error("Invalid field epoch");
   let status = copiedStatus(backend.status());
   const changes = new Set<() => void>();
   const statuses = new Set<(value: FieldStatus) => void>();
@@ -452,21 +350,15 @@ export function bindField<
   };
   const ready = (acceptedGroup = false) => {
     if (closed || (closing && !acceptedGroup)) throw new Error("Field is closed");
-    if (backend.epoch() !== epoch) throw new Error("staleEpoch");
   };
-  // Every read is fenced by the epoch on both sides: a field restored while a read was in flight
-  // has no results worth returning.
-  const fenced = async <T>(run: () => Promise<T>): Promise<T> => {
-    ready();
-    const result = await run();
-    ready();
-    return result;
-  };
-  const read = <Kind extends ContainerKind, M extends Method<Kind>>(
+  const read = async <Kind extends ContainerKind, M extends Method<Kind>>(
     address: Address<S, Kind>,
     method: M,
     args: Args<S, Kind, M>,
-  ): Promise<Result<S, Kind, M>> => fenced(() => backend.read({ address, method, args }));
+  ): Promise<Result<S, Kind, M>> => {
+    ready();
+    return await backend.read({ address, method, args });
+  };
   const handles: {
     [Kind in ContainerKind]: (ref: ContainerRef<S, Kind> | null) => ContainerHandle<S, Kind>;
   } = {
@@ -505,7 +397,6 @@ export function bindField<
         list: (args) => read(address, "list", args),
         position: {
           capture: (args) => read(address, "position.capture", args),
-          locate: (args) => read(address, "position.locate", args),
         },
       };
       return Object.freeze(value);
@@ -517,7 +408,6 @@ export function bindField<
         list: (args) => read(address, "list", args),
         position: {
           capture: (args) => read(address, "position.capture", args),
-          locate: (args) => read(address, "position.locate", args),
         },
       };
       return Object.freeze(value);
@@ -529,10 +419,8 @@ export function bindField<
         list: (args) => read(address, "list", args),
         position: {
           capture: (args) => read(address, "position.capture", args),
-          locate: (args) => read(address, "position.locate", args),
         },
         mark: {
-          get: (args) => read(address, "mark.get", args),
           list: (args) => read(address, "mark.list", args),
         },
       };
@@ -543,7 +431,6 @@ export function bindField<
     kind: Kind,
     ref: ContainerRef<S, Kind> | null,
   ): ContainerHandle<S, Kind> => handles[kind](ref);
-  const root: Address<S> = { kind: rootKind, ref: null };
   const outsideGroup = () => {
     ready();
     if (pending || control) {
@@ -562,11 +449,9 @@ export function bindField<
     return result;
   };
   return Object.freeze({
-    epoch,
     root: handle(rootKind, null),
     group: Object.freeze({
       visibility: Object.freeze({
-        get: ({ id }: { id: GroupId<S> }) => read(root, "visibility.get", { id }),
         async assign({ targetGroupId, visible }: { targetGroupId: GroupId<S>; visible: boolean }) {
           return runControl(async () => {
             if (typeof visible !== "boolean") throw new Error("Visibility must be boolean");
@@ -644,22 +529,12 @@ export function bindField<
       },
     }),
     change: Object.freeze({
-      list: ({ paginationOpts }: { paginationOpts: PaginationOpts }) =>
-        fenced(() => backend.changes(paginationOpts)),
       subscribe({ listener }: { listener: () => void }) {
         ready();
         changes.add(listener);
         return () => {
           changes.delete(listener);
         };
-      },
-    }),
-    refusal: Object.freeze({
-      get: ({ id }: { id: GroupId<S> }) => fenced(() => backend.refusal.get(copiedToken(id))),
-      list: ({ paginationOpts }: { paginationOpts: PaginationOpts }) =>
-        fenced(() => backend.refusal.list(paginationOpts)),
-      async remove({ id }: { id: GroupId<S> }) {
-        await runControl(() => backend.refusal.remove(copiedToken(id)));
       },
     }),
     status: Object.freeze({

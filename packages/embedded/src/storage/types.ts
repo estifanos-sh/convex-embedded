@@ -800,38 +800,6 @@ export type NativeVisibilityGroup = {
   update: Uint8Array;
 };
 
-export type NativeFieldRefusalCode =
-  | "identityConflict"
-  | "staleEpoch"
-  | "limitExceeded"
-  | "dependencyRejected"
-  | "dependencyExcluded"
-  | "invalidGroup"
-  | "bundleRejected";
-
-export type NativeFieldRefusal = {
-  id: NativeFieldToken;
-  code: NativeFieldRefusalCode;
-  cause: { code?: string; message: string };
-};
-
-export type NativeFieldRefusalPage = {
-  page: NativeFieldRefusal[];
-  isDone: boolean;
-  continueCursor: string;
-};
-
-export type NativeFieldChangePage = {
-  page: unknown[];
-  isDone: boolean;
-  continueCursor: string;
-};
-
-export type NativeFieldPageRequest = Omit<NativeFieldAuthorRequest, "kind"> & {
-  limit: number;
-  cursor?: string;
-};
-
 export interface NativeFieldSurface {
   mergeFieldHasPending?(field: Omit<NativeFieldAuthorRequest, "kind">): Promise<boolean>;
   mergeManifestRead(
@@ -843,15 +811,6 @@ export interface NativeFieldSurface {
     field: string,
     requestJson: string,
   ): Promise<string | null | undefined>;
-  mergeChangeList?(field: NativeFieldPageRequest): Promise<NativeFieldChangePage>;
-  mergeRefusalCount?(field: Omit<NativeFieldAuthorRequest, "kind">): Promise<number | bigint>;
-  mergeRefusalGet?(
-    field: Omit<NativeFieldAuthorRequest, "kind"> & { id: NativeFieldToken },
-  ): Promise<NativeFieldRefusal | null | undefined>;
-  mergeRefusalList?(field: NativeFieldPageRequest): Promise<NativeFieldRefusalPage>;
-  mergeRefusalRemove?(
-    field: Omit<NativeFieldAuthorRequest, "kind"> & { id: NativeFieldToken },
-  ): Promise<boolean>;
   mergeFieldAuthorExecute(
     request: NativeFieldAuthorRequest,
     plan: NativeFieldAuthorPlan,

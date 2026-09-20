@@ -6,7 +6,7 @@ use super::ledger::{
 use super::merge_state::{
     create_local_fields, create_merge_change_versions, create_merge_checkpoint,
     create_merge_effects, create_merge_effects_cursor_index, create_merge_manifest,
-    create_merge_refusals, MERGE_CHECKPOINT, MERGE_EFFECTS, MERGE_MANIFEST,
+    MERGE_CHECKPOINT, MERGE_EFFECTS, MERGE_MANIFEST,
 };
 use super::projections::{
     create_memberships, create_memberships_row_index, create_projections,
@@ -254,7 +254,6 @@ pub(crate) fn generation_layout_manifest() -> Vec<&'static str> {
         create_dirty_heads_seq_index(),
         create_merge_manifest(),
         create_merge_change_versions(),
-        create_merge_refusals(),
         create_merge_effects(),
         create_merge_effects_cursor_index(),
         create_merge_checkpoint(),

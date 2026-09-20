@@ -1,9 +1,5 @@
 import { record } from "../lib/record";
-import type {
-  NativeFieldPageRequest,
-  NativeFieldSurface,
-  NativeFieldToken,
-} from "../storage/types";
+import type { NativeFieldSurface, NativeFieldToken } from "../storage/types";
 import type { FunctionReference } from "convex/server";
 import type { Value } from "convex/values";
 import type { Change } from "./change";
@@ -85,10 +81,10 @@ interface MergeSetScope<Member> {
 }
 
 /**
- * Lifecycle, local durability, and refusal state for a collaborative field.
+ * Lifecycle and local durability state for a collaborative field.
  *
- * @remarks `draft` means authored work still awaits hosted settlement. A refused group stays
- * inspectable until the application removes it through the field's refusal surface.
+ * @remarks `draft` means authored work still awaits hosted settlement. A refused group settles as
+ * a rejected settlement on the trace and leaves the materialized state.
  */
 export type DocStatus = FieldStatus;
 
@@ -214,7 +210,6 @@ export async function openNativeFieldBackend<S>(
   const epoch = typeof manifestEpoch === "bigint" ? manifestEpoch : BigInt(manifestEpoch);
   if (epoch < 0n || epoch > 0xffffffffffffffffn)
     throw new Error("Authorized merge field has an invalid epoch");
-  let currentEpoch = epoch;
   let closed = false;
   const manifestVersion = (value: { version?: number | bigint }): bigint | undefined => {
     if (value.version === undefined) return undefined;
@@ -237,7 +232,6 @@ export async function openNativeFieldBackend<S>(
     lifecycle: "ready",
     draft: false,
     error: null,
-    refused: 0,
   };
   const hasPending = async () => {
     if (!store.mergeFieldHasPending) return false;
@@ -270,13 +264,12 @@ export async function openNativeFieldBackend<S>(
       () => undefined,
     );
   };
-  type RefreshScope = "pending" | "committed" | "committed-and-refusals";
-  const scopeRank = (scope: RefreshScope): number =>
-    scope === "pending" ? 1 : scope === "committed" ? 2 : 3;
+  type RefreshScope = "pending" | "committed";
+  const scopeRank = (scope: RefreshScope): number => (scope === "pending" ? 1 : 2);
   let requestedRefresh: RefreshScope | undefined;
   let refreshing = false;
   const refresh = async (scope: RefreshScope): Promise<void> => {
-    if (scopeRank(scope) >= scopeRank("committed")) {
+    if (scope === "committed") {
       const latest = await store.mergeManifestRead({
         table: address.table,
         rowId: address.rowId,
@@ -291,7 +284,6 @@ export async function openNativeFieldBackend<S>(
         const nextEpoch = typeof latest.epoch === "bigint" ? latest.epoch : BigInt(latest.epoch);
         const nextVersion = manifestVersion(latest);
         if (nextEpoch !== committedStamp.epoch) {
-          currentEpoch = nextEpoch;
           committedStamp = { epoch: nextEpoch, version: nextVersion };
           emitCommitted();
         } else if (
@@ -302,9 +294,6 @@ export async function openNativeFieldBackend<S>(
           emitCommitted();
         }
       }
-    }
-    if (!closed && scope === "committed-and-refusals" && store.mergeRefusalCount) {
-      await refreshRefusalCount();
     }
     const durablePending = await hasPending();
     if (!closed) updateStatus({ draft: publications.size > 0 || durablePending });
@@ -339,39 +328,11 @@ export async function openNativeFieldBackend<S>(
   const ready = () => {
     if (closed || status.lifecycle === "closed") throw new Error("Native field backend is closed");
   };
-  const refusalCount = async () => {
-    if (!store.mergeRefusalCount) throw new Error("Native field refusal recovery is unavailable");
-    const value = await store.mergeRefusalCount({
-      table: address.table,
-      rowId: address.rowId,
-      field: address.field,
-    });
-    if (typeof value === "number" && (!Number.isSafeInteger(value) || value < 0))
-      throw new Error("Native field refusal count is invalid");
-    const count = typeof value === "bigint" ? value : BigInt(value);
-    if (count < 0n || count > BigInt(Number.MAX_SAFE_INTEGER))
-      throw new Error("Native field refusal count is invalid");
-    return Number(count);
-  };
-  const refreshRefusalCount = async () => {
-    const refused = await refusalCount();
-    if (!closed && status.refused !== refused) updateStatus({ refused });
-  };
   const stopSettlements = subscribeSettlements?.((rejected) => {
     if (!status.draft) return;
-    requestRefresh(rejected ? "committed-and-refusals" : "pending");
+    requestRefresh(rejected ? "committed" : "pending");
   });
-  if (store.mergeRefusalCount) await refreshRefusalCount();
   if (await hasPending()) updateStatus({ draft: true });
-  const field = { table: address.table, rowId: address.rowId, field: address.field };
-  const pageRequest = (paginationOpts: PaginationOpts): NativeFieldPageRequest => {
-    const page = wire.pagination(paginationOpts);
-    return {
-      ...field,
-      limit: page.numItems,
-      ...(page.cursor === null ? {} : { cursor: page.cursor }),
-    };
-  };
   const encoders = wire.requests<S>();
   const decoders = wire.results<S>();
   const read = async <K extends ContainerKind, M extends wire.Method<K>>(
@@ -417,7 +378,6 @@ export async function openNativeFieldBackend<S>(
     }
   };
   return {
-    epoch: () => currentEpoch,
     execute: (plan) =>
       publish(async () => {
         const executed = await store.mergeFieldAuthorExecute(address, JSON.stringify(plan));
@@ -432,38 +392,6 @@ export async function openNativeFieldBackend<S>(
         };
       }),
     read,
-    changes: async (paginationOpts) => {
-      ready();
-      if (!store.mergeChangeList) throw new Error("Native field change journal is unavailable");
-      return wire.changes<S>(await store.mergeChangeList(pageRequest(paginationOpts)));
-    },
-    refusal: {
-      get: async (id) => {
-        ready();
-        if (!store.mergeRefusalGet) throw new Error("Native field refusal recovery is unavailable");
-        const found = await store.mergeRefusalGet({ ...field, id: nativeToken(id) });
-        return found === null || found === undefined ? null : wire.refusal<S>(found);
-      },
-      list: async (paginationOpts) => {
-        ready();
-        if (!store.mergeRefusalList)
-          throw new Error("Native field refusal recovery is unavailable");
-        return wire.refusals<S>(await store.mergeRefusalList(pageRequest(paginationOpts)));
-      },
-      remove: async (id) => {
-        const remove = store.mergeRefusalRemove?.bind(store);
-        if (!store.mergeRefusalGet || !remove)
-          throw new Error("Native field refusal recovery is unavailable");
-        const target = { ...field, id: nativeToken(id) };
-        if (!(await store.mergeRefusalGet(target))) return;
-        await publish(async () => {
-          const removed = await remove(target);
-          if (!removed) return false;
-          await refreshRefusalCount();
-          return true;
-        }, Boolean);
-      },
-    },
     status: () => structuredClone(status),
     subscribe: (listener) => {
       ready();
