@@ -46,7 +46,6 @@ export function remotePendingIsEmpty(pending: RemotePending | undefined): boolea
     pending !== undefined &&
     pending.inflight === 0 &&
     pending.mutations === 0 &&
-    pending.refused === 0 &&
     pending.scope === 0 &&
     pending.settlements === 0 &&
     pending.uploads === 0

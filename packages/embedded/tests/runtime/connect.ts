@@ -2,7 +2,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { v } from "convex/values";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import type { EmbeddedClient } from "../../src/runtime/client";
 import type {
@@ -11,8 +11,8 @@ import type {
   EmbeddedReplicationConnectionState,
 } from "../../src/runtime/client";
 import { connectionError, type ConnectionFrame } from "../../src/runtime/connection";
-import { startRemoteLoop } from "../../src/runtime/replicate";
-import type { SpanEvent } from "../../src/runtime/trace";
+import { REMOTE_REPLICATE_ERROR_DELAY_MS, startRemoteLoop } from "../../src/runtime/replicate";
+import type { Span, SpanEvent } from "../../src/runtime/trace";
 import type { RemoteMutationSettlement } from "../../src/storage/types";
 import { EMBEDDED_ERROR_CODES } from "../../src/lib/error";
 import { ConvexEmbeddedClient } from "../../src/node/client";
@@ -341,6 +341,55 @@ describe("the replication loop frames its own lifecycle", () => {
     loop.tick({ ...emptyRemoteTick(), pending: EMPTY, connected: true });
     expect(last()).toEqual({ status: "online", sync: "idle" });
     loop.stop();
+  });
+
+  // The driver reports a refusal once and then holds it out of the owed scope. A loop that kept
+  // backing off for it would starve every other subscription, and the browser watchdog would read
+  // that starvation as a wedged instance.
+  test("a held refusal backs off only the tick that reports it", async () => {
+    vi.useFakeTimers();
+    const { runner, trace } = createFrameRunner();
+    const refused = { ...EMPTY, refused: 1 };
+    const spans: Span[] = [];
+    trace.subscribe((span) => {
+      if (span.name === "remote.tick" && span.end !== undefined) spans.push(span);
+    });
+    const frames: EmbeddedReplicationConnectionState[] = [];
+    let pulls = 0;
+    const remote = fakeRemote();
+    remote.pull = async () => {
+      pulls += 1;
+      return pulls === 1
+        ? {
+            ...emptyRemoteTick(),
+            pending: refused,
+            pullDiagnostics: 1,
+            pullError: "apply failed",
+          }
+        : { ...emptyRemoteTick(), connected: true, pending: refused };
+    };
+    const loop = startRemoteLoop(
+      remote,
+      runner,
+      async () => undefined,
+      (frame) => {
+        if (frame.replication) frames.push(frame.replication);
+      },
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(frames.at(-1)).toMatchObject({ status: "error" });
+      expect(spans.at(-1)?.attributes).toHaveProperty("next_run_at");
+      await vi.advanceTimersByTimeAsync(REMOTE_REPLICATE_ERROR_DELAY_MS);
+      expect(pulls).toBe(2);
+      expect(spans.at(-1)?.attributes).not.toHaveProperty("next_run_at");
+      loop.wake();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pulls).toBe(3);
+    } finally {
+      loop.stop();
+      vi.useRealTimers();
+    }
   });
 
   test("a tick records every conflict and settlement as an event on its span", () => {

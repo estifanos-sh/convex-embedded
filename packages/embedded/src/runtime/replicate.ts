@@ -164,7 +164,10 @@ export function startRemoteLoop(
         tickEvents(tick, live);
         if (!stopped) settle(tick);
         const delay = wakePending ? 0 : undefined;
-        if (pullError) {
+        // A refusal is reported on the tick it happens and then held by the driver, which pulls
+        // everything else as before. Only the reporting tick backs off; a loop that kept backing
+        // off for a held refusal would starve every other subscription of its results.
+        if (tick.pullDiagnostics > 0 && pullError) {
           if (localProgress) localProgressPending = true;
           consecutiveErrors += 1;
           const retryDelay = backoff();

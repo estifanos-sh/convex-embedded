@@ -700,13 +700,10 @@ export class WorkerRemote {
     const host = this.host;
     if (!this.storeChanged && remoteTickChangesStore(tick)) host.recovery?.onStoreChange();
     if (tick.pending !== undefined) this.pending = tick.pending;
-    // The diagnostic holds while any subscription stays refused; an unrelated snapshot does not
-    // clear it.
-    if (tick.pullDiagnostics > 0) {
-      this.pullDiagnostic = tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR;
-    } else if (this.pending?.refused === 0) {
-      this.pullDiagnostic = undefined;
-    }
+    // A refusal is reported on the tick it happens; afterwards the driver holds it and the
+    // connection reads as it is, since everything else keeps replicating.
+    this.pullDiagnostic =
+      tick.pullDiagnostics > 0 ? (tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR) : undefined;
     if (remoteTickHasLiveness(tick)) {
       host.recovery?.progress(host.recovery.remoteGeneration, "pull");
     }

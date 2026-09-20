@@ -501,13 +501,13 @@ describe("remote tick activity", () => {
     expect(settled).toHaveBeenCalledWith(true);
   });
 
-  test("every authoritative pending lane blocks convergence", () => {
+  test("every authoritative pending lane blocks convergence; a held refusal does not", () => {
     const empty = EMPTY_PENDING;
     expect(tick({}).pending).toEqual(empty);
     expect(remotePendingIsEmpty(empty)).toBe(true);
     expect(remotePendingIsEmpty(undefined)).toBe(false);
     for (const lane of Object.keys(empty)) {
-      expect(remotePendingIsEmpty({ ...empty, [lane]: 1 })).toBe(false);
+      expect(remotePendingIsEmpty({ ...empty, [lane]: 1 })).toBe(lane === "refused");
     }
   });
 
@@ -736,7 +736,7 @@ describe("the resident actor's observer", () => {
     expect(progress).toEqual(["pull"]);
   });
 
-  test("a permanent pull diagnostic holds the error status while a subscription stays refused", () => {
+  test("a pull refusal is reported on its tick and the connection then reads as it is", () => {
     const spans: Span[] = [];
     const state = workerState({ spans });
     const refused = { ...EMPTY_PENDING, refused: 1 };
@@ -756,10 +756,7 @@ describe("the resident actor's observer", () => {
       name: "remote.tick",
     });
 
-    state.remote.observe(tick({ connected: true, pending: refused, pullSnapshots: 1 }), 0);
-    expect(state.remote.frame).toMatchObject({ replication: { status: "error" } });
-
-    state.remote.observe(tick({ connected: true, pending: EMPTY_PENDING }), 0);
+    state.remote.observe(tick({ connected: true, pending: refused }), 0);
     expect(state.remote.frame).toEqual({ replication: { status: "online", sync: "idle" } });
   });
 
