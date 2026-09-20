@@ -727,9 +727,7 @@ where
     /// a [`RemoteHandle`]; a host-target search for callers will not find that call site.
     pub async fn close(&mut self) -> RemoteResult<()> {
         "ClientClose".clone_into(&mut self.last_close_reason);
-        if let Err(error) = self.settle_consumed_progress().await {
-            tracing::debug!(%error, "Embedded replica progress did not finish before close");
-        }
+        self.settle_consumed_progress().await.ok();
         self.pull_subscriptions_clear();
         self.flush_outbound().await?;
         self.connected = false;

@@ -35,18 +35,6 @@ pub mod types;
 #[doc(hidden)]
 pub mod testkit;
 
-/// Emit one cold-open phase duration to the iOS unified log for on-device boot profiling. Compiled
-/// into the iOS build only; a no-op on every other target so tests, wasm, and node stay silent.
-#[cfg(target_os = "ios")]
-#[inline]
-pub(crate) fn log_open_phase(phase: &str, start: std::time::Instant) {
-    eprintln!("cem.open {phase}={}us", start.elapsed().as_micros());
-}
-
-#[cfg(not(target_os = "ios"))]
-#[inline]
-pub(crate) fn log_open_phase(_phase: &str, _start: std::time::Instant) {}
-
 pub use contract::{
     CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_STORAGE_BINDING_CONTRACT_ID,
     CURRENT_WIRE_CONTRACT_ID, WIRE_BLOB_CHUNK_BYTES, WIRE_CHECKPOINT_MAX_BYTES, WIRE_ENDPOINT_PULL,

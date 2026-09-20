@@ -9,7 +9,7 @@ use std::{
         atomic::{AtomicI64, Ordering},
         Arc, Mutex, PoisonError,
     },
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 use rustc_hash::FxHashMap;
@@ -61,15 +61,9 @@ impl TursoDriver {
     /// Open, tune, and prove the physical store is readable. The first read forces turso to parse
     /// the database header inside this boundary, so unreadable bytes fail before schema setup.
     fn open_tuned(path: &str, io: Arc<dyn IO>) -> Result<Self, StorageError> {
-        let opened = Instant::now();
         let driver = Self::open_with_io(path, io)?;
-        crate::log_open_phase("db_open", opened);
-        let tuned = Instant::now();
         driver.tune()?;
-        crate::log_open_phase("pragmas", tuned);
-        let probed = Instant::now();
         driver.run_rows(sql::bootstrap::LIST_TABLES, Vec::new(), |_| Ok(()))?;
-        crate::log_open_phase("first_read", probed);
         Ok(driver)
     }
 

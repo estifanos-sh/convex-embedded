@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
-use std::time::Instant;
 
 use crate::field::MergeField;
 use rustc_hash::{FxHashMap, FxHashSet};

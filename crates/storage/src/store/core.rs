@@ -6,9 +6,9 @@ use super::{
     create_replica_id, expected_doc_indexes, int_at, is_built_in_index, is_valid_ident, lock,
     lock_key, max_commit_seq_params, path_lock, physical_index_columns, real_at,
     require_doc_base_columns, sql, text_at, text_ref_at, text_value, validate_store_schema,
-    wall_ms, Arc, Clock, CommitResult, EmbeddedStore, FxHashMap, FxHashSet, Instant, Mutex,
-    Ordering, OriginKind, ReadPlan, StorageError, StoreContract, StoreSchema, TableDef,
-    TablePlacement, TursoDriver, Value, COMMIT_SEQ_CACHE, IDENTITY_STATE_META, NEXT_STORE_INSTANCE,
+    wall_ms, Arc, Clock, CommitResult, EmbeddedStore, FxHashMap, FxHashSet, Mutex, Ordering,
+    OriginKind, ReadPlan, StorageError, StoreContract, StoreSchema, TableDef, TablePlacement,
+    TursoDriver, Value, COMMIT_SEQ_CACHE, IDENTITY_STATE_META, NEXT_STORE_INSTANCE,
     SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
 };
 
@@ -137,13 +137,9 @@ impl EmbeddedStore {
         selector_key: &str,
         default_identity_key: &str,
     ) -> Result<Self, StorageError> {
-        let opened = Instant::now();
         let mut store = Self::open_with_identity_key(path, default_identity_key)?;
         selector_key.clone_into(&mut store.selector_key);
-        let listed = Instant::now();
         let tables = store.read_tables()?;
-        crate::log_open_phase("read_tables", listed);
-        let cached = Instant::now();
         let meta_table =
             sql::bootstrap::generation_identifier(sql::ledger::META, store.driver.generation());
         if tables.iter().any(|table| table == &meta_table) {
@@ -159,8 +155,6 @@ impl EmbeddedStore {
                 store.identity_write(&identity_key, identity_json.as_deref())?;
             }
         }
-        crate::log_open_phase("cached_identity", cached);
-        crate::log_open_phase("open_total", opened);
         Ok(store)
     }
 
@@ -235,10 +229,7 @@ impl EmbeddedStore {
     }
 
     pub fn setup(&self, schema: &StoreSchema) -> Result<(), StorageError> {
-        let started = Instant::now();
-        let result = self.setup_inner(schema);
-        crate::log_open_phase("setup", started);
-        result
+        self.setup_inner(schema)
     }
 
     fn setup_inner(&self, schema: &StoreSchema) -> Result<(), StorageError> {
