@@ -398,6 +398,7 @@ export function createEditorField(): EditorFieldFixture {
     flush: async () => undefined,
     close: async () => undefined,
     changes: async () => ({ page: [], isDone: true, continueCursor: "" }),
+    cursor: async () => "cursor:now",
     visibility: async () => {
       throw new Error("Unused test operation");
     },

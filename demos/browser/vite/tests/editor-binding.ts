@@ -402,9 +402,10 @@ test("a remote text change read from the journal patches its block alone", async
     ...field,
     change: {
       ...field.change,
+      capture: async () => "steady",
       list: async ({ paginationOpts }: any) => {
         lists.push(paginationOpts.cursor);
-        const page = paginationOpts.cursor === null ? [{ type: "reset" }] : journal;
+        const page = journal;
         journal = [];
         return { page, isDone: true, continueCursor: "steady" };
       },
@@ -433,7 +434,7 @@ test("a remote text change read from the journal patches its block alone", async
   model.invalidate();
   await binding.flush();
 
-  expect(lists).toEqual([null, "steady"]);
+  expect(lists).toEqual(["steady"]);
   expect(target.editor().document[0].content[0].text).toBe("Aremote🧪");
   expect(target.replacements()).toBe(1);
   expect(target.edits()).toBe(1);
@@ -449,8 +450,9 @@ test("a remote block read from the journal is inserted where the tree places it"
     ...field,
     change: {
       ...field.change,
-      list: async ({ paginationOpts }: any) => {
-        const page = paginationOpts.cursor === null ? [{ type: "reset" }] : journal;
+      capture: async () => "steady",
+      list: async () => {
+        const page = journal;
         journal = [];
         return { page, isDone: true, continueCursor: "steady" };
       },

@@ -662,14 +662,16 @@ where
     fn pending_read(&self) -> RemoteResult<RemotePending> {
         let durable = self.store.remote_pending_read()?;
         let mut scope = BTreeSet::new();
+        let mut refused = 0;
         for subscription in &self.scope.subscriptions {
             let key = remote_subscription_key(subscription)?;
-            let applied = self
+            let active = self
                 .pull_subscriptions
                 .iter()
-                .find(|active| active.key == key)
-                .is_some_and(|active| active.last_result.is_some());
-            if !applied {
+                .find(|active| active.key == key);
+            if active.is_some_and(|active| active.last_failed_result.is_some()) {
+                refused += 1;
+            } else if active.is_none_or(|active| active.last_result.is_none()) {
                 scope.insert(key);
             }
         }
@@ -681,6 +683,7 @@ where
         Ok(RemotePending {
             inflight: self.inflight_remote_push.len(),
             mutations: durable.mutations,
+            refused,
             scope: scope.len(),
             settlements: durable.settlements,
             uploads: durable.uploads,

@@ -8,6 +8,8 @@ import type { EmbeddedPageState } from "./page";
 declare global {
   var __embeddedHostedState: HostedDeviceState;
   var __embeddedPageState: EmbeddedPageState;
+  /** The demo body controller's phase trace, when a test installs the sink before opening. */
+  var __demoBodyTrace: Array<{ at: number; kind: string; phase?: string }> | undefined;
   var __CONVEX_EMBEDDED_DEBUG_LOG__:
     | ((event: { detail?: unknown; phase: string; source: "worker" }) => void)
     | undefined;

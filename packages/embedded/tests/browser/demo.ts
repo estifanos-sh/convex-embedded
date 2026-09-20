@@ -42,6 +42,8 @@ import {
 } from "./harness/demo.js";
 import { demoLaneContext } from "./demo.setup.js";
 import { read as readWallTime } from "../testkit/time.js";
+import { at, text } from "../testkit/value.js";
+import "../testkit/browser/globals.js";
 
 const lane = demoLaneContext();
 const deployment = requireDemoDeployment();
@@ -477,3 +479,53 @@ function expectNoFault(target: Page, probe: DemoProbe): void {
   expect(probe.replication.at(-1)).not.toBe("blocked");
   expect(probe.replication.at(-1)).not.toBe("error");
 }
+
+describe("browser demo latency", () => {
+  // Opening a document a device already holds is local work: the field opens off its manifest,
+  // the journal is joined at the present, and the blocks are read in one pass. A regression to
+  // paging the journal's baseline shows up here as an open that grows with the document.
+  test("opens a held document within a few frames", async () => {
+    const author = await openPage();
+    const titles = [titleFor("open-short"), titleFor("open-long")];
+    const bodies = [
+      `${runId} body 0 ${"lorem ipsum ".repeat(4)}`,
+      `${runId} body 1 ${"lorem ipsum ".repeat(4)}${"\nparagraph ".repeat(60)}`,
+    ];
+    const ids: string[] = [];
+    for (const [index, title] of titles.entries()) {
+      ids.push(await create(author, title));
+      await writeDemoBody(author, text(at(bodies, index)));
+      await waitForDemoSynced(author);
+    }
+    const reader = await openDemoPage(await newContext(), host);
+    await waitForDemoReady(reader);
+    await reader.evaluate(() => {
+      globalThis.__demoBodyTrace = [];
+    });
+    const open = async (title: string, expected: string): Promise<number> => {
+      const row = reader.locator(`button.documentRowSelect[title=${JSON.stringify(title)}]`);
+      await row.first().waitFor({ state: "visible" });
+      const started = await reader.evaluate(() => performance.now());
+      await row.first().click();
+      await reader.waitForFunction(
+        (text) => document.querySelector(".bn-editor")?.textContent?.includes(text) === true,
+        expected,
+        { polling: "raf", timeout: 60_000 },
+      );
+      return Math.round((await reader.evaluate(() => performance.now())) - started);
+    };
+    const cold: number[] = [];
+    const warm: number[] = [];
+    for (const [index, title] of titles.entries()) cold.push(await open(title, `body ${index}`));
+    for (let round = 0; round < 3; round++) {
+      for (const [index, title] of titles.entries()) warm.push(await open(title, `body ${index}`));
+    }
+    const phases = (await reader.evaluate(() => globalThis.__demoBodyTrace ?? []))
+      .filter((event) => event.kind === "phase")
+      .map((event) => `${event.phase}@${Math.round(event.at)}`);
+    process.stderr.write(`\nopen ms cold=${JSON.stringify(cold)} warm=${JSON.stringify(warm)}\n`);
+    expect(Math.max(...warm), phases.join(" ")).toBeLessThan(150);
+    await expectNoLoss(author, text(at(ids, 1)));
+    await expectNoLoss(reader, text(at(ids, 1)));
+  }, 300_000);
+});

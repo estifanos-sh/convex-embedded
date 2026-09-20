@@ -686,6 +686,7 @@ export interface RemoteTick {
 export interface RemotePending {
   inflight: number;
   mutations: number;
+  refused: number;
   scope: number;
   settlements: number;
   uploads: number;
@@ -825,6 +826,7 @@ export interface NativeFieldSurface {
     requestJson: string,
   ): Promise<string | null | undefined>;
   mergeChangeList?(field: NativeFieldPageRequest): Promise<NativeFieldChangePage>;
+  mergeChangeCursor?(field: Omit<NativeFieldAuthorRequest, "kind">): Promise<string>;
   mergeFieldAuthorExecute(
     request: NativeFieldAuthorRequest,
     plan: NativeFieldAuthorPlan,

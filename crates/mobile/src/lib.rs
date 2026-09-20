@@ -284,6 +284,13 @@ fn history(host: &host::StoreHost, request: &Request) -> BridgeResult<Option<Res
             })?;
             effect_page_response(page)
         }
+        "mergeChangeCursor" => {
+            let (value,): (model::MergeFieldRequest,) = wire::payload(request)?;
+            let cursor = host.run(move |store| {
+                store.merge_change_cursor_read(&value.table, &value.row_id, &value.field)
+            })?;
+            Response::value(&cursor)
+        }
         "mergeChangeList" => {
             let (value,): (model::MergeFieldPageRequest,) = wire::payload(request)?;
             let page = host.run(move |store| {

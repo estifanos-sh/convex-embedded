@@ -4717,6 +4717,14 @@ async fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() 
         attempted,
         "a held manifest puts no further pull query on the wire",
     );
+    assert_eq!(
+        driver.pending_read().unwrap(),
+        RemotePending {
+            refused: 1,
+            ..RemotePending::default()
+        },
+        "a held manifest is reported as refused, not as scope the driver still owes",
+    );
 }
 
 /// A live manifest naming the exact epoch and cursor the store has already accepted.

@@ -82,6 +82,7 @@ describe("native change journal", () => {
     });
     expect(idle.page).toEqual([]);
     expect(idle.isDone).toBe(true);
+    expect(await doc.change.capture()).toBe(idle.continueCursor);
 
     await doc.group.create((author) => {
       author.text.insert({ target: text, at: { type: "end" }, text: "!" });

@@ -34,6 +34,7 @@ const tick = (overrides: Partial<RemoteTick>): RemoteTick => ({
   pending: {
     inflight: 0,
     mutations: 0,
+    refused: 0,
     scope: 0,
     settlements: 0,
     uploads: 0,
@@ -66,6 +67,7 @@ const tick = (overrides: Partial<RemoteTick>): RemoteTick => ({
 const EMPTY_PENDING: RemotePending = {
   inflight: 0,
   mutations: 0,
+  refused: 0,
   scope: 0,
   settlements: 0,
   uploads: 0,
@@ -702,17 +704,20 @@ describe("the resident actor's observer", () => {
     expect(arms).toEqual([]);
   });
 
-  // The other exclusion, and the converse input: scope work the actor genuinely owes but has parked
-  // behind a permanent diagnostic it will not re-attempt until the live manifest changes. Only the
-  // diagnostic differs across these two ticks, so the arm follows it and not the pending.
-  test("a parked pull diagnostic suppresses the arm for scope the actor still owes", () => {
+  // The other exclusion: a subscription whose result the store refused is held, not owed, so the
+  // driver reports it as refused rather than as scope and the lane stays disarmed. A refusal that
+  // outlives every other field's convergence would otherwise read as a wedged instance.
+  test("a refused subscription is held out of the owed scope and does not arm the lane", () => {
     const { state, arms } = pullRecovery();
+    const refused = { ...EMPTY_PENDING, refused: 1 };
 
     state.remote.observe(
-      tick({ pending: OWED_PENDING, pullDiagnostics: 1, pullError: "apply failed" }),
+      tick({ pending: refused, pullDiagnostics: 1, pullError: "apply failed" }),
       0,
     );
-    expect(state.remote.pending).toEqual(OWED_PENDING);
+    expect(state.remote.pending).toEqual(refused);
+    expect(arms).toEqual([]);
+    state.remote.observe(tick({ pending: refused, pullSnapshots: 1 }), 0);
     expect(arms).toEqual([]);
 
     state.remote.observe(tick({ pending: OWED_PENDING, pullSnapshots: 1 }), 0);
@@ -731,12 +736,13 @@ describe("the resident actor's observer", () => {
     expect(progress).toEqual(["pull"]);
   });
 
-  test("a permanent pull diagnostic holds the error status until a snapshot applies", () => {
+  test("a permanent pull diagnostic holds the error status while a subscription stays refused", () => {
     const spans: Span[] = [];
     const state = workerState({ spans });
+    const refused = { ...EMPTY_PENDING, refused: 1 };
 
     state.remote.observe(
-      tick({ connected: true, pullDiagnostics: 1, pullError: "apply failed" }),
+      tick({ connected: true, pending: refused, pullDiagnostics: 1, pullError: "apply failed" }),
       0,
     );
     expect(state.remote.frame).toEqual({
@@ -750,10 +756,10 @@ describe("the resident actor's observer", () => {
       name: "remote.tick",
     });
 
-    state.remote.observe(tick({ connected: true, pullAttempted: 0 }), 0);
+    state.remote.observe(tick({ connected: true, pending: refused, pullSnapshots: 1 }), 0);
     expect(state.remote.frame).toMatchObject({ replication: { status: "error" } });
 
-    state.remote.observe(tick({ connected: true, pullSnapshots: 1 }), 0);
+    state.remote.observe(tick({ connected: true, pending: EMPTY_PENDING }), 0);
     expect(state.remote.frame).toEqual({ replication: { status: "online", sync: "idle" } });
   });
 

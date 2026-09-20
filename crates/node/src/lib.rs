@@ -642,6 +642,7 @@ pub struct JsRemoteMutationSettlement {
 pub struct JsRemotePending {
     pub inflight: u32,
     pub mutations: u32,
+    pub refused: u32,
     pub scope: u32,
     pub settlements: u32,
     pub uploads: u32,
@@ -1211,6 +1212,17 @@ macro_rules! store_shared_impl {
                             limit,
                         )
                         .map(js_merge_effect_page)
+                })
+                $($awaiting)*
+            }
+
+            #[napi]
+            pub $($asyncness)* fn merge_change_cursor(
+                &self,
+                field: JsMergeFieldRef,
+            ) -> napi::Result<String> {
+                self.run($($capture)* |store| {
+                    store.merge_change_cursor_read(&field.table, &field.row_id, &field.field)
                 })
                 $($awaiting)*
             }
@@ -2999,6 +3011,7 @@ fn js_remote_tick(tick: remote::RemoteTick) -> JsRemoteTick {
         pending: tick.pending.map(|pending| JsRemotePending {
             inflight: saturating_u32(pending.inflight),
             mutations: saturating_u32(pending.mutations),
+            refused: saturating_u32(pending.refused),
             scope: saturating_u32(pending.scope),
             settlements: saturating_u32(pending.settlements),
             uploads: saturating_u32(pending.uploads),

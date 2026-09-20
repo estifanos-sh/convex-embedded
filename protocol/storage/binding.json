@@ -1,5 +1,5 @@
 {
-  "bindingContractId": "sha256:b5343ba1b69e317da7bc5820139db6cf4c08f7635bc8d9829b9938f599452a3c",
+  "bindingContractId": "sha256:3c31a180df130b9349326e88ac21075065c7740b958c377deb55a6dff198912b",
   "wireContractId": "sha256:b88d4c210c58d7da2a971ebe4e6c9395239f8d29c670ea52d3f0b33dbb0dee78",
   "schema": {
     "hash": "storage-parity",
@@ -137,6 +137,7 @@
     ["mergeEffectRead", 1],
     ["mergeEffectPageRead", 1],
     ["mergeChangeList", 1],
+    ["mergeChangeCursor", 1],
     ["blobRead", 1],
     ["blobWrite", 2]
   ],

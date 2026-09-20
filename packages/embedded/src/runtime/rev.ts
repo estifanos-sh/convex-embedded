@@ -37,11 +37,8 @@ export function remoteTickHasLiveness(tick: RemoteTick): boolean {
   );
 }
 
-export function remotePendingOwesPull(
-  pending: RemotePending | undefined,
-  diagnostic: string | undefined,
-): boolean {
-  return diagnostic === undefined && (pending?.scope ?? 0) > 0;
+export function remotePendingOwesPull(pending: RemotePending | undefined): boolean {
+  return (pending?.scope ?? 0) > 0;
 }
 
 export function remotePendingIsEmpty(pending: RemotePending | undefined): boolean {
@@ -49,6 +46,7 @@ export function remotePendingIsEmpty(pending: RemotePending | undefined): boolea
     pending !== undefined &&
     pending.inflight === 0 &&
     pending.mutations === 0 &&
+    pending.refused === 0 &&
     pending.scope === 0 &&
     pending.settlements === 0 &&
     pending.uploads === 0

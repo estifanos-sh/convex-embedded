@@ -356,6 +356,20 @@ export class WorkerRunner implements Runner {
           { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
         );
       },
+      mergeChangeCursor: async ({ table, rowId, field }) => {
+        await this.ready;
+        return await this.request<string>(
+          {
+            runnerId: this.runnerId,
+            field,
+            id: this.allocateId(),
+            op: WorkerCommand.MergeFieldChangeCursor,
+            rowId,
+            table,
+          },
+          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
+        );
+      },
       mergeChangeList: async ({ table, rowId, field, limit, cursor }) => {
         await this.ready;
         return await this.request<NativeFieldChangePage>(
@@ -924,6 +938,7 @@ const workerCommandNames = new Map<WorkerCommandCode, string>([
   [WorkerCommand.MergeFieldAuthorExecute, "mergeFieldAuthorExecute"],
   [WorkerCommand.MergeFieldHasPending, "mergeFieldHasPending"],
   [WorkerCommand.MergeFieldChangeList, "mergeFieldChangeList"],
+  [WorkerCommand.MergeFieldChangeCursor, "mergeFieldChangeCursor"],
   [WorkerCommand.MergeFieldManifestRead, "mergeFieldManifestRead"],
   [WorkerCommand.MergeFieldMaterializedRead, "mergeFieldMaterializedRead"],
   [WorkerCommand.MergeFieldVisibilityEncode, "mergeFieldVisibilityEncode"],

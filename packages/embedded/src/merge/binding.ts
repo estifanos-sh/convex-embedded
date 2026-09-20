@@ -334,6 +334,7 @@ export interface FieldBackend<S = unknown> {
     request: Request<S, K, M>,
   ): Promise<Result<S, K, M>>;
   changes(paginationOpts: PaginationOpts): Promise<Page<MaterializedChange<S>>>;
+  cursor(): Promise<string>;
   status(): FieldStatus;
   subscribe(
     listener: (event: { type: "change" } | { type: "status"; value: FieldStatus }) => void,
@@ -597,6 +598,12 @@ export function bindField<
       },
     }),
     change: Object.freeze({
+      // The journal opens on a baseline of everything the field holds; a reader that already
+      // reads the field whole wants only what changes from here on, and this is where that starts.
+      async capture() {
+        ready();
+        return await backend.cursor();
+      },
       async list({ paginationOpts }: { paginationOpts: PaginationOpts }) {
         ready();
         return await backend.changes(paginationOpts);

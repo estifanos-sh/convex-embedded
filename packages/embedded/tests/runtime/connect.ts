@@ -262,7 +262,7 @@ describe("an error code is a closed disposition", () => {
 });
 
 describe("the replication loop frames its own lifecycle", () => {
-  const EMPTY = { inflight: 0, mutations: 0, scope: 0, settlements: 0, uploads: 0 };
+  const EMPTY = { inflight: 0, mutations: 0, refused: 0, scope: 0, settlements: 0, uploads: 0 };
   const DESYNC =
     "EMBEDDED_DESYNC: the deployment's disclosed members cannot be resolved by this replica: documents srv1";
 
@@ -321,23 +321,24 @@ describe("the replication loop frames its own lifecycle", () => {
     loop.stop();
   });
 
-  test("a pull diagnostic survives reconnects until a snapshot applies", () => {
+  test("a pull diagnostic survives reconnects while a subscription stays refused", () => {
     const { loop, last } = framedLoop();
+    const refused = { ...EMPTY, refused: 1 };
     const failed = {
       error: { code: "EMBEDDED_REPLICATION", message: "snapshot could not be applied" },
       status: "error",
     };
     loop.tick({
       ...emptyRemoteTick(),
-      pending: EMPTY,
+      pending: refused,
       pullDiagnostics: 1,
       pullError: "snapshot could not be applied",
     });
     expect(last()).toEqual(failed);
-    loop.tick({ ...emptyRemoteTick(), pending: EMPTY, connected: false });
-    loop.tick({ ...emptyRemoteTick(), pending: EMPTY, connected: true });
+    loop.tick({ ...emptyRemoteTick(), pending: refused, connected: false });
+    loop.tick({ ...emptyRemoteTick(), pending: refused, connected: true, pullSnapshots: 1 });
     expect(last()).toEqual(failed);
-    loop.tick({ ...emptyRemoteTick(), pending: EMPTY, connected: true, pullSnapshots: 1 });
+    loop.tick({ ...emptyRemoteTick(), pending: EMPTY, connected: true });
     expect(last()).toEqual({ status: "online", sync: "idle" });
     loop.stop();
   });

@@ -520,6 +520,56 @@ export function editorTransactionBlocks(
   ];
 }
 
+/**
+ * The most blocks one group changes. A group carries at most 256 operations and a written block
+ * is around ten of them — its map, its placement, its type and props, its text — so a change
+ * touching more blocks than this is authored as a chain of groups, each standing on the last.
+ */
+export const EDITOR_GROUP_BLOCKS = 16;
+
+/**
+ * A change split into steps of at most `limit` changed blocks, each step a document on the way
+ * from `before` to `after`. Blocks are taken in document order, so a step never holds a block
+ * whose parent is still to come, and every block the change removes goes in the first step.
+ */
+export function editorTransactionSteps(
+  before: EditorDocumentBlocks,
+  after: EditorDocumentBlocks,
+  limit = EDITOR_GROUP_BLOCKS,
+): Array<[before: EditorDocumentBlocks, after: EditorDocumentBlocks]> {
+  const changed: string[] = [];
+  for (const [id, entry] of after) {
+    const prior = before.get(id);
+    if (
+      !prior ||
+      prior.block !== entry.block ||
+      prior.parent !== entry.parent ||
+      prior.index !== entry.index
+    )
+      changed.push(id);
+  }
+  let removed = 0;
+  for (const id of before.keys()) if (!after.has(id)) removed += 1;
+  if (changed.length + removed <= limit) return [[before, after]];
+  const steps: Array<[EditorDocumentBlocks, EditorDocumentBlocks]> = [];
+  let from = before;
+  const pending = new Set(changed);
+  for (let at = 0; at < changed.length; at += limit) {
+    for (const id of changed.slice(at, at + limit)) pending.delete(id);
+    let to: EditorDocumentBlocks = after;
+    if (pending.size > 0) {
+      to = new Map();
+      for (const [id, entry] of after) {
+        if (pending.has(id) || (entry.parent !== null && !to.has(entry.parent))) continue;
+        to.set(id, entry);
+      }
+    }
+    steps.push([from, to]);
+    from = to;
+  }
+  return steps;
+}
+
 export function editorBlocksToDocument(blocks: EditorDocumentBlocks): Block[] {
   return [...blocks.values()]
     .filter(({ parent }) => parent === null)

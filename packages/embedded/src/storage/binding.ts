@@ -517,6 +517,7 @@ export interface StoreBinding {
   ): Promise<BindingMergeEffect | null | undefined>;
   mergeEffectPageRead(request: BindingMergeEffectPageRead): Promise<BindingMergeEffectPage>;
   mergeChangeList?(field: BindingMergeFieldPageRequest): Promise<NativeFieldChangePage>;
+  mergeChangeCursor?(field: BindingMergeFieldRef): Promise<string>;
   mergeFieldAuthorExecute?: NativeFieldSurface["mergeFieldAuthorExecute"];
   mergeFieldVisibilityEncode?: NativeFieldSurface["mergeFieldVisibilityEncode"];
   mergeMaterializeRead(
@@ -719,12 +720,14 @@ export class StoreAdapter implements StorageBackend {
     const mergeFieldAuthorExecute = inner.mergeFieldAuthorExecute?.bind(inner);
     const mergeFieldVisibilityEncode = inner.mergeFieldVisibilityEncode?.bind(inner);
     const mergeChangeList = inner.mergeChangeList?.bind(inner);
+    const mergeChangeCursor = inner.mergeChangeCursor?.bind(inner);
     if (
       !mergeMaterializedRead ||
       !mergeFieldHasPending ||
       !mergeFieldAuthorExecute ||
       !mergeFieldVisibilityEncode ||
-      !mergeChangeList
+      !mergeChangeList ||
+      !mergeChangeCursor
     )
       return undefined;
     return {
@@ -732,6 +735,7 @@ export class StoreAdapter implements StorageBackend {
       mergeManifestRead: (field) => inner.mergeManifestRead(field),
       mergeMaterializedRead,
       mergeChangeList,
+      mergeChangeCursor,
       mergeFieldAuthorExecute: (request, plan) =>
         mergeFieldAuthorExecute(request, structuredClone(plan)),
       mergeFieldVisibilityEncode,

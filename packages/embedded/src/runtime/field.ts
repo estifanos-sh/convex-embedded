@@ -456,6 +456,15 @@ export async function openNativeFieldBackend<S>(
       if (!store.mergeChangeList) throw new Error("Native field change journal is unavailable");
       return wire.changes<S>(await store.mergeChangeList(pageRequest(paginationOpts)));
     },
+    cursor: async () => {
+      ready();
+      if (!store.mergeChangeCursor) throw new Error("Native field change journal is unavailable");
+      return await store.mergeChangeCursor({
+        table: address.table,
+        rowId: address.rowId,
+        field: address.field,
+      });
+    },
     status: () => structuredClone(status),
     subscribe: (listener) => {
       ready();

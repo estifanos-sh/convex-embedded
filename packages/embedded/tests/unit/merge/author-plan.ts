@@ -118,6 +118,7 @@ function fixture() {
   const backend = {
     read: () => Promise.reject(new Error("read is unavailable in author-plan tests")),
     changes: () => Promise.reject(new Error("changes are unavailable in author-plan tests")),
+    cursor: () => Promise.reject(new Error("the cursor is unavailable in author-plan tests")),
     visibility: () => Promise.reject(new Error("visibility is unavailable in author-plan tests")),
     status: () => ({ lifecycle: "ready" as const, draft: false, error: null }),
     subscribe: () => () => undefined,

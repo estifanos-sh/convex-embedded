@@ -700,9 +700,13 @@ export class WorkerRemote {
     const host = this.host;
     if (!this.storeChanged && remoteTickChangesStore(tick)) host.recovery?.onStoreChange();
     if (tick.pending !== undefined) this.pending = tick.pending;
-    if (tick.pullSnapshots > 0) this.pullDiagnostic = undefined;
-    if (tick.pullDiagnostics > 0)
+    // The diagnostic holds while any subscription stays refused; an unrelated snapshot does not
+    // clear it.
+    if (tick.pullDiagnostics > 0) {
       this.pullDiagnostic = tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR;
+    } else if (this.pending?.refused === 0) {
+      this.pullDiagnostic = undefined;
+    }
     if (remoteTickHasLiveness(tick)) {
       host.recovery?.progress(host.recovery.remoteGeneration, "pull");
     }
@@ -740,9 +744,7 @@ export class WorkerRemote {
   }
 
   private arm(): void {
-    this.pullWork?.sync(
-      this.networkOnline !== false && remotePendingOwesPull(this.pending, this.pullDiagnostic),
-    );
+    this.pullWork?.sync(this.networkOnline !== false && remotePendingOwesPull(this.pending));
   }
 
   loop(

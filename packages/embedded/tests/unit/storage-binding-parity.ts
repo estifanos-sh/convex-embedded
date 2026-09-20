@@ -247,6 +247,7 @@ describe("storage binding parity corpus", () => {
         return Promise.resolve(execution);
       },
       mergeFieldVisibilityEncode: async () => forged({}),
+      mergeChangeCursor: async () => "cursor:1",
       mergeChangeList: async () => corpus.merge.changePage,
     });
     const native = nativeSurface(binding);
@@ -265,5 +266,8 @@ describe("storage binding parity corpus", () => {
         limit: 1,
       }),
     ).resolves.toEqual(corpus.merge.changePage);
+    await expect(
+      native.mergeChangeCursor?.({ table: "documents", rowId: "documents:1", field: "body" }),
+    ).resolves.toBe("cursor:1");
   });
 });

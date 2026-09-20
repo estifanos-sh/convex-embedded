@@ -776,6 +776,7 @@ test("storage exposes native primitives only when both are available", async () 
     mergeFieldHasPending: vi.fn(async () => false),
     mergeManifestRead: vi.fn(async () => ({ epoch: 2n })),
     mergeMaterializedRead: vi.fn(async () => "null"),
+    mergeChangeCursor: vi.fn(async () => "cursor:now"),
     mergeChangeList: vi.fn(async () => ({ page: [], isDone: true, continueCursor: "" })),
     mergeFieldAuthorExecute: vi.fn(),
     mergeFieldVisibilityEncode: vi.fn(),

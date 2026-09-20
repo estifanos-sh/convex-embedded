@@ -2,6 +2,9 @@
 pub struct RemotePending {
     pub inflight: usize,
     pub mutations: usize,
+    /// Subscriptions whose latest result the store refused; they are held, not owed, until the
+    /// deployment publishes a different result.
+    pub refused: usize,
     pub scope: usize,
     pub settlements: usize,
     pub uploads: usize,

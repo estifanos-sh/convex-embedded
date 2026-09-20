@@ -192,6 +192,7 @@ const REPLAY_SAFE: ReadonlySet<WorkerRequest["op"]> = new Set([
   WorkerCommand.MergeFieldManifestRead,
   WorkerCommand.MergeFieldMaterializedRead,
   WorkerCommand.MergeFieldChangeList,
+  WorkerCommand.MergeFieldChangeCursor,
   WorkerCommand.Action,
   WorkerCommand.Mutation,
   WorkerCommand.WatchStart,

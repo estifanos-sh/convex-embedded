@@ -434,6 +434,17 @@ impl EmbeddedStore {
         })
     }
 
+    pub fn merge_change_cursor_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+    ) -> Result<String, StorageError> {
+        validate_merge_repository_key(table, row_id, field)?;
+        let _guard = lock(&self.operation_lock);
+        self.transaction_unlocked(|| self.merge_change_cursor_read_unlocked(table, row_id, field))
+    }
+
     pub fn merge_tokenized_change_page_read(
         &self,
         table: &str,

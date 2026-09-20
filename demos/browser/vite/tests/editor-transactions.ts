@@ -4,6 +4,7 @@ import { createEditorField } from "./editor.fixture";
 import {
   authorEditorTransaction,
   editorTransactionBlocks,
+  editorTransactionSteps,
   editorTransactionTextTargets,
 } from "../src/lib/editor";
 import { openEditorBinding, readEditor } from "./testkit/editor";
@@ -642,4 +643,40 @@ test("table rows and cells move their retained causal identities across reopen",
   expect(JSON.stringify(reread.document[0]!.content)).toContain("tail");
   expect(JSON.stringify(reread.document[0]!.content)).toMatch(/B.*C.*A/);
   await reopened.close();
+});
+
+test("a change touching more blocks than one group carries is authored in document-ordered steps", () => {
+  const entry = (index: number, parent: string | null = null, text = `t${index}`) => ({
+    block: { id: `b${index}`, type: "paragraph", props: {}, content: text, children: [] },
+    parent,
+    index,
+  });
+  const first = entry(0);
+  const before = new Map([["b0", first]]);
+  const after = new Map<string, ReturnType<typeof entry>>(
+    Array.from({ length: 40 }, (_, index) => [`b${index}`, index === 0 ? first : entry(index)]),
+  );
+  after.set("b40", entry(0, "b39"));
+  after.set("b41", entry(1, "b39"));
+  const steps = editorTransactionSteps(before as never, after as never, 16);
+  expect(steps.map(([from, to]) => [from.size, to.size])).toEqual([
+    [1, 17],
+    [17, 33],
+    [33, 42],
+  ]);
+  for (const [from, to] of steps) {
+    for (const id of from.keys()) expect(to.has(id)).toBe(true);
+    for (const [id, block] of to) {
+      if (block.parent !== null) expect(to.has(block.parent)).toBe(true);
+      expect(after.get(id)).toBe(block);
+    }
+  }
+  expect(steps.at(-1)![1]).toBe(after);
+
+  const small = editorTransactionSteps(
+    before as never,
+    new Map([["b0", entry(0, null, "x")]]) as never,
+    16,
+  );
+  expect(small).toEqual([[before, new Map([["b0", entry(0, null, "x")]])]]);
 });

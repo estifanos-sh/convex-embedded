@@ -5,6 +5,7 @@ import {
   authorEditorTransaction,
   editorBlocksToDocument,
   editorTransactionBlocks,
+  editorTransactionSteps,
   editorTransactionTextTargets,
   forgetEditorBlock,
   initializeEditor,
@@ -48,6 +49,7 @@ const DEFAULT_COMMIT_HOLD_MS = 250;
 /** One binding decision, for a diagnostic listener; never on the document path. */
 export type EditorBindingTrace =
   | { kind: "apply-rejected"; reason: string }
+  | { kind: "phase"; phase: string }
   | { kind: "replace"; blocks: number }
   | { kind: "refresh"; replaced: boolean; localWrites: number; blocks?: number }
   | { kind: "commit-failed"; message: string }
@@ -164,18 +166,22 @@ export async function openEditorBinding(
   };
   const noteChanges = async () => {
     if (!changes) return;
-    // Without a cursor the journal starts from its baseline, which the full read that follows
-    // covers; the pages are read only for the cursor they end at.
+    // The full read that follows a fresh cursor covers the field as it stands, so the journal is
+    // joined at the present rather than paged from its baseline.
     const baseline = changeCursor === null;
     try {
-      let cursor = changeCursor;
-      for (;;) {
-        const page = await field.change.list({ paginationOpts: { numItems: 64, cursor } });
-        if (!baseline) for (const item of page.page) noteChange(item);
-        cursor = page.continueCursor;
-        if (page.isDone) break;
+      if (baseline) {
+        changeCursor = await field.change.capture();
+      } else {
+        let cursor = changeCursor;
+        for (;;) {
+          const page = await field.change.list({ paginationOpts: { numItems: 64, cursor } });
+          for (const item of page.page) noteChange(item);
+          cursor = page.continueCursor;
+          if (page.isDone) break;
+        }
+        changeCursor = cursor;
       }
-      changeCursor = cursor;
     } catch {
       if (baseline) changes = false;
       changeCursor = null;
@@ -328,7 +334,9 @@ export async function openEditorBinding(
       }
     }
     forgetChanges();
+    trace({ kind: "phase", phase: "read-start" });
     const snapshot = await readEditor(field);
+    trace({ kind: "phase", phase: "read-done" });
     if (closed) return;
     state = snapshot.state;
     if (current !== revision) {
@@ -386,6 +394,7 @@ export async function openEditorBinding(
     },
   });
   try {
+    trace({ kind: "phase", phase: "bind" });
     if ((await field.root.get({ key: "blocks" })) === null) {
       try {
         await field.group.create((group) => {
@@ -396,8 +405,10 @@ export async function openEditorBinding(
         if ((await field.root.get({ key: "blocks" })) === null) throw cause;
       }
     }
+    trace({ kind: "phase", phase: "blocks" });
     refreshRequested = false;
     await refresh();
+    trace({ kind: "phase", phase: "refreshed" });
     initialized = true;
     scheduleRefresh();
   } catch (cause) {
@@ -428,11 +439,17 @@ export async function openEditorBinding(
             after: JSON.stringify(after.get(id)?.block.content),
           })) ?? null,
       });
-      await field.group.create((group) => {
-        authorEditorTransaction(group, state, transaction, before, after);
-        return null;
-      });
-      if (localInvalidations > 1) refreshRequested = true;
+      const steps = editorTransactionSteps(before, after);
+      for (const [index, [from, to]] of steps.entries()) {
+        // A later step stands on the blocks the previous one wrote, so it reads them back
+        // first; the page is left alone until the whole change is in the field.
+        if (index > 0) state = (await readEditor(field)).state;
+        await field.group.create((group) => {
+          authorEditorTransaction(group, state, transaction, from, to);
+          return null;
+        });
+      }
+      if (localInvalidations > 1 || steps.length > 1) refreshRequested = true;
       localInvalidations = 0;
       // The scalars this group wrote are what the next group anchors on, whether or not the
       // refresh that follows patches anything: a refresh that finds nothing else to do, or is

@@ -78,7 +78,9 @@ export function openBodyController(options: {
     if (closed) return Promise.reject(new Error("Body editor controller is closed."));
     if (opening) return opening;
     opening = (async () => {
+      options.trace?.({ kind: "phase", phase: "open" });
       const field = await options.open();
+      options.trace?.({ kind: "phase", phase: "field" });
       const bind = options.bind ?? openEditorBinding;
       binding = await bind(
         field,
@@ -93,6 +95,7 @@ export function openBodyController(options: {
         { commitHoldMs: options.commitHoldMs, trace: options.trace },
       );
       stopStatus = binding.subscribe(notify);
+      options.trace?.({ kind: "phase", phase: "bound" });
     })();
     return opening;
   };

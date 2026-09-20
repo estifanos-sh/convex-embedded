@@ -63,9 +63,9 @@ export function startRemoteLoop(
     errorMessage(error).includes("remote command channel closed") && pullError
       ? pullError
       : { status: "error", error: connectionError(error, "EMBEDDED_REPLICATION") };
-  // The pull error sticks until a snapshot applies; every tick in between reports it.
+  // The pull error sticks while any subscription stays refused; every tick in between reports it.
   const settle = (tick: RemoteTick): void => {
-    if (tick.pullSnapshots > 0) pullError = undefined;
+    if (tick.pullDiagnostics === 0 && tick.pending?.refused === 0) pullError = undefined;
     if (tick.pullDiagnostics > 0) {
       pullError = {
         status: "error",

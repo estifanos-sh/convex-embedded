@@ -11,6 +11,7 @@ function backend() {
     execute,
     read: () => Promise.reject(new Error("no reads")),
     changes: () => Promise.reject(new Error("no changes")),
+    cursor: () => Promise.reject(new Error("no cursor")),
     visibility: async () => ({ id: token(1, "cg_group"), operationId: token(2, "ci_visibility") }),
     status: () => ({ lifecycle: "ready" as const, draft: false, error: null }),
     subscribe: () => () => undefined,

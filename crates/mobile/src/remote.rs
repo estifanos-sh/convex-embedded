@@ -356,6 +356,7 @@ fn tick_value(tick: RemoteTick) -> serde_json::Value {
             "mutations": pending.mutations,
             "scope": pending.scope,
             "settlements": pending.settlements,
+            "refused": pending.refused,
             "uploads": pending.uploads,
         })),
     });

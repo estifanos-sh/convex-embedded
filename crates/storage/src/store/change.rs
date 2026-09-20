@@ -76,6 +76,54 @@ impl EmbeddedStore {
         ))
     }
 
+    /// The continuation cursor a reader holds once it has seen everything the field holds now:
+    /// the next version's first item. A reader that wants only what changes from here on starts
+    /// with it instead of paging the baseline the journal would otherwise open with.
+    pub(super) fn merge_change_cursor_read_unlocked(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+    ) -> Result<String, StorageError> {
+        let manifest = self
+            .merge_manifest_read_unlocked(table, row_id, field)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT change cursor has no field manifest".to_owned())
+            })?;
+        let scope = self
+            .merge_lineage_scope_unlocked(table, row_id, field)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT change list has no durable lineage".to_owned())
+            })?;
+        if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT change lineage epoch does not match its manifest".to_owned(),
+            ));
+        }
+        let lineage = merge::bytes::hex(&scope.lineage_key);
+        let identity_hash = Sha256::digest(self.identity_key.read().as_bytes());
+        let mut replica_id = [0; 16];
+        replica_id.copy_from_slice(&identity_hash[..16]);
+        let cursor_key = self.merge_materialized_cursor_key_unlocked()?;
+        let next_version = manifest.version.checked_add(1).ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT change version overflow".to_owned())
+        })?;
+        merge::change::encode_change_cursor(
+            merge::change::ChangeCursorScope {
+                lineage: &lineage,
+                replica_id,
+                cursor_key,
+            },
+            &merge::change::ChangeCursor {
+                version: u64::try_from(next_version).map_err(|_| {
+                    StorageError::Unsatisfiable("CRDT change version is invalid".to_owned())
+                })?,
+                phase: merge::change::ChangeCursorPhase::Steady { ordinal: 0 },
+            },
+        )
+        .map_err(StorageError::Unsatisfiable)
+    }
+
     pub(super) fn merge_change_page_read_unlocked(
         &self,
         table: &str,
