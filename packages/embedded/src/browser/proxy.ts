@@ -524,7 +524,7 @@ export class WorkerRunner implements Runner {
   }
 
   /** Spans the worker forwards, published here while anyone listens. */
-  readonly trace = relay("page", (listening) => this.listen(listening));
+  readonly trace = relay("page", (observed) => this.observe(observed));
 
   readonly changes = changes(this.trace);
 
@@ -533,15 +533,15 @@ export class WorkerRunner implements Runner {
       subscribe(this.connectionListeners, listener),
   };
 
-  private listen(listening: boolean): void {
+  private observe(observed: boolean): void {
     void this.ready
       .then(() =>
         this.request(
           {
             runnerId: this.runnerId,
             id: this.allocateId(),
-            listen: listening,
-            op: WorkerCommand.TraceListen,
+            observe: observed,
+            op: WorkerCommand.TraceObserve,
           },
           { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
         ),
@@ -923,7 +923,7 @@ const workerCommandNames = new Map<WorkerCommandCode, string>([
   [WorkerCommand.RemoteIdentityRead, "remoteIdentityRead"],
   [WorkerCommand.RemoteNetworkWrite, "remoteNetworkWrite"],
   [WorkerCommand.StorageOwnerWrite, "storageOwnerWrite"],
-  [WorkerCommand.TraceListen, "traceListen"],
+  [WorkerCommand.TraceObserve, "traceObserve"],
 ]);
 
 function workerEventError(event: unknown): Error {

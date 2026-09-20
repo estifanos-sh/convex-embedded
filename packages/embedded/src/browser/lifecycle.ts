@@ -38,7 +38,7 @@ export class BrowserLifecycleRunner implements Runner {
   private connectionStop: StopOnUpdate | undefined;
   private traceStop: StopOnUpdate | undefined;
   private generation = 0;
-  private listening = false;
+  private observed = false;
   private readonly connectionListeners = new Set<ConnectionListener>();
   private networkOnline: boolean | undefined;
   private temporaryStorage = false;
@@ -137,8 +137,8 @@ export class BrowserLifecycleRunner implements Runner {
   }
 
   /** One trace across worker generations; the active worker's spans are relayed while listened. */
-  readonly trace = relay("page", (listening) => {
-    this.listening = listening;
+  readonly trace = relay("page", (observed) => {
+    this.observed = observed;
     this.bindTrace();
   });
 
@@ -281,7 +281,7 @@ export class BrowserLifecycleRunner implements Runner {
     this.traceStop?.();
     this.traceStop = undefined;
     const active = this.active;
-    if (!this.listening || !active || this.suspended || this.closed) return;
+    if (!this.observed || !active || this.suspended || this.closed) return;
     const generation = this.generation;
     this.traceStop = active.runner.trace.subscribe((span) => {
       if (!this.suspended && !this.closed && generation === this.generation) {

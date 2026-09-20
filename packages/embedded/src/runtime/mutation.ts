@@ -446,7 +446,7 @@ export function createMutationExecutor(core: Core, deps: MutationDeps): Mutation
       const localSchedules = !core.remoteEnabled && pendingScheduleRows.length > 0;
       const canCommitOneDocWrite =
         !watching &&
-        !core.trace.listening &&
+        !core.trace.observed &&
         !!store.commitOneDocWrite &&
         !options.pushCall &&
         !localSchedules &&

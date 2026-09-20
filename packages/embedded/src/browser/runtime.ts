@@ -61,7 +61,7 @@ export interface WorkerPage {
   frame(frame: ConnectionFrame): void;
   settled(rejected: boolean): void;
   /** Whether any page currently listens to spans; unforwarded spans cost nothing. */
-  listening(): boolean;
+  observed(): boolean;
 }
 
 export interface WorkerState {
@@ -145,9 +145,9 @@ export function workerTrace(page: () => WorkerPage | undefined): Trace {
   return createTrace("worker", {
     upstream: (span) => {
       const current = page();
-      if (current?.listening()) current.span(span);
+      if (current?.observed()) current.span(span);
     },
-    listening: () => page()?.listening() === true,
+    observed: () => page()?.observed() === true,
   });
 }
 
@@ -185,7 +185,7 @@ export async function initFromMessage(
     moduleGraphHash: request.identity?.moduleGraphHash,
     page: {
       frame: (frame) => postResponse({ frame, op: WorkerEvent.Connection }),
-      listening: () => true,
+      observed: () => true,
       settled: (rejected) => postResponse({ op: WorkerEvent.Settled, rejected }),
       span: (span) => postResponse({ op: WorkerEvent.Span, span }),
     },

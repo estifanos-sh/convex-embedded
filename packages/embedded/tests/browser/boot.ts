@@ -298,7 +298,7 @@ async function boot(request: BootRequest): Promise<BootResult> {
     modules,
     page: {
       frame: () => undefined,
-      listening: () => true,
+      observed: () => true,
       settled: () => undefined,
       span: (span) => {
         if (span.name === "runtime.open" && span.end !== undefined) open = span;

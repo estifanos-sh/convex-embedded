@@ -996,7 +996,7 @@ export class EmbeddedClient {
     args: unknown,
     run: (live: Live) => Promise<T>,
   ): Promise<T> {
-    const observed = this.tracer.listening;
+    const observed = this.tracer.observed;
     return this.tracer.span(
       `client.${kind}`,
       { function: name, ...(observed ? { args: JSON.stringify(debugValue(args)) } : {}) },

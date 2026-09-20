@@ -10,26 +10,26 @@ export function subscribe<T>(listeners: Set<T>, listener: T): StopOnUpdate {
 }
 
 /** A trace that reports each transition of whether anyone listens to it. */
-export function relay(scope: string, listen: (listening: boolean) => void): Trace {
+export function relay(scope: string, observe: (observed: boolean) => void): Trace {
   const trace = createTrace(scope);
   return {
-    get listening() {
-      return trace.listening;
+    get observed() {
+      return trace.observed;
     },
     open: trace.open,
     close: trace.close,
     span: trace.span,
     publish: trace.publish,
     subscribe(listener) {
-      const before = trace.listening;
+      const before = trace.observed;
       const stop = trace.subscribe(listener);
-      if (!before && trace.listening) listen(true);
+      if (!before && trace.observed) observe(true);
       let stopped = false;
       return () => {
         if (stopped) return;
         stopped = true;
         stop();
-        if (!trace.listening) listen(false);
+        if (!trace.observed) observe(false);
       };
     },
   };

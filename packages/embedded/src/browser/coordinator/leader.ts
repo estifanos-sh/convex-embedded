@@ -36,7 +36,7 @@ export interface RunnerState {
   activeMutations: number;
   id: string;
   /** Whether the page behind this runner asked for spans. */
-  listening: boolean;
+  observed: boolean;
   post: (response: WorkerResponse) => void;
   remoteConfigured: boolean;
   watches: Map<number, string>;
@@ -239,7 +239,7 @@ const leaderRequestHandlers: LeaderRequestHandlers = {
   [WorkerCommand.RemoteIdentityRead]: handleRemoteIdentityRead,
   [WorkerCommand.RemoteNetworkWrite]: handleRemoteNetworkWrite,
   [WorkerCommand.StorageOwnerWrite]: handleUnexpectedStorageOwnerWrite,
-  [WorkerCommand.TraceListen]: handleTraceListen,
+  [WorkerCommand.TraceObserve]: handleTraceObserve,
   [WorkerCommand.WatchStart]: handleWatchStart,
   [WorkerCommand.WatchStop]: handleWatchStop,
 };
@@ -271,8 +271,8 @@ export function createLeaderState(options: {
   });
   options.runtime.page = {
     frame: (frame) => postFrame(state, frame),
-    listening: () => {
-      for (const runner of state.runners.values()) if (runner.listening) return true;
+    observed: () => {
+      for (const runner of state.runners.values()) if (runner.observed) return true;
       return false;
     },
     settled: (rejected) => {
@@ -383,7 +383,7 @@ export function attachFollower(
       leader.runners.set(key, {
         activeMutations: 0,
         id: key,
-        listening: false,
+        observed: false,
         post,
         remoteConfigured: remote !== undefined,
         watches: new Map(),
@@ -494,12 +494,12 @@ function handleUnexpectedInit(
   });
 }
 
-function handleTraceListen(
+function handleTraceObserve(
   _leader: LeaderState,
   runner: RunnerState,
-  request: Extract<WorkerRequest, { op: typeof WorkerCommand.TraceListen }>,
+  request: Extract<WorkerRequest, { op: typeof WorkerCommand.TraceObserve }>,
 ): void {
-  runner.listening = request.listen;
+  runner.observed = request.observe;
   runner.post({ id: request.id, op: WorkerEvent.Result });
 }
 
@@ -1029,7 +1029,7 @@ function flushRunnerWatchUpdates(leader: LeaderState, runner: RunnerState): void
 
 function postSpan(leader: LeaderState, span: Span): void {
   for (const runner of leader.runners.values()) {
-    if (runner.listening) runner.post({ op: WorkerEvent.Span, span });
+    if (runner.observed) runner.post({ op: WorkerEvent.Span, span });
   }
 }
 

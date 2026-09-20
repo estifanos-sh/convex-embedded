@@ -64,23 +64,23 @@ describe("trace", () => {
     ]);
   });
 
-  test("listens only while a subscriber or a listening upstream exists", () => {
+  test("listens only while a subscriber or a observed upstream exists", () => {
     const trace = createTrace("t");
-    expect(trace.listening).toBe(false);
+    expect(trace.observed).toBe(false);
     const stop = trace.subscribe(() => undefined);
-    expect(trace.listening).toBe(true);
+    expect(trace.observed).toBe(true);
     stop();
-    expect(trace.listening).toBe(false);
+    expect(trace.observed).toBe(false);
 
     let behind = false;
     const forwarded: Span[] = [];
     const upstream = createTrace("u", {
       upstream: (span) => forwarded.push(span),
-      listening: () => behind,
+      observed: () => behind,
     });
-    expect(upstream.listening).toBe(false);
+    expect(upstream.observed).toBe(false);
     behind = true;
-    expect(upstream.listening).toBe(true);
+    expect(upstream.observed).toBe(true);
     upstream.close(upstream.open("store.commit", { source: "local" }));
     expect(forwarded).toHaveLength(2);
   });

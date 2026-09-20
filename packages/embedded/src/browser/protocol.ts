@@ -61,7 +61,7 @@ export const WorkerCommand = {
   MergeFieldMaterializedRead: 24,
   MergeFieldVisibilityEncode: 25,
   MergeFieldHasPending: 31,
-  TraceListen: 32,
+  TraceObserve: 32,
 } as const;
 
 export type WorkerCommandCode = (typeof WorkerCommand)[keyof typeof WorkerCommand];
@@ -92,8 +92,8 @@ export type WorkerRequest =
   | {
       runnerId: string;
       id: number;
-      listen: boolean;
-      op: typeof WorkerCommand.TraceListen;
+      observe: boolean;
+      op: typeof WorkerCommand.TraceObserve;
     }
   | {
       runnerId: string;

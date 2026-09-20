@@ -668,7 +668,7 @@ describe("StoreRecovery", () => {
 
 describe("remote transport connect lifecycle", () => {
   /**
-   * A socket stuck in CONNECTING, kept only so the same bodies also run without a listening server.
+   * A socket stuck in CONNECTING, kept only so the same bodies also run without a observed server.
    *
    * @remarks
    *  — every test in this suite runs against this stand-in *and* against a real
@@ -959,7 +959,7 @@ describe("dead-instance fast-fail", () => {
     leader.addLocalRunner({
       activeMutations: 0,
       id: "client",
-      listening: false,
+      observed: false,
       post: (response) => {
         if (response.op === WorkerEvent.Connection && response.frame.local !== undefined) {
           order.push(`local:${response.frame.local.status}`);
@@ -999,7 +999,7 @@ describe("dead-instance fast-fail", () => {
       const client = {
         activeMutations: 0,
         id: "client",
-        listening: false,
+        observed: false,
         post: (response: WorkerResponse) => responses.push(response),
         remoteConfigured: true,
         watches: new Map(),

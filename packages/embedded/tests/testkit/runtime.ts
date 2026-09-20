@@ -181,7 +181,7 @@ export function workerPage(
 ): WorkerPage {
   return {
     frame: (frame) => void record.frames?.push(frame),
-    listening: () => true,
+    observed: () => true,
     settled: (rejected) => void record.settled?.push(rejected),
     span: (span) => void record.spans?.push(span),
   };

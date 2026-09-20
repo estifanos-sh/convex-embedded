@@ -54,7 +54,7 @@ function testClient(responses: WorkerResponse[]) {
   return {
     activeMutations: 0,
     id: "runner",
-    listening: false,
+    observed: false,
     post: (response: WorkerResponse) => responses.push(response),
     remoteConfigured: true,
     watches: new Map(),
@@ -567,7 +567,7 @@ describe("browser deployment coordination", () => {
           {
             activeMutations: 0,
             id: "owner",
-            listening: false,
+            observed: false,
             post: (message: WorkerResponse) => ownerMessages.push(message),
             remoteConfigured: false,
             watches: new Map(),
@@ -684,7 +684,7 @@ describe("browser deployment coordination", () => {
     const runner = (id: string, responses: WorkerResponse[], remoteConfigured = true) => ({
       activeMutations: 0,
       id,
-      listening: false,
+      observed: false,
       post: (response: WorkerResponse) => responses.push(response),
       remoteConfigured,
       watches: new Map(),
@@ -696,12 +696,12 @@ describe("browser deployment coordination", () => {
     leader.addLocalRunner(runner("local", localResponses, false));
     void leader.handle(listener, {
       id: 1,
-      listen: true,
-      op: WorkerCommand.TraceListen,
+      observe: true,
+      op: WorkerCommand.TraceObserve,
       runnerId: "listener",
     });
     expect(listenerResponses).toEqual([{ id: 1, op: WorkerEvent.Result }]);
-    expect(runtime.page?.listening()).toBe(true);
+    expect(runtime.page?.observed()).toBe(true);
 
     const live = runtime.trace.open("storage.author", { table: "documents" });
     runtime.trace.close(live);

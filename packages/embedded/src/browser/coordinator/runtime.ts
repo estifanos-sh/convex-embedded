@@ -221,7 +221,7 @@ class FunctionalCoordinatorRuntime implements CoordinatorRuntime {
     const localRunner: LeaderRunner = {
       activeMutations: 0,
       id: localRunnerKey(workerId, init.runnerId),
-      listening: false,
+      observed: false,
       post: (response) => this.postRuntimeResponse(response),
       remoteConfigured: init.remote !== undefined,
       watches: new Map(),

@@ -430,7 +430,7 @@ describe("remote transport over a real websocket", () => {
     }
   });
 
-  test("reports a connect failure rather than hanging when nothing is listening", async () => {
+  test("reports a connect failure rather than hanging when nothing is observed", async () => {
     const server = await (async () => {
       let captured = "";
       await withScriptedSocketServer(async (running) => {

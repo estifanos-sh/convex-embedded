@@ -48,7 +48,7 @@ export interface Live {
 
 export interface Trace {
   /** Whether anything receives spans. Producers skip expensive attribute work when false. */
-  readonly listening: boolean;
+  readonly observed: boolean;
   /** Runs `run` inside a span named `name`; the span closes with `run`'s outcome. */
   span<T>(
     this: void,
@@ -110,7 +110,7 @@ export interface TraceOptions {
   /** Receives every span ahead of the listeners; a worker forwards its spans to the page here. */
   upstream?: SpanListener;
   /** Whether the upstream currently has anyone behind it. */
-  listening?: () => boolean;
+  observed?: () => boolean;
 }
 
 /** @param scope Prefix for span ids, so spans from different runtimes never collide on one page. */
@@ -127,8 +127,8 @@ export function createTrace(scope: string, options: TraceOptions = {}): Trace {
   };
 
   const trace: Trace = {
-    get listening() {
-      return listeners.size > 0 || (upstream !== undefined && (options.listening?.() ?? true));
+    get observed() {
+      return listeners.size > 0 || (upstream !== undefined && (options.observed?.() ?? true));
     },
     open(name, attributes, parent) {
       const live = new OpenSpan(`${scope}:${next}`, name, clock(), attributes, parent, clock);

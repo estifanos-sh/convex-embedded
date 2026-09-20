@@ -102,9 +102,9 @@ describe("worker runner death surfacing", () => {
     await Promise.resolve();
 
     expect(spans).toEqual([span]);
-    expect(worker.requests.filter((request) => request.op === WorkerCommand.TraceListen)).toEqual([
-      expect.objectContaining({ listen: true, op: WorkerCommand.TraceListen }),
-      expect.objectContaining({ listen: false, op: WorkerCommand.TraceListen }),
+    expect(worker.requests.filter((request) => request.op === WorkerCommand.TraceObserve)).toEqual([
+      expect.objectContaining({ observe: true, op: WorkerCommand.TraceObserve }),
+      expect.objectContaining({ observe: false, op: WorkerCommand.TraceObserve }),
     ]);
     runner.terminate();
   });
