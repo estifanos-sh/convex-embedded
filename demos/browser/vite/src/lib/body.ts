@@ -6,7 +6,6 @@ import type { Id } from "../../../../../convex/_generated/dataModel";
 
 import { client } from "./client";
 import { bodyOpenPhase, openBodyController, type BodyController } from "./body-controller";
-import type { EditorField } from "./editor";
 import {
   nativeEditorDocument,
   nativeEditorOptions,
@@ -44,12 +43,12 @@ function createBodySession(
   const key = `${documentId}:${reopenNonce}:${retryNonce}`;
   const controller = openBodyController({
     initial: emptyBlocks,
-    open: async () =>
-      (await client.doc({
+    open: () =>
+      client.doc({
         apply: api.documents.bodyApply,
         args: { id: documentId },
         capability: api.documents.body,
-      })) as unknown as EditorField,
+      }),
     current: () => {
       const mounted = view.read();
       if (mounted === null) throw new Error("Body editor view is not mounted.");

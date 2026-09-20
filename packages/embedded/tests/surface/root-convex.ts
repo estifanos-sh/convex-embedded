@@ -97,6 +97,7 @@ describe("root Convex function surface", () => {
       "push",
       "remote",
       "replicated",
+      "revisions",
       "upload",
     ]);
   });

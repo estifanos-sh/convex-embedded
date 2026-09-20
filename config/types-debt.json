@@ -301,9 +301,6 @@
     "any": 5,
     "as": 3
   },
-  "packages/embedded/tests/fixture/hosted/rev.ts": {
-    "as": 1
-  },
   "packages/embedded/tests/remote/production.ts": {
     "any": 2,
     "nonNull": 7,

@@ -1,5 +1,5 @@
 import { docField } from "@estifanos-sh/convex-embedded/server";
-import { type GenericId, v } from "convex/values";
+import { type GenericId, type Infer, v } from "convex/values";
 
 import { replicated } from "./embedded";
 import { read as readTime } from "./time";
@@ -11,6 +11,8 @@ const summaryValidator = v.object({
   title: v.string(),
   updatedAt: v.number(),
 });
+
+export type DocumentSummary = Infer<typeof summaryValidator>;
 
 const capabilityValidator = v.object({
   field: v.string(),

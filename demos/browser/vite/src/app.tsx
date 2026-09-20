@@ -34,11 +34,13 @@ import {
 import {
   createConvexEmbeddedUploadFetch,
   type EmbeddedConnectionState,
+  type EmbeddedRevision,
 } from "@estifanos-sh/convex-embedded/browser";
 import { createTextField } from "@estifanos-sh/convex-embedded/text";
 import type { TextFieldWriter } from "@estifanos-sh/convex-embedded/text";
 
 import { api } from "~convex/_generated/api";
+import type { DocumentSummary } from "~convex/documents";
 import type { Id } from "~convex/_generated/dataModel";
 import { pinned as pinnedDocumentsQuery, toggle as togglePinMutation } from "~local/pins";
 import type { EditorPaneHandle } from "./editor-pane";
@@ -46,19 +48,6 @@ import { DocumentRow } from "./document-row";
 import type { EditorStatus } from "./lib/editor";
 import { client } from "./lib/client";
 
-const createDocumentMutation = api.documents.write;
-const getDocument = api.documents.read;
-const listDocuments = api.documents.read;
-const writeDocumentMutation = api.documents.write;
-const createRevMutation = api.rev.create;
-const listRevsQuery = api.rev.list;
-const getRevQuery = api.rev.get;
-const restoreRevMutation = api.rev.restore;
-const removeDocumentMutation = api.documents.del;
-const fileAttachMutation = api.files.attach;
-const fileUploadUrlMutation = api.files.generateUploadUrl;
-const fileHostedUrlQuery = api.remote.hostedUrl;
-const fileUrlQuery = api.files.resolve;
 const embeddedFilePath = "/__convex_embedded/file/";
 const uploadFetch = createConvexEmbeddedUploadFetch(client);
 const timeFormatter = new Intl.DateTimeFormat(undefined, {
@@ -68,25 +57,6 @@ const timeFormatter = new Intl.DateTimeFormat(undefined, {
   month: "short",
 });
 
-type StoredDoc = Record<string, unknown>;
-
-type MergeFieldWire = {
-  field: string;
-  kind: "text" | "count" | "doc" | "set";
-  hash: string;
-};
-
-type RevisionWire = {
-  revId: string;
-  groupId: string;
-  origin: "savepoint" | "conflict" | "rejected" | "displaced" | "delete";
-  status: "active" | "retained" | "acknowledged";
-  createdAt: number;
-  deleted: boolean;
-  merge?: MergeFieldWire[];
-  value?: StoredDoc;
-};
-
 type EmbeddedRev = {
   revId: string;
   rootId: string;
@@ -95,16 +65,9 @@ type EmbeddedRev = {
   updatedTime: number;
 };
 
-type DocumentSummary = {
-  _creationTime: number;
-  _id: Id<"documents">;
-  title: string;
-  updatedAt: number;
-};
-
 type HistoryPreview = {
   createdAt: number;
-  merge: MergeFieldWire[];
+  merge: EmbeddedRevision["merge"];
   rev: EmbeddedRev;
   updatedAt: number;
 };
@@ -148,7 +111,7 @@ export function App(): ReactElement {
       if (file.size > 8 * 1024 * 1024) throw new Error("Choose a file smaller than 8 MB.");
       writeUploadNotice({ fileName: file.name, phase: "queued" });
       try {
-        const uploadUrl = (await client.mutation(fileUploadUrlMutation, {})) as string;
+        const uploadUrl = await client.mutation(api.files.generateUploadUrl, {});
         const response = await uploadFetch(uploadUrl, {
           body: file,
           headers: { "content-type": file.type || "application/octet-stream" },
@@ -160,7 +123,7 @@ export function App(): ReactElement {
           throw new Error("The active document changed before the file was attached.");
         }
         const token = crypto.randomUUID();
-        await client.mutation(fileAttachMutation, {
+        await client.mutation(api.files.attach, {
           contentType: file.type || "application/octet-stream",
           documentId,
           name: file.name,
@@ -180,7 +143,7 @@ export function App(): ReactElement {
   const resolveFileUrl = useCallback(async (url: string) => {
     const token = embeddedFileToken(url);
     if (token === null) return url;
-    const resolved = (await client.query(fileUrlQuery, { token })) as string | null;
+    const resolved = await client.query(api.files.resolve, { token });
     if (resolved !== null && isLocalFileUrl(resolved)) return resolved;
     const hosted = new URL("/attachment", globalThis.location.origin);
     hosted.searchParams.set("token", token);
@@ -191,16 +154,18 @@ export function App(): ReactElement {
   const [bodyReopenNonce, setBodyReopenNonce] = useState(0);
   const [bodyStatus, setBodyStatus] = useState<EditorStatus | null>(null);
   const [mobilePane, setMobilePane] = useState<"documents" | "document">("documents");
-  const documentsWatch = useMemo(() => client.watch(listDocuments, { limit: 8 }), []);
-  const documentsQuery = useEmbeddedWatch<DocumentSummary[]>(documentsWatch);
+  const documentsWatch = useMemo(() => client.watch(api.documents.read, { limit: 8 }), []);
+  const documentsQuery = useEmbeddedWatch(documentsWatch);
   const selectedDocumentWatch = useMemo(
     () =>
-      selectedDocumentId === null ? null : client.watch(getDocument, { id: selectedDocumentId }),
+      selectedDocumentId === null
+        ? null
+        : client.watch(api.documents.read, { id: selectedDocumentId }),
     [selectedDocumentId],
   );
-  const selectedDocumentQuery = useEmbeddedWatch<DocumentSummary[]>(selectedDocumentWatch);
+  const selectedDocumentQuery = useEmbeddedWatch(selectedDocumentWatch);
   const pinnedWatch = useMemo(() => client.watch(pinnedDocumentsQuery, {}), []);
-  const pinnedQuery = useEmbeddedWatch<Id<"documents">[]>(pinnedWatch);
+  const pinnedQuery = useEmbeddedWatch(pinnedWatch);
   const pinnedIds = useMemo(
     () => new Set(pinnedQuery.query === "ready" ? pinnedQuery.value : []),
     [pinnedQuery],
@@ -276,7 +241,7 @@ export function App(): ReactElement {
           const { fileName, token } = current;
           uploadVerifyRef.current = token;
           void client
-            .query(fileHostedUrlQuery, { token })
+            .query(api.remote.hostedUrl, { token })
             .then((url) => {
               if (typeof url !== "string" || uploadNoticeRef.current?.token !== token) return;
               writeUploadNotice({ fileName, phase: "synced", token });
@@ -338,10 +303,10 @@ export function App(): ReactElement {
     const field = createTextField<DocumentSummary>({
       read: () => queryTitlesRef.current.get(docId) ?? "",
       write: async (splice, base) => {
-        const result = (await client.mutation(writeDocumentMutation, {
+        const result = await client.mutation(api.documents.write, {
           id: docId,
           splices: [{ base, delete: splice.delete, index: splice.index, insert: splice.insert }],
-        })) as DocumentSummary;
+        });
         queryTitlesRef.current.set(docId, result.title);
         return result;
       },
@@ -376,10 +341,10 @@ export function App(): ReactElement {
 
   const refreshHistory = useCallback(async () => {
     if (!selectedDocument) return;
-    const result = (await client.query(listRevsQuery, {
+    const result = await client.query(api.rev.list, {
       where: { id: selectedDocument._id },
       paginationOpts: { cursor: null, numItems: 256 },
-    })) as { page: RevisionWire[] };
+    });
     setRevs(sortRevs(result.page.map(revisionFromWire)));
   }, [selectedDocument]);
 
@@ -390,13 +355,13 @@ export function App(): ReactElement {
 
   useEffect(() => {
     if (!selectedDocument || !historyOpen || !historyConnected) return;
-    const watch = client.watch(listRevsQuery, {
+    const watch = client.watch(api.rev.list, {
       where: { id: selectedDocument._id },
       paginationOpts: { cursor: null, numItems: 256 },
     });
     const read = () => {
       try {
-        const result = watch.localQueryResult() as { page: RevisionWire[] } | undefined;
+        const result = watch.localQueryResult();
         if (result) setRevs(sortRevs(result.page.map(revisionFromWire)));
       } catch (error) {
         setAppError(errorMessage(error));
@@ -447,7 +412,7 @@ export function App(): ReactElement {
     if (documentsQuery.query !== "ready") return;
     setAppError(null);
     try {
-      const created = (await client.mutation(createDocumentMutation, {})) as DocumentSummary;
+      const created = await client.mutation(api.documents.write, {});
       setCreatedFallback(created);
       setSelectedDocumentId(created._id);
       setMobilePane("document");
@@ -472,7 +437,7 @@ export function App(): ReactElement {
     try {
       await settleTitle();
       await closeBody();
-      await client.mutation(removeDocumentMutation, { id: selectedDocument._id });
+      await client.mutation(api.documents.del, { id: selectedDocument._id });
       setSelectedDocumentId(nextDocument?._id ?? null);
       setMobilePane(nextDocument ? "document" : "documents");
       if (createdFallback?._id === selectedDocument._id) setCreatedFallback(null);
@@ -494,9 +459,7 @@ export function App(): ReactElement {
     try {
       await flushBody();
       await settleTitle();
-      const revision = (await client.mutation(createRevMutation, {
-        id: selectedDocument._id,
-      })) as RevisionWire;
+      const revision = await client.mutation(api.rev.create, { id: selectedDocument._id });
       const nextPreview = previewFromRevision(revision);
       previewCacheRef.current.set(nextPreview.rev.revId, nextPreview);
       selectedHistoryRevIdRef.current = nextPreview.rev.revId;
@@ -525,10 +488,10 @@ export function App(): ReactElement {
       setPreview(null);
       setHistoryBusy(true);
       try {
-        const revision = (await client.query(getRevQuery, {
+        const revision = await client.query(api.rev.get, {
           id: selectedDocument._id,
           revId: rev.revId,
-        })) as RevisionWire | null;
+        });
         if (selectedHistoryRevIdRef.current !== rev.revId) return;
         if (!revision) {
           setPreview(null);
@@ -554,7 +517,7 @@ export function App(): ReactElement {
     try {
       await flushBody();
       await settleTitle();
-      await client.mutation(restoreRevMutation, {
+      await client.mutation(api.rev.restore, {
         id: selectedDocument._id,
         revId: preview.rev.revId,
       });
@@ -1341,7 +1304,7 @@ function sortRevs(list: readonly EmbeddedRev[]): EmbeddedRev[] {
   return [...list].sort((a, b) => b.updatedTime - a.updatedTime);
 }
 
-function revisionFromWire(revision: RevisionWire): EmbeddedRev {
+function revisionFromWire(revision: EmbeddedRevision): EmbeddedRev {
   const conflict =
     revision.origin === "conflict" ||
     revision.origin === "rejected" ||
@@ -1420,7 +1383,7 @@ function historyGroupSubtitle(group: HistoryGroup): string {
   return formatTime(group.latestTime);
 }
 
-function previewFromRevision(revision: RevisionWire, fallback?: EmbeddedRev): HistoryPreview {
+function previewFromRevision(revision: EmbeddedRevision, fallback?: EmbeddedRev): HistoryPreview {
   const rev = fallback ?? revisionFromWire(revision);
   const value = revision.value ?? {};
   return {

@@ -10,3 +10,10 @@ export {
   type SetFieldCapability,
   type TextFieldCapability,
 } from "./schema/document";
+export {
+  revisionOriginValidator,
+  revisionPageValidator,
+  revisionStatusValidator,
+  revisionValidator,
+  type EmbeddedRevision,
+} from "./schema/revision";

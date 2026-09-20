@@ -15,13 +15,14 @@ import {
   equalEditorStatus,
   refreshEditorTextBindings,
   type EditorField,
+  type EditorProjection,
   type EditorState,
   type EditorStatus,
   type EditorTransaction,
   type Inline,
 } from "./editor";
 import type { NativeEditorStructure } from "./editor-extension";
-import type { PlanToken as Token } from "@estifanos-sh/convex-embedded/browser";
+import type { DocChange, PlanToken as Token } from "@estifanos-sh/convex-embedded/browser";
 
 type TreeNode = { id: Token; positionId: Token; parentNodeId: Token | null; value: unknown };
 
@@ -170,7 +171,7 @@ export async function openEditorBinding(
       let cursor = changeCursor;
       for (;;) {
         const page = await field.change.list({ paginationOpts: { numItems: 64, cursor } });
-        if (!baseline) for (const item of page.page) noteChange(item as never);
+        if (!baseline) for (const item of page.page) noteChange(item);
         cursor = page.continueCursor;
         if (page.isDone) break;
       }
@@ -182,12 +183,7 @@ export async function openEditorBinding(
     }
     if (baseline) structuralDirty = true;
   };
-  const noteChange = (item: {
-    type: string;
-    container: { ref: { id: Token } | null };
-    nodeId?: Token;
-    value?: TreeNode | null;
-  }) => {
+  const noteChange = (item: DocChange<EditorProjection>) => {
     const container = item.container.ref?.id.key;
     if (item.type === "container") return;
     if (container === undefined || state === undefined) {
@@ -196,7 +192,7 @@ export async function openEditorBinding(
     }
     if (item.type === "text" || item.type === "textMark") dirtyTexts.add(container);
     else if (item.type === "map") dirtyMaps.add(container);
-    else if (item.type === "tree" && container === state.tree.key && item.nodeId) {
+    else if (item.type === "tree" && container === state.tree.key) {
       // A node that moved is removed from where it was and inserted where it is; one that
       // arrived is inserted; one that left is removed. Removing a node the page never had
       // removes nothing.
@@ -291,10 +287,15 @@ export async function openEditorBinding(
       const removed = new Set(removedNodes);
       const maps = new Set(dirtyMaps);
       forgetChanges();
+      // Input typed while the changed blocks were being read is not in what was read: patching
+      // the page with it would take those keystrokes off the page. The reads are kept and the
+      // patch waits for the next quiet moment.
+      const overtaken = () =>
+        current !== revision || localWrites > 1 || transactionBatch !== undefined;
       const structure = await readStructure(inserted, removed, maps);
       if (closed) return;
       if (structure === null) structuralDirty = true;
-      else if (current !== revision || localWrites > 1 || transactionBatch !== undefined) {
+      else if (overtaken()) {
         holdChanges(texts, { inserted, removed });
         trace({ kind: "refresh", replaced: false, localWrites });
         return;
@@ -307,6 +308,11 @@ export async function openEditorBinding(
         }
         const contents = await readEditorTexts(field, state, texts);
         if (closed) return;
+        if (overtaken()) {
+          holdChanges(texts, { inserted: new Map(), removed: new Set() });
+          trace({ kind: "refresh", replaced: false, localWrites });
+          return;
+        }
         const edited = contents.structural ? null : port.edit(contents.contents);
         if (edited !== null) {
           document = edited;
@@ -383,7 +389,7 @@ export async function openEditorBinding(
     if ((await field.root.get({ key: "blocks" })) === null) {
       try {
         await field.group.create((group) => {
-          initializeEditor(group as never, initialDocument);
+          initializeEditor(group, initialDocument);
           return null;
         });
       } catch (cause) {
@@ -423,16 +429,19 @@ export async function openEditorBinding(
           })) ?? null,
       });
       await field.group.create((group) => {
-        authorEditorTransaction(group as never, state, transaction, before, after);
+        authorEditorTransaction(group, state, transaction, before, after);
         return null;
       });
       if (localInvalidations > 1) refreshRequested = true;
       localInvalidations = 0;
+      // The scalars this group wrote are what the next group anchors on, whether or not the
+      // refresh that follows patches anything: a refresh that finds nothing else to do, or is
+      // overtaken by more input, leaves the bindings as they are.
+      if (textTargets !== null) await refreshEditorTextBindings(field, state, textTargets);
       if (textTargets === null || refreshRequested) {
         refreshRequested = false;
         await refresh();
       } else {
-        await refreshEditorTextBindings(field, state, textTargets);
         const current = port.current?.();
         // Input typed after this transaction is still on its way: replacing the editor now would
         // take those keystrokes off the page until their own commit, and move the caret under a

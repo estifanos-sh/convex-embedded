@@ -32,6 +32,7 @@ describe("explicit function placement", () => {
       "push",
       "remote",
       "replicated",
+      "revisions",
       "upload",
     ]);
 

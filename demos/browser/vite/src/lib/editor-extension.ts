@@ -4,16 +4,16 @@ import {
   inlineContentToNodes,
   type Block,
   type BlockNoteEditor,
-  type PartialInlineContent,
 } from "@blocknote/core";
 import { EditorState, Plugin, Selection, type Transaction } from "prosemirror-state";
 import { Fragment, type Node } from "prosemirror-model";
+import type { Inline } from "./editor";
 
 const remoteReplacement = "convexEmbedded.nativeEditorReplacement";
 type Batch = readonly Transaction[];
 
 type EditorView = { state: EditorState; dispatch(transaction: Transaction): void };
-export type NativeEditorView = EditorView & { editor: BlockNoteEditor<any, any, any> };
+export type NativeEditorView = EditorView & { editor: BlockNoteEditor };
 
 /** One change to the block structure, as a remote edit made it. */
 export type NativeEditorStructure = {
@@ -24,9 +24,9 @@ export type NativeEditorStructure = {
 export function nativeEditorOptions(options: {
   submit(transaction: Transaction): Promise<void>;
   onError(error: unknown): void;
-  onView?(view: EditorView, editor: BlockNoteEditor<any, any, any>): void | (() => void);
+  onView?(view: EditorView, editor: BlockNoteEditor): void | (() => void);
 }) {
-  let editor: BlockNoteEditor<any, any, any> | undefined;
+  let editor: BlockNoteEditor | undefined;
   const plugin = new Plugin<Batch>({
     state: {
       init: () => [],
@@ -74,7 +74,7 @@ export function nativeEditorOptions(options: {
   return {
     disableExtensions: ["history", "trailingNode"],
     extensions: [
-      createExtension((context: { editor: BlockNoteEditor<any, any, any> }) => {
+      createExtension((context: { editor: BlockNoteEditor }) => {
         editor = context.editor;
         return { key: "nativeTreeBinding", prosemirrorPlugins: [plugin] };
       })(),
@@ -122,7 +122,7 @@ export function replaceNativeEditorDocument(
  */
 export function replaceNativeEditorBlockContents(
   view: { state: EditorState; dispatch(transaction: Transaction): void },
-  contents: ReadonlyMap<string, PartialInlineContent<any, any>>,
+  contents: ReadonlyMap<string, Inline>,
 ): Node | null {
   const targets: { id: string; from: number; to: number; type: string }[] = [];
   view.state.doc.descendants((node, pos) => {

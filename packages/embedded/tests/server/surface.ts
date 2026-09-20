@@ -193,6 +193,7 @@ describe("server surface", () => {
       "push",
       "remote",
       "replicated",
+      "revisions",
       "upload",
     ]);
   });

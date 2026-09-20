@@ -7,6 +7,7 @@ import {
 } from "@blocknote/core";
 import type { Transaction } from "prosemirror-state";
 import type {
+  DocContainerHandle,
   DocHandle,
   DocStatus,
   PlanGroup,
@@ -72,16 +73,20 @@ function checkedMark(key: string, value: unknown): string | boolean {
   return value;
 }
 
+function isBlockType(type: string): type is Block["type"] {
+  return type in defaultBlockSpecs;
+}
+
 function required<T>(entries: Map<string, T>, key: string): T {
   const value = entries.get(key);
   if (!value) throw new Error(`Unknown editor target ${key}`);
   return value;
 }
 
-function dynamic(
-  value: unknown,
-  kind: Ref<"map" | "text" | "tree">["kind"],
-): Ref<"map" | "text" | "tree"> {
+type Kind = "map" | "text" | "tree";
+type Handle<K extends Kind> = DocContainerHandle<EditorProjection, K>;
+
+function dynamic<K extends Kind>(value: unknown, kind: K): Ref<K> {
   if (
     !value ||
     typeof value !== "object" ||
@@ -90,16 +95,15 @@ function dynamic(
     (value as { kind: unknown }).kind !== kind
   )
     throw new Error(`Missing editor ${kind} container`);
-  return value as Ref<"map" | "text" | "tree">;
+  return value as Ref<K>;
 }
 
-async function handle(
+async function handle<K extends Kind>(
   field: EditorField,
   value: unknown,
-  kind: Ref<"map" | "text" | "tree">["kind"],
-): Promise<any> {
-  const ref = dynamic(value, kind);
-  const found = await field.container.get({ ref: ref as any });
+  kind: K,
+): Promise<Handle<K>> {
+  const found = await field.container.get({ ref: dynamic(value, kind) });
   if (found?.state !== "active") throw new Error(`Editor ${kind} container is not active`);
   return found.handle;
 }
@@ -111,15 +115,28 @@ async function pages<T>(
     continueCursor: string;
   }>,
 ): Promise<T[]> {
-  const result: T[] = [];
-  let cursor: string | null = null;
-  for (;;) {
-    const page = await read({ numItems: 64, cursor });
-    result.push(...page.page);
-    if (page.isDone) return result;
-    if (cursor === page.continueCursor) throw new Error("Editor read did not advance");
-    cursor = page.continueCursor;
+  // A continuation cursor reads the field as it stood when its page was cut. A field that moved
+  // under a read — a settlement landing between two pages — refuses the cursor, and the read
+  // starts over on the field as it now stands.
+  for (let attempt = 0; ; attempt++) {
+    const result: T[] = [];
+    let cursor: string | null = null;
+    try {
+      for (;;) {
+        const page = await read({ numItems: 64, cursor });
+        result.push(...page.page);
+        if (page.isDone) return result;
+        if (cursor === page.continueCursor) throw new Error("Editor read did not advance");
+        cursor = page.continueCursor;
+      }
+    } catch (error) {
+      if (cursor === null || attempt >= 4 || !isCutMismatch(error)) throw error;
+    }
   }
+}
+
+function isCutMismatch(error: unknown): boolean {
+  return error instanceof Error && error.message.includes("materialized cut mismatch");
 }
 
 function scalar(write: { id: PlanScalar["operationId"] }, offset: number): PlanScalar {
@@ -237,17 +254,17 @@ function properties(data: Record<string, unknown>) {
 async function readInline(field: EditorField, value: unknown, key: string, state: EditorState) {
   const ref = dynamic(value, "text");
   const text = await handle(field, ref, "text");
-  const runs = await pages<any>((paginationOpts) => text.list({ paginationOpts }));
-  const scalars = runs.flatMap((run) => [...run.scalarIds]) as Scalar[];
+  const runs = await pages((paginationOpts) => text.list({ paginationOpts }));
+  const scalars = runs.flatMap((run) => [...run.scalarIds]);
   state.texts.set(key, { ref: ref.id, scalars });
   const content: Inline = [];
   for (const run of runs) {
-    const entries = run.marks as { key: string; value: unknown }[];
+    const entries = run.marks;
     const styles = Object.fromEntries(
       entries.filter((entry) => entry.key !== "link").map((entry) => [entry.key, entry.value]),
     );
     const link = entries.find((entry) => entry.key === "link");
-    const item = { type: "text" as const, text: run.text as string, styles };
+    const item = { type: "text" as const, text: run.text, styles };
     const previous = content.at(-1);
     const same = (other: Record<string, unknown>) =>
       Object.keys(other).length === Object.keys(styles).length &&
@@ -291,9 +308,9 @@ type BlockNode = { id: Token; positionId: Token; value: unknown };
  */
 function editorReader(field: EditorField, state: EditorState) {
   const tree = () => handle(field, { id: state.tree, kind: "tree" }, "tree");
-  const readMap = async (map: any) =>
+  const readMap = async (map: Handle<"map">) =>
     Object.fromEntries(
-      (await pages<any>((paginationOpts) => map.list({ paginationOpts }))).map((entry) => [
+      (await pages((paginationOpts) => map.list({ paginationOpts }))).map((entry) => [
         entry.key,
         entry.value,
       ]),
@@ -313,7 +330,7 @@ function editorReader(field: EditorField, state: EditorState) {
         state.tables.set(id, table);
         const renderedRows = [];
         for (const [rowIndex, row] of (
-          await pages<any>((paginationOpts) => rows.list({ parentNodeId: null, paginationOpts }))
+          await pages((paginationOpts) => rows.list({ parentNodeId: null, paginationOpts }))
         ).entries()) {
           const rowRef = dynamic(row.value, "map");
           const rowMap = await handle(field, rowRef, "map");
@@ -330,7 +347,7 @@ function editorReader(field: EditorField, state: EditorState) {
           table.rows.push(binding);
           const renderedCells = [];
           for (const [cellIndex, cell] of (
-            await pages<any>((paginationOpts) => cells.list({ parentNodeId: null, paginationOpts }))
+            await pages((paginationOpts) => cells.list({ parentNodeId: null, paginationOpts }))
           ).entries()) {
             const cellRef = dynamic(cell.value, "map");
             const cellMap = await handle(field, cellRef, "map");
@@ -363,9 +380,7 @@ function editorReader(field: EditorField, state: EditorState) {
     return content;
   };
   const siblings = async (parentNodeId: Token | null): Promise<BlockNode[]> =>
-    await pages<any>(async (paginationOpts) =>
-      (await tree()).list({ parentNodeId, paginationOpts }),
-    );
+    await pages(async (paginationOpts) => (await tree()).list({ parentNodeId, paginationOpts }));
   const readNodes = async (nodes: BlockNode[], parent: string | null): Promise<Block[]> => {
     // Sibling blocks are read together: every read is a round trip to the storage worker, and a
     // document's blocks are independent until their order is assembled below.
@@ -376,13 +391,15 @@ function editorReader(field: EditorField, state: EditorState) {
         return { node, mapRef, data: await readMap(map) };
       }),
     );
-    const registered: Array<{ node: BlockNode; data: Record<string, unknown>; id: string }> = [];
+    const registered: Array<{
+      node: BlockNode;
+      data: Record<string, unknown>;
+      id: string;
+      type: Block["type"];
+    }> = [];
     for (const { node, mapRef, data } of read) {
-      if (
-        typeof data.id !== "string" ||
-        typeof data.type !== "string" ||
-        !(data.type in defaultBlockSpecs)
-      )
+      const type = data.type;
+      if (typeof data.id !== "string" || typeof type !== "string" || !isBlockType(type))
         throw new Error("Invalid editor block metadata");
       const id = data.id;
       if (state.blocks.has(id)) continue;
@@ -392,24 +409,24 @@ function editorReader(field: EditorField, state: EditorState) {
         map: mapRef.id,
         parent,
         props: Object.keys(properties(data)),
-        type: data.type,
+        type,
       });
-      registered.push({ node, data, id });
+      registered.push({ node, data, id, type });
     }
     const bodies = await Promise.all(
-      registered.map(async ({ node, data, id }) => {
+      registered.map(async ({ node, data, id, type }) => {
         const [content, children] = await Promise.all([
           readContent(data, id),
           readBlocks(node.id, id),
         ]);
-        return { data, id, content, children };
+        return { data, id, type, content, children };
       }),
     );
     return bodies.map(
-      ({ data, id, content, children }) =>
+      ({ data, id, type, content, children }) =>
         ({
           id,
-          type: data.type,
+          type,
           props: properties(data),
           ...(content === undefined ? {} : { content }),
           children,
@@ -452,7 +469,7 @@ export function forgetEditorBlock(state: EditorState, id: string): string[] {
     state.texts.delete(current);
     state.tables.delete(current);
     for (const [key, binding] of state.blocks) if (binding.parent === current) pending.push(key);
-    for (const key of [...state.texts.keys()])
+    for (const key of state.texts.keys())
       if (key.startsWith(`${current}/`)) state.texts.delete(key);
   }
   return removed;
@@ -599,10 +616,10 @@ export async function refreshEditorTextBindings(
     keys.map(async (key) => {
       const binding = required(state.texts, key);
       const text = await handle(field, { id: binding.ref, kind: "text" }, "text");
-      const runs = await pages<any>((paginationOpts) => text.list({ paginationOpts }));
+      const runs = await pages((paginationOpts) => text.list({ paginationOpts }));
       state.texts.set(key, {
         ref: binding.ref,
-        scalars: runs.flatMap((run) => [...run.scalarIds]) as Scalar[],
+        scalars: runs.flatMap((run) => [...run.scalarIds]),
       });
     }),
   );

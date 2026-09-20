@@ -96,4 +96,67 @@ describe("native change journal", () => {
     expect(head(next.page).origin.type).toBe("authoring");
     await doc.close();
   });
+
+  test("paging a long text typed one scalar at a time returns every scalar once", async () => {
+    const store = await openNativeStore(nativeModule().Store, tmp("native_text_pages.db"));
+    await store.setup(rootSchema);
+    const rowId = "roots|00000000000040008000000000000010";
+    await store.commit({
+      deletes: [],
+      docWrites: [
+        { table: "roots", id: rowId, data: { doc: {} }, cols: {}, creationTime: getTimerTime() },
+      ],
+      freshIds: [{ table: "roots", id: rowId }],
+      idMappings: [
+        {
+          table: "roots",
+          localId: rowId,
+          convexId: "roots:pages",
+          mapping: "mapped",
+          createdTime: 1,
+          updatedTime: 1,
+        },
+      ],
+    });
+    const apply = async (update: ArrayBuffer) => {
+      const writer = createWriter(store, tables(rootSchema));
+      await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
+      await store.commit(writer.batch());
+    };
+    const doc = bindField(
+      await openNativeFieldBackend(
+        native(store),
+        { table: "roots", rowId, field: "doc", kind: "doc" },
+        apply,
+      ),
+      "map",
+    );
+    const { result: text } = await doc.group.create((author) => {
+      const text = author.container.create("text");
+      author.map.assign({ target: author.root, key: "content", value: text });
+      author.text.insert({ target: text, at: { type: "end" }, text: "0" });
+      return text;
+    });
+    for (let index = 1; index < 300; index++) {
+      await doc.group.create((author) => {
+        author.text.insert({ target: text, at: { type: "end" }, text: String(index % 10) });
+        return null;
+      });
+    }
+    const active = await doc.container.get({ ref: { id: text, kind: "text" } });
+    if (active?.state !== "active") throw new Error("text container is not active");
+    let cursor: string | null = null;
+    let scalars = 0;
+    let pages = 0;
+    for (;;) {
+      const page = await active.handle.list({ paginationOpts: { numItems: 64, cursor } });
+      pages++;
+      scalars += page.page.reduce((n, run) => n + run.scalarIds.length, 0);
+      if (page.isDone) break;
+      cursor = page.continueCursor;
+    }
+    expect(scalars).toBe(300);
+    expect(pages).toBe(5);
+    await doc.close();
+  });
 });

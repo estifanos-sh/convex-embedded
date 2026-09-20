@@ -15,7 +15,6 @@ import type * as files from "../files.js";
 import type * as hosted from "../hosted.js";
 import type * as http from "../http.js";
 import type * as lib_attachments from "../lib/attachments.js";
-import type * as lib_revision from "../lib/revision.js";
 import type * as merge from "../merge.js";
 import type * as migrations from "../migrations.js";
 import type * as remote from "../remote.js";
@@ -39,7 +38,6 @@ declare const fullApi: ApiFromModules<{
   hosted: typeof hosted;
   http: typeof http;
   "lib/attachments": typeof lib_attachments;
-  "lib/revision": typeof lib_revision;
   merge: typeof merge;
   migrations: typeof migrations;
   remote: typeof remote;

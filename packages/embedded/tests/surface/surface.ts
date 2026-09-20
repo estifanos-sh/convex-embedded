@@ -284,7 +284,7 @@ describe("package entrypoint contract", () => {
       );
       expect(closure).toContain("interface DocOptions<");
       expect(closure).not.toMatch(
-        /CollaborativeDocument|createDocument|onDocument|onStatus|\bLoro\b/i,
+        /CollaborativeDocument|createDocument|onDocument|\bonStatus\b|\bLoro\b/i,
       );
     }
   });

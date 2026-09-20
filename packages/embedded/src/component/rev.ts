@@ -16,6 +16,12 @@ import {
 import { v } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
+import {
+  revisionOriginValidator,
+  revisionPageValidator,
+  revisionStatusValidator,
+  revisionValidator,
+} from "../schema/revision";
 import { inlineBlobInsert } from "./blob";
 import { clockEncode, FieldEngine } from "./merge/engine";
 import { fieldStateFold } from "./merge/field";
@@ -26,7 +32,6 @@ import {
   deleteResult,
   deleteResultValidator,
   publicMergeKind,
-  publicMergeKindValidator,
   revisionKey,
 } from "./model";
 import schema from "./schema";
@@ -48,32 +53,11 @@ const MAX_SNAPSHOT_EFFECTS = 8_191;
 const MAX_DELETE = 1024;
 const MAX_LINEAGE = 256;
 
-const origin = v.union(
-  v.literal("savepoint"),
-  v.literal("conflict"),
-  v.literal("rejected"),
-  v.literal("displaced"),
-  v.literal("delete"),
-);
-const status = v.union(v.literal("active"), v.literal("retained"));
 const snapshot = v.object({
   field: v.string(),
   kind: mergeKindValidator,
   bytes: v.bytes(),
   hash: v.string(),
-});
-const revisionValidator = v.object({
-  revId: v.string(),
-  groupId: v.string(),
-  table: v.string(),
-  rowId: v.string(),
-  origin,
-  status,
-  parentRevId: v.optional(v.string()),
-  createdAt: v.number(),
-  deleted: v.boolean(),
-  value: v.optional(v.any()),
-  merge: v.array(v.object({ field: v.string(), kind: publicMergeKindValidator, hash: v.string() })),
 });
 
 export const create = mutation({
@@ -181,18 +165,14 @@ export const list = query({
       v.object({
         table: v.optional(v.string()),
         rowId: v.optional(v.string()),
-        origin: v.optional(origin),
-        status: v.optional(status),
+        origin: v.optional(revisionOriginValidator),
+        status: v.optional(revisionStatusValidator),
         createdBefore: v.optional(v.number()),
       }),
     ),
     paginationOpts: paginationOptsValidator,
   },
-  returns: v.object({
-    page: v.array(revisionValidator),
-    isDone: v.boolean(),
-    continueCursor: v.string(),
-  }),
+  returns: revisionPageValidator,
   handler: async (ctx, args) => {
     const where = args.where ?? {};
     const stream = revisionListStream(ctx, where);

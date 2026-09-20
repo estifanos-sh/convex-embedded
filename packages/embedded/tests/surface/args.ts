@@ -418,7 +418,7 @@ const EXCLUDED = [
   "bench/scale.ts — the target is not a string literal",
   "browser/demo.setup.ts embedded:pull — no module namespace this file declares, mounts, or imports",
   "browser/harness/commands.ts documents:del — the reference asserts no argument type",
-  "browser/harness/commands.ts rev:list — the reference asserts no argument type",
+  "browser/harness/commands.ts rev:list — no module namespace this file declares, mounts, or imports",
   "browser/runtime.ts hosted:echo — no module namespace this file declares, mounts, or imports",
   "commands/browser.ts embedded:pull — no module namespace this file declares, mounts, or imports",
   "remote/production.ts auth:read — no module namespace this file declares, mounts, or imports",

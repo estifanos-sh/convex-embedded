@@ -4,6 +4,7 @@ import { createRoot } from "react-dom/client";
 
 import { App } from "./app";
 import { client, clientReady } from "./lib/client";
+import "./probe";
 import { DemoErrorBoundary, isPageTeardownFailure, reportStartupFailure } from "./startup-error";
 
 const app = document.querySelector<HTMLDivElement>("#app");

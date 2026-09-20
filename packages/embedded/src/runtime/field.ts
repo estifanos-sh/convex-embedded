@@ -10,7 +10,9 @@ import type { Change } from "./change";
 
 import {
   bindField,
+  type ContainerHandle,
   type FieldBackend,
+  type MaterializedChange,
   type FieldStatus,
   type Identity,
   type Page,
@@ -42,6 +44,23 @@ export interface MergeDocScope<Projection> {
 export type DocHandle<Projection extends Value> = ReturnType<
   typeof bindField<MergeDocScope<Projection>, "map">
 >;
+/**
+ * The handle a document field's `container.get` returns for a dynamic container of `Kind`: what
+ * an application names when it keeps one beside its own state.
+ *
+ * @typeParam Projection Application-visible map projection.
+ * @typeParam Kind The container family.
+ */
+export type DocContainerHandle<
+  Projection extends Value,
+  Kind extends ContainerKind,
+> = ContainerHandle<MergeDocScope<Projection>, Kind>;
+/**
+ * One item of a document field's change journal, as `change.list` pages it.
+ *
+ * @typeParam Projection Application-visible map projection.
+ */
+export type DocChange<Projection extends Value> = MaterializedChange<MergeDocScope<Projection>>;
 /**
  * A collaborative text field handle rooted at a text container.
  *

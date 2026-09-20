@@ -12,6 +12,8 @@ export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "./lib/error";
 export type {
   CountHandle,
   CountOptions,
+  DocChange,
+  DocContainerHandle,
   DocHandle,
   DocOptions,
   DocStatus,
@@ -48,3 +50,4 @@ export type {
   PlanTextAnchor,
   PlanToken,
 } from "./merge/plan";
+export type { EmbeddedRevision } from "./schema/revision";

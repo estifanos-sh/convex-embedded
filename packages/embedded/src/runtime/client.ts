@@ -94,6 +94,8 @@ export type { ConvexEmbeddedSchema } from "../schema/define";
 export type {
   CountHandle,
   CountOptions,
+  DocChange,
+  DocContainerHandle,
   DocHandle,
   DocOptions,
   DocStatus,

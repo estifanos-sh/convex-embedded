@@ -135,7 +135,7 @@ export default defineConfig(async () => {
 
   return {
     define: {
-      __CONVEX_EMBEDDED_CONVEX_URL__: JSON.stringify(convexUrl),
+      "import.meta.env.VITE_CONVEX_URL": JSON.stringify(convexUrl),
     },
     optimizeDeps: {
       exclude: [
