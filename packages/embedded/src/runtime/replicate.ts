@@ -56,8 +56,8 @@ export function startRemoteLoop(
   };
   const online = (tick: RemoteTick): EmbeddedReplicationConnectionState => {
     if (remotePendingIsEmpty(tick.pending)) return { status: "online", sync: "idle" };
-    if (tick.pending !== undefined) return { status: "online", sync: "pending" };
-    return replication.status === "online" ? replication : { status: "online", sync: "pending" };
+    if (tick.pending !== undefined) return { status: "online", sync: "queued" };
+    return replication.status === "online" ? replication : { status: "online", sync: "queued" };
   };
   const failed = (error: unknown): EmbeddedReplicationConnectionState =>
     errorMessage(error).includes("remote command channel closed") && pullError
@@ -281,11 +281,11 @@ function tickAttributes(tick: RemoteTick): Attributes {
     page_write_ms: tick.pageWriteMs,
     "hosted.wait_ms": tick.hostedWaitMs,
     "hosted.push_ms_max": tick.pushHostedMsMax,
-    "pending.inflight": tick.pending?.inflight,
-    "pending.mutations": tick.pending?.mutations,
-    "pending.settlements": tick.pending?.settlements,
-    "pending.uploads": tick.pending?.uploads,
-    "pending.scope": tick.pending?.scope,
+    "queued.inflight": tick.pending?.inflight,
+    "queued.mutations": tick.pending?.mutations,
+    "queued.settlements": tick.pending?.settlements,
+    "queued.uploads": tick.pending?.uploads,
+    "queued.scope": tick.pending?.scope,
     connected: tick.connected,
     reconnected: tick.reconnected,
   };

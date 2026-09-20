@@ -933,7 +933,7 @@ describe("connection invariants", () => {
     });
     try {
       await new Promise((resolve) => setTimeout(resolve, 0));
-      frame({ replication: { status: "online", sync: "pending" } });
+      frame({ replication: { status: "online", sync: "queued" } });
       const lateStates: unknown[] = [];
       const stopLate = client.connection.subscribe((state) => lateStates.push(state));
       await client.open();
@@ -945,7 +945,7 @@ describe("connection invariants", () => {
       });
       const stop = client.connection.subscribe((state) => states.push(state));
 
-      frame({ replication: { status: "online", sync: "pending" } });
+      frame({ replication: { status: "online", sync: "queued" } });
       frame({ replication: { status: "online", sync: "idle" } });
       expect(states).toEqual([]);
       await Promise.resolve();
@@ -974,7 +974,7 @@ describe("connection invariants", () => {
       const stopPostClose = client.connection.subscribe(() => {
         postCloseCalls += 1;
       });
-      frame({ replication: { status: "online", sync: "pending" } });
+      frame({ replication: { status: "online", sync: "queued" } });
       await Promise.resolve();
       expect(postCloseCalls).toBe(0);
       stopPostClose();

@@ -277,9 +277,9 @@ function TickTable(props: {
                   {ticked ? `${count(a, "pull.attempted")}/${count(a, "pull.snapshots")}` : ""}
                 </td>
                 <td>{cell(ticked, count(a, "rows_applied"))}</td>
-                <td class={count(a, "pending.mutations") > 0 ? "ce-cell-warn" : ""}>
+                <td class={count(a, "queued.mutations") > 0 ? "ce-cell-warn" : ""}>
                   {ticked
-                    ? `${count(a, "pending.mutations")}/${count(a, "pending.inflight")}/${count(a, "pending.uploads")}`
+                    ? `${count(a, "queued.mutations")}/${count(a, "queued.inflight")}/${count(a, "queued.uploads")}`
                     : ""}
                 </td>
                 <td class={span.error ? "ce-cell-alarm" : "ce-cell-dim"}>{span.error ?? ""}</td>

@@ -531,7 +531,7 @@ function replicationState(value: unknown): EmbeddedReplicationConnectionState | 
     case "closed":
       return { status: fields.status };
     case "online":
-      return fields.sync === "pending" || fields.sync === "idle"
+      return fields.sync === "queued" || fields.sync === "idle"
         ? { status: "online", sync: fields.sync }
         : undefined;
     case "blocked":

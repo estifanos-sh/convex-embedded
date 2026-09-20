@@ -285,9 +285,9 @@ describe("the replication loop frames its own lifecycle", () => {
     const { loop, last } = framedLoop();
     expect(last()).toEqual({ status: "starting" });
     loop.tick({ ...emptyRemoteTick(), connected: true });
-    expect(last()).toEqual({ status: "online", sync: "pending" });
+    expect(last()).toEqual({ status: "online", sync: "queued" });
     loop.tick(emptyRemoteTick());
-    expect(last()).toEqual({ status: "online", sync: "pending" });
+    expect(last()).toEqual({ status: "online", sync: "queued" });
     loop.tick({ ...emptyRemoteTick(), pending: EMPTY });
     expect(last()).toEqual({ status: "online", sync: "idle" });
     loop.tick({ ...emptyRemoteTick(), connected: true });
@@ -307,7 +307,7 @@ describe("the replication loop frames its own lifecycle", () => {
   test("idle cannot claim synced while the authoritative actor has pending work", () => {
     const { loop, last } = framedLoop();
     loop.tick({ ...emptyRemoteTick(), pending: { ...EMPTY, inflight: 1, mutations: 1 } });
-    expect(last()).toEqual({ status: "online", sync: "pending" });
+    expect(last()).toEqual({ status: "online", sync: "queued" });
     loop.stop();
   });
 

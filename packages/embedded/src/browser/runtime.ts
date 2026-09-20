@@ -626,8 +626,8 @@ export class WorkerRemote {
     const pending = tick?.pending;
     const online = (): EmbeddedReplicationConnectionState => {
       if (remotePendingIsEmpty(pending)) return { status: "online", sync: "idle" };
-      if (pending !== undefined) return { status: "online", sync: "pending" };
-      return current.status === "online" ? current : { status: "online", sync: "pending" };
+      if (pending !== undefined) return { status: "online", sync: "queued" };
+      return current.status === "online" ? current : { status: "online", sync: "queued" };
     };
     if (status === "error") {
       return {
@@ -651,7 +651,7 @@ export class WorkerRemote {
           : { status: "starting" };
       case "tick":
         if (current.status === "offline") return current;
-        return pending === undefined ? { status: "online", sync: "pending" } : online();
+        return pending === undefined ? { status: "online", sync: "queued" } : online();
       default:
         return online();
     }

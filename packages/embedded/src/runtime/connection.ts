@@ -28,7 +28,7 @@ export type EmbeddedReplicationConnectionState =
   | { readonly status: "disabled" }
   | { readonly status: "starting" }
   | { readonly status: "offline" }
-  | { readonly status: "online"; readonly sync: "pending" | "idle" }
+  | { readonly status: "online"; readonly sync: "queued" | "idle" }
   | { readonly status: "blocked"; readonly error: EmbeddedConnectionError }
   | { readonly status: "error"; readonly error: EmbeddedConnectionError }
   | { readonly status: "closed" };

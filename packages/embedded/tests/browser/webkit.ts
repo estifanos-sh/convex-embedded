@@ -13,7 +13,7 @@ interface ConnectionState {
     | { error: { message: string }; status: "failed" };
   replication:
     | { status: "disabled" | "starting" | "offline" | "closed" }
-    | { status: "online"; sync: "pending" | "idle" }
+    | { status: "online"; sync: "queued" | "idle" }
     | { error: { message: string }; status: "error" };
 }
 
@@ -70,7 +70,7 @@ async function settle(client: SmokeClient): Promise<ConnectionState> {
     getTimerTime() < deadline &&
     (state.local.status === "starting" ||
       state.replication.status === "starting" ||
-      (state.replication.status === "online" && state.replication.sync === "pending"))
+      (state.replication.status === "online" && state.replication.sync === "queued"))
   ) {
     await new Promise((resolve) => setTimeout(resolve, 50));
     state = client.connection.get();

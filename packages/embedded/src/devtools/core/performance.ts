@@ -43,11 +43,11 @@ export class PerformanceWindow {
       bucket.wakeRequests += count(attributes, "wake_count");
       bucket.ticks++;
       const depth =
-        count(attributes, "pending.inflight") +
-        count(attributes, "pending.mutations") +
-        count(attributes, "pending.scope") +
-        count(attributes, "pending.settlements") +
-        count(attributes, "pending.uploads");
+        count(attributes, "queued.inflight") +
+        count(attributes, "queued.mutations") +
+        count(attributes, "queued.scope") +
+        count(attributes, "queued.settlements") +
+        count(attributes, "queued.uploads");
       bucket.queueDepthLast = depth;
       bucket.queueDepthMax = Math.max(bucket.queueDepthMax, depth);
       bucket.queueDepthSum += depth;

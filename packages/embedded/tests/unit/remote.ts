@@ -1262,7 +1262,7 @@ describe("the browser loop over the shared remote schedule", () => {
     state.trace.publish(commitSpan("local", ["documents"]));
 
     expect(state.remote.pending).toBeUndefined();
-    expect(frames.at(-1)).toEqual({ replication: { status: "online", sync: "pending" } });
+    expect(frames.at(-1)).toEqual({ replication: { status: "online", sync: "queued" } });
     stop();
   });
 

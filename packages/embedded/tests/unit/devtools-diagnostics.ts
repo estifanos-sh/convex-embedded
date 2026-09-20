@@ -31,18 +31,18 @@ function remoteTick(at: number, attributes: Attributes): Span {
 describe("a queued mutation backlog", () => {
   test("raises no alert while the queued count falls and pushes settle", () => {
     const log = new ReplicationLog();
-    log.record(remoteTick(1, { "pending.mutations": 4 }));
-    log.record(remoteTick(2, { "pending.mutations": 4 }));
-    log.record(remoteTick(3, { "pending.mutations": 3, "push.accepted": 1 }));
+    log.record(remoteTick(1, { "queued.mutations": 4 }));
+    log.record(remoteTick(2, { "queued.mutations": 4 }));
+    log.record(remoteTick(3, { "queued.mutations": 3, "push.accepted": 1 }));
 
     expect(log.read().alerts).toEqual([]);
   });
 
   test("never claims a pinned lane without an identity, even when nothing settles", () => {
     const log = new ReplicationLog();
-    log.record(remoteTick(1, { "pending.mutations": 5 }));
-    log.record(remoteTick(2, { "pending.mutations": 5 }));
-    log.record(remoteTick(3, { "pending.mutations": 5 }));
+    log.record(remoteTick(1, { "queued.mutations": 5 }));
+    log.record(remoteTick(2, { "queued.mutations": 5 }));
+    log.record(remoteTick(3, { "queued.mutations": 5 }));
 
     expect(log.read().alerts).toEqual([]);
   });

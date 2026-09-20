@@ -662,7 +662,7 @@ describe("browser deployment coordination", () => {
     expect(at(messages, 1, "response")).toEqual({
       frame: {
         fence: { generation: 3, incarnation: "leader-incarnation", leader: "1", sequence: 4 },
-        replication: { status: "online", sync: "pending" },
+        replication: { status: "online", sync: "queued" },
       },
       op: WorkerEvent.Connection,
     });

@@ -25,7 +25,7 @@ void describe("document status", () => {
     assert.equal(
       documentStatus("saved", {
         local: { persistence: "durable", status: "ready" },
-        replication: { status: "online", sync: "pending" },
+        replication: { status: "online", sync: "queued" },
       }).label,
       "Syncing",
     );

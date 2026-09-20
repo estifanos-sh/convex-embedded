@@ -260,7 +260,7 @@ export function App(): ReactElement {
         if (current === null || current.phase === "failed" || current.phase === "synced") return;
         if (
           connection.replication.status === "online" &&
-          connection.replication.sync === "pending" &&
+          connection.replication.sync === "queued" &&
           current.phase === "local"
         ) {
           writeUploadNotice({ ...current, phase: "syncing" });
