@@ -10,10 +10,7 @@ import { v } from "convex/values";
 import ts from "typescript";
 import { describe, expect, test } from "vitest";
 
-import {
-  createEmbeddedDevtoolsSource,
-  startEmbeddedDevtoolsSink,
-} from "@estifanos-sh/convex-embedded/devtools";
+import { createEmbeddedDevtoolsSource } from "../../dist/devtools/testing.mjs";
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
 import { defineEmbeddedSchema, replicatedTable } from "@estifanos-sh/convex-embedded/schema";
 import { e } from "@estifanos-sh/convex-embedded/values";
@@ -23,7 +20,7 @@ import { nativeModule } from "../testkit/native";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
-const devtoolsClosure = declarationClosure("devtools/index.d.mts");
+const devtoolsClosure = declarationClosure("devtools/testing.d.mts");
 const serverClosure = declarationClosure("server.d.mts");
 
 function text(node: ts.Node): string {
@@ -199,12 +196,6 @@ const modules = {
 };
 
 const add = makeFunctionReference<"mutation", { body: string; title: string }, string>("notes:add");
-const count = makeFunctionReference<"query", Record<string, never>, number>("notes:count");
-const price = makeFunctionReference<
-  "mutation",
-  { amount: bigint; body: string; title: string },
-  string
->("notes:price");
 const typeInto = makeFunctionReference<"mutation", { id: string; text: string }, null>(
   "notes:type",
 );
@@ -224,26 +215,6 @@ async function withClient(run: (client: ConvexEmbeddedClient) => Promise<void>):
     await client.close();
     await rm(root, { force: true, recursive: true });
   }
-}
-
-const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
-
-/**
- * Runs `body` with the process's own `uncaughtException` handling replaced, so a throw the sink
- * raises out of a timer is captured as evidence instead of failing the lane from outside a test.
- */
-async function captureRaised(body: () => Promise<void>): Promise<string[]> {
-  const raised: string[] = [];
-  const installed = process.listeners("uncaughtException");
-  process.removeAllListeners("uncaughtException");
-  process.on("uncaughtException", (error: unknown) => void raised.push(String(error)));
-  try {
-    await body();
-  } finally {
-    process.removeAllListeners("uncaughtException");
-    for (const listener of installed) process.on("uncaughtException", listener);
-  }
-  return raised;
 }
 
 /**
@@ -333,48 +304,6 @@ describe("the tabs that read the device only", () => {
         source.dispose();
       }
     });
-  });
-});
-
-describe("best-effort devtools forwarding", () => {
-  test("a client operation the sink cannot forward still settles", async () => {
-    const installed = globalThis.fetch;
-    globalThis.fetch = (() => Promise.resolve(new Response(null, { status: 204 }))) as typeof fetch;
-    try {
-      await captureRaised(async () => {
-        await withClient(async (client) => {
-          const sink = startEmbeddedDevtoolsSink(client);
-          const id = await client.mutation(price, { amount: 2n, body: "", title: "one" });
-          await wait(300);
-          sink.stop();
-          expect([id.length > 0, await client.query(count, {})]).toEqual([true, 1]);
-        });
-      });
-    } finally {
-      globalThis.fetch = installed;
-    }
-  });
-
-  test("forwarding raises nothing into the application", async () => {
-    const installed = globalThis.fetch;
-    globalThis.fetch = (() => Promise.resolve(new Response(null, { status: 204 }))) as typeof fetch;
-    let raised: string[] = [];
-    try {
-      raised = await captureRaised(async () => {
-        await withClient(async (client) => {
-          const sink = startEmbeddedDevtoolsSink(client);
-          for (let index = 0; index < 3; index += 1) {
-            await client.mutation(price, { amount: 2n, body: "", title: `n${index}` });
-            await wait(200);
-          }
-          await wait(300);
-          sink.stop();
-        });
-      });
-    } finally {
-      globalThis.fetch = installed;
-    }
-    expect(raised).toEqual([]);
   });
 });
 

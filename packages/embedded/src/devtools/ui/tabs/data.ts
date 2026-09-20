@@ -139,7 +139,7 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
     ];
     list.replaceChildren(...items);
     if (tables.length) return;
-    if (snapshot.runtime.status === "loading") {
+    if (snapshot.runtime.status === "pending") {
       list.append(empty("Loading tables..."));
       return;
     }
@@ -174,7 +174,7 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
     main.replaceChildren();
     const snapshot = source.getSnapshot("data");
     if (!state.table) {
-      if (snapshot.runtime.status === "loading") {
+      if (snapshot.runtime.status === "pending") {
         main.append(empty("Loading tables..."));
       } else if (snapshot.runtime.status === "error") {
         main.append(runtimeErrorState(snapshot.runtime.error));

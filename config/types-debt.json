@@ -3,7 +3,7 @@
     "as": 1
   },
   "packages/embedded/src/browser/coordinator/protocol.ts": {
-    "as": 1
+    "as": 2
   },
   "packages/embedded/src/browser/proxy.ts": {
     "as": 1
@@ -193,7 +193,7 @@
     "as": 1
   },
   "packages/embedded/tests/bench/harness/page.ts": {
-    "as": 13
+    "as": 12
   },
   "packages/embedded/tests/bench/harness/scale.ts": {
     "as": 4
@@ -254,9 +254,9 @@
     "as": 2
   },
   "packages/embedded/tests/browser/runtime.ts": {
-    "nonNull": 12,
+    "nonNull": 19,
     "asUnknown": 6,
-    "as": 25
+    "as": 24
   },
   "packages/embedded/tests/browser/stress.ts": {
     "nonNull": 10
@@ -329,7 +329,8 @@
     "as": 3
   },
   "packages/embedded/tests/runtime/connect.ts": {
-    "as": 2
+    "asUnknown": 2,
+    "as": 5
   },
   "packages/embedded/tests/runtime/embedded.ts": {
     "as": 3
@@ -400,7 +401,7 @@
     "nonNull": 3,
     "asNever": 1,
     "asUnknown": 2,
-    "as": 7
+    "as": 5
   },
   "packages/embedded/tests/testkit/browser/context.ts": {
     "as": 2
@@ -410,7 +411,7 @@
   },
   "packages/embedded/tests/testkit/browser/hostedPage.ts": {
     "nonNull": 1,
-    "as": 21
+    "as": 20
   },
   "packages/embedded/tests/testkit/browser/page.ts": {
     "as": 3
@@ -510,11 +511,6 @@
   "packages/embedded/tests/unit/devtools-mount.ts": {
     "nonNull": 7
   },
-  "packages/embedded/tests/unit/devtools-performance.ts": {
-    "nonNull": 3,
-    "asUnknown": 3,
-    "as": 6
-  },
   "packages/embedded/tests/unit/disclosure.ts": {
     "as": 1
   },
@@ -605,6 +601,7 @@
     "as": 1
   },
   "packages/embedded/tests/unit/proxy.ts": {
+    "nonNull": 1,
     "asUnknown": 1,
     "as": 5
   },

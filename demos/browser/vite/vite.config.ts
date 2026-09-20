@@ -5,7 +5,6 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
-import { embeddedDevtools } from "@estifanos-sh/convex-embedded/devtools/vite";
 import schema from "../../../convex/schema";
 import { requireDeploymentUrl } from "../../../config/deployment";
 
@@ -142,7 +141,6 @@ export default defineConfig(async () => {
       exclude: [
         "@estifanos-sh/convex-embedded/browser",
         "@estifanos-sh/convex-embedded/devtools",
-        "@estifanos-sh/convex-embedded/devtools/vite",
         "@estifanos-sh/convex-embedded/vite",
       ],
     },
@@ -169,7 +167,6 @@ export default defineConfig(async () => {
         local: localDir,
         schema,
       }),
-      embeddedDevtools(),
       preloadRuntimeAssets(),
       precompressAssets(),
     ],

@@ -4,7 +4,6 @@ import { convexDeployment } from "./environment.js";
 const packageRootUrl = new URL("../../", import.meta.url);
 export const packageRoot = fileURLToPath(packageRootUrl);
 export const browserDistPath = fileURLToPath(new URL("./dist/browser.mjs", packageRootUrl));
-export const devtoolsDistPath = fileURLToPath(new URL("./dist/devtools/index.mjs", packageRootUrl));
 /** Internal browser-harness seam; intentionally not a package export. */
 export const devtoolsTestingDistPath = fileURLToPath(
   new URL("./dist/devtools/testing.mjs", packageRootUrl),

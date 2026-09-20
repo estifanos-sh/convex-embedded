@@ -74,12 +74,6 @@ const ENTRYPOINTS = {
       "declare function mountEmbeddedDevtools(client: EmbeddedClient, options?: MountEmbeddedDevtoolsOptions): MountedEmbeddedDevtools;",
     ],
   },
-  "devtools/vite": {
-    class: "experimental devtools",
-    signatures: [
-      "declare function embeddedDevtools(config?: EmbeddedDevtoolsSinkFileOptions & TanStackDevtoolsViteConfig): EmbeddedDevtoolsVitePlugins;",
-    ],
-  },
   node: {
     class: "stable app API",
     signatures: [
@@ -297,11 +291,7 @@ describe("package entrypoint contract", () => {
 
   test("Node-safe tooling entries are safe to import", async () => {
     for (const entry of ENTRIES) {
-      if (
-        !["bundler", "devtools", "devtools/vite", "local", "metro", "unplugin", "vite"].includes(
-          entry.name,
-        )
-      ) {
+      if (!["bundler", "devtools", "local", "metro", "unplugin", "vite"].includes(entry.name)) {
         continue;
       }
       await import(entry.specifier);

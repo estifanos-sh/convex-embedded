@@ -3,42 +3,25 @@
 import { TanStackDevtoolsCore } from "@tanstack/devtools";
 import type { EmbeddedClient } from "./runtime/client";
 import { createEmbeddedDevtoolsSource } from "./devtools/core/source";
-import { startEmbeddedDevtoolsSink } from "./devtools/sink";
 import { createEmbeddedDevtoolsPanel } from "./devtools/mount";
 import type { MountEmbeddedDevtoolsOptions, MountedEmbeddedDevtools } from "./devtools/types";
 
-export { createEmbeddedDevtoolsSource } from "./devtools/core/source";
-export {
-  EMBEDDED_DEVTOOLS_SINK_PATH,
-  startEmbeddedDevtoolsSink,
-  type EmbeddedDevtoolsSinkOptions,
-  type StartedEmbeddedDevtoolsSink,
-} from "./devtools/sink";
-export type {
-  EmbeddedDevtoolsPerformance,
-  EmbeddedDevtoolsPerformanceBucket,
-  EmbeddedDevtoolsSource,
-  MountEmbeddedDevtoolsOptions,
-  MountedEmbeddedDevtools,
-} from "./devtools/types";
+export type { MountEmbeddedDevtoolsOptions, MountedEmbeddedDevtools } from "./devtools/types";
 
 /**
  * Mounts the browser-only embedded devtools panel for an open client.
  *
- * @param client The open client inspected by the panel.
- * @param options Panel placement, source ownership, and diagnostic forwarding configuration.
- * @returns A handle that removes the panel. It disposes an internally created source and sink;
- * caller-supplied sources remain caller-owned.
+ * @param client The open client whose trace and connection state the panel shows.
+ * @param options Panel placement.
+ * @returns A handle that removes the panel and its subscriptions.
  * @throws When called outside a DOM-capable browser environment.
  */
 export function mountEmbeddedDevtools(
   client: EmbeddedClient,
   options: MountEmbeddedDevtoolsOptions = {},
 ): MountedEmbeddedDevtools {
-  const panel = createEmbeddedDevtoolsPanel(options, {
+  const panel = createEmbeddedDevtoolsPanel({
     createSource: () => createEmbeddedDevtoolsSource(client),
-    startSink: () =>
-      startEmbeddedDevtoolsSink(client, options.sink === false ? undefined : options.sink),
     loadApp: async () => {
       const { mountEmbeddedDevtoolsApp } = await import("./devtools/ui/app");
       return mountEmbeddedDevtoolsApp;

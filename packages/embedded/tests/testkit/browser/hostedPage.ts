@@ -1,5 +1,5 @@
 import { getTimerTime } from "../../../src/lib/time.js";
-import { devtoolsDistPath, devtoolsTestingDistPath } from "../../config/paths.js";
+import { devtoolsTestingDistPath } from "../../config/paths.js";
 
 type HostedBodyContainer = { id: unknown; kind: "text" };
 
@@ -174,7 +174,6 @@ export async function installHostedDevicePage(
   await page.evaluate(
     async ({
       browserUrl,
-      devtoolsUrl,
       devtoolsTestUrl,
       device,
       initialWatch,
@@ -184,18 +183,16 @@ export async function installHostedDevicePage(
       storageId,
     }) => {
       localStorage.setItem("convex-embedded.storageId", storageId);
-      const [{ ConvexEmbeddedClient }, devtoolsModule, devtoolsTestModule] = await Promise.all([
+      const [{ ConvexEmbeddedClient }, devtoolsTestModule] = await Promise.all([
         import(browserUrl),
-        import(devtoolsUrl),
         import(devtoolsTestUrl),
       ]);
       type BrowserClient = {
         close(): Promise<void>;
-        connection: {
-          get(): {
-            local: { error?: { message: string }; status: string };
-            replication: { error?: { message: string }; status: string; sync?: string };
-          };
+        trace: { subscribe(listener: (span: unknown) => void): () => void };
+        connectionState(): {
+          local: { error?: { message: string }; status: string };
+          replication: { error?: { message: string }; status: string; sync?: string };
         };
         open(): Promise<void>;
         mutation(name: string, args: Record<string, unknown>): Promise<unknown>;
@@ -205,7 +202,7 @@ export async function installHostedDevicePage(
           capability: string;
         }): Promise<HostedBodyField>;
         query(name: string, args: Record<string, unknown>): Promise<unknown>;
-        watch(
+        watchQuery(
           name: string,
           args: Record<string, unknown>,
         ): {
@@ -238,19 +235,10 @@ export async function installHostedDevicePage(
         }>;
       };
       const createDevtoolsSource = (
-        devtoolsModule as {
+        devtoolsTestModule as {
           createEmbeddedDevtoolsSource(this: void, client: BrowserClient): TestDevtoolsSource;
         }
       ).createEmbeddedDevtoolsSource;
-      const subscribeToDevtoolsDiagnostics = (
-        devtoolsTestModule as {
-          subscribeToDevtoolsDiagnostics(
-            this: void,
-            client: BrowserClient,
-            listener: (event: unknown) => void,
-          ): () => void;
-        }
-      ).subscribeToDevtoolsDiagnostics;
       let client: BrowserClient | undefined;
       let devtools: TestDevtoolsSource | undefined;
       const bodyFields = new Map<string, HostedBodyField>();
@@ -311,8 +299,8 @@ export async function installHostedDevicePage(
         // 128-field materialization bound at 65 rows. `prefix` holds the scope inside the run.
         const watch =
           watchTarget.kind === "document"
-            ? client.watch("documents:read", { id: watchTarget.id })
-            : client.watch("documents:read", { limit: queryLimit, prefix: runId });
+            ? client.watchQuery("documents:read", { id: watchTarget.id })
+            : client.watchQuery("documents:read", { limit: queryLimit, prefix: runId });
         stopWatch = watch.onUpdate(
           () => {
             try {
@@ -577,7 +565,7 @@ export async function installHostedDevicePage(
         ) as BrowserClient;
         client = created;
         devtools = createDevtoolsSource(created);
-        stopEvents = subscribeToDevtoolsDiagnostics(created, (event) => {
+        stopEvents = created.trace.subscribe((event) => {
           const summary = summarizeEvent(event);
           pushEvent(summary);
         });
@@ -586,7 +574,7 @@ export async function installHostedDevicePage(
       };
       const state: HostedDeviceState = {
         connectionState: () => {
-          const connection = currentClient().connection.get();
+          const connection = currentClient().connectionState();
           const remote =
             connection.replication.status === "online"
               ? connection.replication.sync === "idle"
@@ -731,7 +719,6 @@ export async function installHostedDevicePage(
     {
       ...options,
       browserUrl,
-      devtoolsUrl: `/@fs${devtoolsDistPath}?hosted=${getTimerTime()}`,
       devtoolsTestUrl: `/@fs${devtoolsTestingDistPath}?hosted=${getTimerTime()}`,
     },
   );

@@ -1,5 +1,5 @@
 import { getTimerTime } from "../../../src/lib/time.js";
-import { devtoolsDistPath, devtoolsTestingDistPath } from "../../config/paths.js";
+import { devtoolsTestingDistPath } from "../../config/paths.js";
 import type {
   BrowserLatencyBenchResult,
   BrowserLatencyBenchSample,
@@ -156,12 +156,11 @@ export async function installBrowserBenchPage(
     `${url}?bench=${encodeURIComponent(`${role}-${getTimerTime()}-${Math.random()}`)}`,
   );
   await page.evaluate(
-    async ({ browserUrl, devtoolsTestUrl, devtoolsUrl, queryLimit, role, scenario, storageId }) => {
+    async ({ browserUrl, devtoolsTestUrl, queryLimit, role, scenario, storageId }) => {
       localStorage.setItem("convex-embedded.storageId", storageId);
       const devtoolsEnabled = scenario.devtoolsOpen && role === "primary";
-      const [{ ConvexEmbeddedClient }, devtoolsModule, devtoolsTestModule] = await Promise.all([
+      const [{ ConvexEmbeddedClient }, devtoolsTestModule] = await Promise.all([
         import(browserUrl),
-        devtoolsEnabled ? import(devtoolsUrl) : Promise.resolve(undefined),
         devtoolsEnabled ? import(devtoolsTestUrl) : Promise.resolve(undefined),
       ]);
       const client = new ConvexEmbeddedClient();
@@ -196,23 +195,14 @@ export async function installBrowserBenchPage(
       let mounted: { unmount?: () => void } | undefined;
       if (devtoolsEnabled) {
         try {
-          if (!devtoolsModule || !devtoolsTestModule)
+          if (!devtoolsTestModule)
             throw new Error("The devtools diagnostic scenario did not load its source.");
           const source = (
-            devtoolsModule as {
+            devtoolsTestModule as {
               createEmbeddedDevtoolsSource(this: void, client: unknown): { dispose(): void };
             }
           ).createEmbeddedDevtoolsSource(client);
-          const subscribeToDevtoolsDiagnostics = (
-            devtoolsTestModule as {
-              subscribeToDevtoolsDiagnostics(
-                this: void,
-                client: unknown,
-                listener: (event: unknown) => void,
-              ): () => void;
-            }
-          ).subscribeToDevtoolsDiagnostics;
-          const stopEvents = subscribeToDevtoolsDiagnostics(client, (event) => {
+          const stopEvents = client.trace.subscribe((event: unknown) => {
             const operation = event as {
               at?: number;
               durationMs?: number;
@@ -482,7 +472,6 @@ export async function installBrowserBenchPage(
     },
     {
       browserUrl,
-      devtoolsUrl: `/@fs${devtoolsDistPath}?bench=${getTimerTime()}`,
       devtoolsTestUrl: `/@fs${devtoolsTestingDistPath}?bench=${getTimerTime()}`,
       queryLimit,
       role,

@@ -1,20 +1,17 @@
 import type { TanStackDevtoolsPlugin, TanStackDevtoolsPluginProps } from "@tanstack/devtools";
-import type { EmbeddedDevtoolsSource, MountEmbeddedDevtoolsOptions } from "./types";
-import type { StartedEmbeddedDevtoolsSink } from "./sink";
+import type { EmbeddedDevtoolsSource } from "./core/types";
 
 export interface EmbeddedDevtoolsPanelDependencies {
   createSource(): EmbeddedDevtoolsSource;
-  startSink(): StartedEmbeddedDevtoolsSink;
   loadApp(): Promise<(host: HTMLElement, source: EmbeddedDevtoolsSource) => () => void>;
 }
 
-export function createEmbeddedDevtoolsPanel(
-  options: MountEmbeddedDevtoolsOptions,
-  dependencies: EmbeddedDevtoolsPanelDependencies,
-): { plugin: TanStackDevtoolsPlugin; dispose(): void } {
-  const ownsSource = options.source === undefined;
-  let source = options.source;
-  let sink: StartedEmbeddedDevtoolsSink | undefined;
+/** The source lives only while the panel is open; closing it drops every subscription. */
+export function createEmbeddedDevtoolsPanel(dependencies: EmbeddedDevtoolsPanelDependencies): {
+  plugin: TanStackDevtoolsPlugin;
+  dispose(): void;
+} {
+  let source: EmbeddedDevtoolsSource | undefined;
   let appCleanup: (() => void) | undefined;
   let pendingMountToken: number | undefined;
   let currentHost: HTMLElement | undefined;
@@ -26,37 +23,26 @@ export function createEmbeddedDevtoolsPanel(
     pendingMountToken = undefined;
     const cleanup = appCleanup;
     appCleanup = undefined;
-    const activeSink = sink;
-    sink = undefined;
-    const ownedSource = ownsSource ? source : undefined;
-    if (ownsSource) source = undefined;
+    const owned = source;
+    source = undefined;
     currentHost = undefined;
-
-    let firstError: unknown;
-    let hasError = false;
+    let failure: unknown;
+    let failed = false;
     try {
       cleanup?.();
     } catch (error) {
-      firstError = error;
-      hasError = true;
+      failure = error;
+      failed = true;
     }
     try {
-      activeSink?.stop();
+      owned?.dispose();
     } catch (error) {
-      if (!hasError) {
-        firstError = error;
-        hasError = true;
+      if (!failed) {
+        failure = error;
+        failed = true;
       }
     }
-    try {
-      ownedSource?.dispose();
-    } catch (error) {
-      if (!hasError) {
-        firstError = error;
-        hasError = true;
-      }
-    }
-    if (hasError) throw firstError;
+    if (failed) throw failure;
   };
 
   const render = (host: HTMLElement, props: TanStackDevtoolsPluginProps): void => {
@@ -71,8 +57,7 @@ export function createEmbeddedDevtoolsPanel(
       appCleanup?.();
       appCleanup = undefined;
     }
-    if (source === undefined) source = dependencies.createSource();
-    if (sink === undefined && options.sink !== false) sink = dependencies.startSink();
+    source ??= dependencies.createSource();
     if (appCleanup !== undefined) return;
     if (pendingMountToken === token) return;
 

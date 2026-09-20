@@ -18,7 +18,6 @@
     "packages/embedded/src/component/schema.ts",
     "packages/embedded/src/devtools.ts",
     "packages/embedded/src/devtools/testing.ts",
-    "packages/embedded/src/devtools/vite.ts",
     "packages/embedded/src/storage/binding.ts",
     "packages/embedded/src/node.ts",
     "packages/embedded/src/bun.ts",

@@ -167,23 +167,11 @@ const SURFACES = {
   "values.d.mts": ["EmbeddedValue", "e"],
   "text.d.mts": ["TextFieldOptions", "TextFieldWriter", "createTextField"],
   "devtools/index.d.mts": [
-    "EMBEDDED_DEVTOOLS_SINK_PATH",
     "MountEmbeddedDevtoolsOptions",
     "MountedEmbeddedDevtools",
-    "EmbeddedDevtoolsSource",
-    "EmbeddedDevtoolsSinkOptions",
-    "StartedEmbeddedDevtoolsSink",
-    "createEmbeddedDevtoolsSource",
-    "startEmbeddedDevtoolsSink",
     "mountEmbeddedDevtools",
   ],
-  "devtools/testing.d.mts": ["subscribeToDevtoolsDiagnostics"],
-  "devtools/vite.d.mts": [
-    "EmbeddedDevtoolsVitePlugin",
-    "EmbeddedDevtoolsVitePlugins",
-    "EmbeddedDevtoolsSinkFileOptions",
-    "embeddedDevtools",
-  ],
+  "devtools/testing.d.mts": ["EmbeddedDevtoolsSource", "createEmbeddedDevtoolsSource"],
   "bundler.d.mts": [
     "EmbeddedBundleInput",
     "GenerateEmbeddedResult",
@@ -228,14 +216,6 @@ const SEMANTIC_SURFACES = {
   },
   "vite.d.mts": {
     convexEmbedded: ["@param", "@returns", "@remarks"],
-  },
-  "devtools/testing.d.mts": {
-    subscribeToDevtoolsDiagnostics: ["@param", "@returns", "@remarks"],
-  },
-  "devtools/vite.d.mts": {
-    EmbeddedDevtoolsVitePlugin: ["@remarks"],
-    EmbeddedDevtoolsSinkFileOptions: ["@remarks"],
-    embeddedDevtools: ["@param", "@returns", "@remarks"],
   },
   "metro.d.mts": {
     ConvexEmbeddedMetroOptions: ["@remarks"],
@@ -308,13 +288,7 @@ const SEMANTIC_SURFACES = {
     createTextField: ["@typeParam", "@param", "@returns"],
   },
   "devtools/index.d.mts": {
-    MountEmbeddedDevtoolsOptions: ["@remarks"],
     MountedEmbeddedDevtools: ["@remarks"],
-    EmbeddedDevtoolsSource: ["@remarks"],
-    EmbeddedDevtoolsSinkOptions: ["@remarks"],
-    StartedEmbeddedDevtoolsSink: ["@remarks"],
-    createEmbeddedDevtoolsSource: ["@param", "@returns"],
-    startEmbeddedDevtoolsSink: ["@param", "@returns", "@remarks"],
     mountEmbeddedDevtools: ["@param", "@returns", "@throws"],
   },
 } as const;
@@ -423,23 +397,11 @@ const ENTRYPOINT_EXPORTS = {
   "values.d.mts": ["EmbeddedValue", "e"],
   "text.d.mts": ["TextFieldOptions", "TextFieldWriter", "createTextField"],
   "devtools/index.d.mts": [
-    "EMBEDDED_DEVTOOLS_SINK_PATH",
     "MountEmbeddedDevtoolsOptions",
     "MountedEmbeddedDevtools",
-    "EmbeddedDevtoolsSource",
-    "EmbeddedDevtoolsSinkOptions",
-    "StartedEmbeddedDevtoolsSink",
-    "createEmbeddedDevtoolsSource",
-    "startEmbeddedDevtoolsSink",
     "mountEmbeddedDevtools",
   ],
-  "devtools/testing.d.mts": ["subscribeToDevtoolsDiagnostics"],
-  "devtools/vite.d.mts": [
-    "EmbeddedDevtoolsVitePlugin",
-    "EmbeddedDevtoolsVitePlugins",
-    "EmbeddedDevtoolsSinkFileOptions",
-    "embeddedDevtools",
-  ],
+  "devtools/testing.d.mts": ["EmbeddedDevtoolsSource", "createEmbeddedDevtoolsSource"],
   "bundler.d.mts": [
     "EmbeddedBundleInput",
     "GenerateEmbeddedResult",

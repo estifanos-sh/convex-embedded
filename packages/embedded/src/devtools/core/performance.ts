@@ -1,13 +1,12 @@
-import type { EmbeddedOperationEvent, EmbeddedRemoteEvent } from "../../runtime/events";
+import type { Span } from "../../runtime/trace";
+import { count, tick } from "./replication";
 
 export interface EmbeddedDevtoolsPerformanceBucket {
   startedAt: number;
   wakeRequests: number;
-  localProgressWakeRequests: number;
   ticks: number;
   transportOnlyTicks: number;
   errors: number;
-  offline: number;
   queueDepthLast: number;
   queueDepthMax: number;
   queueDepthSum: number;
@@ -28,44 +27,38 @@ type Bucket = EmbeddedDevtoolsPerformanceBucket;
 const WINDOW_MS = 60_000;
 const MAX_BUCKETS = 3;
 
+/** Sixty-second buckets of closed `remote.tick` and `client.mutation` spans. */
 export class PerformanceWindow {
   private buckets: Bucket[] = [];
   private view: EmbeddedDevtoolsPerformance = emptyPerformance();
 
-  record(event: EmbeddedRemoteEvent | EmbeddedOperationEvent, at: number): void {
+  record(span: Span, at: number): void {
+    if (span.end === undefined || !(tick(span) || span.name === "client.mutation")) return;
     const startedAt = bucketStart(at);
     this.rotateTo(startedAt);
     const bucket = this.buckets.find((candidate) => candidate.startedAt === startedAt);
     if (bucket === undefined) return;
-    if (event.type === "remote") {
-      bucket.wakeRequests += event.wakeCount ?? 0;
-      bucket.localProgressWakeRequests += event.localProgressWakeCount ?? 0;
-      if (event.tick !== undefined) {
-        bucket.ticks++;
-        const pending = event.tick.pending;
-        if (pending !== undefined) {
-          const depth =
-            pending.inflight +
-            pending.mutations +
-            pending.scope +
-            pending.settlements +
-            pending.uploads;
-          bucket.queueDepthLast = depth;
-          bucket.queueDepthMax = Math.max(bucket.queueDepthMax, depth);
-          bucket.queueDepthSum += depth;
-        }
-        if (!hasApplicationProgress(event.tick)) bucket.transportOnlyTicks++;
-      }
-      if (event.status === "error" || event.error !== undefined) bucket.errors++;
-      if (event.status === "offline") bucket.offline++;
-    } else if (event.phase === "finish" && event.kind === "mutation") {
+    if (tick(span)) {
+      const attributes = span.attributes;
+      bucket.wakeRequests += count(attributes, "wake_count");
+      bucket.ticks++;
+      const depth =
+        count(attributes, "pending.inflight") +
+        count(attributes, "pending.mutations") +
+        count(attributes, "pending.scope") +
+        count(attributes, "pending.settlements") +
+        count(attributes, "pending.uploads");
+      bucket.queueDepthLast = depth;
+      bucket.queueDepthMax = Math.max(bucket.queueDepthMax, depth);
+      bucket.queueDepthSum += depth;
+      if (!progress(span)) bucket.transportOnlyTicks++;
+      if (span.error !== undefined) bucket.errors++;
+    } else {
       bucket.mutationCount++;
-      if (event.status === "error" || event.error !== undefined) bucket.mutationErrors++;
-      const duration = event.durationMs;
-      if (duration !== undefined && Number.isFinite(duration) && duration >= 0) {
-        bucket.mutationDurationSumMs += duration;
-        bucket.mutationDurationMaxMs = Math.max(bucket.mutationDurationMaxMs, duration);
-      }
+      if (span.error !== undefined) bucket.mutationErrors++;
+      const duration = span.end - span.start;
+      bucket.mutationDurationSumMs += duration;
+      bucket.mutationDurationMaxMs = Math.max(bucket.mutationDurationMaxMs, duration);
     }
     this.view = emptyPerformance();
   }
@@ -128,14 +121,14 @@ export class PerformanceWindow {
   }
 }
 
-export function hasApplicationProgress(tick: NonNullable<EmbeddedRemoteEvent["tick"]>): boolean {
+/** Sent and received bytes are transport, not progress; only applied state counts. */
+export function progress(span: Span): boolean {
   return (
-    (tick.pullSnapshots ?? 0) > 0 ||
-    (tick.pullChangesApplied ?? 0) > 0 ||
-    tick.rowsApplied > 0 ||
-    tick.pushAccepted > 0 ||
-    (tick.changedResults?.length ?? 0) > 0 ||
-    tick.retainedRevisions > 0
+    count(span.attributes, "pull.snapshots") > 0 ||
+    count(span.attributes, "pull.changes") > 0 ||
+    count(span.attributes, "rows_applied") > 0 ||
+    count(span.attributes, "push.accepted") > 0 ||
+    span.events.some((event) => event.name === "conflict")
   );
 }
 
@@ -151,11 +144,9 @@ function emptyBucket(startedAt: number): Bucket {
   return {
     startedAt,
     wakeRequests: 0,
-    localProgressWakeRequests: 0,
     ticks: 0,
     transportOnlyTicks: 0,
     errors: 0,
-    offline: 0,
     queueDepthLast: 0,
     queueDepthMax: 0,
     queueDepthSum: 0,

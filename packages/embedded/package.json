@@ -61,8 +61,6 @@
     "dist/devtools/index.mjs",
     "dist/devtools/testing.d.mts",
     "dist/devtools/testing.mjs",
-    "dist/devtools/vite.d.mts",
-    "dist/devtools/vite.mjs",
     "dist/expo/index.d.mts",
     "dist/expo/index.mjs",
     "dist/internal/candidate.d.mts",
@@ -140,10 +138,6 @@
     "./devtools": {
       "types": "./dist/devtools/index.d.mts",
       "import": "./dist/devtools/index.mjs"
-    },
-    "./devtools/vite": {
-      "types": "./dist/devtools/vite.d.mts",
-      "import": "./dist/devtools/vite.mjs"
     },
     "./node": {
       "types": "./dist/node.d.mts",
@@ -310,7 +304,6 @@
     "@codemirror/lang-json": "catalog:",
     "@codemirror/lint": "catalog:",
     "@tanstack/devtools": "catalog:",
-    "@tanstack/devtools-vite": "catalog:",
     "codemirror": "catalog:",
     "solid-js": "catalog:"
   },

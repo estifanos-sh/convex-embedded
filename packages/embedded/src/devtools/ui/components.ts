@@ -1,9 +1,8 @@
 /// <reference lib="dom" />
 
-import type { EmbeddedDevtoolsOperation } from "../core/types";
 import { badge, button } from "./dom";
 
-export function statusBadge(status: EmbeddedDevtoolsOperation["status"]): HTMLElement {
+export function statusBadge(status: "error" | "pending" | "success"): HTMLElement {
   if (status === "success") return badge("success", "success");
   if (status === "error") return badge("error", "error");
   return badge("pending", "pending");

@@ -31,7 +31,7 @@ const COMPONENT_RUNTIME_MODULES = [
 const COMPONENT_RUNTIME_DIRECTORIES = ["_generated", "merge"];
 const AUXILIARY_RUNTIME_MODULES = {
   bun: ["native.d.mts", "native.mjs"],
-  devtools: ["index.d.mts", "index.mjs", "testing.d.mts", "testing.mjs", "vite.d.mts", "vite.mjs"],
+  devtools: ["index.d.mts", "index.mjs", "testing.d.mts", "testing.mjs"],
   expo: ["index.d.mts", "index.mjs"],
 } as const;
 

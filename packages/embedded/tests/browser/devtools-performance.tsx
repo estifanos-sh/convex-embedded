@@ -18,7 +18,7 @@ test("replication performance cards react to a new source snapshot", async () =>
   document.body.append(root);
   const dispose = render(() => <ReplicationTab source={source} />, root);
   try {
-    expect(root.textContent).not.toContain("Wake requests (count / local count)");
+    expect(root.textContent).not.toContain("Wake requests");
     snapshot = {
       ...snapshot,
       performance: {
@@ -28,11 +28,9 @@ test("replication performance cards react to a new source snapshot", async () =>
           {
             startedAt: 0,
             wakeRequests: 9,
-            localProgressWakeRequests: 3,
             ticks: 4,
             transportOnlyTicks: 1,
             errors: 0,
-            offline: 0,
             queueDepthLast: 2,
             queueDepthMax: 5,
             queueDepthSum: 7,
@@ -46,8 +44,9 @@ test("replication performance cards react to a new source snapshot", async () =>
     };
     for (const listener of listeners) listener();
     await new Promise<void>((resolve) => queueMicrotask(resolve));
-    expect(root.textContent).toContain("Wake requests (count / local count)");
-    expect(root.textContent).toContain("9 / 3");
+    expect(root.textContent).toContain("Wake requests");
+    expect(root.textContent).toContain("Remote ticks (count / transport-only count)");
+    expect(root.textContent).toContain("4 / 1");
   } finally {
     dispose();
     root.remove();

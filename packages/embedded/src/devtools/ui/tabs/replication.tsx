@@ -9,6 +9,8 @@ import type {
   EmbeddedDevtoolsReplicationTotals,
   EmbeddedDevtoolsSource,
 } from "../../core/types";
+import { conflicts, count, tick, type EmbeddedDevtoolsConflict } from "../../core/replication";
+import type { Span } from "../../../runtime/trace";
 import { copyButton } from "../components";
 import { badge, time } from "../dom";
 import { jsonViewer } from "../json";
@@ -24,8 +26,8 @@ export function ReplicationTab(props: { source: EmbeddedDevtoolsSource }) {
   const replication = createMemo(() => snapshot().replication);
   const events = createMemo(() => {
     const all = replication().events;
-    if (filter() === "ticks") return all.filter((event) => event.tick !== undefined);
-    if (filter() === "errors") return all.filter((event) => troubled(event));
+    if (filter() === "ticks") return all.filter((event) => tick(event.span));
+    if (filter() === "errors") return all.filter((event) => troubled(event.span));
     return all;
   });
   const event = createMemo(() => events().find((entry) => entry.ordinal === selected()));
@@ -48,13 +50,17 @@ export function ReplicationTab(props: { source: EmbeddedDevtoolsSource }) {
                 type="button"
                 onClick={() => setFilter(item)}
               >
-                {item} {count(item, replication().events)}
+                {item} {counted(item, replication().events)}
               </button>
             )}
           </For>
         </div>
         <div class="ce-toolbar-spacer" />
         <span class="ce-status">
+          {badge(
+            snapshot().connection.replication.status,
+            connectionTone(snapshot().connection.replication.status),
+          )}{" "}
           {replication().totals.ticks} tick{replication().totals.ticks === 1 ? "" : "s"} retained
         </span>
       </div>
@@ -72,7 +78,7 @@ export function ReplicationTab(props: { source: EmbeddedDevtoolsSource }) {
               when={events().length > 0}
               fallback={
                 <div class="ce-empty-state">
-                  No remote replication events yet. Replication may be disabled for this client.
+                  No remote replication spans yet. Replication may be disabled for this client.
                 </div>
               }
             >
@@ -82,7 +88,7 @@ export function ReplicationTab(props: { source: EmbeddedDevtoolsSource }) {
           <Show when={event()}>
             {(entry) => (
               <aside class="ce-admin-detail">
-                <EventDetail event={entry()} />
+                <EventDetail span={entry().span} />
               </aside>
             )}
           </Show>
@@ -96,22 +102,21 @@ export function ReplicationTab(props: { source: EmbeddedDevtoolsSource }) {
 }
 
 /** A tick that carried no progress and no failure is noise; both halves of trouble count here. */
-function troubled(event: EmbeddedDevtoolsReplicationEvent): boolean {
-  if (event.status === "error" || event.error !== undefined) return true;
-  const tick = event.tick;
-  if (!tick) return false;
+function troubled(span: Span): boolean {
+  if (span.error !== undefined) return true;
+  if (!tick(span)) return false;
   return (
-    tick.pushFailed > 0 ||
-    tick.pushConflicts > 0 ||
-    tick.pushRebases > 0 ||
-    tick.retainedRevisions > 0 ||
-    (tick.pullDiagnostics ?? 0) > 0
+    count(span.attributes, "push.failed") > 0 ||
+    count(span.attributes, "push.conflicts") > 0 ||
+    count(span.attributes, "push.rebases") > 0 ||
+    count(span.attributes, "pull.diagnostics") > 0 ||
+    conflicts(span).length > 0
   );
 }
 
-function count(filter: Filter, events: readonly EmbeddedDevtoolsReplicationEvent[]): number {
-  if (filter === "ticks") return events.filter((event) => event.tick !== undefined).length;
-  if (filter === "errors") return events.filter((event) => troubled(event)).length;
+function counted(filter: Filter, events: readonly EmbeddedDevtoolsReplicationEvent[]): number {
+  if (filter === "ticks") return events.filter((event) => tick(event.span)).length;
+  if (filter === "errors") return events.filter((event) => troubled(event.span)).length;
   return events.length;
 }
 
@@ -128,29 +133,27 @@ function Alert(props: { alert: EmbeddedDevtoolsReplicationAlert }) {
 }
 
 const counters: Array<[label: string, key: keyof EmbeddedDevtoolsReplicationTotals]> = [
-  ["Push attempted", "pushAttempted"],
-  ["Push accepted", "pushAccepted"],
-  ["Push failed", "pushFailed"],
-  ["Push rebases", "pushRebases"],
-  ["Push conflicts", "pushConflicts"],
-  ["Pushed", "pushed"],
-  ["Pull attempted", "pullAttempted"],
-  ["Pull applied", "pullChangesApplied"],
-  ["Pull snapshots", "pullSnapshots"],
-  ["Rows applied", "rowsApplied"],
-  ["Sent", "sent"],
-  ["Received", "received"],
-  ["Store jobs", "storeJobs"],
-  ["Store wait ms", "storeWaitMs"],
-  ["Turn ms", "turnMs"],
-  ["Receive ms", "receiveMs"],
-  ["Settle ms", "settleMs"],
-  ["Dispatch ms", "dispatchMs"],
-  ["Plan ms", "planMs"],
-  ["Page write ms", "pageWriteMs"],
-  ["Hosted wait ms", "hostedWaitMs"],
-  ["Push RTT max ms", "pushHostedMsMax"],
-  ["Retained revisions", "retainedRevisions"],
+  ["Push attempted", "push.attempted"],
+  ["Push accepted", "push.accepted"],
+  ["Push failed", "push.failed"],
+  ["Push rebases", "push.rebases"],
+  ["Push conflicts", "push.conflicts"],
+  ["Pull attempted", "pull.attempted"],
+  ["Pull applied", "pull.changes"],
+  ["Pull snapshots", "pull.snapshots"],
+  ["Rows applied", "rows_applied"],
+  ["Store jobs", "store.jobs"],
+  ["Store writes", "store.writes"],
+  ["Store wait ms", "store.wait_ms"],
+  ["Turn ms", "turn_ms"],
+  ["Receive ms", "receive_ms"],
+  ["Settle ms", "settle_ms"],
+  ["Dispatch ms", "dispatch_ms"],
+  ["Plan ms", "plan_ms"],
+  ["Page write ms", "page_write_ms"],
+  ["Hosted wait ms", "hosted.wait_ms"],
+  ["Push RTT max ms", "hosted.push_ms_max"],
+  ["Retained revisions", "conflicts"],
 ];
 
 function Totals(props: { totals: EmbeddedDevtoolsReplicationTotals }) {
@@ -160,8 +163,8 @@ function Totals(props: { totals: EmbeddedDevtoolsReplicationTotals }) {
         {([label, key]) => (
           <div
             class="ce-metric"
-            data-alarm={key === "retainedRevisions" && props.totals[key] > 0}
-            data-warn={(key === "pushFailed" || key === "pushRebases") && props.totals[key] > 0}
+            data-alarm={key === "conflicts" && props.totals[key] > 0}
+            data-warn={(key === "push.failed" || key === "push.rebases") && props.totals[key] > 0}
           >
             <span>{label}</span>
             <strong>{props.totals[key]}</strong>
@@ -185,12 +188,9 @@ function PerformanceTotals(props: { performance: EmbeddedDevtoolsPerformance }) 
             <span>
               {index() === 0 ? "Current 60-second bucket" : `Previous ${index()} 60-second bucket`}
             </span>
-            <strong>Start: {bucket.startedAt} ms</strong>
+            <strong>Start: {time(bucket.startedAt)}</strong>
           </div>
-          <PerformanceMetric
-            label="Wake requests (count / local count)"
-            value={`${bucket.wakeRequests} / ${bucket.localProgressWakeRequests}`}
-          />
+          <PerformanceMetric label="Wake requests" value={String(bucket.wakeRequests)} />
           <PerformanceMetric
             label="Remote ticks (count / transport-only count)"
             value={`${bucket.ticks} / ${bucket.transportOnlyTicks}`}
@@ -234,7 +234,7 @@ function TickTable(props: {
           <For
             each={[
               "At",
-              "Status",
+              "Span",
               "Push a/acc/fail",
               "Rebase",
               "Conflict",
@@ -252,33 +252,37 @@ function TickTable(props: {
       <tbody>
         <For each={props.events}>
           {(event) => {
-            const tick = event.tick;
-            const pending = tick?.pending;
+            const span = event.span;
+            const a = span.attributes;
+            const ticked = tick(span);
+            const retained = conflicts(span).length;
             return (
               <tr
                 class="ce-row"
                 data-active={event.ordinal === props.selected}
-                data-alarm={(tick?.retainedRevisions ?? 0) > 0}
+                data-alarm={retained > 0}
                 onClick={() => props.onSelect(event.ordinal)}
               >
-                <td>{time(event.at)}</td>
-                <td>{badge(event.status, tone(event))}</td>
+                <td>{time(span.start)}</td>
+                <td>{badge(span.name.slice("remote.".length), tone(span))}</td>
                 <td>
-                  {tick ? `${tick.pushAttempted}/${tick.pushAccepted}/${tick.pushFailed}` : ""}
+                  {ticked
+                    ? `${count(a, "push.attempted")}/${count(a, "push.accepted")}/${count(a, "push.failed")}`
+                    : ""}
                 </td>
-                <td>{cell(tick?.pushRebases)}</td>
-                <td>{cell(tick?.pushConflicts)}</td>
-                <td class={(tick?.retainedRevisions ?? 0) > 0 ? "ce-cell-alarm" : ""}>
-                  {cell(tick?.retainedRevisions)}
+                <td>{cell(ticked, count(a, "push.rebases"))}</td>
+                <td>{cell(ticked, count(a, "push.conflicts"))}</td>
+                <td class={retained > 0 ? "ce-cell-alarm" : ""}>{cell(ticked, retained)}</td>
+                <td>
+                  {ticked ? `${count(a, "pull.attempted")}/${count(a, "pull.snapshots")}` : ""}
                 </td>
-                <td>{tick ? `${tick.pullAttempted}/${tick.pullSnapshots ?? 0}` : ""}</td>
-                <td>{cell(tick?.rowsApplied)}</td>
-                <td class={(pending?.mutations ?? 0) > 0 ? "ce-cell-warn" : ""}>
-                  {pending ? `${pending.mutations}/${pending.inflight}/${pending.uploads}` : ""}
+                <td>{cell(ticked, count(a, "rows_applied"))}</td>
+                <td class={count(a, "pending.mutations") > 0 ? "ce-cell-warn" : ""}>
+                  {ticked
+                    ? `${count(a, "pending.mutations")}/${count(a, "pending.inflight")}/${count(a, "pending.uploads")}`
+                    : ""}
                 </td>
-                <td class={event.error || tick?.pushError ? "ce-cell-alarm" : "ce-cell-dim"}>
-                  {event.error ?? tick?.pushError ?? tick?.pullError ?? ""}
-                </td>
+                <td class={span.error ? "ce-cell-alarm" : "ce-cell-dim"}>{span.error ?? ""}</td>
               </tr>
             );
           }}
@@ -288,43 +292,41 @@ function TickTable(props: {
   );
 }
 
-/** A zero is meaningful telemetry here; render it rather than blanking the cell. */
-function cell(value: number | undefined): string {
-  return value === undefined ? "" : String(value);
+/** A zero is meaningful telemetry on a tick; render it rather than blanking the cell. */
+function cell(ticked: boolean, value: number): string {
+  return ticked ? String(value) : "";
 }
 
-function tone(event: EmbeddedDevtoolsReplicationEvent): string {
-  if (event.status === "error") return "error";
-  if (event.status === "idle" || event.status === "connected") return "success";
-  if (event.status === "offline" || event.status === "closed") return "neutral";
+function tone(span: Span): string {
+  if (span.error !== undefined) return "error";
+  if (span.end === undefined) return "pending";
+  return span.name === "remote.retry" ? "neutral" : "success";
+}
+
+function connectionTone(status: string): string {
+  if (status === "online") return "success";
+  if (status === "error") return "error";
+  if (status === "offline" || status === "closed" || status === "disabled") return "neutral";
   return "pending";
 }
 
-function EventDetail(props: { event: EmbeddedDevtoolsReplicationEvent }) {
+function EventDetail(props: { span: Span }) {
   return (
     <div>
       <div class="ce-detail-head">
-        <span>{props.event.status}</span>
-        <code>{time(props.event.at)}</code>
-        <div>{copyButton("Copy event", JSON.stringify(props.event, null, 2))}</div>
+        <span>{props.span.name}</span>
+        <code>{time(props.span.start)}</code>
+        <div>{copyButton("Copy span", JSON.stringify(props.span, null, 2))}</div>
       </div>
-      <Show when={props.event.error}>
+      <Show when={props.span.error}>
         {(error) => <div class="ce-section ce-error">{error()}</div>}
       </Show>
-      <Show when={props.event.tick?.pushError}>
-        {(error) => <div class="ce-section ce-error">{error()}</div>}
-      </Show>
-      <Show when={props.event.tick?.pullError}>
-        {(error) => <div class="ce-section ce-error">{error()}</div>}
-      </Show>
-      <div class="ce-section">{jsonViewer(props.event)}</div>
+      <div class="ce-section">{jsonViewer(props.span)}</div>
     </div>
   );
 }
 
-function ConflictStrip(props: {
-  conflicts: Array<{ at: number; id: string; revId: string; table: string }>;
-}) {
+function ConflictStrip(props: { conflicts: readonly EmbeddedDevtoolsConflict[] }) {
   return (
     <div class="ce-section ce-conflicts">
       <h3>Retained revisions</h3>
@@ -341,7 +343,7 @@ function ConflictStrip(props: {
                 <td>{time(conflict.at)}</td>
                 <td>{conflict.table}</td>
                 <td>{conflict.id}</td>
-                <td>{conflict.revId}</td>
+                <td>{conflict.rev}</td>
               </tr>
             )}
           </For>

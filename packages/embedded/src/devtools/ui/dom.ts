@@ -61,19 +61,10 @@ export function empty(message: string): HTMLElement {
   return el("div", { className: "ce-empty", text: message });
 }
 
+/** Spans carry epoch milliseconds; the UTC clock keeps rows comparable across a worker boundary. */
 export function time(value: number | undefined): string {
-  if (value === undefined) return "";
-  const elapsed = Math.max(0, Math.trunc(value));
-  const milliseconds = String(elapsed % 1_000).padStart(3, "0");
-  const totalSeconds = Math.trunc(elapsed / 1_000);
-  const seconds = String(totalSeconds % 60).padStart(2, "0");
-  const totalMinutes = Math.trunc(totalSeconds / 60);
-  const minutes = totalMinutes % 60;
-  const prefix =
-    totalMinutes < 60
-      ? String(minutes)
-      : `${Math.trunc(totalMinutes / 60)}:${String(minutes).padStart(2, "0")}`;
-  return `T+${prefix}:${seconds}.${milliseconds}`;
+  if (value === undefined || !Number.isFinite(value)) return "";
+  return new Date(value).toISOString().slice(11, 23);
 }
 
 export function size(value: unknown): string {

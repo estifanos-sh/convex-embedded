@@ -1,14 +1,11 @@
 import { record } from "../../lib/record";
 import { errorMessage, reportListenerError } from "../../lib/error";
 import { deferred, type Deferred } from "../../lib/promise";
-import type { EmbeddedClient } from "../../runtime/client";
-import type { DiagnosticEvent } from "../../runtime/events";
-import {
-  readDevtoolsBridge,
-  type DevtoolsBridge,
-  type DevtoolsClientSnapshot,
-} from "../../runtime/bridge";
+import { getWallTime } from "../../lib/time";
+import type { EmbeddedClient, EmbeddedConnectionState } from "../../runtime/client";
+import { readDevtoolsBridge, type DevtoolsBridge } from "../../runtime/bridge";
 import type { RunnerDevtoolsRows, RunnerDevtoolsSnapshot } from "../../runtime/runner";
+import type { Span, SpanListener } from "../../runtime/trace";
 import type {
   EmbeddedDevtoolsMerge,
   EmbeddedDevtoolsRuntime,
@@ -19,29 +16,47 @@ import type {
 } from "./types";
 import { emptyMerge, emptySnapshot, mergeSnapshots } from "./types";
 import { mergeView } from "./merge";
-import { ReplicationLog } from "./replication";
+import { count, ReplicationLog, strings } from "./replication";
 import { runtimeFailureRecovery } from "./runtime-failure";
 import { PerformanceWindow } from "./performance";
-import { getTimerTime } from "../../lib/time";
+
+/** What devtools reads from a client: its trace, its connection cell, and the runtime bridge. */
+export interface DevtoolsClient {
+  readonly trace: { subscribe(listener: SpanListener): () => void };
+  readonly connection: {
+    get(): EmbeddedConnectionState;
+    subscribe(listener: (state: EmbeddedConnectionState) => void): () => void;
+  };
+}
+
+export type DevtoolsRuntime = Pick<
+  DevtoolsBridge,
+  "canResetLocalStore" | "resetLocalStore" | "runFunction" | "runtime"
+>;
+
+const RETAINED_SPANS = 500;
+const STORAGE_TABLES = new Set(["_storage", "_pending_uploads", "_id_mappings"]);
+const SCHEDULER_TABLE = "_scheduled_jobs";
 
 /**
- * Creates a live devtools source for an open embedded client.
+ * Creates the panel's source for an open client.
  *
- * @param client The client whose diagnostics and device state are inspected.
+ * @param client The client whose trace, connection cell, and runtime bridge are read.
  * @returns A source that must be disposed when it is no longer rendered.
  */
 export function createEmbeddedDevtoolsSource(client: EmbeddedClient): EmbeddedDevtoolsSource {
-  return new ClientDevtoolsSource(readDevtoolsBridge(client));
+  return new DevtoolsSource(client, readDevtoolsBridge(client));
 }
 
-class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
+export class DevtoolsSource implements EmbeddedDevtoolsSource {
   private readonly listeners = new Map<EmbeddedDevtoolsView, Set<() => void>>();
   private runtime: RunnerDevtoolsSnapshot | undefined;
   private runtimeError: string | null = null;
-  private runtimeStatus: EmbeddedDevtoolsRuntime["status"] = "loading";
+  private runtimeStatus: EmbeddedDevtoolsRuntime["status"] = "pending";
   private snapshot: EmbeddedDevtoolsSnapshot = emptySnapshot();
-  private clientSnapshot: DevtoolsClientSnapshot | undefined;
+  private connection: EmbeddedConnectionState;
   private disposed = false;
+  private dirty = false;
   private refreshPromise: Promise<void> | undefined;
   private refreshQueued: Deferred<void> | undefined;
   private runtimeGeneration = 0;
@@ -50,17 +65,27 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
   private dataRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly pendingDataTables = new Set<string>();
   private eventTimer: ReturnType<typeof setTimeout> | undefined;
-  private pendingSnapshotRebuild = false;
-  private pendingClientRead = false;
-  private clientSnapshotDirty = false;
   private readonly pendingViews = new Set<EmbeddedDevtoolsView>();
-  private readonly unsubscribe: () => void;
+  private readonly stops: Array<() => void>;
+  private readonly spans = new Map<string, Span>();
+  private activity: readonly Span[] = [];
   private readonly replicationLog = new ReplicationLog();
   private readonly performance = new PerformanceWindow();
   private merge: EmbeddedDevtoolsMerge = emptyMerge();
 
-  constructor(private readonly bridge: DevtoolsBridge) {
-    this.unsubscribe = () => undefined;
+  constructor(
+    client: DevtoolsClient,
+    private readonly bridge: DevtoolsRuntime,
+  ) {
+    this.connection = client.connection.get();
+    this.stops = [
+      client.trace.subscribe((span) => this.observe(span)),
+      client.connection.subscribe((state) => {
+        this.connection = state;
+        this.dirty = true;
+        this.queueView("replication");
+      }),
+    ];
     this.rebuild();
     void this.readRuntime();
   }
@@ -69,7 +94,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     if (!this.disposed && !this.runtime && !this.refreshPromise && this.runtimeStatus !== "error") {
       void this.readRuntime();
     }
-    if (!this.disposed && this.performance.read(getTimerTime()) !== this.snapshot.performance) {
+    if (this.dirty || this.performance.read(getWallTime()) !== this.snapshot.performance) {
       this.rebuild();
     }
     return this.snapshot;
@@ -81,9 +106,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
       callbacks = new Set();
       this.listeners.set(view, callbacks);
     }
-    const refreshClient = view === "activity" && callbacks.size === 0 && this.clientSnapshotDirty;
     callbacks.add(callback);
-    if (refreshClient) this.rebuild(true);
     void this.readRuntime();
     let active = true;
     return () => {
@@ -180,15 +203,14 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     );
   }
 
-  clearActivity(): void {
-    this.bridge.clearActivity();
+  clear(): void {
+    this.spans.clear();
+    this.activity = [];
     this.replicationLog.clear();
     this.performance.clear();
-    this.merge = emptyMerge();
-    this.rebuild(true);
+    this.rebuild();
     this.emit("activity");
     this.emit("replication");
-    this.emit("merge");
   }
 
   dispose(): void {
@@ -204,7 +226,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     this.pendingViews.clear();
     this.refreshQueued?.resolve(undefined);
     this.refreshQueued = undefined;
-    this.unsubscribe();
+    for (const stop of this.stops) stop();
     this.listeners.clear();
   }
 
@@ -228,7 +250,7 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     }
     const generation = this.runtimeGeneration;
     this.runtimeError = null;
-    this.runtimeStatus = "loading";
+    this.runtimeStatus = "pending";
     this.rebuild();
     this.emitAll();
     const refresh = this.bridge
@@ -334,52 +356,30 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     return refresh;
   }
 
-  private scheduleInvalidation(): void {
-    if (this.disposed || this.eventTimer) return;
-    this.eventTimer = setTimeout(() => {
+  private queueView(view: EmbeddedDevtoolsView): void {
+    if (this.disposed || !this.hasViewListeners(view)) return;
+    this.pendingViews.add(view);
+    this.eventTimer ??= setTimeout(() => {
       this.eventTimer = undefined;
-      this.flushInvalidations();
+      this.rebuild();
+      const views = [...this.pendingViews];
+      this.pendingViews.clear();
+      for (const pending of views) this.emit(pending);
     }, 0);
   }
 
-  private queueView(view: EmbeddedDevtoolsView, readClient = false): void {
-    if (readClient) this.clientSnapshotDirty = true;
-    if (!this.hasViewListeners(view)) return;
-    this.pendingSnapshotRebuild = true;
-    this.pendingClientRead ||= readClient;
-    this.pendingViews.add(view);
-    this.scheduleInvalidation();
-  }
-
-  private flushInvalidations(): void {
-    if (this.disposed) return;
-    if (this.pendingSnapshotRebuild) {
-      this.pendingSnapshotRebuild = false;
-      const readClient = this.pendingClientRead;
-      this.pendingClientRead = false;
-      this.rebuild(readClient);
-    }
-    const views = [...this.pendingViews];
-    this.pendingViews.clear();
-    for (const view of views) this.emit(view);
-  }
-
-  private rebuild(readClient = false): void {
-    if (readClient || this.clientSnapshot === undefined) {
-      this.clientSnapshot = this.bridge.snapshot();
-      this.clientSnapshotDirty = false;
-    }
-    const replication = this.replicationLog.read();
-    const performance = this.performance.read(getTimerTime());
-    this.snapshot = mergeSnapshots(
-      this.clientSnapshot,
-      this.runtime,
-      this.merge,
-      replication,
-      this.runtimeStatus,
-      this.runtimeError,
-      performance,
-    );
+  private rebuild(): void {
+    this.dirty = false;
+    this.snapshot = mergeSnapshots({
+      activity: this.activity,
+      connection: this.connection,
+      error: this.runtimeError,
+      merge: this.merge,
+      performance: this.performance.read(getWallTime()),
+      replication: this.replicationLog.read(),
+      runtime: this.runtime,
+      status: this.runtimeStatus,
+    });
   }
 
   private emit(view: EmbeddedDevtoolsView): void {
@@ -396,35 +396,45 @@ class ClientDevtoolsSource implements EmbeddedDevtoolsSource {
     for (const view of this.listeners.keys()) this.emit(view);
   }
 
-  protected queueDiagnostic(event: DiagnosticEvent): void {
-    if (event.type === "operation" || event.type === "remote") {
-      this.performance.record(event, event.at);
+  /** A span arrives twice, open then closed; the retained copy is always the latest. */
+  private observe(span: Span): void {
+    if (this.disposed) return;
+    this.spans.delete(span.id);
+    this.spans.set(span.id, span);
+    while (this.spans.size > RETAINED_SPANS) {
+      const oldest = this.spans.keys().next().value;
+      if (oldest === undefined) break;
+      this.spans.delete(oldest);
     }
-    if (event.type === "operation") this.queueView("activity", true);
-    if (event.type === "span") this.queueView("activity");
-    if (event.type === "operation" && event.kind === "upload") this.queueView("storage");
-    if (event.type === "data") {
-      this.queueView("activity", true);
-      if (this.hasViewListeners("data")) this.scheduleDataRefresh(event.changedTables);
-    }
-    if (event.type === "storage") {
-      this.queueView("storage");
-      if (this.hasViewListeners("storage")) this.scheduleRuntimeRefresh();
-    }
-    if (event.type === "scheduler") {
-      this.queueView("scheduler");
-      if (this.hasViewListeners("scheduler")) this.scheduleRuntimeRefresh();
-    }
-    if (event.type === "remote") {
-      this.replicationLog.record(event);
+    this.activity = [...this.spans.values()];
+    this.dirty = true;
+    this.queueView("activity");
+    if (span.end === undefined) return;
+    this.performance.record(span, span.end);
+    if (span.name === "client.upload") this.queueView("storage");
+    if (span.name.startsWith("remote.")) {
+      this.replicationLog.record(span);
       this.queueView("replication");
-      if (this.hasViewListeners("merge") && (event.tick?.rowsApplied ?? 0) > 0) {
+      if (this.hasViewListeners("merge") && count(span.attributes, "rows_applied") > 0) {
         this.scheduleRuntimeRefresh();
       }
     }
-    if (event.type === "conflict") {
-      this.replicationLog.recordConflict(event);
-      this.queueView("replication");
+    if (span.name === "store.commit") this.committed(span);
+  }
+
+  private committed(span: Span): void {
+    const names = strings(span.attributes, "tables");
+    if (names.some((table) => !table.startsWith("_"))) {
+      this.queueView("activity");
+      if (this.hasViewListeners("data")) this.scheduleDataRefresh(names);
+    }
+    for (const view of ["storage", "scheduler"] as const) {
+      const touched = names.some((table) =>
+        view === "storage" ? STORAGE_TABLES.has(table) : table === SCHEDULER_TABLE,
+      );
+      if (!touched || !this.hasViewListeners(view)) continue;
+      this.queueView(view);
+      this.scheduleRuntimeRefresh();
     }
   }
 

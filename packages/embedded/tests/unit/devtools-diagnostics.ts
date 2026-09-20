@@ -8,38 +8,18 @@ import {
 } from "../../src/devtools/core/merge";
 import { ReplicationLog } from "../../src/devtools/core/replication";
 import { mergeEffectCounts } from "../../src/runtime/devtools";
-import type { EmbeddedRemoteEvent } from "../../src/runtime/events";
+import type { Attributes, Span } from "../../src/runtime/trace";
 import type { MergeEffectPage } from "../../src/storage/types";
 
-type Tick = NonNullable<EmbeddedRemoteEvent["tick"]>;
-type Pending = NonNullable<Tick["pending"]>;
-
-function pending(mutations: number): Pending {
-  return { inflight: 0, mutations, scope: 0, settlements: 0, uploads: 0 };
-}
-
-function tick(overrides: Partial<Tick>): Tick {
+function remoteTick(at: number, attributes: Attributes): Span {
   return {
-    changedTables: [],
-    pullAttempted: 1,
-    pushAccepted: 0,
-    pushAttempted: 0,
-    pushConflicts: 0,
-    pushFailed: 0,
-    pushRebases: 0,
-    pushed: 0,
-    received: 0,
-    reconnected: false,
-    retainedRevisions: 0,
-    rowsApplied: 0,
-    sent: 0,
-    storeJobs: 0,
-    ...overrides,
+    id: `remote:${at}`,
+    name: "remote.tick",
+    start: at,
+    end: at + 1,
+    attributes: { attempt: 1, "pull.attempted": 1, ...attributes },
+    events: [],
   };
-}
-
-function remoteEvent(at: number, overrides: Partial<Tick>): EmbeddedRemoteEvent {
-  return { at, attempt: 1, status: "tick", tick: tick(overrides), type: "remote" };
 }
 
 /**
@@ -51,30 +31,80 @@ function remoteEvent(at: number, overrides: Partial<Tick>): EmbeddedRemoteEvent 
 describe("a queued mutation backlog", () => {
   test("raises no alert while the queued count falls and pushes settle", () => {
     const log = new ReplicationLog();
-    log.record(remoteEvent(1, { pending: pending(4) }));
-    log.record(remoteEvent(2, { pending: pending(4) }));
-    log.record(remoteEvent(3, { pending: pending(3), pushAccepted: 1, pushed: 1 }));
+    log.record(remoteTick(1, { "pending.mutations": 4 }));
+    log.record(remoteTick(2, { "pending.mutations": 4 }));
+    log.record(remoteTick(3, { "pending.mutations": 3, "push.accepted": 1 }));
 
     expect(log.read().alerts).toEqual([]);
   });
 
   test("never claims a pinned lane without an identity, even when nothing settles", () => {
     const log = new ReplicationLog();
-    log.record(remoteEvent(1, { pending: pending(5) }));
-    log.record(remoteEvent(2, { pending: pending(5) }));
-    log.record(remoteEvent(3, { pending: pending(5) }));
+    log.record(remoteTick(1, { "pending.mutations": 5 }));
+    log.record(remoteTick(2, { "pending.mutations": 5 }));
+    log.record(remoteTick(3, { "pending.mutations": 5 }));
 
     expect(log.read().alerts).toEqual([]);
   });
 
   test("keys every retained event by a distinct ordinal for the table and detail to share", () => {
     const log = new ReplicationLog();
-    log.record(remoteEvent(1, {}));
-    log.record(remoteEvent(2, {}));
-    log.record(remoteEvent(3, {}));
+    log.record(remoteTick(1, {}));
+    log.record(remoteTick(2, {}));
+    log.record(remoteTick(3, {}));
 
     const ordinals = log.read().events.map((event) => event.ordinal);
     expect(new Set(ordinals).size).toBe(ordinals.length);
+  });
+});
+
+describe("the replication log reads remote spans", () => {
+  test("sums tick counters, keeps the push round-trip maximum, and counts conflict events", () => {
+    const log = new ReplicationLog();
+    log.record(remoteTick(1, { "push.accepted": 8, rows_applied: 41, "hosted.push_ms_max": 30 }));
+    log.record({
+      ...remoteTick(2, { "push.accepted": 1, "hosted.push_ms_max": 12 }),
+      events: [
+        { name: "conflict", at: 2, attributes: { table: "documents", id: "d1", rev: "r1" } },
+        { name: "settled", at: 2, attributes: { mutation: "m1", outcome: "accepted" } },
+      ],
+    });
+    log.record({
+      id: "remote:3",
+      name: "remote.retry",
+      start: 3,
+      end: 4,
+      attributes: { attempt: 2 },
+      events: [],
+      error: "socket closed",
+    });
+
+    const view = log.read();
+    expect(view.totals).toMatchObject({
+      "push.accepted": 9,
+      rows_applied: 41,
+      "hosted.push_ms_max": 30,
+      conflicts: 1,
+      ticks: 2,
+    });
+    expect(view.conflicts).toEqual([{ at: 2, id: "d1", rev: "r1", table: "documents" }]);
+    expect(view.alerts.map((alert) => alert.kind)).toEqual(["retained-revisions", "remote-error"]);
+    expect(view.latest?.span.name).toBe("remote.retry");
+  });
+
+  test("an accepted push followed by a failed one is the alarm, a healthy tick after an error clears it", () => {
+    const log = new ReplicationLog();
+    log.record({ ...remoteTick(1, {}), error: "offline" });
+    log.record(remoteTick(2, { "push.accepted": 1 }));
+    log.record(remoteTick(3, { "push.failed": 1, "push.rebases": 2, "pull.diagnostics": 1 }));
+
+    expect(log.read().alerts.map((alert) => [alert.kind, alert.count])).toEqual([
+      ["push-accepted-then-failed", 1],
+      ["pull-blocked", 1],
+      ["push-rebasing", 2],
+    ]);
+    log.clear();
+    expect(log.read().events).toEqual([]);
   });
 });
 

@@ -2,14 +2,12 @@ import { makeFunctionReference } from "convex/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { commands } from "vitest/browser";
 
-import { createEmbeddedDevtoolsSource } from "@estifanos-sh/convex-embedded/devtools";
-
 import type {
   DiagnosticEvent as EmbeddedEvent,
   EmbeddedOperationEvent,
   EmbeddedRemoteEvent,
 } from "../../src/runtime/events";
-import { subscribeToDevtoolsDiagnostics } from "../../dist/devtools/testing.mjs";
+import { createEmbeddedDevtoolsSource } from "../../dist/devtools/testing.mjs";
 import { defineLocal, localReferenceName } from "../../src/local/internal";
 import { getTimerTime } from "../../src/lib/time";
 import { browserStoragePath } from "../../src/browser/storage";
@@ -93,14 +91,17 @@ interface RuntimeClient {
   open(): Promise<void>;
 }
 
-type DiagnosticClient = Parameters<typeof subscribeToDevtoolsDiagnostics>[0];
 type DevtoolsSourceClient = Parameters<typeof createEmbeddedDevtoolsSource>[0];
 
+/**
+ * Diagnostic events left devtools with the trace rewrite; the assertions below still read the
+ * retired event shapes and move to `client.trace.subscribe` spans with the browser stream.
+ */
 function subscribeDiagnostics(
-  client: RuntimeClient,
-  listener: (event: EmbeddedEvent) => void,
+  _client: RuntimeClient,
+  _listener: (event: EmbeddedEvent) => void,
 ): () => void {
-  return subscribeToDevtoolsDiagnostics(client as DiagnosticClient, listener);
+  throw new Error("diagnostic events are gone; subscribe to client.trace for spans");
 }
 
 async function readDevtoolsSnapshot(client: RuntimeClient): Promise<unknown> {

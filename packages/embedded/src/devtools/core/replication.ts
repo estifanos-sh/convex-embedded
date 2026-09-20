@@ -1,62 +1,40 @@
-import type {
-  EmbeddedConflict,
-  EmbeddedConflictEvent,
-  EmbeddedRemoteEvent,
-  EmbeddedRemoteStatus,
-} from "../../runtime/events";
+import type { Attributes, Span } from "../../runtime/trace";
 
-/** Counters collected during one hosted-replication tick. */
-export type EmbeddedDevtoolsReplicationTick = NonNullable<EmbeddedRemoteEvent["tick"]>;
+/** The `remote.tick` counters devtools sums; each is a number attribute on the span. */
+export const TICK_COUNTERS = [
+  "push.attempted",
+  "push.accepted",
+  "push.failed",
+  "push.rebases",
+  "push.conflicts",
+  "pull.attempted",
+  "pull.changes",
+  "pull.snapshots",
+  "pull.diagnostics",
+  "rows_applied",
+  "store.jobs",
+  "store.writes",
+  "store.wait_ms",
+  "turn_ms",
+  "receive_ms",
+  "settle_ms",
+  "dispatch_ms",
+  "plan_ms",
+  "page_write_ms",
+  "hosted.wait_ms",
+  "hosted.push_ms_max",
+] as const;
 
-/** One replication lifecycle event retained by devtools. */
+export type TickCounter = (typeof TICK_COUNTERS)[number];
+
+/** One retained `remote.*` span with its arrival order. */
 export interface EmbeddedDevtoolsReplicationEvent {
-  at: number;
-  attempt: number;
-  durationMs?: number;
-  error?: string;
-  wakeCount?: number;
-  localProgressWakeCount?: number;
-  generation?: number;
-  incarnation?: string;
-  leaderFence?: string;
-  nextRunAt?: number;
   ordinal: number;
-  sequence?: number;
-  status: EmbeddedRemoteStatus;
-  storageBindingId?: string;
-  tick?: EmbeddedDevtoolsReplicationTick;
+  span: Span;
 }
 
-/** Aggregate replication counters across retained events. */
-export interface EmbeddedDevtoolsReplicationTotals {
-  pullAttempted: number;
-  pullChangesApplied: number;
-  pullDiagnostics: number;
-  pullSnapshots: number;
-  pushAccepted: number;
-  pushAttempted: number;
-  pushConflicts: number;
-  pushFailed: number;
-  pushRebases: number;
-  pushed: number;
-  received: number;
-  retainedRevisions: number;
-  rowsApplied: number;
-  sent: number;
-  storeJobs: number;
-  storeWaitMs: number;
-  turnMs: number;
-  receiveMs: number;
-  settleMs: number;
-  dispatchMs: number;
-  planMs: number;
-  pageWriteMs: number;
-  hostedWaitMs: number;
-  pushHostedMsMax: number;
-  ticks: number;
-}
+export type EmbeddedDevtoolsReplicationTotals = Record<TickCounter | "conflicts" | "ticks", number>;
 
-/** Classification for a replication condition requiring operator attention. */
 export type EmbeddedDevtoolsReplicationAlertKind =
   | "push-accepted-then-failed"
   | "push-rebasing"
@@ -64,7 +42,6 @@ export type EmbeddedDevtoolsReplicationAlertKind =
   | "pull-blocked"
   | "remote-error";
 
-/** Actionable replication condition presented by devtools. */
 export interface EmbeddedDevtoolsReplicationAlert {
   at: number;
   count: number;
@@ -74,10 +51,17 @@ export interface EmbeddedDevtoolsReplicationAlert {
   title: string;
 }
 
+export interface EmbeddedDevtoolsConflict {
+  at: number;
+  id: string;
+  rev: string;
+  table: string;
+}
+
 /** Replication history, totals, conflicts, and derived alerts for devtools. */
 export interface EmbeddedDevtoolsReplication {
   alerts: EmbeddedDevtoolsReplicationAlert[];
-  conflicts: Array<EmbeddedConflict & { at: number }>;
+  conflicts: EmbeddedDevtoolsConflict[];
   events: EmbeddedDevtoolsReplicationEvent[];
   latest?: EmbeddedDevtoolsReplicationEvent;
   totals: EmbeddedDevtoolsReplicationTotals;
@@ -86,39 +70,53 @@ export interface EmbeddedDevtoolsReplication {
 const RETAINED_EVENTS = 200;
 const RETAINED_CONFLICTS = 100;
 
-/** @internal */
+export function count(attributes: Attributes, name: string): number {
+  const value = attributes[name];
+  return typeof value === "number" ? value : 0;
+}
+
+export function text(attributes: Attributes | undefined, name: string): string | undefined {
+  const value = attributes?.[name];
+  return typeof value === "string" ? value : undefined;
+}
+
+export function strings(attributes: Attributes, name: string): string[] {
+  const value = attributes[name];
+  if (typeof value !== "object" || value === null) return [];
+  const found: string[] = [];
+  for (const entry of value) if (typeof entry === "string") found.push(entry);
+  return found;
+}
+
+export function tick(span: Span): boolean {
+  return span.name === "remote.tick";
+}
+
+export function conflicts(span: Span): EmbeddedDevtoolsConflict[] {
+  const found: EmbeddedDevtoolsConflict[] = [];
+  for (const event of span.events) {
+    if (event.name !== "conflict") continue;
+    const table = text(event.attributes, "table");
+    const id = text(event.attributes, "id");
+    const rev = text(event.attributes, "rev");
+    if (table !== undefined && id !== undefined && rev !== undefined) {
+      found.push({ at: event.at, id, rev, table });
+    }
+  }
+  return found;
+}
+
+/** Newest first; a closed `remote.*` span is one event. */
 export class ReplicationLog {
   private readonly events: EmbeddedDevtoolsReplicationEvent[] = [];
-  private readonly conflicts: Array<EmbeddedConflict & { at: number }> = [];
+  private readonly conflicts: EmbeddedDevtoolsConflict[] = [];
   private ordinal = 0;
   private view: EmbeddedDevtoolsReplication | undefined;
 
-  record(event: EmbeddedRemoteEvent): void {
-    this.events.unshift({
-      at: event.at,
-      attempt: event.attempt,
-      ordinal: ++this.ordinal,
-      status: event.status,
-      ...(event.durationMs === undefined ? {} : { durationMs: event.durationMs }),
-      ...(event.error === undefined ? {} : { error: event.error }),
-      ...(event.wakeCount === undefined ? {} : { wakeCount: event.wakeCount }),
-      ...(event.localProgressWakeCount === undefined
-        ? {}
-        : { localProgressWakeCount: event.localProgressWakeCount }),
-      ...(event.generation === undefined ? {} : { generation: event.generation }),
-      ...(event.incarnation === undefined ? {} : { incarnation: event.incarnation }),
-      ...(event.leaderFence === undefined ? {} : { leaderFence: event.leaderFence }),
-      ...(event.nextRunAt === undefined ? {} : { nextRunAt: event.nextRunAt }),
-      ...(event.sequence === undefined ? {} : { sequence: event.sequence }),
-      ...(event.storageBindingId === undefined ? {} : { storageBindingId: event.storageBindingId }),
-      ...(event.tick === undefined ? {} : { tick: event.tick }),
-    });
+  record(span: Span): void {
+    this.events.unshift({ ordinal: ++this.ordinal, span });
     this.events.length = Math.min(this.events.length, RETAINED_EVENTS);
-    this.view = undefined;
-  }
-
-  recordConflict(event: EmbeddedConflictEvent): void {
-    for (const conflict of event.conflicts) this.conflicts.unshift({ ...conflict, at: event.at });
+    this.conflicts.unshift(...conflicts(span).reverse());
     this.conflicts.length = Math.min(this.conflicts.length, RETAINED_CONFLICTS);
     this.view = undefined;
   }
@@ -141,161 +139,131 @@ export class ReplicationLog {
   }
 }
 
-/** @internal */
 export function emptyReplication(): EmbeddedDevtoolsReplication {
   return { alerts: [], conflicts: [], events: [], totals: emptyTotals() };
 }
 
 function emptyTotals(): EmbeddedDevtoolsReplicationTotals {
   return {
-    pullAttempted: 0,
-    pullChangesApplied: 0,
-    pullDiagnostics: 0,
-    pullSnapshots: 0,
-    pushAccepted: 0,
-    pushAttempted: 0,
-    pushConflicts: 0,
-    pushFailed: 0,
-    pushRebases: 0,
-    pushed: 0,
-    received: 0,
-    retainedRevisions: 0,
-    rowsApplied: 0,
-    sent: 0,
-    storeJobs: 0,
-    storeWaitMs: 0,
-    turnMs: 0,
-    receiveMs: 0,
-    settleMs: 0,
-    dispatchMs: 0,
-    planMs: 0,
-    pageWriteMs: 0,
-    hostedWaitMs: 0,
-    pushHostedMsMax: 0,
+    "push.attempted": 0,
+    "push.accepted": 0,
+    "push.failed": 0,
+    "push.rebases": 0,
+    "push.conflicts": 0,
+    "pull.attempted": 0,
+    "pull.changes": 0,
+    "pull.snapshots": 0,
+    "pull.diagnostics": 0,
+    rows_applied: 0,
+    "store.jobs": 0,
+    "store.writes": 0,
+    "store.wait_ms": 0,
+    turn_ms: 0,
+    receive_ms: 0,
+    settle_ms: 0,
+    dispatch_ms: 0,
+    plan_ms: 0,
+    page_write_ms: 0,
+    "hosted.wait_ms": 0,
+    "hosted.push_ms_max": 0,
+    conflicts: 0,
     ticks: 0,
   };
 }
 
-/** @internal */
 export function replicationTotals(
   events: readonly EmbeddedDevtoolsReplicationEvent[],
 ): EmbeddedDevtoolsReplicationTotals {
   const totals = emptyTotals();
-  for (const event of events) {
-    const tick = event.tick;
-    if (!tick) continue;
+  for (const { span } of events) {
+    if (!tick(span)) continue;
     totals.ticks += 1;
-    totals.pullAttempted += tick.pullAttempted;
-    totals.pullChangesApplied += tick.pullChangesApplied ?? 0;
-    totals.pullDiagnostics += tick.pullDiagnostics ?? 0;
-    totals.pullSnapshots += tick.pullSnapshots ?? 0;
-    totals.pushAccepted += tick.pushAccepted;
-    totals.pushAttempted += tick.pushAttempted;
-    totals.pushConflicts += tick.pushConflicts;
-    totals.pushFailed += tick.pushFailed;
-    totals.pushRebases += tick.pushRebases;
-    totals.pushed += tick.pushed;
-    totals.received += tick.received;
-    totals.retainedRevisions += tick.retainedRevisions;
-    totals.rowsApplied += tick.rowsApplied;
-    totals.sent += tick.sent;
-    totals.storeJobs += tick.storeJobs;
-    totals.storeWaitMs += tick.storeWaitMs ?? 0;
-    totals.turnMs += tick.turnMs ?? 0;
-    totals.receiveMs += tick.receiveMs ?? 0;
-    totals.settleMs += tick.settleMs ?? 0;
-    totals.dispatchMs += tick.dispatchMs ?? 0;
-    totals.planMs += tick.planMs ?? 0;
-    totals.pageWriteMs += tick.pageWriteMs ?? 0;
-    totals.hostedWaitMs += tick.hostedWaitMs ?? 0;
-    totals.pushHostedMsMax = Math.max(totals.pushHostedMsMax, tick.pushHostedMsMax ?? 0);
+    totals.conflicts += conflicts(span).length;
+    for (const counter of TICK_COUNTERS) {
+      totals[counter] =
+        counter === "hosted.push_ms_max"
+          ? Math.max(totals[counter], count(span.attributes, counter))
+          : totals[counter] + count(span.attributes, counter);
+    }
   }
   return totals;
 }
 
-/** @internal */
 export function replicationAlerts(
   events: readonly EmbeddedDevtoolsReplicationEvent[],
 ): EmbeddedDevtoolsReplicationAlert[] {
   const alerts: EmbeddedDevtoolsReplicationAlert[] = [];
   const totals = replicationTotals(events);
+  const first = (name: TickCounter) =>
+    events.find(({ span }) => tick(span) && count(span.attributes, name) > 0)?.span;
 
   let accepted = false;
   for (let index = events.length - 1; index >= 0; index -= 1) {
-    const event = events[index];
-    const tick = event?.tick;
-    if (!event || !tick) continue;
-    if (accepted && tick.pushFailed > 0) {
-      const detail = tick.pushError ?? event.error;
+    const span = events[index]?.span;
+    if (!span || !tick(span)) continue;
+    const failed = count(span.attributes, "push.failed");
+    if (accepted && failed > 0) {
       alerts.push({
-        at: event.at,
-        count: tick.pushFailed,
+        at: span.start,
+        count: failed,
         kind: "push-accepted-then-failed",
         severity: "alarm",
         title: "Push accepted, then failed",
-        ...(detail === undefined ? {} : { detail }),
+        ...(span.error === undefined ? {} : { detail: span.error }),
       });
       break;
     }
-    if (tick.pushAccepted > 0) accepted = true;
+    if (count(span.attributes, "push.accepted") > 0) accepted = true;
   }
 
-  if (totals.retainedRevisions > 0) {
-    const at = events.find((event) => (event.tick?.retainedRevisions ?? 0) > 0)?.at ?? 0;
+  if (totals.conflicts > 0) {
     alerts.push({
-      at,
-      count: totals.retainedRevisions,
+      at: events.find(({ span }) => conflicts(span).length > 0)?.span.start ?? 0,
+      count: totals.conflicts,
       detail:
         "A local edit lost its compare-and-swap and was demoted to a retained revision. The document no longer shows it; read it back through rev.list.",
       kind: "retained-revisions",
       severity: "alarm",
       title:
-        totals.retainedRevisions === 1
+        totals.conflicts === 1
           ? "1 local edit demoted to a revision"
-          : `${totals.retainedRevisions} local edits demoted to revisions`,
+          : `${totals.conflicts} local edits demoted to revisions`,
     });
   }
 
-  if (totals.pullDiagnostics > 0) {
-    const blocked = events.find((event) => (event.tick?.pullDiagnostics ?? 0) > 0);
+  if (totals["pull.diagnostics"] > 0) {
+    const blocked = first("pull.diagnostics");
     alerts.push({
-      at: blocked?.at ?? 0,
-      count: totals.pullDiagnostics,
+      at: blocked?.start ?? 0,
+      count: totals["pull.diagnostics"],
       kind: "pull-blocked",
       severity: "alarm",
       title: "Pull permanently blocked",
-      ...(blocked?.tick?.pullError === undefined
-        ? blocked?.error === undefined
-          ? {}
-          : { detail: blocked.error }
-        : { detail: blocked.tick.pullError }),
+      ...(blocked?.error === undefined ? {} : { detail: blocked.error }),
     });
   }
 
-  if (totals.pushRebases > 0) {
-    const at = events.find((event) => (event.tick?.pushRebases ?? 0) > 0)?.at ?? 0;
+  if (totals["push.rebases"] > 0) {
     alerts.push({
-      at,
-      count: totals.pushRebases,
+      at: first("push.rebases")?.start ?? 0,
+      count: totals["push.rebases"],
       detail:
         "The server re-based a replay against a newer authority. Repeated rebases mean the lane is losing races rather than converging.",
       kind: "push-rebasing",
       severity: "warn",
-      title: `${totals.pushRebases} push rebase${totals.pushRebases === 1 ? "" : "s"}`,
+      title: `${totals["push.rebases"]} push rebase${totals["push.rebases"] === 1 ? "" : "s"}`,
     });
   }
 
   const failureIndex = events.findIndex(
-    (event) => event.status === "error" && (event.tick?.pullDiagnostics ?? 0) === 0,
+    ({ span }) => span.error !== undefined && count(span.attributes, "pull.diagnostics") === 0,
   );
-  const healthyIndex = events.findIndex(
-    (event) => event.status === "tick" || event.status === "connected" || event.status === "idle",
-  );
-  const failure = failureIndex < 0 ? undefined : events[failureIndex];
+  const healthyIndex = events.findIndex(({ span }) => span.error === undefined);
+  const failure = failureIndex < 0 ? undefined : events[failureIndex]?.span;
   if (failure && (healthyIndex < 0 || healthyIndex > failureIndex)) {
     alerts.push({
-      at: failure.at,
-      count: failure.attempt,
+      at: failure.start,
+      count: count(failure.attributes, "attempt"),
       kind: "remote-error",
       severity: "alarm",
       title: "Remote replication error",
