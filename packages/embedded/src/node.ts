@@ -1,10 +1,5 @@
 export { ConvexEmbeddedClient } from "./node/client";
-export {
-  EMBEDDED_ERROR_CODES,
-  EMBEDDED_SETTLEMENT_CODES,
-  EmbeddedError,
-  embeddedError,
-} from "./lib/error";
+export { EmbeddedError, embeddedError } from "./lib/error";
 export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "./lib/error";
 export type {
   CountHandle,
@@ -27,7 +22,6 @@ export type {
   PlanToken,
 } from "./merge/plan";
 export {
-  EMBEDDED_UPLOAD_PATH,
   createConvexEmbeddedUploadFetch,
   type ConvexEmbeddedUploadFetch,
   type ConvexEmbeddedUploadFetchOptions,

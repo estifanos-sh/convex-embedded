@@ -58,7 +58,6 @@ const CONNECTION_SURFACE = [
 ] as const;
 
 const UPLOAD_SURFACE = [
-  "EMBEDDED_UPLOAD_PATH",
   "ConvexEmbeddedUploadFetch",
   "ConvexEmbeddedUploadFetchOptions",
   "createConvexEmbeddedUploadFetch",
@@ -248,8 +247,6 @@ const SEMANTIC_SURFACES = {
     EmbeddedConnectionError: ["@remarks"],
     EmbeddedErrorCode: ["machine-readable"],
     EmbeddedSettlementCode: ["authoritative"],
-    EMBEDDED_ERROR_CODES: ["@remarks"],
-    EMBEDDED_SETTLEMENT_CODES: ["@remarks"],
     EmbeddedError: ["@remarks"],
     embeddedError: ["@param", "@returns"],
     ConvexEmbeddedUploadFetch: ["@remarks"],
@@ -296,8 +293,6 @@ const SEMANTIC_SURFACES = {
 const ENTRYPOINT_EXPORTS = {
   "browser.d.mts": [
     "ConvexEmbeddedClient",
-    "EMBEDDED_ERROR_CODES",
-    "EMBEDDED_SETTLEMENT_CODES",
     "EmbeddedError",
     "embeddedError",
     "EmbeddedErrorCode",
@@ -315,8 +310,6 @@ const ENTRYPOINT_EXPORTS = {
   ],
   "node.d.mts": [
     "ConvexEmbeddedClient",
-    "EMBEDDED_ERROR_CODES",
-    "EMBEDDED_SETTLEMENT_CODES",
     "EmbeddedError",
     "embeddedError",
     "EmbeddedErrorCode",
@@ -336,8 +329,6 @@ const ENTRYPOINT_EXPORTS = {
   ],
   "bun.d.mts": [
     "ConvexEmbeddedClient",
-    "EMBEDDED_ERROR_CODES",
-    "EMBEDDED_SETTLEMENT_CODES",
     "EmbeddedError",
     "embeddedError",
     "EmbeddedErrorCode",
@@ -357,8 +348,6 @@ const ENTRYPOINT_EXPORTS = {
   ],
   "expo/index.d.mts": [
     "ConvexEmbeddedClient",
-    "EMBEDDED_ERROR_CODES",
-    "EMBEDDED_SETTLEMENT_CODES",
     "EmbeddedError",
     "embeddedError",
     "EmbeddedErrorCode",

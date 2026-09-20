@@ -1,12 +1,7 @@
 import "./expo/crypto";
 
 export { ConvexEmbeddedClient } from "./expo/client";
-export {
-  EMBEDDED_ERROR_CODES,
-  EMBEDDED_SETTLEMENT_CODES,
-  EmbeddedError,
-  embeddedError,
-} from "./lib/error";
+export { EmbeddedError, embeddedError } from "./lib/error";
 export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "./lib/error";
 export type {
   CountHandle,

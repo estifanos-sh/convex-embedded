@@ -7,12 +7,7 @@ setEmbeddedIdentity(embeddedIdentity);
 setBrowserLocalModules(localModules);
 
 export { ConvexEmbeddedClient } from "./browser/client";
-export {
-  EMBEDDED_ERROR_CODES,
-  EMBEDDED_SETTLEMENT_CODES,
-  EmbeddedError,
-  embeddedError,
-} from "./lib/error";
+export { EmbeddedError, embeddedError } from "./lib/error";
 export type { EmbeddedErrorCode, EmbeddedSettlementCode } from "./lib/error";
 export type {
   CountHandle,
@@ -26,7 +21,6 @@ export type {
   TextOptions,
 } from "./runtime/client";
 export {
-  EMBEDDED_UPLOAD_PATH,
   createConvexEmbeddedUploadFetch,
   type ConvexEmbeddedUploadFetch,
   type ConvexEmbeddedUploadFetchOptions,
