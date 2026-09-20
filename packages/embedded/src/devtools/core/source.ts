@@ -411,7 +411,6 @@ export class DevtoolsSource implements EmbeddedDevtoolsSource {
     this.queueView("activity");
     if (span.end === undefined) return;
     this.performance.record(span, span.end);
-    if (span.name === "client.upload") this.queueView("storage");
     if (span.name.startsWith("remote.")) {
       this.replicationLog.record(span);
       this.queueView("replication");
@@ -424,10 +423,7 @@ export class DevtoolsSource implements EmbeddedDevtoolsSource {
 
   private committed(span: Span): void {
     const names = strings(span.attributes, "tables");
-    if (names.some((table) => !table.startsWith("_"))) {
-      this.queueView("activity");
-      if (this.hasViewListeners("data")) this.scheduleDataRefresh(names);
-    }
+    if (this.hasViewListeners("data")) this.scheduleDataRefresh(names);
     for (const view of ["storage", "scheduler"] as const) {
       const touched = names.some((table) =>
         view === "storage" ? STORAGE_TABLES.has(table) : table === SCHEDULER_TABLE,

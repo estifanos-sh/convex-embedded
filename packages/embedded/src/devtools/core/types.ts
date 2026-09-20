@@ -49,7 +49,7 @@ export interface EmbeddedDevtoolsRuntime {
 
 /** A consistent read model for every embedded devtools panel. */
 export interface EmbeddedDevtoolsSnapshot {
-  /** Retained spans, oldest first; an open span is replaced in place when it closes. */
+  /** Retained spans in arrival order; a span that closes replaces its open copy. */
   activity: readonly Span[];
   connection: EmbeddedConnectionState;
   merge: EmbeddedDevtoolsMerge;
