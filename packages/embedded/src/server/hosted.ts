@@ -19,11 +19,13 @@ export type HostedQuery = QueryInitializer<GenericTableInfo>;
 const TO_REFERENCE_PATH: unique symbol = Symbol.for("toReferencePath");
 const COMPONENT_PREFIX = "_reference/childComponent/embedded/";
 
-/** The path a Convex function reference addresses, or `undefined` for anything else. */
+/**
+ * The path a Convex function reference addresses, or `undefined` for anything else. Convex builds
+ * references as proxies with only a `get` trap, so the symbol is read, never tested with `in`.
+ */
 export function referencePath(reference: unknown): string | undefined {
-  if (typeof reference !== "object" || reference === null || !(TO_REFERENCE_PATH in reference))
-    return undefined;
-  const path = reference[TO_REFERENCE_PATH];
+  if (typeof reference !== "object" || reference === null) return undefined;
+  const path: unknown = Reflect.get(reference, TO_REFERENCE_PATH);
   return typeof path === "string" ? path : undefined;
 }
 

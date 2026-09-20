@@ -6,6 +6,7 @@ import { describe, expect, test } from "vitest";
 import { defineLocal } from "../../src/local/internal";
 import { defineEmbeddedSchema, localTable, replicatedTable } from "../../src/schema/define";
 import { defineEmbedded } from "../../src/server/define";
+import { componentPath, referencePath } from "../../src/server/hosted";
 import { e } from "../../src/schema/values";
 
 const schema = defineEmbeddedSchema({
@@ -172,5 +173,24 @@ describe("explicit function placement", () => {
       {},
     );
     expect(replaced).toEqual({ title: "next", secret: "keep" });
+  });
+});
+
+describe("component reference paths", () => {
+  test("a Convex component proxy, which traps only get, still names its path", () => {
+    const proxy: unknown = new Proxy(
+      {},
+      {
+        get: (_, prop) =>
+          prop === Symbol.for("toReferencePath")
+            ? "_reference/childComponent/embedded/merge/remove"
+            : undefined,
+      },
+    );
+    expect(componentPath(proxy)).toBe("_reference/childComponent/embedded/merge/remove");
+    expect(componentPath({ [Symbol.for("toReferencePath")]: "components/other:fn" })).toBe(
+      undefined,
+    );
+    expect(referencePath(null)).toBe(undefined);
   });
 });
