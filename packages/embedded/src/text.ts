@@ -1,5 +1,5 @@
 import { staleText } from "./schema/field";
-import { getScheduler } from "./lib/time";
+import { wait } from "./lib/time";
 import { base, diff } from "./lib/text";
 
 /**
@@ -84,8 +84,8 @@ export function createTextField<R>(options: TextFieldOptions<R>): TextFieldWrite
   function schedule(): void {
     if (closed) return;
     cancelTrailing?.();
-    cancelTrailing = getScheduler().wait(delayMs, flush);
-    cancelMax ??= getScheduler().wait(maxLatencyMs, flush);
+    cancelTrailing = wait(delayMs, flush);
+    cancelMax ??= wait(maxLatencyMs, flush);
   }
 
   function converged(): boolean {

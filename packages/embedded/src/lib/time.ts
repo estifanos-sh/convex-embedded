@@ -1,42 +1,21 @@
-export interface EmbeddedScheduler {
-  now(): number;
-  wait(delayMs: number, run: () => void): () => void;
-  repeat(everyMs: number, run: () => void): () => void;
-}
-
-function platformScheduler(): EmbeddedScheduler {
-  return {
-    now: () => globalThis.performance.now(),
-    wait(delayMs, run) {
-      const timer = setTimeout(run, delayMs);
-      return () => clearTimeout(timer);
-    },
-    repeat(everyMs, run) {
-      const timer = setInterval(run, everyMs);
-      return () => clearInterval(timer);
-    },
-  };
-}
-
-let active: EmbeddedScheduler = platformScheduler();
-
-export function getScheduler(): EmbeddedScheduler {
-  return active;
-}
-
-/** @internal */
-export function setScheduler(next: EmbeddedScheduler): () => void {
-  const previous = active;
-  active = next;
-  return () => {
-    active = previous;
-  };
-}
-
+/** Monotonic milliseconds for durations and deadlines. */
 export function getTimerTime(): number {
-  return active.now();
+  return globalThis.performance.now();
 }
 
 export function getElapsedTime(startedAt: number): number {
   return Math.max(0, Math.trunc(getTimerTime() - startedAt));
+}
+
+/**
+ * Epoch milliseconds for timestamps that leave the process, such as trace spans. Mutation
+ * handlers never read this: their time is the store clock, replayed through entropy.
+ */
+export function getWallTime(): number {
+  return Date.now();
+}
+
+export function wait(delayMs: number, run: () => void): () => void {
+  const timer = setTimeout(run, delayMs);
+  return () => clearTimeout(timer);
 }

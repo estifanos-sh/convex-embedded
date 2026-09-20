@@ -1,5 +1,5 @@
 import { CONTAINER_KINDS, type ContainerKind } from "./operation";
-import { getScheduler } from "../lib/time";
+import { wait } from "../lib/time";
 import {
   cause,
   token,
@@ -444,7 +444,7 @@ export function bindField<
   });
   const flushDeferredChange = () => {
     if (!deferredChange) return;
-    getScheduler().wait(0, () => {
+    wait(0, () => {
       if (closed || !deferredChange || pending || control) return;
       deferredChange = false;
       emit(changes, undefined);

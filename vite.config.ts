@@ -48,7 +48,11 @@ export default defineConfig({
         },
       },
       {
-        files: ["packages/embedded/src/component/time.ts", "packages/embedded/src/lib/entropy.ts"],
+        files: [
+          "packages/embedded/src/component/time.ts",
+          "packages/embedded/src/lib/entropy.ts",
+          "packages/embedded/src/lib/time.ts",
+        ],
         rules: {
           "no-restricted-properties": "off",
         },
