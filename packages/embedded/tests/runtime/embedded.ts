@@ -1985,7 +1985,7 @@ describe("runtime", () => {
         "delta must be a whole number",
       );
       await expect(r.mutation("docs:add", { id: big, delta: ceiling })).rejects.toThrow(
-        "result must be a finite number",
+        "count result is outside the representable range",
       );
       expect(await r.query("docs:get", { id: big })).toMatchObject({ votes: ceiling });
       await r.mutation("docs:add", { id: big, delta: -1 });

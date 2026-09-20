@@ -137,7 +137,8 @@
     "unwrap": 3
   },
   "crates/storage/src/clock.rs": {
-    "cast": 1
+    "waiver": 3,
+    "cast": 3
   },
   "crates/storage/src/driver.rs": {
     "clone": 1
@@ -152,26 +153,23 @@
   },
   "crates/storage/src/field/hydrate.rs": {
     "clone": 5,
-    "cast": 7,
-    "unwrap": 1
+    "waiver": 1,
+    "cast": 2
   },
   "crates/storage/src/field/project.rs": {
     "clone": 1,
-    "waiver": 1,
-    "longFn": 1,
     "unwrap": 2
   },
   "crates/storage/src/field/read.rs": {
     "clone": 3,
-    "cast": 4
+    "cast": 1
   },
   "crates/storage/src/field/row.rs": {
     "clone": 10
   },
   "crates/storage/src/field/state.rs": {
     "clone": 16,
-    "cast": 1,
-    "unwrap": 3
+    "cast": 1
   },
   "crates/storage/src/opfs.rs": {
     "clone": 1,
@@ -182,110 +180,81 @@
   },
   "crates/storage/src/sql/documents.rs": {
     "clone": 4,
-    "cast": 1,
-    "unwrap": 2
-  },
-  "crates/storage/src/store/author.rs": {
-    "clone": 40,
-    "waiver": 1,
     "unwrap": 1
   },
+  "crates/storage/src/store/author.rs": {
+    "clone": 39
+  },
   "crates/storage/src/store/change.rs": {
-    "clone": 16,
-    "waiver": 5,
-    "longFn": 2
+    "clone": 16
   },
   "crates/storage/src/store/codec.rs": {
     "clone": 6,
     "cast": 7
   },
   "crates/storage/src/store/core.rs": {
-    "clone": 9,
-    "waiver": 1,
-    "longFn": 1,
-    "unwrap": 1
+    "clone": 9
   },
   "crates/storage/src/store/dirty.rs": {
-    "clone": 7,
-    "cast": 1,
-    "unwrap": 3
+    "clone": 7
   },
   "crates/storage/src/store/documents.rs": {
-    "clone": 18,
-    "waiver": 4,
-    "cast": 3
+    "clone": 16,
+    "waiver": 2
   },
   "crates/storage/src/store/effects.rs": {
-    "clone": 8,
-    "waiver": 1
+    "clone": 8
   },
   "crates/storage/src/store/file.rs": {
-    "clone": 7,
-    "cast": 1
+    "clone": 7
   },
   "crates/storage/src/store/helpers.rs": {
     "clone": 13,
-    "waiver": 1,
-    "cast": 6,
-    "unwrap": 3
+    "cast": 2,
+    "unwrap": 2
   },
   "crates/storage/src/store/lineage.rs": {
     "clone": 1
   },
   "crates/storage/src/store/migration/copy.rs": {
-    "clone": 16
+    "clone": 13
   },
   "crates/storage/src/store/migration/materialize.rs": {
-    "clone": 6,
-    "waiver": 1,
-    "longFn": 1,
-    "cast": 2
-  },
-  "crates/storage/src/store/migration/payload_gc.rs": {
-    "clone": 2
+    "clone": 6
   },
   "crates/storage/src/store/migration/phases.rs": {
-    "clone": 12,
-    "waiver": 2,
-    "longFn": 2
+    "clone": 11
   },
   "crates/storage/src/store/migration/policy.rs": {
     "clone": 6,
-    "waiver": 2,
-    "cast": 6,
-    "unwrap": 1
+    "waiver": 1,
+    "cast": 6
   },
   "crates/storage/src/store/mod.rs": {
-    "waiver": 2,
-    "cast": 1,
-    "unwrap": 1
+    "cast": 1
   },
   "crates/storage/src/store/mutation.rs": {
     "clone": 5
   },
   "crates/storage/src/store/origin.rs": {
     "clone": 6,
-    "cast": 7
+    "cast": 6
   },
   "crates/storage/src/store/refusal.rs": {
     "clone": 2,
-    "cast": 3,
-    "unwrap": 1
-  },
-  "crates/storage/src/store/remote.rs": {
-    "clone": 88,
-    "waiver": 2,
     "cast": 3
   },
+  "crates/storage/src/store/remote.rs": {
+    "clone": 74
+  },
   "crates/storage/src/store/repository.rs": {
-    "clone": 12,
-    "cast": 2
+    "clone": 12
   },
   "crates/storage/src/store/result.rs": {
     "clone": 2
   },
   "crates/storage/src/store/revision.rs": {
-    "clone": 15
+    "clone": 12
   },
   "crates/storage/src/store/schedule.rs": {
     "clone": 2
@@ -296,13 +265,10 @@
   "crates/storage/src/store/validate.rs": {
     "clone": 1
   },
-  "crates/storage/src/types/doc.rs": {
-    "cast": 2
-  },
   "crates/storage/src/types/migration.rs": {
     "clone": 1,
     "cast": 1,
-    "unwrap": 2
+    "unwrap": 1
   },
   "crates/storage/src/types/mutation.rs": {
     "clone": 1,
