@@ -8,7 +8,6 @@ if (!(placeholder instanceof CommitTsPlaceholder)) {
 export const commitTsPlaceholder: CommitTsPlaceholder = placeholder;
 
 const pendingTrees = new WeakSet<object>();
-const MAX_INT64 = (1n << 63n) - 1n;
 
 export function markPendingTree<T>(value: T, pending: boolean): T {
   if (pending && typeof value === "object" && value !== null) pendingTrees.add(value);
@@ -20,11 +19,6 @@ export function hasPendingCommitTs(value: unknown): boolean {
     value === commitTsPlaceholder ||
     (typeof value === "object" && value !== null && pendingTrees.has(value))
   );
-}
-
-/** @internal */
-export function projectPendingCommitTs(value: unknown): unknown {
-  return value === commitTsPlaceholder ? MAX_INT64 : value;
 }
 
 export function assertNoPendingCommitTs(value: unknown, surface: string): void {

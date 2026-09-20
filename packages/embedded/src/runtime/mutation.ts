@@ -1,7 +1,7 @@
 import type { UserIdentity } from "convex/server";
 import { convexToJson } from "convex/values";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
-import { record, text } from "../lib/record";
+import { record, shaped, text } from "../lib/record";
 import { getTimerTime } from "../lib/time";
 import type {
   CommitOptions,
@@ -657,28 +657,24 @@ async function revisionCurrent(
 
 // What the component's `rev` functions return, as their `returns` validators shape it.
 function revision(value: unknown): RevisionRestoreExpectation | undefined {
-  const fields = record(value);
-  const table = fields && text(fields.table);
-  const rowId = fields && text(fields.rowId);
-  if (fields === undefined || table === undefined || rowId === undefined) return undefined;
+  const fields = record(value) ?? {};
   const deleted = fields.deleted === true;
-  return { table, rowId, deleted, ...(deleted ? {} : { value: plain(fields.value) }) };
+  const named = shaped({ table: text(fields.table), rowId: text(fields.rowId) });
+  return named && { ...named, deleted, ...(!deleted && { value: plain(fields.value) }) };
 }
 
 function revisionSnapshots(value: unknown): MergeRevisionSnapshot[] {
   if (!Array.isArray(value)) throw new Error("rev.restoreRead must return snapshots.");
   return value.map((entry: unknown) => {
-    const fields = record(entry);
-    const field = fields && text(fields.field);
-    const hash = fields && text(fields.hash);
-    const kind = MERGE_KINDS.find((candidate) => candidate === fields?.kind);
-    if (!fields || field === undefined || hash === undefined || kind === undefined) {
-      throw new Error("rev.restoreRead returned a malformed snapshot.");
-    }
-    if (!(fields.bytes instanceof ArrayBuffer)) {
-      throw new Error("rev.restoreRead returned a malformed snapshot.");
-    }
-    return { field, kind, bytes: fields.bytes, hash };
+    const fields = record(entry) ?? {};
+    const snapshot = shaped<MergeRevisionSnapshot>({
+      field: text(fields.field),
+      kind: MERGE_KINDS.find((candidate) => candidate === fields.kind),
+      bytes: fields.bytes instanceof ArrayBuffer ? fields.bytes : undefined,
+      hash: text(fields.hash),
+    });
+    if (snapshot === undefined) throw new Error("rev.restoreRead returned a malformed snapshot.");
+    return snapshot;
   });
 }
 

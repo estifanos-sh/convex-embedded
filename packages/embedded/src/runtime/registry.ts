@@ -7,7 +7,7 @@ import { localFunction, stampLocal } from "../local/internal";
 import { validatorIdReferences, validatorIdValues, type ValidatorIdValue } from "../schema/id";
 import type { RuntimeStorageWriter, StoreSchema, WriteBatch } from "../storage/types";
 import { assertNoPendingCommitTs, pendingCommitTsRead } from "./pending";
-import { assertValueWalk, cloneTree, check, checkObject } from "./codec";
+import { assertValueWalk, cloneTree, check, checkObject, json } from "./codec";
 import { mapped, tables, type Schema } from "./database";
 import { ROOT_INSTANCE, type ComponentInstancePath } from "./components";
 import type { FunctionPlacement, FunctionReference, RegisteredFunction } from "./functions";
@@ -211,8 +211,8 @@ export function runnable(
     handler: handler as RunnableFunction["handler"],
     mergeDisclosure: disclosure(field("__embeddedMergeDisclosure")),
     visibility: field("isInternal") === true ? "internal" : "public",
-    argsJson: exportedValidator(field("exportArgs")),
-    returnsJson: exportedReturns(field("exportReturns")),
+    argsJson: exported(field("exportArgs")) ?? undefined,
+    returnsJson: exported(field("exportReturns")),
   };
 }
 
@@ -486,15 +486,10 @@ function embeddedPlacement(
 }
 
 // Convex's registered functions carry their validators as `exportArgs()`/`exportReturns()`
-// JSON text; the parse is the one place that text becomes the declared shape.
-function exportedValidator(value: unknown): ValidatorJSON | undefined {
+// JSON text (`null` for an undeclared return); the parse is the one place that text becomes the
+// declared shape.
+function exported(value: unknown): ValidatorJSON | null | undefined {
   if (typeof value !== "function") return undefined;
   const text: unknown = value();
-  return typeof text === "string" ? (JSON.parse(text) as ValidatorJSON) : undefined;
-}
-
-function exportedReturns(value: unknown): ValidatorJSON | null | undefined {
-  if (typeof value !== "function") return undefined;
-  const text: unknown = value();
-  return typeof text === "string" ? (JSON.parse(text) as ValidatorJSON | null) : undefined;
+  return typeof text === "string" ? (json(text) as ValidatorJSON | null) : undefined;
 }

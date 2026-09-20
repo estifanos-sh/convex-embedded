@@ -1,5 +1,5 @@
 import { embeddedErrorCode } from "../../lib/error";
-import { record, text } from "../../lib/record";
+import { number, optional, record, shaped, text } from "../../lib/record";
 import {
   WorkerCommand,
   WorkerEvent,
@@ -141,169 +141,92 @@ type Frame = Record<string, unknown>;
 type Control<Op extends ControlOpCode> = Extract<ControlMessage, { op: Op }>;
 type Peer<Op extends PeerOpCode> = Extract<PeerMessage, { op: Op }>;
 
-const optionalText = (value: unknown): string | undefined =>
-  value === undefined ? undefined : text(value);
-
 // Each decoder builds its message from the checked fields, so a frame from another tab of this
 // build carries exactly what the message type names.
 const controlDecoders: { [Op in ControlOpCode]: (frame: Frame) => Control<Op> | undefined } = {
-  [ControlOp.SeekLeader]: (frame) => {
-    const runnerId = text(frame.runnerId);
-    const identity = runtimeIdentity(frame.identity);
-    const scope = text(frame.scope);
-    const storagePath = text(frame.storagePath);
-    const workerId = text(frame.workerId);
-    return runnerId !== undefined &&
-      identity !== undefined &&
-      scope !== undefined &&
-      storagePath !== undefined &&
-      workerId !== undefined
-      ? {
-          runnerId,
-          identity,
-          op: ControlOp.SeekLeader,
-          coordinationId: BrowserCoordinationContractId,
-          scope,
-          storagePath,
-          workerId,
-        }
-      : undefined;
-  },
-  [ControlOp.BroadcastLeader]: (frame) => {
-    const identity = runtimeIdentity(frame.identity);
-    const leaderEpoch = text(frame.leaderEpoch);
-    const leaderFence = fence(frame.leaderFence);
-    const leaderId = text(frame.leaderId);
-    const scope = text(frame.scope);
-    return identity !== undefined &&
-      leaderEpoch !== undefined &&
-      leaderFence !== undefined &&
-      leaderId !== undefined &&
-      scope !== undefined
-      ? {
-          identity,
-          leaderEpoch,
-          leaderFence,
-          leaderId,
-          op: ControlOp.BroadcastLeader,
-          coordinationId: BrowserCoordinationContractId,
-          scope,
-        }
-      : undefined;
-  },
+  [ControlOp.SeekLeader]: (frame) =>
+    shaped({
+      runnerId: text(frame.runnerId),
+      identity: runtimeIdentity(frame.identity),
+      op: ControlOp.SeekLeader,
+      coordinationId: BrowserCoordinationContractId,
+      scope: text(frame.scope),
+      storagePath: text(frame.storagePath),
+      workerId: text(frame.workerId),
+    }),
+  [ControlOp.BroadcastLeader]: (frame) =>
+    shaped({
+      identity: runtimeIdentity(frame.identity),
+      leaderEpoch: text(frame.leaderEpoch),
+      leaderFence: fence(frame.leaderFence),
+      leaderId: text(frame.leaderId),
+      op: ControlOp.BroadcastLeader,
+      coordinationId: BrowserCoordinationContractId,
+      scope: text(frame.scope),
+    }),
 };
 
 const peerDecoders: { [Op in PeerOpCode]: (frame: Frame) => Peer<Op> | undefined } = {
-  [PeerOp.Attach]: (frame) => {
-    const runnerId = text(frame.runnerId);
-    const identity = runtimeIdentity(frame.identity);
-    const leaderEpoch = text(frame.leaderEpoch);
-    const leaderFence = fence(frame.leaderFence);
-    const remote = frame.remote === undefined ? undefined : remoteInit(frame.remote);
-    const scope = text(frame.scope);
-    const storagePath = text(frame.storagePath);
-    const workerId = text(frame.workerId);
-    return runnerId !== undefined &&
-      identity !== undefined &&
-      leaderEpoch !== undefined &&
-      leaderFence !== undefined &&
-      (frame.remote === undefined || remote !== undefined) &&
-      scope !== undefined &&
-      storagePath !== undefined &&
-      workerId !== undefined
-      ? {
-          runnerId,
-          identity,
-          leaderEpoch,
-          leaderFence,
-          op: PeerOp.Attach,
-          coordinationId: BrowserCoordinationContractId,
-          ...(remote === undefined ? {} : { remote }),
-          scope,
-          storagePath,
-          workerId,
-        }
-      : undefined;
-  },
-  [PeerOp.Request]: (frame) => {
-    const fromWorkerId = text(frame.fromWorkerId);
-    const leaderEpoch = text(frame.leaderEpoch);
-    const leaderFence = fence(frame.leaderFence);
-    const request = workerRequest(frame.request);
-    return fromWorkerId !== undefined &&
-      leaderEpoch !== undefined &&
-      leaderFence !== undefined &&
-      request !== undefined
-      ? {
-          fromWorkerId,
-          leaderEpoch,
-          leaderFence,
-          op: PeerOp.Request,
-          coordinationId: BrowserCoordinationContractId,
-          request,
-        }
-      : undefined;
-  },
-  [PeerOp.RequestAck]: (frame) => {
-    const leaderEpoch = text(frame.leaderEpoch);
-    const leaderFence = fence(frame.leaderFence);
-    return leaderEpoch !== undefined &&
-      leaderFence !== undefined &&
-      typeof frame.requestId === "number"
-      ? requestAck(leaderEpoch, leaderFence, frame.requestId)
-      : undefined;
-  },
-  [PeerOp.Attached]: (frame) => {
-    const leaderEpoch = text(frame.leaderEpoch);
-    const leaderFence = fence(frame.leaderFence);
-    const leaderId = text(frame.leaderId);
-    return leaderEpoch !== undefined && leaderFence !== undefined && leaderId !== undefined
-      ? {
-          leaderEpoch,
-          leaderFence,
-          leaderId,
-          ...(typeof frame.localConfigured === "boolean"
-            ? { localConfigured: frame.localConfigured }
-            : {}),
-          op: PeerOp.Attached,
-          coordinationId: BrowserCoordinationContractId,
-        }
-      : undefined;
-  },
-  [PeerOp.Rejected]: (frame) => {
-    const code = rejectCode(frame.code);
-    const leaderEpoch = text(frame.leaderEpoch);
-    const leaderFence = fence(frame.leaderFence);
-    const error = serializedError(frame.error);
-    return code !== undefined &&
-      leaderEpoch !== undefined &&
-      leaderFence !== undefined &&
-      error !== undefined
-      ? {
-          code,
-          error,
-          leaderEpoch,
-          leaderFence,
-          op: PeerOp.Rejected,
-          coordinationId: BrowserCoordinationContractId,
-        }
-      : undefined;
-  },
-  [PeerOp.Response]: (frame) => {
-    const leaderEpoch = text(frame.leaderEpoch);
-    const leaderFence = fence(frame.leaderFence);
-    const response = workerResponse(frame.response);
-    return leaderEpoch !== undefined && leaderFence !== undefined && response !== undefined
-      ? {
-          leaderEpoch,
-          leaderFence,
-          op: PeerOp.Response,
-          coordinationId: BrowserCoordinationContractId,
-          response,
-        }
-      : undefined;
-  },
+  [PeerOp.Attach]: (frame) =>
+    shaped({
+      runnerId: text(frame.runnerId),
+      identity: runtimeIdentity(frame.identity),
+      leaderEpoch: text(frame.leaderEpoch),
+      leaderFence: fence(frame.leaderFence),
+      op: PeerOp.Attach,
+      coordinationId: BrowserCoordinationContractId,
+      remote: optional(frame.remote, remoteInit),
+      scope: text(frame.scope),
+      storagePath: text(frame.storagePath),
+      workerId: text(frame.workerId),
+    }),
+  [PeerOp.Request]: (frame) =>
+    shaped({
+      fromWorkerId: text(frame.fromWorkerId),
+      leaderEpoch: text(frame.leaderEpoch),
+      leaderFence: fence(frame.leaderFence),
+      op: PeerOp.Request,
+      coordinationId: BrowserCoordinationContractId,
+      request: workerRequest(frame.request),
+    }),
+  [PeerOp.RequestAck]: (frame) =>
+    shaped({
+      leaderEpoch: text(frame.leaderEpoch),
+      leaderFence: fence(frame.leaderFence),
+      op: PeerOp.RequestAck,
+      coordinationId: BrowserCoordinationContractId,
+      requestId: number(frame.requestId),
+    }),
+  [PeerOp.Attached]: (frame) =>
+    shaped({
+      leaderEpoch: text(frame.leaderEpoch),
+      leaderFence: fence(frame.leaderFence),
+      leaderId: text(frame.leaderId),
+      localConfigured: optional(frame.localConfigured, flag),
+      op: PeerOp.Attached,
+      coordinationId: BrowserCoordinationContractId,
+    }),
+  [PeerOp.Rejected]: (frame) =>
+    shaped({
+      code: rejectCode(frame.code),
+      error: serializedError(frame.error),
+      leaderEpoch: text(frame.leaderEpoch),
+      leaderFence: fence(frame.leaderFence),
+      op: PeerOp.Rejected,
+      coordinationId: BrowserCoordinationContractId,
+    }),
+  [PeerOp.Response]: (frame) =>
+    shaped({
+      leaderEpoch: text(frame.leaderEpoch),
+      leaderFence: fence(frame.leaderFence),
+      op: PeerOp.Response,
+      coordinationId: BrowserCoordinationContractId,
+      response: workerResponse(frame.response),
+    }),
 };
+
+const flag = (value: unknown): boolean | undefined =>
+  typeof value === "boolean" ? value : undefined;
 
 const rejectCode = (value: unknown): RejectCodeValue | undefined =>
   Object.values(RejectCode).find((code) => code === value);
@@ -364,33 +287,17 @@ export function peerMessage(value: unknown): PeerMessage | undefined {
 }
 
 function runtimeIdentity(value: unknown): RuntimeIdentity | undefined {
-  const candidate = record(value);
-  if (candidate === undefined) return undefined;
-  const moduleGraphHash = text(candidate.moduleGraphHash);
-  const packageVersion = text(candidate.packageVersion);
-  const contractId = text(candidate.contractId);
-  const schemaHash = text(candidate.schemaHash);
-  const storageId = text(candidate.storageId);
-  const storageBindingId = text(candidate.storageBindingId);
-  const setupGraphHash = optionalText(candidate.setupGraphHash);
-  const setupReference = optionalText(candidate.setupReference);
-  return moduleGraphHash !== undefined &&
-    packageVersion !== undefined &&
-    contractId !== undefined &&
-    schemaHash !== undefined &&
-    storageId !== undefined &&
-    storageBindingId !== undefined
-    ? {
-        moduleGraphHash,
-        packageVersion,
-        contractId,
-        schemaHash,
-        ...(setupGraphHash === undefined ? {} : { setupGraphHash }),
-        ...(setupReference === undefined ? {} : { setupReference }),
-        storageId,
-        storageBindingId,
-      }
-    : undefined;
+  const candidate = record(value) ?? {};
+  return shaped({
+    moduleGraphHash: text(candidate.moduleGraphHash),
+    packageVersion: text(candidate.packageVersion),
+    contractId: text(candidate.contractId),
+    schemaHash: text(candidate.schemaHash),
+    setupGraphHash: optional(candidate.setupGraphHash, text),
+    setupReference: optional(candidate.setupReference, text),
+    storageId: text(candidate.storageId),
+    storageBindingId: text(candidate.storageBindingId),
+  });
 }
 
 /** The frame when it carries this build's coordination id, or `undefined`. */
@@ -426,31 +333,16 @@ export function workerRequest(value: unknown): WorkerRequest | undefined {
 function remoteInit(value: unknown): NonNullable<InitRequest["remote"]> | undefined {
   const init = record(value);
   if (init === undefined || "clientId" in init) return undefined;
-  const { authFetchToken, operationTimeoutMs, receiveTimeoutMs } = init;
-  const convexClientHeader = optionalText(init.convexClientHeader);
-  const moduleGraphHash = text(init.moduleGraphHash);
-  const contractId = text(init.contractId);
-  const schemaHash = text(init.schemaHash);
-  const url = text(init.url);
-  return typeof authFetchToken === "boolean" &&
-    (init.convexClientHeader === undefined || convexClientHeader !== undefined) &&
-    moduleGraphHash !== undefined &&
-    (operationTimeoutMs === undefined || typeof operationTimeoutMs === "number") &&
-    (receiveTimeoutMs === undefined || typeof receiveTimeoutMs === "number") &&
-    contractId !== undefined &&
-    schemaHash !== undefined &&
-    url !== undefined
-    ? {
-        authFetchToken,
-        ...(convexClientHeader === undefined ? {} : { convexClientHeader }),
-        moduleGraphHash,
-        ...(operationTimeoutMs === undefined ? {} : { operationTimeoutMs }),
-        contractId,
-        ...(receiveTimeoutMs === undefined ? {} : { receiveTimeoutMs }),
-        schemaHash,
-        url,
-      }
-    : undefined;
+  return shaped({
+    authFetchToken: flag(init.authFetchToken),
+    convexClientHeader: optional(init.convexClientHeader, text),
+    moduleGraphHash: text(init.moduleGraphHash),
+    operationTimeoutMs: optional(init.operationTimeoutMs, number),
+    contractId: text(init.contractId),
+    receiveTimeoutMs: optional(init.receiveTimeoutMs, number),
+    schemaHash: text(init.schemaHash),
+    url: text(init.url),
+  });
 }
 
 // Same trust as workerRequest: a response from a worker of this build.
@@ -462,20 +354,14 @@ export function workerResponse(value: unknown): WorkerResponse | undefined {
 }
 
 function serializedError(value: unknown): SerializedError | undefined {
-  const error = record(value);
-  const message = error && text(error.message);
-  if (error === undefined || message === undefined) return undefined;
-  const embeddedCode = embeddedErrorCode(error.embeddedCode);
-  const name = optionalText(error.name);
-  const stack = optionalText(error.stack);
-  const convex = optionalText(error.convex);
-  return {
-    ...(embeddedCode === undefined ? {} : { embeddedCode }),
-    message,
-    ...(name === undefined ? {} : { name }),
-    ...(stack === undefined ? {} : { stack }),
-    ...(convex === undefined ? {} : { convex }),
-  };
+  const error = record(value) ?? {};
+  return shaped({
+    embeddedCode: optional(error.embeddedCode, embeddedErrorCode),
+    message: text(error.message),
+    name: optional(error.name, text),
+    stack: optional(error.stack, text),
+    convex: optional(error.convex, text),
+  });
 }
 
 function safe(value: string): string {
