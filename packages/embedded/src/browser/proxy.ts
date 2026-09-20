@@ -24,8 +24,7 @@ import type {
   RemoteIdentity,
 } from "../storage/types";
 import { openNativeFieldBackend, type FieldSettlementListener } from "../runtime/field";
-import type { Span } from "../runtime/trace";
-import { relay, subscribe } from "./listener";
+import { changes, relay, subscribe } from "./listener";
 import {
   copyNativeVisibilityGroup,
   deserializeError,
@@ -317,11 +316,7 @@ export class WorkerRunner implements Runner {
         this.browserFieldSurface(),
         address,
         apply,
-        (listener) =>
-          this.trace.subscribe((span) => {
-            const commit = committed(span);
-            if (commit) listener({ ...commit, deletes: [], docWrites: [], type: "data" });
-          }),
+        (listener) => this.changes.subscribe(listener),
         (listener) => subscribe(this.fieldSettlementListeners, listener),
       ),
     settled: (rejected: boolean) => this.settleFields(rejected),
@@ -626,6 +621,8 @@ export class WorkerRunner implements Runner {
 
   /** Spans the worker forwards, published here while anyone listens. */
   readonly trace = relay("page", (listening) => this.listen(listening));
+
+  readonly changes = changes(this.trace);
 
   readonly connection = {
     subscribe: (listener: ConnectionListener): StopOnUpdate =>
@@ -994,17 +991,6 @@ export class WorkerRunner implements Runner {
 }
 
 /** A closed `store.commit` span as the table change a field handle refreshes on, or `undefined`. */
-function committed(
-  span: Span,
-): { at: number; changedTables: string[]; source: "local" | "remote" } | undefined {
-  if (span.name !== "store.commit" || span.end === undefined) return undefined;
-  const { source, tables } = span.attributes;
-  if (source !== "local" && source !== "remote") return undefined;
-  const changedTables = Array.isArray(tables)
-    ? tables.flatMap((table) => (typeof table === "string" ? [table] : []))
-    : [];
-  return { at: span.end, changedTables, source };
-}
 
 function commandName(op: WorkerCommandCode): string {
   return workerCommandNames.get(op) ?? `unknown:${op}`;

@@ -19,7 +19,8 @@ import { checkObject } from "../../runtime/codec";
 import type { StopOnUpdate, WatchUpdateInfo } from "../../runtime/runner";
 import { remoteConfigKey } from "../remote";
 import { failed } from "../../runtime/connection";
-import { localCommit, type WorkerState } from "../runtime";
+import type { WorkerState } from "../runtime";
+import { localCommit } from "../listener";
 import type { BroadcastChannelLike, PeerMessage } from "./protocol";
 import {
   AttachRejection,

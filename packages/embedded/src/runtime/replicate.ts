@@ -7,7 +7,7 @@ import {
   type EmbeddedReplicationConnectionState,
 } from "./connection";
 import type { Runner } from "./runner";
-import type { Attributes, Live } from "./trace";
+import type { Attributes, Live, Trace } from "./trace";
 import type { RemoteSurface, RemoteTick } from "../storage/types";
 
 export const REMOTE_REPLICATE_ERROR_DELAY_MS = 5_000;
@@ -64,12 +64,16 @@ export function startRemoteLoop(
       ? pullError
       : { status: "error", error: connectionError(error, "EMBEDDED_REPLICATION") };
   // The pull error sticks until a snapshot applies; every tick in between reports it.
-  const settle = (tick: RemoteTick, live: Live): void => {
+  const settle = (tick: RemoteTick): void => {
     if (tick.pullSnapshots > 0) pullError = undefined;
     if (tick.pullDiagnostics > 0) {
-      const error = tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR;
-      live.set({ error });
-      pullError = { status: "error", error: connectionError(error, "EMBEDDED_REPLICATION") };
+      pullError = {
+        status: "error",
+        error: connectionError(
+          tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR,
+          "EMBEDDED_REPLICATION",
+        ),
+      };
     }
     consumeRemoteTick(tick, runner);
     if (pullError) frame(pullError, tick);
@@ -158,7 +162,7 @@ export function startRemoteLoop(
         immediateRetry = false;
         live.set(tickAttributes(tick));
         tickEvents(tick, live);
-        if (!stopped) settle(tick, live);
+        if (!stopped) settle(tick);
         const delay = wakePending ? 0 : undefined;
         if (pullError) {
           if (localProgress) localProgressPending = true;
@@ -230,16 +234,27 @@ export function startRemoteLoop(
     wake: wakeNow,
     tick: (tick) => {
       if (stopped) return;
-      const live = trace.open("remote.tick", tickAttributes(tick));
-      tickEvents(tick, live);
-      settle(tick, live);
-      trace.close(live);
+      describe(trace, tick, () => settle(tick));
     },
   };
 }
 
+/** One closed `remote.tick` span for a tick the surface delivered outside a pull. */
+export function describe(trace: Trace, tick: RemoteTick, run?: (live: Live) => void): void {
+  const live = trace.open("remote.tick", tickAttributes(tick));
+  tickEvents(tick, live);
+  run?.(live);
+  trace.close(live);
+}
+
+/** The pull outcome's own error, kept as an attribute: the span itself completed. */
+function pullError(tick: RemoteTick): string | undefined {
+  return tick.pullDiagnostics > 0 ? (tick.pullError ?? REMOTE_PULL_DIAGNOSTIC_ERROR) : undefined;
+}
+
 function tickAttributes(tick: RemoteTick): Attributes {
   return {
+    error: pullError(tick),
     "pull.attempted": tick.pullAttempted,
     "pull.changes": tick.pullChangesApplied,
     "pull.snapshots": tick.pullSnapshots,

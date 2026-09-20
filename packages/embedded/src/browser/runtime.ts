@@ -1,6 +1,7 @@
 import type { ConvexModules, EmbeddedReplicationConnectionState } from "../runtime/client";
 import { connectionError, failed, type ConnectionFrame } from "../runtime/connection";
-import { startRemoteLoop } from "../runtime/replicate";
+import { describe, startRemoteLoop } from "../runtime/replicate";
+import { localCommit } from "./listener";
 import { createTrace, type Attributes, type Span, type Trace } from "../runtime/trace";
 import { openCandidate } from "../storage/candidate";
 import { errorMessage, remoteDeploymentMismatch } from "../lib/error";
@@ -150,12 +151,6 @@ export function workerTrace(page: () => WorkerPage | undefined): Trace {
   });
 }
 
-export function localCommit(span: Span): boolean {
-  return (
-    span.name === "store.commit" && span.end !== undefined && span.attributes.source === "local"
-  );
-}
-
 export async function initFromMessage(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Init }>,
   postResponse: (message: WorkerResponse) => void = post,
@@ -239,48 +234,6 @@ interface RemoteEventDetail {
   tick?: RemoteTick;
 }
 
-function tickAttributes(
-  tick: RemoteTick,
-  detail: RemoteEventDetail,
-  status: RemoteStatus,
-): Attributes {
-  return {
-    attempt: detail.attempt ?? 0,
-    changed_tables: tick.changedTables,
-    dispatch_ms: tick.dispatchMs,
-    "hosted.push_ms_max": tick.pushHostedMsMax,
-    "hosted.wait_ms": tick.hostedWaitMs,
-    page_write_ms: tick.pageWriteMs,
-    "pending.inflight": tick.pending?.inflight,
-    "pending.mutations": tick.pending?.mutations,
-    "pending.scope": tick.pending?.scope,
-    "pending.settlements": tick.pending?.settlements,
-    "pending.uploads": tick.pending?.uploads,
-    plan_ms: tick.planMs,
-    "pull.attempted": tick.pullAttempted,
-    "pull.changes": tick.pullChangesApplied,
-    "pull.diagnostics": tick.pullDiagnostics,
-    "pull.snapshots": tick.pullSnapshots,
-    "push.accepted": tick.pushAccepted,
-    "push.attempted": tick.pushAttempted,
-    "push.conflicts": tick.pushConflicts,
-    "push.failed": tick.pushFailed,
-    "push.rebases": tick.pushRebases,
-    pushed: tick.pushed,
-    receive_ms: tick.receiveMs,
-    received: tick.received,
-    reconnected: tick.reconnected,
-    rows_applied: tick.rowsApplied,
-    sent: tick.sent,
-    settle_ms: tick.settleMs,
-    status,
-    "store.jobs": tick.storeJobs,
-    "store.wait_ms": tick.storeWaitMs,
-    turn_ms: tick.turnMs,
-    wake_count: detail.wakeCount,
-  };
-}
-
 /**
  * The worker's side of hosted replication: one socket lifecycle, one start/backoff schedule,
  * one event generation, and the one derivation of the replication status it reports. Every
@@ -291,6 +244,7 @@ function tickAttributes(
 export class WorkerRemote {
   stop?: () => void;
   wake?: (immediate?: boolean) => void;
+  tick?: (tick: RemoteTick) => void;
   reset?: () => Promise<void>;
   ready?: Promise<void>;
   key?: string;
@@ -652,14 +606,6 @@ export class WorkerRemote {
       host.trace.close(retry, detail.error);
       return;
     }
-    const live = host.trace.open("remote.tick", tickAttributes(tick, detail, reported));
-    for (const reroot of tick.retainedRevisions) {
-      live.event("conflict", { id: reroot.id, rev: reroot.revId, table: reroot.table });
-    }
-    for (const settlement of tick.settlements) {
-      live.event("settled", { mutation: settlement.mutationId, outcome: settlement.outcome });
-    }
-    host.trace.close(live, detail.error);
     if (tick.settlements.length > 0) {
       host.page?.settled(tick.settlements.some((settlement) => settlement.outcome !== "applied"));
     }
@@ -715,9 +661,9 @@ export class WorkerRemote {
     this.emit("error", { error });
   }
 
+  // Bookkeeping after the loop consumed `tick`; the loop's span already describes it.
   private apply(tick: RemoteTick): void {
     const host = this.host;
-    this.consume(tick);
     if (!this.storeChanged && remoteTickChangesStore(tick)) host.recovery?.onStoreChange();
     if (tick.pending !== undefined) this.pending = tick.pending;
     if (tick.pullSnapshots > 0) this.pullDiagnostic = undefined;
@@ -729,8 +675,14 @@ export class WorkerRemote {
     this.arm();
   }
 
+  // A tick the actor delivered outside a pull: the running loop consumes and spans it as its own.
   observe(tick: RemoteTick, eventGeneration: number): void {
     if (eventGeneration !== this.eventGeneration) return;
+    if (this.tick !== undefined) {
+      this.tick(tick);
+      return;
+    }
+    describe(this.host.trace, tick, () => this.consume(tick));
     this.apply(tick);
     this.emit(this.status(), {
       generation: eventGeneration,
@@ -739,19 +691,14 @@ export class WorkerRemote {
     });
   }
 
-  // A loop `event` contributes only the lifecycle facts state cannot hold — that the loop
-  // started, closed, went offline, or failed — never a competing answer to "is there work left".
-  private status(event?: {
-    status: RemoteStatus;
-    tick?: object;
-    nextRunAt?: number;
+  // The loop's frame contributes only the lifecycle facts state cannot hold — that it went
+  // offline, failed, or closed — never a competing answer to "is there work left".
+  private status(loop?: {
+    replication: EmbeddedReplicationConnectionState;
+    tick?: RemoteTick;
   }): RemoteStatus {
-    if (event?.status === "error") {
-      return event.tick === undefined && event.nextRunAt !== undefined ? "starting" : "error";
-    }
-    if (event?.status === "started" || event?.status === "closed" || event?.status === "offline") {
-      return event.status;
-    }
+    const status = loop?.replication.status;
+    if (status === "error" || status === "closed" || status === "offline") return status;
     if (this.pullDiagnostic !== undefined) return "error";
     if (this.networkOnline === false) return "offline";
     if (!this.open) return "starting";
@@ -788,24 +735,21 @@ export class WorkerRemote {
       localStop?.();
       this.pullWork?.sync(false);
       if (this.wake === wake) this.wake = undefined;
+      this.tick = undefined;
     };
     const control = startRemoteLoop(
       remote,
       host.runner,
       async () => undefined,
-      (event, tick) => {
-        if (event.type !== "remote") return;
+      (frame, tick) => {
         if (tick !== undefined) this.apply(tick);
-        this.emit(this.status(event), {
-          attempt: event.attempt,
-          error: event.error === undefined ? undefined : new Error(event.error),
+        const replication = frame.replication;
+        this.emit(this.status(replication === undefined ? undefined : { replication, tick }), {
+          error: replication?.status === "error" ? new Error(replication.error.message) : undefined,
           generation: eventGeneration,
-          wakeCount: event.wakeCount,
-          nextRunIn: event.nextRunAt === undefined ? undefined : event.nextRunAt - getTimerTime(),
           tick,
         });
       },
-      undefined,
       {
         fresh: () => eventGeneration === this.eventGeneration,
         lifecycle: {
@@ -828,6 +772,7 @@ export class WorkerRemote {
       control.wake(immediate);
     };
     this.wake = wake;
+    this.tick = control.tick;
     const localStop = host.trace.subscribe((span) => {
       if (!localCommit(span)) return;
       this.pending = undefined;
@@ -847,7 +792,7 @@ export class WorkerRemote {
   }
 
   consume(tick: RemoteTick): void {
-    consumeRemoteTick(tick, this.host.runner, () => undefined);
+    consumeRemoteTick(tick, this.host.runner);
   }
 }
 

@@ -13,10 +13,9 @@ import {
   type WorkerState,
 } from "../../src/browser/runtime";
 import type { ConnectionFrame } from "../../src/runtime/connection";
-import type { DiagnosticEvent } from "../../src/runtime/events";
 import type { Runner } from "../../src/runtime/runner";
-import type { Span } from "../../src/runtime/trace";
-import type { RemoteTick } from "../../src/storage/types";
+import { createTrace, type Span, type Trace } from "../../src/runtime/trace";
+import type { RemoteSurface, RemoteTick } from "../../src/storage/types";
 
 import { getTimerTime } from "../../src/lib/time";
 
@@ -46,20 +45,50 @@ export function prebuiltClient(
 
 export const HOSTED = { url: "https://hosted.example" } as const;
 
-export function createEventRunner(): { runner: Runner; emit: (event: DiagnosticEvent) => void } {
-  let listener: ((event: DiagnosticEvent) => void) | undefined;
+/** A runner that owns nothing but the trace and the connection frames a client applies. */
+export function createFrameRunner(): {
+  runner: Runner;
+  frame: (frame: ConnectionFrame) => void;
+  trace: Trace;
+} {
+  const listeners = new Set<(frame: ConnectionFrame) => void>();
+  const trace = createTrace("test");
   const runner = {
     local: { configured: false },
     identity: { read: async () => undefined, write: async () => undefined },
+    invalidate: () => undefined,
     remote: { identity: { read: async () => undefined } },
-    events: {
-      subscribe: (callback: (event: DiagnosticEvent) => void) => {
-        listener = callback;
-        return () => undefined;
+    rerun: () => undefined,
+    trace,
+    changes: { subscribe: () => () => undefined },
+    connection: {
+      subscribe: (listener: (frame: ConnectionFrame) => void) => {
+        listeners.add(listener);
+        return () => {
+          listeners.delete(listener);
+        };
       },
     },
   } as unknown as Runner;
-  return { runner, emit: (event) => listener?.(event) };
+  return {
+    runner,
+    trace,
+    frame: (frame) => {
+      for (const listener of listeners) listener(frame);
+    },
+  };
+}
+
+/** A remote surface whose pulls return the ticks queued on it, empty when none is queued. */
+export function fakeRemote(ticks: RemoteTick[] = []): RemoteSurface {
+  return {
+    start: async () => undefined,
+    close: async () => undefined,
+    pull: async () => ticks.shift() ?? emptyRemoteTick(),
+    identity: async () => ({ identity: null, contractId: "test" }),
+    doc: { push: async () => ({ state: "settled", tick: emptyRemoteTick() }) },
+    scope: { write: async () => undefined },
+  };
 }
 
 export function emptyRemoteTick(): RemoteTick {
@@ -128,6 +157,7 @@ export async function waitUntil<T>(
 export function withRemote(state: object, remote: Partial<WorkerRemote> = {}): WorkerState {
   const built = state as WorkerState;
   built.trace ??= workerTrace(() => built.page);
+  if (built.runner !== undefined) built.runner = { ...built.runner, trace: built.trace };
   built.remote = Object.assign(new WorkerRemote(built), remote);
   return built;
 }

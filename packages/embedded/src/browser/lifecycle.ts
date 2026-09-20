@@ -13,7 +13,7 @@ import type {
   StopOnUpdate,
 } from "../runtime/runner";
 import type { RemoteIdentity } from "../storage/types";
-import { relay, subscribe } from "./listener";
+import { changes, relay, subscribe } from "./listener";
 import type { WorkerRunner } from "./proxy";
 
 export interface BrowserRunnerHandle {
@@ -141,6 +141,8 @@ export class BrowserLifecycleRunner implements Runner {
     this.listening = listening;
     this.bindTrace();
   });
+
+  readonly changes = changes(this.trace);
 
   readonly connection = {
     subscribe: (listener: ConnectionListener): StopOnUpdate =>

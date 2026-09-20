@@ -774,7 +774,7 @@ describe("stale-generation start continuation", () => {
       runner: {
         local: { configured: false },
         upload: async () => ({ storageId: "" }),
-        events: { subscribe: () => () => undefined },
+        changes: { subscribe: () => () => undefined },
       },
       stops: new Map(),
       store: {
@@ -944,7 +944,7 @@ describe("dead-instance fast-fail", () => {
         ran.push("mutation");
         return null;
       },
-      events: { subscribe: () => () => undefined },
+      changes: { subscribe: () => () => undefined },
     });
     const leader = recoveryLeader(runtime);
     const recovery = leader.enableRecovery(idleHooks);

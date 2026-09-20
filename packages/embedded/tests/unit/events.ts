@@ -75,7 +75,6 @@ describe("a browser remote status the network fence refuses", () => {
         attributes: expect.objectContaining({
           "push.accepted": 8,
           rows_applied: 41,
-          status: "offline",
         }),
         name: "remote.tick",
       }),
@@ -96,7 +95,7 @@ describe("a browser remote status the network fence refuses", () => {
 
     expect(record.frames).toEqual([{ replication: { status: "offline" } }]);
     expect(record.spans.at(-1)).toMatchObject({
-      attributes: expect.objectContaining({ rows_applied: 1, status: "offline" }),
+      attributes: expect.objectContaining({ rows_applied: 1 }),
       name: "remote.tick",
     });
   });

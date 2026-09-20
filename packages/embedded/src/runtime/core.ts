@@ -4,7 +4,6 @@ import { withEntropy } from "../lib/entropy";
 import type { MergeFieldsByTable } from "./cache";
 import { invalidationKey } from "./components";
 import type { UploadUrl } from "./file";
-import type { Trace } from "./trace";
 import {
   createFunctionRegistry,
   createRootScope,
@@ -14,14 +13,13 @@ import {
   type RuntimeFunctionManifest,
   type RuntimeScope,
 } from "./registry";
-import { createTrace, type Trace, type TraceOptions } from "./trace";
+import { createTrace, type Trace } from "./trace";
 
 export type InvalidationKey = string;
 export type Stop = () => void;
 
 export interface CoreOptions {
   deferNotify?(this: void, run: () => void): void;
-  trace?: TraceOptions;
   localModules?: LocalModuleMap;
   mode?: RunnerMode;
   moduleGraphHash?: string;
@@ -101,7 +99,7 @@ export function createCore(
     uploads: new Map(),
     objects: new Map(),
     cache: { entries: new Set(), serves: 0, misses: 0, foreign: 0 },
-    trace: createTrace("runner", options.trace),
+    trace: options.trace ?? createTrace("runner"),
     table: (name) => tables.get(name),
     defer,
     queue(task) {

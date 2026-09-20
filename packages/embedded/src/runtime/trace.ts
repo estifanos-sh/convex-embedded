@@ -51,17 +51,18 @@ export interface Trace {
   readonly listening: boolean;
   /** Runs `run` inside a span named `name`; the span closes with `run`'s outcome. */
   span<T>(
+    this: void,
     name: string,
     attributes: Attributes,
     run: (live: Live) => Promise<T>,
     parent?: string,
   ): Promise<T>;
   /** Opens a span the caller closes with `close`. */
-  open(name: string, attributes: Attributes, parent?: string): Live;
-  close(live: Live, error?: unknown): void;
+  open(this: void, name: string, attributes: Attributes, parent?: string): Live;
+  close(this: void, live: Live, error?: unknown): void;
   /** Publishes a span produced elsewhere, such as one that crossed a worker boundary. */
-  publish(span: Span): void;
-  subscribe(listener: SpanListener): () => void;
+  publish(this: void, span: Span): void;
+  subscribe(this: void, listener: SpanListener): () => void;
 }
 
 class OpenSpan implements Live {

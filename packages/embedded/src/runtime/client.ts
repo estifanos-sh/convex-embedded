@@ -771,7 +771,7 @@ export class EmbeddedClient {
   private async adopt(start: EmbeddedRuntimeStart): Promise<ClientState> {
     const { runner } = start;
     const stops = [
-      runner.trace.subscribe((span) => this.tracer.publish(span)),
+      runner.trace === this.tracer ? undefined : runner.trace.subscribe(this.tracer.publish),
       runner.connection?.subscribe((frame) => this.apply(frame)),
     ];
     const close = async (): Promise<void> => {
@@ -807,10 +807,7 @@ export class EmbeddedClient {
       const opened = await openCandidate<Runner>(store, {
         createRunner: ({ schema: runnerSchema, mode, remote }) =>
           createRunner(options.modules, store, runnerSchema, {
-            trace: {
-              upstream: (span) => this.tracer.publish(span),
-              listening: () => this.tracer.listening,
-            },
+            trace: this.tracer,
             localModules: options.localModules,
             manifest: options.manifest,
             mode,
