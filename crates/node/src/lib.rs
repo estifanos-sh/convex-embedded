@@ -4531,14 +4531,7 @@ mod tests {
         let path = dir.join(format!(
             "node_real_pull_reroot_{}.db",
             u64::from(std::process::id()) * 1_000
-                + u64::try_from(
-                    std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .unwrap()
-                        .as_millis()
-                        % 1_000,
-                )
-                .unwrap()
+                + u64::try_from(storage::clock::wall_ns().unwrap() % 1_000).unwrap()
         ));
         let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
         store.setup(&reroot_schema()).unwrap();
