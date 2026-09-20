@@ -1,4 +1,3 @@
-import { docField } from "@estifanos-sh/convex-embedded/server";
 import { type GenericId, type Infer, v } from "convex/values";
 
 import { replicated } from "./embedded";
@@ -13,13 +12,6 @@ const summaryValidator = v.object({
 });
 
 export type DocumentSummary = Infer<typeof summaryValidator>;
-
-const capabilityValidator = v.object({
-  field: v.string(),
-  kind: v.literal("docField"),
-  rowId: v.string(),
-  table: v.string(),
-});
 
 const textSpliceValidator = v.object({
   base: v.optional(v.string()),
@@ -38,11 +30,6 @@ const textSpliceValidator = v.object({
  */
 const MAX_DOCUMENTS = 64;
 
-/**
- * This demo has no accounts, so every existing document is editable and authorization reduces to
- * proving the row exists. `body` and `bodyApply` each run this for themselves, and neither takes a
- * table or field argument, so a caller can never widen either one past `documents.body`.
- */
 function requireCanEdit<Document extends { _id: GenericId<"documents"> }>(
   document: Document | null,
 ): asserts document is Document {
@@ -186,42 +173,11 @@ export const write = replicated.mutation({
 });
 
 /**
- * The capability addresses exactly one authorized field.
+ * The open editor holds `body` live and sends its updates through `bodyApply`; both check the
+ * document exists first. This demo has no accounts, so that is the whole authorization.
  */
-export const body = replicated.query({
-  // The handler reads ownership columns only. The capability it returns discloses the body for
-  // replication: the open editor holds this query live, and it carries the body's history.
-  merge: { documents: [] },
-  args: { id: v.id("documents") },
-  returns: capabilityValidator,
-  handler: async (ctx, args) => {
-    const document = await ctx.db.get(args.id);
-    requireCanEdit(document);
-    return docField<typeof document.body>("documents", args.id, "body");
-  },
-});
-
-/**
- * Second authorization boundary: re-checks the same field before forwarding one opaque collaborative document
- * update to the merge writer. The update is the whole write — the projection it produces is
- * recomputed from the field's own causal state. `updatedAt` deliberately does not move here: a
- * body keystroke must not rewrite the indexed column the document list is ordered by.
- */
-export const bodyApply = replicated.mutation({
-  args: {
-    id: v.id("documents"),
-    update: v.bytes(),
-  },
-  // The handler reads ownership columns only; materializing `body` here would replay the field's
-  // whole history on the deployment for every keystroke group.
-  merge: { documents: [] },
-  returns: v.null(),
-  handler: async (ctx, args) => {
-    const document = await ctx.db.get(args.id);
-    requireCanEdit(document);
-    await ctx.db.field.merge("documents", args.id, "body", { update: args.update });
-    return null;
-  },
+export const { body, bodyApply } = replicated.doc("documents", "body", {
+  authorize: async (ctx, id) => requireCanEdit(await ctx.db.get(id)),
 });
 
 export const del = replicated.mutation({

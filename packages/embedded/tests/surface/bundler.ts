@@ -1189,6 +1189,72 @@ describe("embedded module diagnostics", () => {
     });
   });
 
+  test("reads the functions a builder hands out to a destructured export", async () => {
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
+      await file(
+        convexDir,
+        "documents.ts",
+        `import { replicated } from "./embedded";
+export const read = replicated.query({ merge: { documents: ["title"] } });
+export const { body, bodyApply } = replicated.doc("documents", "body", {
+  authorize: async () => undefined,
+});
+`,
+      );
+      await file(
+        convexDir,
+        "rev.ts",
+        `import { revisions } from "./embedded";
+export const { create, get, list, restore, remove } = revisions("documents");
+`,
+      );
+
+      const bundle = await createFixtureBundle(root);
+
+      expect(bundle.diagnostics).toEqual([]);
+      expect(bundle.manifest.documents).toEqual({
+        body: {
+          kind: "query",
+          placement: "replicated",
+          visibility: "public",
+          merge: { documents: [] },
+        },
+        bodyApply: {
+          kind: "mutation",
+          placement: "replicated",
+          visibility: "public",
+          merge: { documents: [] },
+        },
+        read: {
+          kind: "query",
+          placement: "replicated",
+          visibility: "public",
+          merge: { documents: ["title"] },
+        },
+      });
+      expect(bundle.manifest.rev).toEqual({
+        create: { kind: "mutation", placement: "remote", visibility: "public" },
+        get: { kind: "query", placement: "remote", visibility: "public" },
+        list: { kind: "query", placement: "remote", visibility: "public" },
+        restore: { kind: "mutation", placement: "remote", visibility: "public" },
+        remove: { kind: "mutation", placement: "remote", visibility: "public" },
+      });
+    });
+  });
+
+  test("refuses a destructured export a builder does not hand out", async () => {
+    await withEmbeddedFixture(async ({ convexDir, root }) => {
+      await file(
+        convexDir,
+        "rev.ts",
+        `import { revisions } from "./embedded";
+export const { create, prune } = revisions("documents");
+`,
+      );
+      await expect(createFixtureBundle(root)).rejects.toThrow("does not hand out prune");
+    });
+  });
+
   test("reports the module id, the file, and the unknown export names", async () => {
     await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(convexDir, "staticHosting.ts", destructuredRegistrations());
@@ -1973,7 +2039,7 @@ export const embedded = defineEmbedded({
 });
 
 export const { pull, push } = embedded;
-export const { remote, replicated } = embedded;
+export const { remote, replicated, revisions } = embedded;
 `,
   );
 }

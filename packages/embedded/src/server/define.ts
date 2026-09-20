@@ -27,6 +27,7 @@ import type {
   FunctionReference,
   FunctionVisibility,
   MutationBuilder,
+  DocumentByName,
   PaginationOptions,
   QueryBuilder,
   RegisteredAction,
@@ -49,6 +50,7 @@ import {
 import type { GenericId } from "convex/values";
 import { asObjectValidator, ConvexError, v, type Value } from "convex/values";
 import type { GenericValidator, Infer, PropertyValidators } from "convex/values";
+import { docField, type DocFieldCapability } from "../schema/document";
 import {
   revisionOriginValidator,
   revisionPageValidator,
@@ -304,6 +306,31 @@ export type DefinedEmbedded<Schema extends EmbeddedSchemaDefinition> = {
     mutation: EmbeddedMutationBuilder<ReplicatedDataModel<Schema>, "public">;
     internalQuery: EmbeddedQueryBuilder<ReplicatedDataModel<Schema>, "internal">;
     internalMutation: EmbeddedMutationBuilder<ReplicatedDataModel<Schema>, "internal">;
+    /**
+     * The two functions that serve one collaborative document field, ready to export from a
+     * module: the capability query an open handle holds live, named after the field, and the
+     * mutation that applies the handle's updates, named `<field>Apply`. `authorize` runs for
+     * both, against the row's plain columns, and throws to refuse.
+     *
+     * @example
+     * ```ts
+     * export const { body, bodyApply } = replicated.doc("documents", "body", {
+     *   authorize: async (ctx, id) => {
+     *     if (!(await ctx.db.get(id))) throw new Error("Document not found.");
+     *   },
+     * });
+     * ```
+     */
+    doc: <
+      Table extends TableNamesInDataModel<ReplicatedDataModel<Schema>>,
+      Field extends string & keyof DocumentByName<ReplicatedDataModel<Schema>, Table>,
+    >(
+      table: Table,
+      field: Field,
+      options: {
+        authorize: DocAuthorize<ReplicatedDataModel<Schema>, Table>;
+      },
+    ) => EmbeddedDocFunctions<ReplicatedDataModel<Schema>, Table, Field>;
   };
   remote: {
     query: EmbeddedQueryBuilder<ServerDataModel<Schema>, "public">;
@@ -329,6 +356,29 @@ export type DefinedEmbedded<Schema extends EmbeddedSchemaDefinition> = {
   revisions: <Table extends TableNamesInDataModel<ServerDataModel<Schema>>>(
     table: Table,
   ) => EmbeddedRevisions<ServerDataModel<Schema>, Table>;
+};
+
+type DocAuthorize<
+  DataModel extends GenericDataModel,
+  Table extends TableNamesInDataModel<DataModel>,
+> = (ctx: GenericQueryCtx<DataModel>, id: GenericId<Table>) => Promise<unknown> | unknown;
+
+type EmbeddedDocFunctions<
+  DataModel extends GenericDataModel,
+  Table extends TableNamesInDataModel<DataModel>,
+  Field extends string & keyof DocumentByName<DataModel, Table>,
+> = {
+  [K in Field]: RegisteredQuery<
+    "public",
+    { id: GenericId<Table> },
+    Promise<DocFieldCapability<DocumentByName<DataModel, Table>[Field]>>
+  >;
+} & {
+  [K in `${Field}Apply`]: RegisteredMutation<
+    "public",
+    { id: GenericId<Table>; update: ArrayBuffer },
+    Promise<null>
+  >;
 };
 
 type EmbeddedRevisions<
@@ -395,27 +445,64 @@ export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
     ]),
   );
 
+  const query = buildQueryBuilder<Replicated, "public">(
+    queryGeneric,
+    options.component,
+    tableNames,
+    mergeFields,
+    requiredMergeFields,
+    placements,
+    options.manifest,
+  );
+  const mutation = buildMutationBuilder<Replicated, "public">(
+    mutationGeneric,
+    options.component,
+    tableNames,
+    mergeFields,
+    requiredMergeFields,
+    storageIdPaths,
+    placements,
+    options.manifest,
+  );
   return {
     replicated: {
-      query: buildQueryBuilder<Replicated, "public">(
-        queryGeneric,
-        options.component,
-        tableNames,
-        mergeFields,
-        requiredMergeFields,
-        placements,
-        options.manifest,
-      ),
-      mutation: buildMutationBuilder<Replicated, "public">(
-        mutationGeneric,
-        options.component,
-        tableNames,
-        mergeFields,
-        requiredMergeFields,
-        storageIdPaths,
-        placements,
-        options.manifest,
-      ),
+      query,
+      mutation,
+      // Computed keys carry no name into the type; the mapped type over `Field` is stamped once.
+      doc: <
+        Table extends TableNamesInDataModel<Replicated>,
+        Field extends string & keyof DocumentByName<Replicated, Table>,
+      >(
+        table: Table,
+        field: Field,
+        { authorize }: { authorize: DocAuthorize<Replicated, Table> },
+      ): EmbeddedDocFunctions<Replicated, Table, Field> =>
+        ({
+          [field]: query({
+            merge: { [table]: [] },
+            args: { id: v.id(table) },
+            returns: v.object({
+              field: v.string(),
+              kind: v.literal("docField"),
+              rowId: v.string(),
+              table: v.string(),
+            }),
+            handler: async (ctx, args) => {
+              await authorize(ctx, args.id);
+              return docField(table, args.id, field);
+            },
+          }),
+          [`${field}Apply`]: mutation({
+            merge: { [table]: [] },
+            args: { id: v.id(table), update: v.bytes() },
+            returns: v.null(),
+            handler: async (ctx, args) => {
+              await authorize(ctx, args.id);
+              await ctx.db.field.merge(table, args.id, field, { update: args.update });
+              return null;
+            },
+          }),
+        }) as EmbeddedDocFunctions<Replicated, Table, Field>,
       internalQuery: buildQueryBuilder<Replicated, "internal">(
         internalQueryGeneric,
         options.component,

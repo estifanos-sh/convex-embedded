@@ -854,6 +854,20 @@ const DIRECT_REGISTRATION =
   /export\s+const\s+([$A-Z_a-z][$\w]*)(?:\s*:[^=;\n]+)?\s*=\s*(?:\(\s*)*(?:query|mutation|internalQuery|internalMutation)(?:\s*\))*\s*\(/g;
 const PLACEMENT_BUILDER_REFERENCE =
   /\b(?:replicated|remote)\s*\.\s*(?:query|mutation|action|internalQuery|internalMutation|internalAction)\b/g;
+/**
+ * A registration of several functions at once, destructured from what one builder hands out:
+ * the pair `replicated.doc(table, field, …)` serves one collaborative document field, and
+ * `revisions(table)` the five revision functions of one table.
+ */
+const SET_REGISTRATION =
+  /export\s+const\s*\{([^}]*)\}\s*=\s*(replicated\s*\.\s*doc|revisions)\s*\(/g;
+const REVISION_FUNCTIONS: Record<string, EmbeddedFunctionManifestEntry> = {
+  create: { kind: "mutation", placement: "remote", visibility: "public" },
+  get: { kind: "query", placement: "remote", visibility: "public" },
+  list: { kind: "query", placement: "remote", visibility: "public" },
+  restore: { kind: "mutation", placement: "remote", visibility: "public" },
+  remove: { kind: "mutation", placement: "remote", visibility: "public" },
+};
 const LOCAL_BUILDER_REFERENCE =
   /\bembedded\s*\.\s*local\s*\.\s*(?:query|mutation|action|internalQuery|internalMutation|internalAction)\b/;
 const PLACEMENT_IMPORT = /import\s*\{([^}]*)\}\s*from\s*(["'])([^"']+)\2/g;
@@ -888,6 +902,63 @@ function readCanonicalEntries(source: string): Record<string, EmbeddedFunctionMa
   const code = maskCommentsAndStrings(source);
   const imported = readPlacementImports(source, code);
   const entries: Record<string, EmbeddedFunctionManifestEntry> = {};
+  for (const match of code.matchAll(SET_REGISTRATION)) {
+    const [, names, builder] = match;
+    if (!names || !builder) continue;
+    const exported = names
+      .split(",")
+      .map((name) => name.trim())
+      .filter((name) => name.length > 0);
+    if (exported.some((name) => !/^[$A-Z_a-z][$\w]*$/.test(name))) {
+      throw new Error(
+        `a destructured embedded registration exports each function under the name its builder gives it; ${names.trim()} renames one`,
+      );
+    }
+    const argsStart = (match.index ?? 0) + match[0].length;
+    const args = source.slice(argsStart, findCallEnd(code, argsStart));
+    const literals = [...args.matchAll(/["']([^"']+)["']/g)].map((literal) => literal[1]!);
+    if (builder.startsWith("replicated")) {
+      if (!imported.has("replicated")) continue;
+      const [table, field] = literals;
+      if (table === undefined || field === undefined) {
+        throw new Error("replicated.doc names its table and field as string literals");
+      }
+      const served: Record<string, EmbeddedFunctionManifestEntry> = {
+        [field]: {
+          kind: "query",
+          placement: "replicated",
+          visibility: "public",
+          merge: { [table]: [] },
+        },
+        [`${field}Apply`]: {
+          kind: "mutation",
+          placement: "replicated",
+          visibility: "public",
+          merge: { [table]: [] },
+        },
+      };
+      for (const name of exported) {
+        const entry = served[name];
+        if (entry === undefined) {
+          throw new Error(
+            `replicated.doc("${table}", "${field}") hands out ${field} and ${field}Apply; it does not hand out ${name}`,
+          );
+        }
+        entries[name] = entry;
+      }
+      continue;
+    }
+    if (!imported.has("revisions")) continue;
+    for (const name of exported) {
+      const entry = REVISION_FUNCTIONS[name];
+      if (entry === undefined) {
+        throw new Error(
+          `revisions() hands out ${Object.keys(REVISION_FUNCTIONS).join(", ")}; it does not hand out ${name}`,
+        );
+      }
+      entries[name] = entry;
+    }
+  }
   for (const match of code.matchAll(CANONICAL_REGISTRATION)) {
     const [, name, named, builder] = match;
     const placement = importedPlacement(imported, named);
@@ -945,7 +1016,8 @@ function readCanonicalRegistrations(
     );
   }
   const placementReferences = [...code.matchAll(PLACEMENT_BUILDER_REFERENCE)].length;
-  if (placementReferences !== canonicalNames.size) {
+  const registrations = [...code.matchAll(CANONICAL_REGISTRATION)].length;
+  if (placementReferences !== registrations) {
     throw new Error(
       `function module ${moduleId} in ${file} must call each <placement>.<builder> directly from its exported canonical registration`,
     );
@@ -953,15 +1025,17 @@ function readCanonicalRegistrations(
   return entries;
 }
 
-function readPlacementImports(source: string, code: string): Set<FunctionPlacement> {
-  const placements = new Set<FunctionPlacement>();
+type PlacementImport = FunctionPlacement | "revisions";
+
+function readPlacementImports(source: string, code: string): Set<PlacementImport> {
+  const placements = new Set<PlacementImport>();
   for (const match of source.matchAll(PLACEMENT_IMPORT)) {
     const [, clauses, , specifier] = match;
     if (clauses === undefined || specifier === undefined) continue;
     if (!code.startsWith("import", match.index) || !PLACEMENT_MODULE.test(specifier)) continue;
     for (const clause of clauses.split(",")) {
       const name = clause.trim();
-      if (name === "replicated" || name === "remote") placements.add(name);
+      if (name === "replicated" || name === "remote" || name === "revisions") placements.add(name);
     }
   }
   return placements;
@@ -969,7 +1043,7 @@ function readPlacementImports(source: string, code: string): Set<FunctionPlaceme
 
 /** The placement a registration named, when it is one this file imported. */
 const importedPlacement = (
-  imported: ReadonlySet<FunctionPlacement>,
+  imported: ReadonlySet<PlacementImport>,
   name: string | undefined,
 ): FunctionPlacement | undefined =>
   name === "replicated" || name === "remote" ? (imported.has(name) ? name : undefined) : undefined;

@@ -43,12 +43,7 @@ function createBodySession(
   const key = `${documentId}:${reopenNonce}:${retryNonce}`;
   const controller = openBodyController({
     initial: emptyBlocks,
-    open: () =>
-      client.doc({
-        apply: api.documents.bodyApply,
-        args: { id: documentId },
-        capability: api.documents.body,
-      }),
+    open: () => client.doc(api.documents.body, { id: documentId }),
     current: () => {
       const mounted = view.read();
       if (mounted === null) throw new Error("Body editor view is not mounted.");

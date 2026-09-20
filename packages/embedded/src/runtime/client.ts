@@ -1,5 +1,5 @@
 import { convexToJson, type Value } from "convex/values";
-import { makeFunctionReference } from "convex/server";
+import { getFunctionName, makeFunctionReference } from "convex/server";
 import type {
   FunctionReference,
   FunctionReturnType,
@@ -31,6 +31,7 @@ import type {
 import { localFunction, localGraphHash, localReferenceName } from "../local/internal";
 import { remoteDeploymentMismatch } from "../lib/error";
 import { runtimeStoreSchema, type ConvexEmbeddedSchema } from "../schema/define";
+import type { DocFieldCapability } from "../schema/document";
 import { openCandidate } from "../storage/candidate";
 import type {
   RemoteStartOptions,
@@ -372,17 +373,49 @@ export class EmbeddedClient {
   /**
    * Opens a collaborative document field through its authorized capability query.
    *
+   * A capability query the server built with `replicated.doc` is served by the mutation exported
+   * beside it under the field's name with `Apply` appended — `documents:body` by
+   * `documents:bodyApply` — so the query and its arguments are all a caller names. An app that
+   * wrote the pair itself passes both in `options`.
+   *
    * @typeParam Args Shared capability-query and update-mutation arguments.
    * @typeParam Projection Materialized document projection.
    * @typeParam MutationResult App mutation return type.
-   * @param options Capability, forwarding mutation, and address arguments for one field.
+   * @param capability The authorized capability query, or the capability, forwarding mutation,
+   * and address arguments for one field.
+   * @param args The query's arguments, when the query alone is named.
    * @returns The open map-rooted field handle.
    * @throws {@link EmbeddedNotOpenError} when the client has not opened, or an error when the
    * configured runtime has no native collaborative-field support.
+   * @example
+   * ```ts
+   * const body = await client.doc(api.documents.body, { id });
+   * ```
    */
+  doc<Args extends Record<string, Value>, Projection extends Value>(
+    capability: FunctionReference<"query", "public", Args, DocFieldCapability<Projection>>,
+    args: Args,
+  ): Promise<DocHandle<Projection>>;
   doc<Args extends Record<string, Value>, Projection extends Value, MutationResult>(
     options: DocOptions<Args, Projection, MutationResult>,
+  ): Promise<DocHandle<Projection>>;
+  doc<Args extends Record<string, Value>, Projection extends Value, MutationResult>(
+    capability:
+      | FunctionReference<"query", "public", Args, DocFieldCapability<Projection>>
+      | DocOptions<Args, Projection, MutationResult>,
+    args?: Args,
   ): Promise<DocHandle<Projection>> {
+    if ("capability" in capability) {
+      return this.field((open) => openDocument(this, capability, open));
+    }
+    if (args === undefined) throw new Error("A capability reference needs its arguments.");
+    const options: DocOptions<Args, Projection, null> = {
+      capability,
+      apply: makeFunctionReference<"mutation", Args & { update: ArrayBuffer }, null>(
+        `${getFunctionName(capability)}Apply`,
+      ),
+      args,
+    };
     return this.field((open) => openDocument(this, options, open));
   }
 
