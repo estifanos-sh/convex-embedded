@@ -60,7 +60,8 @@ pub struct RemoteBlob {
 /// One retained authored-result cache entry. `key` is the precomputed `ResultKey` hash
 /// and sole primary key; the store fills the partition column from its active identity, and
 /// `skeleton_hash` gates the zero-write fast path.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ResultEntry {
     pub key: String,
     pub function: String,

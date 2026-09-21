@@ -240,7 +240,7 @@ function hostedSurface(): unknown {
 function mobileSurface(): unknown {
   const typescriptOperations = operationsIn(
     "packages/embedded/src/expo/store.ts",
-    /this\.(?:store\.)?invoke(?:Remote)?\(\s*"([a-z][A-Za-z0-9.]*)"/g,
+    /this\.(?:binding\.)?invoke\(\s*"([a-z][A-Za-z0-9.]*)"/g,
   );
   const rustOperations = operationsIn(
     "crates/mobile/src/lib.rs",
@@ -270,7 +270,7 @@ function mobileSurface(): unknown {
         file: "packages/embedded/src/expo/runtime.ts",
         names: ["NativeStoreObject", "NativeModule", "ExpoRuntime"],
       },
-      { file: "packages/embedded/src/expo/store.ts", names: ["ExpoStore", "ExpoMergeField"] },
+      { file: "packages/embedded/src/expo/store.ts", names: ["ExpoBinding", "ExpoRemote"] },
     ]),
     operations: sortStrings([...ts]),
     markers: markersIn("packages/embedded/src/expo/codec.ts"),
@@ -296,6 +296,14 @@ function storageSurface(): unknown {
       {
         file: "packages/embedded/src/storage/native.ts",
         names: [
+          "BindingPage",
+          "BindingCommitResult",
+          "BindingRowChange",
+          "BindingFieldExecution",
+          "BindingRemoteStartOptions",
+          "BindingDocCommit",
+          "BindingDispositionWrite",
+          "BindingMaterialization",
           "NativeBinding",
           "NativeClock",
           "NativeIdentity",

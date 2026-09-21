@@ -971,7 +971,10 @@ fn assert_manifest_converter(corpus: &serde_json::Value) {
     assert_eq!(manifest.frontier.to_vec(), [1, 2]);
     assert_eq!(manifest.accepted_frontier.to_vec(), [3]);
     assert_eq!(
-        manifest.checkpoint_hash.as_deref(),
+        manifest
+            .checkpoint
+            .map(|checkpoint| checkpoint.hash)
+            .as_deref(),
         corpus["merge"]["manifest"]["checkpoint"]["hash"].as_str()
     );
 }

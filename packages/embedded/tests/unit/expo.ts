@@ -4,7 +4,8 @@ import { decodeResponse, encodeRequest } from "../../src/expo/codec";
 import { decodeRequest } from "../testkit/mobile";
 import { ExpoCrypto } from "../../src/expo/crypto";
 import { ExpoRuntime, type NativeModule, type NativeStoreObject } from "../../src/expo/runtime";
-import { ExpoStore } from "../../src/expo/store";
+import { ExpoBinding } from "../../src/expo/store";
+import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import { at, forged } from "../testkit/value";
 import {
@@ -22,29 +23,27 @@ describe("Expo native bridge", () => {
       call: async (bytes) => {
         const request = decodeRequest(bytes);
         requests.push(request);
-        if (request.operation === "merge.manifest.read")
+        if (request.operation === "merge.manifestRead")
           return response(
             JSON.stringify({
               ...address,
               kind: "text",
-              epoch: { $integer: "7" },
-              version: { $integer: "9" },
+              epoch: 7,
+              version: 9,
               frontier: { $buffer: 0 },
               acceptedFrontier: { $buffer: 1 },
-              acceptedCursor: null,
-              checkpoint: null,
               held: true,
             }),
             [new Uint8Array([1]), new Uint8Array([2])],
           );
-        if (request.operation === "merge.field.read") return response('"0"', []);
+        if (request.operation === "merge.fieldRead") return response('"0"', []);
         return response("null", []);
       },
       clockRead: () => 0,
       close: async () => undefined,
       release: () => undefined,
     };
-    const store = new Store(new ExpoStore(native));
+    const store = new Store(new NativeStore(new ExpoBinding(native)));
     const requestJson = JSON.stringify({
       address: { kind: "text", ref: null },
       method: "position.capture",
@@ -59,8 +58,8 @@ describe("Expo native bridge", () => {
     });
     await expect(store.merge.field(address).read(requestJson)).resolves.toBe("0");
     expect(requests.map(({ operation, json }) => ({ operation, json }))).toEqual([
-      { operation: "merge.manifest.read", json: `[${JSON.stringify(address)}]` },
-      { operation: "merge.field.read", json: JSON.stringify([address, requestJson]) },
+      { operation: "merge.manifestRead", json: `[${JSON.stringify(address)}]` },
+      { operation: "merge.fieldRead", json: JSON.stringify([address, requestJson]) },
     ]);
   });
 
@@ -70,9 +69,9 @@ describe("Expo native bridge", () => {
       call: async (bytes) => {
         const request = decodeRequest(bytes);
         operations.push(request.operation);
-        if (request.operation === "merge.field.author")
+        if (request.operation === "merge.fieldAuthor")
           return response(
-            '{"groupId":{"bytes":{"$buffer":0},"key":"cg_private"},"result":{"id":{"bytes":[9],"key":"ci_write"}},"update":{"$buffer":1}}',
+            '{"groupId":{"bytes":{"$buffer":0},"key":"cg_private"},"result":"{\\"id\\":{\\"bytes\\":[9],\\"key\\":\\"ci_write\\"}}","update":{"$buffer":1}}',
             [new Uint8Array([3]), new Uint8Array([4, 5])],
           );
         return response("null", []);
@@ -81,7 +80,7 @@ describe("Expo native bridge", () => {
       close: async () => undefined,
       release: () => undefined,
     };
-    const executed = await new ExpoStore(native).merge
+    const executed = await new NativeStore(new ExpoBinding(native)).merge
       .field(address)
       .author("doc", '{"commands":[],"result":{"type":"null"}}');
     expect(executed).toEqual({
@@ -89,10 +88,10 @@ describe("Expo native bridge", () => {
       result: { id: { bytes: [9], key: "ci_write" } },
       update: new Uint8Array([4, 5]),
     });
-    expect(operations).toEqual(["merge.field.author"]);
+    expect(operations).toEqual(["merge.fieldAuthor"]);
   });
 
-  test("visibility encoding returns copied causal tokens and a private frame", async () => {
+  test("visibility encoding returns causal tokens and a private frame", async () => {
     const requests: ReturnType<typeof decodeRequest>[] = [];
     const native: NativeStoreObject = {
       call: async (bytes) => {
@@ -109,22 +108,28 @@ describe("Expo native bridge", () => {
     const target = { bytes: new Uint8Array([9]), key: "cg_target" };
 
     await expect(
-      new ExpoStore(native).merge.field(address).visibility("doc", target, false),
+      new NativeStore(new ExpoBinding(native)).merge
+        .field(address)
+        .visibility("doc", target, false),
     ).resolves.toEqual({
       groupId: { bytes: new Uint8Array([1]), key: "cg_visibility" },
       operationId: { bytes: new Uint8Array([2]), key: "ci_visibility" },
       update: new Uint8Array([3, 4]),
     });
-    expect(requests[0]?.operation).toBe("merge.field.visibility");
+    expect(requests[0]?.operation).toBe("merge.fieldVisibility");
     expect(requests[0]?.json).toBe(
-      JSON.stringify([address, "doc", { bytes: { $buffer: 0 }, key: "cg_target" }, false]),
+      JSON.stringify([
+        { ...address, kind: "doc" },
+        { bytes: { $buffer: 0 }, key: "cg_target" },
+        false,
+      ]),
     );
   });
 
   test("forwards durable setup completion through the exact-contract native bridge", async () => {
     const { native, requests } = recordingNative();
 
-    await new ExpoStore(native).migration.complete(7);
+    await new ExpoBinding(native).migration().complete(7);
 
     expect(requests).toEqual([
       {
@@ -146,13 +151,13 @@ describe("Expo native bridge", () => {
       close: async () => undefined,
       release: () => undefined,
     };
-    const { migration } = new ExpoStore(native);
+    const migration = new ExpoBinding(native).migration();
 
     await expect(
-      migration.policy.write(7, JSON.stringify({ collectComplete: false, thresholds: [] })),
+      migration.policyWrite(7, JSON.stringify({ collectComplete: false, thresholds: [] })),
     ).resolves.toBe(false);
     await expect(
-      migration.policy.write(7, JSON.stringify({ collectComplete: true, thresholds: [] })),
+      migration.policyWrite(7, JSON.stringify({ collectComplete: true, thresholds: [] })),
     ).resolves.toBe(true);
   });
 
@@ -172,7 +177,7 @@ describe("Expo native bridge", () => {
   test("passes repository reads as typed causal references", async () => {
     const { native, requests } = recordingNative();
 
-    await new ExpoStore(native).merge.effect.page.read({
+    await new NativeStore(new ExpoBinding(native)).merge.effect.page.read({
       ...address,
       epoch: 2,
       cursor: { createdTime: 11, effectId: "effect-1", cursor: "append-1" },
@@ -184,7 +189,7 @@ describe("Expo native bridge", () => {
         bridgeContractId: CURRENT_MOBILE_BRIDGE_CONTRACT_ID,
         buffers: [],
         json: '[{"table":"notes","rowId":"note-1","field":"body","epoch":2,"cursor":{"createdTime":11,"effectId":"effect-1","cursor":"append-1"},"limit":32}]',
-        operation: "merge.effect.page.read",
+        operation: "merge.effectPageRead",
       },
     ]);
   });
@@ -192,19 +197,22 @@ describe("Expo native bridge", () => {
   test("passes change journal pages as bounded cursor reads", async () => {
     const { native, requests } = recordingNative();
 
-    await new ExpoStore(native).merge.change.list(address, { limit: 1, cursor: "sealed-change" });
+    await new NativeStore(new ExpoBinding(native)).merge.change.list(address, {
+      limit: 1,
+      cursor: "sealed-change",
+    });
 
     expect(requests.map(({ operation, json }) => ({ operation, json }))).toEqual([
       {
-        operation: "merge.change.list",
-        json: '[{"table":"notes","rowId":"note-1","field":"body"},{"limit":1,"cursor":"sealed-change"}]',
+        operation: "merge.changeList",
+        json: '[{"table":"notes","rowId":"note-1","field":"body","limit":1,"cursor":"sealed-change"}]',
       },
     ]);
   });
 
   test("commits a one-document write as a batch: the bridge has no fast path", async () => {
     const { native, requests } = recordingNative();
-    const store = new ExpoStore(native);
+    const store = new NativeStore(new ExpoBinding(native));
 
     await expect(
       store.doc.commit(
@@ -373,7 +381,7 @@ describe("Expo native bridge", () => {
       close: async () => undefined,
       release: () => undefined,
     };
-    const { remote } = new ExpoStore(native);
+    const remote = new ExpoBinding(native).remote();
 
     await remote.start({
       moduleGraphHash: "module",
@@ -403,7 +411,7 @@ describe("Expo native bridge", () => {
       close: async () => undefined,
       release: () => undefined,
     };
-    const { remote } = new ExpoStore(native);
+    const remote = new ExpoBinding(native).remote();
     let authStarted: (() => void) | undefined;
     const waiting = new Promise<void>((resolve) => {
       authStarted = resolve;
@@ -447,9 +455,9 @@ function recordingNative(): {
         requests.push(request);
         if (request.operation === "commit")
           return response('{"changedTables":["notes"],"changes":[],"commitSeq":1}', []);
-        if (request.operation === "merge.effect.page.read")
-          return response('{"entries":[],"cursor":null,"isDone":true}', []);
-        if (request.operation === "merge.change.list")
+        if (request.operation === "merge.effectPageRead")
+          return response('{"entries":[],"isDone":true}', []);
+        if (request.operation === "merge.changeList")
           return response('{"page":[],"isDone":true,"continueCursor":""}', []);
         return response("null", []);
       },

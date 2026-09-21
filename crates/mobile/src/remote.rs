@@ -316,8 +316,12 @@ fn remote_error(error: remote::RemoteError) -> BridgeError {
 }
 
 fn tick_value(tick: RemoteTick) -> serde_json::Value {
-    let connected = tick.connected;
-    let pending_absent = tick.pending.is_none();
+    let absent = [
+        ("connected", tick.connected.is_none()),
+        ("pending", tick.pending.is_none()),
+        ("pullError", tick.pull_error.is_none()),
+        ("pushError", tick.push_error.is_none()),
+    ];
     let mut value = serde_json::json!({
         "connected": tick.connected,
         "changedTables": tick.changed_tables,
@@ -363,11 +367,8 @@ fn tick_value(tick: RemoteTick) -> serde_json::Value {
     let object = value
         .as_object_mut()
         .expect("mobile tick wire value must be an object");
-    if connected.is_none() {
-        object.remove("connected");
-    }
-    if pending_absent {
-        object.remove("pending");
+    for (field, _) in absent.into_iter().filter(|(_, absent)| *absent) {
+        object.remove(field);
     }
     value
 }

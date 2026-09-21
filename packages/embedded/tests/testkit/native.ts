@@ -2,14 +2,9 @@ import { storageError } from "../../src/lib/error";
 import { createRequire } from "node:module";
 
 import { Artifact, type ArtifactHost, type ArtifactModule } from "../../src/storage/artifact";
-import {
-  NativeStore,
-  type BindingMergeManifest,
-  type NativeBinding,
-  type NativeMerge,
-} from "../../src/storage/native";
+import { NativeStore, type NativeBinding, type NativeMerge } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
-import type { FieldRef, MergeFieldPort } from "../../src/storage/types";
+import type { FieldRef, MergeFieldPort, MergeManifest } from "../../src/storage/types";
 import { forged } from "./value";
 
 type Receiver = Exclude<keyof NativeBinding, "setup" | "commit" | "clear" | "close">;
@@ -41,7 +36,7 @@ export type NativeSketch = Partial<Pick<NativeBinding, "setup" | "commit" | "cle
 };
 
 type FieldSketch = Partial<Omit<NativeMerge, "manifestRead">> & {
-  manifestRead?: (at: FieldRef) => Promise<Partial<BindingMergeManifest> | null | undefined>;
+  manifestRead?: (at: FieldRef) => Promise<Partial<MergeManifest> | null | undefined>;
 };
 
 /** The sketch as a binding: a receiver the test never drew answers with no operations. */
@@ -131,16 +126,14 @@ export function surface(partial: FieldSketch): MergeFieldPort {
       ? {
           manifestRead: async (at: FieldRef) => {
             const manifest = await manifestRead(at);
-            if (manifest === null || manifest === undefined) return manifest;
+            if (manifest === null || manifest === undefined) return null;
             return {
               ...at,
               kind: "doc",
-              epoch: 0n,
-              version: 0n,
+              epoch: 0,
+              version: 0,
               frontier: new Uint8Array(),
               acceptedFrontier: new Uint8Array(),
-              acceptedCursor: null,
-              checkpoint: null,
               held: true,
               ...manifest,
             };

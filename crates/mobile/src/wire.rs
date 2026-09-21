@@ -181,7 +181,23 @@ pub(crate) fn payload<T: DeserializeOwned>(request: &Request) -> BridgeResult<T>
 }
 
 fn wire_value(value: &(impl Serialize + ?Sized)) -> Result<serde_json::Value, serde_json::Error> {
-    value.serialize(WireValueSerializer)
+    value.serialize(WireValueSerializer).map(present)
+}
+
+// An absent `Option` is omitted from the struct that holds it, as the napi artifact omits it; it
+// crosses as `null` only where nothing holds it: at the top level or inside a sequence or map.
+const ABSENT: &str = "\u{0}absent";
+
+fn absent(value: &serde_json::Value) -> bool {
+    value.as_str() == Some(ABSENT)
+}
+
+fn present(value: serde_json::Value) -> serde_json::Value {
+    if absent(&value) {
+        serde_json::Value::Null
+    } else {
+        value
+    }
 }
 
 struct WireValueSerializer;
@@ -313,14 +329,14 @@ impl ser::Serializer for WireValueSerializer {
     }
 
     fn serialize_none(self) -> Result<Self::Ok, Self::Error> {
-        Ok(serde_json::Value::Null)
+        Ok(serde_json::Value::String(ABSENT.to_owned()))
     }
 
     fn serialize_some<T>(self, value: &T) -> Result<Self::Ok, Self::Error>
     where
         T: ?Sized + Serialize,
     {
-        value.serialize(self)
+        wire_value(value)
     }
 
     fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
@@ -348,7 +364,7 @@ impl ser::Serializer for WireValueSerializer {
     where
         T: ?Sized + Serialize,
     {
-        value.serialize(self)
+        wire_value(value)
     }
 
     fn serialize_newtype_variant<T>(
@@ -362,7 +378,7 @@ impl ser::Serializer for WireValueSerializer {
         T: ?Sized + Serialize,
     {
         let mut fields = serde_json::Map::new();
-        fields.insert(variant.to_owned(), value.serialize(self)?);
+        fields.insert(variant.to_owned(), wire_value(value)?);
         Ok(serde_json::Value::Object(fields))
     }
 
@@ -534,7 +550,10 @@ impl SerializeStruct for ObjectSerializer {
     where
         T: ?Sized + Serialize,
     {
-        self.fields.insert(key.to_owned(), wire_value(value)?);
+        let value = value.serialize(WireValueSerializer)?;
+        if !absent(&value) {
+            self.fields.insert(key.to_owned(), value);
+        }
         Ok(())
     }
 
@@ -551,7 +570,10 @@ impl SerializeStructVariant for StructVariantSerializer {
     where
         T: ?Sized + Serialize,
     {
-        self.fields.insert(key.to_owned(), wire_value(value)?);
+        let value = value.serialize(WireValueSerializer)?;
+        if !absent(&value) {
+            self.fields.insert(key.to_owned(), value);
+        }
         Ok(())
     }
 

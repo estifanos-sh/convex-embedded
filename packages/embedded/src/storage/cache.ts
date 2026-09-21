@@ -17,23 +17,15 @@ import type {
   WriteBatch,
 } from "./types";
 
+type ReadCacheKind = "count" | "doc" | "key" | "page";
+
+/** What the cache holds and how reads fared against it: what a bench reports. */
 export interface ReadCacheStats {
   bytes: number;
-  countEntries: number;
-  docTableEpochs: Record<string, number>;
-  docEntries: number;
-  evictions: number;
-  globalEpoch: number;
+  entries: Record<ReadCacheKind, number>;
   hits: Record<ReadCacheKind, number>;
-  keyEntries: number;
   misses: Record<ReadCacheKind, number>;
-  pageEntries: number;
-  pagesRetained: number;
-  queryTableEpochs: Record<string, number>;
-  unshareableReturns: number;
 }
-
-type ReadCacheKind = "count" | "doc" | "key" | "page";
 
 function cacheKey(value: unknown): string {
   return JSON.stringify(value, (_key, child) =>
@@ -334,24 +326,21 @@ class CacheStore<T> {
 
 export class ReadCache {
   private bytes = 0;
-  private evictions = 0;
   private globalEpoch = 0;
   private readonly count = new CacheStore<number | null>();
   private readonly doc = new CacheStore<StoredDoc | undefined>();
-  private readonly hits: Record<ReadCacheKind, number> = { count: 0, doc: 0, key: 0, page: 0 };
   private readonly key = new CacheStore<KeyPage>();
-  private readonly misses: Record<ReadCacheKind, number> = { count: 0, doc: 0, key: 0, page: 0 };
   private readonly page = new CacheStore<DocPage>();
-  private pagesRetained = 0;
+  private readonly hits: Record<ReadCacheKind, number> = { count: 0, doc: 0, key: 0, page: 0 };
+  private readonly misses: Record<ReadCacheKind, number> = { count: 0, doc: 0, key: 0, page: 0 };
   private schema: StoreSchema | undefined;
+  private readonly docTableEpochs = new Map<string, number>();
+  private readonly queryTableEpochs = new Map<string, number>();
 
   adoptSchema(schema: StoreSchema): void {
     this.clear();
     this.schema = schema;
   }
-  private readonly docTableEpochs = new Map<string, number>();
-  private readonly queryTableEpochs = new Map<string, number>();
-  private unshareableReturns = 0;
 
   docSlot(table: string, id: string): CacheSlot {
     return {
@@ -510,10 +499,8 @@ export class ReadCache {
         retention &&
         retention.schema === schema &&
         rows.every((row) => insertMissesPage(retention, row))
-      ) {
-        this.pagesRetained += 1;
+      )
         continue;
-      }
       reached.push(key);
     }
     for (const key of reached) this.delete(this.page, key);
@@ -533,18 +520,14 @@ export class ReadCache {
   stats(): ReadCacheStats {
     return {
       bytes: this.bytes,
-      countEntries: this.count.size,
-      docTableEpochs: Object.fromEntries(this.docTableEpochs),
-      docEntries: this.doc.size,
-      evictions: this.evictions,
-      globalEpoch: this.globalEpoch,
+      entries: {
+        count: this.count.size,
+        doc: this.doc.size,
+        key: this.key.size,
+        page: this.page.size,
+      },
       hits: { ...this.hits },
-      keyEntries: this.key.size,
       misses: { ...this.misses },
-      pageEntries: this.page.size,
-      pagesRetained: this.pagesRetained,
-      queryTableEpochs: Object.fromEntries(this.queryTableEpochs),
-      unshareableReturns: this.unshareableReturns,
     };
   }
 
@@ -637,9 +620,7 @@ export class ReadCache {
     }
     this.hits[slot.kind] += 1;
     store.touch(slot.key, entry);
-    if (entry.shareable) return { found: true, value: entry.value };
-    this.unshareableReturns += 1;
-    return { found: true, value: Value.clone(entry.value) };
+    return { found: true, value: entry.shareable ? entry.value : Value.clone(entry.value) };
   }
 
   private write<T>(store: CacheStore<T>, slot: CacheSlot, value: T, retention?: PageRetention): T {
@@ -650,9 +631,7 @@ export class ReadCache {
       this.bytes += entry.bytes;
       this.evict();
     }
-    if (entry.shareable) return entry.value;
-    this.unshareableReturns += 1;
-    return Value.clone(entry.value);
+    return entry.shareable ? entry.value : Value.clone(entry.value);
   }
 
   private delete<T>(store: CacheStore<T>, key: string): void {
@@ -663,15 +642,12 @@ export class ReadCache {
   private evict(): void {
     while (this.bytes > READ_CACHE_LIMIT_BYTES) {
       if (
-        this.evictOne(this.page) ||
-        this.evictOne(this.key) ||
-        this.evictOne(this.count) ||
-        this.evictOne(this.doc)
-      ) {
-        this.evictions += 1;
-      } else {
+        !this.evictOne(this.page) &&
+        !this.evictOne(this.key) &&
+        !this.evictOne(this.count) &&
+        !this.evictOne(this.doc)
+      )
         return;
-      }
     }
   }
 

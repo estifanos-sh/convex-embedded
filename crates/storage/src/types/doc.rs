@@ -222,6 +222,7 @@ impl From<ColValue> for turso_core::Value {
 #[serde(rename_all = "camelCase")]
 pub struct ColumnDef {
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field: Option<String>,
 }
 
@@ -231,6 +232,7 @@ pub struct ColumnDef {
 pub struct IndexDef {
     pub name: String,
     pub fields: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub columns: Option<Vec<String>>,
 }
 

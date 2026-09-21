@@ -24,7 +24,7 @@ import {
   type TrialAggregate,
   type TrialMeasurement,
 } from "./harness/trials";
-import type { ReadCacheStats } from "../../src/storage/binding";
+import type { ReadCacheStats } from "../../src/storage/cache";
 
 interface ColdResult extends TrialMeasurement {
   iterations: number;

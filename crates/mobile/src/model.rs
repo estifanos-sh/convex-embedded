@@ -26,7 +26,28 @@ pub(crate) struct MergeEffectPageRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MergeCheckpointRequest {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub epoch: i64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct MergeEffectRequest {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub effect_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct MergeChangePageRequest {
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
     pub limit: usize,
     pub cursor: Option<String>,
 }
@@ -37,6 +58,18 @@ pub(crate) struct MergeEffectCursor {
     pub created_time: i64,
     pub effect_id: String,
     pub cursor: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct DispositionWrite {
+    pub generation: i64,
+    pub identity_key: String,
+    pub kind: i64,
+    pub record_key: Vec<u8>,
+    pub migration_id: String,
+    pub reason: String,
+    pub discard: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -65,46 +98,6 @@ pub(crate) struct CommitOptions {
     pub push_after_images_commit_ts: Option<bool>,
     pub mutation_is_fresh: Option<bool>,
     pub include_changes: Option<bool>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct MutationCall {
-    pub args: String,
-    pub mutation_id: String,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct ResultEntry {
-    pub key: String,
-    pub function: String,
-    pub args: String,
-    pub schema_hash: String,
-    pub module_hash: String,
-    pub skeleton: Vec<u8>,
-    pub paths: Vec<u8>,
-    pub skeleton_hash: String,
-    pub clock: f64,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) struct FileMetadata {
-    pub storage_id: String,
-    pub sha256: String,
-    pub size: i64,
-    pub content_type: Option<String>,
-    pub source: Option<String>,
-    pub created_time: i64,
-    pub updated_time: i64,
-}
-
-#[derive(Debug, Deserialize)]
-pub(crate) struct FileStore {
-    pub bytes: Vec<u8>,
-    pub metadata: FileMetadata,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -151,7 +144,6 @@ pub(crate) struct Page {
     pub text: String,
     pub cursor: Option<String>,
     pub versions: BTreeMap<String, i64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub local_fields_json: Option<String>,
 }
 
@@ -259,23 +251,6 @@ impl UploadLeaseWrite {
     }
 }
 
-impl ResultEntry {
-    pub(crate) fn decode(self) -> storage::ResultEntry {
-        let value = self;
-        storage::ResultEntry {
-            key: value.key,
-            function: value.function,
-            args: value.args,
-            schema_hash: value.schema_hash,
-            module_hash: value.module_hash,
-            skeleton: value.skeleton,
-            paths: value.paths,
-            skeleton_hash: value.skeleton_hash,
-            clock: value.clock,
-        }
-    }
-}
-
 impl IdMapping {
     pub(crate) fn encode(value: storage::IdMapping) -> Self {
         IdMapping {
@@ -283,35 +258,6 @@ impl IdMapping {
             state: value.mapping.as_str().to_owned(),
             table: value.table,
             local_id: value.local_id,
-            created_time: value.created_time,
-            updated_time: value.updated_time,
-        }
-    }
-}
-
-impl FileMetadata {
-    pub(crate) fn decode(self) -> storage::FileMetadata {
-        let value = self;
-        storage::FileMetadata {
-            storage_id: value.storage_id,
-            sha256: value.sha256,
-            size: value.size,
-            content_type: value.content_type,
-            source: value.source,
-            created_time: value.created_time,
-            updated_time: value.updated_time,
-        }
-    }
-}
-
-impl FileMetadata {
-    pub(crate) fn encode(value: storage::FileMetadata) -> Self {
-        FileMetadata {
-            storage_id: value.storage_id,
-            sha256: value.sha256,
-            size: value.size,
-            content_type: value.content_type,
-            source: value.source,
             created_time: value.created_time,
             updated_time: value.updated_time,
         }
@@ -437,7 +383,7 @@ mod page_tests {
 
     #[test]
     fn empty_page_overlay_is_omitted_from_the_wire_shape() {
-        let value = serde_json::to_value(Page {
+        let response = crate::wire::Response::value(&Page {
             text: "[]".to_owned(),
             cursor: None,
             versions: BTreeMap::new(),
@@ -445,6 +391,6 @@ mod page_tests {
         })
         .expect("page should serialize");
 
-        assert!(value.get("localFieldsJson").is_none());
+        assert_eq!(response.json, r#"{"text":"[]","versions":{}}"#);
     }
 }

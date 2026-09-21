@@ -1,7 +1,8 @@
 use crate::row::Row;
 use crate::StorageError;
 /// Metadata for a blob stored through the local file storage surface.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileMetadata {
     pub storage_id: String,
     pub sha256: String,
@@ -27,7 +28,7 @@ impl FileMetadata {
 }
 
 /// Atomic local file store input: blob bytes plus every durable row that makes the file visible.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 pub struct FileStore {
     pub bytes: Vec<u8>,
     pub metadata: FileMetadata,

@@ -322,45 +322,56 @@ describe("the storage FFI seam", () => {
     expect(accessors.filter((accessor) => !store?.methods.includes(accessor))).toEqual([]);
   });
 
-  /**
-   * The port paths only the local process answers: a composed one-document commit, the store's own
-   * checkpoint demand, the browser leader fence, and the synchronous clock. Everything else crosses
-   * the mobile bridge under its own path.
-   */
-  const LOCAL_STORAGE_METHODS = [
-    "clock.read",
-    "close",
-    "doc.commit",
-    "leader.fence.write",
-    "merge.field",
-    "readCacheStats",
-    "wal.checkpointDue",
-  ];
+  /** A binding method as the adapter spells it: the receiver's accessor, then the method. */
+  const tablePath = (name: string): string => {
+    const receiver = name.slice(0, name.indexOf("."));
+    const method = name.slice(name.indexOf(".") + 1);
+    return `${receiver === "Results" ? "result" : receiver.toLowerCase()}.${method}`;
+  };
+  const RECEIVER_ACCESSORS = BINDING_CLASSES.filter(({ name }) => name !== "Store").map(
+    ({ name }) => `store.${name === "Results" ? "result" : name.toLowerCase()}`,
+  );
 
-  test("the native adapter is the one caller of every binding method", () => {
+  test("the native adapter consumes every binding method, whole receivers included", () => {
     const uncalled = BINDING_METHODS.filter((name) => {
       const receiver = name.slice(0, name.indexOf("."));
       const method = name.slice(name.indexOf(".") + 1);
       const instance = receiver === "Results" ? "result" : receiver.toLowerCase();
-      return receiver === "Store"
-        ? !NATIVE_ADAPTER_SOURCE.includes(`native.${method}(`)
-        : !NATIVE_ADAPTER_SOURCE.includes(`${instance}.${method}(`);
+      if (receiver === "Store") return !NATIVE_ADAPTER_SOURCE.includes(`native.${method}(`);
+      return (
+        !NATIVE_ADAPTER_SOURCE.includes(`${instance}.${method}(`) &&
+        !NATIVE_ADAPTER_SOURCE.includes(`: native.${instance}()`) &&
+        !NATIVE_ADAPTER_SOURCE.includes(`= native.${instance}()`)
+      );
     });
     expect(uncalled).toEqual([]);
   });
 
-  test("every port path crosses the mobile bridge under its own spelling", () => {
+  /**
+   * The table paths only the local process answers: the synchronous clock and store lifecycle,
+   * the artifact's one-document fast path and checkpoint demand, and the browser leader fence.
+   * Everything else crosses the mobile bridge under its table path.
+   */
+  const LOCAL_TABLE_PATHS = [
+    "clock.read",
+    "store.close",
+    "doc.commit",
+    "fence.write",
+    "wal.checkpointDue",
+    ...RECEIVER_ACCESSORS,
+  ];
+
+  test("every table path crosses the mobile bridge under its own spelling", () => {
     const carried = new Set(
-      [...EXPO_ADAPTER_SOURCE.matchAll(/invoke(?:Remote)?\("([a-z][A-Za-z0-9.]*)"/g)].map(
-        ([, path]) => path,
-      ),
+      [...EXPO_ADAPTER_SOURCE.matchAll(/invoke\("([a-z][A-Za-z0-9.]*)"/g)].map(([, path]) => path),
     );
-    const missing = [...STORAGE_METHODS, ...MERGE_FIELD_METHODS].filter(
-      (path) => !LOCAL_STORAGE_METHODS.includes(path) && !carried.has(path),
+    const paths = BINDING_METHODS.map(tablePath).map((path) =>
+      path.startsWith("store.") && !LOCAL_TABLE_PATHS.includes(path) ? path.slice(6) : path,
     );
+    const missing = paths.filter((path) => !LOCAL_TABLE_PATHS.includes(path) && !carried.has(path));
     expect(missing).toEqual([]);
-    const local = LOCAL_STORAGE_METHODS.filter((path) => carried.has(path));
-    expect(local).toEqual([]);
+    expect(LOCAL_TABLE_PATHS.filter((path) => carried.has(path))).toEqual([]);
+    expect(STORAGE_METHODS.length).toBeGreaterThan(0);
   });
 });
 

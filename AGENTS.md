@@ -128,8 +128,10 @@ Nouns are fields; `noun.noun.verb` is composition: `client.connection.subscribe`
 what needs the lock cannot be called without it; there are no `_unlocked` suffixes.
 
 Ports are interfaces; adapters are classes that `implements` them (Rust: `trait` and `impl for`).
-`StoreBinding` is one port with one adapter per artifact; a boundary crosses as `invoke(path,
-args)` on the same typed method table, never as a hand-maintained command table per transport.
+`StoreBinding` is one port with one adapter, `NativeStore`, composed over `NativeBinding`: the flat
+receiver table every artifact exports and the mobile bridge reaches as `invoke(path, args)` on
+that same typed table, never as a hand-maintained command table per transport. What the table
+answers typed is consumed typed; the binding contract pins the declarations to the Rust behind them.
 
 Builders are the one higher-order function: a method on a receiver that takes a definition and
 returns a registered thing to export — `replicated.query(def)`, `replicated.doc(table, field)`,

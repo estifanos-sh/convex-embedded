@@ -1075,7 +1075,9 @@ function bindingCommitOneDocWrite(
   commitOptions: BindingCommitOptions,
 ) {
   const docWrite = write.batch.docWrites[0]!;
-  return harness.binding.doc().commit({
+  const doc = harness.binding.doc();
+  if (!doc.commit) throw new Error("the native binding has no one-document commit");
+  return doc.commit({
     table: docWrite.table,
     id: docWrite.id,
     data: docWrite.data,

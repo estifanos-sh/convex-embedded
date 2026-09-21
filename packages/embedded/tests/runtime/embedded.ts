@@ -2675,7 +2675,7 @@ describe("runtime", () => {
       mapping: "local",
     });
     expect(await store.upload.read()).toMatchObject([
-      { lease: "pending", localStorageId: fileId, size: 3 },
+      { state: "pending", localStorageId: fileId, size: 3 },
     ]);
 
     await expect(r.action("messages:storeFileThenFail", {})).rejects.toThrow("after file store");

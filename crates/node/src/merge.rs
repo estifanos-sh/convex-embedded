@@ -65,9 +65,14 @@ pub struct JsMergeManifest {
     pub frontier: Uint8Array,
     pub accepted_frontier: Uint8Array,
     pub accepted_cursor: Option<String>,
-    pub checkpoint_hash: Option<String>,
-    pub checkpoint_through_cursor: Option<String>,
+    pub checkpoint: Option<JsMergeManifestCheckpoint>,
     pub held: bool,
+}
+
+#[napi(object)]
+pub struct JsMergeManifestCheckpoint {
+    pub hash: String,
+    pub through_cursor: Option<String>,
 }
 
 #[napi(object)]
@@ -469,13 +474,12 @@ impl JsMergeManifest {
             frontier: value.frontier.into(),
             accepted_frontier: value.accepted_frontier.into(),
             accepted_cursor: value.accepted_cursor,
-            checkpoint_hash: value
+            checkpoint: value
                 .checkpoint
-                .as_ref()
-                .map(|checkpoint| checkpoint.hash.clone()),
-            checkpoint_through_cursor: value
-                .checkpoint
-                .and_then(|checkpoint| checkpoint.through_cursor),
+                .map(|checkpoint| JsMergeManifestCheckpoint {
+                    hash: checkpoint.hash,
+                    through_cursor: checkpoint.through_cursor,
+                }),
             held: value.held,
         }
     }

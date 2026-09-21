@@ -14,7 +14,7 @@ import { localIdForIndex } from "../../testkit/id";
 import type { Value } from "convex/values";
 import { type DataModelFromSchemaDefinition } from "convex/server";
 
-import type { ReadCacheStats } from "../../../src/storage/binding";
+import type { ReadCacheStats } from "../../../src/storage/cache";
 import type { NativeBinding, NativeStore } from "../../../src/storage/native";
 import type {
   ColumnValue as BindingColValue,

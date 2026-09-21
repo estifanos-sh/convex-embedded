@@ -66,10 +66,10 @@ describe("Expo package surface", () => {
     expect(gradle).not.toMatch(/cargo|externalNativeBuild|cmake/i);
   });
 
-  test("carries every port path across the bridge and dispatches each in one table", () => {
+  test("carries every table path across the bridge and dispatches each in one table", () => {
     const source = readFileSync(join(root, "src/expo/store.ts"), "utf8");
     const operations = [
-      ...source.matchAll(/this\.(?:store\.)?invoke(?:Remote)?\("([a-z][A-Za-z0-9.]*)"/g),
+      ...source.matchAll(/this\.(?:binding\.)?invoke\("([a-z][A-Za-z0-9.]*)"/g),
     ].map(([, operation]) => operation);
     const rust = readFileSync(join(root, "../../crates/mobile/src/lib.rs"), "utf8");
     const table = rust.slice(rust.indexOf("const OPERATIONS:"), rust.indexOf("fn dispatch("));
@@ -77,91 +77,11 @@ describe("Expo package surface", () => {
       ([, operation]) => operation,
     );
 
-    const expected = new Set([
-      "setup",
-      "commit",
-      "clear",
-      "identity.read",
-      "identity.write",
-      "migration.prepare",
-      "migration.copy",
-      "migration.bind",
-      "migration.materialize",
-      "migration.unbind",
-      "migration.complete",
-      "migration.finalize",
-      "migration.cutover",
-      "migration.delete",
-      "migration.policy.read",
-      "migration.policy.write",
-      "migration.disposition.write",
-      "origin.page.read",
-      "mutation.write",
-      "mutation.fail",
-      "doc.read",
-      "doc.version.read",
-      "doc.page.read",
-      "doc.count.read",
-      "doc.base.read",
-      "local.fields.read",
-      "key.page.read",
-      "merge.manifest.read",
-      "merge.checkpoint.read",
-      "merge.effect.read",
-      "merge.effect.page.read",
-      "merge.materialize.read",
-      "merge.observation.read",
-      "merge.value.read",
-      "merge.field.has",
-      "merge.field.read",
-      "merge.field.author",
-      "merge.field.visibility",
-      "merge.change.list",
-      "merge.change.cursor",
-      "ledger.delete",
-      "wal.write",
-      "blob.read",
-      "blob.write",
-      "blob.delete",
-      "result.read",
-      "result.write",
-      "result.delete",
-      "id.write",
-      "id.read",
-      "id.page.read",
-      "id.delete",
-      "file.write",
-      "file.meta.write",
-      "file.read",
-      "file.delete",
-      "upload.write",
-      "upload.read",
-      "upload.lease.write",
-      "upload.complete",
-      "upload.delete",
-      "schedule.write",
-      "schedule.read",
-      "schedule.wake.read",
-      "schedule.lease.write",
-      "schedule.complete",
-      "schedule.fail",
-      "schedule.cancel",
-      "remote.start",
-      "remote.next",
-      "remote.auth.write",
-      "remote.pull",
-      "remote.identity",
-      "remote.doc.push",
-      "remote.scope.write",
-      "remote.close",
-      "debug.heads.read",
-      "debug.doc.read",
-      "debug.cursor.read",
-      "debug.member.read",
-    ]);
-    expect(new Set(operations)).toEqual(expected);
-    expect(new Set(rustOperations)).toEqual(expected);
-    expect(rustOperations).toHaveLength(expected.size);
+    // `ExpoBinding.invoke` types each literal as a path of the artifact table, so the TypeScript
+    // side needs no second list; the Rust table must spell exactly those paths, once each.
+    expect(operations.length).toBeGreaterThan(70);
+    expect(new Set(rustOperations)).toEqual(new Set(operations));
+    expect(rustOperations).toHaveLength(new Set(operations).size);
   });
 
   test("runs blocking iOS store calls on a concurrent queue", () => {

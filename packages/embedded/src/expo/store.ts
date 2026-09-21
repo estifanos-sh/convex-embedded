@@ -1,91 +1,58 @@
-import type { StoreBinding, StorePath } from "../storage/binding";
-import {
-  Batch,
-  Bytes,
-  Candidate,
-  Changes,
-  Checkpoint,
-  Commit,
-  Count,
-  Deleted,
-  DeviceFields,
-  Doc,
-  Effect,
-  Execution,
-  File,
-  Flag,
-  Head,
-  Identity,
-  Job,
-  Keys,
-  Manifest,
-  Mapping,
-  Mappings,
-  Materialization,
-  Members,
-  Mutation,
-  Observation,
-  Op,
-  Options,
-  Page,
-  Projection,
-  Result,
-  Spec,
-  Step,
-  Text,
-  Tick,
-  Upload,
-  Value,
-  Visibility,
-} from "../storage/shape";
+import type { StorePath } from "../storage/binding";
 import type {
-  CommitOptions,
-  CommitResult,
-  FieldRef,
-  MergeAuthorPlan,
-  MergeField,
-  MergeFieldKind,
-  MergeToken,
-  RemoteStartOptions,
-  RemoteTick,
-  StoreSchema,
-  WriteBatch,
-} from "../storage/types";
+  BindingRemoteStartOptions,
+  NativeBinding,
+  NativeBlob,
+  NativeClock,
+  NativeDebug,
+  NativeDoc,
+  NativeFence,
+  NativeFile,
+  NativeId,
+  NativeIdentity,
+  NativeLedger,
+  NativeMerge,
+  NativeMigration,
+  NativeMutation,
+  NativeOrigin,
+  NativeRemote,
+  NativeResult,
+  NativeSchedule,
+  NativeUpload,
+  NativeWal,
+} from "../storage/native";
+import type { RemoteTick } from "../storage/types";
 import { decodeResponse, encodeRequest } from "./codec";
 import type { NativeStoreObject } from "./runtime";
 
 /**
- * The port over the mobile bridge: every operation crosses as `invoke(path, args)` where `path`
- * is its dotted receiver path, and the native side dispatches on that same path.
+ * The artifact table over the mobile bridge: every operation crosses as `invoke(path, args)`
+ * where `path` is its receiver path in the table, and the native side dispatches on that same
+ * path. The bridge contract pins the Rust that answers each path to these declarations.
  */
-export class ExpoStore implements StoreBinding {
+export class ExpoBinding implements NativeBinding {
   private closed = false;
-  private remoteActive = false;
-  private remoteGeneration = 0;
-  private remotePoll: Promise<void> | undefined;
-  private remotePollError: unknown;
-  private remoteStop: (() => void) | undefined;
+  private readonly remoteReceiver: ExpoRemote;
 
-  constructor(private readonly native: NativeStoreObject) {}
-
-  async setup(schema: StoreSchema): Promise<void> {
-    await this.invoke("setup", [schema]);
+  constructor(private readonly native: NativeStoreObject) {
+    this.remoteReceiver = new ExpoRemote(this);
   }
 
-  async commit(batch: WriteBatch, options?: CommitOptions): Promise<CommitResult> {
-    const { shape, pendingCommitTs } = Batch.encode(batch);
-    return Commit.decode(
-      await this.invoke("commit", [shape, Options.encode(options, pendingCommitTs)]),
-    );
+  setup(schema: Parameters<NativeBinding["setup"]>[0]): Promise<void> {
+    return this.invoke("setup", [schema]);
   }
 
-  async clear(): Promise<void> {
-    await this.invoke("clear", []);
+  commit(...args: Parameters<NativeBinding["commit"]>): ReturnType<NativeBinding["commit"]> {
+    return this.invoke("commit", args);
+  }
+
+  clear(): Promise<void> {
+    return this.invoke("clear", []);
   }
 
   async close(): Promise<void> {
     if (this.closed) return;
-    await this.remote.close();
+    await this.remoteReceiver.close();
     this.closed = true;
     try {
       await this.native.close();
@@ -94,350 +61,264 @@ export class ExpoStore implements StoreBinding {
     }
   }
 
-  readonly clock: StoreBinding["clock"] = {
-    read: () => {
-      this.ensureOpen();
-      return this.native.clockRead();
-    },
-  };
-
-  readonly identity: StoreBinding["identity"] = {
-    read: async () => Identity.decode(await this.invoke("identity.read", [])),
-    write: async (identityKey) => {
-      await this.invoke("identity.write", [identityKey]);
-    },
-  };
-
-  readonly migration: StoreBinding["migration"] = {
-    prepare: async (schema) => Candidate.decode(await this.invoke("migration.prepare", [schema])),
-    copy: async (generation) => Step.decode(await this.invoke("migration.copy", [generation])),
-    bind: async (schema, generation) => {
-      await this.invoke("migration.bind", [schema, generation]);
-    },
-    materialize: async (generation) =>
-      Step.decode(await this.invoke("migration.materialize", [generation])),
-    unbind: async () => {
-      await this.invoke("migration.unbind", []);
-    },
-    complete: async (generation) => {
-      await this.invoke("migration.complete", [generation]);
-    },
-    finalize: async (schema, generation) => {
-      await this.invoke("migration.finalize", [schema, generation]);
-    },
-    cutover: async (schema, generation) => {
-      await this.invoke("migration.cutover", [schema, generation]);
-    },
-    delete: async (generation) => Step.decode(await this.invoke("migration.delete", [generation])),
-    policy: {
-      read: async (generation) =>
-        Text.decode(await this.invoke("migration.policy.read", [generation]), "policy state"),
-      write: async (generation, policyJson) =>
-        Flag.decode(
-          await this.invoke("migration.policy.write", [generation, policyJson]),
-          "policy written",
-        ),
-    },
-    disposition: {
-      write: async (generation, identityKey, kind, recordKey, migrationId, reason, discard) => {
-        await this.invoke("migration.disposition.write", [
-          generation,
-          identityKey,
-          kind,
-          recordKey,
-          migrationId,
-          reason,
-          discard,
-        ]);
+  clock(): NativeClock {
+    return {
+      read: () => {
+        this.open();
+        return this.native.clockRead();
       },
-    },
-  };
+    };
+  }
 
-  readonly origin: StoreBinding["origin"] = {
-    page: {
-      read: async (generation, cursorJson, pageSize) =>
-        Text.decode(
-          await this.invoke("origin.page.read", [generation, cursorJson, pageSize]),
-          "origin page",
-        ),
-    },
-  };
+  identity(): NativeIdentity {
+    return {
+      read: () => this.invoke("identity.read", []),
+      write: (identityKey, identityJson) =>
+        this.invoke("identity.write", [identityKey, identityJson]),
+    };
+  }
 
-  readonly mutation: StoreBinding["mutation"] = {
-    write: async (call, options) =>
-      Mutation.decode(await this.invoke("mutation.write", [call, options?.fresh === true])),
-    fail: async (mutationId, error) => {
-      await this.invoke("mutation.fail", [mutationId, error]);
-    },
-  };
+  migration(): NativeMigration {
+    return {
+      prepare: (schema) => this.invoke("migration.prepare", [schema]),
+      copy: (generation) => this.invoke("migration.copy", [generation]),
+      bind: (schema, generation) => this.invoke("migration.bind", [schema, generation]),
+      materialize: (generation) => this.invoke("migration.materialize", [generation]),
+      unbind: () => this.invoke("migration.unbind", []),
+      complete: (generation) => this.invoke("migration.complete", [generation]),
+      finalize: (schema, generation) => this.invoke("migration.finalize", [schema, generation]),
+      cutover: (schema, generation) => this.invoke("migration.cutover", [schema, generation]),
+      delete: (generation) => this.invoke("migration.delete", [generation]),
+      policyRead: (generation) => this.invoke("migration.policyRead", [generation]),
+      policyWrite: (generation, policyJson) =>
+        this.invoke("migration.policyWrite", [generation, policyJson]),
+      dispositionWrite: (write) => this.invoke("migration.dispositionWrite", [write]),
+    };
+  }
 
-  readonly doc: StoreBinding["doc"] = {
-    read: async (table, id, merge) => Doc.decode(await this.invoke("doc.read", [table, id, merge])),
-    version: {
-      read: async (table, id) =>
-        Count.maybe(await this.invoke("doc.version.read", [table, id]), "document version"),
-    },
-    page: {
-      read: async (spec) => Page.decode(await this.invoke("doc.page.read", [Spec.encode(spec)])),
-    },
-    count: {
-      read: async (spec) =>
-        Count.maybe(await this.invoke("doc.count.read", [Spec.count(spec)]), "document count") ??
-        null,
-    },
-    base: {
-      read: async (table, id) => Doc.decode(await this.invoke("doc.base.read", [table, id])),
-    },
-    commit: (commit, options) => {
-      const row = { table: commit.docWrite.table, id: commit.docWrite.id };
-      return this.commit(
-        {
-          docWrites: [commit.docWrite],
-          deletes: [],
-          freshIds: commit.fresh ? [row] : [],
-          dataOnlyIds: commit.dataOnly ? [row] : [],
-        },
-        options,
-      );
-    },
-  };
+  origin(): NativeOrigin {
+    return {
+      pageRead: (generation, cursorJson, pageSize) =>
+        this.invoke("origin.pageRead", [generation, cursorJson, pageSize]),
+    };
+  }
 
-  readonly local: StoreBinding["local"] = {
-    fields: {
-      read: async (table, id) =>
-        DeviceFields.decode(await this.invoke("local.fields.read", [table, id])),
-    },
-  };
+  mutation(): NativeMutation {
+    return {
+      cacheRead: (call) => this.invoke("mutation.cacheRead", [call]),
+      cacheWrite: (call) => this.invoke("mutation.cacheWrite", [call]),
+      fail: (mutationId, error) => this.invoke("mutation.fail", [mutationId, error]),
+    };
+  }
 
-  readonly key: StoreBinding["key"] = {
-    page: {
-      read: async (spec) => Keys.decode(await this.invoke("key.page.read", [Spec.encode(spec)])),
-    },
-  };
+  doc(): NativeDoc {
+    return {
+      read: (table, id, merge) => this.invoke("doc.read", [table, id, merge]),
+      localFieldsRead: (table, id) => this.invoke("doc.localFieldsRead", [table, id]),
+      versionRead: (table, id) => this.invoke("doc.versionRead", [table, id]),
+      pageRead: (spec) => this.invoke("doc.pageRead", [spec]),
+      keysRead: (spec) => this.invoke("doc.keysRead", [spec]),
+      countRead: (spec) => this.invoke("doc.countRead", [spec]),
+      baseRead: (table, id) => this.invoke("doc.baseRead", [table, id]),
+    };
+  }
 
-  readonly merge: StoreBinding["merge"] = {
-    manifest: {
-      read: async (at) => Manifest.decode(await this.invoke("merge.manifest.read", [at])),
-    },
-    checkpoint: {
-      read: async (at, epoch) =>
-        Checkpoint.decode(await this.invoke("merge.checkpoint.read", [at, epoch])),
-    },
-    effect: {
-      read: async (at, effectId) =>
-        Effect.decode(await this.invoke("merge.effect.read", [at, effectId])),
-      page: {
-        read: async (request) =>
-          Effect.page(await this.invoke("merge.effect.page.read", [request])),
-      },
-    },
-    materialize: {
-      read: async (table, rowId, ops) =>
-        Materialization.decode(
-          await this.invoke("merge.materialize.read", [
-            table,
-            rowId,
-            ops?.map((op) => Op.encode(op)),
-          ]),
-        ),
-    },
-    observation: {
-      read: async (at) => Observation.decode(await this.invoke("merge.observation.read", [at])),
-    },
-    value: {
-      read: async (at, ops) =>
-        Value.decode(await this.invoke("merge.value.read", [at, ops?.map((op) => Op.encode(op))])),
-    },
-    field: (at) => new ExpoMergeField(this, at),
-    change: {
-      list: async (at, page) => Changes.decode(await this.invoke("merge.change.list", [at, page])),
-      cursor: async (at) =>
-        Text.decode(await this.invoke("merge.change.cursor", [at]), "change cursor"),
-    },
-  };
+  merge(): NativeMerge {
+    return {
+      manifestRead: (field) => this.invoke("merge.manifestRead", [field]),
+      checkpointRead: (field) => this.invoke("merge.checkpointRead", [field]),
+      effectRead: (field) => this.invoke("merge.effectRead", [field]),
+      effectPageRead: (request) => this.invoke("merge.effectPageRead", [request]),
+      changeCursor: (field) => this.invoke("merge.changeCursor", [field]),
+      changeList: (request) => this.invoke("merge.changeList", [request]),
+      materializationRead: (table, rowId, ops) =>
+        this.invoke("merge.materializationRead", [table, rowId, ops]),
+      valueRead: (field, ops) => this.invoke("merge.valueRead", [field, ops]),
+      observationRead: (field) => this.invoke("merge.observationRead", [field]),
+      fieldHas: (field) => this.invoke("merge.fieldHas", [field]),
+      fieldRead: (field, requestJson) => this.invoke("merge.fieldRead", [field, requestJson]),
+      fieldAuthor: (request, plan) => this.invoke("merge.fieldAuthor", [request, plan]),
+      fieldVisibility: (request, targetGroupId, visible) =>
+        this.invoke("merge.fieldVisibility", [request, targetGroupId, visible]),
+    };
+  }
 
-  readonly ledger: StoreBinding["ledger"] = {
-    delete: async (upToSeq) => Deleted.decode(await this.invoke("ledger.delete", [upToSeq])),
-  };
+  ledger(): NativeLedger {
+    return { delete: (upToSeq) => this.invoke("ledger.delete", [upToSeq]) };
+  }
 
-  readonly wal: StoreBinding["wal"] = {
-    write: async () => {
-      await this.invoke("wal.write", []);
-    },
-    // The mobile worker folds its own WAL after idle; no commit asks the runtime for a checkpoint.
-    checkpointDue: () => false,
-  };
+  // The mobile worker folds its own WAL after idle; no commit asks the runtime for a checkpoint.
+  wal(): NativeWal {
+    return { write: () => this.invoke("wal.write", []), checkpointDue: () => false };
+  }
 
-  readonly blob: StoreBinding["blob"] = {
-    read: async (key) => Bytes.maybe(await this.invoke("blob.read", [key]), "blob"),
-    write: async (key, bytes) => {
-      await this.invoke("blob.write", [key, bytes]);
-    },
-    delete: async (key) => {
-      await this.invoke("blob.delete", [key]);
-    },
-  };
+  blob(): NativeBlob {
+    return {
+      read: (key) => this.invoke("blob.read", [key]),
+      write: (key, bytes) => this.invoke("blob.write", [key, bytes]),
+      delete: (key) => this.invoke("blob.delete", [key]),
+    };
+  }
 
-  readonly result: StoreBinding["result"] = {
-    read: async (key) => Result.decode(await this.invoke("result.read", [key])),
-    write: async (entry) =>
-      Flag.decode(await this.invoke("result.write", [entry]), "result written"),
-    delete: async (key) => {
-      await this.invoke("result.delete", [key]);
-    },
-  };
+  result(): NativeResult {
+    return {
+      read: (key) => this.invoke("result.read", [key]),
+      write: (entry) => this.invoke("result.write", [entry]),
+      delete: (key) => this.invoke("result.delete", [key]),
+    };
+  }
 
-  readonly id: StoreBinding["id"] = {
-    write: async (mapping) => {
-      await this.invoke("id.write", [Mapping.encode(mapping)]);
-    },
-    read: async (table, localId) => Mapping.maybe(await this.invoke("id.read", [table, localId])),
-    page: { read: async (table) => Mappings.decode(await this.invoke("id.page.read", [table])) },
-    delete: async (table, localId) => {
-      await this.invoke("id.delete", [table, localId]);
-    },
-  };
+  id(): NativeId {
+    return {
+      write: (mapping) => this.invoke("id.write", [mapping]),
+      read: (table, localId) => this.invoke("id.read", [table, localId]),
+      list: (table) => this.invoke("id.list", [table]),
+      delete: (table, localId) => this.invoke("id.delete", [table, localId]),
+    };
+  }
 
-  readonly file: StoreBinding["file"] = {
-    write: async (input) => {
-      await this.invoke("file.write", [File.store(input)]);
-    },
-    meta: {
-      write: async (metadata) => {
-        await this.invoke("file.meta.write", [File.encode(metadata)]);
-      },
-    },
-    read: async (storageId) => File.decode(await this.invoke("file.read", [storageId])),
-    delete: async (storageId) => {
-      await this.invoke("file.delete", [storageId]);
-    },
-  };
+  file(): NativeFile {
+    return {
+      write: (input) => this.invoke("file.write", [input]),
+      metaWrite: (metadata) => this.invoke("file.metaWrite", [metadata]),
+      read: (storageId) => this.invoke("file.read", [storageId]),
+      delete: (storageId) => this.invoke("file.delete", [storageId]),
+    };
+  }
 
-  readonly upload: StoreBinding["upload"] = {
-    write: async (upload) => {
-      await this.invoke("upload.write", [Upload.encode(upload)]);
-    },
-    read: async () => Upload.list(await this.invoke("upload.read", [])),
-    lease: {
-      write: async (args) => Upload.decode(await this.invoke("upload.lease.write", [args])),
-    },
-    complete: async (localStorageId, owner, convexId, nowMs) =>
-      Flag.decode(
-        await this.invoke("upload.complete", [localStorageId, owner, convexId, nowMs]),
-        "upload completed",
-      ),
-    delete: async (localStorageId) => {
-      await this.invoke("upload.delete", [localStorageId]);
-    },
-  };
+  upload(): NativeUpload {
+    return {
+      write: (upload) => this.invoke("upload.write", [upload]),
+      list: () => this.invoke("upload.list", []),
+      leaseWrite: (args) => this.invoke("upload.leaseWrite", [args]),
+      complete: (localStorageId, owner, convexId, nowMs) =>
+        this.invoke("upload.complete", [localStorageId, owner, convexId, nowMs]),
+      delete: (localStorageId) => this.invoke("upload.delete", [localStorageId]),
+    };
+  }
 
-  readonly schedule: StoreBinding["schedule"] = {
-    write: async (job) => {
-      await this.invoke("schedule.write", [Job.encode(job)]);
-    },
-    read: async () => Job.list(await this.invoke("schedule.read", [])),
-    wake: {
-      read: async () => Count.maybe(await this.invoke("schedule.wake.read", []), "schedule wake"),
-    },
-    lease: {
-      write: async (nowMs) => Job.decode(await this.invoke("schedule.lease.write", [nowMs])),
-    },
-    complete: async (jobId, nowMs) =>
-      Job.decode(await this.invoke("schedule.complete", [jobId, nowMs])),
-    fail: async (jobId, nowMs) => Job.decode(await this.invoke("schedule.fail", [jobId, nowMs])),
-    cancel: async (jobId, nowMs) =>
-      Job.decode(await this.invoke("schedule.cancel", [jobId, nowMs])),
-  };
+  schedule(): NativeSchedule {
+    return {
+      write: (job) => this.invoke("schedule.write", [job]),
+      list: () => this.invoke("schedule.list", []),
+      wakeRead: () => this.invoke("schedule.wakeRead", []),
+      leaseWrite: (nowMs) => this.invoke("schedule.leaseWrite", [nowMs]),
+      complete: (jobId, nowMs) => this.invoke("schedule.complete", [jobId, nowMs]),
+      fail: (jobId, nowMs) => this.invoke("schedule.fail", [jobId, nowMs]),
+      cancel: (jobId, nowMs) => this.invoke("schedule.cancel", [jobId, nowMs]),
+    };
+  }
 
-  readonly remote: StoreBinding["remote"] = {
-    start: async (options) => {
-      this.ensureOpen();
-      if (this.remoteActive) throw new Error("Convex Embedded Expo remote is already started.");
-      const {
-        auth: _auth,
-        notify: _notify,
-        storeChanged: _storeChanged,
-        transport: _transport,
-        ...nativeOptions
-      } = options;
-      await this.invoke("remote.start", [nativeOptions]);
-      this.remotePollError = undefined;
-      this.remoteActive = true;
-      const generation = ++this.remoteGeneration;
-      let stop: (() => void) | undefined;
-      const stopped = new Promise<void>((resolve) => {
-        stop = resolve;
-      });
-      this.remoteStop = stop;
-      this.remotePoll = this.pollRemote(options, generation, stopped);
-    },
-    close: async () => {
-      if (!this.remoteActive) return;
-      this.remoteActive = false;
-      this.remoteStop?.();
-      this.remoteStop = undefined;
-      try {
-        await this.invoke("remote.close", []);
-      } finally {
-        await this.remotePoll;
-        this.remotePoll = undefined;
-        this.remotePollError = undefined;
-      }
-    },
-    pull: async () => Tick.decode(await this.invokeRemote("remote.pull", [])),
-    identity: async () => Identity.remote(await this.invokeRemote("remote.identity", [])),
-    doc: { push: async () => Tick.push(await this.invokeRemote("remote.doc.push", [])) },
-    scope: {
-      write: async (scope) => {
-        await this.invokeRemote("remote.scope.write", [JSON.stringify(scope)]);
-      },
-    },
-  };
+  remote(): NativeRemote {
+    return this.remoteReceiver;
+  }
 
-  readonly leader: StoreBinding["leader"] = {
-    fence: {
+  fence(): NativeFence {
+    return {
       write: () =>
         Promise.reject(new Error("Convex Embedded Expo storage does not fence a leader.")),
-    },
-  };
+    };
+  }
 
-  readonly debug: StoreBinding["debug"] = {
-    heads: { read: async () => Head.list(await this.invoke("debug.heads.read", [])) },
-    doc: {
-      read: async (table, localId) =>
-        Projection.decode(await this.invoke("debug.doc.read", [table, localId])),
-    },
-    cursor: {
-      read: async (subscription) =>
-        Text.maybe(await this.invoke("debug.cursor.read", [subscription]), "remote cursor"),
-    },
-    member: {
-      read: async (subscription) =>
-        Members.decode(await this.invoke("debug.member.read", [subscription])),
-    },
-  };
+  debug(): NativeDebug {
+    return {
+      headsRead: () => this.invoke("debug.headsRead", []),
+      docRead: (table, localId) => this.invoke("debug.docRead", [table, localId]),
+      cursorRead: (subscription) => this.invoke("debug.cursorRead", [subscription]),
+      memberRead: (subscription) => this.invoke("debug.memberRead", [subscription]),
+    };
+  }
 
-  /** One crossing of the bridge: the port path and its encoded arguments, answered raw. */
-  async invoke(path: StorePath | RemotePollPath, args: unknown[]): Promise<unknown> {
-    this.ensureOpen();
+  /** One crossing of the bridge: the table path and its arguments, answered as the path's type. */
+  async invoke<T>(path: StorePath | RemotePollPath, args: unknown[]): Promise<T> {
+    this.open();
     return decodeResponse(await this.native.call(encodeRequest(path, args)));
   }
 
-  private async invokeRemote(path: StorePath, args: unknown[]): Promise<unknown> {
-    if (this.remotePollError) throw this.remotePollError;
-    return await this.invoke(path, args);
+  private open(): void {
+    if (this.closed) throw new Error("Convex Embedded Expo store is closed.");
+  }
+}
+
+/** The bridge's own polling operations: the remote actor's events and the auth answers to them. */
+type RemotePollPath = "remote.next" | "remote.authWrite";
+
+type RemoteBridgeEvent =
+  | { kind: "auth"; id: number; forceRefreshToken: boolean }
+  | { kind: "tick"; tick: RemoteTick };
+
+/**
+ * The remote receiver over the bridge: the actor runs natively, and this side polls its events,
+ * answering each auth request with the host's token and forwarding each tick to the host.
+ */
+class ExpoRemote implements NativeRemote {
+  private active = false;
+  private generation = 0;
+  private poll: Promise<void> | undefined;
+  private pollError: unknown;
+  private stop: (() => void) | undefined;
+
+  constructor(private readonly binding: ExpoBinding) {}
+
+  async start(options: BindingRemoteStartOptions): Promise<void> {
+    if (this.active) throw new Error("Convex Embedded Expo remote is already started.");
+    const { auth: _auth, notify: _notify, transport: _transport, ...nativeOptions } = options;
+    await this.binding.invoke("remote.start", [nativeOptions]);
+    this.pollError = undefined;
+    this.active = true;
+    const generation = ++this.generation;
+    const stopped = new Promise<void>((resolve) => {
+      this.stop = resolve;
+    });
+    this.poll = this.run(options, generation, stopped);
   }
 
-  private async pollRemote(
-    options: RemoteStartOptions,
+  async close(): Promise<void> {
+    if (!this.active) return;
+    this.active = false;
+    this.stop?.();
+    this.stop = undefined;
+    try {
+      await this.binding.invoke("remote.close", []);
+    } finally {
+      await this.poll;
+      this.poll = undefined;
+      this.pollError = undefined;
+    }
+  }
+
+  pull(localProgress: boolean): Promise<RemoteTick> {
+    return this.invoke("remote.pull", [localProgress]);
+  }
+
+  identity(): Promise<string> {
+    return this.invoke("remote.identity", []);
+  }
+
+  docPush(): ReturnType<NativeRemote["docPush"]> {
+    return this.invoke("remote.docPush", []);
+  }
+
+  scopeWrite(scopeJson: string): Promise<void> {
+    return this.invoke("remote.scopeWrite", [scopeJson]);
+  }
+
+  private invoke<T>(path: StorePath, args: unknown[]): Promise<T> {
+    if (this.pollError) throw this.pollError;
+    return this.binding.invoke(path, args);
+  }
+
+  private async run(
+    options: BindingRemoteStartOptions,
     generation: number,
     stopped: Promise<void>,
   ): Promise<void> {
-    while (this.remoteActive && generation === this.remoteGeneration) {
+    const live = () => this.active && generation === this.generation;
+    while (live()) {
       try {
-        const events = remoteEvents(await this.invoke("remote.next", []));
+        const events: RemoteBridgeEvent[] = await this.binding.invoke("remote.next", []);
         for (const event of events) {
-          if (!this.remoteActive || generation !== this.remoteGeneration) return;
+          if (!live()) return;
           if (event.kind === "tick") {
             options.notify?.(event.tick);
             continue;
@@ -452,84 +333,21 @@ export class ExpoStore implements StoreBinding {
             auth,
             stopped.then(() => ({ kind: "closed" as const })),
           ]);
-          if (
-            result.kind === "closed" ||
-            !this.remoteActive ||
-            generation !== this.remoteGeneration
-          ) {
-            return;
-          }
+          if (result.kind === "closed" || !live()) return;
           if (result.kind === "token") {
-            await this.invoke("remote.auth.write", [event.id, result.token, null]);
+            await this.binding.invoke("remote.authWrite", [event.id, result.token, null]);
           } else {
-            await this.invoke("remote.auth.write", [event.id, null, errorMessage(result.error)]);
+            await this.binding.invoke("remote.authWrite", [event.id, null, message(result.error)]);
           }
         }
       } catch (error) {
-        if (this.remoteActive) this.remotePollError = error;
+        if (this.active) this.pollError = error;
         return;
       }
     }
   }
-
-  private ensureOpen(): void {
-    if (this.closed) throw new Error("Convex Embedded Expo store is closed.");
-  }
 }
 
-/** One field's engine over the bridge; the field travels first in every argument list. */
-export class ExpoMergeField implements MergeField {
-  constructor(
-    private readonly store: ExpoStore,
-    private readonly at: FieldRef,
-  ) {}
-
-  async has(): Promise<boolean> {
-    return Flag.decode(await this.store.invoke("merge.field.has", [this.at]), "field pending");
-  }
-
-  async read(request: string): Promise<string | undefined> {
-    return Text.maybe(
-      await this.store.invoke("merge.field.read", [this.at, request]),
-      "materialized read",
-    );
-  }
-
-  async author(kind: MergeFieldKind, plan: MergeAuthorPlan) {
-    return Execution.decode(await this.store.invoke("merge.field.author", [this.at, kind, plan]));
-  }
-
-  async visibility(kind: MergeFieldKind, targetGroupId: MergeToken, visible: boolean) {
-    return Visibility.decode(
-      await this.store.invoke("merge.field.visibility", [this.at, kind, targetGroupId, visible]),
-    );
-  }
-}
-
-/** The bridge's own polling operations: the remote actor's events and the auth answers to them. */
-type RemotePollPath = "remote.next" | "remote.auth.write";
-
-type RemoteBridgeEvent =
-  | { kind: "auth"; id: number; forceRefreshToken: boolean }
-  | { kind: "tick"; tick: RemoteTick };
-
-function remoteEvents(input: unknown): RemoteBridgeEvent[] {
-  if (!Array.isArray(input)) throw new Error("Convex Embedded Expo remote events are not a list.");
-  return input.map((entry): RemoteBridgeEvent => {
-    const event = fields(entry);
-    if (event.kind === "tick") return { kind: "tick", tick: Tick.decode(event.tick) };
-    if (event.kind === "auth" && typeof event.id === "number")
-      return { kind: "auth", id: event.id, forceRefreshToken: event.forceRefreshToken === true };
-    throw new Error("Convex Embedded Expo remote event is invalid.");
-  });
-}
-
-function fields(value: unknown): Record<string, unknown> {
-  if (typeof value !== "object" || value === null || Array.isArray(value))
-    throw new Error("Convex Embedded Expo remote event is not an object.");
-  return Object.fromEntries(Object.entries(value));
-}
-
-function errorMessage(error: unknown): string {
+function message(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }

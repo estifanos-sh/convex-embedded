@@ -266,15 +266,15 @@ export class Setup<R> {
   }
 
   private quarantine(generation: number, origin: OriginRecordJson, reason: string): Promise<void> {
-    return this.store.migration.disposition.write(
+    return this.store.migration.disposition.write({
       generation,
-      origin.identityKey,
-      origin.kind,
-      decodeBase64(origin.recordKey),
-      "__embedded_target_contract__",
+      identityKey: origin.identityKey,
+      kind: origin.kind,
+      recordKey: decodeBase64(origin.recordKey),
+      migrationId: "__embedded_target_contract__",
       reason,
-      false,
-    );
+      discard: false,
+    });
   }
 }
 

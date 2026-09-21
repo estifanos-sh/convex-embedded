@@ -961,7 +961,8 @@ pub struct CommitResult {
 }
 
 /// Durable mutation call metadata.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct MutationCall {
     pub args: String,
     pub mutation_id: String,

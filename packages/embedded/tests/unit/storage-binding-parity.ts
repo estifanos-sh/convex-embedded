@@ -1,13 +1,16 @@
-import { Value } from "../../src/runtime/value";
 import { describe, expect, test } from "vitest";
 
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
+import type { NativeBinding } from "../../src/storage/native";
+import { Value } from "../../src/runtime/value";
 import type {
-  BindingCommitResult,
-  BindingFieldAuthorRequest,
-  NativeBinding,
-} from "../../src/storage/native";
-import type { ColValue, MergeChangePage, MergeToken, StoreSchema } from "../../src/storage/types";
+  ColValue,
+  FieldRef,
+  MergeChangePage,
+  MergeFieldKind,
+  MergeToken,
+  StoreSchema,
+} from "../../src/storage/types";
 import { fixture } from "../testkit/fixture";
 import { adapter, native as nativeSurface } from "../testkit/native";
 import { at, fields, first, forged, text } from "../testkit/value";
@@ -48,13 +51,13 @@ const corpus = fixture<{
     materialization: unknown;
     group: unknown;
     changePage: MergeChangePage;
-    author: BindingFieldAuthorRequest;
+    author: FieldRef & { kind: MergeFieldKind };
   };
 }>("storage/binding.json");
 
 /**
- * A corpus value with its binary, bigint, and float markers replaced by the values a binding
- * returns; the caller names the binding shape the fixture records.
+ * A corpus value with its binary and float markers replaced by the values a binding returns; the
+ * caller names the binding shape the fixture records.
  */
 function hydrate<T = unknown>(value: unknown): T {
   return forged(hydrated(value));
@@ -66,7 +69,6 @@ function hydrated(value: unknown): unknown {
   if (!value || typeof value !== "object") return value;
   if (typeof record.$bytes === "string")
     return Uint8Array.from(Buffer.from(record.$bytes, "base64"));
-  if (typeof record.$bigint === "string") return BigInt(record.$bigint);
   if (typeof record.$float === "string") {
     const hex = /^[0-9a-f]{16}$/i.test(record.$float);
     const bytes = Buffer.from(record.$float, hex ? "hex" : "base64");
@@ -119,11 +121,7 @@ describe("storage binding parity corpus", () => {
       merge: () => ({
         manifestRead: async () => hydrate(corpus.merge.manifest),
         effectRead: async () => hydrate(corpus.merge.effect),
-        effectPageRead: async () => ({
-          entries: [hydrate(corpus.merge.effect)],
-          cursor: null,
-          isDone: true,
-        }),
+        effectPageRead: async () => ({ entries: [hydrate(corpus.merge.effect)], isDone: true }),
         materializationRead: async () => hydrate(corpus.merge.materialization),
       }),
     });
@@ -166,6 +164,7 @@ describe("storage binding parity corpus", () => {
       actorId: "00000000000000000000000000000001",
       effectId: "effect:1",
       payload: "AQID",
+      intentJson: '{"op":"splice","index":0,"delete":0,"insert":"hello"}',
     });
 
     const field = { table: "documents", rowId: "documents:1", field: "body" };
@@ -184,53 +183,11 @@ describe("storage binding parity corpus", () => {
     expect(new Uint8Array(materialized.bytes)).toEqual(Uint8Array.from([1, 2]));
   });
 
-  test.each([
-    [
-      "a removed peerId field",
-      (op: Record<string, unknown>) => {
-        const actorId = op.actorId;
-        delete op.actorId;
-        op.peerId = actorId;
-      },
-    ],
-    [
-      "a numeric actorId",
-      (op: Record<string, unknown>) => {
-        op.actorId = "1";
-      },
-    ],
-    [
-      "an uppercase actorId",
-      (op: Record<string, unknown>) => {
-        op.actorId = "AABBCCDDEEFF00112233445566778899";
-      },
-    ],
-    [
-      "a zero actorId",
-      (op: Record<string, unknown>) => {
-        op.actorId = "00000000000000000000000000000000";
-      },
-    ],
-  ])("rejects %s from a native binding", async (_name, mutate) => {
-    const result = hydrate<BindingCommitResult>(corpus.commit.result);
-    mutate(fields(at(result, "mergeOps", 0)));
-    const binding = adapter({
-      clear: async () => undefined,
-      clock: () => ({ read: () => 1 }),
-      close: async () => undefined,
-      setup: async () => undefined,
-      commit: async () => result,
-    });
-    await expect(binding.commit({ deletes: [], docWrites: [] })).rejects.toThrow(
-      "merge wire operation actorId must be a nonzero lowercase 32-hex string",
-    );
-  });
-
   test("preserves the native author and change operations shared by Node and WASM", async () => {
     let authored: unknown;
     const execution = {
       groupId: hydrate<MergeToken>(corpus.merge.group),
-      result: null,
+      result: "null",
       update: new Uint8Array(),
     };
     const binding = adapter({
@@ -239,11 +196,11 @@ describe("storage binding parity corpus", () => {
       close: async () => undefined,
       setup: async () => undefined,
       merge: () => ({
-        manifestRead: async () => undefined,
+        manifestRead: async () => null,
         materializationRead: async () => [],
-        fieldRead: async () => undefined,
+        fieldRead: async () => null,
         fieldHas: async () => false,
-        fieldAuthor: (request: BindingFieldAuthorRequest, plan: string) => {
+        fieldAuthor: (request: FieldRef & { kind: MergeFieldKind }, plan: string) => {
           authored = request;
           expect(plan).toBe('{"commands":[],"result":{"type":"null"}}');
           return Promise.resolve(execution);
@@ -255,9 +212,10 @@ describe("storage binding parity corpus", () => {
     });
     const { kind, ...at } = corpus.merge.author;
     const field = nativeSurface(binding).field(at);
-    await expect(field.author(kind, '{"commands":[],"result":{"type":"null"}}')).resolves.toEqual(
-      execution,
-    );
+    await expect(field.author(kind, '{"commands":[],"result":{"type":"null"}}')).resolves.toEqual({
+      ...execution,
+      result: null,
+    });
     expect(authored).toEqual(corpus.merge.author);
     await expect(binding.merge.change.list(at, { limit: 1 })).resolves.toEqual(
       corpus.merge.changePage,

@@ -4,146 +4,67 @@ import type { StoreBinding } from "./binding";
 import { EMPTY_ENCODED_COL_KEYS, encodeColKeys } from "./keys";
 import {
   Batch,
-  Bytes,
   Candidate,
-  Changes,
-  Checkpoint,
   Commit,
-  Count,
-  Deleted,
-  DeviceFields,
   Doc,
-  Effect,
   Execution,
-  File,
-  Head,
-  Identity,
-  Job,
+  Json,
   Keys,
-  Manifest,
   Mapping,
-  Mappings,
   Materialization,
-  Members,
-  Mutation,
-  Observation,
   Op,
   Options,
   Page,
-  Projection,
-  Result,
   Spec,
-  Step,
-  Text,
-  Tick,
-  Upload,
-  Value,
-  Visibility,
   type CommitOptionsShape,
+  type BindingIdMapping,
   type CountSpecShape,
-  type FileMetadataShape,
-  type IdMappingShape,
-  type MergeEffectCursorShape,
   type MergeOpShape,
-  type PendingUploadShape,
   type ReadSpecShape,
-  type ScheduledJobShape,
   type WriteBatchShape,
 } from "./shape";
 import type {
   CommitOptions,
   CommitResult,
+  DirtyHeadDebug,
   FieldRef,
+  FileMetadata,
+  FileStore,
   MergeAuthorPlan,
+  MergeChangePage,
+  MergeChangePageRequest,
+  MergeCheckpoint,
+  MergeEffect,
+  MergeEffectPage,
+  MergeEffectPageRead,
   MergeField,
   MergeFieldKind,
+  MergeManifest,
+  MergeRevisionSnapshot,
   MergeToken,
+  MergeVisibilityGroup,
+  MutationCall,
+  MutationRecord,
   OneDocWriteCommit,
+  PendingUpload,
+  RemoteDocDebug,
+  RemoteDocPushWire,
   RemoteStartOptions,
   RemoteTick,
+  ResultEntry,
+  ScheduledJob,
   StoreSchema,
   UploadLeaseWrite,
   WriteBatch,
 } from "./types";
 
 /*
- * The flat surface a Node or WASM artifact exports. Its method names are the artifact's own; its
- * value shapes are the ones `shape.ts` decodes. Nothing outside this file calls it directly.
+ * The flat receiver table every artifact exports: the Node and WASM artifacts as napi classes,
+ * the mobile artifact as `invoke(path, args)` over the same table. Every value is the artifact's
+ * own typed DTO; the storage-binding contract pins these declarations to the Rust that answers
+ * them, so what arrives typed here is consumed typed, and only a lossy representation (a JSON
+ * document, a timestamp beyond a double, bytes as a view) is converted.
  */
-
-export interface BindingMergeManifest extends FieldRef {
-  kind: MergeFieldKind;
-  epoch: number | bigint;
-  version: number | bigint;
-  frontier: Uint8Array;
-  acceptedFrontier: Uint8Array;
-  acceptedCursor: string | null;
-  checkpoint: { hash: string; throughCursor: string | null } | null;
-  held: boolean;
-}
-
-export interface BindingMergeCheckpoint extends FieldRef {
-  kind: MergeFieldKind;
-  epoch: number | bigint;
-  hash: string;
-  throughCursor: string | null;
-  createdTime: number | bigint;
-  bytes: Uint8Array;
-}
-
-export interface BindingMergeEffect extends FieldRef {
-  effectId: string;
-  actorId: string | null;
-  kind: MergeFieldKind;
-  epoch: number | bigint;
-  hash: string;
-  intent: unknown;
-  intentJson?: string | null;
-  status: "pending" | "accepted" | "applied" | "rejected";
-  cursor: string | null;
-  createdTime: number | bigint;
-  bytes: Uint8Array;
-}
-
-export interface BindingMergeEffectPage {
-  entries: BindingMergeEffect[];
-  cursor: MergeEffectCursorShape | null;
-  isDone: boolean;
-}
-
-export interface BindingMergeRevisionSnapshot {
-  field: string;
-  kind: MergeFieldKind;
-  bytes: Uint8Array;
-  hash: string;
-}
-
-export interface BindingRowChange {
-  id: string;
-  op: string;
-  row?: string | Record<string, unknown> | null;
-  table: string;
-}
-
-export interface BindingMergeWireOp {
-  effectId: string;
-  actorId: string;
-  table: string;
-  rowId: string;
-  field: string;
-  kind: string;
-  payload: string;
-  hash: string;
-  intentJson: string;
-}
-
-export interface BindingCommitResult {
-  changedTables: string[];
-  changes?: BindingRowChange[];
-  commitSeq: bigint | number;
-  commitTs?: string | null;
-  mergeOps?: BindingMergeWireOp[];
-}
 
 export interface BindingPage {
   text: string;
@@ -152,87 +73,25 @@ export interface BindingPage {
   localFieldsJson?: string;
 }
 
-export interface BindingMutationCall {
-  args: string;
-  mutationId: string;
-  name: string;
+export interface BindingCommitResult {
+  changedTables: string[];
+  changes: BindingRowChange[];
+  commitSeq: number;
+  commitTs?: string;
+  mergeOps?: CommitResult["mergeOps"];
 }
 
-export interface BindingMutationRecord {
-  commitSeq?: bigint | number | null;
-  error?: string | null;
-  mutationId: string;
-  result?: string | null;
-  status: "accepted" | "committed" | "failed";
-}
-
-export interface BindingResultEntry {
-  key: string;
-  function: string;
-  args: string;
-  schemaHash: string;
-  moduleHash: string;
-  skeleton: Uint8Array;
-  paths: Uint8Array;
-  skeletonHash: string;
-  clock: number;
-}
-
-export interface BindingDirtyHeadDebug {
-  table: string;
+export interface BindingRowChange {
   id: string;
   op: "write" | "delete";
-  firstCommitSeq: bigint | number;
-  updatedCommitSeq: bigint | number;
-  createdTime: bigint | number;
-  updatedTime: bigint | number;
-  serverDocumentId?: string | null;
-  baseProjectionHash?: string | null;
-  baseRootId?: string | null;
-  baseNodeId?: string | null;
-  logicalClock: number;
-}
-
-export interface BindingRemoteDocDebug {
+  row?: string;
   table: string;
-  localDocumentId: string;
-  currentRevId: string;
-  serverDocumentId: string;
-  projectionHash: string;
-  currentRootId?: string | null;
-  currentNodeId?: string | null;
-  serverBase?: string | null;
-  logicalClock: number;
-  updatedTime: bigint | number;
-}
-
-export interface BindingFieldAuthorRequest extends FieldRef {
-  kind: MergeFieldKind;
 }
 
 export interface BindingFieldExecution {
   groupId: MergeToken;
-  result: unknown;
+  result: string;
   update: Uint8Array;
-}
-
-export interface BindingVisibilityGroup {
-  groupId: MergeToken;
-  operationId: MergeToken;
-  update: Uint8Array;
-}
-
-export interface BindingChangePage {
-  page: unknown[];
-  isDone: boolean;
-  continueCursor: string;
-}
-
-export interface BindingRemoteDocPush {
-  actorQueueDepth?: number;
-  actorQueueMs?: number;
-  state: "blocked" | "settled" | "stale";
-  tick: RemoteTick;
 }
 
 export interface BindingRemoteStartOptions extends Omit<
@@ -243,7 +102,37 @@ export interface BindingRemoteStartOptions extends Omit<
   notify?: (tick: RemoteTick) => void;
 }
 
-/** The receiver tree a Node or WASM artifact exports: one napi class per port noun. */
+export interface BindingDocCommit {
+  table: string;
+  id: string;
+  data: string;
+  encodedCols: Uint8Array;
+  creationTime: number;
+  source?: "local" | "remote" | "device";
+  mutationId?: string;
+  mutationName?: string;
+  mutationArgs?: string;
+  mutationResult?: string;
+  fresh?: boolean;
+  dataOnly?: boolean;
+  mutationIsFresh?: boolean;
+}
+
+export interface BindingDispositionWrite {
+  generation: number;
+  identityKey: string;
+  kind: number;
+  recordKey: Uint8Array;
+  migrationId: string;
+  reason: string;
+  discard: boolean;
+}
+
+export interface BindingMaterialization extends Omit<MergeRevisionSnapshot, "bytes"> {
+  bytes: Uint8Array;
+}
+
+/** The receiver table a Node, WASM, or mobile artifact exports: one receiver per port noun. */
 export interface NativeBinding {
   setup(schema: StoreSchema): Promise<void>;
   commit(batch: WriteBatchShape, options?: CommitOptionsShape): Promise<BindingCommitResult>;
@@ -290,15 +179,7 @@ export interface NativeMigration {
   delete(generation: number): Promise<string>;
   policyRead(generation: number): Promise<string>;
   policyWrite(generation: number, policyJson: string): Promise<boolean>;
-  dispositionWrite(write: {
-    generation: number;
-    identityKey: string;
-    kind: number;
-    recordKey: Uint8Array;
-    migrationId: string;
-    reason: string;
-    discard: boolean;
-  }): Promise<void>;
+  dispositionWrite(write: BindingDispositionWrite): Promise<void>;
 }
 
 export interface NativeOrigin {
@@ -306,76 +187,52 @@ export interface NativeOrigin {
 }
 
 export interface NativeMutation {
-  cacheRead(call: BindingMutationCall): Promise<BindingMutationRecord>;
-  cacheWrite(call: BindingMutationCall): Promise<BindingMutationRecord>;
+  cacheRead(call: MutationCall): Promise<MutationRecord>;
+  cacheWrite(call: MutationCall): Promise<MutationRecord>;
   fail(mutationId: string, error: string): Promise<void>;
 }
 
-export interface BindingDocCommit {
-  table: string;
-  id: string;
-  data: string;
-  encodedCols: Uint8Array;
-  creationTime: number;
-  source?: "local" | "remote" | "device";
-  mutationId?: string;
-  mutationName?: string;
-  mutationArgs?: string;
-  mutationResult?: string;
-  fresh?: boolean;
-  dataOnly?: boolean;
-  mutationIsFresh?: boolean;
-}
-
 export interface NativeDoc {
-  read(table: string, id: string, merge?: readonly string[]): Promise<string | undefined | null>;
+  read(table: string, id: string, merge?: readonly string[]): Promise<string | null>;
   localFieldsRead(table: string, id: string): Promise<string>;
-  versionRead(table: string, id: string): Promise<number | bigint | undefined | null>;
+  versionRead(table: string, id: string): Promise<number | null>;
   pageRead(spec: ReadSpecShape): Promise<BindingPage>;
   keysRead(spec: ReadSpecShape): Promise<BindingPage>;
-  countRead(spec: CountSpecShape): Promise<number | bigint | null>;
-  baseRead(table: string, id: string): Promise<string | undefined | null>;
-  commit(commit: BindingDocCommit): Promise<bigint | number>;
+  countRead(spec: CountSpecShape): Promise<number | null>;
+  baseRead(table: string, id: string): Promise<string | null>;
+  /** The one-document fast path; an artifact without it commits the write as a batch. */
+  commit?(commit: BindingDocCommit): Promise<number>;
 }
 
 export interface NativeMerge {
-  manifestRead(field: FieldRef): Promise<BindingMergeManifest | null | undefined>;
-  checkpointRead(
-    field: FieldRef & { epoch: number },
-  ): Promise<BindingMergeCheckpoint | null | undefined>;
-  effectRead(
-    field: FieldRef & { effectId: string },
-  ): Promise<BindingMergeEffect | null | undefined>;
-  effectPageRead(
-    request: FieldRef & { epoch: number; cursor?: MergeEffectCursorShape; limit: number },
-  ): Promise<BindingMergeEffectPage>;
+  manifestRead(field: FieldRef): Promise<MergeManifest | null>;
+  checkpointRead(field: FieldRef & { epoch: number }): Promise<MergeCheckpoint | null>;
+  effectRead(field: FieldRef & { effectId: string }): Promise<MergeEffect | null>;
+  effectPageRead(request: MergeEffectPageRead): Promise<MergeEffectPage>;
   changeCursor(field: FieldRef): Promise<string>;
-  changeList(field: FieldRef & { limit: number; cursor?: string }): Promise<BindingChangePage>;
+  changeList(request: FieldRef & MergeChangePageRequest): Promise<MergeChangePage>;
   materializationRead(
     table: string,
     rowId: string,
     ops?: MergeOpShape[],
-  ): Promise<BindingMergeRevisionSnapshot[]>;
-  valueRead(field: FieldRef, ops?: MergeOpShape[]): Promise<string | null | undefined>;
-  observationRead(field: FieldRef): Promise<string | null | undefined>;
+  ): Promise<BindingMaterialization[]>;
+  valueRead(field: FieldRef, ops?: MergeOpShape[]): Promise<string | null>;
+  observationRead(field: FieldRef): Promise<string | null>;
   fieldHas(field: FieldRef): Promise<boolean>;
-  fieldRead(field: FieldRef, requestJson: string): Promise<string | null | undefined>;
+  fieldRead(field: FieldRef, requestJson: string): Promise<string | null>;
   fieldAuthor(
-    request: BindingFieldAuthorRequest,
+    request: FieldRef & { kind: MergeFieldKind },
     plan: MergeAuthorPlan,
-  ): BindingFieldExecution | Promise<BindingFieldExecution>;
+  ): Promise<BindingFieldExecution>;
   fieldVisibility(
-    request: BindingFieldAuthorRequest,
+    request: FieldRef & { kind: MergeFieldKind },
     targetGroupId: MergeToken,
     visible: boolean,
-  ): Promise<BindingVisibilityGroup>;
+  ): Promise<MergeVisibilityGroup>;
 }
 
 export interface NativeLedger {
-  delete(upToSeq: number): Promise<{
-    commitsDeleted: bigint | number;
-    mutationsDeleted: bigint | number;
-  }>;
+  delete(upToSeq: number): Promise<{ commitsDeleted: number; mutationsDeleted: number }>;
 }
 
 export interface NativeWal {
@@ -390,29 +247,29 @@ export interface NativeBlob {
 }
 
 export interface NativeResult {
-  read(key: string): Promise<BindingResultEntry | null | undefined>;
-  write(entry: BindingResultEntry): Promise<boolean>;
+  read(key: string): Promise<ResultEntry | null>;
+  write(entry: ResultEntry): Promise<boolean>;
   delete(key: string): Promise<void>;
 }
 
 export interface NativeId {
-  write(mapping: IdMappingShape): Promise<void>;
-  read(table: string, localId: string): Promise<IdMappingShape | null | undefined>;
-  list(table: string): Promise<IdMappingShape[]>;
+  write(mapping: BindingIdMapping): Promise<void>;
+  read(table: string, localId: string): Promise<BindingIdMapping | null>;
+  list(table: string): Promise<BindingIdMapping[]>;
   delete(table: string, localId: string): Promise<void>;
 }
 
 export interface NativeFile {
-  write(input: { bytes: Uint8Array; metadata: FileMetadataShape }): Promise<void>;
-  metaWrite(metadata: FileMetadataShape): Promise<void>;
-  read(storageId: string): Promise<FileMetadataShape | null | undefined>;
+  write(input: FileStore): Promise<void>;
+  metaWrite(metadata: FileMetadata): Promise<void>;
+  read(storageId: string): Promise<FileMetadata | null>;
   delete(storageId: string): Promise<void>;
 }
 
 export interface NativeUpload {
-  write(upload: PendingUploadShape): Promise<void>;
-  list(): Promise<PendingUploadShape[]>;
-  leaseWrite(args: UploadLeaseWrite): Promise<PendingUploadShape | null | undefined>;
+  write(upload: PendingUpload): Promise<void>;
+  list(): Promise<PendingUpload[]>;
+  leaseWrite(args: UploadLeaseWrite): Promise<PendingUpload | null>;
   complete(
     localStorageId: string,
     owner: string,
@@ -423,13 +280,13 @@ export interface NativeUpload {
 }
 
 export interface NativeSchedule {
-  write(job: ScheduledJobShape): Promise<void>;
-  list(): Promise<ScheduledJobShape[]>;
-  wakeRead(): Promise<number | null | undefined>;
-  leaseWrite(nowMs: number): Promise<ScheduledJobShape | null | undefined>;
-  complete(jobId: string, nowMs: number): Promise<ScheduledJobShape | null | undefined>;
-  fail(jobId: string, nowMs: number): Promise<ScheduledJobShape | null | undefined>;
-  cancel(jobId: string, nowMs: number): Promise<ScheduledJobShape | null | undefined>;
+  write(job: ScheduledJob): Promise<void>;
+  list(): Promise<ScheduledJob[]>;
+  wakeRead(): Promise<number | null>;
+  leaseWrite(nowMs: number): Promise<ScheduledJob | null>;
+  complete(jobId: string, nowMs: number): Promise<ScheduledJob | null>;
+  fail(jobId: string, nowMs: number): Promise<ScheduledJob | null>;
+  cancel(jobId: string, nowMs: number): Promise<ScheduledJob | null>;
 }
 
 export interface NativeRemote {
@@ -437,7 +294,7 @@ export interface NativeRemote {
   close(): Promise<void>;
   pull(localProgress: boolean): Promise<RemoteTick>;
   identity(): Promise<string>;
-  docPush(): Promise<BindingRemoteDocPush>;
+  docPush(): Promise<RemoteDocPushWire>;
   scopeWrite(scopeJson: string): Promise<void> | void;
 }
 
@@ -446,9 +303,9 @@ export interface NativeFence {
 }
 
 export interface NativeDebug {
-  headsRead(): Promise<BindingDirtyHeadDebug[]>;
-  docRead(table: string, localId: string): Promise<BindingRemoteDocDebug | null | undefined>;
-  cursorRead(subscription: string): Promise<string | null | undefined>;
+  headsRead(): Promise<DirtyHeadDebug[]>;
+  docRead(table: string, localId: string): Promise<RemoteDocDebug | null>;
+  cursorRead(subscription: string): Promise<string | null>;
   memberRead(subscription: string): Promise<string>;
 }
 
@@ -456,7 +313,9 @@ export interface NativeArtifactStore {
   open(name: string, selectorKey?: string, defaultIdentityKey?: string): Promise<NativeBinding>;
 }
 
-/** The port over a Node or WASM artifact: composition over its receivers, each decoded once. */
+const maybe = <T>(value: T | null): T | undefined => value ?? undefined;
+
+/** The port over any artifact: the nested receiver tree composed once over the flat table. */
 export class NativeStore implements StoreBinding {
   readonly clock: StoreBinding["clock"];
   readonly identity: StoreBinding["identity"];
@@ -480,56 +339,41 @@ export class NativeStore implements StoreBinding {
   readonly debug: StoreBinding["debug"];
 
   constructor(protected readonly native: NativeBinding) {
-    const clock = native.clock();
     const identity = native.identity();
     const migration = native.migration();
     const origin = native.origin();
     const mutation = native.mutation();
     const doc = native.doc();
     const merge = native.merge();
-    const ledger = native.ledger();
     const wal = native.wal();
-    const blob = native.blob();
     const result = native.result();
     const id = native.id();
     const file = native.file();
     const upload = native.upload();
     const schedule = native.schedule();
     const remote = native.remote();
-    const fence = native.fence();
     const debug = native.debug();
 
-    this.clock = { read: () => clock.read() };
+    this.clock = native.clock();
     this.identity = {
-      read: async () => Identity.decode(await identity.read()),
+      read: async () => Json.decode(await identity.read()),
       write: async (identityKey) => identity.write(identityKey),
     };
     this.migration = {
       prepare: async (schema) => Candidate.decode(await migration.prepare(schema)),
-      copy: async (generation) => Step.decode(await migration.copy(generation)),
+      copy: async (generation) => Json.decode(await migration.copy(generation)),
       bind: async (schema, generation) => migration.bind(schema, generation),
-      materialize: async (generation) => Step.decode(await migration.materialize(generation)),
+      materialize: async (generation) => Json.decode(await migration.materialize(generation)),
       unbind: async () => migration.unbind(),
       complete: async (generation) => migration.complete(generation),
       finalize: async (schema, generation) => migration.finalize(schema, generation),
       cutover: async (schema, generation) => migration.cutover(schema, generation),
-      delete: async (generation) => Step.decode(await migration.delete(generation)),
+      delete: async (generation) => Json.decode(await migration.delete(generation)),
       policy: {
         read: async (generation) => migration.policyRead(generation),
         write: async (generation, policyJson) => migration.policyWrite(generation, policyJson),
       },
-      disposition: {
-        write: async (generation, identityKey, kind, recordKey, migrationId, reason, discard) =>
-          migration.dispositionWrite({
-            generation,
-            identityKey,
-            kind,
-            recordKey,
-            migrationId,
-            reason,
-            discard,
-          }),
-      },
+      disposition: { write: async (write) => migration.dispositionWrite(write) },
     };
     this.origin = {
       page: {
@@ -539,41 +383,31 @@ export class NativeStore implements StoreBinding {
     };
     this.mutation = {
       write: async (call, options) =>
-        Mutation.decode(
-          options?.fresh ? await mutation.cacheWrite(call) : await mutation.cacheRead(call),
-        ),
+        options?.fresh ? mutation.cacheWrite(call) : mutation.cacheRead(call),
       fail: async (mutationId, error) => mutation.fail(mutationId, error),
     };
     this.doc = {
       read: async (table, id, merge) => Doc.decode(await doc.read(table, id, merge)),
-      version: {
-        read: async (table, id) =>
-          Count.maybe(await doc.versionRead(table, id), "document version"),
-      },
+      version: { read: async (table, id) => maybe(await doc.versionRead(table, id)) },
       page: { read: async (spec) => Page.decode(await doc.pageRead(Spec.encode(spec))) },
-      count: {
-        read: async (spec) =>
-          Count.maybe(await doc.countRead(Spec.count(spec)), "document count") ?? null,
-      },
+      count: { read: async (spec) => doc.countRead(Spec.count(spec)) },
       base: { read: async (table, id) => Doc.decode(await doc.baseRead(table, id)) },
       commit: (commit, options) => this.commitOne(doc, commit, options),
     };
     this.local = {
-      fields: {
-        read: async (table, id) => DeviceFields.decode(await doc.localFieldsRead(table, id)),
-      },
+      fields: { read: async (table, id) => Doc.fields(await doc.localFieldsRead(table, id)) },
     };
     this.key = {
       page: { read: async (spec) => Keys.decode(await doc.keysRead(Spec.encode(spec))) },
     };
     this.merge = {
-      manifest: { read: async (at) => Manifest.decode(await merge.manifestRead(at)) },
+      manifest: { read: async (at) => maybe(await merge.manifestRead(at)) },
       checkpoint: {
-        read: async (at, epoch) => Checkpoint.decode(await merge.checkpointRead({ ...at, epoch })),
+        read: async (at, epoch) => maybe(await merge.checkpointRead({ ...at, epoch })),
       },
       effect: {
-        read: async (at, effectId) => Effect.decode(await merge.effectRead({ ...at, effectId })),
-        page: { read: async (request) => Effect.page(await merge.effectPageRead(request)) },
+        read: async (at, effectId) => maybe(await merge.effectRead({ ...at, effectId })),
+        page: { read: async (request) => merge.effectPageRead(request) },
       },
       materialize: {
         read: async (table, rowId, ops) =>
@@ -585,10 +419,10 @@ export class NativeStore implements StoreBinding {
             ),
           ),
       },
-      observation: { read: async (at) => Observation.decode(await merge.observationRead(at)) },
+      observation: { read: async (at) => Json.maybe(await merge.observationRead(at)) },
       value: {
         read: async (at, ops) =>
-          Value.decode(
+          Json.value(
             await merge.valueRead(
               at,
               ops?.map((op) => Op.encode(op)),
@@ -597,86 +431,72 @@ export class NativeStore implements StoreBinding {
       },
       field: (at) => new NativeMergeField(merge, at),
       change: {
-        list: async (at, page) => Changes.decode(await merge.changeList({ ...at, ...page })),
-        cursor: (at) => merge.changeCursor(at),
+        list: async (at, page) => merge.changeList({ ...at, ...page }),
+        cursor: async (at) => merge.changeCursor(at),
       },
     };
-    this.ledger = {
-      delete: async (upToSeq) => Deleted.decode(await ledger.delete(upToSeq)),
-    };
-    this.wal = {
-      write: async () => wal.write(),
-      checkpointDue: () => wal.checkpointDue(),
-    };
-    this.blob = {
-      read: async (key) => Bytes.maybe(await blob.read(key), "blob"),
-      write: async (key, bytes) => blob.write(key, bytes),
-      delete: async (key) => blob.delete(key),
-    };
+    this.ledger = native.ledger();
+    this.wal = { write: async () => wal.write(), checkpointDue: () => wal.checkpointDue() };
+    this.blob = native.blob();
     this.result = {
-      read: async (key) => Result.decode(await result.read(key)),
+      read: async (key) => maybe(await result.read(key)),
       write: async (entry) => result.write(entry),
       delete: async (key) => result.delete(key),
     };
     this.id = {
       write: async (mapping) => id.write(Mapping.encode(mapping)),
-      read: async (table, localId) => Mapping.maybe(await id.read(table, localId)),
-      page: { read: async (table) => Mappings.decode(await id.list(table)) },
+      read: async (table, localId) => {
+        const mapping = await id.read(table, localId);
+        return mapping === null ? undefined : Mapping.decode(mapping);
+      },
+      page: { read: async (table) => (await id.list(table)).map((entry) => Mapping.decode(entry)) },
       delete: async (table, localId) => id.delete(table, localId),
     };
     this.file = {
-      write: async (input) => file.write(File.store(input)),
-      meta: { write: async (metadata) => file.metaWrite(File.encode(metadata)) },
-      read: async (storageId) => File.decode(await file.read(storageId)),
+      write: async (input) => file.write(input),
+      meta: { write: async (metadata) => file.metaWrite(metadata) },
+      read: async (storageId) => maybe(await file.read(storageId)),
       delete: async (storageId) => file.delete(storageId),
     };
     this.upload = {
-      write: async (pending) => upload.write(Upload.encode(pending)),
-      read: async () => Upload.list(await upload.list()),
-      lease: { write: async (args) => Upload.decode(await upload.leaseWrite(args)) },
+      write: async (pending) => upload.write(pending),
+      read: async () => upload.list(),
+      lease: { write: async (args) => maybe(await upload.leaseWrite(args)) },
       complete: async (localStorageId, owner, convexId, nowMs) =>
         upload.complete(localStorageId, owner, convexId, nowMs),
       delete: async (localStorageId) => upload.delete(localStorageId),
     };
     this.schedule = {
-      write: async (job) => schedule.write(Job.encode(job)),
-      read: async () => Job.list(await schedule.list()),
-      wake: { read: async () => Count.maybe(await schedule.wakeRead(), "schedule wake") },
-      lease: { write: async (nowMs) => Job.decode(await schedule.leaseWrite(nowMs)) },
-      complete: async (jobId, nowMs) => Job.decode(await schedule.complete(jobId, nowMs)),
-      fail: async (jobId, nowMs) => Job.decode(await schedule.fail(jobId, nowMs)),
-      cancel: async (jobId, nowMs) => Job.decode(await schedule.cancel(jobId, nowMs)),
+      write: async (job) => schedule.write(job),
+      read: async () => schedule.list(),
+      wake: { read: async () => maybe(await schedule.wakeRead()) },
+      lease: { write: async (nowMs) => maybe(await schedule.leaseWrite(nowMs)) },
+      complete: async (jobId, nowMs) => maybe(await schedule.complete(jobId, nowMs)),
+      fail: async (jobId, nowMs) => maybe(await schedule.fail(jobId, nowMs)),
+      cancel: async (jobId, nowMs) => maybe(await schedule.cancel(jobId, nowMs)),
     };
     this.remote = {
       start: (options) => {
-        const { auth, notify, storeChanged: _storeChanged, ...rest } = options;
+        const { auth, storeChanged: _storeChanged, ...rest } = options;
         return Promise.resolve(
           remote.start({
             ...rest,
             auth: auth ? (args) => Promise.resolve(auth(args) ?? null) : undefined,
-            notify: notify ? (tick) => notify(Tick.decode(tick)) : undefined,
           }),
         );
       },
       close: async () => remote.close(),
-      pull: async (localProgress) => Tick.decode(await remote.pull(localProgress)),
-      identity: async () => Identity.remote(await remote.identity()),
-      doc: { push: async () => Tick.push(await remote.docPush()) },
+      pull: async (localProgress) => remote.pull(localProgress),
+      identity: async () => Json.decode(await remote.identity()),
+      doc: { push: async () => remote.docPush() },
       scope: { write: (scope) => Promise.resolve(remote.scopeWrite(JSON.stringify(scope))) },
     };
-    this.leader = { fence: { write: async () => fence.write() } };
+    this.leader = { fence: native.fence() };
     this.debug = {
-      heads: { read: async () => Head.list(await debug.headsRead()) },
-      doc: {
-        read: async (table, localId) => Projection.decode(await debug.docRead(table, localId)),
-      },
-      cursor: {
-        read: async (subscription) =>
-          Text.maybe(await debug.cursorRead(subscription), "remote cursor"),
-      },
-      member: {
-        read: async (subscription) => Members.decode(await debug.memberRead(subscription)),
-      },
+      heads: { read: async () => debug.headsRead() },
+      doc: { read: async (table, localId) => maybe(await debug.docRead(table, localId)) },
+      cursor: { read: async (subscription) => maybe(await debug.cursorRead(subscription)) },
+      member: { read: async (subscription) => Json.decode(await debug.memberRead(subscription)) },
     };
   }
 
@@ -712,7 +532,8 @@ export class NativeStore implements StoreBinding {
 
   /**
    * The one-document fast path: encoded column keys and no change list. A write that awaits its
-   * commit timestamp, or a caller that wants one, takes the batch commit instead.
+   * commit timestamp, a caller that wants one, or an artifact without the path takes the batch
+   * commit instead.
    */
   private async commitOne(
     doc: NativeDoc,
@@ -722,7 +543,7 @@ export class NativeStore implements StoreBinding {
     const { docWrite } = commit;
     const pendingCommitTs =
       docWrite.pendingCommitTs === true || RuntimeValue.pending(docWrite.data);
-    if (pendingCommitTs || options?.commitTs === true) {
+    if (pendingCommitTs || options?.commitTs === true || doc.commit === undefined) {
       const row = { table: docWrite.table, id: docWrite.id };
       return this.commit(
         {
@@ -736,7 +557,6 @@ export class NativeStore implements StoreBinding {
       );
     }
     if (options?.changes !== "omit") throw new Error("one-doc commit requires changes: omit");
-    const mutation = Options.mutation(options);
     const encodedCols = commit.dataOnly ? EMPTY_ENCODED_COL_KEYS : encodeColKeys(docWrite.cols);
     const commitSeq = await doc.commit({
       table: docWrite.table,
@@ -745,19 +565,15 @@ export class NativeStore implements StoreBinding {
       encodedCols,
       creationTime: docWrite.creationTime,
       source: options.source,
-      mutationId: mutation.mutationId,
-      mutationName: mutation.mutationName,
-      mutationArgs: mutation.mutationArgs,
-      mutationResult: mutation.mutationResult,
+      ...Options.mutation(options),
       fresh: commit.fresh,
       dataOnly: commit.dataOnly,
-      mutationIsFresh: mutation.mutationIsFresh,
     });
-    return { changedTables: [docWrite.table], changes: [], commitSeq: Commit.seq(commitSeq) };
+    return { changedTables: [docWrite.table], changes: [], commitSeq };
   }
 }
 
-/** One field's engine on a native artifact; the field travels as the request's address. */
+/** One field's engine on any artifact; the field travels as the request's address. */
 export class NativeMergeField implements MergeField {
   constructor(
     private readonly merge: NativeMerge,
@@ -769,16 +585,14 @@ export class NativeMergeField implements MergeField {
   }
 
   async read(request: string): Promise<string | undefined> {
-    return Text.maybe(await this.merge.fieldRead(this.at, request), "materialized read");
+    return maybe(await this.merge.fieldRead(this.at, request));
   }
 
   async author(kind: MergeFieldKind, plan: MergeAuthorPlan) {
     return Execution.decode(await this.merge.fieldAuthor({ ...this.at, kind }, plan));
   }
 
-  async visibility(kind: MergeFieldKind, targetGroupId: MergeToken, visible: boolean) {
-    return Visibility.decode(
-      await this.merge.fieldVisibility({ ...this.at, kind }, targetGroupId, visible),
-    );
+  visibility(kind: MergeFieldKind, targetGroupId: MergeToken, visible: boolean) {
+    return this.merge.fieldVisibility({ ...this.at, kind }, targetGroupId, visible);
   }
 }

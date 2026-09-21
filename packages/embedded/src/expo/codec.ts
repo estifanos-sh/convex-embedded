@@ -62,7 +62,11 @@ function envelope(value: unknown): NativeResponse | undefined {
   return { ok, json, buffers: bytes, error: { code, message }, bridgeContractId };
 }
 
-export function decodeResponse(bytes: Uint8Array): unknown {
+/**
+ * The answer to one operation, as the type its path declares: the bridge contract pins the
+ * native side to the same table, so what it wrote is read back as what it wrote.
+ */
+export function decodeResponse<T>(bytes: Uint8Array): T {
   const response = envelope(decodeMessage(bytes));
   if (response === undefined) {
     throw new Error("Convex Embedded native binding returned an invalid response envelope.");
@@ -72,7 +76,7 @@ export function decodeResponse(bytes: Uint8Array): unknown {
     const message = response.error?.message ?? "Native operation failed.";
     throw new Error(`[convex-embedded:${code}] ${message}`);
   }
-  return join(JSON.parse(response.json), response.buffers);
+  return JSON.parse(response.json, (_key, value: unknown) => join(value, response.buffers));
 }
 
 function split(value: unknown, buffers: Uint8Array[]): unknown {
@@ -97,29 +101,23 @@ function split(value: unknown, buffers: Uint8Array[]): unknown {
   return value;
 }
 
+/** A marker object as the value it stands for; any other value as itself. */
 function join(value: unknown, buffers: Uint8Array[]): unknown {
-  if (Array.isArray(value)) return value.map((child) => join(child, buffers));
   const fields = record(value);
-  if (fields !== undefined) {
-    if (Object.keys(fields).length === 1 && typeof fields[BUFFER] === "number") {
-      const bytes = buffers[fields[BUFFER]];
-      if (!bytes) throw new Error("Convex Embedded native response referenced a missing buffer.");
-      return bytes;
+  if (fields === undefined || Object.keys(fields).length !== 1) return value;
+  if (typeof fields[BUFFER] === "number") {
+    const bytes = buffers[fields[BUFFER]];
+    if (!bytes) throw new Error("Convex Embedded native response referenced a missing buffer.");
+    return bytes;
+  }
+  if (typeof fields[INTEGER] === "string") return BigInt(fields[INTEGER]);
+  if (typeof fields[FLOAT] === "string") {
+    const bits = fields[FLOAT];
+    if (!/^[0-9a-f]{16}$/i.test(bits)) {
+      throw new Error("Convex Embedded native response returned an invalid float marker.");
     }
-    if (Object.keys(fields).length === 1 && typeof fields[INTEGER] === "string") {
-      return BigInt(fields[INTEGER]);
-    }
-    if (Object.keys(fields).length === 1 && typeof fields[FLOAT] === "string") {
-      const bits = fields[FLOAT];
-      if (!/^[0-9a-f]{16}$/i.test(bits)) {
-        throw new Error("Convex Embedded native response returned an invalid float marker.");
-      }
-      FLOAT_VIEW.setBigUint64(0, BigInt(`0x${bits}`), false);
-      return FLOAT_VIEW.getFloat64(0, false);
-    }
-    return Object.fromEntries(
-      Object.entries(fields).map(([key, child]) => [key, join(child, buffers)]),
-    );
+    FLOAT_VIEW.setBigUint64(0, BigInt(`0x${bits}`), false);
+    return FLOAT_VIEW.getFloat64(0, false);
   }
   return value;
 }

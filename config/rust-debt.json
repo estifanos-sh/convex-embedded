@@ -86,7 +86,7 @@
     "waiver": 1
   },
   "crates/node/src/merge.rs": {
-    "clone": 3
+    "clone": 2
   },
   "crates/node/src/remote.rs": {
     "clone": 8,

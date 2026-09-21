@@ -1,9 +1,10 @@
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { storageError } from "../lib/error";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
+import { NativeStore } from "../storage/native";
 import { Store } from "../storage/store";
 import { CURRENT_MOBILE_BRIDGE_CONTRACT_ID, CURRENT_WIRE_CONTRACT_ID } from "./contract";
-import { ExpoStore } from "./store";
+import { ExpoBinding } from "./store";
 
 export interface NativeStoreObject {
   call(request: Uint8Array): Promise<Uint8Array>;
@@ -54,10 +55,14 @@ export class ExpoRuntime {
     return new ExpoRuntime(native);
   }
 
-  async store(path: string): Promise<Store<ExpoStore>> {
+  async store(path: string): Promise<Store<NativeStore>> {
     try {
       return new Store(
-        new ExpoStore(await this.native.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY)),
+        new NativeStore(
+          new ExpoBinding(
+            await this.native.open(path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY),
+          ),
+        ),
       );
     } catch (error) {
       throw storageError(error);

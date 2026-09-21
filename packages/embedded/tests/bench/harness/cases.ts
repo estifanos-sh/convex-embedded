@@ -1,7 +1,7 @@
 import { bench } from "vitest";
 
 import { nodeBenchOptions } from "./node.js";
-import type { ReadCacheStats } from "../../../src/storage/binding";
+import type { ReadCacheStats } from "../../../src/storage/cache";
 
 /**
  * One measured scenario. `run` is the timed unit; everything else is per-scenario lifecycle that

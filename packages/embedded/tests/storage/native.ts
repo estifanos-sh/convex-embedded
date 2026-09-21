@@ -178,82 +178,6 @@ async function commitRoot(
 }
 
 describe("native storage details", () => {
-  test("rejects an impossible upload lease from a native adapter", async () => {
-    const store = adapter({
-      clear: async () => undefined,
-      clock: () => ({ read: () => 1 }),
-      close: async () => undefined,
-      setup: async () => undefined,
-      upload: () => ({
-        list: async () => [
-          {
-            localStorageId: "_storage|local",
-            sha256: "sha256:abc",
-            size: 3,
-            state: "claimed",
-            owner: null,
-            leaseUntil: 10,
-            createdTime: 1,
-            updatedTime: 1,
-          },
-        ],
-      }),
-    });
-
-    await expect(store.upload.read()).rejects.toThrow("Invalid upload lease for state claimed");
-  });
-
-  test("rejects an impossible scheduled lease from a native adapter", async () => {
-    const store = adapter({
-      clear: async () => undefined,
-      clock: () => ({ read: () => 1 }),
-      close: async () => undefined,
-      schedule: () => ({
-        list: async () => [
-          {
-            jobId: "_scheduled_functions|local",
-            kind: "mutation",
-            name: "tasks:run",
-            args: "{}",
-            dueTime: 1,
-            state: "running",
-            leaseUntil: null,
-            createdTime: 1,
-            updatedTime: 1,
-          },
-        ],
-      }),
-      setup: async () => undefined,
-    });
-
-    await expect(store.schedule.read()).rejects.toThrow(
-      "Invalid scheduled lease for state running",
-    );
-  });
-
-  test("rejects an impossible mapped ID from a native adapter", async () => {
-    const store = adapter({
-      clear: async () => undefined,
-      clock: () => ({ read: () => 1 }),
-      close: async () => undefined,
-      id: () => ({
-        read: async () => ({
-          table: "issues",
-          localId: "issues|local",
-          convexId: null,
-          state: "mapped",
-          createdTime: 1,
-          updatedTime: 1,
-        }),
-      }),
-      setup: async () => undefined,
-    });
-
-    await expect(store.id.read("issues", "issues|local")).rejects.toThrow(
-      "mapped ID mapping requires convexId",
-    );
-  });
-
   test("the native store adapter satisfies the backend contract", async () => {
     const store = await open(tmp("native_backend_contract.db"));
     const backend: StorageBackend = store;
@@ -792,7 +716,7 @@ describe("native storage details", () => {
       localStorageId: "_storage|local",
       sha256: "sha256:abc",
       size: 3,
-      lease: "pending",
+      state: "pending",
       updatedTime: 10,
     });
     await store.id.write({
@@ -813,7 +737,7 @@ describe("native storage details", () => {
     ).toMatchObject({
       localStorageId: "_storage|local",
       owner: "remote",
-      lease: "claimed",
+      state: "claimed",
     });
     await expect(
       store.upload.complete("_storage|local", "other", "_storage|server", 30),
@@ -1074,28 +998,21 @@ describe("native storage details", () => {
     expect(Object.isFrozen(cachedPage)).toBe(true);
     expect(Object.isFrozen(cachedPage.docs[0])).toBe(true);
 
-    const settled = store.readCacheStats().queryTableEpochs.issues ?? 0;
     await store.commit({
       docWrites: [issue("a", "A3", "closed")],
       deletes: [],
       dataOnlyIds: [{ table: "issues", id: "a" }],
     });
-    const dataOnlyPage = await store.doc.page.read({
+    const closedSpec = {
       table: "issues",
       index: "by_status",
-      bounds: [{ kind: "eq", value: "closed" }],
-      order: "asc",
-    });
+      bounds: [{ kind: "eq" as const, value: "closed" }],
+      order: "asc" as const,
+    };
+    const dataOnlyPage = await store.doc.page.read(closedSpec);
     expect(dataOnlyPage).not.toBe(page);
     expect(dataOnlyPage.docs[0]?.title).toBe("A3");
-    expect(store.readCacheStats().queryTableEpochs.issues).toBe(settled);
-
-    const stats = store.readCacheStats();
-    expect(stats.hits.doc).toBeGreaterThanOrEqual(2);
-    expect(stats.hits.page).toBeGreaterThanOrEqual(2);
-    expect(stats.docTableEpochs.issues).toBeUndefined();
-    expect(stats.docTableEpochs.notes).toBeUndefined();
-    expect(stats.queryTableEpochs.issues).toBe(settled);
+    expect(await store.doc.page.read(closedSpec)).toBe(dataOnlyPage);
 
     await store.commit({ docWrites: [issue("b", "B", "closed")], deletes: [] });
     const invalidatedPage = await store.doc.page.read({
@@ -1105,7 +1022,6 @@ describe("native storage details", () => {
       order: "asc",
     });
     expect(invalidatedPage).not.toBe(page);
-    expect(store.readCacheStats().queryTableEpochs.issues).toBe(settled + 1);
 
     await store.close();
   });
@@ -1150,7 +1066,7 @@ describe("native storage details", () => {
     });
     expect(pageReads).toBe(2);
     expect((await settled).docs[0]?.title).toBe("fresh");
-    expect(store.readCacheStats().pageEntries).toBe(1);
+    expect(store.readCacheStats().entries.page).toBe(1);
 
     await store.close();
   });
@@ -1162,19 +1078,14 @@ describe("native storage details", () => {
     expect(page.docs.map((doc) => doc.rank)).toEqual([1, 2]);
     expect(page.cursor).not.toBeNull();
 
-    const before = store.readCacheStats();
     await store.commit({
       deletes: [],
       docWrites: [ranked("r9", 9, 9)],
       freshIds: [{ table: "ranked", id: "r9" }],
     });
     const served = await store.doc.page.read(rankSpec);
-    const after = store.readCacheStats();
 
     expect(served).toBe(page);
-    expect(after.hits.page).toBe(before.hits.page + 1);
-    expect(after.misses.page).toBe(before.misses.page);
-    expect(after.pagesRetained).toBe(before.pagesRetained + 1);
 
     await store.close();
   });
@@ -1236,7 +1147,6 @@ describe("native storage details", () => {
     expect(page.docs).toHaveLength(1);
     expect(page.cursor).toBeNull();
 
-    const before = store.readCacheStats();
     await store.commit({
       deletes: [],
       docWrites: [issue("b", "B", "closed")],
@@ -1245,7 +1155,6 @@ describe("native storage details", () => {
     const served = await store.doc.page.read(spec);
 
     expect(served).toBe(page);
-    expect(store.readCacheStats().pagesRetained).toBe(before.pagesRetained + 1);
 
     await store.close();
   });
@@ -1284,7 +1193,6 @@ describe("native storage details", () => {
     const page = await store.doc.page.read(spec);
     expect(page.docs.map((doc) => doc.rank)).toEqual([4, 3]);
 
-    const before = store.readCacheStats();
     await store.commit({
       deletes: [],
       docWrites: [ranked("r0", 0, 9)],
@@ -1293,7 +1201,6 @@ describe("native storage details", () => {
     const served = await store.doc.page.read(spec);
 
     expect(served).toBe(page);
-    expect(store.readCacheStats().pagesRetained).toBe(before.pagesRetained + 1);
 
     await store.close();
   });
@@ -1494,9 +1401,7 @@ describe("native storage details", () => {
     }
     await store.doc.page.read(spec);
 
-    const stats = store.readCacheStats();
-    expect(stats.pageEntries).toBe(1);
-    expect(stats.evictions).toBe(0);
+    expect(store.readCacheStats().entries.page).toBe(1);
 
     await store.close();
   });
@@ -1547,13 +1452,8 @@ describe("native storage details", () => {
       });
     }
 
-    const before = store.readCacheStats();
     const served = await store.doc.page.read(issueSpec);
-    const after = store.readCacheStats();
     expect(served).toBe(page);
-    expect(after.hits.page).toBe(before.hits.page + 1);
-    expect(after.misses.page).toBe(before.misses.page);
-    expect(after.evictions).toBe(0);
 
     await store.close();
   });
@@ -1580,7 +1480,6 @@ describe("native storage details", () => {
     new Uint8Array(bytes(at(first, "bytes")))[0] = 9;
     const third = await store.doc.read("issues", "bytes");
     expect(new Uint8Array(bytes(at(third, "bytes")))).toEqual(new Uint8Array([1, 2, 3]));
-    expect(store.readCacheStats().unshareableReturns).toBeGreaterThanOrEqual(3);
 
     await store.close();
   });

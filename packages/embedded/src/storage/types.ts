@@ -219,18 +219,11 @@ export interface CommitMergeWireOp {
   table: string;
   rowId: string;
   field: string;
-  kind: "text" | "count" | "doc" | "set";
+  kind: MergeFieldKind;
   payload: string;
   hash: string;
-  intent: MergeWireIntent;
+  intentJson: string;
 }
-
-export type MergeWireIntent =
-  | { op: "splice"; index: number; delete: number; insert: string; seed?: unknown }
-  | { op: "add"; delta: number; seed?: unknown }
-  | { op: "add" | "delete"; value: unknown; seed?: unknown }
-  | { op: "merge"; updateHash: string }
-  | { op: "initialize"; value: unknown };
 
 export type Bound =
   | { kind: "eq"; value: ColValue }
@@ -294,22 +287,20 @@ export type IdMapping = IdMappingBase &
     | { mapping: "deleted"; convexId?: string }
   );
 
-export interface DirtyHeadDebugBase<Sequence extends number | bigint> {
+export interface DirtyHeadDebug {
   table: string;
   id: string;
   op: "write" | "delete";
-  firstCommitSeq: Sequence;
-  updatedCommitSeq: Sequence;
-  createdTime: Sequence;
-  updatedTime: Sequence;
-  serverDocumentId?: string | null;
-  baseProjectionHash?: string | null;
-  baseRootId?: string | null;
-  baseNodeId?: string | null;
+  firstCommitSeq: number;
+  updatedCommitSeq: number;
+  createdTime: number;
+  updatedTime: number;
+  serverDocumentId?: string;
+  baseProjectionHash?: string;
+  baseRootId?: string;
+  baseNodeId?: string;
   logicalClock: number;
 }
-
-export type DirtyHeadDebug = DirtyHeadDebugBase<number>;
 
 export interface RemoteDocDebug {
   table: string;
@@ -339,34 +330,33 @@ export interface FileStore {
   metadata: FileMetadata;
 }
 
-export type PendingUpload = {
+export interface PendingUpload {
   localStorageId: string;
   sha256: string;
   size: number;
   contentType?: string;
+  state: "pending" | "claimed";
+  owner?: string;
+  leaseUntil?: number;
   createdTime: number;
   updatedTime: number;
-} & ({ lease: "pending" } | { lease: "claimed"; owner: string; leaseUntil: number });
+}
 
 export type ScheduledState = "pending" | "running" | "complete" | "canceled" | "failed";
 
 export type ScheduledFunctionKind = "mutation" | "action";
 
-export type ScheduledJob = {
+export interface ScheduledJob {
   jobId: string;
   kind: ScheduledFunctionKind;
   name: string;
   args: string;
   dueTime: number;
+  state: ScheduledState;
+  leaseUntil?: number;
   createdTime: number;
   updatedTime: number;
-} & (
-  | { state: "pending" }
-  | { state: "running"; leaseUntil: number }
-  | { state: "complete" }
-  | { state: "canceled" }
-  | { state: "failed" }
-);
+}
 
 export interface CountSpec {
   table: string;
@@ -443,7 +433,7 @@ export interface MergeEffect {
   kind: "text" | "count" | "doc" | "set";
   epoch: number;
   hash: string;
-  intent?: MergeWireIntent;
+  intentJson?: string;
   status: "pending" | "accepted" | "applied" | "rejected";
   cursor?: string;
   createdTime: number;

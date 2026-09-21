@@ -1,7 +1,7 @@
 import type { UserIdentity } from "convex/server";
 
-import type { ReadCacheStats } from "./cache";
 import type { CandidateStep, StoreSetupCandidate } from "./setup";
+import type { BindingDispositionWrite, NativeBinding } from "./native";
 import type {
   BlobSurface,
   ClockSurface,
@@ -26,8 +26,6 @@ import type {
   WalSurface,
   WriteBatch,
 } from "./types";
-
-export type { ReadCacheStats } from "./cache";
 
 /**
  * The storage port: one receiver tree every artifact adapts to. Nouns are receivers, verbs are
@@ -79,17 +77,7 @@ export interface MigrationSurface {
     read(generation: number): Promise<string>;
     write(generation: number, policyJson: string): Promise<boolean>;
   };
-  disposition: {
-    write(
-      generation: number,
-      identityKey: string,
-      kind: number,
-      recordKey: Uint8Array,
-      migrationId: string,
-      reason: string,
-      discard: boolean,
-    ): Promise<void>;
-  };
+  disposition: { write(write: BindingDispositionWrite): Promise<void> };
 }
 
 export interface OriginSurface {
@@ -114,18 +102,20 @@ export interface DebugSurface {
 type Leaf = Promise<unknown> | number | boolean | string | void;
 
 type Paths<T, P extends string = ""> = {
-  [K in keyof T & string]: T[K] extends (...args: never[]) => infer R
+  [K in keyof T & string]: NonNullable<T[K]> extends (...args: never[]) => infer R
     ? R extends Leaf
       ? `${P}${K}`
       : Paths<R, `${P}${K}.`>
     : Paths<T[K], `${P}${K}.`>;
 }[keyof T & string];
 
-/** Every operation of the port as its dotted receiver path: what a transport boundary carries. */
-export type StorePath = Paths<StoreBinding>;
+/**
+ * Every operation of the artifact table as its dotted receiver path: what a transport boundary
+ * carries as `invoke(path, args)`. The nested port above is composed over this table once.
+ */
+export type StorePath = Paths<NativeBinding>;
 
 /** The port the runtime consumes: the store plus what only a local process holds. */
 export interface StorageBackend extends StoreBinding {
   readonly capabilities: RuntimeStorageCapabilities;
-  readCacheStats(): ReadCacheStats;
 }

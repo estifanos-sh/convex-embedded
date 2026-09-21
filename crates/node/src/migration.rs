@@ -131,10 +131,9 @@ impl Migration {
 }
 
 fn migration_candidate_json(candidate: &MigrationCandidate) -> Result<String, StorageError> {
-    serde_json::to_string(&serde_json::json!({
+    let mut json = serde_json::json!({
         "activeGeneration": candidate.active_generation,
         "candidateGeneration": candidate.candidate_generation,
-        "cleanupGeneration": candidate.cleanup_generation,
         "sourceSchema": candidate.source_schema,
         "setupComplete": candidate.setup_complete,
         "sourceContractHash": candidate.source_contract_hash,
@@ -142,8 +141,11 @@ fn migration_candidate_json(candidate: &MigrationCandidate) -> Result<String, St
         "deletedGenerations": candidate.deleted_generations,
         "required": candidate.required,
         "resumed": candidate.resumed,
-    }))
-    .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
+    });
+    if let Some(cleanup) = candidate.cleanup_generation {
+        json["cleanupGeneration"] = serde_json::Value::from(cleanup);
+    }
+    serde_json::to_string(&json).map_err(|error| StorageError::Unsatisfiable(error.to_string()))
 }
 
 fn migration_step_json(step: MigrationStep) -> Result<String, StorageError> {
