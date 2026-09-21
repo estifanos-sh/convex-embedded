@@ -291,16 +291,7 @@ export class LocalRunner implements Runner {
         remote: () => this.wakes.write(),
       },
     });
-    const system = { allowInternal: true, auth: null } as const;
-    const calls: RuntimeCalls = {
-      kind: (ref) => this.kind(ref),
-      action: (ref, args = {}) => this.act(ref, args, core.scope, system),
-      mutation: (ref, args = {}) =>
-        core.queue(() =>
-          this.mutations.run(ref, checkObject(args), { ...system, argsChecked: true }),
-        ),
-      query: (ref, args = {}) => this.queries.run(ref, args, system),
-    };
+    const calls = this.calls(core.scope, { allowInternal: true, auth: null });
     this.pump = !core.remoteEnabled && core.mode !== "setup" ? new Pump(core, calls) : undefined;
     this.pump?.wake(0);
     const { manifest, field, change } = store.merge;
@@ -454,20 +445,36 @@ export class LocalRunner implements Runner {
     return fn.kind;
   }
 
+  /** The runtime's own calls into functions of `scope`, as a scheduled job or an action makes them. */
+  private calls(scope: RuntimeScope, options: RunOptions): Required<RuntimeCalls> {
+    return {
+      kind: (ref) => this.kind(ref),
+      action: (ref, args = {}) => this.act(ref, args, scope, options),
+      mutation: (ref, args = {}) =>
+        this.core.queue(() => this.mutations.run(ref, args, { ...options, scope })),
+      query: (ref, args = {}) => this.queries.run(ref, args, { ...options, scope }),
+    };
+  }
+
   private async act(
     ref: FunctionReference,
     args: Record<string, unknown>,
     scope: RuntimeScope,
     options: RunOptions,
   ): Promise<unknown> {
-    const { core, store, queries, mutations } = this;
+    const { core, store } = this;
+    const runner = this;
     const resolved = core.registry.address(ref, scope);
     const fn = await core.registry.resolve(resolved.scope, resolved.name);
     if (fn.kind !== "action") throw new Error(`${describeRef(ref)} is not an action`);
     ensureVisible(fn, ref, options);
     ensureSamePlacement(fn, ref, options.callerPlacement);
     const checked = validateArgs(fn, args);
-    const nested = { ...options, allowInternal: true, callerPlacement: fn.placement };
+    const nested = this.calls(resolved.scope, {
+      ...options,
+      allowInternal: true,
+      callerPlacement: fn.placement,
+    });
     let ledgerOpen = true;
     const ledger = new Ledger(
       store,
@@ -475,24 +482,6 @@ export class LocalRunner implements Runner {
       (table, id) => this.devtools.deleteDocument(table, id),
       (table) => core.scope.schema.get(table)?.placement === "device",
     );
-    const scheduler = (): Scheduler => {
-      const inner = { ...options, allowInternal: true };
-      return new Scheduler(
-        core,
-        {
-          kind: (childRef) => this.kind(childRef),
-          action: (childRef, childArgs = {}) =>
-            this.act(childRef, childArgs, resolved.scope, inner),
-          mutation: (childRef, childArgs = {}) =>
-            core.queue(() =>
-              mutations.run(childRef, childArgs, { ...inner, scope: resolved.scope }),
-            ),
-          query: (childRef, childArgs = {}) =>
-            queries.run(childRef, childArgs, { ...inner, scope: resolved.scope }),
-        },
-        { wake: (delayMs) => this.pump?.wake(delayMs) },
-      );
-    };
     try {
       const result = await fn.handler(
         {
@@ -502,18 +491,18 @@ export class LocalRunner implements Runner {
           runAction: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
             fn.placement === "local"
               ? Promise.reject(new Error("Local actions cannot call nested actions."))
-              : this.act(childRef, childArgs, resolved.scope, nested),
-          runMutation: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-            core.queue(() =>
-              mutations.run(childRef, childArgs, { ...nested, scope: resolved.scope }),
-            ),
-          runQuery: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-            queries.run(childRef, childArgs, { ...nested, scope: resolved.scope }),
+              : nested.action(childRef, childArgs),
+          runMutation: nested.mutation,
+          runQuery: nested.query,
           get scheduler() {
             if (fn.placement === "local") {
               throw new Error("Local actions cannot schedule functions.");
             }
-            return scheduler();
+            return new Scheduler(
+              core,
+              runner.calls(resolved.scope, { ...options, allowInternal: true }),
+              { wake: (delayMs) => runner.pump?.wake(delayMs) },
+            );
           },
           get storage() {
             if (fn.placement === "local") {

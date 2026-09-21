@@ -125,14 +125,19 @@ class Watcher {
   coveredMemo: string | undefined;
   unresolved?: { key: string; skeletonHash: string; reported: boolean };
 
+  readonly remoteScope: () => boolean;
+
   constructor(
     readonly key: string,
     readonly ref: FunctionReference,
     readonly args: Record<string, unknown>,
     readonly options: WatchOptions,
-    readonly remoteScope: () => boolean,
+    hosted: boolean,
     subscriber: Subscriber,
   ) {
+    const { remoteScope } = options;
+    this.remoteScope =
+      typeof remoteScope === "function" ? remoteScope : () => remoteScope ?? hosted;
     this.subscribers = new Set([subscriber]);
   }
 
@@ -195,14 +200,7 @@ export class Watch {
         });
       }
     } else {
-      watcher = new Watcher(
-        key,
-        ref,
-        detached,
-        options,
-        remoteScopePredicate(options.remoteScope, this.core.remoteEnabled),
-        subscriber,
-      );
+      watcher = new Watcher(key, ref, detached, options, this.core.remoteEnabled, subscriber);
       watchers.set(key, watcher);
       this.rerun(watcher);
     }
@@ -320,44 +318,43 @@ export class Watch {
     );
   }
 
+  /** The hosted subscription a watcher scopes, or `undefined` when it has none; a failure is traced. */
   private async descriptor(
     watcher: Watcher,
     identity: string,
   ): Promise<({ fn: string; resultCacheKey: string } & RemoteSubscription) | undefined> {
     const { core } = this;
-    const resolved = core.registry.address(watcher.ref, core.scope);
-    const watched = await core.registry.resolve(resolved.scope, resolved.name);
-    if (watched.placement === "local") return undefined;
-    const subscription = await hostedPullArgs(
-      core.store,
-      idPathsForArgs(watched, watcher.args),
-      watcher.args,
-    );
-    if (subscription === undefined) return undefined;
-    const fn = functionName(watcher.ref);
-    return {
-      fn,
-      ...subscription,
-      resultCacheKey: await resultCacheKey({
-        functionPath: fn,
-        argsKey: canonicalJson(subscription.args),
-        identity,
-        schemaHash: core.schema.hash ?? "local",
-        moduleGraphHash: core.moduleGraphHash,
-      }),
-    };
+    try {
+      const resolved = core.registry.address(watcher.ref, core.scope);
+      const watched = await core.registry.resolve(resolved.scope, resolved.name);
+      if (watched.placement === "local") return undefined;
+      const subscription = await hostedPullArgs(
+        core.store,
+        idPathsForArgs(watched, watcher.args),
+        watcher.args,
+      );
+      if (subscription === undefined) return undefined;
+      const fn = functionName(watcher.ref);
+      return {
+        fn,
+        ...subscription,
+        resultCacheKey: await resultCacheKey({
+          functionPath: fn,
+          argsKey: canonicalJson(subscription.args),
+          identity,
+          schemaHash: core.schema.hash ?? "local",
+          moduleGraphHash: core.moduleGraphHash,
+        }),
+      };
+    } catch (error) {
+      this.remoteError(error);
+      return undefined;
+    }
   }
 
   private remoteError(error: unknown): void {
     const { trace } = this.core;
     trace.close(trace.open("remote.scope", {}), error);
-  }
-
-  private describe(watcher: Watcher, identity: string) {
-    return this.descriptor(watcher, identity).catch((error: unknown) => {
-      this.remoteError(error);
-      return undefined;
-    });
   }
 
   private get remoteScopeIdle(): boolean {
@@ -375,7 +372,9 @@ export class Watch {
     try {
       const scoped = [...this.watchers.values()].filter((watcher) => watcher.remoteScope());
       const identity = await this.identityKey();
-      const resolved = await Promise.all(scoped.map((watcher) => this.describe(watcher, identity)));
+      const resolved = await Promise.all(
+        scoped.map((watcher) => this.descriptor(watcher, identity)),
+      );
       if (version !== this.remoteScopeVersion) return;
       const unique = new Map<string, NonNullable<(typeof resolved)[number]>>();
       for (const subscription of resolved) {
@@ -408,7 +407,7 @@ export class Watch {
       return { value, cache: false };
     }
     const identity = await this.identityKey();
-    const key = (await this.describe(watcher, identity))?.resultCacheKey;
+    const key = (await this.descriptor(watcher, identity))?.resultCacheKey;
     const entry = key === undefined ? undefined : await store.result?.read(key);
     if (!entry) return { value, cache: false };
     const retained = new Retained(entry, store);
@@ -450,7 +449,7 @@ export class Watch {
     await Promise.all(
       remoteWatchers.map(async (watcher) => {
         if (!this.watchers.has(watcher.key)) return;
-        const key = (await this.describe(watcher, identity))?.resultCacheKey;
+        const key = (await this.descriptor(watcher, identity))?.resultCacheKey;
         if (key !== undefined && wanted.has(key)) this.rerun(watcher);
       }),
     );
@@ -478,14 +477,6 @@ export class Watch {
 
 function watchKey(name: string, args: Record<string, unknown>): string {
   return JSON.stringify({ name, args: jsonValue(args) });
-}
-
-function remoteScopePredicate(
-  remoteScope: WatchOptions["remoteScope"],
-  hosted: boolean,
-): () => boolean {
-  if (typeof remoteScope === "function") return remoteScope;
-  return () => remoteScope ?? hosted;
 }
 
 function visibleDocIds(value: unknown): Set<string> {

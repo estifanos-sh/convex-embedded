@@ -215,8 +215,6 @@ interface ClientState {
 
 interface QueryState<T = unknown> {
   args: Record<string, unknown>;
-  baseError: unknown;
-  baseValue: T | undefined;
   callbacks: Set<() => void>;
   error: unknown;
   key: string;
@@ -426,20 +424,14 @@ export class EmbeddedClient {
     return this.start(setup);
   }
 
-  private start(setup: LocalSetupAction | undefined): Promise<void> {
-    if (this.closed) return Promise.reject(new EmbeddedClosedError());
+  private async start(setup: LocalSetupAction | undefined): Promise<void> {
+    if (this.closed) throw new EmbeddedClosedError();
     if (this.opened) {
-      if (this.openIdentity !== setupIdentity(setup)) {
-        return Promise.reject(new EmbeddedOpenMismatchError());
-      }
-      return this.started.then(() => undefined);
+      if (this.openIdentity !== setupIdentity(setup)) throw new EmbeddedOpenMismatchError();
+      await this.started;
+      return;
     }
-    let identity: string;
-    try {
-      identity = setupIdentity(setup);
-    } catch (error) {
-      return Promise.reject(error);
-    }
+    const identity = setupIdentity(setup);
     this.opened = true;
     this.openSetup = setup;
     this.openIdentity = identity;
@@ -457,7 +449,7 @@ export class EmbeddedClient {
       () => this.apply({ local: { persistence: "durable", status: "ready" } }),
       (error) => this.failLocalStart(error),
     );
-    return this.started.then(() => undefined);
+    await this.started;
   }
 
   /**
@@ -886,8 +878,6 @@ export class EmbeddedClient {
     if (!state) {
       state = {
         args,
-        baseError: undefined,
-        baseValue: undefined,
         callbacks: new Set(),
         error: undefined,
         key,
@@ -923,9 +913,7 @@ export class EmbeddedClient {
       this.queries.get(state.key) === state;
     const publish = (value: unknown, error: unknown): void => {
       if (this.closed || this.queries.get(state.key) !== state) return;
-      state.baseError = error;
-      state.baseValue = value;
-      this.publish(state);
+      this.publish(state, value, error);
     };
     try {
       if (state.stop) return;
@@ -952,14 +940,13 @@ export class EmbeddedClient {
         { auth: await this.currentAuth() },
       );
     } catch (error) {
-      state.baseError = error;
-      this.publish(state);
+      this.publish(state, undefined, error);
     }
   }
 
-  private publish(state: QueryState): void {
-    state.value = state.baseValue;
-    state.error = state.baseError;
+  private publish(state: QueryState, value: unknown, error: unknown): void {
+    state.value = value;
+    state.error = error;
     for (const callback of Array.from(state.callbacks)) {
       try {
         callback();
