@@ -37,7 +37,7 @@ pub(crate) fn commit_options(value: Option<model::CommitOptions>) -> BridgeResul
         value
             .push_envelope_now_ms
             .map(|time| {
-                remote::integral(time).ok_or_else(|| {
+                remote::Number::decode(time).ok_or_else(|| {
                     BridgeError::Protocol(
                         "pushEnvelopeNowMs must be integral milliseconds".to_owned(),
                     )

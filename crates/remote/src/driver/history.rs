@@ -110,10 +110,15 @@ where
     pub(super) fn plan_merge(&self, merge: &pull::PullMerge) -> RemoteResult<MergePlan> {
         let local = self
             .store
-            .id_local_read(&merge.table, &merge.id)?
+            .id()
+            .local()
+            .read(&merge.table, &merge.id)?
             .map(|local_id| {
-                self.store
-                    .merge_manifest_read(&merge.table, &local_id, &merge.field)
+                self.store.merge().manifest().read(&storage::FieldAt::new(
+                    &merge.table,
+                    &local_id,
+                    &merge.field,
+                ))
             })
             .transpose()?
             .flatten();

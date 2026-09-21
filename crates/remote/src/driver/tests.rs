@@ -25,7 +25,7 @@ use super::{
 use crate::{
     config::{RemoteConfig, RemoteFunction},
     pull,
-    store::SystemRemoteClock,
+    store::{NativeStore, RemoteStore as _, SystemRemoteClock},
     transport::{
         host_ingress, ConnectRequest, HostIngressReceiver, RemoteTransport, TransportEvent,
     },
@@ -46,12 +46,8 @@ fn active_write(
     }
 }
 
-type TraceDriver = RemoteDriver<
-    TraceTransport,
-    Arc<storage::EmbeddedStore>,
-    SystemRemoteClock,
-    crate::upload::HttpRemoteUploader,
->;
+type TraceDriver =
+    RemoteDriver<TraceTransport, NativeStore, SystemRemoteClock, crate::upload::HttpRemoteUploader>;
 
 #[test]
 fn identity_response_preserves_authenticated_provenance_and_refuses_invalid_snapshots() {
@@ -135,7 +131,7 @@ fn authoritative_settlement_recovers_the_durable_local_address_from_the_prepared
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        store,
+        NativeStore::new(store),
         TraceTransport { trace },
         SystemRemoteClock::default(),
     );
@@ -209,7 +205,7 @@ fn authoritative_settlement_rejects_one_durable_address_for_two_hosted_rows() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        store,
+        NativeStore::new(store),
         TraceTransport { trace },
         SystemRemoteClock::default(),
     );
@@ -882,7 +878,7 @@ async fn authored_watch_change_adds_before_remove_and_rebase_retains_subscriptio
     };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-subscription-order.db"),
+        NativeStore::new(test_store("remote-subscription-order.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -990,7 +986,7 @@ async fn reconnect_resends_each_query_and_mutation_once() {
     };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-reconnect.db"),
+        NativeStore::new(test_store("remote-reconnect.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -1073,7 +1069,7 @@ async fn reconnect_auth_gate_blocks_resend_until_token_refresh_succeeds() {
     config.auth = crate::config::RemoteAuth::Fetcher(Arc::new(fetcher));
     let mut driver = RemoteDriver::open_with_store(
         config,
-        test_store("remote-reconnect-auth.db"),
+        NativeStore::new(test_store("remote-reconnect-auth.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -1171,7 +1167,7 @@ async fn a_ready_pull_reports_no_scope_after_the_initial_page_write() {
     };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-browser-initial-pending.db"),
+        NativeStore::new(test_store("remote-browser-initial-pending.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -1225,7 +1221,7 @@ async fn a_vanished_cursor_boundary_settles_only_its_own_subscription() {
     };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-vanished-cursor-boundary.db"),
+        NativeStore::new(test_store("remote-vanished-cursor-boundary.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -1332,7 +1328,7 @@ async fn a_ready_pull_enters_the_upload_lane_only_on_local_progress() {
     }));
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         TraceTransport { trace },
         SystemRemoteClock::default(),
     );
@@ -1376,7 +1372,7 @@ async fn a_resident_actor_serves_commands_through_its_handle_until_it_is_closed(
     };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-resident-handle.db"),
+        NativeStore::new(test_store("remote-resident-handle.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -1446,7 +1442,7 @@ async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress_once
     let clock = StepClock::default();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        store,
+        NativeStore::new(store),
         transport,
         clock.clone(),
     );
@@ -1522,7 +1518,7 @@ async fn a_progress_report_on_the_wire_never_holds_up_a_push_settlement() {
     }));
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        store,
+        NativeStore::new(store),
         TraceTransport {
             trace: Arc::clone(&trace),
         },
@@ -1573,7 +1569,7 @@ async fn a_direct_replay_that_fails_is_settled_through_the_push_endpoint() {
     let clock = StepClock::default();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        store,
+        NativeStore::new(store),
         TraceTransport {
             trace: Arc::clone(&trace),
         },
@@ -1640,7 +1636,7 @@ async fn a_failed_consumed_progress_report_is_retried() {
     }));
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-browser-progress-retry.db"),
+        NativeStore::new(test_store("remote-browser-progress-retry.db")),
         TraceTransport {
             trace: Arc::clone(&trace),
         },
@@ -1685,7 +1681,7 @@ async fn an_advanced_consumed_sequence_is_reported_again() {
     }));
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-browser-progress-advance.db"),
+        NativeStore::new(test_store("remote-browser-progress-advance.db")),
         TraceTransport {
             trace: Arc::clone(&trace),
         },
@@ -1694,6 +1690,7 @@ async fn an_advanced_consumed_sequence_is_reported_again() {
     driver.connected = true;
     driver
         .store
+        .embedded
         .remote()
         .envelope()
         .write("advanced", 1, &replay_envelope_json("advanced", 1), 1)
@@ -1705,6 +1702,7 @@ async fn an_advanced_consumed_sequence_is_reported_again() {
         .expect("the initial consumed sequence should be reported");
     driver
         .store
+        .embedded
         .remote()
         .settlement()
         .write(&storage::RemoteSettlementWrite {
@@ -1771,7 +1769,7 @@ async fn replay_lane_dispatches_ready_prefix_before_any_response() {
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        store,
+        NativeStore::new(store),
         transport,
         SystemRemoteClock::default(),
     );
@@ -1814,7 +1812,7 @@ async fn a_queued_command_stops_the_push_phase_before_it_dispatches() {
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        store,
+        NativeStore::new(store),
         transport,
         SystemRemoteClock::default(),
     );
@@ -1870,7 +1868,7 @@ async fn foreground_replay_applies_a_changed_subscription_before_retrying_a_reba
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2038,7 +2036,7 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2104,7 +2102,7 @@ fn terminal_settlement_is_emitted_only_after_its_durable_write_commits() {
     let envelope = crate::push::decode_envelope(&replay_envelope_json("applied", 1)).unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         TraceTransport { trace },
         SystemRemoteClock::default(),
     );
@@ -2157,7 +2155,7 @@ fn rejected_settlement_keeps_only_its_closed_code() {
     let envelope = crate::push::decode_envelope(&replay_envelope_json("rejected", 1)).unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        store,
+        NativeStore::new(store),
         TraceTransport { trace },
         SystemRemoteClock::default(),
     );
@@ -2200,7 +2198,7 @@ async fn changed_durable_prefix_drains_then_replays_without_deleting_local_work(
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2261,7 +2259,7 @@ async fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2302,7 +2300,7 @@ async fn pull_command_rescans_durable_pushes_after_an_idle_turn() {
     let store = test_store("remote-pull-rescans-pushes.db");
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2357,7 +2355,7 @@ async fn a_ready_pull_rescans_durable_pushes_without_a_foreground_push() {
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2388,7 +2386,7 @@ fn queued_remote_write_coalesces_to_the_newest_subscription_result() {
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-write-coalesce.db"),
+        NativeStore::new(test_store("remote-write-coalesce.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2426,7 +2424,7 @@ fn changed_page_batch_is_staged_before_remote_write_starts() {
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-write-batch.db"),
+        NativeStore::new(test_store("remote-write-batch.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2493,7 +2491,7 @@ async fn rebase_barrier_clears_only_after_a_page_write_completes() {
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-rebase-write-barrier.db"),
+        NativeStore::new(test_store("remote-rebase-write-barrier.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2537,7 +2535,7 @@ async fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lan
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2589,7 +2587,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2666,7 +2664,7 @@ async fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_agai
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2725,7 +2723,7 @@ fn retained_replay_pauses_the_remote_write_lane() {
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-write-replay.db"),
+        NativeStore::new(test_store("remote-write-replay.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2757,7 +2755,7 @@ async fn foreground_replay_finishes_only_the_active_remote_write() {
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-write-priority.db"),
+        NativeStore::new(test_store("remote-write-priority.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2789,7 +2787,7 @@ async fn native_actor_accepts_scope_and_close_while_a_remote_write_is_active() {
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-write-command.db"),
+        NativeStore::new(test_store("remote-write-command.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2847,7 +2845,7 @@ async fn failed_reconnect_keeps_the_actor_alive_until_transport_recovers() {
     };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-reconnect-retry.db"),
+        NativeStore::new(test_store("remote-reconnect-retry.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -2909,8 +2907,12 @@ async fn native_actor_waits_for_socket_without_a_pull_command() {
         waited: Arc::clone(&waited),
     };
     let config = RemoteConfig::new("https://example.convex.cloud".parse().unwrap());
-    let mut driver =
-        RemoteDriver::open_with_store(config, store, transport, SystemRemoteClock::default());
+    let mut driver = RemoteDriver::open_with_store(
+        config,
+        NativeStore::new(store),
+        transport,
+        SystemRemoteClock::default(),
+    );
     driver.connected = true;
 
     let (commands, receiver) = mpsc::channel(1);
@@ -2962,7 +2964,7 @@ async fn a_settlement_during_an_active_remote_write_releases_the_next_push() {
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -3033,7 +3035,7 @@ async fn deferred_foreground_doc_push_runs_before_the_next_queued_remote_write()
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        store,
+        NativeStore::new(store),
         transport,
         SystemRemoteClock::default(),
     );
@@ -3113,7 +3115,7 @@ async fn the_actor_re_enters_owed_pull_work_without_socket_ingress() {
     };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-self-drive.db"),
+        NativeStore::new(test_store("remote-self-drive.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -3177,7 +3179,7 @@ async fn every_issued_transport_wait_is_consumed_by_the_turn_that_issued_it() {
     };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-cancel-safety.db"),
+        NativeStore::new(test_store("remote-cancel-safety.db")),
         transport,
         SystemRemoteClock::default(),
     );
@@ -3245,7 +3247,7 @@ async fn every_host_frame_survives_the_turns_that_abandon_their_wait() {
     }
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store("remote-ingress-cancel-safety.db"),
+        NativeStore::new(test_store("remote-ingress-cancel-safety.db")),
         IngressTransport { signals },
         SystemRemoteClock::default(),
     );
@@ -3329,7 +3331,7 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -3401,7 +3403,7 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -3486,7 +3488,7 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
     let suffix = crate::push::decode_envelope(&replay_envelope_json("suffix", 2)).unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -3557,7 +3559,7 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
     let envelope = crate::push::decode_envelope(&envelope_json).unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -3863,7 +3865,7 @@ async fn a_dispatched_push_carries_the_queued_merge_read_witness_to_the_hosted_w
 
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -3978,7 +3980,7 @@ async fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
 
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -4116,7 +4118,7 @@ async fn an_envelope_from_an_earlier_release_is_sent_under_the_current_runtime()
             .unwrap();
         let mut driver = RemoteDriver::open_with_store(
             RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-            Arc::clone(&store),
+            NativeStore::new(Arc::clone(&store)),
             transport,
             SystemRemoteClock::default(),
         );
@@ -4146,7 +4148,7 @@ async fn an_envelope_with_an_unknown_contract_is_preserved_and_not_sent() {
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -4249,7 +4251,7 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
 
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -4471,7 +4473,7 @@ async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_he
 
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -4661,7 +4663,7 @@ async fn a_stale_checkpoint_restarts_from_the_live_checkpoint() {
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        store,
+        NativeStore::new(store),
         transport,
         SystemRemoteClock::default(),
     );
@@ -4754,7 +4756,7 @@ async fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() 
     store.remote().page().write(&page).unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -4855,7 +4857,7 @@ async fn a_throwing_subscription_is_held_until_it_returns_a_value() {
     let store = converged_documents_store("remote-throwing-subscription");
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -5021,7 +5023,7 @@ async fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
     };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -5121,7 +5123,7 @@ fn prefetch_driver(
     };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        documents_merge_store(name),
+        NativeStore::new(documents_merge_store(name)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -5350,7 +5352,7 @@ async fn a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_ne
     };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        store,
+        NativeStore::new(store),
         transport,
         SystemRemoteClock::default(),
     );
@@ -5394,7 +5396,7 @@ fn result_driver(name: &str) -> TraceDriver {
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        test_store(name),
+        NativeStore::new(test_store(name)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -5446,9 +5448,15 @@ async fn a_live_pull_result_writes_a_retained_entry_inside_the_page_transaction(
         .result
         .clone()
         .expect("the page carries a result entry");
-    driver.store.remote().page().write(&pull).unwrap();
+    driver.store.embedded.remote().page().write(&pull).unwrap();
 
-    let stored = driver.store.result().read(&entry.key).unwrap().unwrap();
+    let stored = driver
+        .store
+        .embedded
+        .result()
+        .read(&entry.key)
+        .unwrap()
+        .unwrap();
     // The page transaction owns the entry's edges, so the stored blob carries the page
     // membership beside the addresses the driver assembled.
     assert_eq!(
@@ -5489,15 +5497,27 @@ async fn re_delivering_the_same_skeleton_hash_is_a_zero_write_skip() {
     );
     let pull = assemble_result_pull(&mut driver, value.clone());
     let entry = *pull.result.clone().unwrap();
-    driver.store.remote().page().write(&pull).unwrap();
+    driver.store.embedded.remote().page().write(&pull).unwrap();
 
     let mut replay = pull.clone();
     let mut later = entry.clone();
     later.clock = 999.0;
     replay.result = Some(Box::new(later));
-    driver.store.remote().page().write(&replay).unwrap();
+    driver
+        .store
+        .embedded
+        .remote()
+        .page()
+        .write(&replay)
+        .unwrap();
 
-    let stored = driver.store.result().read(&entry.key).unwrap().unwrap();
+    let stored = driver
+        .store
+        .embedded
+        .result()
+        .read(&entry.key)
+        .unwrap()
+        .unwrap();
     assert_eq!(
         stored.skeleton_hash, entry.skeleton_hash,
         "a matching skeleton hash skips the write, leaving the original clock intact",
@@ -5516,7 +5536,7 @@ async fn a_paths_only_change_still_writes_because_the_hash_covers_paths() {
         ),
     );
     let first_entry = *first.result.clone().unwrap();
-    driver.store.remote().page().write(&first).unwrap();
+    driver.store.embedded.remote().page().write(&first).unwrap();
 
     let second = assemble_result_pull(
         &mut driver,
@@ -5538,10 +5558,17 @@ async fn a_paths_only_change_still_writes_because_the_hash_covers_paths() {
         first_entry.skeleton_hash, second_entry.skeleton_hash,
         "a paths-only change moves the skeleton hash",
     );
-    driver.store.remote().page().write(&second).unwrap();
+    driver
+        .store
+        .embedded
+        .remote()
+        .page()
+        .write(&second)
+        .unwrap();
 
     let stored = driver
         .store
+        .embedded
         .result()
         .read(&first_entry.key)
         .unwrap()
@@ -5576,8 +5603,8 @@ async fn a_plain_only_pull_writes_no_results_row() {
         .result_cache_key
         .clone()
         .unwrap();
-    driver.store.remote().page().write(&pull).unwrap();
-    assert_eq!(driver.store.result().read(&key).unwrap(), None);
+    driver.store.embedded.remote().page().write(&pull).unwrap();
+    assert_eq!(driver.store.embedded.result().read(&key).unwrap(), None);
 }
 
 #[tokio::test]
@@ -5593,9 +5620,9 @@ async fn a_page_rollback_strands_no_results_row() {
     let entry = *pull.result.clone().unwrap();
 
     storage::testkit::fail_next_commit();
-    assert!(driver.store.remote().page().write(&pull).is_err());
+    assert!(driver.store.embedded.remote().page().write(&pull).is_err());
     assert_eq!(
-        driver.store.result().read(&entry.key).unwrap(),
+        driver.store.embedded.result().read(&entry.key).unwrap(),
         None,
         "the rolled-back page leaves no retained entry",
     );
@@ -5628,7 +5655,7 @@ async fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -5663,7 +5690,13 @@ async fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
         "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
     })).unwrap();
     let initial_pull = assemble_result_pull(&mut driver, initial_result.clone());
-    driver.store.remote().page().write(&initial_pull).unwrap();
+    driver
+        .store
+        .embedded
+        .remote()
+        .page()
+        .write(&initial_pull)
+        .unwrap();
     let local_id = driver
         .store
         .id()
@@ -5691,10 +5724,11 @@ async fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
         pull2.members.is_empty(),
         "the re-pull discloses the row only through the result channel",
     );
-    driver.store.remote().page().write(&pull2).unwrap();
+    driver.store.embedded.remote().page().write(&pull2).unwrap();
 
     let page = driver
         .store
+        .embedded
         .doc()
         .page()
         .read(&storage::ReadSpec {
@@ -5717,7 +5751,7 @@ async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_ac
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -5769,7 +5803,7 @@ async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_ac
         "an emptied store must re-accept a delivered change its memory still calls accepted",
     );
 
-    driver.store.remote().page().write(&pull).unwrap();
+    driver.store.embedded.remote().page().write(&pull).unwrap();
     let local_id = driver
         .store
         .id()
@@ -5780,6 +5814,7 @@ async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_ac
     assert!(
         driver
             .store
+            .embedded
             .doc()
             .read("documents", &local_id)
             .unwrap()
@@ -5801,7 +5836,7 @@ fn undisclosed_member_driver(name: &str) -> (TraceDriver, String) {
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        store,
+        NativeStore::new(store),
         transport,
         SystemRemoteClock::default(),
     );
@@ -5853,7 +5888,13 @@ fn desync_error() -> storage::StorageError {
 async fn a_page_that_cannot_resolve_its_own_disclosure_fails_at_the_write_site() {
     let (mut driver, _key) = undisclosed_member_driver("remote-page-commit-invariant.db");
     let pull = assemble_result_pull(&mut driver, undisclosed_member_page());
-    let error = driver.store.remote().page().write(&pull).unwrap_err();
+    let error = driver
+        .store
+        .embedded
+        .remote()
+        .page()
+        .write(&pull)
+        .unwrap_err();
     assert!(
         matches!(error, storage::StorageError::Desync { .. }),
         "an unresolvable disclosure is its own failure, not a generic storage fault: {error}",
@@ -5999,7 +6040,7 @@ async fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skel
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -6037,7 +6078,7 @@ async fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skel
         1,
         "first pull discloses the member row"
     );
-    driver.store.remote().page().write(&pull).unwrap();
+    driver.store.embedded.remote().page().write(&pull).unwrap();
     assert!(
         driver
             .store
@@ -6058,7 +6099,7 @@ async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_
     let transport = TraceTransport { trace };
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -6094,7 +6135,7 @@ async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_
         "a member edge keeps its projection even when the change repeats the accepted plain hash",
     );
 
-    driver.store.remote().page().write(&pull).unwrap();
+    driver.store.embedded.remote().page().write(&pull).unwrap();
     assert!(
         driver
             .store
@@ -6122,6 +6163,7 @@ async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_
         .expect("the member keeps its local id mapping");
     driver
         .store
+        .embedded
         .commit(
             storage::WriteBatch {
                 deletes: vec![storage::DeleteIn {
@@ -6134,11 +6176,22 @@ async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_
         )
         .unwrap();
     assert_eq!(
-        driver.store.doc().read("documents", &local_id).unwrap(),
+        driver
+            .store
+            .embedded
+            .doc()
+            .read("documents", &local_id)
+            .unwrap(),
         None
     );
     assert_eq!(
-        driver.store.id().local().read("documents", "srv1").unwrap(),
+        driver
+            .store
+            .embedded
+            .id()
+            .local()
+            .read("documents", "srv1")
+            .unwrap(),
         Some(local_id),
         "an optimistic local deletion keeps the server id mapping until settlement",
     );
@@ -6169,13 +6222,13 @@ fn pull_lane_driver<C: crate::RemoteClock>(
     name: &str,
     clock: C,
 ) -> (
-    RemoteDriver<TraceTransport, Arc<storage::EmbeddedStore>, C, crate::upload::HttpRemoteUploader>,
+    RemoteDriver<TraceTransport, NativeStore, C, crate::upload::HttpRemoteUploader>,
     String,
 ) {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        documents_merge_store(name),
+        NativeStore::new(documents_merge_store(name)),
         TraceTransport { trace },
         clock,
     );
@@ -6265,7 +6318,7 @@ async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         TraceTransport { trace },
         SystemRemoteClock::default(),
     );
@@ -6319,7 +6372,7 @@ async fn a_page_write_queued_behind_an_inflight_push_starts_even_when_the_turn_y
         .unwrap();
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         transport,
         SystemRemoteClock::default(),
     );
@@ -6416,7 +6469,7 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
     };
     let driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         TraceTransport {
             trace: Arc::new(Mutex::new(TransportTrace::default())),
         },
@@ -6488,7 +6541,7 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
     };
     let driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         TraceTransport {
             trace: Arc::new(Mutex::new(TransportTrace::default())),
         },
@@ -6590,7 +6643,7 @@ fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
     };
     let driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         TraceTransport {
             trace: Arc::new(Mutex::new(TransportTrace::default())),
         },
@@ -6709,7 +6762,7 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
     };
     let driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         TraceTransport {
             trace: Arc::new(Mutex::new(TransportTrace::default())),
         },
@@ -6754,7 +6807,7 @@ async fn projections_carry_the_server_timestamp_that_produced_them() {
     let store = test_store("remote-projection-clocks.db");
     let mut driver = RemoteDriver::open_with_store(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        Arc::clone(&store),
+        NativeStore::new(Arc::clone(&store)),
         TraceTransport {
             trace: Arc::new(Mutex::new(TransportTrace::default())),
         },

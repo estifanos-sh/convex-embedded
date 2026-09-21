@@ -97,7 +97,9 @@ where
         };
         let settled = self
             .store
-            .remote_settlement_write(&storage::RemoteSettlementWrite {
+            .remote()
+            .settlement()
+            .write(storage::RemoteSettlementWrite {
                 mutation_id: envelope.mutation_id.clone(),
                 expected_commit_seq: envelope.commit_seq,
                 now_ms: now,
@@ -172,7 +174,9 @@ where
         let queued = self.queued_front(envelope, "rejection")?;
         let settled = self
             .store
-            .remote_settlement_write(&storage::RemoteSettlementWrite {
+            .remote()
+            .settlement()
+            .write(storage::RemoteSettlementWrite {
                 mutation_id: envelope.mutation_id.clone(),
                 expected_commit_seq: envelope.commit_seq,
                 now_ms: self.clock.now_ms()?,

@@ -1,7 +1,8 @@
 use std::{future::Future, pin::Pin};
 
 use storage::{
-    IdMapping, PendingUpload, RemotePageWrite, RemotePageWriteResult, RemoteSettlementWrite,
+    EmbeddedStore, FieldAt, IdMapping, MergeFieldManifest, MergeMaterialization, PendingUpload,
+    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSettlementWrite,
     RemoteSettlementWriteResult, RowHead, StorageError, UploadLeaseWrite,
 };
 
@@ -10,118 +11,582 @@ use crate::RemoteResult;
 pub type RemoteStoreFuture<T> =
     Pin<Box<dyn Future<Output = Result<T, StorageError>> + Send + 'static>>;
 
+/// Storage work a host has observed since it opened: what a tick reports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StoreJobs {
+    /// Jobs enqueued. A host that calls the store directly has none.
+    pub count: usize,
+    /// Durable mutators that completed successfully.
+    pub writes: usize,
+    /// Milliseconds the caller spent blocked waiting on jobs.
+    pub wait_ms: u64,
+}
+
+/// One store operation, typed by this crate and run by the host wherever its store lives.
+pub struct StoreJob {
+    /// Whether a successful run is a durable mutator the host's write count reports.
+    pub write: bool,
+    /// Runs the operation; the return is whether it succeeded.
+    pub run: Box<dyn FnOnce(&EmbeddedStore) -> bool + Send>,
+}
+
+/// The port a host serves the driver's store traffic through. Every typed operation below
+/// crosses it as one [`StoreJob`], so an adapter only decides where and when a job runs.
 pub trait RemoteStore {
-    /// Storage jobs this host has enqueued since it opened. A host that dispatches store calls
-    /// through a queue reports its own counter; a host that calls the store directly has none.
-    fn store_job_count(&self) -> usize;
+    fn jobs(&self) -> StoreJobs;
 
-    /// Successful durable store mutators completed since this store opened.
-    fn store_write_count(&self) -> usize {
-        0
+    /// Run the job and return once it has run.
+    fn run(&self, job: StoreJob) -> Result<(), StorageError>;
+
+    /// Queue the job; the future resolves once it has run.
+    fn queue(&self, job: StoreJob) -> RemoteStoreFuture<()>;
+
+    fn identity(&self) -> Identity<'_, Self>
+    where
+        Self: Sized,
+    {
+        Identity { store: self }
     }
 
-    /// Milliseconds the caller has spent blocked waiting on store jobs since this store opened.
-    fn store_wait_ms(&self) -> u64 {
-        0
+    fn replica(&self) -> Replica<'_, Self>
+    where
+        Self: Sized,
+    {
+        Replica { store: self }
     }
 
-    fn identity_write(
-        &self,
-        _identity_key: &str,
-        _identity_json: Option<&str>,
-    ) -> Result<(), StorageError> {
-        Ok(())
+    fn upload(&self) -> Upload<'_, Self>
+    where
+        Self: Sized,
+    {
+        Upload { store: self }
     }
-    fn replica_id(&self) -> Result<[u8; 16], StorageError>;
-    fn remote_consumed_seq(&self) -> Result<i64, StorageError>;
-    fn upload_has_pending(&self) -> Result<bool, StorageError>;
-    fn upload_lease_write(
-        &self,
-        args: UploadLeaseWrite,
-    ) -> Result<Option<PendingUpload>, StorageError>;
-    fn upload_complete(
+
+    fn blob(&self) -> Blob<'_, Self>
+    where
+        Self: Sized,
+    {
+        Blob { store: self }
+    }
+
+    fn id(&self) -> Id<'_, Self>
+    where
+        Self: Sized,
+    {
+        Id { store: self }
+    }
+
+    fn doc(&self) -> Doc<'_, Self>
+    where
+        Self: Sized,
+    {
+        Doc { store: self }
+    }
+
+    fn merge(&self) -> Merge<'_, Self>
+    where
+        Self: Sized,
+    {
+        Merge { store: self }
+    }
+
+    fn remote(&self) -> Remote<'_, Self>
+    where
+        Self: Sized,
+    {
+        Remote { store: self }
+    }
+}
+
+impl<S: RemoteStore + ?Sized> RemoteStore for Box<S> {
+    fn jobs(&self) -> StoreJobs {
+        self.as_ref().jobs()
+    }
+    fn run(&self, job: StoreJob) -> Result<(), StorageError> {
+        self.as_ref().run(job)
+    }
+    fn queue(&self, job: StoreJob) -> RemoteStoreFuture<()> {
+        self.as_ref().queue(job)
+    }
+}
+
+fn terminated() -> StorageError {
+    StorageError::Unsatisfiable("store job did not run".to_owned())
+}
+
+type JobResult<T> = std::sync::mpsc::Receiver<Result<T, StorageError>>;
+
+fn job<T, F>(write: bool, work: F) -> (StoreJob, JobResult<T>)
+where
+    T: Send + 'static,
+    F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
+{
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    let run = Box::new(move |store: &EmbeddedStore| {
+        let result = work(store);
+        let ok = result.is_ok();
+        tx.send(result).ok();
+        ok
+    });
+    (StoreJob { write, run }, rx)
+}
+
+fn run<S, T, F>(store: &S, write: bool, work: F) -> Result<T, StorageError>
+where
+    S: RemoteStore,
+    T: Send + 'static,
+    F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
+{
+    let (job, rx) = job(write, work);
+    store.run(job)?;
+    rx.try_recv().map_err(|_| terminated())?
+}
+
+fn queue<S, T, F>(store: &S, write: bool, work: F) -> RemoteStoreFuture<T>
+where
+    S: RemoteStore,
+    T: Send + 'static,
+    F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
+{
+    let (job, rx) = job(write, work);
+    let queued = store.queue(job);
+    Box::pin(async move {
+        queued.await?;
+        rx.try_recv().map_err(|_| terminated())?
+    })
+}
+
+pub struct Identity<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> Identity<'_, S> {
+    pub fn write(&self, key: &str, json: Option<&str>) -> Result<(), StorageError> {
+        let key = key.to_owned();
+        let json = json.map(str::to_owned);
+        run(self.store, true, move |store| {
+            store.identity().write(&key, json.as_deref())
+        })
+    }
+}
+
+pub struct Replica<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> Replica<'_, S> {
+    pub fn id(&self) -> Result<[u8; 16], StorageError> {
+        run(self.store, false, |store| store.replica().id())
+    }
+}
+
+pub struct Upload<'a, S> {
+    store: &'a S,
+}
+
+impl<'a, S: RemoteStore> Upload<'a, S> {
+    pub fn has_pending(&self) -> Result<bool, StorageError> {
+        run(self.store, false, |store| store.upload().has_pending())
+    }
+
+    pub fn lease(&self) -> UploadLease<'a, S> {
+        UploadLease { store: self.store }
+    }
+
+    pub fn complete(
         &self,
         local_storage_id: &str,
         owner: &str,
         convex_id: &str,
         now_ms: i64,
-    ) -> Result<bool, StorageError>;
-    fn blob_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError>;
-    fn blob_write(&self, key: &str, bytes: Vec<u8>) -> Result<(), StorageError>;
-    fn id_read(&self, table: &str, local_id: &str) -> Result<Option<IdMapping>, StorageError>;
-    fn id_local_read(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<String>, StorageError>;
-    fn doc_read(&self, table: &str, local_id: &str) -> Result<Option<String>, StorageError>;
-    fn remote_doc_read(&self, table: &str, local_id: &str)
-        -> Result<Option<RowHead>, StorageError>;
-    fn remote_projection_read(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<RowHead>, StorageError>;
-
-    fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError>;
-    fn remote_progress_has(&self) -> Result<bool, StorageError>;
-    fn remote_subscription_read(&self) -> Result<Vec<String>, StorageError>;
-    fn remote_pending_read(&self) -> Result<storage::RemotePending, StorageError>;
-    fn remote_push_envelope_read(&self, num_items: usize) -> Result<Vec<String>, StorageError>;
-    fn remote_push_replay_write(
-        &self,
-        _mutation_id: &str,
-        _expected_commit_seq: i64,
-        _expected_replay_id: &str,
-        _replay_id: &str,
-        _now_ms: i64,
-    ) -> Result<(), StorageError> {
-        Err(StorageError::Unsatisfiable(
-            "remote store cannot rotate replay ids".to_owned(),
-        ))
+    ) -> Result<bool, StorageError> {
+        let local_storage_id = local_storage_id.to_owned();
+        let owner = owner.to_owned();
+        let convex_id = convex_id.to_owned();
+        run(self.store, true, move |store| {
+            store
+                .upload()
+                .complete(&local_storage_id, &owner, &convex_id, now_ms)
+        })
     }
-    fn remote_settlement_write(
-        &self,
-        settlement: &RemoteSettlementWrite,
-    ) -> Result<RemoteSettlementWriteResult, StorageError>;
-    fn merge_manifest_read(
+}
+
+pub struct UploadLease<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> UploadLease<'_, S> {
+    pub fn write(&self, args: UploadLeaseWrite) -> Result<Option<PendingUpload>, StorageError> {
+        run(self.store, true, move |store| {
+            store.upload().lease().write(args)
+        })
+    }
+}
+
+pub struct Blob<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> Blob<'_, S> {
+    pub fn read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        let key = key.to_owned();
+        run(self.store, false, move |store| store.blob().read(&key))
+    }
+
+    pub fn write(&self, key: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
+        let key = key.to_owned();
+        run(self.store, true, move |store| {
+            store.blob().write(&key, bytes)
+        })
+    }
+}
+
+pub struct Id<'a, S> {
+    store: &'a S,
+}
+
+impl<'a, S: RemoteStore> Id<'a, S> {
+    pub fn read(&self, table: &str, local_id: &str) -> Result<Option<IdMapping>, StorageError> {
+        let table = table.to_owned();
+        let local_id = local_id.to_owned();
+        run(self.store, false, move |store| {
+            store.id().read(&table, &local_id)
+        })
+    }
+
+    pub fn local(&self) -> IdLocal<'a, S> {
+        IdLocal { store: self.store }
+    }
+}
+
+pub struct IdLocal<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> IdLocal<'_, S> {
+    pub fn read(
         &self,
         table: &str,
-        id: &str,
-        field: &str,
-    ) -> Result<Option<storage::MergeFieldManifest>, StorageError>;
-    fn merge_materialize_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::MergeMaterialization>, StorageError>;
-    fn remote_page_write(&self, pull: RemotePageWrite) -> RemoteStoreFuture<RemotePageWriteResult>;
-    fn remote_subscription_delete_queue(
+        server_document_id: &str,
+    ) -> Result<Option<String>, StorageError> {
+        let table = table.to_owned();
+        let server_document_id = server_document_id.to_owned();
+        run(self.store, false, move |store| {
+            store.id().local().read(&table, &server_document_id)
+        })
+    }
+}
+
+pub struct Doc<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> Doc<'_, S> {
+    pub fn read(&self, table: &str, local_id: &str) -> Result<Option<String>, StorageError> {
+        let table = table.to_owned();
+        let local_id = local_id.to_owned();
+        run(self.store, false, move |store| {
+            store.doc().read(&table, &local_id)
+        })
+    }
+}
+
+pub struct Merge<'a, S> {
+    store: &'a S,
+}
+
+impl<'a, S: RemoteStore> Merge<'a, S> {
+    pub fn manifest(&self) -> MergeManifest<'a, S> {
+        MergeManifest { store: self.store }
+    }
+
+    pub fn materialization(&self) -> Materialization<'a, S> {
+        Materialization { store: self.store }
+    }
+}
+
+pub struct MergeManifest<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> MergeManifest<'_, S> {
+    pub fn read(&self, at: &FieldAt<'_>) -> Result<Option<MergeFieldManifest>, StorageError> {
+        let table = at.table.to_owned();
+        let row_id = at.row_id.to_owned();
+        let field = at.field.to_owned();
+        run(self.store, false, move |store| {
+            store
+                .merge()
+                .manifest()
+                .read(&FieldAt::new(&table, &row_id, &field))
+        })
+    }
+}
+
+pub struct Materialization<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> Materialization<'_, S> {
+    pub fn read(&self, table: &str, id: &str) -> Result<Vec<MergeMaterialization>, StorageError> {
+        let table = table.to_owned();
+        let id = id.to_owned();
+        run(self.store, false, move |store| {
+            store.merge().materialization().read(&table, &id, &[])
+        })
+    }
+}
+
+pub struct Remote<'a, S> {
+    store: &'a S,
+}
+
+impl<'a, S: RemoteStore> Remote<'a, S> {
+    pub fn consumed_seq(&self) -> Result<i64, StorageError> {
+        run(self.store, false, |store| store.remote().consumed_seq())
+    }
+
+    pub fn cursor(&self) -> Cursor<'a, S> {
+        Cursor { store: self.store }
+    }
+
+    pub fn progress(&self) -> Progress<'a, S> {
+        Progress { store: self.store }
+    }
+
+    pub fn subscription(&self) -> Subscription<'a, S> {
+        Subscription { store: self.store }
+    }
+
+    pub fn pending(&self) -> Pending<'a, S> {
+        Pending { store: self.store }
+    }
+
+    pub fn envelope(&self) -> Envelope<'a, S> {
+        Envelope { store: self.store }
+    }
+
+    pub fn replay(&self) -> Replay<'a, S> {
+        Replay { store: self.store }
+    }
+
+    pub fn settlement(&self) -> Settlement<'a, S> {
+        Settlement { store: self.store }
+    }
+
+    pub fn doc(&self) -> RemoteDoc<'a, S> {
+        RemoteDoc { store: self.store }
+    }
+
+    pub fn projection(&self) -> Projection<'a, S> {
+        Projection { store: self.store }
+    }
+
+    pub fn page(&self) -> Page<'a, S> {
+        Page { store: self.store }
+    }
+}
+
+pub struct Cursor<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> Cursor<'_, S> {
+    pub fn read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
+        let subscription = subscription.to_owned();
+        run(self.store, false, move |store| {
+            store.remote().cursor().read(&subscription)
+        })
+    }
+}
+
+pub struct Progress<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> Progress<'_, S> {
+    pub fn has(&self) -> Result<bool, StorageError> {
+        run(self.store, false, |store| store.remote().progress().has())
+    }
+}
+
+pub struct Subscription<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> Subscription<'_, S> {
+    pub fn list(&self) -> Result<Vec<String>, StorageError> {
+        run(self.store, false, |store| {
+            store.remote().subscription().list()
+        })
+    }
+
+    pub fn delete(
         &self,
         subscription: String,
         now_ms: i64,
-    ) -> RemoteStoreFuture<RemotePageWriteResult>;
+    ) -> RemoteStoreFuture<RemotePageWriteResult> {
+        queue(self.store, true, move |store| {
+            store.remote().subscription().delete(&subscription, now_ms)
+        })
+    }
+}
+
+pub struct Pending<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> Pending<'_, S> {
+    pub fn read(&self) -> Result<RemotePending, StorageError> {
+        run(self.store, false, |store| store.remote().pending().read())
+    }
+}
+
+pub struct Envelope<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> Envelope<'_, S> {
+    pub fn list(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
+        run(self.store, false, move |store| {
+            store.remote().envelope().list(num_items)
+        })
+    }
+}
+
+pub struct Replay<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> Replay<'_, S> {
+    pub fn write(
+        &self,
+        mutation_id: &str,
+        expected_commit_seq: i64,
+        expected_replay_id: &str,
+        replay_id: &str,
+        now_ms: i64,
+    ) -> Result<(), StorageError> {
+        let mutation_id = mutation_id.to_owned();
+        let expected_replay_id = expected_replay_id.to_owned();
+        let replay_id = replay_id.to_owned();
+        run(self.store, true, move |store| {
+            store.remote().replay().write(
+                &mutation_id,
+                expected_commit_seq,
+                &expected_replay_id,
+                &replay_id,
+                now_ms,
+            )
+        })
+    }
+}
+
+pub struct Settlement<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> Settlement<'_, S> {
+    pub fn write(
+        &self,
+        settlement: RemoteSettlementWrite,
+    ) -> Result<RemoteSettlementWriteResult, StorageError> {
+        run(self.store, true, move |store| {
+            store.remote().settlement().write(&settlement)
+        })
+    }
+}
+
+pub struct RemoteDoc<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> RemoteDoc<'_, S> {
+    pub fn read(&self, table: &str, local_id: &str) -> Result<Option<RowHead>, StorageError> {
+        let table = table.to_owned();
+        let local_id = local_id.to_owned();
+        run(self.store, false, move |store| {
+            store.remote().doc().read(&table, &local_id)
+        })
+    }
+}
+
+pub struct Projection<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> Projection<'_, S> {
+    pub fn read(
+        &self,
+        table: &str,
+        server_document_id: &str,
+    ) -> Result<Option<RowHead>, StorageError> {
+        let table = table.to_owned();
+        let server_document_id = server_document_id.to_owned();
+        run(self.store, false, move |store| {
+            store
+                .remote()
+                .projection()
+                .read(&table, &server_document_id)
+        })
+    }
+}
+
+pub struct Page<'a, S> {
+    store: &'a S,
+}
+
+impl<S: RemoteStore> Page<'_, S> {
+    pub fn write(&self, pull: RemotePageWrite) -> RemoteStoreFuture<RemotePageWriteResult> {
+        queue(self.store, true, move |store| {
+            store.remote().page().write(&pull)
+        })
+    }
+}
+
+/// The in-process adapter: a job runs on the caller's thread, a queued job on a blocking task.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct NativeStore {
+    pub(crate) embedded: std::sync::Arc<EmbeddedStore>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl NativeStore {
+    #[must_use]
+    pub fn new(embedded: std::sync::Arc<EmbeddedStore>) -> Self {
+        Self { embedded }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl RemoteStore for NativeStore {
+    fn jobs(&self) -> StoreJobs {
+        StoreJobs::default()
+    }
+
+    fn run(&self, job: StoreJob) -> Result<(), StorageError> {
+        (job.run)(&self.embedded);
+        Ok(())
+    }
+
+    fn queue(&self, job: StoreJob) -> RemoteStoreFuture<()> {
+        let store = std::sync::Arc::clone(&self.embedded);
+        Box::pin(async move {
+            tokio::task::spawn_blocking(move || (job.run)(&store))
+                .await
+                .map_err(|error| {
+                    StorageError::Unsatisfiable(format!(
+                        "projection storage task terminated: {error}"
+                    ))
+                })?;
+            Ok(())
+        })
+    }
 }
 
 pub trait RemoteClock {
     fn monotonic_ms(&self) -> u64;
     fn now_ms(&self) -> RemoteResult<i64>;
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) struct UnavailableRemoteClock;
-
-#[cfg(target_arch = "wasm32")]
-impl RemoteClock for UnavailableRemoteClock {
-    fn monotonic_ms(&self) -> u64 {
-        0
-    }
-
-    fn now_ms(&self) -> RemoteResult<i64> {
-        Err(crate::RemoteError::InvalidConfig(
-            "browser remote requires a host clock".to_owned(),
-        ))
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -146,310 +611,11 @@ impl RemoteClock for SystemRemoteClock {
 
     fn now_ms(&self) -> RemoteResult<i64> {
         let wall = storage::clock::wall_ms().map_err(crate::RemoteError::Storage)?;
-        crate::codec::integral(wall.floor())
+        crate::codec::Number::decode(wall.floor())
             .filter(|millis| *millis >= 0)
             .ok_or_else(|| {
                 crate::RemoteError::Protocol("current time is outside i64 milliseconds".to_owned())
             })
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-impl RemoteStore for std::sync::Arc<storage::EmbeddedStore> {
-    fn store_job_count(&self) -> usize {
-        0
-    }
-    fn store_write_count(&self) -> usize {
-        0
-    }
-    fn identity_write(
-        &self,
-        identity_key: &str,
-        identity_json: Option<&str>,
-    ) -> Result<(), StorageError> {
-        self.identity().write(identity_key, identity_json)
-    }
-    fn replica_id(&self) -> Result<[u8; 16], StorageError> {
-        self.replica().id()
-    }
-    fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
-        self.remote().consumed_seq()
-    }
-    fn upload_has_pending(&self) -> Result<bool, StorageError> {
-        self.upload().has_pending()
-    }
-    fn upload_lease_write(
-        &self,
-        args: UploadLeaseWrite,
-    ) -> Result<Option<PendingUpload>, StorageError> {
-        self.upload().lease().write(args)
-    }
-    fn upload_complete(
-        &self,
-        local_storage_id: &str,
-        owner: &str,
-        convex_id: &str,
-        now_ms: i64,
-    ) -> Result<bool, StorageError> {
-        self.upload()
-            .complete(local_storage_id, owner, convex_id, now_ms)
-    }
-    fn blob_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        self.blob().read(key)
-    }
-    fn blob_write(&self, key: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
-        self.blob().write(key, bytes)
-    }
-    fn id_read(&self, table: &str, local_id: &str) -> Result<Option<IdMapping>, StorageError> {
-        self.id().read(table, local_id)
-    }
-    fn id_local_read(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<String>, StorageError> {
-        self.id().local().read(table, server_document_id)
-    }
-    fn doc_read(&self, table: &str, local_id: &str) -> Result<Option<String>, StorageError> {
-        self.doc().read(table, local_id)
-    }
-    fn remote_doc_read(
-        &self,
-        table: &str,
-        local_id: &str,
-    ) -> Result<Option<RowHead>, StorageError> {
-        self.remote().doc().read(table, local_id)
-    }
-    fn remote_projection_read(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<RowHead>, StorageError> {
-        self.remote().projection().read(table, server_document_id)
-    }
-    fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
-        self.remote().cursor().read(subscription)
-    }
-    fn remote_progress_has(&self) -> Result<bool, StorageError> {
-        self.remote().progress().has()
-    }
-    fn remote_subscription_read(&self) -> Result<Vec<String>, StorageError> {
-        self.remote().subscription().list()
-    }
-    fn remote_pending_read(&self) -> Result<storage::RemotePending, StorageError> {
-        self.remote().pending().read()
-    }
-    fn remote_push_envelope_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        self.remote().envelope().list(num_items)
-    }
-    fn remote_push_replay_write(
-        &self,
-        mutation_id: &str,
-        expected_commit_seq: i64,
-        expected_replay_id: &str,
-        replay_id: &str,
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        self.remote().replay().write(
-            mutation_id,
-            expected_commit_seq,
-            expected_replay_id,
-            replay_id,
-            now_ms,
-        )
-    }
-    fn remote_settlement_write(
-        &self,
-        settlement: &RemoteSettlementWrite,
-    ) -> Result<RemoteSettlementWriteResult, StorageError> {
-        self.remote().settlement().write(settlement)
-    }
-    fn merge_manifest_read(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-    ) -> Result<Option<storage::MergeFieldManifest>, StorageError> {
-        self.merge()
-            .manifest()
-            .read(&storage::FieldAt::new(table, id, field))
-    }
-    fn merge_materialize_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::MergeMaterialization>, StorageError> {
-        self.merge().materialization().read(table, id, &[])
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    fn remote_page_write(&self, pull: RemotePageWrite) -> RemoteStoreFuture<RemotePageWriteResult> {
-        let store = std::sync::Arc::clone(self);
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || store.remote().page().write(&pull))
-                .await
-                .map_err(|error| {
-                    StorageError::Unsatisfiable(format!(
-                        "projection storage task terminated: {error}"
-                    ))
-                })?
-        })
-    }
-    fn remote_subscription_delete_queue(
-        &self,
-        subscription: String,
-        now_ms: i64,
-    ) -> RemoteStoreFuture<RemotePageWriteResult> {
-        let store = std::sync::Arc::clone(self);
-        Box::pin(async move {
-            tokio::task::spawn_blocking(move || {
-                store.remote().subscription().delete(&subscription, now_ms)
-            })
-            .await
-            .map_err(|error| {
-                StorageError::Unsatisfiable(format!("projection storage task terminated: {error}"))
-            })?
-        })
-    }
-}
-
-impl<S: RemoteStore + ?Sized> RemoteStore for Box<S> {
-    fn store_job_count(&self) -> usize {
-        self.as_ref().store_job_count()
-    }
-    fn store_write_count(&self) -> usize {
-        self.as_ref().store_write_count()
-    }
-    fn store_wait_ms(&self) -> u64 {
-        self.as_ref().store_wait_ms()
-    }
-    fn identity_write(
-        &self,
-        identity_key: &str,
-        identity_json: Option<&str>,
-    ) -> Result<(), StorageError> {
-        self.as_ref().identity_write(identity_key, identity_json)
-    }
-    fn replica_id(&self) -> Result<[u8; 16], StorageError> {
-        self.as_ref().replica_id()
-    }
-    fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
-        self.as_ref().remote_consumed_seq()
-    }
-    fn upload_has_pending(&self) -> Result<bool, StorageError> {
-        self.as_ref().upload_has_pending()
-    }
-    fn upload_lease_write(
-        &self,
-        args: UploadLeaseWrite,
-    ) -> Result<Option<PendingUpload>, StorageError> {
-        self.as_ref().upload_lease_write(args)
-    }
-    fn upload_complete(
-        &self,
-        local_storage_id: &str,
-        owner: &str,
-        convex_id: &str,
-        now_ms: i64,
-    ) -> Result<bool, StorageError> {
-        self.as_ref()
-            .upload_complete(local_storage_id, owner, convex_id, now_ms)
-    }
-    fn blob_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        self.as_ref().blob_read(key)
-    }
-    fn blob_write(&self, key: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
-        self.as_ref().blob_write(key, bytes)
-    }
-    fn id_read(&self, table: &str, local_id: &str) -> Result<Option<IdMapping>, StorageError> {
-        self.as_ref().id_read(table, local_id)
-    }
-    fn id_local_read(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<String>, StorageError> {
-        self.as_ref().id_local_read(table, server_document_id)
-    }
-    fn doc_read(&self, table: &str, local_id: &str) -> Result<Option<String>, StorageError> {
-        self.as_ref().doc_read(table, local_id)
-    }
-    fn remote_doc_read(
-        &self,
-        table: &str,
-        local_id: &str,
-    ) -> Result<Option<RowHead>, StorageError> {
-        self.as_ref().remote_doc_read(table, local_id)
-    }
-    fn remote_projection_read(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<RowHead>, StorageError> {
-        self.as_ref()
-            .remote_projection_read(table, server_document_id)
-    }
-    fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
-        self.as_ref().remote_cursor_read(subscription)
-    }
-    fn remote_progress_has(&self) -> Result<bool, StorageError> {
-        self.as_ref().remote_progress_has()
-    }
-    fn remote_subscription_read(&self) -> Result<Vec<String>, StorageError> {
-        self.as_ref().remote_subscription_read()
-    }
-    fn remote_pending_read(&self) -> Result<storage::RemotePending, StorageError> {
-        self.as_ref().remote_pending_read()
-    }
-    fn remote_push_envelope_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        self.as_ref().remote_push_envelope_read(num_items)
-    }
-    fn remote_push_replay_write(
-        &self,
-        mutation_id: &str,
-        expected_commit_seq: i64,
-        expected_replay_id: &str,
-        replay_id: &str,
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        self.as_ref().remote_push_replay_write(
-            mutation_id,
-            expected_commit_seq,
-            expected_replay_id,
-            replay_id,
-            now_ms,
-        )
-    }
-    fn remote_settlement_write(
-        &self,
-        settlement: &RemoteSettlementWrite,
-    ) -> Result<RemoteSettlementWriteResult, StorageError> {
-        self.as_ref().remote_settlement_write(settlement)
-    }
-    fn merge_manifest_read(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-    ) -> Result<Option<storage::MergeFieldManifest>, StorageError> {
-        self.as_ref().merge_manifest_read(table, id, field)
-    }
-    fn merge_materialize_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::MergeMaterialization>, StorageError> {
-        self.as_ref().merge_materialize_read(table, id)
-    }
-    fn remote_page_write(&self, pull: RemotePageWrite) -> RemoteStoreFuture<RemotePageWriteResult> {
-        self.as_ref().remote_page_write(pull)
-    }
-    fn remote_subscription_delete_queue(
-        &self,
-        subscription: String,
-        now_ms: i64,
-    ) -> RemoteStoreFuture<RemotePageWriteResult> {
-        self.as_ref()
-            .remote_subscription_delete_queue(subscription, now_ms)
     }
 }
 
@@ -459,267 +625,45 @@ mod tests {
 
     use super::*;
 
+    /// Records what crosses the port and runs nothing.
     #[derive(Default)]
     struct RecordingStore {
-        calls: Arc<Mutex<Vec<&'static str>>>,
-    }
-
-    impl RecordingStore {
-        fn record(&self, name: &'static str) {
-            self.calls
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(name);
-        }
-
-        fn unsatisfiable() -> StorageError {
-            StorageError::Unsatisfiable("recording stub".to_owned())
-        }
+        jobs: Arc<Mutex<Vec<(&'static str, bool)>>>,
     }
 
     impl RemoteStore for RecordingStore {
-        fn store_job_count(&self) -> usize {
-            self.record("store_job_count");
-            0
+        fn jobs(&self) -> StoreJobs {
+            StoreJobs::default()
         }
-        fn store_write_count(&self) -> usize {
-            self.record("store_write_count");
-            0
-        }
-        fn identity_write(
-            &self,
-            _identity_key: &str,
-            _identity_json: Option<&str>,
-        ) -> Result<(), StorageError> {
-            self.record("identity_write");
+        fn run(&self, job: StoreJob) -> Result<(), StorageError> {
+            self.jobs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(("run", job.write));
             Ok(())
         }
-        fn replica_id(&self) -> Result<[u8; 16], StorageError> {
-            self.record("replica_id");
-            Ok([1; 16])
-        }
-        fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
-            self.record("remote_consumed_seq");
-            Ok(0)
-        }
-        fn upload_has_pending(&self) -> Result<bool, StorageError> {
-            self.record("upload_has_pending");
-            Ok(false)
-        }
-        fn upload_lease_write(
-            &self,
-            _args: UploadLeaseWrite,
-        ) -> Result<Option<PendingUpload>, StorageError> {
-            self.record("upload_lease_write");
-            Ok(None)
-        }
-        fn upload_complete(
-            &self,
-            _local_storage_id: &str,
-            _owner: &str,
-            _convex_id: &str,
-            _now_ms: i64,
-        ) -> Result<bool, StorageError> {
-            self.record("upload_complete");
-            Ok(false)
-        }
-        fn blob_read(&self, _key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-            self.record("blob_read");
-            Ok(None)
-        }
-        fn blob_write(&self, _key: &str, _bytes: Vec<u8>) -> Result<(), StorageError> {
-            self.record("blob_write");
-            Ok(())
-        }
-        fn id_read(
-            &self,
-            _table: &str,
-            _local_id: &str,
-        ) -> Result<Option<IdMapping>, StorageError> {
-            self.record("id_read");
-            Ok(None)
-        }
-        fn id_local_read(
-            &self,
-            _table: &str,
-            _server_document_id: &str,
-        ) -> Result<Option<String>, StorageError> {
-            self.record("id_local_read");
-            Ok(None)
-        }
-        fn doc_read(&self, _table: &str, _local_id: &str) -> Result<Option<String>, StorageError> {
-            self.record("doc_read");
-            Ok(None)
-        }
-        fn remote_doc_read(
-            &self,
-            _table: &str,
-            _local_id: &str,
-        ) -> Result<Option<RowHead>, StorageError> {
-            self.record("remote_doc_read");
-            Ok(None)
-        }
-        fn remote_projection_read(
-            &self,
-            _table: &str,
-            _server_document_id: &str,
-        ) -> Result<Option<RowHead>, StorageError> {
-            self.record("remote_projection_read");
-            Ok(None)
-        }
-        fn remote_cursor_read(&self, _subscription: &str) -> Result<Option<String>, StorageError> {
-            self.record("remote_cursor_read");
-            Ok(None)
-        }
-        fn remote_progress_has(&self) -> Result<bool, StorageError> {
-            self.record("remote_progress_has");
-            Ok(false)
-        }
-        fn remote_subscription_read(&self) -> Result<Vec<String>, StorageError> {
-            self.record("remote_subscription_read");
-            Ok(Vec::new())
-        }
-        fn remote_pending_read(&self) -> Result<storage::RemotePending, StorageError> {
-            self.record("remote_pending_read");
-            Ok(storage::RemotePending::default())
-        }
-        fn remote_push_envelope_read(
-            &self,
-            _num_items: usize,
-        ) -> Result<Vec<String>, StorageError> {
-            self.record("remote_push_envelope_read");
-            Ok(Vec::new())
-        }
-        fn remote_push_replay_write(
-            &self,
-            _mutation_id: &str,
-            _expected_commit_seq: i64,
-            _expected_replay_id: &str,
-            _replay_id: &str,
-            _now_ms: i64,
-        ) -> Result<(), StorageError> {
-            self.record("remote_push_replay_write");
-            Ok(())
-        }
-        fn remote_settlement_write(
-            &self,
-            _settlement: &RemoteSettlementWrite,
-        ) -> Result<RemoteSettlementWriteResult, StorageError> {
-            self.record("remote_settlement_write");
-            Err(Self::unsatisfiable())
-        }
-        fn merge_manifest_read(
-            &self,
-            _table: &str,
-            _id: &str,
-            _field: &str,
-        ) -> Result<Option<storage::MergeFieldManifest>, StorageError> {
-            self.record("merge_manifest_read");
-            Ok(None)
-        }
-        fn merge_materialize_read(
-            &self,
-            _table: &str,
-            _id: &str,
-        ) -> Result<Vec<storage::MergeMaterialization>, StorageError> {
-            self.record("merge_materialize_read");
-            Ok(Vec::new())
-        }
-        fn remote_page_write(
-            &self,
-            _pull: RemotePageWrite,
-        ) -> RemoteStoreFuture<RemotePageWriteResult> {
-            self.record("remote_page_write");
-            Box::pin(async { Err(Self::unsatisfiable()) })
-        }
-        fn remote_subscription_delete_queue(
-            &self,
-            _subscription: String,
-            _now_ms: i64,
-        ) -> RemoteStoreFuture<RemotePageWriteResult> {
-            self.record("remote_subscription_delete_queue");
-            Box::pin(async { Err(Self::unsatisfiable()) })
+        fn queue(&self, job: StoreJob) -> RemoteStoreFuture<()> {
+            self.jobs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .push(("queue", job.write));
+            Box::pin(async { Ok(()) })
         }
     }
 
-    const EVERY_METHOD: [&str; 25] = [
-        "store_job_count",
-        "store_write_count",
-        "identity_write",
-        "replica_id",
-        "remote_consumed_seq",
-        "upload_has_pending",
-        "upload_lease_write",
-        "upload_complete",
-        "blob_read",
-        "blob_write",
-        "id_read",
-        "id_local_read",
-        "doc_read",
-        "remote_doc_read",
-        "remote_cursor_read",
-        "remote_progress_has",
-        "remote_subscription_read",
-        "remote_pending_read",
-        "remote_push_envelope_read",
-        "remote_push_replay_write",
-        "remote_settlement_write",
-        "merge_manifest_read",
-        "merge_materialize_read",
-        "remote_page_write",
-        "remote_subscription_delete_queue",
-    ];
-
     #[tokio::test]
-    #[allow(
-        clippy::let_underscore_must_use,
-        reason = "the test asserts delegation via the recorder, not the forwarded return values"
-    )]
-    async fn boxed_store_forwards_every_remote_store_method() {
-        let calls = Arc::new(Mutex::new(Vec::new()));
+    async fn a_job_the_host_never_ran_fails_instead_of_hanging() {
+        let jobs = Arc::new(Mutex::new(Vec::new()));
         let boxed: Box<dyn RemoteStore> = Box::new(RecordingStore {
-            calls: Arc::clone(&calls),
+            jobs: Arc::clone(&jobs),
         });
 
-        let _ = boxed.store_job_count();
-        let _ = boxed.store_write_count();
-        let _ = boxed.identity_write("k", None);
-        let _ = boxed.replica_id();
-        let _ = boxed.remote_consumed_seq();
-        let _ = boxed.upload_has_pending();
-        let _ = boxed.upload_lease_write(UploadLeaseWrite::Claimed {
-            local_storage_id: None,
-            owner: String::new(),
-            now_ms: 0,
-            lease_until: 0,
-        });
-        let _ = boxed.upload_complete("l", "o", "c", 0);
-        let _ = boxed.blob_read("k");
-        let _ = boxed.blob_write("k", Vec::new());
-        let _ = boxed.id_read("t", "l");
-        let _ = boxed.id_local_read("t", "s");
-        let _ = boxed.doc_read("t", "l");
-        let _ = boxed.remote_doc_read("t", "l");
-        let _ = boxed.remote_cursor_read("s");
-        let _ = boxed.remote_progress_has();
-        let _ = boxed.remote_subscription_read();
-        let _ = boxed.remote_pending_read();
-        let _ = boxed.remote_push_envelope_read(1);
-        let _ = boxed.remote_push_replay_write("m", 1, "m", "replay", 0);
-        let _ = boxed.remote_settlement_write(&RemoteSettlementWrite {
-            mutation_id: String::new(),
-            expected_commit_seq: 0,
-            now_ms: 0,
-            outcome: storage::RemoteSettlementOutcome::Rejected {
-                schedules: Vec::new(),
-                targets: Vec::new(),
-                projections: Vec::new(),
-            },
-        });
-        let _ = boxed.merge_manifest_read("t", "i", "f");
-        let _ = boxed.merge_materialize_read("t", "i");
-        let _ = boxed
-            .remote_page_write(RemotePageWrite {
+        assert!(boxed.remote().pending().read().is_err());
+        assert!(boxed.identity().write("k", None).is_err());
+        assert!(boxed
+            .remote()
+            .page()
+            .write(RemotePageWrite {
                 subscription: String::new(),
                 members: Vec::new(),
                 projections: Vec::new(),
@@ -729,25 +673,20 @@ mod tests {
                 received_time: 0,
                 result: None,
             })
-            .await;
-        let _ = boxed
-            .remote_subscription_delete_queue(String::new(), 0)
-            .await;
+            .await
+            .is_err());
 
-        let recorded = calls
+        let recorded = jobs
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        for method in EVERY_METHOD {
-            assert!(
-                recorded.contains(&method),
-                "Box<S> did not forward {method}"
-            );
-        }
-        assert_eq!(recorded.len(), EVERY_METHOD.len());
+        assert_eq!(
+            recorded,
+            vec![("run", false), ("run", true), ("queue", true)]
+        );
     }
 
-    fn seed_text_field(store: &storage::EmbeddedStore) {
+    fn seed_text_field(store: &EmbeddedStore) {
         let _ = store
             .merge()
             .intent()
@@ -767,10 +706,10 @@ mod tests {
     }
 
     #[test]
-    fn embedded_store_reads_a_real_merge_manifest() {
+    fn the_native_store_reads_a_real_merge_manifest() {
         let path = storage::testkit::tmp_path("remote_store_merge_manifest.db");
         let store = Arc::new(
-            storage::EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
+            EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
                 .expect("test store should open"),
         );
         store
@@ -778,7 +717,10 @@ mod tests {
             .expect("test schema should install");
         seed_text_field(&store);
 
-        let manifest = RemoteStore::merge_manifest_read(&store, "issues", "row-1", "body")
+        let manifest = NativeStore::new(Arc::clone(&store))
+            .merge()
+            .manifest()
+            .read(&FieldAt::new("issues", "row-1", "body"))
             .expect("remote store should read merge manifests")
             .expect("the seeded field has a manifest");
 

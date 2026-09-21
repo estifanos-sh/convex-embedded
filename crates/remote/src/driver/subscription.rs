@@ -230,7 +230,7 @@ where
             ));
         };
         let mut tick = RemoteTick::default();
-        let hosted = if let Some(cursor) = self.store.remote_cursor_read(key)? {
+        let hosted = if let Some(cursor) = self.store.remote().cursor().read(key)? {
             cursor
         } else {
             let mut cursor = None;
@@ -627,7 +627,7 @@ where
             .fold(None, |acc, value| {
                 Some(acc.map_or(value, |current: f64| current.max(value)))
             })
-            .unwrap_or(codec::real(pulled_at));
+            .unwrap_or(codec::Number::encode(pulled_at));
         Ok(storage::ResultEntry {
             key,
             function: descriptor.pull_fn.clone(),
@@ -653,7 +653,7 @@ where
         change: &pull::PullChange,
         row: &storage::RowChange,
     ) -> RemoteResult<bool> {
-        let Some(projection) = self.store.remote_projection_read(&row.table, &row.id)? else {
+        let Some(projection) = self.store.remote().projection().read(&row.table, &row.id)? else {
             return Ok(false);
         };
         if projection.server_base.as_deref() != Some(change.plain_hash.as_str())
@@ -668,7 +668,8 @@ where
         // an equal hash alone does not mean the row is readable. Re-entry must rematerialize it.
         Ok(self
             .store
-            .doc_read(&row.table, &projection.local_document_id)?
+            .doc()
+            .read(&row.table, &projection.local_document_id)?
             .is_some())
     }
 
@@ -701,10 +702,12 @@ where
                 continue;
             };
             let future = match pending.write {
-                RemoteWrite::Page(page) => self.store.remote_page_write(page),
+                RemoteWrite::Page(page) => self.store.remote().page().write(page),
                 RemoteWrite::SubscriptionDelete { now_ms } => self
                     .store
-                    .remote_subscription_delete_queue(subscription, now_ms),
+                    .remote()
+                    .subscription()
+                    .delete(subscription, now_ms),
             };
             self.remote_write_started_at = self.clock.monotonic_ms();
             self.remote_write_active = Some(ActiveRemoteWrite {

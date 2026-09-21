@@ -25,7 +25,7 @@ where
 {
     pub(super) async fn drain_uploads(&mut self) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if !self.store.upload_has_pending()? {
+        if !self.store.upload().has_pending()? {
             return Ok(tick);
         }
         let owner = self.upload_owner()?;
@@ -33,17 +33,21 @@ where
             let now_ms = self.clock.now_ms()?;
             let lease_until_ms =
                 now_ms.saturating_add(duration_millis_i64(self.config.timing.operation_timeout));
-            let Some(upload) = self.store.upload_lease_write(UploadLeaseWrite::Claimed {
-                local_storage_id: None,
-                owner: owner.clone(),
-                now_ms,
-                lease_until: lease_until_ms,
-            })?
+            let Some(upload) = self
+                .store
+                .upload()
+                .lease()
+                .write(UploadLeaseWrite::Claimed {
+                    local_storage_id: None,
+                    owner: owner.clone(),
+                    now_ms,
+                    lease_until: lease_until_ms,
+                })?
             else {
                 break;
             };
             if let Some(storage_id) = self.mapped_storage_id(&upload.local_storage_id)? {
-                let completed = self.store.upload_complete(
+                let completed = self.store.upload().complete(
                     &upload.local_storage_id,
                     &owner,
                     &storage_id,
@@ -60,7 +64,7 @@ where
             match self.upload_claimed(&upload).await {
                 Ok((storage_id, upload_tick)) => {
                     tick.merge(upload_tick);
-                    let completed = self.store.upload_complete(
+                    let completed = self.store.upload().complete(
                         &upload.local_storage_id,
                         &owner,
                         &storage_id,
@@ -74,11 +78,15 @@ where
                     }
                 }
                 Err(error) => {
-                    let pending = self.store.upload_lease_write(UploadLeaseWrite::Pending {
-                        local_storage_id: upload.local_storage_id.clone(),
-                        owner: owner.clone(),
-                        now_ms: self.clock.now_ms()?,
-                    });
+                    let pending = self
+                        .store
+                        .upload()
+                        .lease()
+                        .write(UploadLeaseWrite::Pending {
+                            local_storage_id: upload.local_storage_id.clone(),
+                            owner: owner.clone(),
+                            now_ms: self.clock.now_ms()?,
+                        });
                     if let Err(pending_error) = pending {
                         return Err(RemoteError::Storage(pending_error));
                     }
@@ -90,7 +98,7 @@ where
     }
 
     fn mapped_storage_id(&self, local_storage_id: &str) -> RemoteResult<Option<String>> {
-        let Some(mapping) = self.store.id_read("_storage", local_storage_id)? else {
+        let Some(mapping) = self.store.id().read("_storage", local_storage_id)? else {
             return Ok(None);
         };
         Ok(match mapping.mapping {
@@ -105,7 +113,8 @@ where
     ) -> RemoteResult<(String, RemoteTick)> {
         let bytes = self
             .store
-            .blob_read(&upload.local_storage_id)?
+            .blob()
+            .read(&upload.local_storage_id)?
             .ok_or_else(|| {
                 RemoteError::Protocol(format!(
                     "pending upload {} is missing local blob bytes",
@@ -167,12 +176,16 @@ where
         let now_ms = self.clock.now_ms()?;
         let lease_until_ms =
             now_ms.saturating_add(duration_millis_i64(self.config.timing.operation_timeout));
-        let claimed = self.store.upload_lease_write(UploadLeaseWrite::Claimed {
-            local_storage_id: Some(upload.local_storage_id.clone()),
-            owner: owner.to_owned(),
-            now_ms,
-            lease_until: lease_until_ms,
-        })?;
+        let claimed = self
+            .store
+            .upload()
+            .lease()
+            .write(UploadLeaseWrite::Claimed {
+                local_storage_id: Some(upload.local_storage_id.clone()),
+                owner: owner.to_owned(),
+                now_ms,
+                lease_until: lease_until_ms,
+            })?;
         if claimed.is_some() {
             Ok(())
         } else {
@@ -186,7 +199,7 @@ where
     fn upload_owner(&self) -> RemoteResult<String> {
         Ok(format!(
             "remote:{}",
-            push::replica_id_hex(self.store.replica_id()?)
+            push::replica_id_hex(self.store.replica().id()?)
         ))
     }
 }

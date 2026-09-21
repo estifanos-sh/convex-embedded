@@ -25,14 +25,16 @@ use std::collections::BTreeMap;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use client::RemoteClient;
-pub use codec::{integral, real};
+pub use codec::Number;
 pub use config::{ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteConfig, RemoteTiming};
 pub use driver::{
     remote_command_channel, RemoteCommands, RemoteCursor, RemoteDriver, RemoteHandle, RemoteScope,
     RemoteSubscription,
 };
 pub use error::RemoteError;
-pub use store::{RemoteClock, RemoteStore, RemoteStoreFuture};
+#[cfg(not(target_arch = "wasm32"))]
+pub use store::NativeStore;
+pub use store::{RemoteClock, RemoteStore, RemoteStoreFuture, StoreJob, StoreJobs};
 pub use tick::{
     RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement, RemotePending, RemoteTick,
 };

@@ -478,7 +478,7 @@ where
         clock: C,
         uploader: U,
     ) -> Self {
-        let store_writes_before = store.store_write_count();
+        let store_writes_before = store.jobs().writes;
         Self {
             auth_configured: false,
             base: BaseConvexClient::new(),
@@ -556,7 +556,7 @@ where
     where
         F: FnMut() -> bool,
     {
-        let store_jobs_before = self.store.store_job_count();
+        let store_jobs_before = self.store.jobs().count;
         let mut tick = RemoteTick::default();
         tick.sent += self.ensure_connected().await?;
 
@@ -621,7 +621,7 @@ where
     where
         F: FnMut() -> bool,
     {
-        let store_jobs_before = self.store.store_job_count();
+        let store_jobs_before = self.store.jobs().count;
         let mut tick = RemoteTick::default();
         tick.sent += self.ensure_connected().await?;
         if !should_yield() {
@@ -656,11 +656,11 @@ where
     }
 
     fn record_store_jobs(&self, tick: &mut RemoteTick, before: usize) {
-        tick.store_jobs += self.store.store_job_count().saturating_sub(before);
+        tick.store_jobs += self.store.jobs().count.saturating_sub(before);
     }
 
     fn pending_read(&self) -> RemoteResult<RemotePending> {
-        let durable = self.store.remote_pending_read()?;
+        let durable = self.store.remote().pending().read()?;
         let mut scope = BTreeSet::new();
         let mut refused = 0;
         for subscription in &self.scope.subscriptions {
@@ -712,12 +712,11 @@ where
             *tick = carried;
         }
         tick.pending = Some(self.pending_read()?);
-        let store_writes = self.store.store_write_count();
-        tick.store_writes += store_writes.saturating_sub(self.store_writes_before);
-        self.store_writes_before = store_writes;
-        let store_wait = self.store.store_wait_ms();
-        tick.store_wait_ms += store_wait.saturating_sub(self.store_wait_before);
-        self.store_wait_before = store_wait;
+        let jobs = self.store.jobs();
+        tick.store_writes += jobs.writes.saturating_sub(self.store_writes_before);
+        self.store_writes_before = jobs.writes;
+        tick.store_wait_ms += jobs.wait_ms.saturating_sub(self.store_wait_before);
+        self.store_wait_before = jobs.wait_ms;
         if let Some(started) = self.turn_started_at.take() {
             tick.turn_ms += self.clock.monotonic_ms().saturating_sub(started);
         }
@@ -757,7 +756,7 @@ where
             .iter()
             .map(|(key, _)| key.as_str())
             .collect::<std::collections::BTreeSet<_>>();
-        let persisted = self.store.remote_subscription_read()?;
+        let persisted = self.store.remote().subscription().list()?;
         let persisted_matches = persisted.len() == desired.len()
             && persisted.iter().all(|key| desired.contains(key.as_str()));
         let active_matches = self.pull_subscriptions.len() == desired.len()
@@ -824,7 +823,7 @@ fn remote_tick_should_drain_more(tick: &RemoteTick) -> bool {
 /// which keeps every distinct commit distinct well within `f64`.
 fn server_ts_ms(ts: convex_sync_types::Timestamp) -> f64 {
     let nanos = i64::try_from(u64::from(ts)).unwrap_or(i64::MAX);
-    crate::codec::real(nanos) / 1_000_000.0
+    crate::codec::Number::encode(nanos) / 1_000_000.0
 }
 
 #[cfg(test)]

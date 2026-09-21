@@ -32,7 +32,6 @@ use napi::{
 use napi_derive::napi;
 #[cfg(not(target_arch = "wasm32"))]
 use remote::RemoteClient;
-use remote::RemoteStore;
 #[cfg(target_arch = "wasm32")]
 use remote::{
     host_ingress,
@@ -46,7 +45,7 @@ use remote::{
     DeploymentUrl, RemoteAuth, RemoteConfig, RemoteCursor, RemoteError, RemoteScope,
     RemoteSubscription, RemoteTiming,
 };
-use storage::RemotePageWriteResult;
+use remote::{RemoteStore, StoreJob, StoreJobs};
 use storage::{
     Bound, ColValue, ColumnDef, CommitOptions, CommitResult, CountSpec, DeleteIn, DeleteResult,
     DirtyHeadDebug, DocWrite, EmbeddedStore, FileMetadata, FileStore, IdMapping, IdMappingContent,
@@ -778,84 +777,6 @@ impl WasmRemoteStore {
         }
         self.job_count.fetch_add(1, Ordering::Relaxed);
         Ok(())
-    }
-
-    fn run<T, F>(&self, work: F) -> Result<T, StorageError>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
-    {
-        let slot = Arc::new(Mutex::new(None));
-        let done = Arc::clone(&slot);
-        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
-        let started = Instant::now();
-        self.post(
-            ThreadsafeFunctionCallMode::Blocking,
-            Box::new(move |store| {
-                *lock(&done) = Some(work(store));
-                tx.send(()).ok();
-            }),
-        )?;
-        let received = rx.recv();
-        self.wait_ms
-            .fetch_add(elapsed_ms(started), Ordering::Relaxed);
-        received.map_err(|_| lane_terminated())?;
-        let result = lock(&slot).take();
-        result.ok_or_else(lane_terminated)?
-    }
-
-    fn run_write<T, F>(&self, work: F) -> Result<T, StorageError>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
-    {
-        let write_count = Arc::clone(&self.write_count);
-        self.run(move |store| {
-            let result = work(store);
-            if result.is_ok() {
-                write_count.fetch_add(1, Ordering::Relaxed);
-            }
-            result
-        })
-    }
-
-    fn queue<T, F>(&self, work: F) -> remote::RemoteStoreFuture<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
-    {
-        let slot = Arc::new(Mutex::new(None));
-        let done = Arc::clone(&slot);
-        let (tx, rx) = futures_channel::oneshot::channel::<()>();
-        if let Err(error) = self.post(
-            ThreadsafeFunctionCallMode::NonBlocking,
-            Box::new(move |store| {
-                *lock(&done) = Some(work(store));
-                tx.send(()).ok();
-            }),
-        ) {
-            return Box::pin(std::future::ready(Err(error)));
-        }
-        Box::pin(async move {
-            rx.await.map_err(|_| lane_terminated())?;
-            let result = lock(&slot).take();
-            result.ok_or_else(lane_terminated)?
-        })
-    }
-
-    fn queue_write<T, F>(&self, work: F) -> remote::RemoteStoreFuture<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
-    {
-        let write_count = Arc::clone(&self.write_count);
-        self.queue(move |store| {
-            let result = work(store);
-            if result.is_ok() {
-                write_count.fetch_add(1, Ordering::Relaxed);
-            }
-            result
-        })
     }
 }
 
@@ -2375,76 +2296,22 @@ struct NativeRemoteStore {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl NativeRemoteStore {
-    fn run<T, F>(&self, work: F) -> Result<T, StorageError>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
-    {
-        let (tx, rx) = std::sync::mpsc::sync_channel(1);
-        let started = Instant::now();
-        self.jobs
-            .send(Box::new(move |store| {
-                tx.send(work(store)).ok();
-            }))
-            .map_err(|_| StorageError::Unsatisfiable("storage thread terminated".to_owned()))?;
+    fn post(&self, _mode: ThreadsafeFunctionCallMode, work: Job) -> Result<(), StorageError> {
+        self.jobs.send(work).map_err(|_| lane_terminated())?;
         self.job_count.fetch_add(1, Ordering::Relaxed);
-        let received = rx.recv();
-        self.wait_ms
-            .fetch_add(elapsed_ms(started), Ordering::Relaxed);
-        received.map_err(|_| StorageError::Unsatisfiable("storage thread terminated".to_owned()))?
-    }
-
-    fn run_write<T, F>(&self, work: F) -> Result<T, StorageError>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
-    {
-        let write_count = Arc::clone(&self.write_count);
-        self.run(move |store| {
-            let result = work(store);
-            if result.is_ok() {
-                write_count.fetch_add(1, Ordering::Relaxed);
-            }
-            result
-        })
-    }
-
-    fn queue<T, F>(&self, work: F) -> remote::RemoteStoreFuture<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
-    {
-        let (tx, rx) = tokio::sync::oneshot::channel();
-        let sent = self.jobs.send(Box::new(move |store| {
-            tx.send(work(store)).ok();
-        }));
-        if sent.is_err() {
-            return Box::pin(std::future::ready(Err(StorageError::Unsatisfiable(
-                "storage thread terminated".to_owned(),
-            ))));
-        }
-        self.job_count.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async move {
-            rx.await
-                .map_err(|_| StorageError::Unsatisfiable("storage thread terminated".to_owned()))?
-        })
-    }
-
-    fn queue_write<T, F>(&self, work: F) -> remote::RemoteStoreFuture<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
-    {
-        let write_count = Arc::clone(&self.write_count);
-        self.queue(move |store| {
-            let result = work(store);
-            if result.is_ok() {
-                write_count.fetch_add(1, Ordering::Relaxed);
-            }
-            result
-        })
+        Ok(())
     }
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+fn lane_terminated() -> StorageError {
+    StorageError::Unsatisfiable("storage thread terminated".to_owned())
+}
+
+#[cfg(target_arch = "wasm32")]
+use futures_channel::oneshot as lane_oneshot;
+#[cfg(not(target_arch = "wasm32"))]
+use tokio::sync::oneshot as lane_oneshot;
 
 /// The two lanes differ only in how a job reaches the store — a channel served by the
 /// storage thread, a threadsafe function served by the browser lane — so the `RemoteStore`
@@ -2454,215 +2321,54 @@ type NapiRemoteStore = NativeRemoteStore;
 #[cfg(target_arch = "wasm32")]
 type NapiRemoteStore = WasmRemoteStore;
 
+impl NapiRemoteStore {
+    /// The lane's job for a port job: counts a successful write and signals completion.
+    fn lane_job(&self, job: StoreJob, done: impl FnOnce() + Send + 'static) -> Job {
+        let write_count = Arc::clone(&self.write_count);
+        Box::new(move |store| {
+            if (job.run)(store) && job.write {
+                write_count.fetch_add(1, Ordering::Relaxed);
+            }
+            done();
+        })
+    }
+}
+
 impl RemoteStore for NapiRemoteStore {
-    fn store_job_count(&self) -> usize {
-        self.job_count.load(Ordering::Relaxed)
+    fn jobs(&self) -> StoreJobs {
+        StoreJobs {
+            count: self.job_count.load(Ordering::Relaxed),
+            writes: self.write_count.load(Ordering::Relaxed),
+            wait_ms: self.wait_ms.load(Ordering::Relaxed),
+        }
     }
 
-    fn store_write_count(&self) -> usize {
-        self.write_count.load(Ordering::Relaxed)
+    fn run(&self, job: StoreJob) -> Result<(), StorageError> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let started = Instant::now();
+        self.post(
+            ThreadsafeFunctionCallMode::Blocking,
+            self.lane_job(job, move || {
+                tx.send(()).ok();
+            }),
+        )?;
+        let received = rx.recv();
+        self.wait_ms
+            .fetch_add(elapsed_ms(started), Ordering::Relaxed);
+        received.map_err(|_| lane_terminated())
     }
 
-    fn store_wait_ms(&self) -> u64 {
-        self.wait_ms.load(Ordering::Relaxed)
-    }
-
-    fn identity_write(
-        &self,
-        identity_key: &str,
-        identity_json: Option<&str>,
-    ) -> Result<(), StorageError> {
-        let identity_key = identity_key.to_owned();
-        let identity_json = identity_json.map(str::to_owned);
-        self.run_write(move |store| {
-            store
-                .identity()
-                .write(&identity_key, identity_json.as_deref())
-        })
-    }
-    fn replica_id(&self) -> Result<[u8; 16], StorageError> {
-        self.run(|store| store.replica().id())
-    }
-    fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
-        self.run(|store| store.remote().consumed_seq())
-    }
-
-    fn upload_has_pending(&self) -> Result<bool, StorageError> {
-        self.run(|store| store.upload().has_pending())
-    }
-
-    fn upload_lease_write(
-        &self,
-        args: UploadLeaseWrite,
-    ) -> Result<Option<PendingUpload>, StorageError> {
-        self.run_write(move |store| store.upload().lease().write(args))
-    }
-
-    fn upload_complete(
-        &self,
-        local_storage_id: &str,
-        owner: &str,
-        convex_id: &str,
-        now_ms: i64,
-    ) -> Result<bool, StorageError> {
-        let local_storage_id = local_storage_id.to_owned();
-        let owner = owner.to_owned();
-        let convex_id = convex_id.to_owned();
-        self.run_write(move |store| {
-            store
-                .upload()
-                .complete(&local_storage_id, &owner, &convex_id, now_ms)
-        })
-    }
-
-    fn blob_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        let key = key.to_owned();
-        self.run(move |store| store.blob().read(&key))
-    }
-
-    fn blob_write(&self, key: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
-        let key = key.to_owned();
-        self.run_write(move |store| store.blob().write(&key, bytes))
-    }
-
-    fn id_read(&self, table: &str, local_id: &str) -> Result<Option<IdMapping>, StorageError> {
-        let table = table.to_owned();
-        let local_id = local_id.to_owned();
-        self.run(move |store| store.id().read(&table, &local_id))
-    }
-
-    fn id_local_read(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<String>, StorageError> {
-        let table = table.to_owned();
-        let server_document_id = server_document_id.to_owned();
-        self.run(move |store| store.id().local().read(&table, &server_document_id))
-    }
-
-    fn doc_read(&self, table: &str, local_id: &str) -> Result<Option<String>, StorageError> {
-        let table = table.to_owned();
-        let local_id = local_id.to_owned();
-        self.run(move |store| store.doc().read(&table, &local_id))
-    }
-
-    fn remote_doc_read(
-        &self,
-        table: &str,
-        local_id: &str,
-    ) -> Result<Option<storage::RowHead>, StorageError> {
-        let table = table.to_owned();
-        let local_id = local_id.to_owned();
-        self.run(move |store| store.remote().doc().read(&table, &local_id))
-    }
-
-    fn remote_projection_read(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<storage::RowHead>, StorageError> {
-        let table = table.to_owned();
-        let server_document_id = server_document_id.to_owned();
-        self.run(move |store| {
-            store
-                .remote()
-                .projection()
-                .read(&table, &server_document_id)
-        })
-    }
-
-    fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
-        let subscription = subscription.to_owned();
-        self.run(move |store| store.remote().cursor().read(&subscription))
-    }
-
-    fn remote_progress_has(&self) -> Result<bool, StorageError> {
-        self.run(|store| store.remote().progress().has())
-    }
-
-    fn remote_subscription_read(&self) -> Result<Vec<String>, StorageError> {
-        self.run(|store| store.remote().subscription().list())
-    }
-
-    fn remote_pending_read(&self) -> Result<storage::RemotePending, StorageError> {
-        self.run(|store| store.remote().pending().read())
-    }
-
-    fn remote_push_envelope_read(&self, num_items: usize) -> Result<Vec<String>, StorageError> {
-        self.run(move |store| store.remote().envelope().list(num_items))
-    }
-
-    fn remote_push_replay_write(
-        &self,
-        mutation_id: &str,
-        expected_commit_seq: i64,
-        expected_replay_id: &str,
-        replay_id: &str,
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        let mutation_id = mutation_id.to_owned();
-        let expected_replay_id = expected_replay_id.to_owned();
-        let replay_id = replay_id.to_owned();
-        self.run_write(move |store| {
-            store.remote().replay().write(
-                &mutation_id,
-                expected_commit_seq,
-                &expected_replay_id,
-                &replay_id,
-                now_ms,
-            )
-        })
-    }
-
-    fn remote_settlement_write(
-        &self,
-        settlement: &storage::RemoteSettlementWrite,
-    ) -> Result<storage::RemoteSettlementWriteResult, StorageError> {
-        let settlement = settlement.clone();
-        self.run_write(move |store| store.remote().settlement().write(&settlement))
-    }
-
-    fn merge_manifest_read(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-    ) -> Result<Option<storage::MergeFieldManifest>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        let field = field.to_owned();
-        self.run(move |store| {
-            store
-                .merge()
-                .manifest()
-                .read(&FieldAt::new(&table, &id, &field))
-        })
-    }
-
-    fn merge_materialize_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::MergeMaterialization>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        self.run(move |store| store.merge().materialization().read(&table, &id, &[]))
-    }
-
-    fn remote_page_write(
-        &self,
-        pull: storage::RemotePageWrite,
-    ) -> remote::RemoteStoreFuture<RemotePageWriteResult> {
-        self.queue_write(move |store| store.remote().page().write(&pull))
-    }
-
-    fn remote_subscription_delete_queue(
-        &self,
-        subscription: String,
-        now_ms: i64,
-    ) -> remote::RemoteStoreFuture<RemotePageWriteResult> {
-        self.queue_write(move |store| store.remote().subscription().delete(&subscription, now_ms))
+    fn queue(&self, job: StoreJob) -> remote::RemoteStoreFuture<()> {
+        let (tx, rx) = lane_oneshot::channel::<()>();
+        if let Err(error) = self.post(
+            ThreadsafeFunctionCallMode::NonBlocking,
+            self.lane_job(job, move || {
+                tx.send(()).ok();
+            }),
+        ) {
+            return Box::pin(std::future::ready(Err(error)));
+        }
+        Box::pin(async move { rx.await.map_err(|_| lane_terminated()) })
     }
 }
 
@@ -2836,7 +2542,7 @@ impl RemoteUploader for NapiBrowserUploader {
                 content_type: request.content_type,
                 local_storage_id: request.local_storage_id,
                 sha256: request.sha256,
-                size: remote::real(request.size),
+                size: remote::Number::encode(request.size),
                 upload_url: request.upload_url,
             };
             let promise: Promise<JsRemoteUploadReceipt> = self
@@ -2878,7 +2584,7 @@ impl RemoteClock for NapiRemoteClock {
     fn now_ms(&self) -> RemoteResult<i64> {
         let wall = storage::clock::wall_ms()
             .map_err(|e| RemoteError::Protocol(format!("host wall clock unavailable: {e}")))?;
-        Ok(remote::integral(wall.floor())
+        Ok(remote::Number::decode(wall.floor())
             .filter(|millis| *millis >= 0)
             .unwrap_or(0))
     }
@@ -3073,7 +2779,7 @@ fn js_ms(value: u64) -> f64 {
 
 /// Integral milliseconds from JavaScript, or the error a fraction or an out-of-range double is.
 fn js_integral_ms(value: f64) -> napi::Result<i64> {
-    remote::integral(value)
+    remote::Number::decode(value)
         .ok_or_else(|| napi::Error::from_reason("pushEnvelopeNowMs must be integral milliseconds"))
 }
 
@@ -4292,7 +3998,7 @@ mod tests {
 
     #[tokio::test]
     async fn native_remote_store_counts_only_successful_write_jobs() {
-        use remote::RemoteStore as _;
+        use remote::{RemoteStore as _, StoreJob};
 
         let path = storage::testkit::tmp_path("node_remote_store_write_count.db");
         let thread_path = path.clone();
@@ -4311,33 +4017,21 @@ mod tests {
             wait_ms: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
 
-        assert_eq!(
-            remote.run(|_| Ok::<_, storage::StorageError>(())).unwrap(),
-            ()
-        );
-        assert_eq!(remote.store_write_count(), 0);
-        remote
-            .run_write(|_| Ok::<_, storage::StorageError>(()))
-            .unwrap();
-        assert_eq!(remote.store_write_count(), 1);
-        assert!(remote
-            .run_write(|_| Err::<(), _>(storage::StorageError::Unsatisfiable(
-                "expected failure".to_owned(),
-            )))
-            .is_err());
-        assert_eq!(remote.store_write_count(), 1);
-        remote
-            .queue_write(|_| Ok::<_, storage::StorageError>(()))
-            .await
-            .unwrap();
-        assert_eq!(remote.store_write_count(), 2);
-        assert!(remote
-            .queue_write(|_| Err::<(), _>(storage::StorageError::Unsatisfiable(
-                "expected failure".to_owned(),
-            )))
-            .await
-            .is_err());
-        assert_eq!(remote.store_write_count(), 2);
+        let job = |write: bool, ok: bool| StoreJob {
+            write,
+            run: Box::new(move |_| ok),
+        };
+        remote.run(job(false, true)).unwrap();
+        assert_eq!(remote.jobs().writes, 0);
+        remote.run(job(true, true)).unwrap();
+        assert_eq!(remote.jobs().writes, 1);
+        remote.run(job(true, false)).unwrap();
+        assert_eq!(remote.jobs().writes, 1);
+        remote.queue(job(true, true)).await.unwrap();
+        assert_eq!(remote.jobs().writes, 2);
+        remote.queue(job(true, false)).await.unwrap();
+        assert_eq!(remote.jobs().writes, 2);
+        assert_eq!(remote.jobs().count, 5);
 
         drop(remote);
         thread.join().expect("storage thread should stop");
@@ -4346,7 +4040,7 @@ mod tests {
 
     #[test]
     fn native_remote_store_reads_a_merge_manifest_from_storage() {
-        use remote::RemoteStore as _;
+        use remote::{RemoteStore as _, StoreJob};
 
         let path = storage::testkit::tmp_path("node_remote_merge_manifest.db");
         let thread_path = path.clone();
@@ -4365,29 +4059,36 @@ mod tests {
             wait_ms: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         remote
-            .run(|store| {
-                store.setup(&storage::testkit::schema())?;
-                let _ = store
-                    .merge()
-                    .intent()
-                    .apply(&storage::MergeRepositoryIntent {
-                        effect_id: "seed".to_owned(),
-                        actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
-                        table: "issues".to_owned(),
-                        row_id: "row-1".to_owned(),
-                        field: "body".to_owned(),
-                        kind: storage::MergeFieldKind::Text,
-                        intent: storage::MergeRepositoryIntentKind::Initializer {
-                            value: serde_json::json!("hello"),
-                        },
-                        created_time: 1,
-                    })?;
-                Ok(())
+            .run(StoreJob {
+                write: true,
+                run: Box::new(|store| {
+                    store
+                        .setup(&storage::testkit::schema())
+                        .expect("test schema should install");
+                    store
+                        .merge()
+                        .intent()
+                        .apply(&storage::MergeRepositoryIntent {
+                            effect_id: "seed".to_owned(),
+                            actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
+                            table: "issues".to_owned(),
+                            row_id: "row-1".to_owned(),
+                            field: "body".to_owned(),
+                            kind: storage::MergeFieldKind::Text,
+                            intent: storage::MergeRepositoryIntentKind::Initializer {
+                                value: serde_json::json!("hello"),
+                            },
+                            created_time: 1,
+                        })
+                        .is_ok()
+                }),
             })
             .expect("test field repository should initialize");
 
         let manifest = remote
-            .merge_manifest_read("issues", "row-1", "body")
+            .merge()
+            .manifest()
+            .read(&storage::FieldAt::new("issues", "row-1", "body"))
             .expect("native remote store should read merge manifests")
             .expect("the seeded field has a manifest");
 

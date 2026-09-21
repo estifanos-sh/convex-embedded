@@ -7,7 +7,7 @@ use tokio::sync::{mpsc, oneshot};
 use crate::{
     config::RemoteConfig,
     driver::{RemoteCommand, RemoteDocPush, RemoteDriver, RemoteScope},
-    store::{RemoteStore, SystemRemoteClock},
+    store::{NativeStore, RemoteStore, SystemRemoteClock},
     transport::WebSocketTransport,
     upload::HttpRemoteUploader,
     RemoteError, RemoteResult, RemoteTick,
@@ -42,7 +42,7 @@ enum RemoteState {
 
 impl RemoteClient {
     pub fn open(config: RemoteConfig, store: Arc<storage::EmbeddedStore>) -> RemoteResult<Self> {
-        Self::open_with_store(config, Box::new(store))
+        Self::open_with_store(config, Box::new(NativeStore::new(store)))
     }
 
     pub fn open_with_store(

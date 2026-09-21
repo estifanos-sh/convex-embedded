@@ -95,7 +95,7 @@ where
         path: RemoteFunction,
         args: ConvexArgs,
     ) -> RemoteResult<(FunctionResult, RemoteTick)> {
-        let store_jobs_before = self.store.store_job_count();
+        let store_jobs_before = self.store.jobs().count;
         let mut tick = RemoteTick::default();
         tick.sent += self.ensure_connected().await?;
         let udf_path = path.into_udf_path();
@@ -140,7 +140,8 @@ where
             parse_identity_response(&serde_json::Value::from(value), &[CURRENT_WIRE_CONTRACT_ID])?;
         self.config.runtime.contract_id = accepted.contract_id;
         self.store
-            .identity_write(&accepted.identity_key, accepted.identity_json.as_deref())?;
+            .identity()
+            .write(&accepted.identity_key, accepted.identity_json.as_deref())?;
         Ok(accepted.json)
     }
 
@@ -149,7 +150,7 @@ where
         path: RemoteFunction,
         args: ConvexArgs,
     ) -> RemoteResult<(FunctionResult, RemoteTick)> {
-        let store_jobs_before = self.store.store_job_count();
+        let store_jobs_before = self.store.jobs().count;
         let mut tick = RemoteTick::default();
         tick.sent += self.ensure_connected().await?;
         let mut result = self.base.mutation(path.into_udf_path(), args);

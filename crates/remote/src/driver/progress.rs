@@ -29,7 +29,7 @@ where
         if self.inflight_progress.is_some() {
             return Ok(());
         }
-        let consumed_seq = self.store.remote_consumed_seq()?;
+        let consumed_seq = self.store.remote().consumed_seq()?;
         if self
             .last_reported_consumed_seq
             .is_some_and(|reported| reported >= consumed_seq)
@@ -43,7 +43,7 @@ where
         {
             return Ok(());
         }
-        let replica_id = push::replica_id_hex(self.store.replica_id()?);
+        let replica_id = push::replica_id_hex(self.store.replica().id()?);
         let args = push::progress_args(&replica_id, consumed_seq, &self.config.runtime)?;
         let (request_id, result) = self
             .base

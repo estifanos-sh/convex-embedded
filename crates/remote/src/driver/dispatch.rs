@@ -84,7 +84,7 @@ where
     /// Re-send a failed direct replay through the push endpoint, which settles the failure. The
     /// re-sent request keeps its place at the window's front and its original dispatch time.
     fn settle_through_push(&mut self, inflight: InflightRemotePush) -> RemoteResult<()> {
-        let replica_id = push::replica_id_hex(self.store.replica_id()?);
+        let replica_id = push::replica_id_hex(self.store.replica().id()?);
         let args = push::mutation_args(&inflight.envelope, &replica_id, inflight.consumed_seq)?;
         let (request_id, result) = self
             .base
@@ -133,7 +133,7 @@ where
             return Err(function_result_error(WIRE_ENDPOINT_PUSH, result));
         }
         let replay_id = format!("replay:{}", Uuid::new_v4());
-        self.store.remote_push_replay_write(
+        self.store.remote().replay().write(
             &envelope.mutation_id,
             envelope.commit_seq,
             &envelope.replay_id,
@@ -179,10 +179,8 @@ where
 
     /// Whether a replay is on the wire or still durable in the store, counted without hydrating any.
     pub(super) fn has_pending_push(&self) -> RemoteResult<bool> {
-        Ok(
-            !self.inflight_remote_push.is_empty()
-                || self.store.remote_pending_read()?.mutations > 0,
-        )
+        Ok(!self.inflight_remote_push.is_empty()
+            || self.store.remote().pending().read()?.mutations > 0)
     }
 
     /// Submit the dependency-ready durable replay prefix to Convex's ordered mutation queue.
@@ -246,7 +244,9 @@ where
         }
         let mut queued = self
             .store
-            .remote_push_envelope_read(REPLAY_INFLIGHT_LIMIT)?
+            .remote()
+            .envelope()
+            .list(REPLAY_INFLIGHT_LIMIT)?
             .into_iter()
             .map(|json| push::decode_envelope(&json))
             .collect::<RemoteResult<Vec<_>>>()?;
@@ -282,8 +282,8 @@ where
             }
             PushDispatch::Send(ready) => ready,
         };
-        let replica_id = push::replica_id_hex(self.store.replica_id()?);
-        let consumed_seq = self.store.remote_consumed_seq()?;
+        let replica_id = push::replica_id_hex(self.store.replica().id()?);
+        let consumed_seq = self.store.remote().consumed_seq()?;
         tick.sent += self.ensure_connected().await?;
         for mut envelope in ready {
             if !self.prepare_pending_envelope(&mut envelope)? {
@@ -332,7 +332,7 @@ where
                     merge,
                 } => {
                     let local_id = self.local_id_of(table, id)?;
-                    if let Some(projection) = self.store.remote_doc_read(table, &local_id)? {
+                    if let Some(projection) = self.store.remote().doc().read(table, &local_id)? {
                         if projection.server_base.as_deref() == Some(content_hash.as_str())
                             && projection.logical_clock.is_finite()
                             && projection.logical_clock > *version
@@ -372,7 +372,9 @@ where
         for checkpoint in &mut envelope.revision_checkpoints {
             let snapshots = self
                 .store
-                .merge_materialize_read(&checkpoint.table, &checkpoint.row_id)?;
+                .merge()
+                .materialization()
+                .read(&checkpoint.table, &checkpoint.row_id)?;
             if !snapshots.is_empty() {
                 checkpoint.snapshots = snapshots;
             }
@@ -405,9 +407,11 @@ where
         witnesses: &mut [storage::MergeReadWitness],
     ) -> RemoteResult<()> {
         for witness in witnesses {
-            let Some(manifest) = self
-                .store
-                .merge_manifest_read(table, local_id, &witness.field)?
+            let Some(manifest) = self.store.merge().manifest().read(&storage::FieldAt::new(
+                table,
+                local_id,
+                &witness.field,
+            ))?
             else {
                 continue;
             };
@@ -440,7 +444,9 @@ where
 
     pub(super) fn read_queued_envelope(&self) -> RemoteResult<Option<PushEnvelope>> {
         self.store
-            .remote_push_envelope_read(1)?
+            .remote()
+            .envelope()
+            .list(1)?
             .into_iter()
             .next()
             .map(|json| push::decode_envelope(&json))
@@ -481,19 +487,22 @@ where
         }
         Ok(self
             .store
-            .id_read(table, text)?
+            .id()
+            .read(table, text)?
             .and_then(|mapping| mapping.convex_id().map(str::to_owned)))
     }
 
     fn local_id_of(&self, table: &str, text: &str) -> RemoteResult<String> {
         Ok(self
             .store
-            .id_local_read(table, text)?
+            .id()
+            .local()
+            .read(table, text)?
             .unwrap_or_else(|| text.to_owned()))
     }
 
     fn push_queue_state(&self) -> RemoteResult<RemoteDocPushState> {
-        Ok(if self.store.remote_pending_read()?.mutations == 0 {
+        Ok(if self.store.remote().pending().read()?.mutations == 0 {
             RemoteDocPushState::Settled
         } else {
             RemoteDocPushState::Blocked

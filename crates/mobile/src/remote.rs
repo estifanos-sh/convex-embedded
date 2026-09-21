@@ -6,16 +6,15 @@ use std::{
     },
     time::Duration,
 };
-use storage::FieldAt;
 
 use convex::AuthenticationToken;
 use remote::driver::{RemoteDocPush, RemoteDocPushState};
 use remote::{
     ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteClient, RemoteConfig, RemoteCursor,
-    RemoteScope, RemoteStore, RemoteSubscription, RemoteTick, RemoteTiming,
+    RemoteScope, RemoteStore, RemoteSubscription, RemoteTick, RemoteTiming, StoreJob, StoreJobs,
 };
 use serde::Deserialize;
-use storage::{EmbeddedStore, IdMapping, PendingUpload, StorageError, UploadLeaseWrite};
+use storage::StorageError;
 use tokio::sync::oneshot;
 
 use crate::{host::Job, BridgeError, BridgeResult};
@@ -439,207 +438,47 @@ struct MobileRemoteStore {
     job_count: Arc<AtomicUsize>,
 }
 
-impl MobileRemoteStore {
-    fn run<T, F>(&self, work: F) -> Result<T, StorageError>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
-    {
-        let (tx, rx) = mpsc::sync_channel(1);
-        self.jobs
-            .send(Box::new(move |store| {
-                tx.send(work(store)).ok();
-            }))
-            .map_err(|_| StorageError::Unsatisfiable("storage thread terminated".to_owned()))?;
-        self.job_count.fetch_add(1, Ordering::Relaxed);
-        rx.recv()
-            .map_err(|_| StorageError::Unsatisfiable("storage thread terminated".to_owned()))?
+impl RemoteStore for MobileRemoteStore {
+    fn jobs(&self) -> StoreJobs {
+        StoreJobs {
+            count: self.job_count.load(Ordering::Relaxed),
+            ..StoreJobs::default()
+        }
     }
 
-    fn queue<T, F>(&self, work: F) -> remote::RemoteStoreFuture<T>
-    where
-        T: Send + 'static,
-        F: FnOnce(&EmbeddedStore) -> Result<T, StorageError> + Send + 'static,
-    {
+    fn run(&self, job: StoreJob) -> Result<(), StorageError> {
+        let (tx, rx) = mpsc::sync_channel(1);
+        self.post(Box::new(move |store| {
+            (job.run)(store);
+            tx.send(()).ok();
+        }))?;
+        rx.recv().map_err(|_| storage_thread_terminated())
+    }
+
+    fn queue(&self, job: StoreJob) -> remote::RemoteStoreFuture<()> {
         let (tx, rx) = oneshot::channel();
-        if self
-            .jobs
-            .send(Box::new(move |store| {
-                tx.send(work(store)).ok();
-            }))
-            .is_err()
-        {
-            return Box::pin(std::future::ready(Err(StorageError::Unsatisfiable(
-                "storage thread terminated".to_owned(),
-            ))));
+        if let Err(error) = self.post(Box::new(move |store| {
+            (job.run)(store);
+            tx.send(()).ok();
+        })) {
+            return Box::pin(std::future::ready(Err(error)));
         }
-        self.job_count.fetch_add(1, Ordering::Relaxed);
-        Box::pin(async move {
-            rx.await
-                .map_err(|_| StorageError::Unsatisfiable("storage thread terminated".to_owned()))?
-        })
+        Box::pin(async move { rx.await.map_err(|_| storage_thread_terminated()) })
     }
 }
 
-impl RemoteStore for MobileRemoteStore {
-    fn store_job_count(&self) -> usize {
-        self.job_count.load(Ordering::Relaxed)
+impl MobileRemoteStore {
+    fn post(&self, job: Job) -> Result<(), StorageError> {
+        self.jobs
+            .send(job)
+            .map_err(|_| storage_thread_terminated())?;
+        self.job_count.fetch_add(1, Ordering::Relaxed);
+        Ok(())
     }
-    fn identity_write(&self, key: &str, json: Option<&str>) -> Result<(), StorageError> {
-        let key = key.to_owned();
-        let json = json.map(str::to_owned);
-        self.run(move |s| s.identity().write(&key, json.as_deref()))
-    }
-    fn replica_id(&self) -> Result<[u8; 16], StorageError> {
-        self.run(|store| store.replica().id())
-    }
-    fn remote_consumed_seq(&self) -> Result<i64, StorageError> {
-        self.run(|store| store.remote().consumed_seq())
-    }
-    fn upload_has_pending(&self) -> Result<bool, StorageError> {
-        self.run(|store| store.upload().has_pending())
-    }
-    fn upload_lease_write(
-        &self,
-        args: UploadLeaseWrite,
-    ) -> Result<Option<PendingUpload>, StorageError> {
-        self.run(move |s| s.upload().lease().write(args))
-    }
-    fn upload_complete(
-        &self,
-        local: &str,
-        owner: &str,
-        convex: &str,
-        now: i64,
-    ) -> Result<bool, StorageError> {
-        let local = local.to_owned();
-        let owner = owner.to_owned();
-        let convex = convex.to_owned();
-        self.run(move |s| s.upload().complete(&local, &owner, &convex, now))
-    }
-    fn blob_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
-        let key = key.to_owned();
-        self.run(move |s| s.blob().read(&key))
-    }
-    fn blob_write(&self, key: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
-        let key = key.to_owned();
-        self.run(move |s| s.blob().write(&key, bytes))
-    }
-    fn id_read(&self, table: &str, id: &str) -> Result<Option<IdMapping>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        self.run(move |s| s.id().read(&table, &id))
-    }
-    fn id_local_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        self.run(move |s| s.id().local().read(&table, &id))
-    }
-    fn doc_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        self.run(move |s| s.doc().read(&table, &id))
-    }
-    fn remote_doc_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Option<storage::RowHead>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        self.run(move |s| s.remote().doc().read(&table, &id))
-    }
+}
 
-    fn remote_projection_read(
-        &self,
-        table: &str,
-        server_document_id: &str,
-    ) -> Result<Option<storage::RowHead>, StorageError> {
-        let table = table.to_owned();
-        let server_document_id = server_document_id.to_owned();
-        self.run(move |s| s.remote().projection().read(&table, &server_document_id))
-    }
-    fn remote_cursor_read(&self, subscription: &str) -> Result<Option<String>, StorageError> {
-        let value = subscription.to_owned();
-        self.run(move |s| s.remote().cursor().read(&value))
-    }
-    fn remote_progress_has(&self) -> Result<bool, StorageError> {
-        self.run(|store| store.remote().progress().has())
-    }
-    fn remote_subscription_read(&self) -> Result<Vec<String>, StorageError> {
-        self.run(|store| store.remote().subscription().list())
-    }
-    fn remote_pending_read(&self) -> Result<storage::RemotePending, StorageError> {
-        self.run(|store| store.remote().pending().read())
-    }
-    fn remote_push_envelope_read(&self, n: usize) -> Result<Vec<String>, StorageError> {
-        self.run(move |s| s.remote().envelope().list(n))
-    }
-    fn remote_push_replay_write(
-        &self,
-        mutation_id: &str,
-        expected_commit_seq: i64,
-        expected_replay_id: &str,
-        replay_id: &str,
-        now_ms: i64,
-    ) -> Result<(), StorageError> {
-        let mutation_id = mutation_id.to_owned();
-        let expected_replay_id = expected_replay_id.to_owned();
-        let replay_id = replay_id.to_owned();
-        self.run(move |s| {
-            s.remote().replay().write(
-                &mutation_id,
-                expected_commit_seq,
-                &expected_replay_id,
-                &replay_id,
-                now_ms,
-            )
-        })
-    }
-    fn remote_settlement_write(
-        &self,
-        value: &storage::RemoteSettlementWrite,
-    ) -> Result<storage::RemoteSettlementWriteResult, StorageError> {
-        let value = value.clone();
-        self.run(move |s| s.remote().settlement().write(&value))
-    }
-    fn merge_manifest_read(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-    ) -> Result<Option<storage::MergeFieldManifest>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        let field = field.to_owned();
-        self.run(move |s| {
-            s.merge()
-                .manifest()
-                .read(&FieldAt::new(&table, &id, &field))
-        })
-    }
-    fn merge_materialize_read(
-        &self,
-        table: &str,
-        id: &str,
-    ) -> Result<Vec<storage::MergeMaterialization>, StorageError> {
-        let table = table.to_owned();
-        let id = id.to_owned();
-        self.run(move |s| s.merge().materialization().read(&table, &id, &[]))
-    }
-    fn remote_page_write(
-        &self,
-        pull: storage::RemotePageWrite,
-    ) -> remote::RemoteStoreFuture<storage::RemotePageWriteResult> {
-        self.queue(move |s| s.remote().page().write(&pull))
-    }
-    fn remote_subscription_delete_queue(
-        &self,
-        subscription: String,
-        now: i64,
-    ) -> remote::RemoteStoreFuture<storage::RemotePageWriteResult> {
-        self.queue(move |s| s.remote().subscription().delete(&subscription, now))
-    }
+fn storage_thread_terminated() -> StorageError {
+    StorageError::Unsatisfiable("storage thread terminated".to_owned())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -651,7 +490,7 @@ mod tests {
     use std::sync::{atomic::AtomicUsize, mpsc, Arc, Barrier};
 
     use convex::AuthenticationToken;
-    use remote::{RemoteAuth, RemoteStore};
+    use remote::{RemoteAuth, RemoteStore, StoreJob};
 
     use super::{tick_value, MobileRemoteStore, RemoteEvents};
     use crate::host::Job;
@@ -673,23 +512,34 @@ mod tests {
             job_count: Arc::new(AtomicUsize::new(0)),
         };
         remote
-            .run(|store| {
-                store.setup(&storage::testkit::schema())?;
-                store.remote().envelope().write(
-                    "edit",
-                    7,
-                    r#"{"mutationId":"edit","replayId":"attempt-1"}"#,
-                    1,
-                )
+            .run(StoreJob {
+                write: true,
+                run: Box::new(|store| {
+                    store
+                        .setup(&storage::testkit::schema())
+                        .and_then(|()| {
+                            store.remote().envelope().write(
+                                "edit",
+                                7,
+                                r#"{"mutationId":"edit","replayId":"attempt-1"}"#,
+                                1,
+                            )
+                        })
+                        .is_ok()
+                }),
             })
             .expect("test replay envelope should be queued");
 
         remote
-            .remote_push_replay_write("edit", 7, "attempt-1", "attempt-2", 2)
+            .remote()
+            .replay()
+            .write("edit", 7, "attempt-1", "attempt-2", 2)
             .expect("mobile remote store should forward replay rotation");
 
         let envelope = remote
-            .remote_push_envelope_read(1)
+            .remote()
+            .envelope()
+            .list(1)
             .expect("rotated replay envelope should be readable");
         assert_eq!(envelope.len(), 1);
         assert_eq!(
@@ -719,29 +569,36 @@ mod tests {
             job_count: Arc::new(AtomicUsize::new(0)),
         };
         remote
-            .run(|store| {
-                store.setup(&storage::testkit::schema())?;
-                let _ = store
-                    .merge()
-                    .intent()
-                    .apply(&storage::MergeRepositoryIntent {
-                        effect_id: "seed".to_owned(),
-                        actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
-                        table: "issues".to_owned(),
-                        row_id: "row-1".to_owned(),
-                        field: "body".to_owned(),
-                        kind: storage::MergeFieldKind::Text,
-                        intent: storage::MergeRepositoryIntentKind::Initializer {
-                            value: serde_json::json!("hello"),
-                        },
-                        created_time: 1,
-                    })?;
-                Ok(())
+            .run(StoreJob {
+                write: true,
+                run: Box::new(|store| {
+                    store
+                        .setup(&storage::testkit::schema())
+                        .expect("test schema should install");
+                    store
+                        .merge()
+                        .intent()
+                        .apply(&storage::MergeRepositoryIntent {
+                            effect_id: "seed".to_owned(),
+                            actor_id: storage::field::SEED_ACTOR_ID.to_owned(),
+                            table: "issues".to_owned(),
+                            row_id: "row-1".to_owned(),
+                            field: "body".to_owned(),
+                            kind: storage::MergeFieldKind::Text,
+                            intent: storage::MergeRepositoryIntentKind::Initializer {
+                                value: serde_json::json!("hello"),
+                            },
+                            created_time: 1,
+                        })
+                        .is_ok()
+                }),
             })
             .expect("test field repository should initialize");
 
         let manifest = remote
-            .merge_manifest_read("issues", "row-1", "body")
+            .merge()
+            .manifest()
+            .read(&storage::FieldAt::new("issues", "row-1", "body"))
             .expect("mobile remote store should read merge manifests")
             .expect("the seeded field has a manifest");
 

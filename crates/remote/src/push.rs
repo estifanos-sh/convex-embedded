@@ -350,7 +350,10 @@ fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
 fn encode_merge_read_witness(witness: &MergeReadWitness) -> Value {
     let mut fields = BTreeMap::from([
         entry("field", Value::String(witness.field.clone())),
-        entry("epoch", Value::Float64(codec::real(witness.epoch))),
+        entry(
+            "epoch",
+            Value::Float64(codec::Number::encode(witness.epoch)),
+        ),
     ]);
     if let Some(cursor) = &witness.cursor {
         fields.insert("cursor".to_owned(), Value::String(cursor.clone()));
@@ -1206,7 +1209,7 @@ fn json_number(
 }
 
 fn json_i64(fields: &serde_json::Map<String, serde_json::Value>, name: &str) -> RemoteResult<i64> {
-    codec::integral(json_number(fields, name)?)
+    codec::Number::decode(json_number(fields, name)?)
         .ok_or_else(|| RemoteError::Protocol(format!("{name} must be an integer")))
 }
 

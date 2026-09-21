@@ -122,7 +122,10 @@ pub(crate) fn args(
             Value::String(upload.local_storage_id.clone()),
         ),
         ("sha256".to_owned(), Value::String(upload.sha256.clone())),
-        ("size".to_owned(), Value::Float64(codec::real(upload.size))),
+        (
+            "size".to_owned(),
+            Value::Float64(codec::Number::encode(upload.size)),
+        ),
     ]);
     if let Some(content_type) = &upload.content_type {
         args.insert(

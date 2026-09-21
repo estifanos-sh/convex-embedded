@@ -67,7 +67,7 @@
     "cast": 1
   },
   "crates/mobile/src/remote.rs": {
-    "clone": 5,
+    "clone": 4,
     "waiver": 1,
     "unwrap": 1
   },
@@ -75,7 +75,7 @@
     "unwrap": 1
   },
   "crates/node/src/lib.rs": {
-    "clone": 21,
+    "clone": 20,
     "waiver": 12,
     "cast": 4,
     "unwrap": 1
@@ -122,7 +122,6 @@
   },
   "crates/remote/src/store.rs": {
     "clone": 1,
-    "waiver": 1,
     "unwrap": 6
   },
   "crates/remote/src/tick.rs": {
