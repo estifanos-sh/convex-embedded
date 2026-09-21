@@ -64,7 +64,7 @@ export class Queries {
     let storage: StorageReaderService | undefined;
     const result = await fn.handler(
       {
-        auth: authService(options.auth ?? null),
+        auth: { getUserIdentity: async () => options.auth ?? null },
         db: activeDb,
         meta: {},
         runQuery: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
@@ -86,14 +86,4 @@ export class Queries {
     );
     return validateReturn(fn, result, tx !== undefined);
   }
-}
-
-export function authService(auth: UserIdentity | null): {
-  getUserIdentity(): Promise<UserIdentity | null>;
-} {
-  return {
-    async getUserIdentity() {
-      return auth;
-    },
-  };
 }

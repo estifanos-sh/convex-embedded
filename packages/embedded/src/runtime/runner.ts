@@ -1,16 +1,12 @@
 import type { UserIdentity } from "convex/server";
 import type {
-  FieldRef,
-  MergeAuthorExecution,
-  MergeField,
-  MergeFieldKind,
   MergeFieldPort,
-  MergeToken,
   RemoteIdentity,
   RuntimeStorageWriter,
   ScheduledFunctionKind,
   StoreSchema,
 } from "../storage/types";
+import type { FieldBackend } from "../merge/binding";
 import { Signal, type Source } from "../lib/signal";
 import { Change, type Commit, type CommitSource } from "./change";
 import { checkObject } from "./codec";
@@ -18,8 +14,8 @@ import { namespaceStore, ROOT_INSTANCE } from "./components";
 import type { ConnectionFrame } from "./connection";
 import { changeSpan, Core, type CoreOptions } from "./core";
 import { Devtools, type RunnerDevtools } from "./devtools";
-import { authService, Queries, type RunOptions } from "./execute";
-import { openNativeFieldBackend, type OpenMergeFieldBackend } from "./field";
+import { Queries, type RunOptions } from "./execute";
+import { NativeField, type MergeFieldAddress } from "./field";
 import { FileActions, FileWriter } from "./file";
 import type { FunctionReference } from "./functions";
 import { Ledger } from "./ledger";
@@ -49,15 +45,9 @@ import {
 } from "./watch";
 
 export type { LocalModuleMap, ModuleMap, RuntimeFunctionManifest } from "./registry";
-// fallow-ignore-next-line unused-type -- public runtime source surface
-export type { ModuleEntry } from "./registry";
-// fallow-ignore-next-line unused-type -- public runtime source surface
-export type { ModuleExports } from "./registry";
 export { LOCAL_UNCONFIGURED_ERROR } from "./registry";
 export const LOCAL_FUNCTION_PREFIX = REGISTRY_LOCAL_FUNCTION_PREFIX;
 
-// fallow-ignore-next-line unused-type -- public runtime source surface
-export type { InvalidationKey } from "./core";
 export type {
   OnUpdateCallback,
   OnUpdateErrorCallback,
@@ -66,19 +56,11 @@ export type {
 } from "./watch";
 
 export type { RunMutationOptions } from "./mutation";
-// fallow-ignore-next-line unused-type -- public runtime source surface
-export type { RunMutationPushCall } from "./mutation";
 
 export type { RunOptions } from "./execute";
 
 export type RunnerOptions = CoreOptions;
 
-// fallow-ignore-next-line unused-type -- public runtime source surface
-export type { RunnerDevtoolsMergeEffectRead } from "./devtools";
-// fallow-ignore-next-line unused-type -- public runtime source surface
-export type { RunnerDevtoolsFunctionArg } from "./devtools";
-// fallow-ignore-next-line unused-type -- public runtime source surface
-export type { RunnerDevtoolsRuntime } from "./devtools";
 export type {
   RunnerDevtools,
   RunnerDevtoolsMergeField,
@@ -130,10 +112,13 @@ export interface Runner {
     read(table: string, id: string, field: string): Promise<ArrayBuffer | undefined>;
   };
   readonly field?: {
-    open: OpenMergeFieldBackend;
+    open<S>(
+      address: MergeFieldAddress,
+      apply: (update: ArrayBuffer) => Promise<void>,
+    ): Promise<FieldBackend<S>>;
     settled(rejected: boolean): void;
   };
-  /** The store's merge port as this runtime traces it; `field.open` composes it with the store's changes. */
+  /** The store's merge port; `field.open` composes it with the store's changes. */
   readonly merge?: MergeFieldPort;
   invalidate(changedTables: string[], source: CommitSource): void;
   rerun(keys: string[]): void;
@@ -318,18 +303,12 @@ export class LocalRunner implements Runner {
     };
     this.pump = !core.remoteEnabled && core.mode !== "setup" ? new Pump(core, calls) : undefined;
     this.pump?.wake(0);
-    const { merge } = store;
-    const port =
-      merge.field && merge.change
-        ? new TracedMergeFieldPort(
-            { manifest: merge.manifest, field: merge.field, change: merge.change },
-            core.trace,
-          )
-        : undefined;
+    const { manifest, field, change } = store.merge;
+    const port = field && change ? { manifest, field, change } : undefined;
     this.merge = port;
     this.field = port && {
       open: (address, apply) =>
-        openNativeFieldBackend(
+        NativeField.open(
           port,
           address,
           apply,
@@ -517,7 +496,7 @@ export class LocalRunner implements Runner {
     try {
       const result = await fn.handler(
         {
-          auth: authService(options.auth ?? null),
+          auth: { getUserIdentity: async () => options.auth ?? null },
           ledger,
           meta: {},
           runAction: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
@@ -551,45 +530,5 @@ export class LocalRunner implements Runner {
     } finally {
       ledgerOpen = false;
     }
-  }
-}
-
-class TracedMergeFieldPort implements MergeFieldPort {
-  readonly manifest: MergeFieldPort["manifest"];
-  readonly change: MergeFieldPort["change"];
-
-  constructor(
-    private readonly merge: MergeFieldPort,
-    private readonly trace: Trace,
-  ) {
-    this.manifest = merge.manifest;
-    this.change = merge.change;
-  }
-
-  field(at: FieldRef): MergeField {
-    return new TracedMergeField(this.merge.field(at), this.trace);
-  }
-}
-
-class TracedMergeField implements MergeField {
-  constructor(
-    private readonly field: MergeField,
-    private readonly trace: Trace,
-  ) {}
-
-  has(): Promise<boolean> {
-    return this.field.has();
-  }
-
-  read(request: string): Promise<string | undefined> {
-    return this.field.read(request);
-  }
-
-  author(kind: MergeFieldKind, plan: string): Promise<MergeAuthorExecution> {
-    return this.trace.span("storage.author", {}, () => this.field.author(kind, plan));
-  }
-
-  visibility(kind: MergeFieldKind, targetGroupId: MergeToken, visible: boolean) {
-    return this.field.visibility(kind, targetGroupId, visible);
   }
 }

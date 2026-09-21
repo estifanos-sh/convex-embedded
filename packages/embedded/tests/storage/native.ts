@@ -6,7 +6,7 @@ import { describe, expect, test, vi } from "vitest";
 
 import { commitTsPlaceholder } from "../../src/runtime/pending";
 import { tables, Writer } from "../../src/runtime/database";
-import { openNativeFieldBackend } from "../../src/runtime/field";
+import { NativeField } from "../../src/runtime/field";
 import { FieldEngine } from "../../src/component/merge/engine";
 import { Field } from "../../src/merge/binding";
 import {
@@ -295,7 +295,7 @@ describe("native storage details", () => {
     ).resolves.toBeUndefined();
 
     const field = new Field(
-      await openNativeFieldBackend(
+      await NativeField.open(
         native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
         async () => undefined,
@@ -322,7 +322,7 @@ describe("native storage details", () => {
     const openField = async (kind: "doc" | "text" | "count" | "set", field: string) => {
       const published: ArrayBuffer[] = [];
       const committed: Array<{ kind: string; payload: string }> = [];
-      const backend = await openNativeFieldBackend(
+      const backend = await NativeField.open(
         native(store),
         { table: "roots", rowId, field, kind },
         async (update) => {
@@ -413,7 +413,7 @@ describe("native storage details", () => {
       await store.commit(writer.batch());
     };
     const doc = new Field(
-      await openNativeFieldBackend(
+      await NativeField.open(
         native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
         apply,
@@ -449,7 +449,7 @@ describe("native storage details", () => {
     stopStatuses();
 
     const reopened = new Field(
-      await openNativeFieldBackend(
+      await NativeField.open(
         native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
         apply,
@@ -480,7 +480,7 @@ describe("native storage details", () => {
 
     const published: ArrayBuffer[] = [];
     const committed: string[] = [];
-    const backend = await openNativeFieldBackend(
+    const backend = await NativeField.open(
       native(store),
       { table: "roots", rowId, field: "doc", kind: "doc" },
       async (update) => {
@@ -578,7 +578,7 @@ describe("native storage details", () => {
       committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
     };
     const doc = new Field(
-      await openNativeFieldBackend(
+      await NativeField.open(
         native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
         apply,
@@ -707,7 +707,7 @@ describe("native storage details", () => {
     store = await open(path);
     await store.setup(rootSchema);
     const reopened = new Field(
-      await openNativeFieldBackend(
+      await NativeField.open(
         native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
         async () => undefined,

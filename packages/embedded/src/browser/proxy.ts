@@ -19,7 +19,7 @@ import type {
   MergeFieldPort,
   MergeToken,
 } from "../storage/types";
-import { openNativeFieldBackend } from "../runtime/field";
+import { NativeField } from "../runtime/field";
 import { Trace } from "../runtime/trace";
 import {
   deserializeError,
@@ -220,7 +220,7 @@ export class WorkerRunner implements Runner {
 
   readonly field: NonNullable<Runner["field"]> = {
     open: (address, apply) =>
-      openNativeFieldBackend(
+      NativeField.open(
         this.merge,
         address,
         apply,

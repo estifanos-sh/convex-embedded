@@ -14,7 +14,7 @@ import { decode, decodeError, encode, encodeError, equals, jsonValue, plain } fr
 import { namespaceStore } from "./components";
 import type { Writer } from "./database";
 import { commitSpan, type Core } from "./core";
-import { authService, type Queries } from "./execute";
+import type { Queries } from "./execute";
 import { FileWriter, type StorageWriterService } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import { hasPendingCommitTs, pendingCommitTsRead } from "./pending";
@@ -327,7 +327,7 @@ export class Mutations {
       const runHandler = () =>
         fn.handler(
           {
-            auth: authService(options.auth ?? null),
+            auth: { getUserIdentity: async () => options.auth ?? null },
             db: resolvedWriter.db,
             meta: {},
             runQuery: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>

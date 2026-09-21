@@ -1,10 +1,9 @@
 import { readFileSync } from "node:fs";
 
-import { makeFunctionReference } from "convex/server";
 import { expect, test, vi } from "vitest";
 
 import { Field, type FieldStatus } from "../../src/merge/binding";
-import { openDocument, openNativeFieldBackend } from "../../src/runtime/field";
+import { NativeField } from "../../src/runtime/field";
 import { Change, type Commit } from "../../src/runtime/change";
 import type { FieldRef } from "../../src/storage/types";
 import { adapter, native, surface } from "../testkit/native";
@@ -35,57 +34,8 @@ const address = {
   kind: "doc",
 } as const;
 
-test("document fields apply an authored group through the replicated mutation boundary", async () => {
-  const query = vi.fn(async () => ({
-    field: "body",
-    kind: "docField" as const,
-    rowId: "documents:1",
-    table: "documents",
-  }));
-  const mutation = vi.fn(async () => null);
-  const execute = vi.fn(async () => ({
-    groupId: { bytes: Uint8Array.of(5), key: "cg_group" },
-    result: null,
-    update: Uint8Array.of(6, 7),
-  }));
-  const capability = makeFunctionReference<"query">("documents:capability");
-  const apply = makeFunctionReference<"mutation">("documents:apply");
-  const release = vi.fn();
-  const watch = vi.fn(() => ({ onUpdate: () => release }));
-  const field = await openDocument(
-    { mutation, query, watch },
-    { apply, args: { id: "documents:1" }, capability },
-    async (resolved, commit) =>
-      await openNativeFieldBackend(
-        surface({
-          fieldAuthor: execute,
-          manifestRead: vi.fn(async () => ({ epoch: 1n })),
-          fieldRead: vi.fn(),
-        }),
-        resolved,
-        commit,
-      ),
-  );
-
-  await field.author((group) => {
-    group.map.assign({ target: group.root, key: "title", value: "durable" });
-    return null;
-  });
-
-  expect(query).toHaveBeenCalledWith(capability, { id: "documents:1" });
-  expect(mutation).toHaveBeenCalledWith(apply, {
-    id: "documents:1",
-    update: Uint8Array.of(6, 7).buffer,
-  });
-  expect(watch).toHaveBeenCalledWith(capability, { id: "documents:1" });
-  expect(release).not.toHaveBeenCalled();
-  await field[Symbol.asyncDispose]();
-  expect(release).toHaveBeenCalledOnce();
-  expect(field.status.get().lifecycle).toBe("closed");
-});
-
 test("an authorized field reads before its first causal operation", async () => {
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       manifestRead: vi.fn(async () => undefined),
       fieldRead: vi.fn(async () => "null"),
@@ -107,7 +57,7 @@ test("an authorized field reads before its first causal operation", async () => 
 test("native field status clears when an applied settlement arrives without table changes", async () => {
   let pending = true;
   let settle!: (rejected: boolean) => void;
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       fieldHas: vi.fn(async () => pending),
       manifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
@@ -132,7 +82,7 @@ test("native field applied settlement preserves draft while durable work remains
   let pending = true;
   let settle!: (rejected: boolean) => void;
   const hasPending = vi.fn(async () => pending);
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       fieldHas: hasPending,
       manifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
@@ -167,7 +117,7 @@ test("native field settlement refreshes again when pending status is in flight",
     }
     return pending;
   });
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       fieldHas: hasPending,
       manifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
@@ -195,7 +145,7 @@ test("native field rejection refreshes pending", async () => {
   let pending = true;
   let settle!: (rejected: boolean) => void;
   const hasPending = vi.fn(async () => pending);
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       fieldHas: hasPending,
       manifestRead: vi.fn(async () => ({ epoch: 1n, version: 1n })),
@@ -221,7 +171,7 @@ test("native field settlement refreshes content on rejection", async () => {
   let version = 1n;
   let settle!: (rejected: boolean) => void;
   const events: string[] = [];
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       fieldHas: vi.fn(async () => pending),
       manifestRead: vi.fn(async () => ({ epoch: 1n, version })),
@@ -248,7 +198,7 @@ test("native field committed change does not emit after close begins", async () 
   let resolveManifest!: (value: { epoch: bigint; version: bigint }) => void;
   let manifestReads = 0;
   let emitEvent!: (commit: Commit) => void;
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       fieldHas: vi.fn(async () => false),
       manifestRead: vi.fn(async () => {
@@ -286,7 +236,7 @@ test("a field close never reports ready again through a completed publication", 
   const startedBoth = new Promise<void>((resolve) => {
     bothStarted = resolve;
   });
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       fieldAuthor: async () => {
         started += 1;
@@ -334,7 +284,7 @@ test("native field settlement refresh is silent after close", async () => {
   let settle!: (rejected: boolean) => void;
   let resolvePending!: (value: boolean) => void;
   let reads = 0;
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       fieldHas: vi.fn(async () => {
         reads++;
@@ -376,7 +326,7 @@ test("native field settlement cannot clear an active publication", async () => {
     update: Uint8Array;
   }) => void;
   let settle!: (rejected: boolean) => void;
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       fieldAuthor: () =>
         new Promise((resolve) => {
@@ -425,7 +375,7 @@ test("native field close rejects new work while an existing publication drains",
       }),
   );
   const read = vi.fn(async () => "null");
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       fieldAuthor: execute,
       fieldHas: vi.fn(async () => false),
@@ -469,7 +419,7 @@ test("native field close rejects new work while an existing publication drains",
 
 test("native field status stays draft until its durable group settles", async () => {
   let pending = true;
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       fieldAuthor: async () => ({
         groupId: { bytes: Uint8Array.of(1), key: "group" },
@@ -531,7 +481,7 @@ test("native field reads use the registered materialized-read wire values", asyn
       });
     }),
   };
-  const backend = await openNativeFieldBackend(surface(store), address, async () => undefined);
+  const backend = await NativeField.open(surface(store), address, async () => undefined);
   const ref = { id: token(9), kind: "map" } as const;
   const result = await backend.read({
     address: { kind: "map", ref },
@@ -568,7 +518,7 @@ test("native field input values retain their exact types", async () => {
       return first(responses.splice(0, 1));
     }),
   };
-  const backend = await openNativeFieldBackend(surface(store), address, async () => undefined);
+  const backend = await NativeField.open(surface(store), address, async () => undefined);
   await expect(
     backend.read({
       address: { kind: "set", ref: null },
@@ -611,7 +561,7 @@ test("native text mark reads send selectors without scalar-identity fields", asy
       return '{"page":[],"isDone":true,"continueCursor":""}';
     }),
   };
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface(store),
     { ...address, kind: "text" },
     async () => undefined,
@@ -692,7 +642,7 @@ test("native change pages keep change tags distinct from tagged field values", a
       continueCursor: "",
     })),
   };
-  const backend = await openNativeFieldBackend(surface(store), address, async () => undefined);
+  const backend = await NativeField.open(surface(store), address, async () => undefined);
 
   const result = await backend.changes({ numItems: 64, cursor: null });
 
@@ -731,7 +681,7 @@ test("native field container activity and close stay local to the authorized add
       .mockResolvedValueOnce('"dormant"')
       .mockResolvedValueOnce("null"),
   };
-  const backend = await openNativeFieldBackend(surface(store), address, async () => undefined);
+  const backend = await NativeField.open(surface(store), address, async () => undefined);
   const activity = (byte: number) =>
     backend.read({
       address: { kind: "tree", ref: { id: token(byte), kind: "tree" } },
@@ -777,7 +727,7 @@ test("storage exposes the field port over the native primitives", async () => {
       changeList: vi.fn(async () => ({ page: [], isDone: true, continueCursor: "" })),
     }),
   });
-  const backend = await openNativeFieldBackend(native(capable), address, async () => undefined);
+  const backend = await NativeField.open(native(capable), address, async () => undefined);
   expect(backend.status()).toEqual({ lifecycle: "ready", draft: false, error: null });
   await expect(backend.cursor()).resolves.toBe("cursor:now");
 });
@@ -798,7 +748,7 @@ test("native field publication drives the local status, flush, and change bounda
     result: null,
     update: Uint8Array.of(6, 7),
   }));
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       manifestRead: vi.fn(async () => ({ epoch: 4n, version })),
       fieldRead: vi.fn(async () => materialized),
@@ -859,7 +809,7 @@ test("native field fallback change callbacks begin after local publication settl
     result: null,
     update: Uint8Array.of(6, 7),
   }));
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       manifestRead: vi.fn(async () => ({ epoch: 4n, version: 1n })),
       fieldRead: vi.fn(async () => '"committed"'),
@@ -890,7 +840,7 @@ test("native fields publish committed remote imports and restores for their tabl
   let materialized = '"0"';
   let epoch = 4n;
   let version = 1n;
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       manifestRead: vi.fn(async () => ({ epoch, version })),
       fieldRead: vi.fn(async () => materialized),
@@ -942,7 +892,7 @@ test("native fields publish committed remote imports and restores for their tabl
 
 test("native position capture sends canonical exact unsigned indexes", async () => {
   const requests: unknown[] = [];
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       manifestRead: vi.fn(async () => ({ epoch: 4n })),
       fieldRead: vi.fn(async (_at: FieldRef, request: string) => {
@@ -977,7 +927,7 @@ test("a restore reaches the handle as a committed change and reads continue", as
     fieldRead: vi.fn(async () => JSON.stringify({ page: [], isDone: true, continueCursor: "" })),
   };
   const textAddress = { ...address, kind: "text" } as const;
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface(native),
     textAddress,
     async () => undefined,
@@ -1003,7 +953,7 @@ test("a restore reaches the handle as a committed change and reads continue", as
 
 test("native field subscriptions stop idempotently and close detaches committed changes", async () => {
   let committed: ((commit: Commit) => void) | undefined;
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       manifestRead: vi.fn(async () => ({ epoch: 4n })),
       fieldRead: vi.fn(async () => '"ready"'),
@@ -1056,7 +1006,7 @@ test("native field serializes manifest refreshes across consecutive remote trans
     .mockResolvedValueOnce({ epoch: 4n, version: 1n })
     .mockReturnValueOnce(first)
     .mockResolvedValueOnce({ epoch: 4n, version: 3n });
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({ manifestRead: manifests, fieldRead: vi.fn(async () => '"latest"') }),
     address,
     async () => undefined,
@@ -1092,7 +1042,7 @@ test("visibility publication has an isolated authorized lifecycle", async () => 
     operationId: { bytes: Uint8Array.of(12), key: "ci_operation" },
     update: Uint8Array.of(13, 14),
   }));
-  const backend = await openNativeFieldBackend(
+  const backend = await NativeField.open(
     surface({
       manifestRead: vi.fn(async () => ({ epoch: 4n })),
       fieldRead: vi.fn(),

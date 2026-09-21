@@ -63,21 +63,24 @@ import {
 import { ClientDevtools } from "./bridge";
 import { otelMirror, type OpenTelemetry } from "./otel";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
-import {
-  openCount,
-  openDocument,
-  openSet,
-  openText,
-  type CountHandle,
-  type CountOptions,
-  type DocHandle,
-  type DocOptions,
-  type SetHandle,
-  type SetOptions,
-  type TextHandle,
-  type TextOptions,
+import { Field, type FieldBackend, type FieldValue } from "../merge/binding";
+import type {
+  CountHandle,
+  CountOptions,
+  DocHandle,
+  DocOptions,
+  FieldOptions,
+  MergeCountScope,
+  MergeDocScope,
+  MergeFieldAddress,
+  MergeSetScope,
+  MergeTextScope,
+  SetHandle,
+  SetOptions,
+  TextHandle,
+  TextOptions,
 } from "./field";
-import type { OpenMergeFieldBackend } from "./field";
+import { capability as fieldCapability, type MergeFieldCapabilityKind } from "../schema/document";
 
 export type { EmbeddedSchema } from "../schema/define";
 export type {
@@ -357,17 +360,16 @@ export class EmbeddedClient {
     args?: Args,
   ): Promise<DocHandle<Projection>> {
     if ("capability" in capability) {
-      return this.field((open) => openDocument(this, capability, open));
+      return this.field<MergeDocScope<Projection>, "map">("doc", "map", capability);
     }
     if (args === undefined) throw new Error("A capability reference needs its arguments.");
-    const options: DocOptions<Args, Projection, null> = {
+    return this.field<MergeDocScope<Projection>, "map">("doc", "map", {
       capability,
       apply: makeFunctionReference<"mutation", Args & { update: ArrayBuffer }, null>(
         `${getFunctionName(capability)}Apply`,
       ),
       args,
-    };
-    return this.field((open) => openDocument(this, options, open));
+    });
   }
 
   /**
@@ -382,7 +384,7 @@ export class EmbeddedClient {
   text<Args extends Record<string, Value>, MutationResult>(
     options: TextOptions<Args, MutationResult>,
   ): Promise<TextHandle> {
-    return this.field((open) => openText(this, options, open));
+    return this.field<MergeTextScope, "text">("text", "text", options);
   }
 
   /**
@@ -397,7 +399,7 @@ export class EmbeddedClient {
   count<Args extends Record<string, Value>, MutationResult>(
     options: CountOptions<Args, MutationResult>,
   ): Promise<CountHandle> {
-    return this.field((open) => openCount(this, options, open));
+    return this.field<MergeCountScope, "count">("count", "count", options);
   }
 
   /**
@@ -413,7 +415,7 @@ export class EmbeddedClient {
   set<Args extends Record<string, Value>, Member, MutationResult>(
     options: SetOptions<Args, Member, MutationResult>,
   ): Promise<SetHandle<Member>> {
-    return this.field((open) => openSet(this, options, open));
+    return this.field<MergeSetScope<Member>, "set", Member>("set", "set", options);
   }
 
   /**
@@ -659,14 +661,56 @@ export class EmbeddedClient {
     await this.close();
   }
 
-  private field<T>(open: (backend: OpenMergeFieldBackend) => Promise<T>): Promise<T> {
+  private async field<S, K extends "map" | "text" | "count" | "set", Member = FieldValue<S>>(
+    kind: MergeFieldAddress["kind"],
+    root: K,
+    options: FieldOptions<Record<string, Value>, unknown, unknown>,
+  ): Promise<Field<S, K, Member>> {
     this.ensureOpen();
-    return this.runner().then((runner) => {
-      if (runner.field === undefined) {
-        throw new Error("This embedded runtime does not expose native collaborative fields.");
-      }
-      return open(runner.field.open);
+    const runner = await this.runner();
+    if (runner.field === undefined) {
+      throw new Error("This embedded runtime does not expose native collaborative fields.");
+    }
+    const args = structuredClone(options.args);
+    const query: FunctionReference<"query"> = options.capability;
+    const apply: FunctionReference<"mutation"> = options.apply;
+    const capabilityKind: MergeFieldCapabilityKind = kind === "doc" ? "docField" : `${kind}Field`;
+    const capability = fieldCapability(await this.query(query, args), capabilityKind);
+    if (capability === undefined) {
+      throw new Error(
+        `Authorized ${capabilityKind} query did not return a collaborative field capability.`,
+      );
+    }
+    const address: MergeFieldAddress = Object.freeze({
+      table: capability.table,
+      rowId: capability.rowId,
+      field: capability.field,
+      kind,
     });
+    // The capability query is the subscription that discloses this field: a query that merely
+    // lists the row replicates the field as a manifest only, so the field's history flows while
+    // the handle holds this watch and stops with it — and the open below waits for it to land.
+    const release = this.watch(query, args).onUpdate(() => undefined);
+    let backend: FieldBackend<S>;
+    try {
+      backend = await runner.field.open<S>(address, async (update) => {
+        await this.mutation(apply, { ...args, update: update.slice(0) });
+      });
+    } catch (error) {
+      release();
+      throw error;
+    }
+    const close = backend.close;
+    return new Field<S, K, Member>(
+      {
+        ...backend,
+        close: async () => {
+          release();
+          await close();
+        },
+      },
+      root,
+    );
   }
 
   private get resettable(): boolean {

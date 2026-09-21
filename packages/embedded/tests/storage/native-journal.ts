@@ -2,7 +2,7 @@ import { temporaryPath as tmp } from "../testkit/runtime";
 import { describe, expect, test } from "vitest";
 
 import { tables, Writer } from "../../src/runtime/database";
-import { openNativeFieldBackend } from "../../src/runtime/field";
+import { NativeField } from "../../src/runtime/field";
 import { Field } from "../../src/merge/binding";
 import type { StoreSchema } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
@@ -51,7 +51,7 @@ describe("native change journal", () => {
       await store.commit(writer.batch());
     };
     const doc = new Field(
-      await openNativeFieldBackend(
+      await NativeField.open(
         native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
         apply,
@@ -125,7 +125,7 @@ describe("native change journal", () => {
       await store.commit(writer.batch());
     };
     const doc = new Field(
-      await openNativeFieldBackend(
+      await NativeField.open(
         native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
         apply,

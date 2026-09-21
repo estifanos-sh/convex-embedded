@@ -430,8 +430,6 @@ const EXCLUDED = [
   "testkit/remote.ts contract:read — no module namespace this file declares, mounts, or imports",
   "unit/auth.ts auth:read — no module namespace this file declares, mounts, or imports",
   "unit/client.ts preferences:save — no module namespace this file declares, mounts, or imports",
-  "unit/field-backend.ts documents:apply — no module namespace this file declares, mounts, or imports",
-  "unit/field-backend.ts documents:capability — no module namespace this file declares, mounts, or imports",
 ];
 
 describe("the reference corpus was read", () => {
