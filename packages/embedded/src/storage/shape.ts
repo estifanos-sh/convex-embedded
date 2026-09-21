@@ -6,7 +6,12 @@ import { decode as decodeValue, encode, reviveDoc } from "../runtime/codec";
 import { assertNoPendingCommitTs, hasPendingCommitTs } from "../runtime/pending";
 import type { CandidateStep } from "./candidate";
 import type { StoreSetupCandidate } from "./migrations";
-import type { ValidatorJSON } from "convex/values";
+import type {
+  ObjectFieldType,
+  RecordKeyValidatorJSON,
+  RecordValueValidatorJSON,
+  ValidatorJSON,
+} from "convex/values";
 import type {
   Bound,
   ColumnDef,
@@ -1418,8 +1423,79 @@ export const Schema = {
 /** A validator the store persisted: `ValidatorJSON` is the JSON the schema serialized. */
 function validator(value: unknown): ValidatorJSON {
   const found = fields(value, "schema validator");
-  if (typeof found.type !== "string") throw new Error("storage schema validator has no type");
-  return { ...found, type: found.type } as ValidatorJSON;
+  switch (found.type) {
+    case "null":
+    case "number":
+    case "bigint":
+    case "commitTs":
+    case "boolean":
+    case "string":
+    case "bytes":
+    case "any":
+      return { type: found.type };
+    case "literal":
+      return { type: "literal", value: jsonValue(found.value) };
+    case "id":
+      return { type: "id", tableName: text(found.tableName, "schema id validator table") };
+    case "array":
+      return { type: "array", value: validator(found.value) };
+    case "record":
+      return { type: "record", keys: recordKey(found.keys), values: recordValue(found.values) };
+    case "object":
+      return {
+        type: "object",
+        value: Object.fromEntries(
+          Object.entries(fields(found.value, "schema object validator")).map(([name, field]) => [
+            name,
+            objectField(field),
+          ]),
+        ),
+      };
+    case "union":
+      return { type: "union", value: list(found.value, "schema union validator").map(validator) };
+    default:
+      throw new Error(`storage schema validator type is invalid: ${String(found.type)}`);
+  }
+}
+
+function recordKey(value: unknown): RecordKeyValidatorJSON {
+  const found = fields(value, "schema record key validator");
+  switch (found.type) {
+    case "string":
+      return { type: "string" };
+    case "id":
+      return { type: "id", tableName: text(found.tableName, "schema record key table") };
+    case "union":
+      return { type: "union", value: list(found.value, "schema record key union").map(recordKey) };
+    default:
+      throw new Error("storage schema record key validator type is invalid");
+  }
+}
+
+function recordValue(value: unknown): RecordValueValidatorJSON {
+  const found = fields(value, "schema record value");
+  if (found.optional !== false) throw new Error("storage schema record value cannot be optional");
+  return { fieldType: validator(found.fieldType), optional: false };
+}
+
+function objectField(value: unknown): ObjectFieldType {
+  const found = fields(value, "schema object field");
+  return {
+    fieldType: validator(found.fieldType),
+    optional: flag(found.optional, "schema object field optional"),
+  };
+}
+
+/** JSON the store wrote back is JSON; the decoder only refuses what JSON cannot hold. */
+function jsonValue(value: unknown): JSONValue {
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (Array.isArray(value)) return value.map(jsonValue);
+  const found = record(value);
+  if (found !== undefined) {
+    return Object.fromEntries(Object.entries(found).map(([key, item]) => [key, jsonValue(item)]));
+  }
+  throw new Error("storage schema literal is not JSON");
 }
 
 export const Text = {
