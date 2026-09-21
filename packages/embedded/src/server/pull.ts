@@ -16,7 +16,7 @@ import {
 import { canonicalJson, hashValue } from "../lib/hash";
 import { record } from "../lib/record";
 import { fieldValue } from "../schema/field";
-import type { Installation } from "./define";
+import type { Embedded } from "./define";
 import {
   assertReplicated,
   completeQueryRows,
@@ -118,7 +118,7 @@ export class Pull {
     Infer<typeof pullReturnsValidator>
   >;
 
-  constructor(private readonly installation: Installation) {
+  constructor(private readonly installation: Embedded) {
     this.query = queryGeneric({
       args: { request: pullRequestValidator },
       returns: pullReturnsValidator,
@@ -170,26 +170,16 @@ export class Pull {
       };
     }
     const { result, rows } = await invokeQueryCapture(ctx, component, args.functionName, args.args);
-    if (args.kind === "checkpoint") {
+    if (args.kind === "checkpoint" || args.kind === "causal") {
       if (!replicatedMergeRow(rows, args)) return { kind: "stale" as const };
-      return await ctx.runQuery(component.protocol.checkpointRead, {
-        table: args.table,
-        rowId: args.rowId,
-        field: args.field,
-        checkpointId: args.checkpointId,
-        epoch: args.epoch,
-        cursor: args.cursor,
-      });
-    }
-    if (args.kind === "causal") {
-      if (!replicatedMergeRow(rows, args)) return { kind: "stale" as const };
-      return await ctx.runQuery(component.protocol.causalRead, {
-        table: args.table,
-        rowId: args.rowId,
-        field: args.field,
-        epoch: args.epoch,
-        cursor: args.cursor,
-      });
+      const { table, rowId, field, epoch, cursor } = args;
+      const read = { table, rowId, field, epoch, cursor };
+      return args.kind === "checkpoint"
+        ? await ctx.runQuery(component.protocol.checkpointRead, {
+            ...read,
+            checkpointId: args.checkpointId,
+          })
+        : await ctx.runQuery(component.protocol.causalRead, read);
     }
     return await completeQueryRows(ctx, component, runtime, rows, result);
   }

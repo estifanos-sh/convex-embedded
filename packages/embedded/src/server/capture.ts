@@ -14,7 +14,7 @@ import { disclosedFields, guardDisclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
 import { diffStorageIds, readStorageIds } from "../storage/id";
 import { CapturedTable, ProjectedQuery, ProjectedReader, type Capture } from "./hosted";
-import type { Installation, MergeFields } from "./define";
+import type { Embedded, MergeFields } from "./define";
 import type { QueryMergeDisclosure } from "./query";
 import type { RevisionExpectation } from "./revision";
 
@@ -52,12 +52,12 @@ export class WriteCapture implements Capture {
   readonly tableNames: string[];
   private readonly mergeFields: MergeFields;
   private readonly requiredMergeFields: MergeFields;
-  private readonly storageIdPaths: Installation["storageIdPaths"];
+  private readonly storageIdPaths: Embedded["storageIdPaths"];
   readonly placements: EmbeddedSchemaPlacements;
 
   constructor(
     private readonly real: HostedWriter,
-    private readonly installation: Installation,
+    private readonly installation: Embedded,
     private readonly hydrate: (
       rows: Array<{ table: string; rowId: string; fields: string[] }>,
     ) => Promise<Array<{ table: string; rowId: string; values: GenericDocument }>>,
@@ -440,7 +440,7 @@ class CapturedWriter extends ProjectedReader implements HostedWriter {
 
 /** One row's replicated state as the wire carries it: its projected fields, or its absence. */
 export async function wireChange(
-  { placements, mergeFields }: Installation,
+  { placements, mergeFields }: Embedded,
   table: string,
   rowId: string,
   row: GenericDocument | null,

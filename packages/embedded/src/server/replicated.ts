@@ -19,7 +19,7 @@ import {
 import { v, type GenericId, type GenericValidator, type PropertyValidators } from "convex/values";
 
 import { docField, type DocFieldCapability } from "../schema/document";
-import type { Installation } from "./define";
+import type { Embedded } from "./define";
 import { replicatedMutation } from "./mutation";
 import { replicatedQuery, type QueryMergeDisclosure } from "./query";
 
@@ -130,7 +130,7 @@ export class Replicated<DataModel extends GenericDataModel> {
     definition,
   ) => replicatedMutation(internalMutationGeneric, this.installation, definition);
 
-  constructor(private readonly installation: Installation) {}
+  constructor(private readonly installation: Embedded) {}
 
   /**
    * The two functions that serve one collaborative document field, ready to export from a

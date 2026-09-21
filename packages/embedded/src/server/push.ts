@@ -11,7 +11,7 @@ import { authoritativeChange, settlementValidator } from "../component/model";
 import { ReplicaId } from "../component/replica";
 import { currentRuntime } from "../contract/wire";
 import { hashDocument } from "../lib/hash";
-import type { Installation } from "./define";
+import type { Embedded } from "./define";
 import { wireChange } from "./capture";
 import { assertReplicated } from "./query";
 import {
@@ -58,7 +58,7 @@ export class Push {
     Promise<Settlement | null>
   >;
 
-  constructor(private readonly installation: Installation) {
+  constructor(private readonly installation: Embedded) {
     this.mutation = mutationGeneric({
       args: { request: pushRequestValidator },
       returns: v.union(settlementValidator, v.null()),
@@ -257,7 +257,7 @@ function duplicateSettlement(error: unknown): Settlement | null {
 async function divergentRevisionCandidates(
   candidates: RevisionCandidate[],
   authoritative: Change[],
-  mergeFields: Installation["mergeFields"],
+  mergeFields: Embedded["mergeFields"],
 ): Promise<RevisionCandidate[]> {
   const current = new Map(
     authoritative.map((change) => [`${change.table}\u0000${change.rowId}`, change]),

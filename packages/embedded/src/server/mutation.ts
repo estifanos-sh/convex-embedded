@@ -19,14 +19,8 @@ import { checkedDisclosure } from "../schema/disclosure";
 import { validatorIdReferences, validatorIdValues } from "../schema/id";
 import { WriteCapture } from "./capture";
 import { EffectCursor } from "./effect";
-import { componentPath } from "./hosted";
-import type { Installation } from "./define";
-import {
-  assertReplicated,
-  projectComponentQueryResult,
-  queryCall,
-  type QueryMergeDisclosure,
-} from "./query";
+import type { Embedded } from "./define";
+import { assertReplicated, replicatedRunQuery, type QueryMergeDisclosure } from "./query";
 import {
   REPLAY_FIELD,
   assertExpectedInserts,
@@ -64,7 +58,7 @@ type MutationHandler = (
 /** Registers one replicated mutation: the hosted function that replays a client's local run. */
 export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
   base: MutationBuilder<GenericDataModel, Visibility>,
-  installation: Installation,
+  installation: Embedded,
   definition: MutationDefinition<Ctx>,
 ): RegisteredMutation<Visibility, never, unknown> {
   const { component, mergeFields, placements, manifest } = installation;
@@ -163,7 +157,9 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
       const appCtx: EmbeddedMutationCtx<GenericDataModel> = {
         ...ctx,
         db: effects.writer(),
-        runQuery: replicatedMutationQuery(ctx, installation),
+        runQuery: replicatedRunQuery(installation, (reference, args) =>
+          ctx.runQuery(reference, args),
+        ),
         runMutation: revisions.runMutation,
         scheduler: {
           runAfter: (delay, reference, ...args) =>
@@ -286,7 +282,7 @@ function hostedIntentCtx(
   ctx: GenericMutationCtx<GenericDataModel>,
   projectedDb: GenericDatabaseWriter<GenericDataModel>,
   capture: WriteCapture,
-  installation: Installation,
+  installation: Embedded,
 ): EmbeddedMutationCtx<GenericDataModel> {
   const reject = (): never => {
     throw new ConvexError({
@@ -307,26 +303,7 @@ function hostedIntentCtx(
   return {
     ...ctx,
     db,
-    runQuery: replicatedMutationQuery(ctx, installation),
+    runQuery: replicatedRunQuery(installation, (reference, args) => ctx.runQuery(reference, args)),
     runMutation: new RevisionCapture(capture, ctx, installation, null).runMutation,
   };
-}
-
-function replicatedMutationQuery(
-  ctx: GenericMutationCtx<GenericDataModel>,
-  { tableNames, placements, manifest }: Installation,
-): GenericMutationCtx<GenericDataModel>["runQuery"] {
-  return queryCall(async (reference, args) => {
-    const component = componentPath(reference);
-    if (component !== undefined) {
-      return projectComponentQueryResult(
-        placements,
-        tableNames,
-        component,
-        await ctx.runQuery(reference, args),
-      );
-    }
-    assertReplicated(manifest, reference, "query");
-    return await ctx.runQuery(reference, args);
-  });
 }

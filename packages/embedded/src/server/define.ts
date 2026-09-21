@@ -32,17 +32,6 @@ import {
 export type EmbeddedComponent = ComponentApi<string | undefined>;
 export type MergeFields = Map<string, Map<string, EmbeddedMergeKind>>;
 
-/** What one application installed its embedded functions with, derived once from its schema. */
-export interface Installation {
-  readonly component: EmbeddedComponent;
-  readonly manifest: FunctionManifest | undefined;
-  readonly tableNames: string[];
-  readonly mergeFields: MergeFields;
-  readonly requiredMergeFields: MergeFields;
-  readonly placements: EmbeddedSchemaPlacements;
-  readonly storageIdPaths: Map<string, CompiledStorageIdPaths>;
-}
-
 /**
  * Application bindings required to expose an embedded Convex surface.
  *
@@ -72,7 +61,7 @@ const uploadRequestValidator = v.object({
  *
  * @typeParam Schema The schema supplied to {@link defineEmbedded}.
  */
-export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> implements Installation {
+export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
   readonly component: EmbeddedComponent;
   readonly manifest: FunctionManifest | undefined;
   readonly tableNames: string[];

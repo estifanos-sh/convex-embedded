@@ -40,7 +40,7 @@ import {
   type Capture,
   type HostedReader,
 } from "./hosted";
-import type { Installation, MergeFields } from "./define";
+import type { Embedded, MergeFields } from "./define";
 import type { EmbeddedMergeKind } from "../schema/meta";
 import {
   disclosedFields,
@@ -157,10 +157,10 @@ export const liveResultValidator = v.object({
 /** Registers one replicated query: the hosted function that also captures what it read. */
 export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   base: QueryBuilder<GenericDataModel, Visibility>,
-  installation: Installation,
+  installation: Embedded,
   definition: QueryDefinition<Ctx>,
 ): RegisteredQuery<Visibility, never, unknown> {
-  const { component, mergeFields, manifest } = installation;
+  const { component, mergeFields } = installation;
   // The overload typed the handler's context by the application's data model; the projected
   // context built here is dynamic, so the handler takes it as the generic one.
   const handler = definition.handler as QueryHandler;
@@ -227,33 +227,27 @@ export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
         const appCtx: GenericQueryCtx<GenericDataModel> = {
           ...ctx,
           db: capture.reader(),
-          runQuery: queryCall(async (reference, args) => {
-            const component = componentPath(reference);
-            if (component !== undefined) {
-              return projectComponentQueryResult(
-                installation.placements,
-                installation.tableNames,
-                component,
-                await runQuery(ctx, reference, args),
+          runQuery: replicatedRunQuery(
+            installation,
+            (reference, args) => runQuery(ctx, reference, args),
+            async (reference, args) => {
+              const nested = transportResult(
+                await runQuery(
+                  ctx,
+                  reference,
+                  withTransport(args, { ...transport, stack, topLevel: false }),
+                ),
               );
-            }
-            assertReplicated(manifest, reference, "query");
-            const nested = transportResult(
-              await runQuery(
-                ctx,
-                reference,
-                withTransport(args, { ...transport, stack, topLevel: false }),
-              ),
-            );
-            if (nested === undefined || nested.embeddedResult === "ineligible") {
-              throw new Error("EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.");
-            }
-            if (nested.installation !== provenance) {
-              throw new Error("EMBEDDED_QUERY_INELIGIBLE: nested query has foreign provenance.");
-            }
-            capture.add(nested.rows);
-            return nested.result;
-          }),
+              if (nested === undefined || nested.embeddedResult === "ineligible") {
+                throw new Error("EMBEDDED_QUERY_INELIGIBLE: nested query is not local-capable.");
+              }
+              if (nested.installation !== provenance) {
+                throw new Error("EMBEDDED_QUERY_INELIGIBLE: nested query has foreign provenance.");
+              }
+              capture.add(nested.rows);
+              return nested.result;
+            },
+          ),
         };
         const result = await handler(appCtx, authoredArgs);
         if (given === undefined) return result;
@@ -387,6 +381,30 @@ export function assertReplicated(
   }
 }
 
+/**
+ * A replicated function's `runQuery`: a component read projected to the replicated shape, or an
+ * app query the manifest places as replicated, run through `call`.
+ */
+export function replicatedRunQuery<DataModel extends GenericDataModel>(
+  { placements, tableNames, manifest }: Embedded,
+  call: (reference: Reference<"query">, args: Record<string, unknown>) => Promise<unknown>,
+  nested: (reference: Reference<"query">, args: Record<string, unknown>) => Promise<unknown> = call,
+): GenericQueryCtx<DataModel>["runQuery"] {
+  return queryCall(async (reference, args) => {
+    const component = componentPath(reference);
+    if (component !== undefined) {
+      return projectComponentQueryResult(
+        placements,
+        tableNames,
+        component,
+        await call(reference, args),
+      );
+    }
+    assertReplicated(manifest, reference, "query");
+    return await nested(reference, args);
+  });
+}
+
 export function projectComponentQueryResult(
   placements: EmbeddedSchemaPlacements,
   tableNames: string[],
@@ -442,7 +460,7 @@ class QueryCapture implements Capture {
 
   constructor(
     private readonly db: HostedReader,
-    { tableNames, mergeFields, requiredMergeFields, placements }: Installation,
+    { tableNames, mergeFields, requiredMergeFields, placements }: Embedded,
     private readonly disclosure: QueryMergeDisclosure | undefined,
     private readonly hydrate: (
       rows: Array<{ table: string; rowId: string; fields: string[] }>,

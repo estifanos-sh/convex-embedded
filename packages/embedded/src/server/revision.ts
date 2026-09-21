@@ -5,7 +5,7 @@ import { record } from "../lib/record";
 import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
 import type { WriteCapture } from "./capture";
 import { componentPath, row } from "./hosted";
-import type { Installation } from "./define";
+import type { Embedded } from "./define";
 import type { EmbeddedMergeKind } from "../schema/meta";
 import { assertReplicated, mutationCall, projectRevision } from "./query";
 import type { ReplayRequest } from "./replay";
@@ -44,15 +44,15 @@ export class RevisionCapture {
   private readonly checkpoints = new Map<number, RevisionCheckpoint>();
   private nextCheckpointOrdinal = 0;
   private nextOrdinal = 0;
-  private readonly component: Installation["component"];
+  private readonly component: Embedded["component"];
   private readonly tableNames: string[];
   private readonly placements: EmbeddedSchemaPlacements;
-  private readonly manifest: Installation["manifest"];
+  private readonly manifest: Embedded["manifest"];
 
   constructor(
     private readonly capture: WriteCapture,
     private readonly ctx: Ctx,
-    { component, tableNames, placements, manifest }: Installation,
+    { component, tableNames, placements, manifest }: Embedded,
     private readonly replay: ReplayRequest | null,
   ) {
     this.component = component;
@@ -248,17 +248,9 @@ export function revisionArgs(
   args: Record<string, unknown>,
   revision: RevisionExpectation,
 ): Record<string, unknown> {
-  const projected: Record<string, unknown> = {
-    ...args,
-    table: revision.table,
-    rowId: revision.rowId,
-  };
-  if (revision.deleted) {
-    delete projected.value;
-  } else {
-    projected.value = revision.value;
-  }
-  return projected;
+  const { value: _value, ...rest } = args;
+  const { table, rowId } = revision;
+  return { ...rest, table, rowId, ...(revision.deleted ? {} : { value: revision.value }) };
 }
 
 function withoutSystemFields(document: Record<string, unknown>): Record<string, unknown> {

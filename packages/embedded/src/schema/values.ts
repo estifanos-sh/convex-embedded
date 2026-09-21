@@ -123,11 +123,4 @@ function local<T extends GenericValidator>(member: T): EmbeddedValue<T, "local">
  * });
  * ```
  */
-export const e: Readonly<{
-  count: typeof count;
-  local: typeof local;
-  doc: typeof doc;
-  remote: typeof remote;
-  set: typeof set;
-  text: typeof text;
-}> = Object.freeze({ count, doc, local, remote, set, text });
+export const e = Object.freeze({ count, doc, local, remote, set, text });
