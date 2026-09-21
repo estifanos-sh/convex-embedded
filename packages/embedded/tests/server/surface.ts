@@ -2635,6 +2635,36 @@ describe("server surface", () => {
     ]);
   });
 
+  test("a row inserted then patched in one replay settles as one insert and one change", async () => {
+    const { commits, patches } = await replayHarness(
+      [],
+      async (ctx) => {
+        const id = await ctx.db.insert("documents", { owner: "o", title: "first" });
+        await ctx.db.patch("documents", id, { title: "second" });
+        return null;
+      },
+      null,
+      [],
+      [],
+      [{ mutationId: "mutation-1", ordinal: 0, table: "documents" }],
+    );
+    expect(patches).toHaveLength(1);
+    const request = fields(at(commits[0], "request"));
+    const row = { _id: "documents:hosted-1", _creationTime: 1, owner: "o", title: "second" };
+    expect(listed(at(request, "changes"))).toEqual([
+      {
+        op: "put",
+        table: "documents",
+        rowId: "documents:hosted-1",
+        fields: row,
+        plainHash: await hashDocument(row, ["body"]),
+      },
+    ]);
+    expect(listed(at(at(request, "settlement"), "inserts"))).toEqual([
+      { ordinal: 0, table: "documents", id: "documents:hosted-1" },
+    ]);
+  });
+
   test("a page wider than the component's materialize bound is materialized in bounded reads", async () => {
     const embedded = defineEmbedded({ component, schema });
     const width = MAX_MATERIALIZE_ROWS + 1;

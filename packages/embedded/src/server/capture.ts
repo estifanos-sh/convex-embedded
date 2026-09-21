@@ -188,8 +188,8 @@ export class Capture implements HostedWriter {
     const declared = [...(this.installation.mergeFields.get(table)?.keys() ?? [])];
     const fields = disclosedFields(this.disclosure, table, declared);
     const required = new Map(
-      [...(this.installation.requiredMergeFields.get(table) ?? [])].filter(([field]) =>
-        fields.includes(field),
+      [...(this.installation.mergeFields.get(table) ?? [])].flatMap(([field, merge]) =>
+        merge.optional !== true && fields.includes(field) ? [[field, merge.kind]] : [],
       ),
     );
     const missing = rows.flatMap((row) =>
@@ -407,7 +407,7 @@ export class Capture implements HostedWriter {
       if (declared.has(field)) {
         throw new ConvexError({
           code: "EMBEDDED_MERGE_WRITE",
-          message: `Use ctx.db.${declared.get(field)} intent methods for ${table}.${field}.`,
+          message: `Use ctx.db.${declared.get(field)?.kind} intent methods for ${table}.${field}.`,
         });
       }
     }
@@ -438,7 +438,7 @@ export class Capture implements HostedWriter {
     const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
     const initial = new Map<string, unknown>();
-    for (const [field, kind] of declared) {
+    for (const [field, { kind }] of declared) {
       const initialValue = fieldValue(value, field);
       if (
         initialValue !== undefined &&

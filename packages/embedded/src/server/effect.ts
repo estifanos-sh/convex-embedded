@@ -72,7 +72,7 @@ export class EffectCursor {
       const rows = pending.get(effect.table) ?? [];
       const bound = this.rowBindings.get(effect.rowId);
       const row = bound === undefined ? rows[0] : rows.find((entry) => entry.rowId === bound);
-      const kind = this.mergeFields.get(effect.table)?.get(effect.field);
+      const kind = this.mergeFields.get(effect.table)?.get(effect.field)?.kind;
       if (
         !row ||
         !kind ||
@@ -165,7 +165,7 @@ export class EffectCursor {
     return Object.assign(this.capture, {
       count: {
         add: async (table: string, id: string, field: string, delta: number) => {
-          assertIntentField(table, field, "count", this.mergeFields.get(table)?.get(field));
+          assertIntentField(table, field, "count", this.mergeFields.get(table)?.get(field)?.kind);
           assertFiniteDelta(table, field, delta);
           const row = await this.current(table, id);
           const decision = validateCountAdd(table, id, field, row, delta);
@@ -187,7 +187,7 @@ export class EffectCursor {
           field: string,
           change: { update: ArrayBuffer },
         ) => {
-          const kind = this.mergeFields.get(table)?.get(field);
+          const kind = this.mergeFields.get(table)?.get(field)?.kind;
           if (kind === undefined)
             throw new Error(`${table}.${field} is not an embedded merge field`);
           if (!(await this.current(table, id))) {
@@ -204,7 +204,7 @@ export class EffectCursor {
       },
       set: {
         add: async (table: string, id: string, field: string, value: unknown) => {
-          assertIntentField(table, field, "set", this.mergeFields.get(table)?.get(field));
+          assertIntentField(table, field, "set", this.mergeFields.get(table)?.get(field)?.kind);
           const members = validateSetField(
             "set.add",
             table,
@@ -215,7 +215,7 @@ export class EffectCursor {
           await this.consume("set", table, id, field, { op: "add", value }, members);
         },
         delete: async (table: string, id: string, field: string, value: unknown) => {
-          assertIntentField(table, field, "set", this.mergeFields.get(table)?.get(field));
+          assertIntentField(table, field, "set", this.mergeFields.get(table)?.get(field)?.kind);
           const members = validateSetField(
             "set.delete",
             table,
@@ -233,7 +233,7 @@ export class EffectCursor {
           field: string,
           change: { delete: number; index: number; insert: string; base?: string },
         ) => {
-          assertIntentField(table, field, "text", this.mergeFields.get(table)?.get(field));
+          assertIntentField(table, field, "text", this.mergeFields.get(table)?.get(field)?.kind);
           const source = validateTextSplice(
             table,
             id,

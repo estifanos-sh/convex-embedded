@@ -11,10 +11,10 @@ import { currentRuntime } from "../contract/wire";
 import type {
   EmbeddedSchema,
   EmbeddedSchemaPlacements,
+  MergeField,
   ReplicatedDataModel,
   ServerDataModel,
 } from "../schema/define";
-import type { EmbeddedMergeKind } from "../schema/meta";
 import { StorageIds } from "../storage/id";
 import { Pull } from "./pull";
 import { Push } from "./push";
@@ -30,7 +30,7 @@ import {
 } from "../contract/revision";
 
 export type EmbeddedComponent = ComponentApi<string | undefined>;
-export type MergeFields = Map<string, Map<string, EmbeddedMergeKind>>;
+export type MergeFields = ReadonlyMap<string, ReadonlyMap<string, MergeField>>;
 
 /**
  * Application bindings required to expose an embedded Convex surface.
@@ -65,8 +65,8 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
   readonly component: EmbeddedComponent;
   readonly manifest: FunctionManifest | undefined;
   readonly tableNames: string[];
-  readonly mergeFields: MergeFields = new Map();
-  readonly requiredMergeFields: MergeFields = new Map();
+  /** The collaborative fields of each replicated table, by name. */
+  readonly mergeFields: MergeFields;
   readonly placements: EmbeddedSchemaPlacements;
   readonly storageIdPaths: Map<string, StorageIds>;
   readonly replicated: Replicated<ReplicatedDataModel<Schema>>;
@@ -107,16 +107,12 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
     this.manifest = manifest;
     this.placements = schema.placements;
     this.tableNames = schema.placements.replicatedTables;
-    for (const [table, fields] of Object.entries(schema.mergeFields)) {
-      this.mergeFields.set(table, new Map(fields.map((field) => [field.field, field.kind])));
-      const required = fields.filter((field) => field.optional !== true);
-      if (required.length > 0) {
-        this.requiredMergeFields.set(
-          table,
-          new Map(required.map((field) => [field.field, field.kind])),
-        );
-      }
-    }
+    this.mergeFields = new Map(
+      Object.entries(schema.mergeFields).map(([table, fields]) => [
+        table,
+        new Map(fields.map((field) => [field.field, field])),
+      ]),
+    );
     this.storageIdPaths = new Map(
       Object.entries(schema.analysis.storageIdPaths).map(([table, paths]) => [
         table,
