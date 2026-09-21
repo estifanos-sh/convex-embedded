@@ -1815,7 +1815,8 @@ fn assert_applied_settlement_after(store: &EmbeddedStore, local_id: &str) {
     let effect = store
         .merge()
         .effect()
-        .list(&FieldAt::new("issues", local_id, "body"), 8)
+        .list_after(&FieldAt::new("issues", local_id, "body"), 0, None, 8)
+        .map(|page| page.entries)
         .unwrap()
         .pop()
         .unwrap();
@@ -1960,7 +1961,8 @@ fn settlement_accepts_an_effect_batch_on_one_field_without_placing_it() {
     let held = store
         .merge()
         .effect()
-        .list(&FieldAt::new("issues", local_id, "body"), 8)
+        .list_after(&FieldAt::new("issues", local_id, "body"), 0, None, 8)
+        .map(|page| page.entries)
         .unwrap();
     assert_eq!(
         held.iter()

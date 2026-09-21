@@ -16,7 +16,7 @@ pub(crate) const CHANGE_RETAINED_VERSION_LIMIT: usize = 1_024;
 pub(crate) const CHANGE_RETAINED_BYTE_LIMIT: usize = 8_388_608;
 
 #[derive(Clone, Debug)]
-pub struct MergeChangePage {
+pub(crate) struct MergeChangePage {
     pub page: Vec<ChangeItem>,
     pub is_done: bool,
     pub continue_cursor: String,

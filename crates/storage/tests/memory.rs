@@ -480,7 +480,8 @@ fn immutable_effect_repository_pages_causal_bytes_through_a_field_manifest() {
     let page = store
         .merge()
         .effect()
-        .list(&FieldAt::new("issues", "row-1", "body"), 1)
+        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 1)
+        .map(|page| page.entries)
         .unwrap();
     assert_eq!(page, vec![effect]);
 }

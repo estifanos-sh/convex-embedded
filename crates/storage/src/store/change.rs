@@ -1421,9 +1421,7 @@ mod tests {
             .expect("ensure lineage");
 
         let first = store
-            .merge()
-            .change()
-            .list(&FieldAt::new("issues", "one", "body"), 1, None)
+            .read(|txn| txn.merge_change_page_read(&FieldAt::new("issues", "one", "body"), 1, None))
             .expect("read first baseline page");
         assert_eq!(first.page.len(), 1);
         assert!(!first.continue_cursor.is_empty());
@@ -1451,13 +1449,13 @@ mod tests {
             })
             .expect("append concurrent change");
         let second = store
-            .merge()
-            .change()
-            .list(
-                &FieldAt::new("issues", "one", "body"),
-                1,
-                Some(&first.continue_cursor),
-            )
+            .read(|txn| {
+                txn.merge_change_page_read(
+                    &FieldAt::new("issues", "one", "body"),
+                    1,
+                    Some(&first.continue_cursor),
+                )
+            })
             .expect("read pinned baseline page");
         assert_eq!(second.page.len(), 1);
         let merge::change::ChangeItem::Map(item) = &second.page[0] else {

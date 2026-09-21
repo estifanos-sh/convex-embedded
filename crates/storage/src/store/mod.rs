@@ -405,19 +405,18 @@ fn parse_json_row(row: &str) -> Result<serde_json::Value, StorageError> {
     })
 }
 
-mod codec;
+pub(super) mod codec;
 pub(super) mod lineage;
 mod migration;
 
 use codec::{
-    decode_base64_field, direct_merge_effect_id, json_array_values, json_array_values_mut,
-    json_bytes, json_decode, json_f64, json_i64, json_map_str, json_optional_i64,
-    json_optional_str, json_str, json_value, merge_effect_id_for_intent,
-    merge_effect_reference_encode, merge_hydrated_field_key, merge_hydration_effects,
-    merge_repository_intent_json, merge_wire_op, origin_cursor_json, origin_disposition_decode,
-    origin_hash, origin_key, origin_payload_references, origin_record_reencode,
-    remote_member_projection_hash, remote_result_content_hash, resolve_pending_commit_ts,
-    revision_checkpoint_blob_keys,
+    decode_base64_field, json_array_values, json_array_values_mut, json_bytes, json_decode,
+    json_f64, json_i64, json_map_str, json_optional_i64, json_optional_str, json_str, json_value,
+    merge_effect_id_for_intent, merge_effect_reference_encode, merge_hydrated_field_key,
+    merge_hydration_effects, merge_repository_intent_json, merge_wire_op, origin_cursor_json,
+    origin_disposition_decode, origin_hash, origin_key, origin_payload_references,
+    origin_record_reencode, remote_member_projection_hash, remote_result_content_hash,
+    resolve_pending_commit_ts, revision_checkpoint_blob_keys,
 };
 use writer_state::MergeWriterState;
 

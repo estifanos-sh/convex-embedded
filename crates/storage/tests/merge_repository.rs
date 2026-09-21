@@ -270,10 +270,9 @@ struct LocalCommitObservation {
 }
 
 fn local_commit_observation(kind: MergeFieldKind, sequence: u64) -> LocalCommitObservation {
+    let pid = std::process::id();
     let path = std::env::temp_dir().join(format!(
-        "convex_embedded_merge_local_commit_{}_{}.db",
-        std::process::id(),
-        sequence
+        "convex_embedded_merge_local_commit_{pid}_{sequence}.db"
     ));
     let store = document_store(&path, kind);
     let committed = store
@@ -316,8 +315,9 @@ fn local_commit_observation(kind: MergeFieldKind, sequence: u64) -> LocalCommitO
     let repository_effect_count = store
         .merge()
         .effect()
-        .list(&FieldAt::new("issues", "row-1", "body"), 8)
+        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
         .expect("read immutable effect")
+        .entries
         .len();
     let effect = committed.merge_ops.first().expect("one merge effect");
     store
@@ -613,7 +613,8 @@ fn queued_effect_references_reject_mismatched_metadata() {
     let effect = store
         .merge()
         .effect()
-        .list(&FieldAt::new("issues", "row-1", "body"), 1)
+        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 1)
+        .map(|page| page.entries)
         .expect("read effect")
         .pop()
         .expect("one effect");
@@ -661,7 +662,8 @@ fn queued_effect_references_reject_embedded_payloads() {
     let effect = store
         .merge()
         .effect()
-        .list(&FieldAt::new("issues", "row-1", "body"), 1)
+        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 1)
+        .map(|page| page.entries)
         .expect("read effect")
         .pop()
         .expect("one effect");
@@ -773,7 +775,8 @@ fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_referenc
     let copied = store
         .merge()
         .effect()
-        .list(&FieldAt::new("issues", "row-1", "body"), 8)
+        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+        .map(|page| page.entries)
         .expect("read copied effect");
     assert_eq!(copied.len(), 1);
     assert_eq!(copied[0].effect_id, effect.effect_id);
@@ -1326,7 +1329,8 @@ fn imported_applied_effects_omit_outbound_metadata() {
         store
             .merge()
             .effect()
-            .list(&FieldAt::new("issues", "row-1", "body"), 8)
+            .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+            .map(|page| page.entries)
             .expect("read imported effect"),
         vec![imported]
     );
@@ -2369,7 +2373,8 @@ fn a_rewound_candidate_copy_replays_over_the_repository_the_reset_left_standing(
     let source_effects = store
         .merge()
         .effect()
-        .list(&FieldAt::new("issues", "row-1", "body"), 8)
+        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+        .map(|page| page.entries)
         .expect("read source effects");
     assert_eq!(source_effects.len(), 1);
     let target = document_target('2', MergeFieldKind::Text);
@@ -2428,7 +2433,8 @@ fn a_rewound_candidate_copy_replays_over_the_repository_the_reset_left_standing(
     let copied = store
         .merge()
         .effect()
-        .list(&FieldAt::new("issues", "row-1", "body"), 8)
+        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+        .map(|page| page.entries)
         .expect("read replayed effects");
     store.migration().unbind().expect("unbind candidate");
     assert_eq!(copied, source_effects);
@@ -2488,7 +2494,8 @@ fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy()
     let source_effects = store
         .merge()
         .effect()
-        .list(&FieldAt::new("issues", "row-1", "body"), 8)
+        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+        .map(|page| page.entries)
         .expect("read source effects");
     assert_eq!(source_effects.len(), 1);
     let mut target = document_target('4', MergeFieldKind::Text);
@@ -2536,7 +2543,8 @@ fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy()
         store
             .merge()
             .effect()
-            .list(&FieldAt::new("issues", "row-1", "body"), 8)
+            .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+            .map(|page| page.entries)
             .expect("read migrated effects"),
         source_effects
     );
@@ -2564,7 +2572,8 @@ fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant
     let source_effects = store
         .merge()
         .effect()
-        .list(&FieldAt::new("issues", "row-1", "body"), 8)
+        .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+        .map(|page| page.entries)
         .expect("read source effects");
     assert_eq!(source_effects.len(), 1);
     let source_manifest = store
@@ -2627,7 +2636,8 @@ fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant
         store
             .merge()
             .effect()
-            .list(&FieldAt::new("issues", "row-1", "body"), 8)
+            .list_after(&FieldAt::new("issues", "row-1", "body"), 0, None, 8)
+            .map(|page| page.entries)
             .expect("read dormant effects"),
         source_effects
     );

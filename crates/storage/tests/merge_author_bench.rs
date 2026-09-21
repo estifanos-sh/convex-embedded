@@ -149,7 +149,7 @@ fn authoring_the_four_hundredth_group_costs_what_the_first_did() {
     store
         .merge()
         .change()
-        .list(&FieldAt::new("notes", "note-1", "body"), 64, None)
+        .list_tokenized(&FieldAt::new("notes", "note-1", "body"), 64, None)
         .expect("open a change baseline, as an editor binding does");
 
     let mut author_us = Vec::new();

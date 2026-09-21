@@ -470,6 +470,7 @@ pub(super) fn merge_effect_id_for_intent(
     ))
 }
 
+#[cfg(any(test, feature = "testkit"))]
 pub(super) fn direct_merge_effect_id(
     created_time: i64,
     at: &FieldAt<'_>,

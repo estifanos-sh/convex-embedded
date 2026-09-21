@@ -1,12 +1,13 @@
 use super::{scoped, subviews};
 use super::{FieldAt, Scope};
 use crate::store::{
-    direct_merge_effect_id, hex, merge_hydrated_field_key, merge_intent_needs_writer,
-    merge_publish_fault_inject, parse_json_row, read_json_path, MergeGroupDraft, MergeOp,
-    MergeOperation, Sha256, StorageError,
+    hex, merge_hydrated_field_key, merge_intent_needs_writer, merge_publish_fault_inject,
+    parse_json_row, read_json_path, MergeGroupDraft, MergeOp, MergeOperation, Sha256, StorageError,
 };
 use sha2::Digest;
 
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::codec::direct_merge_effect_id;
 #[cfg(any(test, feature = "testkit"))]
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::lineage::InsertProvenance;
@@ -125,6 +126,7 @@ impl Checkpoint<'_> {
 }
 
 impl Effect<'_> {
+    #[cfg(any(test, feature = "testkit"))]
     pub fn push(&self, effect: &crate::types::MergeEffectRecord) -> Result<(), StorageError> {
         self.scope.run(|txn| {
             txn.atomic(|| txn.merge_effect_append(effect))?;
@@ -145,15 +147,6 @@ impl Effect<'_> {
         self.scope.run(|txn| txn.merge_effect_read(at, effect_id))
     }
 
-    pub fn list(
-        &self,
-        at: &FieldAt<'_>,
-        limit: usize,
-    ) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
-        self.scope
-            .run(|txn| Ok(txn.merge_effect_page_read(at, 0, None, limit)?.entries))
-    }
-
     pub fn list_after(
         &self,
         at: &FieldAt<'_>,
@@ -167,18 +160,6 @@ impl Effect<'_> {
 }
 
 impl Change<'_> {
-    pub fn list(
-        &self,
-        at: &FieldAt<'_>,
-        limit: usize,
-        cursor: Option<&str>,
-    ) -> Result<crate::field::MergeChangePage, StorageError> {
-        self.scope.run(|txn| {
-            FieldAt::decode(at)?;
-            txn.atomic(|| txn.merge_change_page_read(at, limit, cursor))
-        })
-    }
-
     pub fn cursor(&self, at: &FieldAt<'_>) -> Result<String, StorageError> {
         self.scope.run(|txn| {
             FieldAt::decode(at)?;
@@ -236,6 +217,7 @@ impl Field<'_> {
 }
 
 impl Intent<'_> {
+    #[cfg(any(test, feature = "testkit"))]
     pub fn write(
         &self,
         at: &FieldAt<'_>,
