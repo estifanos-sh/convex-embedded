@@ -8,7 +8,7 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
  */
 import { makeFunctionReference } from "convex/server";
 
-import { initRuntime } from "../../src/browser/runtime";
+import { Worker } from "../../src/browser/runtime";
 
 const createDocument = makeFunctionReference<"mutation", Record<string, never>, { _id: string }>(
   "documents:write",
@@ -30,7 +30,7 @@ self.onmessage = (event: MessageEvent<{ storageId: string }>) => {
 async function run(storageId: string): Promise<WalResult> {
   const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const storagePath = `convex-embedded-${storageId}.db`;
-  const state = await initRuntime({
+  const state = await Worker.open({
     modules,
     setupSchema: storeSchema,
     storagePath,
@@ -53,7 +53,7 @@ async function run(storageId: string): Promise<WalResult> {
     state.opfs.closeAll();
   }
 
-  const reopened = await initRuntime({
+  const reopened = await Worker.open({
     modules,
     setupSchema: storeSchema,
     storagePath,

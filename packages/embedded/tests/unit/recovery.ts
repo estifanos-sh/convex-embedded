@@ -17,7 +17,9 @@ import type { Span } from "../../src/runtime/trace";
 import type { RemoteTick } from "../../src/storage/types";
 import { Leader, type LeaderRecoveryHooks } from "../../src/browser/coordinator/leader";
 import type { WorkerResponse } from "../../src/browser/protocol";
-import { createRemoteTransport, type WorkerState } from "../../src/browser/runtime";
+import type { Worker } from "../../src/browser/runtime";
+import { Transport } from "../../src/browser/transport";
+import { Upload } from "../../src/browser/upload";
 import { withScriptedSocketServer } from "../testkit/socket";
 import { forged } from "../testkit/value";
 import { createRecordingIngress, type RecordingIngress } from "../testkit/ingress";
@@ -70,16 +72,14 @@ function runShortTurns(recovery: StoreRecovery, timer: FakeTimer, turns: number[
   }
 }
 
-function recoveryWorkerState(runner: Partial<WorkerState["runner"]>): WorkerState {
+function recoveryWorker(runner: Partial<Worker["runner"]>): Worker {
   return withRemote({
-    opfs: { closeAll: () => undefined },
     runner,
-    stops: new Map(),
     store: { close: async () => undefined },
   });
 }
 
-function recoveryLeader(runtime: WorkerState): Leader {
+function recoveryLeader(runtime: Worker): Leader {
   return new Leader(
     runtime,
     { epoch: "leader", fence: "1" },
@@ -705,13 +705,7 @@ describe("remote transport connect lifecycle", () => {
   }
 
   function connectTransport(ingress: RecordingIngress) {
-    return createRemoteTransport(
-      30_000,
-      () => undefined,
-      ingress,
-      () => undefined,
-      async () => ({ storageId: "" }),
-    );
+    return new Transport(ingress, new Upload({ upload: async () => ({ storageId: "" }) }));
   }
 
   describe.each([
@@ -770,15 +764,13 @@ describe("stale-generation start continuation", () => {
     return { bump: () => (generation += 1), recovery };
   }
 
-  function remoteStartState(calls: string[], startGate: Promise<void>): WorkerState {
+  function remoteStartState(calls: string[], startGate: Promise<void>): Worker {
     const state = withRemote({
-      opfs: { closeAll: () => undefined },
       runner: {
         local: { configured: false },
         upload: async () => ({ storageId: "" }),
         changes: { subscribe: () => () => undefined },
       },
-      stops: new Map(),
       store: {
         binding: {
           remoteIngress: createRecordingIngress(),
@@ -811,7 +803,7 @@ describe("stale-generation start continuation", () => {
     const state = remoteStartState(calls, gate.promise);
     state.recovery = recovery;
 
-    const ready = state.remote.ensure(remoteOptions, false, () => undefined);
+    const ready = state.remote.ensure(remoteOptions, () => undefined);
     bump();
     gate.resolve();
     await ready;
@@ -825,9 +817,9 @@ describe("stale-generation start continuation", () => {
     const frames: ConnectionFrame[] = [];
     const gate = deferred<void>();
     const state = remoteStartState(calls, gate.promise);
-    state.page = workerPage({ frames });
+    state.page.current = workerPage({ frames });
 
-    const ready = state.remote.ensure(remoteOptions, false, () => undefined);
+    const ready = state.remote.ensure(remoteOptions, () => undefined);
     expect(state.remote.eventGeneration).toBe(1);
     await state.remote.close();
     expect(state.remote.eventGeneration).toBe(2);
@@ -848,7 +840,7 @@ describe("stale-generation start continuation", () => {
     const state = remoteStartState(calls, gate.promise);
     state.recovery = recovery;
 
-    const ready = state.remote.ensure(remoteOptions, false, () => undefined);
+    const ready = state.remote.ensure(remoteOptions, () => undefined);
     bump();
     gate.reject(new Error("wedged instance"));
     await ready;
@@ -864,9 +856,9 @@ describe("stale-generation start continuation", () => {
     const gate = deferred<void>();
     gate.promise.catch(() => undefined);
     const state = remoteStartState(calls, gate.promise);
-    state.page = workerPage({ frames, spans });
+    state.page.current = workerPage({ frames, spans });
 
-    const ready = state.remote.ensure(remoteOptions, false, () => undefined);
+    const ready = state.remote.ensure(remoteOptions, () => undefined);
     gate.reject(new Error("network unavailable"));
     await ready;
 
@@ -898,13 +890,13 @@ describe("stale-generation start continuation", () => {
       if (message.op === "auth") requests.push(message.authRequestId);
     };
 
-    const first = state.remote.ensure(options, false, post);
+    const first = state.remote.ensure(options, post);
     await Promise.resolve();
     expect(requests).toHaveLength(1);
     await state.remote.close();
     await first;
 
-    const second = state.remote.ensure(options, false, post);
+    const second = state.remote.ensure(options, post);
     await Promise.resolve();
     expect(requests).toHaveLength(2);
     expect(requests[1]).toBeGreaterThan(requests[0]!);
@@ -937,9 +929,9 @@ describe("dead-instance fast-fail", () => {
     onDeadInstance: () => undefined,
   };
 
-  function deadLeader(): { leader: Leader; runtime: WorkerState; ran: string[] } {
+  function deadLeader(): { leader: Leader; runtime: Worker; ran: string[] } {
     const ran: string[] = [];
-    const runtime = recoveryWorkerState({
+    const runtime = recoveryWorker({
       query: async () => {
         ran.push("query");
         return null;
@@ -958,7 +950,7 @@ describe("dead-instance fast-fail", () => {
 
   test("publishes a failed local frame before asking the page to dispose", async () => {
     const order: string[] = [];
-    const runtime = recoveryWorkerState({});
+    const runtime = recoveryWorker({});
     const leader = recoveryLeader(runtime);
     leader.attach({
       activeMutations: 0,

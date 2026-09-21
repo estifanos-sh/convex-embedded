@@ -445,7 +445,7 @@
   },
   "packages/embedded/tests/testkit/runtime.ts": {
     "asUnknown": 1,
-    "as": 2
+    "as": 1
   },
   "packages/embedded/tests/testkit/socket.ts": {
     "nonNull": 2,

@@ -15,7 +15,9 @@ import type { RuntimeIdentity, WorkerResponse } from "../../src/browser/protocol
 import { CoordinatorRuntime } from "../../src/browser/coordinator/runtime";
 import type { CoordinatorEnv } from "../../src/browser/coordinator/env";
 import { Leader } from "../../src/browser/coordinator/leader";
-import { createRemoteTransport, type WorkerState } from "../../src/browser/runtime";
+import type { Worker } from "../../src/browser/runtime";
+import { Transport } from "../../src/browser/transport";
+import { Upload } from "../../src/browser/upload";
 import { createRecordingIngress } from "../testkit/ingress";
 import { at, fields, first as one, forged, pluck } from "../testkit/value";
 import {
@@ -34,7 +36,7 @@ import {
   workerChannelName,
 } from "../../src/browser/coordinator/protocol";
 
-function testLeader(runtime: WorkerState, epoch = "leader", workerId = "owner"): Leader {
+function testLeader(runtime: Worker, epoch = "leader", workerId = "owner"): Leader {
   return new Leader(
     runtime,
     { epoch, fence: "1" },
@@ -194,7 +196,6 @@ describe("browser deployment coordination", () => {
     const mergeFieldHasPending = vi.fn(async () => false);
     const opened: unknown[] = [];
     const worker = withRemote({
-      opfs: { closeAll: () => undefined },
       runner: {
         local: { configured: false },
         changes: { subscribe: () => () => undefined },
@@ -205,7 +206,6 @@ describe("browser deployment coordination", () => {
           },
         },
       },
-      stops: new Map(),
       store: {
         close: async () => undefined,
         leader: { fence: { write: async () => String(++nextLeaderFence) } },
@@ -238,7 +238,6 @@ describe("browser deployment coordination", () => {
         opfs: { closeAll: () => closed.push("opfs") },
         pthreads: { terminateAll: () => closed.push("pthreads") },
         runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
-        stops: new Map(),
         store: {
           close: async () => closed.push("store"),
           leader: {
@@ -266,20 +265,15 @@ describe("browser deployment coordination", () => {
       const responses: WorkerResponse[] = [];
       const ingress = createRecordingIngress();
       const closed: string[] = [];
-      const transport = createRemoteTransport(
-        30_000,
-        () => undefined,
+      const transport = new Transport(
         ingress,
-        () => undefined,
-        async () => ({ storageId: "" }),
+        new Upload({ upload: async () => ({ storageId: "" }) }),
       );
       const runtime = ownerCoordinatorRuntime(responses, async () => {
         transport.armWake({ delayMs: 10 });
         return withRemote(
           {
-            opfs: { closeAll: () => undefined },
             runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
-            stops: new Map(),
             store: {
               close: async () => closed.push("store"),
               remote: {
@@ -308,18 +302,13 @@ describe("browser deployment coordination", () => {
     vi.useFakeTimers();
     try {
       const ingress = createRecordingIngress();
-      const transport = createRemoteTransport(
-        30_000,
-        () => undefined,
+      const transport = new Transport(
         ingress,
-        () => undefined,
-        async () => ({ storageId: "" }),
+        new Upload({ upload: async () => ({ storageId: "" }) }),
       );
       const runtime = withRemote(
         {
-          opfs: { closeAll: () => undefined },
           runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
-          stops: new Map(),
           store: {
             close: async () => undefined,
             remote: {
@@ -380,7 +369,6 @@ describe("browser deployment coordination", () => {
     let resets = 0;
     const runtime = withRemote(
       {
-        opfs: { closeAll: () => undefined },
         runner: {
           local: { configured: false },
           remote: {
@@ -389,7 +377,6 @@ describe("browser deployment coordination", () => {
           },
           changes: { subscribe: () => () => undefined },
         },
-        stops: new Map(),
         store: { close: async () => undefined, remote: { close: async () => undefined } },
       },
       {
@@ -426,7 +413,6 @@ describe("browser deployment coordination", () => {
     let scopeAtStop: boolean | undefined;
     let stopped: (() => void) | undefined;
     const runtime = withRemote({
-      opfs: { closeAll: () => undefined },
       runner: {
         local: { configured: false },
         watch: (
@@ -444,7 +430,6 @@ describe("browser deployment coordination", () => {
         remote: { scope: { write: async () => undefined } },
         changes: { subscribe: () => () => undefined },
       },
-      stops: new Map(),
       store: { close: async () => undefined },
     });
     const leader = testLeader(runtime);
@@ -1019,13 +1004,11 @@ describe("browser deployment coordination", () => {
       continueCursor: "",
     }));
     const runtime = withRemote({
-      opfs: { closeAll: () => undefined },
       runner: {
         local: { configured: false },
         changes: { subscribe: () => () => undefined },
         merge: { change: { list: mergeChangeList } },
       },
-      stops: new Map(),
       store: { close: async () => undefined },
     });
     const leader = testLeader(runtime);
@@ -1076,7 +1059,6 @@ describe("browser deployment coordination", () => {
       };
     });
     const runtime = withRemote({
-      opfs: { closeAll: () => undefined },
       runner: {
         local: { configured: false },
         changes: { subscribe: () => () => undefined },
@@ -1087,7 +1069,6 @@ describe("browser deployment coordination", () => {
           },
         },
       },
-      stops: new Map(),
       store: { close: async () => undefined },
     });
     const leader = testLeader(runtime);
@@ -1119,7 +1100,7 @@ function coordinator(
     channels: ChannelBus;
     closeSelf?: () => void;
     locks: LockQueue;
-    openRuntime: () => Promise<WorkerState>;
+    openRuntime: () => Promise<Worker>;
     remote?: boolean;
   },
 ) {
@@ -1167,17 +1148,14 @@ function testRuntime(
   query: () => Promise<unknown>,
   route: () => Promise<unknown> = query,
   closeReady: Promise<void> = Promise.resolve(),
-): WorkerState {
+): Worker {
   return withRemote({
-    closed: false,
-    opfs: { closeAll: () => undefined },
     runner: {
       local: { configured: false },
       query,
       route,
       changes: { subscribe: () => () => undefined },
     },
-    stops: new Map(),
     store: {
       close: async () => {
         await closeReady;
@@ -1308,12 +1286,9 @@ class LockQueue implements LockManagerLike {
   }
 }
 
-function pendingRemoteRuntime(): WorkerState {
+function pendingRemoteRuntime(): Worker {
   return withRemote({
-    opfs: { closeAll: () => undefined },
-    remoteReady: new Promise<void>(() => undefined),
     runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
-    stops: new Map(),
     store: {
       close: async () => undefined,
       leader: { fence: { write: async () => String(++nextLeaderFence) } },
@@ -1322,10 +1297,8 @@ function pendingRemoteRuntime(): WorkerState {
   });
 }
 
-function remoteRuntime(order?: string[]): WorkerState {
+function remoteRuntime(order?: string[]): Worker {
   const state = withRemote({
-    closed: false,
-    opfs: { closeAll: () => undefined },
     runner: {
       local: { configured: false },
       route: async () => undefined,
@@ -1333,7 +1306,6 @@ function remoteRuntime(order?: string[]): WorkerState {
       remote: { scope: { write: async () => undefined } },
       changes: { subscribe: () => () => undefined },
     },
-    stops: new Map(),
     store: {
       close: async () => undefined,
       leader: { fence: { write: async () => String(++nextLeaderFence) } },

@@ -16,7 +16,7 @@ import {
 import { checkObject } from "../../runtime/codec";
 import type { RunnerPath, StopOnUpdate, WatchUpdateInfo } from "../../runtime/runner";
 import { failed } from "../../runtime/connection";
-import type { WorkerState } from "../runtime";
+import type { Worker } from "../runtime";
 import { Followers } from "./followers";
 import type { PeerMessage } from "./protocol";
 import { BrowserCoordinationContractId, PeerOp, requestAck } from "./protocol";
@@ -98,7 +98,7 @@ export class Leader {
   private remoteIdleStop: Promise<void> | undefined;
 
   constructor(
-    readonly runtime: WorkerState,
+    readonly runtime: Worker,
     term: LeaderTerm,
     address: LeaderAddress,
   ) {
@@ -115,7 +115,7 @@ export class Leader {
         runtime.recovery?.onStoreChange(runtime.store.wal.checkpointDue());
       }
     });
-    runtime.page = {
+    runtime.page.current = {
       frame: (frame) => this.frame(frame),
       observed: () => {
         for (const runner of this.runners.values()) if (runner.observed) return true;
@@ -205,7 +205,7 @@ export class Leader {
       emitRemoteError: (error) => this.runtime.remote.error(error),
       closeRemoteSocket: () => hooks.closeRemoteSocket(),
       deadInstance: (error) => {
-        this.runtime.abandoned = true;
+        this.runtime.abandon();
         this.deadError = error;
         this.frame(failed(error));
         for (const mutation of this.mutations.values()) mutation.reject(error);
@@ -244,7 +244,7 @@ export class Leader {
   // A remote stopped for idleness finishes stopping before a new runner starts it again.
   ensureRemote(remote: RemoteInit, post: (response: WorkerResponse) => void): void {
     void (this.remoteIdleStop ?? Promise.resolve())
-      .then(() => this.runtime.remote.ensure(remote, false, post))
+      .then(() => this.runtime.remote.ensure(remote, post))
       .catch(() => undefined);
   }
 
@@ -266,20 +266,10 @@ export class Leader {
 
   private async shutdown(): Promise<void> {
     this.eventStop();
-    this.runtime.closed = true;
-    this.runtime.recovery?.dispose();
-    await this.runtime.remote.close(!this.runtime.abandoned);
     for (const watch of this.watches.values()) watch.stop();
     this.watches.clear();
     this.followers.close();
-    for (const stop of this.runtime.stops.values()) stop();
-    this.runtime.stops.clear();
-    try {
-      if (!this.runtime.abandoned) await this.runtime.store.close();
-    } finally {
-      this.runtime.pthreads?.terminateAll();
-      this.runtime.opfs.closeAll();
-    }
+    await this.runtime.close();
   }
 
   /**
@@ -301,7 +291,7 @@ export class Leader {
     try {
       return await walk(this.runtime.runner, path, args);
     } catch (error) {
-      if (path === "remote.identity.read") await this.runtime.remote.reset?.();
+      if (path === "remote.identity.read") await this.runtime.remote.reset();
       throw error;
     }
   }

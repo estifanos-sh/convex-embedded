@@ -1,7 +1,8 @@
 import { withRemote, workerPage } from "../testkit/runtime";
 import { describe, expect, test } from "vitest";
 
-import type { WorkerState, WorkerRemote } from "../../src/browser/runtime";
+import type { WorkerRemote } from "../../src/browser/remote";
+import type { Worker } from "../../src/browser/runtime";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import type { RemoteTick } from "../../src/storage/types";
@@ -43,14 +44,15 @@ function remoteTick(overrides: Partial<RemoteTick>): RemoteTick {
 function offlineWorker(
   record: { frames: ConnectionFrame[]; spans: Span[] },
   socket: WorkerRemote["socket"],
-): WorkerState {
-  const state = withRemote({
-    page: workerPage(record),
-    runner: { local: { configured: false }, invalidate: () => undefined, rerun: () => undefined },
-    store: { remote: {} },
-  });
-  state.remote = Object.assign(state.remote, { networkOnline: false, socket });
-  return state;
+): Worker {
+  return withRemote(
+    {
+      page: workerPage(record),
+      runner: { local: { configured: false }, invalidate: () => undefined, rerun: () => undefined },
+      store: { remote: {} },
+    },
+    { networkOnline: false, socket },
+  );
 }
 
 function recorder(): { frames: ConnectionFrame[]; spans: Span[] } {

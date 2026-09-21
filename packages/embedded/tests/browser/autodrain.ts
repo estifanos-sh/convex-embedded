@@ -1,7 +1,8 @@
 import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 import { makeFunctionReference } from "convex/server";
 
-import { initRuntime, transferRemoteUpload, type WorkerState } from "../../src/browser/runtime";
+import { Worker } from "../../src/browser/runtime";
+import { Upload } from "../../src/browser/upload";
 import type { RemoteTransportHost } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
@@ -23,7 +24,7 @@ self.onmessage = (event: MessageEvent<{ storageId: string }>) => {
 
 async function run(storageId: string): Promise<AutoDrainResult> {
   const { modules, storeSchema, wasm } = await loadWorkerFixture();
-  const state = await initRuntime({
+  const state = await Worker.open({
     modules,
     setupSchema: storeSchema,
     storagePath: `convex-embedded-${storageId}.db`,
@@ -87,7 +88,7 @@ async function run(storageId: string): Promise<AutoDrainResult> {
 }
 
 function createLoopbackTransport(
-  state: WorkerState,
+  state: Worker,
   onUpload: () => void,
 ): RemoteTransportHost & {
   upload(args: {
@@ -219,11 +220,7 @@ function createLoopbackTransport(
           status: 200,
         });
       };
-      return transferRemoteUpload(
-        { bytes, contentType, uploadUrl },
-        (url, blob) => state.runner.upload(url, blob),
-        fetchMock,
-      );
+      return new Upload(state.runner, fetchMock).push({ bytes, contentType, uploadUrl });
     },
   };
 }

@@ -6,16 +6,24 @@ import {
   type EmbeddedClientOptions,
   type EmbeddedRuntimeStart,
 } from "../../src/runtime/client";
-import {
-  WorkerRemote,
-  workerTrace,
-  type WorkerPage,
-  type WorkerState,
-} from "../../src/browser/runtime";
+import { Worker } from "../../src/browser/runtime";
+import type { PthreadRegistry } from "../../src/browser/artifact";
+import { Debug } from "../../src/browser/debug";
+import { OpfsDirectory } from "../../src/browser/opfs";
+import { Page, type WorkerPage } from "../../src/browser/page";
+import type { WorkerRemote } from "../../src/browser/remote";
+import type { StoreRecovery } from "../../src/browser/recovery";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Runner } from "../../src/runtime/runner";
 import { Trace, type Span } from "../../src/runtime/trace";
 import type { RemoteSurface, RemoteTick } from "../../src/storage/types";
+import {
+  opfs as fakeOpfs,
+  pthreads as fakePthreads,
+  runner as fakeRunner,
+  store as fakeStore,
+  type Sketch,
+} from "./fake";
 
 import { getTimerTime } from "../../src/lib/time";
 
@@ -153,13 +161,34 @@ export async function waitUntil<T>(
   return value;
 }
 
-/** A worker state double with its remote attached, the way `initRuntime` builds one. */
-export function withRemote(state: object, remote: Partial<WorkerRemote> = {}): WorkerState {
-  const built = state as WorkerState;
-  built.trace ??= workerTrace(() => built.page);
-  if (built.runner !== undefined) built.runner = { ...built.runner, trace: built.trace };
-  built.remote = Object.assign(new WorkerRemote(built), remote);
-  return built;
+/** The members a worker double draws; the runner and store are sketched loosely, like a fake. */
+export interface WorkerSketch {
+  opfs?: Sketch<OpfsDirectory>;
+  page?: WorkerPage;
+  pthreads?: Sketch<PthreadRegistry>;
+  recovery?: StoreRecovery;
+  runner?: object;
+  store?: object;
+  term?: Worker["term"];
+}
+
+/** A worker over sketched collaborators, its runner tracing into the worker trace as `open` wires it. */
+export function withRemote(sketch: WorkerSketch = {}, remote: Partial<WorkerRemote> = {}): Worker {
+  const page = new Page(sketch.page);
+  const trace = new Trace("worker", page);
+  const worker = new Worker(
+    trace,
+    page,
+    new Debug(),
+    sketch.opfs === undefined ? new OpfsDirectory() : fakeOpfs(sketch.opfs),
+    fakeRunner({ ...sketch.runner, trace }),
+    fakeStore({ ...sketch.store }),
+    sketch.pthreads === undefined ? undefined : fakePthreads(sketch.pthreads),
+  );
+  worker.recovery = sketch.recovery;
+  worker.term = sketch.term;
+  Object.assign(worker.remote, remote);
+  return worker;
 }
 
 /** A closed `store.commit` span naming `tables`, as the worker trace publishes one. */

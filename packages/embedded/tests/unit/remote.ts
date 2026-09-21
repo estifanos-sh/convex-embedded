@@ -2,7 +2,9 @@ import { commitSpan, withRemote, workerPage } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
 import { Change } from "../../src/runtime/change";
-import { createRemoteTransport, type WorkerState } from "../../src/browser/runtime";
+import type { Worker } from "../../src/browser/runtime";
+import { Transport } from "../../src/browser/transport";
+import { Upload } from "../../src/browser/upload";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Commit } from "../../src/runtime/change";
 import type { Runner } from "../../src/runtime/runner";
@@ -19,7 +21,6 @@ import {
   recovery,
   remote as fakeRemote,
   runner as fakeRunner,
-  store as fakeStore,
   transport as fakeTransport,
 } from "../testkit/fake";
 
@@ -84,18 +85,20 @@ function workerState(
     connected?: boolean;
     eventGeneration?: number;
     networkOnline?: boolean;
+    runner?: object;
+    store?: object;
   } = {},
-): WorkerState {
+): Worker {
   return withRemote(
     {
       page: workerPage(overrides),
-      runner: {
+      runner: overrides.runner ?? {
         local: { configured: false },
         invalidate: () => undefined,
         rerun: () => undefined,
         changes: { subscribe: () => () => undefined },
       },
-      store: {
+      store: overrides.store ?? {
         remote: {
           close: async () => undefined,
           start: async () => undefined,
@@ -140,7 +143,7 @@ function recoveryDouble(record: {
  * A transport wired to a recording ingress, plus a signal for the moment it gives up on its
  * connection.
  *
- * `disconnected` is the transport's own `onConnectionChange` edge, which is the one deterministic
+ * `disconnected` is the transport's own `connected(false)` edge, which is the one deterministic
  * point at which a refused frame has landed and the socket has been torn down for it.
  */
 function createTestTransport(ingress: RecordingIngress) {
@@ -148,16 +151,13 @@ function createTestTransport(ingress: RecordingIngress) {
   const disconnected = new Promise<void>((resolve) => {
     announce = resolve;
   });
-  const transport = createRemoteTransport(
-    30_000,
-    () => undefined,
+  const transport = new Transport(
     ingress,
-    () => undefined,
-    async () => ({ storageId: "" }),
-    () => undefined,
-    () => undefined,
-    (connected: boolean) => {
-      if (!connected) announce?.();
+    new Upload({ upload: async () => ({ storageId: "" }) }),
+    {
+      connected: (connected) => {
+        if (!connected) announce?.();
+      },
     },
   );
   return Object.assign(transport, { disconnected });
@@ -367,7 +367,7 @@ describe("remote transport over a real websocket", () => {
   test("clears wake ownership before invoking ingress wake", () => {
     vi.useFakeTimers();
     try {
-      let transport: ReturnType<typeof createRemoteTransport>;
+      let transport: Transport;
       let wakes = 0;
       const baseIngress = createRecordingIngress();
       const ingress: RecordingIngress = {
@@ -657,11 +657,13 @@ describe("the resident actor's observer", () => {
 
   test("a superseded incarnation's tick reaches neither the projection nor the event stream", () => {
     const invalidated: string[][] = [];
-    const state = workerState({ eventGeneration: 3 });
-    state.runner = fakeRunner({
-      invalidate: (tables: string[]) => invalidated.push(tables),
-      rerun: () => undefined,
-      changes: { subscribe: () => () => undefined },
+    const state = workerState({
+      eventGeneration: 3,
+      runner: {
+        invalidate: (tables: string[]) => invalidated.push(tables),
+        rerun: () => undefined,
+        changes: { subscribe: () => () => undefined },
+      },
     });
 
     state.remote.observe(tick({ changedTables: ["documents"] }), 2);
@@ -1036,7 +1038,7 @@ describe("the browser loop over the shared remote schedule", () => {
     });
     state.remote.transport = fakeTransport({ close: async () => void (closes += 1) });
 
-    const stop = state.remote.loop(() => undefined, 7);
+    const stop = state.remote.loop(7);
     await Promise.resolve();
     state.remote.network.write(false);
     state.remote.network.write(true);
@@ -1189,8 +1191,7 @@ describe("the browser loop over the shared remote schedule", () => {
       },
       scope: { write: async (_scope: { subscriptions: unknown[] }) => undefined },
     };
-    const state = workerState({});
-    state.store = fakeStore({ remote });
+    const state = workerState({ store: { remote } });
 
     const stop = state.remote.loop();
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -1216,19 +1217,19 @@ describe("the browser loop over the shared remote schedule", () => {
         pulls += 1;
         return tick({ pullAttempted: 0 });
       },
-    });
-    state.runner = fakeRunner({
-      invalidate: () => undefined,
-      remote: {
-        wake: {
-          subscribe: (listener: () => void) => {
-            emitRemoteWake = listener;
-            return () => (emitRemoteWake = undefined);
+      runner: {
+        invalidate: () => undefined,
+        remote: {
+          wake: {
+            subscribe: (listener: () => void) => {
+              emitRemoteWake = listener;
+              return () => (emitRemoteWake = undefined);
+            },
           },
         },
+        rerun: () => undefined,
+        changes: { subscribe: () => () => undefined },
       },
-      rerun: () => undefined,
-      changes: { subscribe: () => () => undefined },
     });
 
     const stop = state.remote.loop();
@@ -1254,8 +1255,8 @@ describe("the browser loop over the shared remote schedule", () => {
     const state = workerState({
       frames,
       pull: async () => tick({ connected: true, pullAttempted: 0 }),
+      runner: { invalidate: () => undefined, rerun: () => undefined },
     });
-    state.runner = fakeRunner({ invalidate: () => undefined, rerun: () => undefined });
 
     const stop = state.remote.loop();
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -1285,14 +1286,14 @@ describe("the browser loop over the shared remote schedule", () => {
         if (pulls === 1) await inFlight;
         return tick({ connected: true, pullAttempted: 0 });
       },
-    });
-    state.runner = fakeRunner({
-      invalidate: () => undefined,
-      rerun: () => undefined,
-      changes: {
-        subscribe: (listener: (commit: Commit) => void) => {
-          listeners.push(listener);
-          return () => undefined;
+      runner: {
+        invalidate: () => undefined,
+        rerun: () => undefined,
+        changes: {
+          subscribe: (listener: (commit: Commit) => void) => {
+            listeners.push(listener);
+            return () => undefined;
+          },
         },
       },
     });
@@ -1328,8 +1329,8 @@ describe("the browser loop over the shared remote schedule", () => {
           "remote deployment mismatch: embedded:pull failed: Embedded protocol 5 is not supported.",
         );
       },
+      runner: { invalidate: () => undefined, rerun: () => undefined },
     });
-    state.runner = fakeRunner({ invalidate: () => undefined, rerun: () => undefined });
     const stops: string[] = [];
     const { trace } = state;
     const subscribe = trace.subscribe.bind(trace);
@@ -1397,12 +1398,8 @@ const RESTART_REMOTE = {
 };
 
 /** A worker state the real start path can run against, so each incarnation opens its own transport. */
-function restartableState(
-  ingress: RecordingIngress,
-  starts: RemoteStartOptions[] = [],
-): WorkerState {
+function restartableState(ingress: RecordingIngress, starts: RemoteStartOptions[] = []): Worker {
   return withRemote({
-    emit: () => undefined,
     runner: {
       local: { configured: false },
       upload: async () => ({ storageId: "" }),
@@ -1464,7 +1461,7 @@ test("startup teardown cancels a wake armed during remote close", async () => {
       state.remote.transport?.armWake({ delayMs: 10 });
     };
 
-    await state.remote.ensure(RESTART_REMOTE, false, () => undefined);
+    await state.remote.ensure(RESTART_REMOTE, () => undefined);
     vi.advanceTimersByTime(10);
     expect(ingress.signals).toEqual([]);
 
@@ -1482,13 +1479,13 @@ test("a stopped connection cannot break the socket the next incarnation opens", 
   const state = restartableState(ingress, starts);
   const closes = () => ingress.signals.filter((signal) => signal.kind === "closed").length;
 
-  await state.remote.ensure(RESTART_REMOTE, false, () => undefined);
+  await state.remote.ensure(RESTART_REMOTE, () => undefined);
   expect(starts[0]).toMatchObject({ convexClientHeader: "convex-embedded-test" });
   expect(starts[0]).not.toHaveProperty("clientId");
   state.remote.network.write(false);
   state.remote.connection.write(true, state.remote.eventGeneration ?? 0);
   await state.remote.close();
-  await state.remote.ensure(RESTART_REMOTE, false, () => undefined);
+  await state.remote.ensure(RESTART_REMOTE, () => undefined);
   const opened = closes();
 
   state.remote.network.write(true);

@@ -1,6 +1,5 @@
 import { assertSameRuntimeIdentity, RuntimeIdentityMismatchError } from "../identity";
 import { serializeError, type WorkerResponse } from "../protocol";
-import { remoteConfigKey } from "../remote";
 import type { Leader } from "./leader";
 import type { BroadcastChannelLike, PeerMessage } from "./protocol";
 import {
@@ -110,14 +109,12 @@ export class Followers {
     }
     const remote = message.remote;
     if (remote !== undefined) {
-      const key = remoteConfigKey(remote);
-      if (leader.runtime.remote.key !== undefined && leader.runtime.remote.key !== key) {
+      if (!leader.runtime.remote.adopt(remote)) {
         throw new AttachRejection(
           RejectCode.RemoteMismatch,
           "ConvexEmbeddedClient cannot attach to an existing browser runtime with a different remote configuration.",
         );
       }
-      leader.runtime.remote.key ??= key;
     }
     const key = localRunnerKey(message.workerId, message.runnerId);
     const existingFollower = this.handles.get(message.workerId);

@@ -17,7 +17,9 @@ import { makeFunctionReference } from "convex/server";
 
 import type { Span } from "../../src/runtime/trace";
 import { OpfsDirectory, registerTursoFiles } from "../../src/browser/opfs";
-import { initRuntime, openStoreInstance, type WorkerState } from "../../src/browser/runtime";
+import { Debug } from "../../src/browser/debug";
+import { StoreInstance } from "../../src/browser/instance";
+import { Worker } from "../../src/browser/runtime";
 import type { StoreSchema } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 
@@ -141,7 +143,7 @@ self.onmessage = (
 async function order(request: OrderRequest): Promise<Record<string, string[]>> {
   const { wasm } = await loadWorkerFixture();
   const opfs = new OpfsDirectory();
-  const opened = await openStoreInstance(opfs, {
+  const opened = await StoreInstance.open(opfs, {
     storagePath: storagePath(request.storageId),
     wasm,
   });
@@ -261,7 +263,7 @@ function storagePath(storageId: string): string {
 async function seed(request: SeedRequest): Promise<SeedResult> {
   const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const path = storagePath(request.storageId);
-  const state = await initRuntime({
+  const state = await Worker.open({
     modules,
     setupSchema: storeSchema,
     storagePath: path,
@@ -294,7 +296,7 @@ async function boot(request: BootRequest): Promise<BootResult> {
   let open: Span | undefined;
   const starts = new Map<string, number>();
   const openSetupStartedAt = getTimerTime();
-  const state = await initRuntime({
+  const state = await Worker.open({
     modules,
     page: {
       frame: () => undefined,
@@ -305,7 +307,7 @@ async function boot(request: BootRequest): Promise<BootResult> {
       },
     },
     storageWaitNoticeMs: request.storageWaitNoticeMs,
-    onDebug: (phase: string, detail?: unknown) => {
+    debug: new Debug(({ phase, detail }) => {
       const at = getTimerTime();
       if (phase.endsWith(":start")) {
         starts.set(phase.slice(0, -":start".length), at);
@@ -320,7 +322,7 @@ async function boot(request: BootRequest): Promise<BootResult> {
         const detailRecord = (detail ?? {}) as { attempt?: number; waitedMs?: number };
         acquired[`${phase}:${detailRecord.attempt ?? 0}`] = detailRecord.waitedMs ?? 0;
       }
-    },
+    }),
     setupSchema: storeSchema,
     storagePath: path,
     storeSchema,
@@ -345,7 +347,7 @@ async function boot(request: BootRequest): Promise<BootResult> {
 async function wound(request: WoundRequest): Promise<never> {
   const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const path = storagePath(request.storageId);
-  const state = await initRuntime({
+  const state = await Worker.open({
     modules,
     setupSchema: storeSchema,
     storagePath: path,
@@ -366,11 +368,11 @@ async function woundStage(request: WoundStageRequest): Promise<never> {
   const announce = () => {
     self.postMessage({ ok: true, result: { stage: request.stage, wounding: true } });
   };
-  const state = await initRuntime({
+  const state = await Worker.open({
     modules,
-    onDebug: (phase) => {
+    debug: new Debug(({ phase }) => {
       if (request.stage === "open" && phase === "worker:store:open:start") announce();
-    },
+    }),
     setupSchema: storeSchema,
     storagePath: path,
     storeSchema,
@@ -394,7 +396,7 @@ async function woundStage(request: WoundStageRequest): Promise<never> {
   throw new Error("unreachable");
 }
 
-async function writeSeedRow(state: WorkerState, index: number): Promise<void> {
+async function writeSeedRow(state: Worker, index: number): Promise<void> {
   await state.runner.mutation(createDocument, seedFields(index));
 }
 

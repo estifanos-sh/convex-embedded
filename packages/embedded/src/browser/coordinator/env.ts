@@ -1,4 +1,4 @@
-import type { WorkerState } from "../runtime";
+import type { Worker } from "../runtime";
 import type { InitRequest, WorkerResponse } from "../protocol";
 import type { BroadcastChannelLike, LockManagerLike, Timer } from "./protocol";
 import type { CoordinatorTimeouts } from "./state";
@@ -11,7 +11,7 @@ export interface CoordinatorEnv {
   clearTimer(timer: Timer): void;
   closeSelf(): void;
   locks: LockManagerLike;
-  openRuntime(request: InitRequest, post: (response: WorkerResponse) => void): Promise<WorkerState>;
+  openRuntime(request: InitRequest, post: (response: WorkerResponse) => void): Promise<Worker>;
   postLocal(response: WorkerResponse): void;
   randomId(prefix: string): string;
   setTimer(callback: () => void, ms: number): Timer;

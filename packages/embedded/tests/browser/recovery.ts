@@ -14,7 +14,7 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
  */
 import { makeFunctionReference } from "convex/server";
 
-import { initRuntime } from "../../src/browser/runtime";
+import { Worker } from "../../src/browser/runtime";
 import { StoreRecovery, type RecoveryHost } from "../../src/browser/recovery";
 
 const createDocument = makeFunctionReference<
@@ -45,7 +45,7 @@ self.onmessage = (event: MessageEvent<RecoverRequest>) => {
 async function recover(request: RecoverRequest): Promise<RecoverResult> {
   const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const path = `convex-embedded-${request.storageId}.db`;
-  const state = await initRuntime({
+  const state = await Worker.open({
     modules,
     setupSchema: storeSchema,
     storagePath: path,

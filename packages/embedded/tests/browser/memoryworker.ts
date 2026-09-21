@@ -1,7 +1,7 @@
 import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 /** Dedicated worker for release-WASM linear-memory measurements. */
 import type { WasmSource } from "../../src/browser/artifact";
-import { initRuntime, type WorkerState } from "../../src/browser/runtime";
+import { Worker } from "../../src/browser/runtime";
 import type { StoreSchema } from "../../src/storage/types";
 import { localIdForIndex } from "../testkit/id";
 import { identityRowPartitions } from "../testkit/stress";
@@ -99,11 +99,7 @@ async function measureCandidate(request: CandidateRequest): Promise<{
   }
 }
 
-async function writeCandidateRows(
-  state: WorkerState,
-  rows: number,
-  sample: () => void,
-): Promise<void> {
+async function writeCandidateRows(state: Worker, rows: number, sample: () => void): Promise<void> {
   for (const { identity, from, to } of identityRowPartitions(rows)) {
     await state.store.identity?.write(identity);
     for (let start = from; start < to; start += 1_000) {
@@ -156,7 +152,7 @@ function candidateTargetSchema(storeSchema: StoreSchema): StoreSchema {
   };
 }
 
-async function candidateRows(state: WorkerState, rows: number): Promise<number> {
+async function candidateRows(state: Worker, rows: number): Promise<number> {
   let total = 0;
   for (const { identity, from, to } of identityRowPartitions(rows)) {
     await state.store.identity?.write(identity);
@@ -191,7 +187,7 @@ async function measure(request: MemoryRequest): Promise<{
   settledKiB: number;
 }> {
   const capture = installMemoryCapture();
-  let state: WorkerState | undefined;
+  let state: Worker | undefined;
   try {
     const jsHeapBeforeKiB = readJsHeapKiB();
     state = await open(request.storageId);
@@ -225,7 +221,7 @@ async function measure(request: MemoryRequest): Promise<{
   }
 }
 
-async function open(storageId: string): Promise<WorkerState> {
+async function open(storageId: string): Promise<Worker> {
   const { modules, storeSchema, wasm } = await loadWorkerFixture();
   return await openWithSchema(storageId, storeSchema, modules, wasm);
 }
@@ -235,8 +231,8 @@ async function openWithSchema(
   storeSchema: StoreSchema,
   modules: Awaited<typeof import("virtual:convex-embedded")>["modules"],
   wasm: WasmSource,
-): Promise<WorkerState> {
-  return await initRuntime({
+): Promise<Worker> {
+  return await Worker.open({
     modules,
     setupSchema: storeSchema,
     storagePath: `convex-embedded-${storageId}.db`,
@@ -245,14 +241,14 @@ async function openWithSchema(
   });
 }
 
-async function close(state: WorkerState): Promise<void> {
+async function close(state: Worker): Promise<void> {
   await state.store.wal.write();
   await state.store.close();
   state.opfs.closeAll();
 }
 
 async function writeRows(
-  state: WorkerState,
+  state: Worker,
   rows: number,
   sample: () => void = () => undefined,
 ): Promise<void> {

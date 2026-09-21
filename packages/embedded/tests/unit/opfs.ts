@@ -6,7 +6,7 @@ import {
   resetBrowserTursoFiles,
   resetTursoFiles,
 } from "../../src/browser/opfs";
-import { storageFault } from "../../src/browser/runtime";
+import { storageFault } from "../../src/browser/instance";
 
 describe("OPFS ownership", () => {
   test("falls back only for unavailable storage, never live-owner contention", () => {
