@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::sync::MutexGuard;
 
-use super::core::MutableKey;
+use super::Guarded;
 use super::{Driver, EmbeddedStore, StorageError};
 
 /// The store's operation lock, held. Everything that reads or writes the driver is a method on
@@ -11,7 +11,7 @@ use super::{Driver, EmbeddedStore, StorageError};
 pub struct Txn<'a> {
     store: &'a EmbeddedStore,
     pub(super) driver: &'a Driver,
-    pub(super) identity_key: &'a MutableKey,
+    pub(super) identity_key: &'a Guarded<String>,
     _guard: MutexGuard<'a, ()>,
     pub(super) depth: Cell<u32>,
 }

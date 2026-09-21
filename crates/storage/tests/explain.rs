@@ -60,7 +60,7 @@ fn db_path(tag: &str) -> std::path::PathBuf {
 }
 
 fn seeded(path: &std::path::Path, rows: usize) -> EmbeddedStore {
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let doc_writes: Vec<DocWrite> = (0..rows)
         .map(|i| DocWrite {
@@ -72,6 +72,7 @@ fn seeded(path: &std::path::Path, rows: usize) -> EmbeddedStore {
         })
         .collect();
     store
+        .doc()
         .commit(
             WriteBatch {
                 merge_ops: Vec::new(),
@@ -259,7 +260,7 @@ fn count_plans_stay_index_backed() {
 /// `INDEXED BY` hint forces the choice regardless — so an empty store exercises the exact plan that
 /// ships.
 fn setup_only(path: &std::path::Path) -> EmbeddedStore {
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
 }
@@ -415,7 +416,7 @@ fn open_watermark_reads_keep_their_planned_shape() {
 /// Seeds `terminal` finished jobs plus one pending and one running job, the shape a long-lived
 /// store reaches: the actionable set stays tiny while finished rows accumulate without bound.
 fn seeded_schedules(path: &std::path::Path, terminal: usize) -> EmbeddedStore {
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let mut schedules: Vec<ScheduledJob> = (0..terminal)
         .map(|i| ScheduledJob {
@@ -457,6 +458,7 @@ fn seeded_schedules(path: &std::path::Path, terminal: usize) -> EmbeddedStore {
     });
     for chunk in schedules.chunks(2_000) {
         store
+            .doc()
             .commit(
                 WriteBatch {
                     schedules: chunk.to_vec(),

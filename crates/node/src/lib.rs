@@ -100,6 +100,7 @@ impl Store {
         let options = JsCommitOptions::decode(options)?;
         self.lane.run(env, move |store| {
             store
+                .doc()
                 .commit(batch, &options)
                 .map(|result| JsCommitResult::encode(result, include_changes))
         })
@@ -107,7 +108,7 @@ impl Store {
 
     #[napi]
     pub fn clear(&self, env: Env) -> napi::Result<Reply<()>> {
-        self.lane.run(env, EmbeddedStore::clear)
+        self.lane.run(env, |store| store.identity().clear())
     }
 
     #[napi]
@@ -316,12 +317,8 @@ impl Store {
     ) -> napi::Result<Store> {
         let selector_key = selector_key.unwrap_or_default();
         let default_identity_key = default_identity_key.unwrap_or_else(|| selector_key.clone());
-        let store = EmbeddedStore::open_with_cached_identity_key(
-            &path,
-            &selector_key,
-            &default_identity_key,
-        )
-        .map_err(crate::lane::storage_error)?;
+        let store = EmbeddedStore::open(&path, &selector_key, &default_identity_key)
+            .map_err(crate::lane::storage_error)?;
         Ok(Store {
             lane: Lane::new(Inner {
                 store: Arc::new(store),
@@ -364,11 +361,7 @@ async fn open_inner(
     let thread = std::thread::Builder::new()
         .name("convex-embedded-storage".to_owned())
         .spawn(move || {
-            let store = match EmbeddedStore::open_with_cached_identity_key(
-                &path,
-                &selector_key,
-                &default_identity_key,
-            ) {
+            let store = match EmbeddedStore::open(&path, &selector_key, &default_identity_key) {
                 Ok(store) => Arc::new(store),
                 Err(error) => {
                     ready_tx.send(Err(error)).ok();

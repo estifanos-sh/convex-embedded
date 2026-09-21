@@ -130,7 +130,8 @@ fn page(store: &EmbeddedStore) -> (Vec<String>, Vec<Value>) {
     reason = "one fixture seeds the pulled, local, and overlaid rows the equivalence check covers"
 )]
 fn batched_page_sidecars_match_every_per_row_read() {
-    let store = EmbeddedStore::open(tmp_path("read_batch_sidecars.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("read_batch_sidecars.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&sidecar_schema()).unwrap();
 
     // Two pulled rows adopt distinct clocks; the third is a local document with no projection.
@@ -161,6 +162,7 @@ fn batched_page_sidecars_match_every_per_row_read() {
         })
         .unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![doc("local-b", serde_json::json!({ "rank": 2 }), 2.0)]),
             &CommitOptions::remote(),
@@ -177,6 +179,7 @@ fn batched_page_sidecars_match_every_per_row_read() {
 
     // A device overlay on exactly one row leaves the others absent.
     store
+        .doc()
         .commit(
             WriteBatch {
                 local_field_writes: vec![LocalFieldWrite {
@@ -251,10 +254,16 @@ fn batched_page_sidecars_match_every_per_row_read() {
 
 #[test]
 fn batched_page_materialization_matches_per_row_with_merge_manifests() {
-    let store = EmbeddedStore::open(tmp_path("read_batch_manifests.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("read_batch_manifests.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&manifest_schema()).unwrap();
 
     store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes: vec![
@@ -325,7 +334,8 @@ fn batched_page_materialization_matches_per_row_with_merge_manifests() {
 
 #[test]
 fn batched_page_stays_exact_across_chunk_boundaries() {
-    let store = EmbeddedStore::open(tmp_path("read_batch_chunks.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("read_batch_chunks.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&manifest_schema()).unwrap();
 
     // More rows than one batch chunk, so the projection, overlay, and manifest statements all
@@ -340,6 +350,7 @@ fn batched_page_stays_exact_across_chunk_boundaries() {
         })
         .collect();
     store
+        .doc()
         .commit(doc_writes(rows), &CommitOptions::remote())
         .unwrap();
 

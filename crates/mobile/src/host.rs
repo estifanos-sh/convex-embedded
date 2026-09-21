@@ -37,11 +37,7 @@ impl StoreHost {
         let thread = std::thread::Builder::new()
             .name("convex-embedded-mobile-storage".to_owned())
             .spawn(move || {
-                let store = EmbeddedStore::open_with_cached_identity_key(
-                    &path,
-                    &selector_key,
-                    &default_identity_key,
-                );
+                let store = EmbeddedStore::open(&path, &selector_key, &default_identity_key);
                 let store = match store {
                     Ok(store) => Arc::new(store),
                     Err(error) => {

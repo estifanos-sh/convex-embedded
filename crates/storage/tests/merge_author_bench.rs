@@ -15,7 +15,8 @@ fn store(name: &str) -> EmbeddedStore {
 }
 
 fn open_schema(path: &std::path::Path) -> EmbeddedStore {
-    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8")).expect("open");
+    let store =
+        EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "").expect("open");
     store
         .setup(&StoreSchema {
             hash: "7".repeat(64),
@@ -92,6 +93,7 @@ fn plan(mut value: Value) -> MergeAuthorPlan {
 
 fn commit(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
     store
+        .doc()
         .commit(
             WriteBatch {
                 merge_ops: vec![MergeOp {

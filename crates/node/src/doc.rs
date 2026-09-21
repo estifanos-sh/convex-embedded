@@ -3,7 +3,7 @@
 use napi::bindgen_prelude::Uint8Array;
 use napi::Env;
 use napi_derive::napi;
-use storage::{Page, StorageError};
+use storage::{ColValue, DocWrite, Page, RowKey, StorageError, WriteBatch};
 
 use crate::batch::{commit_options, decode_encoded_col_keys, JsCountSpec, JsReadSpec};
 use crate::lane::{Lane, Reply};
@@ -131,7 +131,14 @@ impl Doc {
 
     #[napi]
     pub fn commit(&self, env: Env, commit: JsDocCommit) -> napi::Result<Reply<i64>> {
-        let encoded_cols = decode_encoded_col_keys(&commit.encoded_cols)?;
+        let cols = decode_encoded_col_keys(&commit.encoded_cols)?
+            .iter()
+            .map(|key| {
+                ColValue::decode_key(key)
+                    .map(|value| (String::new(), value))
+                    .ok_or_else(|| napi::Error::from_reason("encoded column key is invalid"))
+            })
+            .collect::<napi::Result<Vec<_>>>()?;
         let options = commit_options(
             commit.source.as_deref(),
             commit.mutation_id,
@@ -143,18 +150,36 @@ impl Doc {
             commit.mutation_is_fresh,
             Some(false),
         )?;
+        let row = RowKey {
+            table: commit.table.clone(),
+            document_id: commit.id.clone(),
+        };
+        let batch = WriteBatch {
+            doc_writes: vec![DocWrite {
+                table: commit.table,
+                id: commit.id,
+                data: commit.data,
+                cols,
+                creation_time: commit.creation_time,
+            }],
+            fresh_ids: commit
+                .fresh
+                .unwrap_or(false)
+                .then(|| row.clone())
+                .into_iter()
+                .collect(),
+            data_only_ids: commit
+                .data_only
+                .unwrap_or(false)
+                .then_some(row)
+                .into_iter()
+                .collect(),
+            ..WriteBatch::default()
+        };
         self.lane.run(env, move |store| {
             store
-                .commit_one_doc_write_encoded(
-                    commit.table,
-                    commit.id,
-                    commit.data,
-                    encoded_cols,
-                    commit.creation_time,
-                    &options,
-                    commit.fresh.unwrap_or(false),
-                    commit.data_only.unwrap_or(false),
-                )
+                .doc()
+                .commit(batch, &options)
                 .map(|result| result.commit_seq)
         })
     }

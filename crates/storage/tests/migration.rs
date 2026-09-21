@@ -84,6 +84,7 @@ fn queue_mutation(store: &EmbeddedStore, ordinal: i64, with_schedule: bool) -> M
         serde_json::json!([])
     };
     store
+        .doc()
         .commit(
             WriteBatch {
                 schedules,
@@ -246,7 +247,7 @@ fn write_remote_view(store: &EmbeddedStore, local_id: &str, server_id: &str, res
 #[test]
 fn remote_authoritative_view_survives_candidate_cutover_without_network() {
     let path = tmp_path("migration_remote_view.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
     store
@@ -328,8 +329,7 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
     assert_eq!(store.origin().page().read(1, None, 1_000).unwrap(), source);
     drop(store);
 
-    let reopened =
-        EmbeddedStore::open_with_cached_identity_key(path.to_str().unwrap(), "", "").unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&target).unwrap();
     assert_eq!(reopened.identity().read().unwrap().0, "identity:offline");
     assert_eq!(
@@ -350,7 +350,7 @@ fn remote_authoritative_view_survives_candidate_cutover_without_network() {
 #[test]
 fn physical_contract_separates_setup_plan_and_publishes_it_with_candidate_cutover() {
     let path = tmp_path("migration_physical_contract_setup_plan.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let mut current = schema('0');
     current.setup_hash = "setup:one".to_owned();
     // First install seeds an empty base generation, then carries setup through the ordinary
@@ -399,13 +399,13 @@ fn physical_contract_separates_setup_plan_and_publishes_it_with_candidate_cutove
 #[test]
 fn public_contract_persists_a_monotonic_leader_fence() {
     let path = tmp_path("migration_public_leader_fence.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     assert_eq!(store.fence().write().unwrap(), "1");
     assert_eq!(store.fence().write().unwrap(), "2");
     drop(store);
 
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&schema('0')).unwrap();
     assert_eq!(reopened.fence().write().unwrap(), "3");
 }
@@ -413,7 +413,7 @@ fn public_contract_persists_a_monotonic_leader_fence() {
 #[test]
 fn public_leader_fence_fails_closed_without_consuming_a_term() {
     let path = tmp_path("migration_public_leader_fence_failures.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
 
     for value in [
@@ -441,7 +441,7 @@ fn public_leader_fence_fails_closed_without_consuming_a_term() {
 #[test]
 fn deleting_remote_subscription_deletes_its_carried_cursor_membership_and_projection() {
     let path = tmp_path("migration_remote_delete.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     let local_id = "issues|22222222222222222222222222222222";
     let server_id = "k575pnjjhzf95ze91djp5v26b188xreb";
@@ -487,7 +487,7 @@ fn deleting_remote_subscription_deletes_its_carried_cursor_membership_and_projec
 #[test]
 fn carried_cursor_cannot_publish_without_its_projection_and_source_stays_active() {
     let path = tmp_path("migration_remote_cursor_guard.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
     let local_id = "issues|33333333333333333333333333333333";
@@ -561,7 +561,7 @@ fn carried_cursor_cannot_publish_without_its_projection_and_source_stays_active(
 #[test]
 fn carried_cursor_cannot_publish_with_different_retained_result_content() {
     let path = tmp_path("migration_remote_result_guard.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
     let result = ResultEntry {
@@ -639,7 +639,7 @@ fn carried_cursor_cannot_publish_with_different_retained_result_content() {
 #[allow(clippy::too_many_lines)]
 fn result_only_cursor_cannot_publish_without_every_disclosed_projection() {
     let path = tmp_path("migration_result_projection_guard.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
     let local_id = "issues|44444444444444444444444444444444";
@@ -752,7 +752,7 @@ fn result_only_cursor_cannot_publish_without_every_disclosed_projection() {
 #[test]
 fn cursorless_result_paths_are_cache_only_and_do_not_claim_projection_dependencies() {
     let path = tmp_path("migration_cursorless_result_paths.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
     let result = ResultEntry {
@@ -808,9 +808,10 @@ fn cursorless_result_paths_are_cache_only_and_do_not_claim_projection_dependenci
 #[allow(clippy::too_many_lines)]
 fn candidate_quarantines_an_incompatible_queue_bundle_before_materialization() {
     let path = tmp_path("migration_candidate.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write(
                 "preferences",
@@ -828,7 +829,7 @@ fn candidate_quarantines_an_incompatible_queue_bundle_before_materialization() {
         name: "preferences:update".to_owned(),
     };
     store
-        .commit(
+        .doc().commit(
             WriteBatch {
                 schedules: vec![ScheduledJob {
                     job_id: "job:queued".to_owned(),
@@ -862,6 +863,7 @@ fn candidate_quarantines_an_incompatible_queue_bundle_before_materialization() {
         )
         .unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write(
                 "issues",
@@ -935,7 +937,7 @@ fn candidate_quarantines_an_incompatible_queue_bundle_before_materialization() {
 #[test]
 fn queue_policy_keeps_the_compatible_prefix_and_quarantines_the_causal_suffix() {
     let path = tmp_path("migration_queue_suffix.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     let first = queue_mutation(&store, 1, false);
     let second = queue_mutation(&store, 2, true);
@@ -982,7 +984,7 @@ fn queue_policy_keeps_the_compatible_prefix_and_quarantines_the_causal_suffix() 
             .contains("queued-mutation policy has not completed")
     );
     drop(store);
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let resumed = storage::testkit::prepare_migration(&reopened, &target).unwrap();
     assert!(resumed.resumed);
     complete_queue_policy(
@@ -1028,7 +1030,7 @@ fn queue_policy_keeps_the_compatible_prefix_and_quarantines_the_causal_suffix() 
 #[allow(clippy::too_many_lines)]
 fn queue_policy_bounds_one_envelope_fanout_and_resumes_its_subpage() {
     let path = tmp_path("migration_queue_fanout.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     let mutation_id = "mutation:fanout".to_owned();
     let call = MutationCall {
@@ -1054,6 +1056,7 @@ fn queue_policy_bounds_one_envelope_fanout_and_resumes_its_subpage() {
         })
         .collect();
     store
+        .doc()
         .commit(
             WriteBatch {
                 schedules,
@@ -1139,7 +1142,7 @@ fn queue_policy_bounds_one_envelope_fanout_and_resumes_its_subpage() {
     );
     drop(store);
 
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let resumed = storage::testkit::prepare_migration(&reopened, &target).unwrap();
     complete_queue_policy(
         &reopened,
@@ -1158,7 +1161,7 @@ fn queue_policy_bounds_one_envelope_fanout_and_resumes_its_subpage() {
 #[test]
 fn queue_policy_rejects_an_oversized_threshold_page_at_the_store_boundary() {
     let path = tmp_path("migration_queue_threshold_limit.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     let target = schema('1');
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
@@ -1188,9 +1191,10 @@ fn queue_policy_rejects_an_oversized_threshold_page_at_the_store_boundary() {
 #[test]
 fn abandoned_candidate_never_changes_the_active_generation() {
     let path = tmp_path("migration_abandon.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write(
                 "preferences",
@@ -1206,7 +1210,7 @@ fn abandoned_candidate_never_changes_the_active_generation() {
     assert_ne!(candidate.active_generation, candidate.candidate_generation);
     drop(store);
 
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&schema('0')).unwrap();
     assert_eq!(
         read_doc(&reopened, "preferences", "device-1").unwrap()["value"],
@@ -1217,10 +1221,11 @@ fn abandoned_candidate_never_changes_the_active_generation() {
 #[test]
 fn bound_candidate_routes_ordinary_document_commits_until_cutover() {
     let path = tmp_path("migration_bound_candidate.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write(
                 "preferences",
@@ -1238,6 +1243,7 @@ fn bound_candidate_routes_ordinary_document_commits_until_cutover() {
     assert!(candidate.required);
     storage::testkit::bind_migration(&store, &target, candidate.candidate_generation).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write(
                 "preferences",
@@ -1268,10 +1274,11 @@ fn bound_candidate_routes_ordinary_document_commits_until_cutover() {
 #[test]
 fn skipped_release_can_read_a_dropped_table_in_the_candidate_workspace() {
     let path = tmp_path("migration_dropped_table_workspace.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write(
                 "preferences",
@@ -1318,6 +1325,7 @@ fn skipped_release_can_read_a_dropped_table_in_the_candidate_workspace() {
         "from-skipped-release"
     );
     store
+        .doc()
         .commit(
             doc_writes(vec![write(
                 "issues",
@@ -1329,6 +1337,7 @@ fn skipped_release_can_read_a_dropped_table_in_the_candidate_workspace() {
         )
         .unwrap();
     store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes: vec![],
@@ -1368,10 +1377,11 @@ fn skipped_release_can_read_a_dropped_table_in_the_candidate_workspace() {
 #[test]
 fn resumed_setup_does_not_recopy_origins_over_transformed_or_deleted_records() {
     let path = tmp_path("migration_setup_resume_origin_copy.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write(
                 "preferences",
@@ -1405,6 +1415,7 @@ fn resumed_setup_does_not_recopy_origins_over_transformed_or_deleted_records() {
     );
     storage::testkit::bind_migration(&store, &workspace, first.candidate_generation).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write(
                 "issues",
@@ -1416,6 +1427,7 @@ fn resumed_setup_does_not_recopy_origins_over_transformed_or_deleted_records() {
         )
         .unwrap();
     store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes: vec![],
@@ -1440,7 +1452,7 @@ fn resumed_setup_does_not_recopy_origins_over_transformed_or_deleted_records() {
     store.migration().unbind().unwrap();
     drop(store);
 
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let resumed = storage::testkit::prepare_migration(&reopened, &target).unwrap();
     assert!(resumed.resumed);
     assert_eq!(resumed.candidate_generation, first.candidate_generation);
@@ -1455,7 +1467,7 @@ fn resumed_setup_does_not_recopy_origins_over_transformed_or_deleted_records() {
 #[test]
 fn completed_setup_resumes_at_finalization_and_can_be_deleted_later() {
     let path = tmp_path("migration_setup_complete.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
 
@@ -1471,7 +1483,7 @@ fn completed_setup_resumes_at_finalization_and_can_be_deleted_later() {
     store.migration().unbind().unwrap();
     drop(store);
 
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let resumed = storage::testkit::prepare_migration(&reopened, &target).unwrap();
     assert!(resumed.resumed);
     assert!(resumed.setup_complete);
@@ -1485,10 +1497,11 @@ fn completed_setup_resumes_at_finalization_and_can_be_deleted_later() {
 #[test]
 fn setup_bearing_candidate_cannot_publish_without_setup_completion() {
     let path = tmp_path("migration_setup_required.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write("preferences", "device-1", "active", 1.0)]),
             &options(CommitSource::Device),
@@ -1515,10 +1528,11 @@ fn setup_bearing_candidate_cannot_publish_without_setup_completion() {
 #[test]
 fn every_candidate_transaction_is_retryable_across_deterministic_commit_wounds() {
     let path = tmp_path("migration_phase_wounds.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write("preferences", "device-1", "active", 1.0)]),
             &options(CommitSource::Device),
@@ -1619,9 +1633,10 @@ fn every_candidate_transaction_is_retryable_across_deterministic_commit_wounds()
 #[test]
 fn quarantine_retains_the_candidate_record_without_materializing_it() {
     let path = tmp_path("migration_quarantine.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write(
                 "preferences",
@@ -1663,10 +1678,11 @@ fn quarantine_retains_the_candidate_record_without_materializing_it() {
 #[test]
 fn foreign_layout_contract_is_preserved_and_rejected_without_repair() {
     let path = tmp_path("migration_foreign_layout.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let source = schema('0');
     store.setup(&source).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write(
                 "preferences",
@@ -1693,7 +1709,9 @@ fn foreign_layout_contract_is_preserved_and_rejected_without_repair() {
     );
     drop(store);
     assert!(matches!(
-        EmbeddedStore::open(path.to_str().unwrap()).err().unwrap(),
+        EmbeddedStore::open(path.to_str().unwrap(), "", "")
+            .err()
+            .unwrap(),
         storage::StorageError::IncompatibleStore(_)
     ));
 }
@@ -1702,7 +1720,7 @@ fn foreign_layout_contract_is_preserved_and_rejected_without_repair() {
 #[allow(clippy::too_many_lines)]
 fn quarantine_copy_keeps_a_selector_free_prior_payload() {
     let path = tmp_path("migration_selector_free_quarantine.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     store
         .file()
@@ -1790,10 +1808,11 @@ fn quarantine_copy_keeps_a_selector_free_prior_payload() {
 #[test]
 fn missing_active_contract_is_not_fabricated_from_target() {
     let path = tmp_path("migration_missing_active_contract.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let current = schema('0');
     store.setup(&current).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write(
                 "preferences",
@@ -1817,9 +1836,10 @@ fn missing_active_contract_is_not_fabricated_from_target() {
 #[test]
 fn failed_materialization_page_resumes_without_cutting_over() {
     let path = tmp_path("migration_materialize_resume.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write(
                 "preferences",
@@ -1855,7 +1875,7 @@ fn failed_materialization_page_resumes_without_cutting_over() {
     );
     drop(store);
 
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let resumed = storage::testkit::prepare_migration(&reopened, &target).unwrap();
     assert!(resumed.resumed);
     storage::testkit::bind_migration(&reopened, &target, resumed.candidate_generation).unwrap();
@@ -1878,17 +1898,19 @@ fn failed_materialization_page_resumes_without_cutting_over() {
 #[test]
 fn one_native_runtime_owns_a_physical_store_for_its_lifetime() {
     let path = tmp_path("migration_owner.db");
-    let owner = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
-    let error = EmbeddedStore::open(path.to_str().unwrap()).err().unwrap();
+    let owner = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
+    let error = EmbeddedStore::open(path.to_str().unwrap(), "", "")
+        .err()
+        .unwrap();
     assert!(error.is_transient());
     drop(owner);
-    EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
 }
 
 #[test]
 fn foreign_layout_contract_cannot_rebuild_store() {
     let path = tmp_path("migration_foreign_layout_rebuild.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let current = schema('0');
     store.setup(&current).unwrap();
     let local_id = "issues|11111111111111111111111111111111";
@@ -1940,7 +1962,7 @@ fn foreign_layout_contract_cannot_rebuild_store() {
 #[test]
 fn deleted_generation_cleanup_keeps_reachable_payloads_and_reclaims_orphans() {
     let path = tmp_path("migration_payload_cleanup.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     for (storage_id, bytes) in [("live", vec![1, 2, 3]), ("orphan", vec![4, 5, 6])] {
         store
@@ -1974,10 +1996,11 @@ fn deleted_generation_cleanup_keeps_reachable_payloads_and_reclaims_orphans() {
 #[test]
 fn stale_candidate_cleanup_is_explicit_bounded_and_reprepared() {
     let path = tmp_path("migration_stale_candidate_cleanup.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![write("preferences", "device-1", "active", 1.0)]),
             &options(CommitSource::Device),
@@ -2038,7 +2061,7 @@ fn stale_candidate_cleanup_is_explicit_bounded_and_reprepared() {
 #[test]
 fn payload_cleanup_rewinds_marking_after_process_restart() {
     let path = tmp_path("migration_payload_cleanup_restart.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     for (storage_id, bytes) in [("live", vec![1, 2, 3]), ("orphan", vec![4, 5, 6])] {
         store
@@ -2082,7 +2105,7 @@ fn payload_cleanup_rewinds_marking_after_process_restart() {
     assert_eq!(store.origin().payload().count().unwrap(), 2);
     drop(store);
 
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let rewound = reopened
         .migration()
         .delete()
@@ -2105,7 +2128,7 @@ fn payload_cleanup_rewinds_marking_after_process_restart() {
 #[test]
 fn every_deletion_cleanup_step_is_retryable_after_commit_wounds() {
     let path = tmp_path("migration_deletion_wounds.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     store
         .file()
@@ -2150,7 +2173,7 @@ fn every_deletion_cleanup_step_is_retryable_after_commit_wounds() {
 #[test]
 fn a_corrupt_content_addressed_payload_cannot_cut_over() {
     let path = tmp_path("migration_payload_corrupt.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     store
         .file()
@@ -2234,7 +2257,7 @@ fn wire_schema(hash: char, setup_hash: &str, drop_legacy: bool) -> StoreSchema {
 #[test]
 fn migration_source_schema_carries_document_and_local_field_validators() {
     let path = tmp_path("migration_source_schema_validators.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&wire_schema('0', "", false)).unwrap();
 
     let target = wire_schema('1', "setup:drop-legacy", true);

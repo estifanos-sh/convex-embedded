@@ -145,6 +145,8 @@ fn storage_observes_canonical_editor_identity_with_one_manifest_revision() {
             storage::testkit::tmp_path(&format!("merge-observation-{index}.db"))
                 .to_str()
                 .expect("temporary path is UTF-8"),
+            "",
+            "",
         )
         .expect("open store");
         store

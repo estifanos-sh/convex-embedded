@@ -179,7 +179,7 @@ impl Txn<'_> {
     }
 }
 
-pub(super) fn replica_id_decode(bytes: &[u8]) -> Result<[u8; 16], StorageError> {
+pub(crate) fn replica_id_decode(bytes: &[u8]) -> Result<[u8; 16], StorageError> {
     let replica: [u8; 16] = bytes.try_into().map_err(|_| {
         StorageError::IncompatibleStore(format!(
             "durable replica identity has invalid width {}; the store was preserved",
@@ -194,7 +194,7 @@ pub(super) fn replica_id_decode(bytes: &[u8]) -> Result<[u8; 16], StorageError> 
     Ok(replica)
 }
 
-pub(super) fn replica_id_create() -> Result<[u8; 16], StorageError> {
+pub(crate) fn replica_id_create() -> Result<[u8; 16], StorageError> {
     for _ in 0..16 {
         let replica = *uuid::Uuid::new_v4().as_bytes();
         if replica != [0; 16] {

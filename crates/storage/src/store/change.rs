@@ -1262,7 +1262,7 @@ mod tests {
             std::process::id(),
             NEXT_PATH.fetch_add(1, Ordering::Relaxed)
         ));
-        let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
+        let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "")
             .expect("open store");
         store
             .setup(&StoreSchema {

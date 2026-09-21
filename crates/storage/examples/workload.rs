@@ -124,7 +124,7 @@ fn main() {
     }
     let path = path.to_str().unwrap().to_owned();
 
-    let store = EmbeddedStore::open(&path).unwrap();
+    let store = EmbeddedStore::open(&path, "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
         .identity()
@@ -138,6 +138,7 @@ fn main() {
         .map(|i| message(&store, &format!("local{i:08}"), "general", i))
         .collect();
     let seed = store
+        .doc()
         .commit(insert_batch(seed_writes), &mutation_options("mut-seed", 1))
         .unwrap();
 
@@ -146,6 +147,7 @@ fn main() {
     for i in 0..50i64 {
         let write = message(&store, &format!("side{i:08}"), "side", i);
         let committed = store
+            .doc()
             .commit(
                 insert_batch(vec![write]),
                 &mutation_options(&format!("mut-ins-{i}"), 2 + i),
@@ -251,6 +253,7 @@ fn main() {
     // Patch and delete mutations.
     let patched = message(&store, "side00000001", "side", 1);
     store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes: vec![patched],
@@ -260,6 +263,7 @@ fn main() {
         )
         .unwrap();
     store
+        .doc()
         .commit(
             WriteBatch {
                 deletes: vec![DeleteIn {
@@ -390,7 +394,7 @@ fn main() {
     drop(store);
 
     // App restart: reopen, idempotent setup, and the first reads of a new session.
-    let reopened = EmbeddedStore::open_with_identity_key(&path, "user:workload").unwrap();
+    let reopened = EmbeddedStore::open(&path, "", "user:workload").unwrap();
     reopened.setup(&schema()).unwrap();
     assert!(reopened
         .doc()
@@ -400,7 +404,7 @@ fn main() {
     assert!(reopened.remote().progress().has().unwrap());
 
     // Sign-out.
-    reopened.clear().unwrap();
+    reopened.identity().clear().unwrap();
     assert!(reopened
         .doc()
         .read(TABLE, "local00000007")

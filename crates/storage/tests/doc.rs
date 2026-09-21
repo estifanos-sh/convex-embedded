@@ -78,7 +78,7 @@ fn round_trips_and_persists() {
 
     let first_ct;
     {
-        let store = EmbeddedStore::open(p).unwrap();
+        let store = EmbeddedStore::open(p, "", "").unwrap();
         store.setup(&schema()).unwrap();
         let up = issue(&store, "i1", "hello", "open");
         first_ct = up.creation_time;
@@ -91,7 +91,7 @@ fn round_trips_and_persists() {
         assert!(store.doc().read("issues", "missing").unwrap().is_none());
     }
 
-    let store = EmbeddedStore::open(p).unwrap();
+    let store = EmbeddedStore::open(p, "", "").unwrap();
     store.setup(&schema()).unwrap();
     assert_eq!(
         read_doc(&store, "issues", "i1").expect("persists across reopen")["_id"],
@@ -118,7 +118,8 @@ fn round_trips_and_persists() {
 
 #[test]
 fn commit_reports_row_changes_for_observability() {
-    let store = EmbeddedStore::open(tmp_path("rs_commit_changes.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_commit_changes.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
 
     let result = commit(
@@ -171,7 +172,8 @@ fn commit_reports_row_changes_for_observability() {
 
 #[test]
 fn data_only_update_changes_body_without_rewriting_index_columns() {
-    let store = EmbeddedStore::open(tmp_path("rs_data_only_update.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_data_only_update.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let first = issue(&store, "i1", "before", "open");
     let creation_time = first.creation_time;
@@ -224,7 +226,8 @@ fn data_only_update_changes_body_without_rewriting_index_columns() {
 
 #[test]
 fn supports_camel_case_indexed_fields() {
-    let store = EmbeddedStore::open(tmp_path("rs_camel_case_index.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_camel_case_index.db").to_str().unwrap(), "", "").unwrap();
     let schema = StoreSchema {
         hash: "0".repeat(64),
         setup_hash: String::new(),
@@ -288,7 +291,8 @@ fn supports_camel_case_indexed_fields() {
 
 #[test]
 fn setup_preserves_nonempty_store_when_layout_identity_changes() {
-    let store = EmbeddedStore::open(tmp_path("rs_layout_reset.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_layout_reset.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     commit(
         &store,
@@ -310,7 +314,8 @@ fn setup_preserves_nonempty_store_when_layout_identity_changes() {
 
 #[test]
 fn setup_preserves_data_when_exact_layout_identity_matches() {
-    let store = EmbeddedStore::open(tmp_path("rs_layout_match.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_layout_match.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     commit(
         &store,
@@ -323,7 +328,8 @@ fn setup_preserves_data_when_exact_layout_identity_matches() {
 
 #[test]
 fn direct_setup_rejects_contract_changes_and_migration_rebuilds_derived_rows() {
-    let store = EmbeddedStore::open(tmp_path("rs_schema_signature.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_schema_signature.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     commit(
         &store,
@@ -366,10 +372,15 @@ fn direct_setup_rejects_contract_changes_and_migration_rebuilds_derived_rows() {
 
 #[test]
 fn migration_rebuilds_new_index_columns_from_originated_documents() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_schema_index_backfill.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("rs_schema_index_backfill.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&legacy_document_schema()).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![DocWrite {
                 table: "documents".into(),
@@ -413,8 +424,12 @@ fn migration_rebuilds_new_index_columns_from_originated_documents() {
 
 #[test]
 fn setup_detects_missing_index_columns_without_mutating_the_store() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_schema_physical_mismatch.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("rs_schema_physical_mismatch.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     let schema = StoreSchema {
         hash: "0".repeat(64),
         setup_hash: String::new(),
@@ -464,8 +479,12 @@ fn setup_detects_missing_index_columns_without_mutating_the_store() {
 
 #[test]
 fn setup_detects_a_missing_physical_doc_table_without_recreating_it() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_schema_missing_table.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("rs_schema_missing_table.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     let schema = current_document_schema();
     store.setup(&schema).unwrap();
     store.probe().execute("DROP TABLE doc__documents").unwrap();
@@ -480,7 +499,7 @@ fn setup_detects_a_missing_physical_doc_table_without_recreating_it() {
 fn identity_keys_are_isolated() {
     let path = tmp_path("rs_identity.db");
     let p = path.to_str().unwrap();
-    let store = EmbeddedStore::open_with_identity_key(p, "a").unwrap();
+    let store = EmbeddedStore::open(p, "", "a").unwrap();
     store.setup(&schema()).unwrap();
     commit(&store, doc_writes(vec![issue(&store, "same", "A", "open")]));
     store.identity().write("b", None).unwrap();
@@ -503,14 +522,14 @@ fn identity_keys_are_isolated() {
 fn concurrent_openers_observe_the_lifetime_owner() {
     let path = tmp_path("rs_concurrent_same_identity.db");
     let p = path.to_string_lossy().into_owned();
-    let store = EmbeddedStore::open_with_identity_key(&p, "same").unwrap();
+    let store = EmbeddedStore::open(&p, "", "same").unwrap();
     store.setup(&schema()).unwrap();
 
     let handles: Vec<_> = (0..6)
         .map(|i| {
             let p = p.clone();
             std::thread::spawn(move || {
-                let error = EmbeddedStore::open_with_identity_key(&p, "same")
+                let error = EmbeddedStore::open(&p, "", "same")
                     .err()
                     .unwrap_or_else(|| panic!("opener {i} unexpectedly acquired the store"));
                 assert!(error.is_transient());
@@ -522,12 +541,12 @@ fn concurrent_openers_observe_the_lifetime_owner() {
         handle.join().unwrap();
     }
     drop(store);
-    EmbeddedStore::open_with_identity_key(&p, "same").unwrap();
+    EmbeddedStore::open(&p, "", "same").unwrap();
 }
 
 #[test]
 fn setup_rejects_invalid_and_reserved_schema_names() {
-    let store = EmbeddedStore::open(tmp_path("rs_idents.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("rs_idents.db").to_str().unwrap(), "", "").unwrap();
     for name in ["issues; DROP TABLE x", "", "1abc"] {
         let bad = StoreSchema {
             hash: "0".repeat(64),
@@ -571,7 +590,7 @@ fn setup_rejects_invalid_and_reserved_schema_names() {
 
 #[test]
 fn commit_applies_mixed_batch_and_rolls_back_failed_writes() {
-    let store = EmbeddedStore::open(tmp_path("rs_commit.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("rs_commit.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&bool_schema()).unwrap();
     commit(
         &store,
@@ -616,11 +635,12 @@ fn commit_applies_mixed_batch_and_rolls_back_failed_writes() {
 
 #[test]
 fn commit_failure_rolls_back_before_checking_commit_existence() {
-    let store = EmbeddedStore::open(tmp_path("rs_commit_fail.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_commit_fail.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
 
     fail_next_commit();
-    let failed = store.commit(
+    let failed = store.doc().commit(
         doc_writes(vec![issue(&store, "phantom", "phantom", "open")]),
         &CommitOptions::default(),
     );
@@ -636,7 +656,8 @@ fn commit_failure_rolls_back_before_checking_commit_existence() {
 
 #[test]
 fn splices_empty_documents_without_a_trailing_comma() {
-    let store = EmbeddedStore::open(tmp_path("rs_splice_empty.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_splice_empty.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     commit(
         &store,
@@ -667,7 +688,8 @@ fn splices_empty_documents_without_a_trailing_comma() {
 
 #[test]
 fn splices_ids_that_need_json_escaping() {
-    let store = EmbeddedStore::open(tmp_path("rs_splice_escape.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_splice_escape.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let id = "t|quote\"back\\slash\u{1}end";
     commit(
@@ -697,7 +719,8 @@ fn splices_ids_that_need_json_escaping() {
 
 #[test]
 fn creation_times_round_trip_exactly_through_page_text() {
-    let store = EmbeddedStore::open(tmp_path("rs_splice_f64.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_splice_f64.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let times = [
         1_749_740_000_000.0 + 1.0 / 128.0,
@@ -726,9 +749,10 @@ fn creation_times_round_trip_exactly_through_page_text() {
 
 #[test]
 fn rejects_corrupt_non_object_data_when_splicing() {
-    let store = EmbeddedStore::open(tmp_path("rs_splice_corrupt.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_splice_corrupt.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
-    let result = store.commit(
+    let result = store.doc().commit(
         doc_writes(vec![DocWrite {
             table: "t".into(),
             id: "bad".into(),
@@ -747,10 +771,11 @@ fn rejects_corrupt_non_object_data_when_splicing() {
 #[test]
 fn wal_write_truncates_and_preserves_data() {
     let path = tmp_path("wal_write_truncates.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     for index in 0..50 {
         store
+            .doc()
             .commit(
                 WriteBatch {
                     doc_writes: vec![DocWrite {
@@ -778,7 +803,7 @@ fn wal_write_truncates_and_preserves_data() {
         "checkpoint must shrink the WAL ({before} -> {after})"
     );
     drop(store);
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&schema()).unwrap();
     let page = reopened
         .doc()
@@ -800,7 +825,7 @@ fn wal_write_truncates_and_preserves_data() {
 #[test]
 fn commits_only_append_to_the_wal() {
     let path = tmp_path("wal_append_only.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let wal = path.with_extension("db-wal");
     let database_bytes = std::fs::metadata(&path).map_or(0, |meta| meta.len());
@@ -823,7 +848,7 @@ fn commits_only_append_to_the_wal() {
         );
     }
     drop(store);
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&schema()).unwrap();
     assert!(
         read_doc(&reopened, "issues", "i199").is_some(),
@@ -842,7 +867,7 @@ fn commits_only_append_to_the_wal() {
 #[test]
 fn commits_report_when_the_wal_is_due_for_a_checkpoint() {
     let path = tmp_path("wal_checkpoint_due.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let mut first_due = None;
     for index in 0..2_000 {
@@ -924,7 +949,8 @@ fn a_required_merge_field_without_causal_state_materializes_its_empty_value() {
         (MergeFieldKind::Set, serde_json::json!([])),
         (MergeFieldKind::Doc, serde_json::json!({})),
     ] {
-        let store = EmbeddedStore::open(tmp_path("rs_merge_empty.db").to_str().unwrap()).unwrap();
+        let store =
+            EmbeddedStore::open(tmp_path("rs_merge_empty.db").to_str().unwrap(), "", "").unwrap();
         store.setup(&merge_note_schema('1', false, kind)).unwrap();
         commit(&store, note_write(&store, r#"{"title":"draft"}"#));
 
@@ -935,8 +961,12 @@ fn a_required_merge_field_without_causal_state_materializes_its_empty_value() {
 
 #[test]
 fn reading_a_required_empty_merge_field_establishes_its_final_lineage() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_merge_empty_lineage.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("rs_merge_empty_lineage.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store
         .setup(&merge_note_schema('1', false, MergeFieldKind::Doc))
         .unwrap();
@@ -982,7 +1012,8 @@ fn reading_a_required_empty_merge_field_establishes_its_final_lineage() {
 
 #[test]
 fn an_optional_merge_field_without_causal_state_stays_absent() {
-    let store = EmbeddedStore::open(tmp_path("rs_merge_optional.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_merge_optional.db").to_str().unwrap(), "", "").unwrap();
     store
         .setup(&merge_note_schema('1', true, MergeFieldKind::Text))
         .unwrap();
@@ -1004,9 +1035,10 @@ fn an_optional_merge_field_without_causal_state_stays_absent() {
 #[test]
 fn a_retained_plain_seed_is_not_replaced_by_the_empty_value() {
     let path = tmp_path("rs_merge_seed_kept.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&plain_note_schema('1')).unwrap();
     store
+        .doc()
         .commit(
             WriteBatch::default(),
             &CommitOptions {
@@ -1064,7 +1096,7 @@ fn a_retained_plain_seed_is_not_replaced_by_the_empty_value() {
 #[test]
 fn a_merge_field_keeps_its_validators_across_the_stored_schema() {
     let path = tmp_path("merge_field_validators.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let mut schema = merge_note_schema('1', false, MergeFieldKind::Doc);
     schema.tables[0].merge_fields[0].projection =
         Some(serde_json::json!({ "type": "object", "value": {} }));

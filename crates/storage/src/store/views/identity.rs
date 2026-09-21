@@ -1,6 +1,8 @@
 use super::scoped;
 use super::Scope;
-use crate::store::{commit_seq_key, sql, Clock, OriginKind, StorageError, IDENTITY_STATE_META};
+use crate::store::{
+    commit_seq_key, sql, text_value, Clock, Ident, OriginKind, StorageError, IDENTITY_STATE_META,
+};
 
 scoped! { Identity }
 
@@ -77,6 +79,68 @@ impl Identity<'_> {
             txn.store().reset_commit_seq_cache(txn.commit_seq_high()?);
             let high = txn.creation_time_high()?;
             txn.store().clock.lock().observe(high);
+            Ok(())
+        })
+    }
+
+    /// Deletes everything under the active identity partition and mints it a new replica.
+    pub fn clear(&self) -> Result<(), StorageError> {
+        self.scope.run(|txn| {
+            let identity_key = txn.identity_key.read();
+            if txn.bootstrap_i64_read(sql::bootstrap::ACTIVE_GENERATION_KEY)?
+                != Some(txn.driver.generation())
+            {
+                return Err(StorageError::Unsatisfiable(
+                    "cannot clear while a candidate generation is bound".to_owned(),
+                ));
+            }
+            let replica_id = crate::store::writer::replica_id_create()?;
+            txn.driver
+                .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
+            txn.atomic(|| {
+                let names: Vec<String> = txn.store().tables.lock().keys().cloned().collect();
+                for name in names {
+                    debug_assert!(Ident::decode(&name).is_ok());
+                    txn.driver.execute(
+                        &sql::documents::clear_docs(&name),
+                        vec![text_value(txn.identity_key)],
+                    )?;
+                }
+                for sql in [
+                    sql::bootstrap::CLEAR_ORIGIN,
+                    sql::ledger::CLEAR_COMMITS,
+                    sql::ledger::CLEAR_MUTATIONS,
+                    sql::ledger::CLEAR_BLOBS,
+                    sql::revisions::CLEAR_REVS,
+                    sql::revisions::CLEAR_DIRTY_HEADS,
+                    sql::merge_state::CLEAR_MANIFEST,
+                    sql::merge_state::CLEAR_CHANGE_VERSIONS,
+                    sql::merge_state::CLEAR_EFFECTS,
+                    sql::merge_state::CLEAR_CHECKPOINT,
+                    sql::merge_state::CLEAR_LOCAL_FIELDS,
+                    sql::projections::CLEAR_PROJECTIONS,
+                    sql::projections::CLEAR_MEMBERSHIPS,
+                    sql::projections::CLEAR_RESULTS,
+                    sql::replication::CLEAR_REPLICAS,
+                    sql::assets::CLEAR_FILES,
+                    sql::replication::CLEAR_ID_MAPPINGS,
+                    sql::assets::CLEAR_UPLOADS,
+                    sql::replication::CLEAR_REMOTE,
+                    sql::schedules::CLEAR_SCHEDULES,
+                ] {
+                    txn.driver
+                        .execute(sql, vec![text_value(txn.identity_key)])?;
+                }
+                txn.origin_payload_orphan_delete()?;
+                txn.driver.execute(
+                    sql::bootstrap::DELETE_BOOTSTRAP,
+                    vec![text_value(txn.store().commit_seq_high_key())],
+                )?;
+                txn.write_replica_for_identity(&identity_key, replica_id)?;
+                Ok(())
+            })?;
+            *txn.store().replica_id.lock() = Some(replica_id);
+            txn.store().reset_commit_seq_cache(0);
             Ok(())
         })
     }

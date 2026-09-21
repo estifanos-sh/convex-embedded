@@ -16,6 +16,8 @@ fn a_scheduled_row_folded_into_a_commit_batch_is_visible_after_commit() {
         tmp_path("embedded_schedule_batch_commit.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&schema()).unwrap();
@@ -32,7 +34,10 @@ fn a_scheduled_row_folded_into_a_commit_batch_is_visible_after_commit() {
         }],
         ..WriteBatch::default()
     };
-    store.commit(batch, &CommitOptions::default()).unwrap();
+    store
+        .doc()
+        .commit(batch, &CommitOptions::default())
+        .unwrap();
 
     let jobs = store.schedule().list().unwrap();
     assert_eq!(jobs.len(), 1);
@@ -45,6 +50,8 @@ fn a_commit_fault_leaves_no_scheduled_row() {
         tmp_path("embedded_schedule_commit_fault.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&schema()).unwrap();
@@ -62,14 +69,21 @@ fn a_commit_fault_leaves_no_scheduled_row() {
         ..WriteBatch::default()
     };
     fail_next_commit();
-    assert!(store.commit(batch, &CommitOptions::default()).is_err());
+    assert!(store
+        .doc()
+        .commit(batch, &CommitOptions::default())
+        .is_err());
     assert!(store.schedule().list().unwrap().is_empty());
 }
 
 #[test]
 fn schedule_state_transitions_return_persisted_rows() {
-    let store =
-        EmbeddedStore::open(tmp_path("embedded_schedule_states.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("embedded_schedule_states.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     store
         .schedule()
@@ -106,6 +120,8 @@ fn remote_schedule_completion_is_atomic_with_its_push_settlement() {
         tmp_path("embedded_schedule_remote_complete.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&schema()).unwrap();
@@ -213,8 +229,12 @@ fn remote_schedule_completion_is_atomic_with_its_push_settlement() {
 
 #[test]
 fn schedule_cancel_returns_canceled_row() {
-    let store =
-        EmbeddedStore::open(tmp_path("embedded_schedule_cancel.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("embedded_schedule_cancel.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     store
         .schedule()
@@ -245,6 +265,8 @@ fn schedule_lease_write_reclaims_expired_running_job() {
         tmp_path("embedded_schedule_lease_recover.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&schema()).unwrap();
@@ -304,6 +326,8 @@ fn schedule_lease_write_does_not_steal_running_job_under_valid_lease() {
         tmp_path("embedded_schedule_lease_guard.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&schema()).unwrap();
@@ -335,8 +359,12 @@ fn schedule_lease_write_does_not_steal_running_job_under_valid_lease() {
 
 #[test]
 fn the_next_due_instant_ignores_terminal_jobs() {
-    let store =
-        EmbeddedStore::open(tmp_path("embedded_schedule_wake_read.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("embedded_schedule_wake_read.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let job = |job_id: &str, due_time: i64, state: ScheduledState| ScheduledJob {
         job_id: job_id.into(),
@@ -403,6 +431,8 @@ fn the_next_due_instant_matches_the_row_scan_it_replaces() {
         tmp_path("embedded_schedule_wake_read_parity.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&schema()).unwrap();

@@ -64,7 +64,8 @@ fn commit_metadata_rejects_partial_and_cross_source_variants() {
 
 #[test]
 fn duplicate_mutation_id_rolls_back_second_batch() {
-    let store = EmbeddedStore::open(tmp_path("rs_mutation_id.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_mutation_id.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
         .mutation()
@@ -77,12 +78,13 @@ fn duplicate_mutation_id_rolls_back_second_batch() {
     let options = CommitOptions::existing("mutation-1", None);
 
     store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "first", "first", "open")]),
             &options,
         )
         .unwrap();
-    let duplicate = store.commit(
+    let duplicate = store.doc().commit(
         doc_writes(vec![issue(&store, "second", "second", "open")]),
         &options,
     );
@@ -94,9 +96,10 @@ fn duplicate_mutation_id_rolls_back_second_batch() {
 
 #[test]
 fn mutation_id_commit_requires_accepted_record() {
-    let store = EmbeddedStore::open(tmp_path("rs_unbegun_mutation.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_unbegun_mutation.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
-    let err = store.commit(
+    let err = store.doc().commit(
         doc_writes(vec![issue(&store, "missing", "missing", "open")]),
         &CommitOptions::existing("mutation-missing", None),
     );
@@ -107,10 +110,15 @@ fn mutation_id_commit_requires_accepted_record() {
 
 #[test]
 fn first_seen_mutation_id_commits_terminal_record() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_terminal_mutation_commit.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("rs_terminal_mutation_commit.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let result = store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "first-seen", "first", "open")]),
             &CommitOptions::terminal(
@@ -143,8 +151,12 @@ fn first_seen_mutation_id_commits_terminal_record() {
 
 #[test]
 fn mutation_id_replay_returns_committed_result() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_mutation_replay_result.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("rs_mutation_replay_result.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let call = MutationCall {
         args: r#"{"body":"first"}"#.into(),
@@ -153,6 +165,7 @@ fn mutation_id_replay_returns_committed_result() {
     };
     store.mutation().write(&call).unwrap();
     let commit = store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "replayed", "first", "open")]),
             &CommitOptions::terminal(call.clone(), r#"{"ok":true,"id":"replayed"}"#, false, None),
@@ -175,6 +188,8 @@ fn lookup_absent_mutation_id_commits_terminal_record() {
         tmp_path("rs_lookup_terminal_mutation_commit.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&schema()).unwrap();
@@ -189,6 +204,7 @@ fn lookup_absent_mutation_id_commits_terminal_record() {
     );
 
     let result = store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "lookup-first-seen", "first", "open")]),
             &CommitOptions::terminal(call.clone(), r#""lookup-first-seen""#, false, None),
@@ -212,6 +228,8 @@ fn lookup_absent_mutation_id_fails_terminal_record() {
         tmp_path("rs_lookup_terminal_mutation_fail.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&schema()).unwrap();
@@ -236,7 +254,7 @@ fn lookup_absent_mutation_id_fails_terminal_record() {
     assert_eq!(record.result, None);
     assert_eq!(record.commit_seq, None);
 
-    let err = store.commit(
+    let err = store.doc().commit(
         doc_writes(vec![issue(&store, "failed-lookup", "failed", "open")]),
         &CommitOptions::terminal(call, "null", false, None),
     );
@@ -251,8 +269,12 @@ fn lookup_absent_mutation_id_fails_terminal_record() {
 
 #[test]
 fn failed_mutation_cannot_be_committed() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_failed_mutation_commit.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("rs_failed_mutation_commit.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     store
         .mutation()
@@ -264,7 +286,7 @@ fn failed_mutation_cannot_be_committed() {
         .unwrap();
     store.mutation().fail("m1", "local failed").unwrap();
 
-    let err = store.commit(
+    let err = store.doc().commit(
         doc_writes(vec![issue(&store, "failed", "failed", "open")]),
         &CommitOptions::existing("m1", None),
     );
@@ -275,7 +297,8 @@ fn failed_mutation_cannot_be_committed() {
 
 #[test]
 fn commit_timestamp_is_substituted_atomically_and_is_monotonic() {
-    let store = EmbeddedStore::open(tmp_path("rs_commit_timestamp.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_commit_timestamp.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
 
     let timestamp_write = DocWrite {
@@ -292,6 +315,7 @@ fn commit_timestamp_is_substituted_atomically_and_is_monotonic() {
     let mut timestamp_batch = doc_writes(vec![timestamp_write]);
     timestamp_batch.commit_ts_doc_writes.push(0);
     let first = store
+        .doc()
         .commit(timestamp_batch, &options)
         .unwrap()
         .commit_ts
@@ -308,6 +332,7 @@ fn commit_timestamp_is_substituted_atomically_and_is_monotonic() {
     assert!(!row.to_string().contains("$commitTs"));
 
     let second = store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "next", "next", "open")]),
             &options,
@@ -320,8 +345,12 @@ fn commit_timestamp_is_substituted_atomically_and_is_monotonic() {
 
 #[test]
 fn commit_timestamp_resolves_flagged_results_and_push_after_images_only() {
-    let store =
-        EmbeddedStore::open(tmp_path("rs_commit_timestamp_push.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("rs_commit_timestamp_push.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let mutation_id = "timestamp-push";
     let mut options = CommitOptions::terminal(
@@ -342,7 +371,7 @@ fn commit_timestamp_resolves_flagged_results_and_push_after_images_only() {
     options.commit_ts = true;
     options.mutation_result_commit_ts = true;
 
-    let committed = store.commit(WriteBatch::default(), &options).unwrap();
+    let committed = store.doc().commit(WriteBatch::default(), &options).unwrap();
     let timestamp = committed.commit_ts.expect("timestamp allocated");
     let record = store
         .mutation()
@@ -374,6 +403,8 @@ fn commit_timestamp_resolution_error_rolls_back_the_open_transaction() {
         tmp_path("rs_commit_timestamp_rollback.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&schema()).unwrap();
@@ -384,11 +415,12 @@ fn commit_timestamp_resolution_error_rolls_back_the_open_transaction() {
         ..CommitOptions::default()
     };
     assert!(matches!(
-        store.commit(invalid, &options),
+        store.doc().commit(invalid, &options),
         Err(StorageError::Unsatisfiable(_))
     ));
 
     store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "after", "after", "open")]),
             &CommitOptions::default(),

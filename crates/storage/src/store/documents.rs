@@ -3,9 +3,8 @@ use std::collections::hash_map::Entry;
 use super::{
     durable_doc_data, hex, millis, origin_key, resolve_pending_commit_ts, sql, text_value, wall_ms,
     wall_ns, Arc, ColValue, CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore,
-    FxHashMap, Ident, MergeField, OriginKind, Page, Projection, ReadSpec, RowChange, RowChangeOp,
-    RowKey, Sha256, StorageError, TableDef, TablePlacement, Txn, Value, WriteBatch,
-    DEFAULT_READ_PAGE, READ_CAP,
+    FxHashMap, Ident, MergeField, OriginKind, Page, Projection, ReadSpec, RowKey, Sha256,
+    StorageError, TableDef, TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
 #[cfg(any(debug_assertions, test, feature = "testkit"))]
 use super::{FxHashSet, RevKey, RevState};
@@ -42,14 +41,36 @@ impl TableRuntime {
         }
     }
 
-    pub(super) fn cols_in_order(&self, doc_write: &DocWrite) -> bool {
-        doc_write.cols.len() == self.def.columns.len()
+    /// The index key of every declared column, in declaration order. A column named by the
+    /// write takes its value; one named `""` is positional; the rest are undefined.
+    pub(super) fn key_params(&self, cols: &[(String, ColValue)]) -> Vec<Value> {
+        let in_order = cols.len() == self.def.columns.len()
             && self
                 .def
                 .columns
                 .iter()
-                .zip(&doc_write.cols)
-                .all(|(column, (name, _))| column.name == *name)
+                .zip(cols)
+                .all(|(column, (name, _))| name.is_empty() || column.name == *name);
+        if in_order {
+            return cols
+                .iter()
+                .map(|(_, value)| Value::Blob(value.encode_key()))
+                .collect();
+        }
+        let mut keys = vec![ColValue::Undefined; self.def.columns.len()];
+        for (index, (name, value)) in cols.iter().enumerate() {
+            let position = if name.is_empty() {
+                Some(index)
+            } else {
+                self.column_positions.get(name).copied()
+            };
+            if let Some(position) = position.filter(|position| *position < keys.len()) {
+                keys[position] = value.clone();
+            }
+        }
+        keys.into_iter()
+            .map(|value| Value::Blob(value.encode_key()))
+            .collect()
     }
 }
 
@@ -90,136 +111,7 @@ fn page_merge_fields(
         .collect()
 }
 
-/// One document write whose index keys arrive already encoded.
-#[derive(Clone, Copy)]
-pub(super) struct EncodedWrite<'a> {
-    pub(super) table: &'a str,
-    pub(super) id: &'a str,
-    pub(super) data: &'a str,
-    pub(super) cols: &'a [Vec<u8>],
-    pub(super) creation_time: f64,
-}
-
 impl EmbeddedStore {
-    #[allow(
-        clippy::needless_pass_by_value,
-        reason = "FFI callers transfer the decoded batch into this transaction boundary"
-    )]
-    pub fn commit(
-        &self,
-        batch: WriteBatch,
-        options: &CommitOptions,
-    ) -> Result<CommitResult, StorageError> {
-        let txn = self.lock();
-        txn.transaction_begin()?;
-        let written = (|| {
-            let requires_commit_ts = options.commit_ts
-                || options.mutation_result_commit_ts
-                || options
-                    .push
-                    .as_ref()
-                    .is_some_and(|push| push.after_images_commit_ts)
-                || !batch.commit_ts_doc_writes.is_empty()
-                || !batch.commit_ts_local_field_writes.is_empty();
-            if requires_commit_ts {
-                let mut batch = batch;
-                let mut options = options.clone();
-                let timestamp = txn.commit_ts_allocate()?;
-                resolve_pending_commit_ts(&mut batch, &mut options, timestamp)?;
-                txn.commit(&batch, &options).map(|mut result| {
-                    result.commit_ts = Some(timestamp);
-                    result
-                })
-            } else {
-                txn.commit(&batch, options)
-            }
-        })();
-
-        match written {
-            Ok(mut result) => match txn.transaction_commit() {
-                Ok(()) => {
-                    result.wal_checkpoint_due = txn.wal_checkpoint_due()?;
-                    Ok(result)
-                }
-                Err(e) => {
-                    let rolled = txn.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    txn.rolled_back();
-                    if txn.commit_has(result.commit_seq)? {
-                        Ok(result)
-                    } else {
-                        Err(e.with_rollback(rolled))
-                    }
-                }
-            },
-            Err(e) => {
-                let rolled = txn.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                txn.rolled_back();
-                Err(e.with_rollback(rolled))
-            }
-        }
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        clippy::needless_pass_by_value,
-        reason = "the zero-copy FFI entry mirrors the fixed encoded write wire shape"
-    )]
-    pub fn commit_one_doc_write_encoded(
-        &self,
-        table: String,
-        id: String,
-        data: String,
-        encoded_cols: Vec<Vec<u8>>,
-        creation_time: f64,
-        options: &CommitOptions,
-        fresh: bool,
-        data_only: bool,
-    ) -> Result<CommitResult, StorageError> {
-        if data.contains("\"$commitTs\"")
-            || options.commit_ts
-            || options.mutation_result_commit_ts
-            || options
-                .push
-                .as_ref()
-                .is_some_and(|push| push.after_images_commit_ts)
-        {
-            return Err(StorageError::Unsatisfiable(
-                "encoded one-document commits cannot carry db.vars.commitTs".to_owned(),
-            ));
-        }
-        let write = EncodedWrite {
-            table: &table,
-            id: &id,
-            data: &data,
-            cols: &encoded_cols,
-            creation_time,
-        };
-        let txn = self.lock();
-        txn.transaction_begin()?;
-        let written = txn.commit_one_doc_write_encoded(&write, options, fresh, data_only);
-
-        match written {
-            Ok(mut result) => match txn.transaction_commit() {
-                Ok(()) => {
-                    result.wal_checkpoint_due = txn.wal_checkpoint_due()?;
-                    Ok(result)
-                }
-                Err(e) => {
-                    let rolled = txn.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    if txn.commit_has(result.commit_seq)? {
-                        Ok(result)
-                    } else {
-                        Err(e.with_rollback(rolled))
-                    }
-                }
-            },
-            Err(e) => {
-                let rolled = txn.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                Err(e.with_rollback(rolled))
-            }
-        }
-    }
-
     pub(super) fn validate_batch_placement(
         &self,
         batch: &WriteBatch,
@@ -667,77 +559,28 @@ impl Txn<'_> {
         Ok(next)
     }
 
-    pub(super) fn commit_one_doc_write_encoded(
+    pub(super) fn commit_batch(
         &self,
-        write: &EncodedWrite<'_>,
+        batch: WriteBatch,
         options: &CommitOptions,
-        fresh: bool,
-        data_only: bool,
     ) -> Result<CommitResult, StorageError> {
-        let EncodedWrite {
-            table: table_name,
-            id,
-            data,
-            cols: encoded_cols,
-            creation_time,
-        } = *write;
-        let table = self.store().runtime(table_name)?;
-        table.def.commit_source(options)?;
-        if fresh {
-            self.merge_capture_insert_provenance(
-                &WriteBatch {
-                    fresh_ids: vec![RowKey {
-                        document_id: id.to_owned(),
-                        table: table_name.to_owned(),
-                    }],
-                    ..WriteBatch::default()
-                },
-                options,
-            )?;
+        let requires_commit_ts = options.commit_ts
+            || options.mutation_result_commit_ts
+            || options
+                .push
+                .as_ref()
+                .is_some_and(|push| push.after_images_commit_ts)
+            || !batch.commit_ts_doc_writes.is_empty()
+            || !batch.commit_ts_local_field_writes.is_empty();
+        if !requires_commit_ts {
+            return self.commit(&batch, options);
         }
-        self.doc_write_encoded(write, &table, data_only)?;
-        let changes = if options.includes_changes() {
-            let mut row = String::new();
-            crate::row::append_doc(&mut row, id, creation_time, data)?;
-            vec![RowChange {
-                op: RowChangeOp::Write,
-                table: table_name.to_owned(),
-                id: id.to_owned(),
-                row: Some(row),
-            }]
-        } else {
-            Vec::new()
-        };
-        let result = self.write_commit(vec![table_name.to_owned()], changes, options)?;
-        if options.is_local() {
-            let logical_clock = self.store().clock.lock().now(wall_ms()?);
-            self.write_dirty_head(
-                &RowKey {
-                    document_id: id.to_owned(),
-                    table: table_name.to_owned(),
-                },
-                RowChangeOp::Write,
-                result.commit_seq,
-                millis(logical_clock),
-                logical_clock,
-                fresh,
-            )?;
-        }
-        if table.def.placement == TablePlacement::Device {
-            self.origin_json_write(
-                OriginKind::DeviceDocument,
-                &origin_key(&[table_name.as_bytes(), id.as_bytes()]),
-                &serde_json::json!({
-                    "table": table_name,
-                    "id": id,
-                    "data": data,
-                    "columns": encoded_cols.iter().map(base64::encode).collect::<Vec<_>>(),
-                    "creationTime": creation_time,
-                }),
-            )?;
-        }
-        self.origin_committed_mutation_write(options, &result)?;
-        self.write_push_envelope(options, &result)?;
+        let mut batch = batch;
+        let mut options = options.clone();
+        let timestamp = self.commit_ts_allocate()?;
+        resolve_pending_commit_ts(&mut batch, &mut options, timestamp)?;
+        let mut result = self.commit(&batch, &options)?;
+        result.commit_ts = Some(timestamp);
         Ok(result)
     }
 
@@ -1106,70 +949,7 @@ impl Txn<'_> {
         self.creation_time_note(doc_write.creation_time);
         params.push(Value::from_f64(doc_write.creation_time));
         params.push(text_value(data));
-        if table.cols_in_order(doc_write) {
-            for (_, value) in &doc_write.cols {
-                params.push(Value::Blob(value.encode_key()));
-            }
-        } else {
-            let mut cols = vec![ColValue::Undefined; table.def.columns.len()];
-            for (name, value) in &doc_write.cols {
-                if let Some(&index) = table.column_positions.get(name) {
-                    cols[index] = value.clone();
-                }
-            }
-            for value in cols {
-                params.push(Value::Blob(value.encode_key()));
-            }
-        }
-        self.driver.execute(&table.doc_write_sql, params)
-    }
-
-    pub(super) fn doc_write_encoded(
-        &self,
-        write: &EncodedWrite<'_>,
-        table: &TableRuntime,
-        data_only: bool,
-    ) -> Result<(), StorageError> {
-        let EncodedWrite {
-            table: table_name,
-            id,
-            data,
-            cols: encoded_cols,
-            creation_time,
-        } = *write;
-        let data = durable_doc_data(&table.def, data, &[])?;
-        if data_only {
-            self.driver.execute(
-                &table.update_data_sql,
-                [
-                    text_value(data),
-                    text_value(self.identity_key),
-                    text_value(id),
-                ],
-            )?;
-            if self.driver.changes() == 0 {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "data-only update target was missing: {table_name} {id}"
-                )));
-            }
-            return Ok(());
-        }
-        if encoded_cols.len() != table.def.columns.len() {
-            return Err(StorageError::Decode {
-                expected: "one encoded key per table column",
-                index: encoded_cols.len(),
-                got: format!("{} columns for {}", table.def.columns.len(), table_name),
-            });
-        }
-        let mut params = Vec::with_capacity(4 + encoded_cols.len());
-        params.push(text_value(id));
-        params.push(text_value(self.identity_key));
-        self.creation_time_note(creation_time);
-        params.push(Value::from_f64(creation_time));
-        params.push(text_value(data));
-        for value in encoded_cols {
-            params.push(Value::Blob(value.clone()));
-        }
+        params.extend(table.key_params(&doc_write.cols));
         self.driver.execute(&table.doc_write_sql, params)
     }
 

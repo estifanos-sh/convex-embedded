@@ -11,7 +11,7 @@ use storage::{
 
 fn store(name: &str, kind: MergeFieldKind) -> EmbeddedStore {
     let path = storage::testkit::tmp_path(name);
-    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
+    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "")
         .expect("open plan test store");
     store
         .setup(&StoreSchema {
@@ -106,6 +106,7 @@ fn operation_types(execution: &MergeAuthorExecution) -> Vec<String> {
 
 fn commit_update(store: &EmbeddedStore, update: Vec<u8>, mutation_id: &str) {
     store
+        .doc()
         .commit(
             WriteBatch {
                 merge_ops: vec![MergeOp {
@@ -262,6 +263,7 @@ fn stateless_plan_stages_nothing_until_its_update_commits_through_the_mutation_q
 
     let mutation_id = "author-plan-apply";
     store
+        .doc()
         .commit(
             WriteBatch {
                 merge_ops: vec![MergeOp {

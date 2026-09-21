@@ -3,9 +3,9 @@ use super::{
     json_str, merge_effect_reference_encode, merge_hydrated_field_key, origin_key,
     remote_cursor_key_encode, remote_member_projection_hash, result_disclosed_rows,
     result_disclosed_rows_from_paths, result_paths_encode, revision_checkpoint_blob_keys, sql,
-    text_value, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, BTreeMap, ColValue,
-    CommitOptions, CommitResult, CommitSource, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt,
-    FxHashSet, IdMapping, IdMappingContent, Ident, LocalEditBase, MergeChangeField, OriginKind,
+    text_value, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, BTreeMap, CommitOptions,
+    CommitResult, CommitSource, DeleteIn, Digest, DocWrite, EmbeddedStore, FieldAt, FxHashSet,
+    IdMapping, IdMappingContent, Ident, LocalEditBase, MergeChangeField, OriginKind,
     ProjectionRemoteIdMapping, RemoteMember, RemotePageWrite, RemotePageWriteResult,
     RemoteSeedRecord, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
     ResultEntry, RowChange, RowChangeOp, RowHead, Sha256, StorageError, SubscriptionStateDigest,
@@ -1432,23 +1432,7 @@ impl Txn<'_> {
                         Value::from_f64(doc.creation_time),
                         text_value(data),
                     ]);
-                    if table.cols_in_order(doc) {
-                        for (_, value) in &doc.cols {
-                            params.push(Value::Blob(value.encode_key()));
-                        }
-                    } else {
-                        let mut columns = vec![ColValue::Undefined; table.def.columns.len()];
-                        for (name, value) in &doc.cols {
-                            if let Some(&position) = table.column_positions.get(name) {
-                                columns[position] = value.clone();
-                            }
-                        }
-                        params.extend(
-                            columns
-                                .into_iter()
-                                .map(|value| Value::Blob(value.encode_key())),
-                        );
-                    }
+                    params.extend(table.key_params(&doc.cols));
                 }
                 self.driver
                     .execute(&sql::documents::write_docs(&table.def, chunk.len()), params)?;

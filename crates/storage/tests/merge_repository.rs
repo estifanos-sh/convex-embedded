@@ -31,7 +31,7 @@ fn store() -> EmbeddedStore {
 }
 
 fn store_at(path: &std::path::Path) -> EmbeddedStore {
-    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
+    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "")
         .expect("open repository store");
     store
         .setup(&StoreSchema {
@@ -44,7 +44,7 @@ fn store_at(path: &std::path::Path) -> EmbeddedStore {
 }
 
 fn document_store(path: &std::path::Path, kind: MergeFieldKind) -> EmbeddedStore {
-    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
+    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "")
         .expect("open document store");
     store
         .setup(&StoreSchema {
@@ -277,6 +277,7 @@ fn local_commit_observation(kind: MergeFieldKind, sequence: u64) -> LocalCommitO
     ));
     let store = document_store(&path, kind);
     let committed = store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes: vec![DocWrite {
@@ -501,14 +502,14 @@ fn local_commits_materialize_every_merge_kind_from_immutable_effects() {
 
 #[test]
 fn queued_effect_references_resolve_exact_pending_bytes_after_restart() {
-    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!(
         "convex_embedded_merge_exact_effect_{}_{}.db",
         std::process::id(),
-        sequence
+        NEXT_PATH.fetch_add(1, Ordering::Relaxed)
     ));
     let store = document_store(&path, MergeFieldKind::Text);
     let first = store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes: vec![DocWrite {
@@ -537,6 +538,7 @@ fn queued_effect_references_resolve_exact_pending_bytes_after_restart() {
         )
         .expect("commit first effect");
     let second = store
+        .doc()
         .commit(
             WriteBatch {
                 merge_ops: vec![MergeOp {
@@ -558,14 +560,8 @@ fn queued_effect_references_resolve_exact_pending_bytes_after_restart() {
         )
         .expect("commit second effect");
     let effects = [
-        (
-            first.commit_seq,
-            first.merge_ops.first().expect("first effect"),
-        ),
-        (
-            second.commit_seq,
-            second.merge_ops.first().expect("second effect"),
-        ),
+        (first.commit_seq, &first.merge_ops[0]),
+        (second.commit_seq, &second.merge_ops[0]),
     ];
     for (index, (commit_seq, effect)) in effects.iter().enumerate() {
         queue_merge_reference(&store, &format!("effect-{index}"), *commit_seq, effect);
@@ -710,6 +706,7 @@ fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_referenc
     ));
     let store = document_store(&path, MergeFieldKind::Text);
     let committed = store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes: vec![DocWrite {
@@ -2193,6 +2190,7 @@ fn same_batch_insert_and_splice_seeds_the_inserted_value_and_applies_the_op_once
         document_id: "row-1".to_owned(),
     };
     let committed = store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes: vec![DocWrite {
@@ -2248,6 +2246,7 @@ fn same_batch_operations_seed_once_then_apply_in_order() {
         document_id: "row-1".to_owned(),
     };
     let committed = store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes: vec![DocWrite {
@@ -2325,6 +2324,7 @@ fn document_target(hash: char, kind: MergeFieldKind) -> StoreSchema {
 
 fn seed_text_document(store: &EmbeddedStore) {
     store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes: vec![DocWrite {

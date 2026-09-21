@@ -52,13 +52,15 @@ fn pull(
 
 #[test]
 fn push_envelope_queue_reads_in_ordinal_order_and_drains_on_complete() {
-    let store = EmbeddedStore::open(tmp_path("envelope_order.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("envelope_order.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
 
     assert!(store.remote().envelope().list(1).unwrap().is_empty());
     let mut commit_seqs = Vec::new();
     for (ordinal, op_id) in ["op-a", "op-b"].into_iter().enumerate() {
         let committed = store
+            .doc()
             .commit(
                 doc_writes(vec![issue(
                     &store,
@@ -142,7 +144,7 @@ fn push_envelope_queue_reads_in_ordinal_order_and_drains_on_complete() {
 fn reopen_seeds_commit_sequence_after_the_durable_push_tail() {
     let path = tmp_path("envelope_reopen_commit_sequence.db");
     {
-        let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
         store.setup(&schema()).unwrap();
         store
             .remote()
@@ -156,9 +158,10 @@ fn reopen_seeds_commit_sequence_after_the_durable_push_tail() {
             .unwrap();
     }
 
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&schema()).unwrap();
     let committed = reopened
+        .doc()
         .commit(
             doc_writes(vec![issue(&reopened, "after-reopen", "after", "open")]),
             &CommitOptions::terminal(
@@ -188,8 +191,12 @@ fn reopen_seeds_commit_sequence_after_the_durable_push_tail() {
 
 #[test]
 fn replay_id_rotation_rolls_back_on_commit_failure() {
-    let store =
-        EmbeddedStore::open(tmp_path("envelope_replay_rotation.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("envelope_replay_rotation.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let original = r#"{"mutationId":"rotate","commitSeq":7,"replayId":"attempt-1","merge":[]}"#;
     store
@@ -210,8 +217,12 @@ fn replay_id_rotation_rolls_back_on_commit_failure() {
 
 #[test]
 fn consumed_watermark_advances_across_gaps_and_an_empty_queue() {
-    let store =
-        EmbeddedStore::open(tmp_path("envelope_consumed_watermark.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("envelope_consumed_watermark.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     store
         .remote()
@@ -247,7 +258,8 @@ fn consumed_watermark_advances_across_gaps_and_an_empty_queue() {
 
 #[test]
 fn local_commit_writes_its_push_envelope_atomically() {
-    let store = EmbeddedStore::open(tmp_path("envelope_commit.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("envelope_commit.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let options = CommitOptions::terminal(
         MutationCall {
@@ -266,6 +278,7 @@ fn local_commit_writes_its_push_envelope_atomically() {
     );
 
     let committed = store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "first", "first", "open")]),
             &options,
@@ -276,7 +289,7 @@ fn local_commit_writes_its_push_envelope_atomically() {
     assert_eq!(envelope["commitSeq"], committed.commit_seq);
     assert!(store.doc().read("issues", "first").unwrap().is_some());
 
-    let rejected = store.commit(
+    let rejected = store.doc().commit(
         doc_writes(vec![issue(&store, "second", "second", "open")]),
         &CommitOptions::terminal(
             MutationCall {
@@ -300,7 +313,8 @@ fn local_commit_writes_its_push_envelope_atomically() {
 
 #[test]
 fn push_only_commit_does_not_create_a_local_retry_record() {
-    let store = EmbeddedStore::open(tmp_path("envelope_push_only.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("envelope_push_only.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let options = CommitOptions::decode(
         Some("local"),
@@ -316,6 +330,7 @@ fn push_only_commit_does_not_create_a_local_retry_record() {
     .expect("push-only commit metadata must decode");
 
     store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "push-only", "push-only", "open")]),
             &options,
@@ -340,7 +355,8 @@ fn push_only_commit_does_not_create_a_local_retry_record() {
 
 #[test]
 fn pull_apply_stamps_logical_clock_seq_into_the_read_page_versions_sidecar() {
-    let store = EmbeddedStore::open(tmp_path("envelope_sidecar.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("envelope_sidecar.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
 
     store
@@ -386,7 +402,7 @@ fn pull_apply_stamps_logical_clock_seq_into_the_read_page_versions_sidecar() {
 
 #[test]
 fn a_higher_seq_pull_change_wins_over_a_lower_one() {
-    let store = EmbeddedStore::open(tmp_path("envelope_lww.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("envelope_lww.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
 
     store
@@ -424,7 +440,8 @@ fn a_higher_seq_pull_change_wins_over_a_lower_one() {
 
 #[test]
 fn accepted_older_local_write_advances_server_base_without_overwriting_newer_edit() {
-    let store = EmbeddedStore::open(tmp_path("envelope_chain.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("envelope_chain.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
         .remote()
@@ -502,7 +519,7 @@ fn accepted_older_local_write_advances_server_base_without_overwriting_newer_edi
 
 #[test]
 fn a_complete_membership_exit_removes_the_row() {
-    let store = EmbeddedStore::open(tmp_path("envelope_del.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("envelope_del.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
 
     store
@@ -576,8 +593,12 @@ fn seed_dirty_row(store: &EmbeddedStore) -> (String, CommitResult) {
 /// write outright. Guards the `LIMIT`-free shape of `DIRTY_HEADS_HAS`.
 #[test]
 fn a_dirty_head_probe_leaves_the_pinned_doc_read_that_follows_it_bound_correctly() {
-    let store =
-        EmbeddedStore::open(tmp_path("envelope_dirty_head_probe.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("envelope_dirty_head_probe.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let server_ids = [
         SERVER_ID,
@@ -662,8 +683,12 @@ fn archived_revs(store: &EmbeddedStore, local_id: &str) -> usize {
 
 #[test]
 fn rejected_equal_after_image_settles_without_archiving_a_conflict() {
-    let store =
-        EmbeddedStore::open(tmp_path("envelope_equal_rejection.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("envelope_equal_rejection.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     let (local_id, edit) = seed_dirty_row(&store);
     let mut authoritative = pull_projection(SERVER_ID, "dirty", 2.0);
     authoritative.local_document_id = Some(local_id.clone());
@@ -702,8 +727,12 @@ fn rejected_equal_after_image_settles_without_archiving_a_conflict() {
 
 #[test]
 fn pull_over_a_dirty_row_retains_the_displaced_edit_and_adopts_the_authoritative_row() {
-    let store =
-        EmbeddedStore::open(tmp_path("envelope_pull_over_dirty.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("envelope_pull_over_dirty.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     let (local_id, _edit) = seed_dirty_row(&store);
 
     let result = store
@@ -735,7 +764,7 @@ fn a_fault_while_adopting_over_a_dirty_row_leaves_no_mixed_state() {
     let path = tmp_path("envelope_pull_over_dirty_fault.db");
     let local_id;
     {
-        let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
         (local_id, _) = seed_dirty_row(&store);
         fail_next_commit();
         assert!(matches!(
@@ -754,7 +783,7 @@ fn a_fault_while_adopting_over_a_dirty_row_leaves_no_mixed_state() {
         assert_eq!(store.probe().dirty_heads().unwrap().len(), 1);
     }
 
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&schema()).unwrap();
     assert_eq!(
         read_doc(&reopened, "issues", &local_id).unwrap()["title"],
@@ -766,7 +795,8 @@ fn a_fault_while_adopting_over_a_dirty_row_leaves_no_mixed_state() {
 
 #[test]
 fn a_pull_echoing_the_accepted_base_leaves_a_newer_dirty_edit_current() {
-    let store = EmbeddedStore::open(tmp_path("envelope_pull_echo.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("envelope_pull_echo.db").to_str().unwrap(), "", "").unwrap();
     let (local_id, _edit) = seed_dirty_row(&store);
 
     let result = store
@@ -791,8 +821,12 @@ fn a_pull_echoing_the_accepted_base_leaves_a_newer_dirty_edit_current() {
 
 #[test]
 fn a_higher_clock_echo_of_the_dirty_base_still_leaves_the_dirty_edit_current() {
-    let store =
-        EmbeddedStore::open(tmp_path("envelope_pull_echo_higher.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("envelope_pull_echo_higher.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     let (local_id, _edit) = seed_dirty_row(&store);
 
     let mut echo = pull_projection(SERVER_ID, "hosted-newer", 3.0);

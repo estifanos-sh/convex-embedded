@@ -2,7 +2,8 @@ use super::Scope;
 use super::{scoped, subviews};
 use crate::sql;
 use crate::store::{
-    millis, text_value, CountSpec, Ident, Page, Projection, ReadSpec, StorageError,
+    millis, text_value, CommitOptions, CommitResult, CountSpec, Ident, Page, Projection, ReadSpec,
+    StorageError, WriteBatch,
 };
 
 scoped! {
@@ -26,6 +27,18 @@ subviews!(Doc {
 });
 
 impl Doc<'_> {
+    pub fn commit(
+        &self,
+        batch: WriteBatch,
+        options: &CommitOptions,
+    ) -> Result<CommitResult, StorageError> {
+        self.scope.run(|txn| {
+            let mut result = txn.atomic(|| txn.commit_batch(batch, options))?;
+            result.wal_checkpoint_due = txn.wal_checkpoint_due()?;
+            Ok(result)
+        })
+    }
+
     pub fn read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
         self.scope.run(|txn| txn.doc_read_fields(table, id, None))
     }

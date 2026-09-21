@@ -118,8 +118,12 @@ fn large_subscription_cursor_and_candidate_upgrade_stay_within_native_budget() {
     const CURSOR_BUDGET: std::time::Duration = std::time::Duration::from_secs(1);
     const UPGRADE_BUDGET: std::time::Duration = std::time::Duration::from_secs(20);
 
-    let store =
-        EmbeddedStore::open(tmp_path("membership_large_budget.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("membership_large_budget.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     let active = schema();
     store.setup(&active).unwrap();
     let mut members = Vec::with_capacity(MEMBER_COUNT);
@@ -226,10 +230,15 @@ fn merge_schema() -> StoreSchema {
 }
 
 fn text_checkpoint(text: &str) -> RemoteMergeCheckpoint {
-    let source =
-        EmbeddedStore::open(tmp_path("membership_merge_source.db").to_str().unwrap()).unwrap();
+    let source = EmbeddedStore::open(
+        tmp_path("membership_merge_source.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     source.setup(&merge_schema()).unwrap();
     source
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes: vec![DocWrite {
@@ -315,6 +324,8 @@ fn text_increment(checkpoint: &RemoteMergeCheckpoint) -> RemoteMergeEffect {
         tmp_path("membership_merge_increment_source.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     source.setup(&merge_schema()).unwrap();
@@ -325,6 +336,7 @@ fn text_increment(checkpoint: &RemoteMergeCheckpoint) -> RemoteMergeEffect {
         .unwrap();
     let source_id = rows(&source)[0]["_id"].as_str().unwrap().to_owned();
     let committed = source
+        .doc()
         .commit(
             WriteBatch {
                 merge_ops: vec![MergeOp {
@@ -355,10 +367,11 @@ fn text_increment(checkpoint: &RemoteMergeCheckpoint) -> RemoteMergeEffect {
 }
 
 fn text_increment_pair(checkpoint: &RemoteMergeCheckpoint) -> [RemoteMergeEffect; 2] {
-    let source = EmbeddedStore::open_with_identity_key(
+    let source = EmbeddedStore::open(
         tmp_path("membership_merge_increment_pair_source.db")
             .to_str()
             .unwrap(),
+        "",
         "increment-pair",
     )
     .unwrap();
@@ -371,6 +384,7 @@ fn text_increment_pair(checkpoint: &RemoteMergeCheckpoint) -> [RemoteMergeEffect
     let source_id = rows(&source)[0]["_id"].as_str().unwrap().to_owned();
     let commit = |index, insert| {
         source
+            .doc()
             .commit(
                 WriteBatch {
                     merge_ops: vec![MergeOp {
@@ -412,6 +426,8 @@ fn one_remote_page_assigns_each_imported_group_a_distinct_version() {
         tmp_path("membership_merge_import_versions.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&merge_schema()).unwrap();
@@ -487,7 +503,7 @@ fn queued_merge_effects_restart_from_exact_causal_log_references() {
     let path = tmp_path("membership_merge_effect_references.db");
     let checkpoint = text_checkpoint("remote");
     let (first, second, local_id) = {
-        let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
         store.setup(&merge_schema()).unwrap();
         store
             .remote()
@@ -496,6 +512,7 @@ fn queued_merge_effects_restart_from_exact_causal_log_references() {
             .unwrap();
         let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
         let first = store
+            .doc()
             .commit(
                 WriteBatch {
                     merge_ops: vec![MergeOp {
@@ -517,6 +534,7 @@ fn queued_merge_effects_restart_from_exact_causal_log_references() {
             )
             .unwrap();
         let second = store
+            .doc()
             .commit(
                 WriteBatch {
                     merge_ops: vec![MergeOp {
@@ -573,7 +591,7 @@ fn queued_merge_effects_restart_from_exact_causal_log_references() {
         )
     };
 
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&merge_schema()).unwrap();
     assert_eq!(rows(&reopened)[0]["body"], "remoteAB");
     let raw: Vec<serde_json::Value> = reopened
@@ -647,6 +665,8 @@ fn a_pull_of_a_merge_field_the_schema_no_longer_declares_leaves_the_rest_of_the_
         tmp_path("membership_merge_dropped_field.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&dropped_merge_schema()).unwrap();
@@ -671,7 +691,8 @@ fn a_pull_of_a_merge_field_the_schema_no_longer_declares_leaves_the_rest_of_the_
 
 #[test]
 fn a_projection_is_deleted_only_after_its_final_membership_edge_exits() {
-    let store = EmbeddedStore::open(tmp_path("membership_edges.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("membership_edges.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
 
     store
@@ -754,8 +775,12 @@ fn a_projection_is_deleted_only_after_its_final_membership_edge_exits() {
 
 #[test]
 fn a_projection_is_deleted_only_after_membership_and_retained_result_edges_exit() {
-    let store =
-        EmbeddedStore::open(tmp_path("membership_result_edges.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("membership_result_edges.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
 
     let mut list = snapshot(
@@ -795,7 +820,8 @@ fn a_projection_is_deleted_only_after_membership_and_retained_result_edges_exit(
 
 #[test]
 fn an_unchanged_projection_is_materialized_when_membership_reenters() {
-    let store = EmbeddedStore::open(tmp_path("membership_reentry.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("membership_reentry.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let authoritative = projection(SERVER_ID, "returned", 1.0, 1);
 
@@ -847,7 +873,8 @@ fn an_unchanged_projection_is_materialized_when_membership_reenters() {
 
 #[test]
 fn an_unchanged_membership_accepts_only_changed_projections() {
-    let store = EmbeddedStore::open(tmp_path("membership_delta.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("membership_delta.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let members = vec![member(SERVER_ID), member(STALE_SERVER_ID)];
 
@@ -905,7 +932,8 @@ fn an_unchanged_membership_accepts_only_changed_projections() {
 
 #[test]
 fn an_invalid_snapshot_rolls_back_projection_membership_and_cursor_together() {
-    let store = EmbeddedStore::open(tmp_path("membership_atomic.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("membership_atomic.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
         .remote()
@@ -958,7 +986,8 @@ fn an_invalid_snapshot_rolls_back_projection_membership_and_cursor_together() {
 
 #[test]
 fn final_membership_exit_archives_dirty_state_before_removing_the_projection() {
-    let store = EmbeddedStore::open(tmp_path("membership_dirty.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("membership_dirty.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
         .remote()
@@ -973,6 +1002,7 @@ fn final_membership_exit_archives_dirty_state_before_removing_the_projection() {
         .unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, &local_id, "local", "dirty")]),
             &CommitOptions::default(),
@@ -1010,8 +1040,10 @@ fn final_membership_exit_archives_dirty_state_before_removing_the_projection() {
 
 #[test]
 fn warm_and_fresh_stores_converge_after_the_same_complete_snapshot() {
-    let warm = EmbeddedStore::open(tmp_path("membership_warm.db").to_str().unwrap()).unwrap();
-    let fresh = EmbeddedStore::open(tmp_path("membership_fresh.db").to_str().unwrap()).unwrap();
+    let warm =
+        EmbeddedStore::open(tmp_path("membership_warm.db").to_str().unwrap(), "", "").unwrap();
+    let fresh =
+        EmbeddedStore::open(tmp_path("membership_fresh.db").to_str().unwrap(), "", "").unwrap();
     warm.setup(&schema()).unwrap();
     fresh.setup(&schema()).unwrap();
 
@@ -1056,7 +1088,7 @@ fn mixed_projection_membership_merge_and_invalidation_commit_together() {
     let checkpoint = text_checkpoint("remote");
     let path = tmp_path("membership_merge_atomic.db");
     {
-        let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
         store.setup(&merge_schema()).unwrap();
         let applied = store
             .remote()
@@ -1084,7 +1116,7 @@ fn mixed_projection_membership_merge_and_invalidation_commit_together() {
             "the manifest references the immutable checkpoint bytes"
         );
     }
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&merge_schema()).unwrap();
     assert_eq!(rows(&reopened)[0]["body"], "remote");
     assert_eq!(
@@ -1113,6 +1145,8 @@ fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
         tmp_path("membership_merge_pending_delete.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&merge_schema()).unwrap();
@@ -1124,6 +1158,7 @@ fn merge_pull_does_not_resurrect_or_wedge_a_pending_local_delete() {
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
 
     store
+        .doc()
         .commit(
             WriteBatch {
                 deletes: vec![DeleteIn {
@@ -1175,8 +1210,12 @@ fn a_lazy_manifest_is_held_empty_until_a_disclosing_page_brings_its_effects() {
     let checkpoint = text_checkpoint("remote");
     let update = text_increment(&checkpoint);
 
-    let store =
-        EmbeddedStore::open(tmp_path("membership_merge_lazy.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("membership_merge_lazy.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&merge_schema()).unwrap();
     let mut lazy = merge_pull(SERVER_ID, &checkpoint, 1.0);
     lazy.subscription = "issues:list:{}".into();
@@ -1263,8 +1302,12 @@ fn duplicate_and_stale_merge_heads_are_idempotent_and_divergence_fails_closed() 
     let checkpoint = text_checkpoint("remote");
     let update = text_increment(&checkpoint);
 
-    let store =
-        EmbeddedStore::open(tmp_path("membership_merge_idempotent.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("membership_merge_idempotent.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&merge_schema()).unwrap();
     store
         .remote()
@@ -1357,6 +1400,8 @@ fn first_remote_merge_cursor_is_written_with_its_manifest() {
         tmp_path("membership_merge_initial_cursor.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&merge_schema()).unwrap();
@@ -1383,6 +1428,8 @@ fn merge_pull_materializes_only_at_the_read_boundary() {
         tmp_path("membership_merge_pull_bytes_only.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&merge_schema()).unwrap();
@@ -1411,7 +1458,7 @@ fn corrupt_merge_rolls_back_projection_mapping_membership_cursor_and_clock() {
     let checkpoint = text_checkpoint("remote");
     let path = tmp_path("membership_merge_rollback.db");
     {
-        let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
         store.setup(&merge_schema()).unwrap();
         let mut rejected = merge_pull(SERVER_ID, &checkpoint, DOMINATING_CLOCK);
         rejected.merge[0].checkpoint.as_mut().unwrap().hash = "0".repeat(64);
@@ -1431,7 +1478,7 @@ fn corrupt_merge_rolls_back_projection_mapping_membership_cursor_and_clock() {
         );
         assert!(store.clock().read().unwrap() < DOMINATING_CLOCK);
     }
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&merge_schema()).unwrap();
     assert!(rows(&reopened).is_empty());
     assert!(reopened.id().list("issues").unwrap().is_empty());
@@ -1446,8 +1493,12 @@ fn corrupt_merge_rolls_back_projection_mapping_membership_cursor_and_clock() {
 #[test]
 fn failed_pull_restores_dirty_projection_and_discards_displacement_archive() {
     let checkpoint = text_checkpoint("remote");
-    let store =
-        EmbeddedStore::open(tmp_path("membership_dirty_rollback.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("membership_dirty_rollback.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&merge_schema()).unwrap();
     store
         .remote()
@@ -1456,6 +1507,7 @@ fn failed_pull_restores_dirty_projection_and_discards_displacement_archive() {
         .unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     store
+        .doc()
         .commit(
             doc_writes(vec![DocWrite {
                 table: "issues".into(),
@@ -1510,7 +1562,7 @@ fn commit_fault_rolls_back_the_complete_mixed_pull_page() {
     let blob_key = format!("checkpoint.{}", checkpoint.hash);
     let path = tmp_path("membership_merge_commit_fault.db");
     {
-        let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
         store.setup(&merge_schema()).unwrap();
         let mut pull = merge_pull(SERVER_ID, &checkpoint, DOMINATING_CLOCK);
         pull.blobs.push(RemoteBlob {
@@ -1535,7 +1587,7 @@ fn commit_fault_rolls_back_the_complete_mixed_pull_page() {
         assert_eq!(store.blob().read(&blob_key).unwrap(), None);
         assert!(store.clock().read().unwrap() < DOMINATING_CLOCK);
     }
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&merge_schema()).unwrap();
     assert!(rows(&reopened).is_empty());
     assert!(reopened.id().list("issues").unwrap().is_empty());
@@ -1550,7 +1602,7 @@ fn applied_push_settlement_is_one_crash_atomic_state() {
     let local_id = "issues|11111111111111111111111111111111";
     let committed;
     {
-        let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
         store.setup(&merge_schema()).unwrap();
         store
             .schedule()
@@ -1566,6 +1618,7 @@ fn applied_push_settlement_is_one_crash_atomic_state() {
             })
             .unwrap();
         committed = store
+            .doc()
             .commit(
                 WriteBatch {
                     doc_writes: vec![DocWrite {
@@ -1633,7 +1686,7 @@ fn applied_push_settlement_is_one_crash_atomic_state() {
     }
 
     {
-        let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
         store.setup(&merge_schema()).unwrap();
         assert_applied_settlement_before(&store, mutation_id, local_id);
         store
@@ -1649,7 +1702,7 @@ fn applied_push_settlement_is_one_crash_atomic_state() {
         assert_applied_settlement_after(&store, local_id);
     }
 
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&merge_schema()).unwrap();
     assert_applied_settlement_after(&reopened, local_id);
 }
@@ -1816,9 +1869,10 @@ fn batched_splice_store(
     mutation_id: &str,
     local_id: &str,
 ) -> (EmbeddedStore, Vec<MergeWireOp>, i64) {
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&merge_schema()).unwrap();
     let committed = store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes: vec![DocWrite {
@@ -1952,7 +2006,7 @@ fn rejected_push_settlement_is_one_crash_atomic_state() {
     let local_id;
     let commit_seq;
     {
-        let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
         store.setup(&schema()).unwrap();
         store
             .remote()
@@ -1980,6 +2034,7 @@ fn rejected_push_settlement_is_one_crash_atomic_state() {
             })
             .unwrap();
         commit_seq = store
+            .doc()
             .commit(
                 doc_writes(vec![DocWrite {
                     table: "issues".into(),
@@ -2022,7 +2077,7 @@ fn rejected_push_settlement_is_one_crash_atomic_state() {
     }
 
     {
-        let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
         store.setup(&schema()).unwrap();
         assert_rejected_settlement_before(&store, mutation_id, &local_id);
         let result = store
@@ -2034,7 +2089,7 @@ fn rejected_push_settlement_is_one_crash_atomic_state() {
         assert_rejected_settlement_after(&store, &local_id);
     }
 
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&schema()).unwrap();
     assert_rejected_settlement_after(&reopened, &local_id);
 }
@@ -2042,8 +2097,12 @@ fn rejected_push_settlement_is_one_crash_atomic_state() {
 #[test]
 #[allow(clippy::too_many_lines)]
 fn rejected_local_resurrection_deletes_the_carried_tombstone_projection() {
-    let store =
-        EmbeddedStore::open(tmp_path("push_rejected_resurrection.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("push_rejected_resurrection.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     store
         .remote()
@@ -2058,6 +2117,7 @@ fn rejected_local_resurrection_deletes_the_carried_tombstone_projection() {
         .unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     let delete_seq = store
+        .doc()
         .commit(
             WriteBatch {
                 deletes: vec![DeleteIn {
@@ -2103,6 +2163,7 @@ fn rejected_local_resurrection_deletes_the_carried_tombstone_projection() {
         .any(|record| record.kind == OriginKind::RemoteProjection as i64));
 
     let commit_seq = store
+        .doc()
         .commit(
             doc_writes(vec![DocWrite {
                 table: "issues".into(),
@@ -2225,7 +2286,7 @@ fn assert_rejected_settlement_after(store: &EmbeddedStore, local_id: &str) {
 fn older_rejection_preserves_a_newer_dirty_head_and_updates_its_server_base() {
     let path = tmp_path("push_rejected_older.db");
     let mutation_id = "push-rejected-older";
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
         .remote()
@@ -2240,6 +2301,7 @@ fn older_rejection_preserves_a_newer_dirty_head_and_updates_its_server_base() {
         .unwrap();
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
     let older = store
+        .doc()
         .commit(
             doc_writes(vec![DocWrite {
                 table: "issues".into(),
@@ -2257,6 +2319,7 @@ fn older_rejection_preserves_a_newer_dirty_head_and_updates_its_server_base() {
         .write(mutation_id, older.commit_seq, "{}", 2)
         .unwrap();
     let newer = store
+        .doc()
         .commit(
             doc_writes(vec![DocWrite {
                 table: "issues".into(),
@@ -2316,7 +2379,7 @@ fn rejected_merge_settlement_restores_the_accepted_opaque_state() {
     let checkpoint = text_checkpoint("remote");
     let local_id;
     {
-        let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
         store.setup(&merge_schema()).unwrap();
         store
             .remote()
@@ -2325,6 +2388,7 @@ fn rejected_merge_settlement_restores_the_accepted_opaque_state() {
             .unwrap();
         local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
         let committed = store
+            .doc()
             .commit(
                 WriteBatch {
                     doc_writes: vec![DocWrite {
@@ -2401,7 +2465,7 @@ fn rejected_merge_settlement_restores_the_accepted_opaque_state() {
         assert_rejected_merge_base(&store, &local_id);
     }
 
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&merge_schema()).unwrap();
     assert_rejected_merge_base(&reopened, &local_id);
 }
@@ -2466,8 +2530,12 @@ fn projected_result(key: &str, whole: &str, projected: &str, revision: usize) ->
 
 #[test]
 fn a_projected_row_the_retained_result_inlines_keeps_its_projection() {
-    let store =
-        EmbeddedStore::open(tmp_path("membership_projected_edges.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("membership_projected_edges.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
 
     let mut page = snapshot(
@@ -2525,7 +2593,8 @@ fn a_projected_row_the_retained_result_inlines_keeps_its_projection() {
 
 #[test]
 fn clear_removes_durable_subscription_memberships() {
-    let store = EmbeddedStore::open(tmp_path("membership_clear.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("membership_clear.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
 
     store
@@ -2550,7 +2619,7 @@ fn clear_removes_durable_subscription_memberships() {
     );
     assert_eq!(rows(&store).len(), 1);
 
-    store.clear().unwrap();
+    store.identity().clear().unwrap();
 
     assert!(rows(&store).is_empty(), "clear removed the document rows");
     assert!(
@@ -2580,6 +2649,8 @@ fn a_settlement_does_not_advance_observation_past_unseen_peer_effects() {
         tmp_path("membership_merge_settlement_observation.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&merge_schema()).unwrap();
@@ -2591,6 +2662,7 @@ fn a_settlement_does_not_advance_observation_past_unseen_peer_effects() {
     let local_id = rows(&store)[0]["_id"].as_str().unwrap().to_owned();
 
     let committed = store
+        .doc()
         .commit(
             WriteBatch {
                 merge_ops: vec![MergeOp {
@@ -2705,6 +2777,8 @@ fn settlements_and_pages_extend_the_cached_field_without_rehydrating() {
         tmp_path("membership_merge_cached_field.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&merge_schema()).unwrap();
@@ -2719,6 +2793,7 @@ fn settlements_and_pages_extend_the_cached_field_without_rehydrating() {
     let warm = merge_hydrations(&store);
 
     let committed = store
+        .doc()
         .commit(
             WriteBatch {
                 merge_ops: vec![MergeOp {

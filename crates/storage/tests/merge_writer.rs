@@ -271,7 +271,7 @@ impl WriterFixture {
 }
 
 fn store_at(path: &Path, field: &str) -> EmbeddedStore {
-    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
+    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "")
         .expect("open writer store");
     store
         .setup(&StoreSchema {
@@ -540,6 +540,7 @@ fn restore_rotates_the_actor_and_resets_the_counter() {
     let checkpoint = MergeField::default().checkpoint_bytes();
     storage::testkit::set_merge_actor_draws(vec![actor_bytes(&fixture.entropy.restored_actor)]);
     store
+        .doc()
         .commit(
             WriteBatch {
                 merge_restores: vec![MergeRestore {
@@ -639,6 +640,7 @@ fn a_group_authored_after_a_nonempty_restore_carries_the_restored_epoch() {
         .expect("author restored checkpoint");
     let checkpoint = restored.checkpoint_bytes();
     store
+        .doc()
         .commit(
             WriteBatch {
                 merge_restores: vec![MergeRestore {

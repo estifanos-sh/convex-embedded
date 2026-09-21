@@ -165,7 +165,7 @@ fn schema() -> StoreSchema {
 }
 
 fn open(path: &Path, schema: &StoreSchema) -> EmbeddedStore {
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(schema).unwrap();
     store
 }
@@ -179,6 +179,7 @@ fn read(store: &EmbeddedStore, row: &str) -> CausalScope {
 fn restore(store: &EmbeddedStore, row: &str, clear: bool) {
     let bytes = storage::field::MergeField::default().checkpoint_bytes();
     store
+        .doc()
         .commit(
             WriteBatch {
                 merge_restores: vec![MergeRestore {
@@ -257,7 +258,7 @@ fn committed_inserts_derive_lineage_from_persisted_identity_and_preserve_retry_i
             },
             ..CommitOptions::default()
         };
-        store.commit(batch, &options).unwrap();
+        store.doc().commit(batch, &options).unwrap();
         let key = if authenticated {
             merge::checkpoint::authenticated_identity_key(
                 corpus["identityKeys"][0]["tokenIdentifier"]
@@ -278,8 +279,7 @@ fn committed_inserts_derive_lineage_from_persisted_identity_and_preserve_retry_i
             call.mutation_id
         );
         drop(store);
-        let store =
-            EmbeddedStore::open_with_identity_key(path.to_str().unwrap(), namespace).unwrap();
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", namespace).unwrap();
         store.setup(&schema()).unwrap();
         assert_eq!(read(&store, "inserted"), original);
     }

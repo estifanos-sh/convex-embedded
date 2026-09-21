@@ -12,4 +12,20 @@ impl<T> Guarded<T> {
     pub(crate) fn lock(&self) -> MutexGuard<'_, T> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
+
+    pub(crate) fn write(&self, value: T) {
+        *self.lock() = value;
+    }
+}
+
+impl<T: Clone> Guarded<T> {
+    pub(crate) fn read(&self) -> T {
+        self.lock().clone()
+    }
+}
+
+impl From<&Guarded<String>> for String {
+    fn from(key: &Guarded<String>) -> Self {
+        key.read()
+    }
 }

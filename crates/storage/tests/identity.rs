@@ -26,11 +26,11 @@ fn id_mapping_content_rejects_impossible_field_combinations() {
 #[test]
 fn identity_switch_preserves_and_isolates_each_partition() {
     let path = tmp_path("embedded_identity_partitions.db");
-    let store =
-        EmbeddedStore::open_with_identity_key(path.to_str().unwrap(), "identity:a").unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "identity:a").unwrap();
     store.setup(&schema()).unwrap();
     let id = "issues|00000000000000000000000000000001";
     store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, id, "from a", "open")]),
             &envelope_options("mutation:a", "a", 1),
@@ -41,6 +41,7 @@ fn identity_switch_preserves_and_isolates_each_partition() {
     assert!(store.doc().read("issues", id).unwrap().is_none());
     assert!(store.remote().envelope().list(1).unwrap().is_empty());
     store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, id, "from b", "open")]),
             &envelope_options("mutation:b", "b", 2),
@@ -105,12 +106,8 @@ fn cached_identity_reopens_the_last_server_accepted_partition() {
     let pending_id = "issues|00000000000000000000000000000000";
     let id = "issues|00000000000000000000000000000001";
     {
-        let store = EmbeddedStore::open_with_cached_identity_key(
-            path.to_str().unwrap(),
-            selector,
-            "unauthenticated",
-        )
-        .unwrap();
+        let store =
+            EmbeddedStore::open(path.to_str().unwrap(), selector, "unauthenticated").unwrap();
         store.setup(&schema()).unwrap();
         commit(
             &store,
@@ -137,12 +134,8 @@ fn cached_identity_reopens_the_last_server_accepted_partition() {
         store.wal().write().unwrap();
     }
 
-    let reopened = EmbeddedStore::open_with_cached_identity_key(
-        path.to_str().unwrap(),
-        selector,
-        "unauthenticated",
-    )
-    .unwrap();
+    let reopened =
+        EmbeddedStore::open(path.to_str().unwrap(), selector, "unauthenticated").unwrap();
     reopened.setup(&schema()).unwrap();
     assert_eq!(
         reopened.identity().read().unwrap().0,
@@ -169,12 +162,8 @@ fn corrupt_cached_identity_fails_closed() {
     let path = tmp_path("embedded_corrupt_identity.db");
     let selector = "browser-storage";
     {
-        let store = EmbeddedStore::open_with_cached_identity_key(
-            path.to_str().unwrap(),
-            selector,
-            "unauthenticated",
-        )
-        .unwrap();
+        let store =
+            EmbeddedStore::open(path.to_str().unwrap(), selector, "unauthenticated").unwrap();
         store.setup(&schema()).unwrap();
         store.identity().write("accepted", Some("{}")).unwrap();
         store
@@ -185,11 +174,8 @@ fn corrupt_cached_identity_fails_closed() {
         store.wal().write().unwrap();
     }
 
-    let Err(error) = EmbeddedStore::open_with_cached_identity_key(
-        path.to_str().unwrap(),
-        selector,
-        "unauthenticated",
-    ) else {
+    let Err(error) = EmbeddedStore::open(path.to_str().unwrap(), selector, "unauthenticated")
+    else {
         panic!("corrupt identity state must fail open");
     };
     assert!(error

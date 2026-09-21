@@ -80,7 +80,7 @@ fn plan_store(label: &str, kind: MergeFieldKind) -> EmbeddedStore {
         };
         std::fs::remove_file(candidate).ok();
     }
-    let store = EmbeddedStore::open(path.to_str().expect("benchmark path is UTF-8"))
+    let store = EmbeddedStore::open(path.to_str().expect("benchmark path is UTF-8"), "", "")
         .expect("open benchmark store");
     store
         .setup(&schema_for(kind))
@@ -115,6 +115,7 @@ fn author_plan(value: &serde_json::Value) -> MergeAuthorPlan {
 
 fn commit_authored(store: &EmbeddedStore, update: Vec<u8>, mutation_id: String) {
     store
+        .doc()
         .commit(
             WriteBatch {
                 merge_ops: vec![MergeOp {
@@ -170,7 +171,8 @@ fn fresh_path(scalars: usize, shape: MarkShape) -> String {
     reason = "the seed performs the complete public author, commit, and cursor lifecycle outside timed reads"
 )]
 fn seeded(scalars: usize, shape: MarkShape) -> SeededText {
-    let store = EmbeddedStore::open(&fresh_path(scalars, shape)).expect("open benchmark store");
+    let store =
+        EmbeddedStore::open(&fresh_path(scalars, shape), "", "").expect("open benchmark store");
     store.setup(&schema()).expect("set up benchmark store");
     store
         .id()
@@ -224,7 +226,7 @@ fn seeded(scalars: usize, shape: MarkShape) -> SeededText {
         .encode(draft)
         .expect("encode benchmark text");
     store
-        .commit(
+        .doc().commit(
             WriteBatch {
                 merge_ops: vec![MergeOp {
                     row: RowKey {

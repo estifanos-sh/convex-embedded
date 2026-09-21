@@ -150,7 +150,7 @@ fn notes_schema(kind: MergeFieldKind) -> StoreSchema {
 }
 
 fn open_store(path: &str, kind: MergeFieldKind, epoch: i64) -> EmbeddedStore {
-    let store = EmbeddedStore::open(path).expect("open test store");
+    let store = EmbeddedStore::open(path, "", "").expect("open test store");
     store.setup(&notes_schema(kind)).expect("setup test store");
     store
         .merge()
@@ -215,6 +215,7 @@ fn commit_field_author(
         .expect("encode field author");
     let group_id = encoded.group_id.clone();
     let committed = store
+        .doc()
         .commit(
             WriteBatch {
                 merge_ops: vec![MergeOp {
@@ -367,7 +368,7 @@ fn a_rejected_group_takes_its_causal_descendants_out_of_materialization() {
         .expect("a rejection whose causal root was already rejected settles");
 
     drop(store);
-    let store = EmbeddedStore::open(path).expect("reopen store");
+    let store = EmbeddedStore::open(path, "", "").expect("reopen store");
     store
         .setup(&notes_schema(MergeFieldKind::Doc))
         .expect("setup reopened store");
@@ -466,6 +467,7 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
         }),
     );
     let committed = store
+        .doc()
         .commit(batch.clone(), &options)
         .expect("authorized commit");
     assert_eq!(committed.merge_ops.len(), 1);
@@ -485,7 +487,7 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
         "caller-effect-is-not-authority"
     );
 
-    assert!(store.commit(batch, &options).is_err());
+    assert!(store.doc().commit(batch, &options).is_err());
     let epoch = store
         .merge()
         .manifest()
@@ -620,7 +622,7 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
     assert_eq!(group_id, &format!("{actor}:{counter}"));
 
     let committed = store
-        .commit(
+        .doc().commit(
             WriteBatch {
                 merge_ops: vec![MergeOp {
                     row: RowKey {
@@ -667,7 +669,7 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
         .encode(field_author_request(), &ordinary.group_id, true)
         .expect("encode winning visibility control");
     store
-        .commit(
+        .doc().commit(
             WriteBatch {
                 merge_ops: vec![MergeOp {
                     row: RowKey {
@@ -751,7 +753,7 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
         .expect("16-byte actor");
 
     let path = storage::testkit::tmp_path("merge-author-editor.db");
-    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
+    let store = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "")
         .expect("open authoring store");
     let schema = StoreSchema {
         hash: "5".repeat(64),
@@ -903,7 +905,7 @@ fn one_native_group_authors_the_editor_observation_and_survives_reopen() {
     assert_eq!(decoded.epoch, vector.epoch.to_string());
     drop(store);
 
-    let reopened = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"))
+    let reopened = EmbeddedStore::open(path.to_str().expect("temporary path is UTF-8"), "", "")
         .expect("reopen authoring store");
     reopened.setup(&schema).expect("setup reopened store");
     let observed = reopened

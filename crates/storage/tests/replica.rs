@@ -38,8 +38,7 @@ fn commit_candidate(
 #[test]
 fn replica_exists_eagerly_reopens_and_partitions_by_identity() {
     let path = tmp_path("replica-eager-reopen.db");
-    let store =
-        EmbeddedStore::open_with_identity_key(path.to_str().unwrap(), "identity:a").unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "identity:a").unwrap();
     store.setup(&schema('0')).unwrap();
     let a = replica_raw_read(&store).unwrap().unwrap();
     assert_eq!(a.len(), 16);
@@ -54,8 +53,7 @@ fn replica_exists_eagerly_reopens_and_partitions_by_identity() {
     assert_eq!(replica_raw_read(&store).unwrap(), Some(a.clone()));
     drop(store);
 
-    let reopened =
-        EmbeddedStore::open_with_identity_key(path.to_str().unwrap(), "identity:a").unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "identity:a").unwrap();
     reopened.setup(&schema('0')).unwrap();
     assert_eq!(replica_raw_read(&reopened).unwrap(), Some(a));
     assert_eq!(
@@ -67,7 +65,7 @@ fn replica_exists_eagerly_reopens_and_partitions_by_identity() {
 #[test]
 fn old_width_replica_fails_closed_without_rewrite() {
     let path = tmp_path("replica-old-width.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     let old_width = 42_u64.to_be_bytes();
     replica_raw_write(&store, &old_width).unwrap();
@@ -79,7 +77,7 @@ fn old_width_replica_fails_closed_without_rewrite() {
 #[test]
 fn malformed_or_zero_replica_fails_closed_without_rewrite() {
     let path = tmp_path("replica-corrupt.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
 
     for bytes in [vec![7; 15], vec![0; 16]] {
@@ -92,7 +90,7 @@ fn malformed_or_zero_replica_fails_closed_without_rewrite() {
 #[test]
 fn missing_replica_fails_closed_without_speculative_allocation() {
     let path = tmp_path("replica-missing.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     replica_raw_delete(&store).unwrap();
 
@@ -103,8 +101,7 @@ fn missing_replica_fails_closed_without_speculative_allocation() {
 #[test]
 fn candidate_copy_preserves_every_identity_replica() {
     let path = tmp_path("replica-candidate-copy.db");
-    let store =
-        EmbeddedStore::open_with_identity_key(path.to_str().unwrap(), "identity:a").unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "identity:a").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
     let a = replica_raw_read(&store).unwrap().unwrap();
@@ -125,7 +122,7 @@ fn candidate_copy_preserves_every_identity_replica() {
 #[test]
 fn failed_candidate_replica_copy_leaves_the_active_replica_intact() {
     let path = tmp_path("replica-candidate-rollback.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let active = schema('0');
     store.setup(&active).unwrap();
     let replica = replica_raw_read(&store).unwrap().unwrap();
@@ -156,15 +153,15 @@ fn failed_candidate_replica_copy_leaves_the_active_replica_intact() {
 #[test]
 fn clear_rotates_the_replica_and_rollback_preserves_it() {
     let path = tmp_path("replica-clear.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema('0')).unwrap();
     let before = replica_raw_read(&store).unwrap().unwrap();
 
     fail_next_commit();
-    assert!(store.clear().is_err());
+    assert!(store.identity().clear().is_err());
     assert_eq!(replica_raw_read(&store).unwrap(), Some(before.clone()));
 
-    store.clear().unwrap();
+    store.identity().clear().unwrap();
     let after = replica_raw_read(&store).unwrap().unwrap();
     assert_eq!(after.len(), 16);
     assert_ne!(after, before);

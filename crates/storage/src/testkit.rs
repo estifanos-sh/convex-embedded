@@ -405,7 +405,10 @@ pub fn read_doc(store: &EmbeddedStore, table: &str, id: &str) -> Option<serde_js
 
 /// Commit a batch with default (local) options.
 pub fn commit(store: &EmbeddedStore, batch: WriteBatch) -> CommitResult {
-    store.commit(batch, &CommitOptions::default()).unwrap()
+    store
+        .doc()
+        .commit(batch, &CommitOptions::default())
+        .unwrap()
 }
 
 /// A `users` `doc_write` carrying a profile email.

@@ -41,7 +41,7 @@ fn measure<R>(f: impl FnOnce() -> R) -> (usize, R) {
 
 #[test]
 fn read_page_by_index_bound_and_counts() {
-    let store = EmbeddedStore::open(tmp_path("rs_index.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("rs_index.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     commit(
         &store,
@@ -96,7 +96,7 @@ fn read_page_by_index_bound_and_counts() {
 
 #[test]
 fn read_page_boolean_index_values() {
-    let store = EmbeddedStore::open(tmp_path("rs_bool.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("rs_bool.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&bool_schema()).unwrap();
     commit(
         &store,
@@ -136,7 +136,7 @@ fn read_page_boolean_index_values() {
 
 #[test]
 fn plans_convex_fields_through_storage_columns() {
-    let store = EmbeddedStore::open(tmp_path("rs_aliases.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("rs_aliases.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&alias_schema()).unwrap();
     let first = user(&store, "users|a", "a@example.com");
     let first_creation_time = first.creation_time;
@@ -196,7 +196,7 @@ fn plans_convex_fields_through_storage_columns() {
 
 #[test]
 fn read_page_total_with_exact_null_and_undefined() {
-    let store = EmbeddedStore::open(tmp_path("rs_total.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("rs_total.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let missing = DocWrite {
         table: "issues".into(),
@@ -283,7 +283,7 @@ fn read_page_total_with_exact_null_and_undefined() {
 
 #[test]
 fn paged_scans_walk_the_cursor_chain() {
-    let store = EmbeddedStore::open(tmp_path("rs_paging.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("rs_paging.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let rows: Vec<DocWrite> = (0..10)
         .map(|i| {
@@ -339,7 +339,8 @@ fn paged_scans_walk_the_cursor_chain() {
 
 #[test]
 fn paged_scans_handle_null_key_columns() {
-    let store = EmbeddedStore::open(tmp_path("rs_paging_nulls.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_paging_nulls.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&alias_schema()).unwrap();
     let mut rows = Vec::new();
     for i in 0..4 {
@@ -367,7 +368,8 @@ fn paged_scans_handle_null_key_columns() {
 
 #[test]
 fn cursors_reject_a_different_scan_shape_and_resume_after_key_works() {
-    let store = EmbeddedStore::open(tmp_path("rs_cursor_shape.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_cursor_shape.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     commit(
         &store,
@@ -436,7 +438,7 @@ fn malformed_cursors_return_errors_instead_of_panicking() {
 
 #[test]
 fn order_key_matches_convex_total_order() {
-    let store = EmbeddedStore::open(tmp_path("rs_orderkey.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("rs_orderkey.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&vals_schema()).unwrap();
 
     let ordered: Vec<(&str, Option<ColValue>)> = vec![
@@ -520,7 +522,8 @@ fn order_key_matches_convex_total_order() {
 
 #[test]
 fn cursor_rejects_a_different_bound_value() {
-    let store = EmbeddedStore::open(tmp_path("rs_cursor_value.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_cursor_value.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let rows: Vec<DocWrite> = (0..6)
         .map(|i| {
@@ -588,8 +591,12 @@ fn decode_cursor_rejects_malformed_input() {
 }
 
 fn seeded_vals(rows: usize) -> EmbeddedStore {
-    let store =
-        EmbeddedStore::open(tmp_path(&format!("rs_alloc_{rows}.db")).to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path(&format!("rs_alloc_{rows}.db")).to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&vals_schema()).unwrap();
     let doc_writes: Vec<DocWrite> = (0..rows)
         .map(|i| DocWrite {
@@ -601,6 +608,7 @@ fn seeded_vals(rows: usize) -> EmbeddedStore {
         })
         .collect();
     store
+        .doc()
         .commit(
             WriteBatch {
                 merge_ops: Vec::new(),

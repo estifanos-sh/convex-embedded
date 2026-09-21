@@ -337,7 +337,7 @@ mod tests {
         let thread_path = path.clone();
         let (jobs, work) = mpsc::channel::<Job>();
         let thread = std::thread::spawn(move || {
-            let store = storage::EmbeddedStore::open(thread_path.to_str().unwrap())
+            let store = storage::EmbeddedStore::open(thread_path.to_str().unwrap(), "", "")
                 .expect("test store should open");
             while let Ok(job) = work.recv() {
                 job(&store);
@@ -396,7 +396,7 @@ mod tests {
         let thread_path = path.clone();
         let (jobs, work) = mpsc::channel::<Job>();
         let thread = std::thread::spawn(move || {
-            let store = storage::EmbeddedStore::open(thread_path.to_str().unwrap())
+            let store = storage::EmbeddedStore::open(thread_path.to_str().unwrap(), "", "")
                 .expect("test store should open");
             while let Ok(job) = work.recv() {
                 job(&store);

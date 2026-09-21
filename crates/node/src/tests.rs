@@ -97,8 +97,12 @@ async fn native_remote_store_counts_only_successful_write_jobs() {
     let thread_path = path.clone();
     let (jobs, work) = std::sync::mpsc::channel::<Job>();
     let thread = std::thread::spawn(move || {
-        let store = EmbeddedStore::open(thread_path.to_str().expect("temporary path is UTF-8"))
-            .expect("test store should open");
+        let store = EmbeddedStore::open(
+            thread_path.to_str().expect("temporary path is UTF-8"),
+            "",
+            "",
+        )
+        .expect("test store should open");
         while let Ok(job) = work.recv() {
             job(&store);
         }
@@ -134,8 +138,12 @@ fn native_remote_store_reads_a_merge_manifest_from_storage() {
     let thread_path = path.clone();
     let (jobs, work) = std::sync::mpsc::channel::<Job>();
     let thread = std::thread::spawn(move || {
-        let store = EmbeddedStore::open(thread_path.to_str().expect("temporary path is UTF-8"))
-            .expect("test store should open");
+        let store = EmbeddedStore::open(
+            thread_path.to_str().expect("temporary path is UTF-8"),
+            "",
+            "",
+        )
+        .expect("test store should open");
         while let Ok(job) = work.recv() {
             job(&store);
         }
@@ -245,7 +253,7 @@ fn js_remote_tick_maps_a_revision_produced_by_real_rejection_settlement() {
         u64::from(std::process::id()) * 1_000
             + u64::try_from(storage::clock::wall_ns().unwrap() % 1_000).unwrap()
     ));
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&reroot_schema()).unwrap();
     let server_id = "j575pnjjhzf95ze91djp5v26b188xreb";
 
@@ -283,6 +291,7 @@ fn js_remote_tick_maps_a_revision_produced_by_real_rejection_settlement() {
     let local_id = docs[0]["_id"].as_str().unwrap().to_owned();
 
     let local_commit = store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes: vec![DocWrite {

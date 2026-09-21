@@ -23,7 +23,7 @@ fn entry(key: &str, skeleton_hash: &str, clock: f64) -> ResultEntry {
 }
 
 fn open(name: &str) -> EmbeddedStore {
-    let store = EmbeddedStore::open(tmp_path(name).to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path(name).to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
 }
@@ -97,7 +97,7 @@ fn result_write_in_page_commit_persists_atomically() {
 fn result_write_in_page_rolls_back_on_commit_fault() {
     let path = tmp_path("result_page_rollback.db");
     {
-        let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+        let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
         store.setup(&schema()).unwrap();
         store
             .result()
@@ -114,7 +114,7 @@ fn result_write_in_page_rolls_back_on_commit_fault() {
             entry("key-existing", "hash-old", 1.0)
         );
     }
-    let reopened = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let reopened = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     reopened.setup(&schema()).unwrap();
     assert_eq!(reopened.result().read("key-new").unwrap(), None);
     assert_eq!(

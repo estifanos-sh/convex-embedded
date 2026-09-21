@@ -52,7 +52,7 @@ mod schedule;
 mod txn;
 mod upload;
 pub mod views;
-mod writer;
+pub(super) mod writer;
 pub(crate) mod writer_state;
 
 pub use txn::Txn;
@@ -292,9 +292,9 @@ struct RemoteSeedRecord {
 pub struct EmbeddedStore {
     instance: u64,
     driver: Driver,
-    identity_key: core::MutableKey,
+    identity_key: Guarded<String>,
     selector_key: String,
-    commit_seq_key: core::MutableKey,
+    commit_seq_key: Guarded<String>,
     path_key: String,
     operation_lock: Arc<Guarded<()>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -455,7 +455,7 @@ use crate::row::count;
 use crate::types::Ident;
 use core::commit_seq_key;
 use merge::bytes::hex;
-use writer::{replica_id_create, replica_id_decode};
+use writer::replica_id_decode;
 
 fn bootstrap_i64_read(driver: &Driver, key: &str) -> Result<Option<i64>, StorageError> {
     driver.run_row(

@@ -53,9 +53,11 @@ fn complete_empty_queue_policy(store: &EmbeddedStore, generation: i64) {
 
 #[test]
 fn overlay_is_a_separate_identity_scoped_page_sidecar() {
-    let store = EmbeddedStore::open(tmp_path("device_overlay.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("device_overlay.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "i1", "first", "open")]),
             &CommitOptions::remote(),
@@ -63,6 +65,7 @@ fn overlay_is_a_separate_identity_scoped_page_sidecar() {
         .unwrap();
 
     let result = store
+        .doc()
         .commit(
             WriteBatch {
                 local_field_writes: vec![LocalFieldWrite {
@@ -121,10 +124,15 @@ fn overlay_is_a_separate_identity_scoped_page_sidecar() {
 
 #[test]
 fn local_field_commit_timestamp_is_resolved_in_the_same_transaction() {
-    let store =
-        EmbeddedStore::open(tmp_path("device_overlay_commit_ts.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("device_overlay_commit_ts.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "i1", "first", "open")]),
             &CommitOptions::remote(),
@@ -143,6 +151,7 @@ fn local_field_commit_timestamp_is_resolved_in_the_same_transaction() {
     let mut options = device_options();
     options.commit_ts = true;
     let timestamp = store
+        .doc()
         .commit(batch, &options)
         .unwrap()
         .commit_ts
@@ -156,7 +165,7 @@ fn local_field_commit_timestamp_is_resolved_in_the_same_transaction() {
 
 #[test]
 fn device_table_crud_requires_device_source_and_creates_no_dirty_head() {
-    let store = EmbeddedStore::open(tmp_path("device_table.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("device_table.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let row = DocWrite {
         table: "preferences".into(),
@@ -166,9 +175,11 @@ fn device_table_crud_requires_device_source_and_creates_no_dirty_head() {
         creation_time: store.clock().read().unwrap(),
     };
     assert!(store
+        .doc()
         .commit(doc_writes(vec![row.clone()]), &CommitOptions::remote())
         .is_err());
     store
+        .doc()
         .commit(doc_writes(vec![row]), &device_options())
         .unwrap();
     assert!(store.doc().read("preferences", "p1").unwrap().is_some());
@@ -177,10 +188,15 @@ fn device_table_crud_requires_device_source_and_creates_no_dirty_head() {
 
 #[test]
 fn removed_local_field_origins_remain_dormant_without_blocking_cutover() {
-    let store =
-        EmbeddedStore::open(tmp_path("device_schema_cleanup.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("device_schema_cleanup.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     store
+        .doc()
         .commit(
             WriteBatch {
                 local_field_writes: vec![LocalFieldWrite {
@@ -196,6 +212,7 @@ fn removed_local_field_origins_remain_dormant_without_blocking_cutover() {
         .unwrap();
     store.identity().write("other", Some("null")).unwrap();
     store
+        .doc()
         .commit(
             WriteBatch {
                 local_field_writes: vec![LocalFieldWrite {
@@ -245,15 +262,18 @@ fn removed_local_field_origins_remain_dormant_without_blocking_cutover() {
 
 #[test]
 fn membership_style_remote_delete_preserves_overlay_until_explicit_device_clear() {
-    let store = EmbeddedStore::open(tmp_path("device_preserve.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("device_preserve.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "i1", "first", "open")]),
             &CommitOptions::remote(),
         )
         .unwrap();
     store
+        .doc()
         .commit(
             WriteBatch {
                 local_field_writes: vec![LocalFieldWrite {
@@ -269,6 +289,7 @@ fn membership_style_remote_delete_preserves_overlay_until_explicit_device_clear(
         .unwrap();
 
     store
+        .doc()
         .commit(
             WriteBatch {
                 deletes: vec![DeleteIn {
@@ -287,6 +308,7 @@ fn membership_style_remote_delete_preserves_overlay_until_explicit_device_clear(
     );
 
     store
+        .doc()
         .commit(
             WriteBatch {
                 local_field_deletes: vec![LocalFieldDelete {
@@ -309,14 +331,17 @@ fn membership_style_remote_delete_preserves_overlay_until_explicit_device_clear(
 
 #[test]
 fn placement_is_enforced_at_the_transaction_boundary() {
-    let store = EmbeddedStore::open(tmp_path("device_placement.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("device_placement.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
 
     let replicated_row = issue(&store, "i1", "first", "open");
     assert!(store
+        .doc()
         .commit(doc_writes(vec![replicated_row]), &device_options())
         .is_err());
     assert!(store
+        .doc()
         .commit(
             WriteBatch {
                 local_field_writes: vec![LocalFieldWrite {
@@ -331,6 +356,7 @@ fn placement_is_enforced_at_the_transaction_boundary() {
         )
         .is_err());
     assert!(store
+        .doc()
         .commit(
             WriteBatch {
                 local_field_writes: vec![LocalFieldWrite {
@@ -365,7 +391,8 @@ fn placement_is_enforced_at_the_transaction_boundary() {
 
 #[test]
 fn replicated_base_rows_reject_declared_device_fields() {
-    let store = EmbeddedStore::open(tmp_path("device_base_field.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("device_base_field.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let mut row = issue(&store, "i1", "first", "open");
     row.data = serde_json::json!({
@@ -376,34 +403,16 @@ fn replicated_base_rows_reject_declared_device_fields() {
     .to_string();
 
     assert!(store
+        .doc()
         .commit(doc_writes(vec![row.clone()]), &CommitOptions::remote())
         .is_err());
     assert!(store.doc().read("issues", "i1").unwrap().is_none());
-
-    assert!(store
-        .commit_one_doc_write_encoded(
-            "issues".into(),
-            "i3".into(),
-            serde_json::json!({
-                "expanded": true,
-                "status": "open",
-                "title": "third"
-            })
-            .to_string(),
-            vec![],
-            store.clock().read().unwrap(),
-            &CommitOptions::remote(),
-            false,
-            false,
-        )
-        .is_err());
-    assert!(store.doc().read("issues", "i3").unwrap().is_none());
 }
 
 #[test]
 fn setup_rejects_table_placement_changes_in_place() {
     let path = tmp_path("device_table_flip.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let current = schema();
     store.setup(&current).unwrap();
 
@@ -413,7 +422,7 @@ fn setup_rejects_table_placement_changes_in_place() {
     assert!(store.setup(&flipped).is_err());
 
     let path = tmp_path("device_table_flip_reverse.db");
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     let mut replicated = schema();
     replicated.tables[1].placement = TablePlacement::Replicated;
     store.setup(&replicated).unwrap();
@@ -428,7 +437,8 @@ fn setup_rejects_table_placement_changes_in_place() {
 
 #[test]
 fn device_tables_reject_id_mapping_replication_metadata() {
-    let store = EmbeddedStore::open(tmp_path("device_id_mapping.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("device_id_mapping.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let mapping = IdMapping {
         table: "preferences".into(),
@@ -451,6 +461,7 @@ fn device_tables_reject_id_mapping_replication_metadata() {
         .delete("preferences", "preferences|local")
         .is_err());
     assert!(store
+        .doc()
         .commit(
             WriteBatch {
                 id_mappings: vec![mapping],
@@ -493,9 +504,10 @@ fn device_tables_reject_id_mapping_replication_metadata() {
 fn pull_id_adoption_rekeys_the_overlay_in_the_same_transaction() {
     const SERVER_ID: &str = "j575pnjjhzf95ze91djp5v26b188xreb";
     const LOCAL_ID: &str = "issues|11111111111111111111111111111111";
-    let store = EmbeddedStore::open(tmp_path("device_rekey.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("device_rekey.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
+        .doc()
         .commit(
             WriteBatch {
                 local_field_writes: vec![LocalFieldWrite {
@@ -558,11 +570,12 @@ fn adding_a_device_field_uses_a_new_generation() {
     let path = tmp_path("device_additive_field.db");
     let p = path.to_str().unwrap();
     {
-        let store = EmbeddedStore::open(p).unwrap();
+        let store = EmbeddedStore::open(p, "", "").unwrap();
         let mut before = schema();
         before.tables[0].local_fields.clear();
         store.setup(&before).unwrap();
         store
+            .doc()
             .commit(
                 doc_writes(vec![issue(&store, "i1", "first", "open")]),
                 &CommitOptions::remote(),
@@ -570,7 +583,7 @@ fn adding_a_device_field_uses_a_new_generation() {
             .unwrap();
     }
 
-    let store = EmbeddedStore::open(p).expect("an existing store reopens");
+    let store = EmbeddedStore::open(p, "", "").expect("an existing store reopens");
     let mut after = schema();
     after.hash = "1".repeat(64);
     assert!(matches!(
@@ -583,6 +596,7 @@ fn adding_a_device_field_uses_a_new_generation() {
 
     assert!(store.doc().read("issues", "i1").unwrap().is_none());
     store
+        .doc()
         .commit(
             WriteBatch {
                 local_field_writes: vec![LocalFieldWrite {
@@ -607,13 +621,13 @@ fn converting_an_indexed_field_to_device_only_preserves_the_store() {
     let path = tmp_path("device_indexed_conversion.db");
     let p = path.to_str().unwrap();
     {
-        let store = EmbeddedStore::open(p).unwrap();
+        let store = EmbeddedStore::open(p, "", "").unwrap();
         let mut before = schema();
         before.tables[0].local_fields.clear();
         store.setup(&before).unwrap();
     }
 
-    let store = EmbeddedStore::open(p).unwrap();
+    let store = EmbeddedStore::open(p, "", "").unwrap();
     let mut after = schema();
     let indexed = after.tables[0].columns[0].clone();
     let field = indexed.field.clone().unwrap_or(indexed.name.clone());

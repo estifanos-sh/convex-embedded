@@ -12,7 +12,7 @@ use storage::*;
 
 #[test]
 fn ledger_delete_keeps_local_dirty_commit_sequence() {
-    let store = EmbeddedStore::open(tmp_path("rs_prune.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("rs_prune.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     for i in 0..3 {
         commit(
@@ -32,7 +32,7 @@ fn ledger_delete_keeps_local_dirty_commit_sequence() {
 
 #[test]
 fn ledger_delete_removes_committed_mutations_only() {
-    let store = EmbeddedStore::open(tmp_path("rs_prune_mut.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("rs_prune_mut.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
         .mutation()
@@ -43,6 +43,7 @@ fn ledger_delete_removes_committed_mutations_only() {
         })
         .unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "i0", "t", "open")]),
             &CommitOptions::existing("committed", None),
@@ -78,7 +79,8 @@ fn ledger_delete_removes_committed_mutations_only() {
 
 #[test]
 fn ledger_delete_uses_the_public_consumer_watermark() {
-    let store = EmbeddedStore::open(tmp_path("rs_prune_watermark.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_prune_watermark.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     for i in 0..3 {
         commit(
@@ -94,7 +96,7 @@ fn ledger_delete_uses_the_public_consumer_watermark() {
 #[test]
 fn remote_cursor_round_trips_and_clears_by_identity() {
     let path = tmp_path("rs_remote_cursor.db");
-    let store = EmbeddedStore::open_with_identity_key(path.to_str().unwrap(), "a").unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "a").unwrap();
     store.setup(&schema()).unwrap();
 
     assert_eq!(store.remote().cursor().read("issues:list").unwrap(), None);
@@ -114,14 +116,14 @@ fn remote_cursor_round_trips_and_clears_by_identity() {
     assert!(!store.remote().progress().has().unwrap());
 
     store.identity().write("a", None).unwrap();
-    store.clear().unwrap();
+    store.identity().clear().unwrap();
     assert_eq!(store.remote().cursor().read("issues:list").unwrap(), None);
     assert!(!store.remote().progress().has().unwrap());
 }
 
 #[test]
 fn clear_removes_docs_ledger_and_blobs_for_the_identity() {
-    let store = EmbeddedStore::open(tmp_path("rs_clear_all.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("rs_clear_all.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
         .mutation()
@@ -133,13 +135,14 @@ fn clear_removes_docs_ledger_and_blobs_for_the_identity() {
         .unwrap();
     store.blob().write("frame", vec![1, 2, 3]).unwrap();
     store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "i1", "t", "open")]),
             &CommitOptions::existing("m1", Some("\"ok\"".into())),
         )
         .unwrap();
 
-    store.clear().unwrap();
+    store.identity().clear().unwrap();
 
     assert!(read_doc(&store, "issues", "i1").is_none());
     assert!(store.blob().read("frame").unwrap().is_none());
@@ -159,7 +162,7 @@ fn clear_removes_docs_ledger_and_blobs_for_the_identity() {
 #[test]
 fn service_metadata_tables_round_trip_and_clear_by_identity() {
     let path = tmp_path("embedded_service_metadata.db");
-    let store = EmbeddedStore::open_with_identity_key(path.to_str().unwrap(), "user_a").unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "user_a").unwrap();
     store.setup(&schema()).unwrap();
 
     store
@@ -295,7 +298,7 @@ fn service_metadata_tables_round_trip_and_clear_by_identity() {
     );
     assert_eq!(store.schedule().lease().read(200).unwrap(), Vec::new());
 
-    store.clear().unwrap();
+    store.identity().clear().unwrap();
     assert!(store.id().read("issues", "issues|local").unwrap().is_none());
     assert!(store.file().read("_storage|local").unwrap().is_none());
     assert!(store.upload().list().unwrap().is_empty());
@@ -314,7 +317,7 @@ fn service_metadata_tables_round_trip_and_clear_by_identity() {
 // is written as a floor, never as an equality the mark is free to exceed.
 
 fn opened_ledger(path: &std::path::Path) -> EmbeddedStore {
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
 }
@@ -335,6 +338,7 @@ fn commit_seq_mark_matches_the_aggregate_it_replaced() {
     let store = opened_ledger(&tmp_path("seq_oracle.db"));
     accept_mutation(&store, "m0");
     let committed = store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "i0", "t", "open")]),
             &CommitOptions::existing("m0", None),
@@ -359,6 +363,7 @@ fn commit_seq_mark_recovers_a_store_written_before_it_existed() {
         let store = opened_ledger(&path);
         accept_mutation(&store, "m0");
         let committed = store
+            .doc()
             .commit(
                 doc_writes(vec![issue(&store, "i0", "t", "open")]),
                 &CommitOptions::existing("m0", None),
@@ -386,6 +391,7 @@ fn a_rolled_back_batch_never_raises_the_commit_seq_mark() {
     let store = opened_ledger(&tmp_path("seq_rollback.db"));
     accept_mutation(&store, "m0");
     let settled = store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "i0", "t", "open")]),
             &CommitOptions::existing("m0", None),
@@ -394,6 +400,7 @@ fn a_rolled_back_batch_never_raises_the_commit_seq_mark() {
 
     fail_next_commit();
     assert!(store
+        .doc()
         .commit(
             doc_writes(vec![issue(&store, "i1", "t", "open")]),
             &CommitOptions::default(),
@@ -414,12 +421,13 @@ fn clearing_the_store_retires_the_commit_seq_mark() {
         let store = opened_ledger(&path);
         accept_mutation(&store, "m0");
         store
+            .doc()
             .commit(
                 doc_writes(vec![issue(&store, "i0", "t", "open")]),
                 &CommitOptions::existing("m0", None),
             )
             .unwrap();
-        store.clear().unwrap();
+        store.identity().clear().unwrap();
         assert_eq!(
             store.probe().commit_seq().read().unwrap(),
             None,
@@ -483,7 +491,7 @@ fn opening_an_unchanged_store_never_aggregates_the_mutation_table() {
         commit(&store, doc_writes(vec![issue(&store, "i0", "t", "open")])).commit_seq
     };
 
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     storage::testkit::prepare_migration(&store, &schema()).unwrap();
 
     assert_eq!(
@@ -510,7 +518,8 @@ fn opening_an_unchanged_store_never_aggregates_the_mutation_table() {
 
 #[test]
 fn clear_removes_a_cleared_rev() {
-    let store = EmbeddedStore::open(tmp_path("rs_clear_rev_log.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_clear_rev_log.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let key = RevKey {
         row: RowKey {
@@ -541,7 +550,7 @@ fn clear_removes_a_cleared_rev() {
         1,
         "setup did not retain the rev record"
     );
-    store.clear().unwrap();
+    store.identity().clear().unwrap();
 
     assert!(
         store.rev().read(&key.row).unwrap().is_empty(),
@@ -570,7 +579,8 @@ fn delete_generation(store: &EmbeddedStore, generation: i64) {
 
 #[test]
 fn clear_leaves_no_origin_for_a_later_migration_to_rebuild() {
-    let store = EmbeddedStore::open(tmp_path("rs_clear_origin.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_clear_origin.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let key = RevKey {
         row: RowKey {
@@ -602,7 +612,7 @@ fn clear_leaves_no_origin_for_a_later_migration_to_rebuild() {
         "setup did not retain the rev record"
     );
 
-    store.clear().unwrap();
+    store.identity().clear().unwrap();
 
     let mut target = schema();
     target.hash = "9".repeat(64);
@@ -633,7 +643,8 @@ fn clear_leaves_no_origin_for_a_later_migration_to_rebuild() {
 
 #[test]
 fn clear_reclaims_the_payloads_of_the_records_it_cleared() {
-    let store = EmbeddedStore::open(tmp_path("rs_clear_payloads.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_clear_payloads.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
         .file()
@@ -655,7 +666,7 @@ fn clear_reclaims_the_payloads_of_the_records_it_cleared() {
         "setup did not write any content-addressed payload to reclaim"
     );
 
-    store.clear().unwrap();
+    store.identity().clear().unwrap();
 
     assert_eq!(
         store.origin().payload().count().unwrap(),
@@ -666,7 +677,8 @@ fn clear_reclaims_the_payloads_of_the_records_it_cleared() {
 
 #[test]
 fn clear_is_refused_while_a_candidate_generation_is_bound() {
-    let store = EmbeddedStore::open(tmp_path("rs_clear_bound.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("rs_clear_bound.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let key = RevKey {
         row: RowKey {
@@ -698,7 +710,7 @@ fn clear_is_refused_while_a_candidate_generation_is_bound() {
     let candidate = storage::testkit::prepare_migration(&store, &target).unwrap();
     storage::testkit::bind_migration(&store, &target, candidate.candidate_generation).unwrap();
 
-    let error = store.clear().err().unwrap();
+    let error = store.identity().clear().err().unwrap();
     assert!(
         error
             .to_string()
@@ -727,7 +739,12 @@ fn clear_is_refused_while_a_candidate_generation_is_bound() {
 
 #[test]
 fn tombstoning_a_document_removes_the_rev_it_dropped() {
-    let store = EmbeddedStore::open(tmp_path("rs_tombstone_rev_log.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("rs_tombstone_rev_log.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     let local_id = "issues|44444444444444444444444444444444";
     let server_id = "k575pnjjhzf95ze91djp5v26b188xreb";

@@ -102,29 +102,4 @@ impl Txn<'_> {
             wal_checkpoint_due: false,
         })
     }
-
-    pub(super) fn commit_has(&self, commit_seq: i64) -> Result<bool, StorageError> {
-        let found = self.driver.run_row(
-            sql::ledger::COMMIT_HAS,
-            vec![text_value(self.identity_key), Value::from_i64(commit_seq)],
-            |_| Ok(()),
-        )?;
-        if found.is_some() {
-            return Ok(true);
-        }
-        let dirty = self.driver.run_row(
-            sql::ledger::DIRTY_HEAD_COMMIT_HAS,
-            vec![text_value(self.identity_key), Value::from_i64(commit_seq)],
-            |_| Ok(()),
-        )?;
-        if dirty.is_some() {
-            return Ok(true);
-        }
-        let mutation = self.driver.run_row(
-            sql::ledger::MUTATION_COMMIT_HAS,
-            vec![text_value(self.identity_key), Value::from_i64(commit_seq)],
-            |_| Ok(()),
-        )?;
-        Ok(mutation.is_some())
-    }
 }

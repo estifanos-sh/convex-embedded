@@ -24,13 +24,6 @@ __embedded_dirty_heads WHERE identity_key = ? UNION ALL SELECT COALESCE(MAX(comm
 AS seq FROM __embedded_mutations WHERE identity_key = ? UNION ALL SELECT \
 COALESCE(MAX(commit_seq), 0) AS seq FROM __embedded_remote WHERE identity_key = ? AND \
 watermark >= 'push_envelope:' AND watermark < 'push_envelope;')";
-pub(crate) const COMMIT_HAS: &str =
-    "SELECT 1 FROM \"__embedded_commits\" WHERE \"identity_key\" = ? AND \"commit_seq\" = ?";
-pub(crate) const DIRTY_HEAD_COMMIT_HAS: &str = "\
-SELECT 1 FROM \"__embedded_dirty_heads\" WHERE \"identity_key\" = ? AND \
-\"updated_commit_seq\" = ?";
-pub(crate) const MUTATION_COMMIT_HAS: &str =
-    "SELECT 1 FROM \"__embedded_mutations\" WHERE \"identity_key\" = ? AND \"commit_seq\" = ?";
 pub(crate) const DELETE_COMMITS: &str =
     "DELETE FROM \"__embedded_commits\" WHERE \"identity_key\" = ? AND \"commit_seq\" <= ?";
 pub(crate) const CLEAR_COMMITS: &str =

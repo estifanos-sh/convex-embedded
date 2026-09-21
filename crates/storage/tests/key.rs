@@ -46,8 +46,12 @@ static DB: AtomicUsize = AtomicUsize::new(0);
 /// runs. The generated-input suite intentionally exercises the same filesystem backend as native.
 fn fresh() -> EmbeddedStore {
     let n = DB.fetch_add(1, AtomicOrdering::Relaxed);
-    let store = EmbeddedStore::open(tmp_path(&format!("prop_paging_{n}.db")).to_str().unwrap())
-        .expect("open");
+    let store = EmbeddedStore::open(
+        tmp_path(&format!("prop_paging_{n}.db")).to_str().unwrap(),
+        "",
+        "",
+    )
+    .expect("open");
     store.setup(&vals_schema()).expect("setup");
     store
 }
@@ -107,6 +111,7 @@ fn seed(rows: &[(&str, ColValue)]) -> EmbeddedStore {
         })
         .collect();
     store
+        .doc()
         .commit(
             WriteBatch {
                 merge_ops: Vec::new(),
@@ -194,7 +199,7 @@ proptest! {
             })
             .collect();
         store
-            .commit(
+            .doc().commit(
                 WriteBatch {
                     merge_ops: Vec::new(),
                     merge_restores: vec![],
@@ -261,7 +266,7 @@ proptest! {
             })
             .collect();
         store
-            .commit(
+            .doc().commit(
                 WriteBatch {
                     merge_ops: Vec::new(),
                     merge_restores: vec![],

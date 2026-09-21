@@ -51,7 +51,7 @@ use storage::testkit::{commit, doc_writes, issue, schema, tmp_path};
 use storage::{CommitOptions, DocWrite, EmbeddedStore, WriteBatch};
 
 fn opened(path: &std::path::Path) -> EmbeddedStore {
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
 }
@@ -82,7 +82,7 @@ fn watermark_survives_deleting_every_row() {
         let write = issue(&store, "i1", "hello", "open");
         let high = write.creation_time;
         commit(&store, doc_writes(vec![write]));
-        store.clear().unwrap();
+        store.identity().clear().unwrap();
         assert!(
             store.probe().creation_floor().scan().unwrap() < high,
             "the scan this replaced loses the high-water mark once the rows are gone"
@@ -135,6 +135,7 @@ fn watermark_takes_a_creation_time_this_store_did_not_mint() {
             ..issue(&store, "i1", "hello", "open")
         };
         store
+            .doc()
             .commit(doc_writes(vec![write]), &CommitOptions::remote())
             .unwrap();
     }
@@ -160,6 +161,7 @@ fn a_rolled_back_batch_never_raises_the_watermark() {
     };
     storage::testkit::fail_next_commit();
     assert!(store
+        .doc()
         .commit(
             WriteBatch {
                 ..doc_writes(vec![rejected])
@@ -215,7 +217,7 @@ fn opening_an_unchanged_store_never_scans_a_doc_table_for_the_high_water_mark() 
         );
     }
 
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     storage::testkit::prepare_migration(&store, &schema()).unwrap();
 
     let issued = store.probe().statements();

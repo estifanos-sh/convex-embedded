@@ -42,7 +42,7 @@ fn fresh() -> EmbeddedStore {
     for suffix in ["", "-wal", "-shm"] {
         std::fs::remove_file(path.with_file_name(format!("{name}{suffix}"))).ok();
     }
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     store
 }
@@ -144,7 +144,14 @@ fn commit_benches(c: &mut Criterion) {
                 let batch = batch(&store, 1);
                 (store, batch)
             },
-            |(store, batch)| black_box(store.commit(batch, &CommitOptions::default()).unwrap()),
+            |(store, batch)| {
+                black_box(
+                    store
+                        .doc()
+                        .commit(batch, &CommitOptions::default())
+                        .unwrap(),
+                )
+            },
             BatchSize::SmallInput,
         );
     });
@@ -156,7 +163,14 @@ fn commit_benches(c: &mut Criterion) {
                 let batch = batch(&store, 100);
                 (store, batch)
             },
-            |(store, batch)| black_box(store.commit(batch, &CommitOptions::default()).unwrap()),
+            |(store, batch)| {
+                black_box(
+                    store
+                        .doc()
+                        .commit(batch, &CommitOptions::default())
+                        .unwrap(),
+                )
+            },
             BatchSize::SmallInput,
         );
     });
@@ -168,7 +182,7 @@ fn commit_benches(c: &mut Criterion) {
                 let batch = batch(&store, 1);
                 (store, batch)
             },
-            |(store, batch)| black_box(store.commit(batch, &options("remote")).unwrap()),
+            |(store, batch)| black_box(store.doc().commit(batch, &options("remote")).unwrap()),
             BatchSize::SmallInput,
         );
     });
@@ -180,7 +194,7 @@ fn commit_benches(c: &mut Criterion) {
                 let batch = batch(&store, 100);
                 (store, batch)
             },
-            |(store, batch)| black_box(store.commit(batch, &options("remote")).unwrap()),
+            |(store, batch)| black_box(store.doc().commit(batch, &options("remote")).unwrap()),
             BatchSize::SmallInput,
         );
     });
@@ -194,7 +208,14 @@ fn commit_benches(c: &mut Criterion) {
                 next += 1;
                 batch
             },
-            |batch| black_box(store.commit(batch, &CommitOptions::default()).unwrap()),
+            |batch| {
+                black_box(
+                    store
+                        .doc()
+                        .commit(batch, &CommitOptions::default())
+                        .unwrap(),
+                )
+            },
             BatchSize::SmallInput,
         );
     });
@@ -208,7 +229,14 @@ fn commit_benches(c: &mut Criterion) {
                 next += 1;
                 batch
             },
-            |batch| black_box(store.commit(batch, &CommitOptions::default()).unwrap()),
+            |batch| {
+                black_box(
+                    store
+                        .doc()
+                        .commit(batch, &CommitOptions::default())
+                        .unwrap(),
+                )
+            },
             BatchSize::SmallInput,
         );
     });
@@ -222,7 +250,7 @@ fn commit_benches(c: &mut Criterion) {
                 next += 1;
                 batch
             },
-            |batch| black_box(store.commit(batch, &options("remote")).unwrap()),
+            |batch| black_box(store.doc().commit(batch, &options("remote")).unwrap()),
             BatchSize::SmallInput,
         );
     });
@@ -230,6 +258,7 @@ fn commit_benches(c: &mut Criterion) {
     c.bench_function("doc/commit_1_remote_rewrite_same_row", |b| {
         let store = fresh();
         store
+            .doc()
             .commit(rewrite_batch(&store, 0, false), &options("remote"))
             .unwrap();
         let mut next = 1usize;
@@ -239,7 +268,7 @@ fn commit_benches(c: &mut Criterion) {
                 next += 1;
                 batch
             },
-            |batch| black_box(store.commit(batch, &options("remote")).unwrap()),
+            |batch| black_box(store.doc().commit(batch, &options("remote")).unwrap()),
             BatchSize::SmallInput,
         );
     });
@@ -247,6 +276,7 @@ fn commit_benches(c: &mut Criterion) {
     c.bench_function("doc/commit_1_local_rewrite_same_row_full_index", |b| {
         let store = fresh();
         store
+            .doc()
             .commit(rewrite_batch(&store, 0, false), &options("remote"))
             .unwrap();
         let mut next = 1usize;
@@ -256,7 +286,14 @@ fn commit_benches(c: &mut Criterion) {
                 next += 1;
                 batch
             },
-            |batch| black_box(store.commit(batch, &CommitOptions::default()).unwrap()),
+            |batch| {
+                black_box(
+                    store
+                        .doc()
+                        .commit(batch, &CommitOptions::default())
+                        .unwrap(),
+                )
+            },
             BatchSize::SmallInput,
         );
     });
@@ -264,6 +301,7 @@ fn commit_benches(c: &mut Criterion) {
     c.bench_function("doc/commit_1_local_rewrite_same_row_data_only", |b| {
         let store = fresh();
         store
+            .doc()
             .commit(rewrite_batch(&store, 0, false), &options("remote"))
             .unwrap();
         let mut next = 1usize;
@@ -273,7 +311,14 @@ fn commit_benches(c: &mut Criterion) {
                 next += 1;
                 batch
             },
-            |batch| black_box(store.commit(batch, &CommitOptions::default()).unwrap()),
+            |batch| {
+                black_box(
+                    store
+                        .doc()
+                        .commit(batch, &CommitOptions::default())
+                        .unwrap(),
+                )
+            },
             BatchSize::SmallInput,
         );
     });
@@ -281,9 +326,11 @@ fn commit_benches(c: &mut Criterion) {
     c.bench_function("doc/commit_1_local_rewrite_same_row_already_dirty", |b| {
         let store = fresh();
         store
+            .doc()
             .commit(rewrite_batch(&store, 0, false), &options("remote"))
             .unwrap();
         store
+            .doc()
             .commit(rewrite_batch(&store, 1, true), &CommitOptions::default())
             .unwrap();
         let mut next = 2usize;
@@ -293,7 +340,14 @@ fn commit_benches(c: &mut Criterion) {
                 next += 1;
                 batch
             },
-            |batch| black_box(store.commit(batch, &CommitOptions::default()).unwrap()),
+            |batch| {
+                black_box(
+                    store
+                        .doc()
+                        .commit(batch, &CommitOptions::default())
+                        .unwrap(),
+                )
+            },
             BatchSize::SmallInput,
         );
     });

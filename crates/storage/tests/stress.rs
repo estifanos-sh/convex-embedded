@@ -57,7 +57,7 @@ struct CandidateMigrationTiming {
 
 fn seed_candidate_stress_store(rows: usize) -> EmbeddedStore {
     let path = tmp_path(&format!("candidate_stress_{rows}.db"));
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema(false)).unwrap();
     let first = rows / 3;
     let second = rows * 2 / 3;
@@ -90,6 +90,7 @@ fn write_candidate_stress_partition(
             })
             .collect();
         store
+            .doc()
             .commit(
                 doc_writes(writes),
                 &CommitOptions {
@@ -289,6 +290,8 @@ fn result_only_cursor_updates_batch_projection_dependencies() {
             tmp_path(&format!("result_path_stress_{rows}.db"))
                 .to_str()
                 .unwrap(),
+            "",
+            "",
         )
         .unwrap();
         store.setup(&result_schema()).unwrap();

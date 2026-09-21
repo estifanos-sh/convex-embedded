@@ -21,7 +21,7 @@ fn open_preserves_an_unreadable_store_for_explicit_recovery() {
     let path = tmp_path("reset-unreadable.db");
     write_unreadable_store(&path);
     let before = std::fs::read(&path).unwrap();
-    assert!(EmbeddedStore::open(path.to_str().unwrap()).is_err());
+    assert!(EmbeddedStore::open(path.to_str().unwrap(), "", "").is_err());
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }
 
@@ -30,9 +30,10 @@ fn open_preserves_a_readable_store_with_data() {
     let path = tmp_path("reset-preserve.db");
     let p = path.to_str().unwrap();
     {
-        let store = EmbeddedStore::open(p).unwrap();
+        let store = EmbeddedStore::open(p, "", "").unwrap();
         store.setup(&schema()).unwrap();
         store
+            .doc()
             .commit(
                 doc_writes(vec![issue(&store, "keep", "kept", "open")]),
                 &CommitOptions::default(),
@@ -40,7 +41,7 @@ fn open_preserves_a_readable_store_with_data() {
             .unwrap();
     }
 
-    let store = EmbeddedStore::open(p).expect("a readable store reopens");
+    let store = EmbeddedStore::open(p, "", "").expect("a readable store reopens");
     store.setup(&schema()).unwrap();
     let page = store
         .doc()

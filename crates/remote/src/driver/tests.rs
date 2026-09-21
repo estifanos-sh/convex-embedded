@@ -513,7 +513,7 @@ impl RemoteTransport for IngressTransport {
 
 fn test_store(name: &str) -> Arc<storage::EmbeddedStore> {
     let path = storage::testkit::tmp_path(name);
-    let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap()).unwrap());
+    let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
     store.setup(&storage::testkit::schema()).unwrap();
     store
 }
@@ -2860,7 +2860,7 @@ async fn failed_reconnect_keeps_the_actor_alive_until_transport_recovers() {
 #[tokio::test]
 async fn native_actor_waits_for_socket_without_a_pull_command() {
     let path = std::env::temp_dir().join(format!("embedded-remote-{}.db", uuid::Uuid::new_v4()));
-    let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap()).unwrap());
+    let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
     let waited = Arc::new(Notify::new());
     let transport = WaitingTransport {
         waited: Arc::clone(&waited),
@@ -3535,7 +3535,7 @@ fn documents_merge_schema() -> storage::StoreSchema {
 
 fn documents_merge_store(name: &str) -> Arc<storage::EmbeddedStore> {
     let path = storage::testkit::tmp_path(name);
-    let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap()).unwrap());
+    let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
     store.setup(&documents_merge_schema()).unwrap();
     store
 }
@@ -6047,6 +6047,7 @@ async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_
         .unwrap()
         .expect("the member keeps its local id mapping");
     store
+        .doc()
         .commit(
             storage::WriteBatch {
                 deletes: vec![storage::DeleteIn {

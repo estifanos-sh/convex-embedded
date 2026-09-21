@@ -117,6 +117,7 @@ fn seed_merge_docs(store: &EmbeddedStore, count: usize) {
         })
         .collect();
     store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes,
@@ -139,6 +140,7 @@ fn seed_plain_rows(store: &EmbeddedStore, count: usize) {
         })
         .collect();
     store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes,
@@ -181,13 +183,13 @@ fn scenario_boot_reopen_existing_store() {
     let path = tmp_path("mem_boot.db");
     let path_str = path.to_str().unwrap();
     {
-        let store = EmbeddedStore::open(path_str).unwrap();
+        let store = EmbeddedStore::open(path_str, "", "").unwrap();
         store.setup(&merge_schema()).unwrap();
         seed_merge_docs(&store, 100);
         store.wal().write().unwrap();
     }
     let (net, peak, store) = measure(|| {
-        let store = EmbeddedStore::open(path_str).unwrap();
+        let store = EmbeddedStore::open(path_str, "", "").unwrap();
         store.setup(&merge_schema()).unwrap();
         store
     });
@@ -201,7 +203,7 @@ fn scenario_boot_reopen_existing_store() {
 
 #[test]
 fn scenario_steady_state_100_docs() {
-    let store = EmbeddedStore::open(tmp_path("mem_steady.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("mem_steady.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&merge_schema()).unwrap();
     let (net, peak, ()) = measure(|| {
         seed_merge_docs(&store, 100);
@@ -222,7 +224,7 @@ fn merge_values_materialize_at_read_without_a_durable_document_projection() {
     let path = tmp_path("merge_bytes_only.db");
     let path_str = path.to_str().expect("temporary path is UTF-8");
     {
-        let store = EmbeddedStore::open(path_str).expect("open store");
+        let store = EmbeddedStore::open(path_str, "", "").expect("open store");
         store.setup(&merge_schema()).expect("setup merge schema");
         seed_merge_docs(&store, 1);
 
@@ -247,7 +249,7 @@ fn merge_values_materialize_at_read_without_a_durable_document_projection() {
         );
     }
 
-    let reopened = EmbeddedStore::open(path_str).expect("reopen store");
+    let reopened = EmbeddedStore::open(path_str, "", "").expect("reopen store");
     reopened
         .setup(&merge_schema())
         .expect("setup persisted schema");
@@ -259,9 +261,11 @@ fn merge_values_materialize_at_read_without_a_durable_document_projection() {
 
 #[test]
 fn fresh_insert_turns_a_declared_merge_value_into_one_causal_effect() {
-    let store = EmbeddedStore::open(tmp_path("merge_initial_value.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("merge_initial_value.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&merge_schema()).unwrap();
     let result = store
+        .doc()
         .commit(
             WriteBatch {
                 doc_writes: vec![DocWrite {
@@ -303,8 +307,12 @@ fn fresh_insert_turns_a_declared_merge_value_into_one_causal_effect() {
 
 #[test]
 fn revision_row_state_omits_the_materialized_merge_projection() {
-    let store =
-        EmbeddedStore::open(tmp_path("merge_revision_bytes_only.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("merge_revision_bytes_only.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&merge_schema()).unwrap();
     seed_merge_docs(&store, 1);
 
@@ -322,7 +330,7 @@ fn revision_row_state_omits_the_materialized_merge_projection() {
 
 #[test]
 fn scenario_heavy_pull_10k_rows() {
-    let store = EmbeddedStore::open(tmp_path("mem_pull.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("mem_pull.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&vals_schema()).unwrap();
     let (net, peak, ()) = measure(|| {
         seed_plain_rows(&store, 10_000);
@@ -343,7 +351,8 @@ fn scenario_heavy_pull_10k_rows() {
 /// doc 500 times is flat.
 #[test]
 fn scenario_document_residency_flat_across_doc_count() {
-    let small = EmbeddedStore::open(tmp_path("mem_resident_100.db").to_str().unwrap()).unwrap();
+    let small =
+        EmbeddedStore::open(tmp_path("mem_resident_100.db").to_str().unwrap(), "", "").unwrap();
     small.setup(&merge_schema()).unwrap();
     let (small_net, _, ()) = measure(|| {
         seed_merge_docs(&small, 100);
@@ -353,7 +362,8 @@ fn scenario_document_residency_flat_across_doc_count() {
     });
     record("residency_100docs", small_net, 0);
 
-    let large = EmbeddedStore::open(tmp_path("mem_resident_500.db").to_str().unwrap()).unwrap();
+    let large =
+        EmbeddedStore::open(tmp_path("mem_resident_500.db").to_str().unwrap(), "", "").unwrap();
     large.setup(&merge_schema()).unwrap();
     let (large_net, _, ()) = measure(|| {
         seed_merge_docs(&large, 500);
@@ -395,7 +405,7 @@ fn scenario_document_residency_flat_across_doc_count() {
 /// records, not this harness.
 #[test]
 fn cache_size_pragma_is_applied_and_is_off_rust_heap_on_native() {
-    let store = EmbeddedStore::open(tmp_path("mem_cache.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(tmp_path("mem_cache.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&vals_schema()).unwrap();
     seed_plain_rows(&store, 10_000);
 
@@ -405,7 +415,8 @@ fn cache_size_pragma_is_applied_and_is_off_rust_heap_on_native() {
         "the tuned cache_size bound is not applied to the connection"
     );
 
-    let wide = EmbeddedStore::open(tmp_path("mem_cache_wide.db").to_str().unwrap()).unwrap();
+    let wide =
+        EmbeddedStore::open(tmp_path("mem_cache_wide.db").to_str().unwrap(), "", "").unwrap();
     wide.setup(&vals_schema()).unwrap();
     seed_plain_rows(&wide, 10_000);
     wide.probe().pragma("PRAGMA cache_size = 100000").unwrap();
@@ -425,7 +436,8 @@ fn cache_size_pragma_is_applied_and_is_off_rust_heap_on_native() {
 
 #[test]
 fn immutable_effect_repository_pages_causal_bytes_through_a_field_manifest() {
-    let store = EmbeddedStore::open(tmp_path("effect_repository.db").to_str().unwrap()).unwrap();
+    let store =
+        EmbeddedStore::open(tmp_path("effect_repository.db").to_str().unwrap(), "", "").unwrap();
     store.setup(&merge_schema()).unwrap();
     let payload = b"opaque causal bytes".to_vec();
     let mut hash = String::with_capacity(64);

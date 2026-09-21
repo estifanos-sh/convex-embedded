@@ -12,8 +12,12 @@ use storage::*;
 
 #[test]
 fn upload_complete_sets_storage_mapping_and_removes_upload() {
-    let store =
-        EmbeddedStore::open(tmp_path("embedded_upload_complete.db").to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(
+        tmp_path("embedded_upload_complete.db").to_str().unwrap(),
+        "",
+        "",
+    )
+    .unwrap();
     store.setup(&schema()).unwrap();
     store
         .upload()
@@ -84,6 +88,8 @@ fn upload_lease_write_reclaims_expired_claimed_upload() {
         tmp_path("embedded_upload_missing_lease.db")
             .to_str()
             .unwrap(),
+        "",
+        "",
     )
     .unwrap();
     store.setup(&schema()).unwrap();

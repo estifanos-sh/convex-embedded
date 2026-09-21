@@ -38,7 +38,7 @@ fn seeded(rows: usize) -> EmbeddedStore {
     for suffix in ["", "-wal", "-shm"] {
         std::fs::remove_file(path.with_file_name(format!("{name}{suffix}"))).ok();
     }
-    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let store = EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap();
     store.setup(&schema()).unwrap();
     let doc_writes: Vec<DocWrite> = (0..rows)
         .map(|i| DocWrite {
@@ -50,6 +50,7 @@ fn seeded(rows: usize) -> EmbeddedStore {
         })
         .collect();
     store
+        .doc()
         .commit(
             WriteBatch {
                 merge_ops: Vec::new(),

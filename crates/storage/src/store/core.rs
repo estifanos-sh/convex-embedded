@@ -2,34 +2,12 @@ use super::documents::TableRuntime;
 #[cfg(not(target_arch = "wasm32"))]
 use super::owner_lease;
 use super::{
-    bootstrap_i64_read, contract_matches_current_layout, replica_id_create, sql, text_value, Arc,
-    Clock, CommitResult, Driver, EmbeddedStore, FxHashMap, FxHashSet, Guarded, Ident, Ordering,
-    ReadPlan, StorageError, StoreContract, StoreSchema, TableDef, TablePlacement, Txn, Value, Weak,
-    COMMIT_SEQ_CACHE, IDENTITY_STATE_META, NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY,
-    SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
+    bootstrap_i64_read, contract_matches_current_layout, sql, text_value, Arc, Clock, CommitResult,
+    Driver, EmbeddedStore, FxHashMap, FxHashSet, Guarded, Ident, Ordering, ReadPlan, StorageError,
+    StoreContract, StoreSchema, TableDef, TablePlacement, Txn, Value, Weak, COMMIT_SEQ_CACHE,
+    IDENTITY_STATE_META, NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY,
+    STORE_META_IDENTITY,
 };
-
-pub(super) struct MutableKey(Guarded<String>);
-
-impl MutableKey {
-    pub(super) fn new(value: String) -> Self {
-        Self(Guarded::new(value))
-    }
-
-    pub(super) fn read(&self) -> String {
-        self.0.lock().clone()
-    }
-
-    pub(super) fn write(&self, value: String) {
-        *self.0.lock() = value;
-    }
-}
-
-impl From<&MutableKey> for String {
-    fn from(key: &MutableKey) -> Self {
-        key.read()
-    }
-}
 
 /// Refuses a store whose bootstrap layout is missing, corrupt, or not the current one, and
 /// activates its generation on the driver otherwise.
@@ -122,11 +100,9 @@ pub(super) fn commit_seq_key(path_key: &str, identity_key: &str) -> String {
 }
 
 impl EmbeddedStore {
-    pub fn open(path: &str) -> Result<Self, StorageError> {
-        Self::open_with_identity_key(path, "")
-    }
-
-    pub fn open_with_identity_key(path: &str, identity_key: &str) -> Result<Self, StorageError> {
+    /// Opens the store on `identity_key`'s partition, then moves to the identity cached under
+    /// `selector_key` when the store holds one.
+    pub fn open(path: &str, selector_key: &str, identity_key: &str) -> Result<Self, StorageError> {
         let path_key = lock_key(path);
         let operation_lock = path_lock(path);
         #[cfg(not(target_arch = "wasm32"))]
@@ -136,12 +112,12 @@ impl EmbeddedStore {
             Driver::open(path)?
         };
         validate_layout(&driver)?;
-        Ok(Self {
+        let store = Self {
             instance: NEXT_STORE_INSTANCE.fetch_add(1, Ordering::Relaxed),
             driver,
-            identity_key: MutableKey::new(identity_key.to_owned()),
-            selector_key: identity_key.to_owned(),
-            commit_seq_key: MutableKey::new(commit_seq_key(&path_key, identity_key)),
+            identity_key: Guarded::new(identity_key.to_owned()),
+            selector_key: selector_key.to_owned(),
+            commit_seq_key: Guarded::new(commit_seq_key(&path_key, identity_key)),
             path_key,
             operation_lock,
             #[cfg(not(target_arch = "wasm32"))]
@@ -165,20 +141,14 @@ impl EmbeddedStore {
             hydrations: std::sync::atomic::AtomicUsize::new(0),
             candidate_seed_source: Guarded::new(None),
             wal_checkpoint_due: super::AtomicBool::new(false),
-        })
-    }
-
-    pub fn open_with_cached_identity_key(
-        path: &str,
-        selector_key: &str,
-        default_identity_key: &str,
-    ) -> Result<Self, StorageError> {
-        let mut store = Self::open_with_identity_key(path, default_identity_key)?;
-        selector_key.clone_into(&mut store.selector_key);
-        let tables = store.read_tables()?;
+        };
         let meta_table =
             sql::bootstrap::generation_identifier(sql::ledger::META, store.driver.generation());
-        if tables.iter().any(|table| table == &meta_table) {
+        if store
+            .read_tables()?
+            .iter()
+            .any(|table| table == &meta_table)
+        {
             if let Some(state) =
                 store.read(|txn| txn.read_meta_for_identity(selector_key, IDENTITY_STATE_META))?
             {
@@ -197,10 +167,6 @@ impl EmbeddedStore {
     }
 
     pub fn setup(&self, schema: &StoreSchema) -> Result<(), StorageError> {
-        self.setup_inner(schema)
-    }
-
-    fn setup_inner(&self, schema: &StoreSchema) -> Result<(), StorageError> {
         StoreSchema::decode(schema)?;
         let current_signature = schema.hash.clone();
         let schema_manifest = serde_json::to_string(schema)
@@ -315,66 +281,6 @@ impl EmbeddedStore {
             sql::bootstrap::COMMIT_SEQ_HIGH_PREFIX,
             self.identity_key.read()
         )
-    }
-
-    pub fn clear(&self) -> Result<(), StorageError> {
-        let txn = self.lock();
-        let identity_key = txn.identity_key.read();
-        if txn.bootstrap_i64_read(sql::bootstrap::ACTIVE_GENERATION_KEY)?
-            != Some(txn.driver.generation())
-        {
-            return Err(StorageError::Unsatisfiable(
-                "cannot clear while a candidate generation is bound".to_owned(),
-            ));
-        }
-        let replica_id = replica_id_create()?;
-        txn.driver
-            .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
-        txn.atomic(|| {
-            let names: Vec<String> = txn.store().tables.lock().keys().cloned().collect();
-            for name in names {
-                debug_assert!(Ident::decode(&name).is_ok());
-                txn.driver.execute(
-                    &sql::documents::clear_docs(&name),
-                    vec![text_value(txn.identity_key)],
-                )?;
-            }
-            for sql in [
-                sql::bootstrap::CLEAR_ORIGIN,
-                sql::ledger::CLEAR_COMMITS,
-                sql::ledger::CLEAR_MUTATIONS,
-                sql::ledger::CLEAR_BLOBS,
-                sql::revisions::CLEAR_REVS,
-                sql::revisions::CLEAR_DIRTY_HEADS,
-                sql::merge_state::CLEAR_MANIFEST,
-                sql::merge_state::CLEAR_CHANGE_VERSIONS,
-                sql::merge_state::CLEAR_EFFECTS,
-                sql::merge_state::CLEAR_CHECKPOINT,
-                sql::merge_state::CLEAR_LOCAL_FIELDS,
-                sql::projections::CLEAR_PROJECTIONS,
-                sql::projections::CLEAR_MEMBERSHIPS,
-                sql::projections::CLEAR_RESULTS,
-                sql::replication::CLEAR_REPLICAS,
-                sql::assets::CLEAR_FILES,
-                sql::replication::CLEAR_ID_MAPPINGS,
-                sql::assets::CLEAR_UPLOADS,
-                sql::replication::CLEAR_REMOTE,
-                sql::schedules::CLEAR_SCHEDULES,
-            ] {
-                txn.driver
-                    .execute(sql, vec![text_value(txn.identity_key)])?;
-            }
-            txn.origin_payload_orphan_delete()?;
-            txn.driver.execute(
-                sql::bootstrap::DELETE_BOOTSTRAP,
-                vec![text_value(txn.store().commit_seq_high_key())],
-            )?;
-            txn.write_replica_for_identity(&identity_key, replica_id)?;
-            Ok(())
-        })?;
-        *txn.store().replica_id.lock() = Some(replica_id);
-        txn.store().reset_commit_seq_cache(0);
-        Ok(())
     }
 
     pub(super) fn observe_commit_seq(&self, commit_seq: i64) {

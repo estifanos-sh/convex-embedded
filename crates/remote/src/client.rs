@@ -135,7 +135,7 @@ mod tests {
     #[test]
     fn native_client_owns_its_runtime() {
         let path = storage::testkit::tmp_path("remote-owned-runtime.db");
-        let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap()).unwrap());
+        let store = Arc::new(storage::EmbeddedStore::open(path.to_str().unwrap(), "", "").unwrap());
         store.setup(&storage::testkit::schema()).unwrap();
         let client = RemoteClient::open(
             RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),

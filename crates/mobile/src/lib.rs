@@ -137,12 +137,12 @@ fn commit(host: &host::StoreHost, request: &Request) -> BridgeResult<Response> {
         .and_then(|options| options.include_changes)
         .unwrap_or(true);
     let options = model::CommitOptions::decode(options)?;
-    let result = host.run(move |store| store.commit(batch, &options))?;
+    let result = host.run(move |store| store.doc().commit(batch, &options))?;
     Response::value(&commit_result(result, include_changes))
 }
 
 fn clear(host: &host::StoreHost, _request: &Request) -> BridgeResult<Response> {
-    host.run(storage::EmbeddedStore::clear)?;
+    host.run(|store| store.identity().clear())?;
     unit()
 }
 
