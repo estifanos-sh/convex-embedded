@@ -1082,3 +1082,13 @@ fn a_merge_field_keeps_its_validators_across_the_stored_schema() {
         schema.tables[0].merge_fields
     );
 }
+
+// The `float_roundtrip` feature is what keeps a 17-digit stamp exact; without it serde_json
+// rounds `1758400000000.5159` to `.516` and every artifact only escaped because the vendored
+// convex crate enabled the feature for them.
+#[test]
+fn a_seventeen_digit_float_survives_the_storage_crate_alone() {
+    let value: serde_json::Value = serde_json::from_str("1758400000000.5159").unwrap();
+    assert_eq!(value.as_f64(), Some(1_758_400_000_000.5159_f64));
+    assert_eq!(serde_json::to_string(&value).unwrap(), "1758400000000.5159");
+}
