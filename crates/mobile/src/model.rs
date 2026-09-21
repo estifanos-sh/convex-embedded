@@ -77,6 +77,7 @@ pub(crate) struct DispositionWrite {
 pub(crate) struct IdMapping {
     pub table: String,
     pub local_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub convex_id: Option<String>,
     pub state: String,
     pub created_time: i64,
@@ -106,9 +107,12 @@ pub(crate) struct PendingUpload {
     pub local_storage_id: String,
     pub sha256: String,
     pub size: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
     pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub owner: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lease_until: Option<i64>,
     pub created_time: i64,
     pub updated_time: i64,
@@ -133,6 +137,7 @@ pub(crate) struct ScheduledJob {
     pub args: String,
     pub due_time: i64,
     pub state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub lease_until: Option<i64>,
     pub created_time: i64,
     pub updated_time: i64,
@@ -142,8 +147,10 @@ pub(crate) struct ScheduledJob {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Page {
     pub text: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     pub versions: BTreeMap<String, i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub local_fields_json: Option<String>,
 }
 

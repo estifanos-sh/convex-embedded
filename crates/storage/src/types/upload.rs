@@ -7,7 +7,9 @@ pub struct FileMetadata {
     pub storage_id: String,
     pub sha256: String,
     pub size: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub content_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     pub created_time: i64,
     pub updated_time: i64,
