@@ -78,6 +78,8 @@ fn merge_schema() -> StoreSchema {
                 field: "body".into(),
                 kind: MergeFieldKind::Text,
                 optional: false,
+                projection: None,
+                member: None,
             }],
             document: None,
             indexes: vec![IndexDef {

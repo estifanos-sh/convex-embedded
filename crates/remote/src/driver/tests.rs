@@ -3615,6 +3615,8 @@ fn documents_merge_schema() -> storage::StoreSchema {
                 field: "body".to_owned(),
                 kind: storage::MergeFieldKind::Text,
                 optional: false,
+                projection: None,
+                member: None,
             }],
             document: None,
             indexes: Vec::new(),

@@ -61,6 +61,8 @@ fn document_store(path: &std::path::Path, kind: MergeFieldKind) -> EmbeddedStore
                     field: "body".to_owned(),
                     kind,
                     optional: false,
+                    projection: None,
+                    member: None,
                 }],
                 local_fields: Vec::new(),
                 document: None,
@@ -751,6 +753,8 @@ fn candidate_copy_preserves_pending_effect_bytes_before_replaying_queue_referenc
                 field: "body".to_owned(),
                 kind: MergeFieldKind::Text,
                 optional: false,
+                projection: None,
+                member: None,
             }],
             local_fields: Vec::new(),
             document: None,
@@ -2309,6 +2313,8 @@ fn document_target(hash: char, kind: MergeFieldKind) -> StoreSchema {
                 field: "body".to_owned(),
                 kind,
                 optional: false,
+                projection: None,
+                member: None,
             }],
             local_fields: Vec::new(),
             document: None,
@@ -2490,6 +2496,8 @@ fn a_plain_field_that_becomes_a_merge_field_migrates_without_refusing_the_copy()
         field: "title".to_owned(),
         kind: MergeFieldKind::Text,
         optional: false,
+        projection: None,
+        member: None,
     });
     let candidate = storage::testkit::prepare_migration(&store, &target).expect("copy candidate");
     let generation = candidate.candidate_generation;
@@ -2573,6 +2581,8 @@ fn a_merge_field_the_target_stops_declaring_migrates_and_keeps_its_state_dormant
         field: "note".to_owned(),
         kind: MergeFieldKind::Doc,
         optional: false,
+        projection: None,
+        member: None,
     }];
     let candidate = storage::testkit::prepare_migration(&store, &target).expect("copy candidate");
     let generation = candidate.candidate_generation;

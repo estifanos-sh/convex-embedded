@@ -25,6 +25,8 @@ fn store(name: &str, kind: MergeFieldKind) -> EmbeddedStore {
                     field: "body".to_owned(),
                     kind,
                     optional: false,
+                    projection: None,
+                    member: None,
                 }],
                 local_fields: Vec::new(),
                 document: None,

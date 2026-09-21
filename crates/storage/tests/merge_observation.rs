@@ -162,6 +162,8 @@ fn storage_observes_canonical_editor_identity_with_one_manifest_revision() {
                         field: "body".to_owned(),
                         kind: MergeFieldKind::Doc,
                         optional: false,
+                        projection: None,
+                        member: None,
                     }],
                     local_fields: Vec::new(),
                     document: None,

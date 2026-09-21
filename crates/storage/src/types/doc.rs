@@ -282,6 +282,13 @@ pub struct MergeFieldDef {
     /// application can still tell "never initialized" from "initialized and empty".
     #[serde(default)]
     pub optional: bool,
+    /// A `doc` field's projection validator, carried for the same reason as
+    /// [`TableDef::document`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projection: Option<serde_json::Value>,
+    /// A `set` field's member validator, carried for the same reason as [`TableDef::document`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]

@@ -285,6 +285,8 @@ fn store_at(path: &Path, field: &str) -> EmbeddedStore {
                     field: field.to_owned(),
                     kind: MergeFieldKind::Count,
                     optional: false,
+                    projection: None,
+                    member: None,
                 }],
                 local_fields: Vec::new(),
                 document: None,

@@ -891,6 +891,8 @@ fn merge_note_schema(hash: char, optional: bool, kind: MergeFieldKind) -> StoreS
                 field: "body".into(),
                 kind,
                 optional,
+                projection: None,
+                member: None,
             }],
             document: None,
             indexes: vec![],
@@ -1057,4 +1059,26 @@ fn a_retained_plain_seed_is_not_replaced_by_the_empty_value() {
         .read(&FieldAt::new("notes", "n1", "body"))
         .unwrap()
         .is_none());
+}
+
+#[test]
+fn a_merge_field_keeps_its_validators_across_the_stored_schema() {
+    let path = tmp_path("merge_field_validators.db");
+    let store = EmbeddedStore::open(path.to_str().unwrap()).unwrap();
+    let mut schema = merge_note_schema('1', false, MergeFieldKind::Doc);
+    schema.tables[0].merge_fields[0].projection =
+        Some(serde_json::json!({ "type": "object", "value": {} }));
+    schema.tables[0].merge_fields.push(MergeFieldDef {
+        field: "tags".into(),
+        kind: MergeFieldKind::Set,
+        optional: true,
+        projection: None,
+        member: Some(serde_json::json!({ "type": "string" })),
+    });
+    store.setup(&schema).unwrap();
+    let candidate = store.migration().prepare(&schema).unwrap();
+    assert_eq!(
+        candidate.source_schema.tables[0].merge_fields,
+        schema.tables[0].merge_fields
+    );
 }

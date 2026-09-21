@@ -153,6 +153,8 @@ fn schema() -> StoreSchema {
                     field: field.to_owned(),
                     kind: MergeFieldKind::Doc,
                     optional: false,
+                    projection: None,
+                    member: None,
                 })
                 .collect(),
             local_fields: Vec::new(),

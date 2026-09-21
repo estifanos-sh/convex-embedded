@@ -50,6 +50,8 @@ fn schema_for(kind: MergeFieldKind) -> StoreSchema {
                 field: "body".into(),
                 kind,
                 optional: false,
+                projection: None,
+                member: None,
             }],
             local_fields: Vec::new(),
             document: None,

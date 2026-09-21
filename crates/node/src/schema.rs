@@ -46,6 +46,8 @@ pub struct JsMergeField {
     pub field: String,
     pub kind: String,
     pub optional: Option<bool>,
+    pub projection: Option<serde_json::Value>,
+    pub member: Option<serde_json::Value>,
 }
 
 #[napi(object)]
@@ -118,6 +120,8 @@ impl JsMergeField {
             field: self.field,
             kind,
             optional: self.optional.unwrap_or(false),
+            projection: self.projection,
+            member: self.member,
         })
     }
 }

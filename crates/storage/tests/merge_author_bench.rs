@@ -28,6 +28,8 @@ fn open_schema(path: &std::path::Path) -> EmbeddedStore {
                     field: "body".to_owned(),
                     kind: MergeFieldKind::Doc,
                     optional: false,
+                    projection: None,
+                    member: None,
                 }],
                 local_fields: Vec::new(),
                 document: None,

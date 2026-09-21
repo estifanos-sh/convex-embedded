@@ -703,6 +703,8 @@ fn js_merge_field(value: &serde_json::Value) -> napi::Result<JsMergeField> {
         field: text(value, "field")?,
         kind: text(value, "kind")?,
         optional: value.get("optional").and_then(serde_json::Value::as_bool),
+        projection: value.get("projection").cloned(),
+        member: value.get("member").cloned(),
     })
 }
 
