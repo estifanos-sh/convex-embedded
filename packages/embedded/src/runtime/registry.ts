@@ -89,7 +89,12 @@ export class Registry {
     this.embedded ??= {
       instancePath: path,
       modules: embeddedComponentModules,
-      schema: tables(EmbeddedSchema.component),
+      schema: new Map(
+        EmbeddedSchema.component.tables.map((table) => [
+          table.name,
+          { ...table, name: `${EMBEDDED_TABLE_PREFIX}${table.name}` },
+        ]),
+      ),
     };
     return this.embedded;
   }
