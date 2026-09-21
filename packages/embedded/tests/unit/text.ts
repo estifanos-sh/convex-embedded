@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import { StaleTextBaseError, assertTextBase, staleText } from "../../src/schema/field";
 import { base, diff } from "../../src/lib/text";
-import { createTextField, type TextFieldOptions } from "../../src/text";
+import { TextField, type TextFieldOptions } from "../../src/text";
 
 type Splice = { index: number; delete: number; insert: string };
 
@@ -93,7 +93,7 @@ describe("assertTextBase", () => {
 });
 
 function fastField(store: Pick<TextFieldOptions<string>, "read" | "write">) {
-  return createTextField({
+  return new TextField({
     read: store.read,
     write: store.write,
     extract: (result) => result,
@@ -126,7 +126,7 @@ function casStore(initial: string) {
   return store;
 }
 
-describe("createTextField", () => {
+describe("TextField", () => {
   test("a clean write adopts the returned body", async () => {
     const store = casStore("hello");
     const field = fastField(store);
@@ -172,7 +172,7 @@ describe("createTextField", () => {
 
   test("adopt during a pending edit rebases it onto the new base without loss", async () => {
     const store = casStore("hello");
-    const field = createTextField<string>({
+    const field = new TextField<string>({
       read: store.read,
       write: store.write,
       extract: (result) => result,
@@ -242,7 +242,7 @@ describe("createTextField", () => {
 
   test("a queued edit still flushes at teardown", async () => {
     const store = casStore("hello");
-    const field = createTextField<string>({
+    const field = new TextField<string>({
       read: store.read,
       write: store.write,
       extract: (result) => result,
@@ -265,7 +265,7 @@ describe("createTextField", () => {
       "text.splice: docs.body changed since this edit was computed; rebase and retry";
     let lagging = true;
     const store = { value: "hello", writes: 0 };
-    const field = createTextField<string>({
+    const field = new TextField<string>({
       read: () => (lagging ? "hello" : store.value),
       write: async (splice, providedBase) => {
         store.writes += 1;

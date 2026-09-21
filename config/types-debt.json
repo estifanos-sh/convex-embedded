@@ -49,8 +49,11 @@
   "packages/embedded/src/local/types.ts": {
     "any": 1
   },
+  "packages/embedded/src/merge/binding.ts": {
+    "as": 1
+  },
   "packages/embedded/src/merge/plan.ts": {
-    "as": 5
+    "as": 4
   },
   "packages/embedded/src/runtime/codec.ts": {
     "as": 4
@@ -59,9 +62,6 @@
     "as": 1
   },
   "packages/embedded/src/runtime/doc.ts": {
-    "as": 1
-  },
-  "packages/embedded/src/runtime/field.ts": {
     "as": 1
   },
   "packages/embedded/src/runtime/functions.ts": {

@@ -55,7 +55,7 @@ const body = await client.doc({
   apply: api.documents.bodyApply,
 });
 
-await body.group.create((group) => {
+await body.author((group) => {
   group.map.assign({
     target: group.root,
     key: "title",
@@ -66,7 +66,7 @@ await body.group.create((group) => {
 await body.close();
 ```
 
-`group.create` builds one synchronous typed plan and sends it to the storage
+`author` builds one synchronous typed plan and sends it to the storage
 binding as one atomic group. Plan symbols resolve in the returned receipt; they
 are not raw operation identities or update bytes. The browser uses the same
 worker-owned WASM storage instance for field execution as it uses for queries

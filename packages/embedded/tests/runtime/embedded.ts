@@ -57,7 +57,7 @@ import { runtimeStoreSchema, storeSchema } from "../../src/schema/define";
 import { read as readTime } from "../testkit/time";
 import { e } from "../../src/schema/values";
 import { base as textBase } from "../../src/lib/text";
-import { createTextField } from "../../src/text";
+import { TextField } from "../../src/text";
 import { nativeModule, openNativeStore } from "../testkit/native";
 
 const appSchema = defineSchema({
@@ -1787,7 +1787,7 @@ describe("runtime", () => {
   });
 
   test(
-    "createTextField's clean write carries the materialized body's base and never false-rejects",
+    "TextField's clean write carries the materialized body's base and never false-rejects",
     { timeout: 30_000 },
     async () => {
       const r = await textFieldFixture("rt_text_field_clean.db");
@@ -1801,7 +1801,7 @@ describe("runtime", () => {
       expect(await textBase(materialized)).toBe(await textBase(seeded));
 
       let writes = 0;
-      const field = createTextField({
+      const field = new TextField({
         read: () => materialized,
         write: async (splice, base) => {
           writes += 1;
@@ -1827,7 +1827,7 @@ describe("runtime", () => {
   );
 
   test(
-    "createTextField rebases once when the store diverges under a pending write",
+    "TextField rebases once when the store diverges under a pending write",
     { timeout: 30_000 },
     async () => {
       const r = await textFieldFixture("rt_text_field_rebase.db");
@@ -1839,7 +1839,7 @@ describe("runtime", () => {
       let materialized = await readBody();
       let writes = 0;
       let injected = false;
-      const field = createTextField({
+      const field = new TextField({
         read: () => materialized,
         write: async (splice, base) => {
           writes += 1;

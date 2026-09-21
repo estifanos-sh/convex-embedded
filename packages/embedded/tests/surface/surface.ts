@@ -144,9 +144,7 @@ const ENTRYPOINTS = {
   },
   text: {
     class: "stable app API",
-    signatures: [
-      "declare function createTextField<R>(options: TextFieldOptions<R>): TextFieldWriter;",
-    ],
+    signatures: ["declare class TextField<R> {"],
   },
   unplugin: {
     class: "version-coupled tooling",
@@ -471,14 +469,14 @@ type PlatformHandles = [
   Assert<Same<BrowserSetHandle<string>, ExpoSetHandle<string>>>,
 ];
 function dynamicContainers(field: BrowserDocHandle<Record<string, never>>): void {
-  void field.group.create((group) => {
-    const register = group.container.create("register");
-    const count = group.container.create("count");
-    const set = group.container.create("set");
-    const map = group.container.create("map");
-    const sequence = group.container.create("sequence");
-    const text = group.container.create("text");
-    const tree = group.container.create("tree");
+  void field.author((group) => {
+    const register = group.register();
+    const count = group.count();
+    const set = group.set();
+    const map = group.map();
+    const sequence = group.sequence();
+    const text = group.text();
+    const tree = group.tree();
     group.register.assign({ target: register, value: "register" });
     group.count.add({ target: count, delta: 1n });
     group.set.add({ target: set, value: "set" });
@@ -494,7 +492,7 @@ function dynamicContainers(field: BrowserDocHandle<Record<string, never>>): void
   });
 }
 function typedSetRoot(field: BrowserSetHandle<string>): void {
-  void field.group.create((group) => {
+  void field.author((group) => {
     group.set.add({ target: group.root, value: "member" });
     // @ts-expect-error A declared set root rejects values outside its member type.
     group.set.add({ target: group.root, value: 1 });

@@ -4,11 +4,13 @@ import {
 } from "../../src/lib/body-controller";
 import { openEditorBinding as openPublishedEditorBinding } from "../../src/lib/editor-binding";
 import { readEditor as readPublishedEditor, type EditorProjection } from "../../src/lib/editor";
-import { bindField } from "../../../../../packages/embedded/src/merge/binding";
+import type { Field } from "../../../../../packages/embedded/src/merge/binding";
 import type { MergeDocScope } from "../../../../../packages/embedded/src/runtime/field";
 
-export type SourceEditorField = ReturnType<
-  typeof bindField<MergeDocScope<EditorProjection>, "map">
+/** The field surface the editor uses, so a test can stand in one member at a time. */
+export type SourceEditorField = Pick<
+  Field<MergeDocScope<EditorProjection>, "map">,
+  "root" | "author" | "group" | "container" | "change" | "status" | "flush" | "close"
 >;
 
 type EditorPort = Parameters<typeof openPublishedEditorBinding>[1];

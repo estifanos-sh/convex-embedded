@@ -21,19 +21,16 @@ type HostedBodyField = {
       ref: HostedBodyContainer;
     }): Promise<{ handle: HostedBodyText; state: "active" } | { state: "dormant" } | null>;
   };
-  group: {
-    create<Result>(
-      operations: (group: {
-        container: { create(kind: "text"): unknown };
-        map: { assign(args: { key: string; target: unknown; value: unknown }): unknown };
-        root: unknown;
-        text: {
-          insert(args: { at: unknown; target: unknown; text: string }): unknown;
-          retract(args: { scalarIds: HostedBodyScalar[]; target: unknown }): unknown;
-        };
-      }) => Result,
-    ): Promise<{ result: Result }>;
-  };
+  author<Result>(
+    operations: (group: {
+      map: { assign(args: { key: string; target: unknown; value: unknown }): unknown };
+      root: unknown;
+      text: (() => unknown) & {
+        insert(args: { at: unknown; target: unknown; text: string }): unknown;
+        retract(args: { scalarIds: HostedBodyScalar[]; target: unknown }): unknown;
+      };
+    }) => Result,
+  ): Promise<{ result: Result }>;
   root: { get(args: { key: string }): Promise<{ value: unknown } | null> };
 };
 
@@ -399,8 +396,8 @@ export async function installHostedDevicePage(
         const field = await bodyField(id);
         let entry = await field.root.get({ key: "body" });
         if (entry === null && create) {
-          const created = await field.group.create((group) => {
-            const text = group.container.create("text");
+          const created = await field.author((group) => {
+            const text = group.text();
             group.map.assign({ key: "body", target: group.root, value: text });
             return text;
           });
@@ -616,7 +613,7 @@ export async function installHostedDevicePage(
               ? { type: "start" }
               : { type: "after", anchor: snapshot.scalarIds[body.index - 1] };
           if (body.insert.length === 0 && removed.length === 0) return;
-          await snapshot.field.group.create((group) => {
+          await snapshot.field.author((group) => {
             if (removed.length > 0)
               group.text.retract({ scalarIds: removed, target: snapshot.ref.id });
             if (body.insert.length > 0)

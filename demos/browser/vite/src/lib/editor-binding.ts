@@ -397,7 +397,7 @@ export async function openEditorBinding(
     trace({ kind: "phase", phase: "bind" });
     if ((await field.root.get({ key: "blocks" })) === null) {
       try {
-        await field.group.create((group) => {
+        await field.author((group) => {
           initializeEditor(group, initialDocument);
           return null;
         });
@@ -444,7 +444,7 @@ export async function openEditorBinding(
         // A later step stands on the blocks the previous one wrote, so it reads them back
         // first; the page is left alone until the whole change is in the field.
         if (index > 0) state = (await readEditor(field)).state;
-        await field.group.create((group) => {
+        await field.author((group) => {
           authorEditorTransaction(group, state, transaction, from, to);
           return null;
         });

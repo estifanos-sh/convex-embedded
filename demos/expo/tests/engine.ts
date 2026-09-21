@@ -44,7 +44,7 @@ after(async () => {
 
 async function openHarness(path: string): Promise<Harness> {
   const { ConvexEmbeddedClient } = await import("@estifanos-sh/convex-embedded/node");
-  const { createTextField } = await import("@estifanos-sh/convex-embedded/text");
+  const { TextField } = await import("@estifanos-sh/convex-embedded/text");
   const { api } = await import("../../../convex/_generated/api.js");
   const schema = (await import("../../../convex/schema.ts")).default;
   const documents = await import("../../../convex/documents.ts");
@@ -67,7 +67,7 @@ async function openHarness(path: string): Promise<Harness> {
     bodyCapability: async (id) => await client.query(api.documents.body, { id: rowId(id) }),
     titleWriter: (id, initial) => {
       let live = initial;
-      const field = createTextField({
+      const field = new TextField({
         read: () => live,
         write: async (splice, base) => {
           const updated = await client.mutation(api.documents.write, {

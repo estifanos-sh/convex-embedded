@@ -1,5 +1,5 @@
 import {
-  bindField,
+  Field,
   type FieldBackend,
   type FieldStatus,
 } from "../../../../packages/embedded/src/merge/binding";
@@ -405,7 +405,7 @@ export function createEditorField(): EditorFieldFixture {
   });
   return {
     ...model,
-    bind: () => bindField<MergeDocScope<EditorProjection>, "map">(backend(), "map"),
+    bind: () => new Field<MergeDocScope<EditorProjection>, "map">(backend(), "map"),
     deferNextTextList: () => {
       let resolveRelease!: () => void;
       let resolveStarted!: () => void;

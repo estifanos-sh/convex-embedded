@@ -1,7 +1,7 @@
 import { api } from "$convex/_generated/api";
 import type { Id } from "$convex/_generated/dataModel";
 import type { EmbeddedConnectionState } from "@estifanos-sh/convex-embedded/expo";
-import { createTextField, type TextFieldWriter } from "@estifanos-sh/convex-embedded/text";
+import { TextField } from "@estifanos-sh/convex-embedded/text";
 import { Redirect, useLocalSearchParams } from "expo-router";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { AppState, Keyboard, Pressable, StyleSheet, Text, TextInput, View } from "react-native";
@@ -102,7 +102,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     const readAbortRef = useRef<AbortController | null>(null);
     const readGenerationRef = useRef(0);
     const readSubscriptionRef = useRef<(() => void) | null>(null);
-    const titleFieldRef = useRef<TextFieldWriter | null>(null);
+    const titleFieldRef = useRef<TextField<unknown> | null>(null);
     const settlingRef = useRef(false);
 
     const watchSettle = useCallback(() => {
@@ -250,7 +250,7 @@ export const DocumentScreen = forwardRef<DocumentScreenHandle, DocumentScreenPro
     useEffect(() => {
       if (openedDocumentId === undefined) return;
       const rowId = openedDocumentId as Id<"documents">;
-      const field = createTextField({
+      const field = new TextField({
         read: () => documentRef.current?.title ?? "",
         write: async (splice, base) => {
           setSaveState("queued");

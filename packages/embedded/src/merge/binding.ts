@@ -10,8 +10,8 @@ import {
   type Result,
 } from "./wire";
 import {
-  createPlanGroup,
-  type Plan,
+  Plan,
+  type PlanCommands,
   type PlanExecution,
   type PlanGroup,
   type PlanResult,
@@ -154,7 +154,8 @@ export interface RegisterHandle<S, V> {
   /** Reads the current winning value, or `null` when no assignment survives. */
   get(): Promise<RegisterEntry<S, V> | null>;
 }
-interface SetHandle<_S, V> {
+/** Read surface for a set container. @typeParam V The member type the set admits. */
+export interface SetHandle<_S, V> {
   has(args: { value: V }): Promise<boolean>;
   list(args: { paginationOpts: PaginationOpts }): Promise<Page<V>>;
 }
@@ -329,7 +330,7 @@ export type ContainerHandle<
 type Token = Identity<unknown, unknown>;
 /** @internal */
 export interface FieldBackend<S = unknown> {
-  execute(plan: Plan): Promise<PlanExecution>;
+  execute(plan: PlanCommands): Promise<PlanExecution>;
   read<K extends ContainerKind, M extends Method<K>>(
     request: Request<S, K, M>,
   ): Promise<Result<S, K, M>>;
@@ -362,296 +363,327 @@ function copiedToken<S, K>(value: Token | undefined): Identity<S, K> {
   return Object.freeze({ bytes: Uint8Array.from(wire.bytes).buffer, key: wire.key });
 }
 
+type Listener<T> = (value: T) => void;
+
+function emit<T>(listeners: Set<Listener<T>>, value: T): void {
+  for (const listener of Array.from(listeners)) {
+    try {
+      listener(copy(value));
+    } catch {}
+  }
+}
+
 /**
- * Binds one authorized merge field to read handles and an atomic planned-authoring surface.
+ * One authorized merge field: read handles over its root and dynamic containers, and an atomic
+ * planned-authoring surface.
  *
- * `group.create` invokes its callback synchronously, records no external effects until it returns,
- * and sends exactly one plan to the backend. Positions authored through the builder are stable
+ * `author` invokes its callback synchronously, records no external effects until it returns, and
+ * sends exactly one plan to the backend. Positions authored through the builder are stable
  * relative anchors; asynchronous read-side `position.capture` remains available for anchoring.
  *
- * @returns A field handle whose group receipt has `{ id, result }`, with every returned plan symbol
- * resolved to a copied causal identity.
- * @throws If the field is closed, the callback is asynchronous, the projected result is
- * unsupported, or the backend rejects the atomic plan.
- *
+ * @typeParam S The field scope.
+ * @typeParam K The root container family.
+ * @typeParam RootSetMember The member type a set root admits.
  * @internal
  */
-export function bindField<
+export class Field<
   S = unknown,
   K extends SupportedKind = SupportedKind,
   RootSetMember = FieldValue<S>,
->(backend: FieldBackend<S>, rootKind: K) {
-  if (!kinds.includes(rootKind)) throw new Error("Invalid root container kind");
-  let pending: Promise<unknown> | undefined;
-  let control: Promise<unknown> | undefined;
-  let closing: Promise<void> | undefined;
-  let closed = false;
-  let status = copiedStatus(backend.status());
-  const changes = new Set<() => void>();
-  const statuses = new Set<(value: FieldStatus) => void>();
-  let deferredChange = false;
-  const emit = <T>(listeners: Set<(value: T) => void>, value: T) => {
-    const snapshot = Array.from(listeners);
-    for (const listener of snapshot) {
-      try {
-        listener(copy(value));
-      } catch {}
-    }
-  };
-  const unsubscribe = backend.subscribe((event) => {
-    if (closed) return;
-    if (event.type === "change") {
-      if (pending || control) deferredChange = true;
-      else emit(changes, undefined);
-    } else {
-      status = copiedStatus(event.value);
-      if (status.lifecycle === "closed") closed = true;
-      emit(statuses, status);
-    }
-  });
-  const flushDeferredChange = () => {
-    if (!deferredChange) return;
-    wait(0, () => {
-      if (closed || !deferredChange || pending || control) return;
-      deferredChange = false;
-      emit(changes, undefined);
+> {
+  /** The declared root; a set root admits only the field's declared member type. */
+  readonly root: K extends "set" ? SetHandle<S, RootSetMember> : ContainerHandle<S, K>;
+  private pending: Promise<unknown> | undefined;
+  private control: Promise<unknown> | undefined;
+  private closing: Promise<void> | undefined;
+  private closed = false;
+  private current: FieldStatus;
+  private deferredChange = false;
+  private readonly changes = new Set<Listener<undefined>>();
+  private readonly statuses = new Set<Listener<FieldStatus>>();
+  private readonly unsubscribe: () => void;
+
+  constructor(
+    private readonly backend: FieldBackend<S>,
+    private readonly rootKind: K,
+  ) {
+    if (!kinds.includes(rootKind)) throw new Error("Invalid root container kind");
+    this.current = copiedStatus(backend.status());
+    // The set member type is a phantom the wire never checks; this is where the root takes it.
+    this.root = this.handle(rootKind, null) as Field<S, K, RootSetMember>["root"];
+    this.unsubscribe = backend.subscribe((event) => {
+      if (this.closed) return;
+      if (event.type === "change") {
+        if (this.pending || this.control) this.deferredChange = true;
+        else emit(this.changes, undefined);
+      } else {
+        this.current = copiedStatus(event.value);
+        if (this.current.lifecycle === "closed") this.closed = true;
+        emit(this.statuses, this.current);
+      }
     });
+  }
+
+  /**
+   * Stages one atomic authored group and sends it as one plan.
+   *
+   * @returns The group's receipt, `{ id, result }`, with every returned plan symbol resolved to a
+   * copied causal identity.
+   * @throws If the field is closed, the callback is asynchronous, the projected result is
+   * unsupported, or the backend rejects the atomic plan.
+   */
+  readonly author = <Result extends PlanResult>(
+    operations: (
+      group: PlanGroup<K, RootSetMember>,
+    ) => Result extends PromiseLike<unknown> ? never : Result,
+  ): Promise<{ readonly id: GroupId<S>; readonly result: ResolvePlanResult<Result> }> => {
+    try {
+      this.ready();
+    } catch (error) {
+      return Promise.reject(error);
+    }
+    if (this.pending || this.control) {
+      return Promise.reject(new Error("A group is already in progress"));
+    }
+    const run = async () => {
+      const plan = new Plan<K, RootSetMember>(this.rootKind);
+      const result = operations(plan.group);
+      const returned: unknown = result;
+      if (
+        returned !== null &&
+        (typeof returned === "object" || typeof returned === "function") &&
+        "then" in returned &&
+        typeof returned.then === "function"
+      )
+        throw new Error("Group callback must be synchronous");
+      this.ready();
+      const execution = await this.backend.execute(plan.commands(result));
+      this.ready(true);
+      return Object.freeze({
+        id: copiedToken<S, "group">(execution.id),
+        result: plan.resolve(result, execution),
+      });
+    };
+    const publication = Promise.resolve()
+      .then(run)
+      .finally(() => {
+        this.pending = undefined;
+        this.flushDeferredChange();
+      });
+    this.pending = publication;
+    return publication;
   };
-  const ready = (acceptedGroup = false) => {
-    if (closed || (closing && !acceptedGroup)) throw new Error("Field is closed");
+
+  readonly group = Object.freeze({
+    visibility: Object.freeze({
+      assign: ({ targetGroupId, visible }: { targetGroupId: GroupId<S>; visible: boolean }) =>
+        this.runControl(async () => {
+          if (typeof visible !== "boolean") throw new Error("Visibility must be boolean");
+          const result = await this.backend.visibility({
+            targetGroupId: copiedToken(targetGroupId),
+            visible,
+          });
+          return {
+            id: copiedToken<S, "group">(result.id),
+            operationId: copiedToken<S, "operation">(result.operationId),
+          };
+        }),
+    }),
+  });
+
+  readonly container = Object.freeze({
+    get: async <Kind extends SupportedKind>({
+      ref,
+    }: {
+      ref: ContainerRef<S, Kind>;
+    }): Promise<
+      { state: "active"; handle: ContainerHandle<S, Kind> } | { state: "dormant" } | null
+    > => {
+      if (!ref || !kinds.includes(ref.kind))
+        throw new Error("container.get requires a dynamic ref");
+      const captured = { id: copiedToken<S, `container:${Kind}`>(ref.id), kind: ref.kind };
+      const dynamic: Address<S> = { kind: ref.kind, ref: captured };
+      const state = await this.read(dynamic, "activity", {});
+      return state === null
+        ? null
+        : state === "dormant"
+          ? { state }
+          : { state, handle: this.handle(captured.kind, captured) };
+    },
+  });
+
+  readonly change = Object.freeze({
+    // The journal opens on a baseline of everything the field holds; a reader that already
+    // reads the field whole wants only what changes from here on, and this is where that starts.
+    capture: async () => {
+      this.ready();
+      return await this.backend.cursor();
+    },
+    list: async ({ paginationOpts }: { paginationOpts: PaginationOpts }) => {
+      this.ready();
+      return await this.backend.changes(paginationOpts);
+    },
+    subscribe: ({ listener }: { listener: () => void }) => {
+      this.ready();
+      this.changes.add(listener);
+      return () => {
+        this.changes.delete(listener);
+      };
+    },
+  });
+
+  readonly status = Object.freeze({
+    get: (): FieldStatus => copy(this.current),
+    subscribe: ({ listener }: { listener: (value: FieldStatus) => void }) => {
+      this.ready();
+      this.statuses.add(listener);
+      emit(new Set([listener]), this.current);
+      return () => {
+        this.statuses.delete(listener);
+      };
+    },
+  });
+
+  readonly flush = async (): Promise<void> => {
+    this.ready();
+    await Promise.all([this.pending, this.control]);
+    await this.backend.flush();
   };
-  const read = async <Kind extends ContainerKind, M extends Method<Kind>>(
-    address: Address<S, Kind>,
-    method: M,
-    args: Args<S, Kind, M>,
-  ): Promise<Result<S, Kind, M>> => {
-    ready();
-    return await backend.read({ address, method, args });
+
+  readonly close = (): Promise<void> => {
+    this.closing ??= (async () => {
+      try {
+        await Promise.all([this.pending, this.control]);
+        await this.backend.flush();
+      } finally {
+        this.closed = true;
+        this.unsubscribe();
+        try {
+          await this.backend.close();
+        } finally {
+          this.current = { ...this.current, lifecycle: "closed" };
+          emit(this.statuses, this.current);
+          this.changes.clear();
+          this.statuses.clear();
+        }
+      }
+    })();
+    return this.closing;
   };
-  const handles: {
-    [Kind in ContainerKind]: (ref: ContainerRef<S, Kind> | null) => ContainerHandle<S, Kind>;
-  } = {
-    register: (ref) => {
-      const value: ContainerHandle<S, "register"> = {
-        get: () => read({ kind: "register", ref }, "get", {}),
-      };
-      return Object.freeze(value);
-    },
-    count: (ref) => {
-      const value: ContainerHandle<S, "count"> = {
-        get: () => read({ kind: "count", ref }, "get", {}),
-      };
-      return Object.freeze(value);
-    },
-    set: (ref) => {
-      const address: Address<S, "set"> = { kind: "set", ref };
-      const value: ContainerHandle<S, "set"> = {
-        has: (args) => read(address, "has", args),
-        list: (args) => read(address, "list", args),
-      };
-      return Object.freeze(value);
-    },
-    map: (ref) => {
-      const address: Address<S, "map"> = { kind: "map", ref };
-      const value: ContainerHandle<S, "map"> = {
-        get: (args) => read(address, "get", args),
-        list: (args) => read(address, "list", args),
-      };
-      return Object.freeze(value);
-    },
-    sequence: (ref) => {
-      const address: Address<S, "sequence"> = { kind: "sequence", ref };
-      const value: ContainerHandle<S, "sequence"> = {
-        get: (args) => read(address, "get", args),
-        list: (args) => read(address, "list", args),
-        position: {
-          capture: (args) => read(address, "position.capture", args),
-        },
-      };
-      return Object.freeze(value);
-    },
-    tree: (ref) => {
-      const address: Address<S, "tree"> = { kind: "tree", ref };
-      const value: ContainerHandle<S, "tree"> = {
-        get: (args) => read(address, "get", args),
-        list: (args) => read(address, "list", args),
-        position: {
-          capture: (args) => read(address, "position.capture", args),
-        },
-      };
-      return Object.freeze(value);
-    },
-    text: (ref) => {
-      const address: Address<S, "text"> = { kind: "text", ref };
-      const value: ContainerHandle<S, "text"> = {
-        get: (args) => read(address, "get", args),
-        list: (args) => read(address, "list", args),
-        position: {
-          capture: (args) => read(address, "position.capture", args),
-        },
-        mark: {
-          list: (args) => read(address, "mark.list", args),
-        },
-      };
-      return Object.freeze(value);
-    },
-  };
-  const handle = <Kind extends SupportedKind>(
-    kind: Kind,
-    ref: ContainerRef<S, Kind> | null,
-  ): ContainerHandle<S, Kind> => handles[kind](ref);
-  const outsideGroup = () => {
-    ready();
-    if (pending || control) {
+
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
+  }
+
+  private ready(acceptedGroup = false): void {
+    if (this.closed || (this.closing && !acceptedGroup)) throw new Error("Field is closed");
+  }
+
+  private flushDeferredChange(): void {
+    if (!this.deferredChange) return;
+    wait(0, () => {
+      if (this.closed || !this.deferredChange || this.pending || this.control) return;
+      this.deferredChange = false;
+      emit(this.changes, undefined);
+    });
+  }
+
+  private runControl<T>(run: () => Promise<T>): Promise<T> {
+    this.ready();
+    if (this.pending || this.control) {
       throw new Error("Operation is not allowed during an ordinary group");
     }
-  };
-  const runControl = <T>(run: () => Promise<T>): Promise<T> => {
-    outsideGroup();
     const result = Promise.resolve()
       .then(run)
       .finally(() => {
-        control = undefined;
-        flushDeferredChange();
+        this.control = undefined;
+        this.flushDeferredChange();
       });
-    control = result;
+    this.control = result;
     return result;
-  };
-  return Object.freeze({
-    root: handle(rootKind, null),
-    group: Object.freeze({
-      visibility: Object.freeze({
-        async assign({ targetGroupId, visible }: { targetGroupId: GroupId<S>; visible: boolean }) {
-          return runControl(async () => {
-            if (typeof visible !== "boolean") throw new Error("Visibility must be boolean");
-            const result = await backend.visibility({
-              targetGroupId: copiedToken(targetGroupId),
-              visible,
-            });
-            return {
-              id: copiedToken<S, "group">(result.id),
-              operationId: copiedToken<S, "operation">(result.operationId),
-            };
-          });
-        },
-      }),
-      create<Result extends PlanResult>(
-        operations: (
-          group: PlanGroup<K, RootSetMember>,
-        ) => Result extends PromiseLike<unknown> ? never : Result,
-      ): Promise<{ readonly id: GroupId<S>; readonly result: ResolvePlanResult<Result> }> {
-        try {
-          ready();
-        } catch (error) {
-          return Promise.reject(error);
-        }
-        if (pending || control) {
-          return Promise.reject(new Error("A group is already in progress"));
-        }
-        const run = async () => {
-          const planner = createPlanGroup<K, RootSetMember>(rootKind);
-          const result = operations(planner.group);
-          const returned: unknown = result;
-          if (
-            returned !== null &&
-            (typeof returned === "object" || typeof returned === "function") &&
-            "then" in returned &&
-            typeof returned.then === "function"
-          )
-            throw new Error("Group callback must be synchronous");
-          ready();
-          const execution = await backend.execute(planner.plan(result));
-          ready(true);
-          return Object.freeze({
-            id: copiedToken<S, "group">(execution.id),
-            result: planner.resolve(result, execution),
-          });
+  }
+
+  private async read<Kind extends ContainerKind, M extends Method<Kind>>(
+    address: Address<S, Kind>,
+    method: M,
+    args: Args<S, Kind, M>,
+  ): Promise<Result<S, Kind, M>> {
+    this.ready();
+    return await this.backend.read({ address, method, args });
+  }
+
+  private handle<Kind extends SupportedKind>(
+    kind: Kind,
+    ref: ContainerRef<S, Kind> | null,
+  ): ContainerHandle<S, Kind> {
+    const handles: {
+      [Kind in ContainerKind]: (ref: ContainerRef<S, Kind> | null) => ContainerHandle<S, Kind>;
+    } = {
+      register: (ref) => {
+        const value: ContainerHandle<S, "register"> = {
+          get: () => this.read({ kind: "register", ref }, "get", {}),
         };
-        const publication = Promise.resolve()
-          .then(run)
-          .finally(() => {
-            pending = undefined;
-            flushDeferredChange();
-          });
-        pending = publication;
-        return publication;
+        return Object.freeze(value);
       },
-    }),
-    container: Object.freeze({
-      async get<Kind extends SupportedKind>({
-        ref,
-      }: {
-        ref: ContainerRef<S, Kind>;
-      }): Promise<
-        { state: "active"; handle: ContainerHandle<S, Kind> } | { state: "dormant" } | null
-      > {
-        if (!ref || !kinds.includes(ref.kind))
-          throw new Error("container.get requires a dynamic ref");
-        const captured = { id: copiedToken<S, `container:${Kind}`>(ref.id), kind: ref.kind };
-        const dynamic: Address<S> = { kind: ref.kind, ref: captured };
-        const state = await read(dynamic, "activity", {});
-        return state === null
-          ? null
-          : state === "dormant"
-            ? { state }
-            : { state, handle: handle(captured.kind, captured) };
-      },
-    }),
-    change: Object.freeze({
-      // The journal opens on a baseline of everything the field holds; a reader that already
-      // reads the field whole wants only what changes from here on, and this is where that starts.
-      async capture() {
-        ready();
-        return await backend.cursor();
-      },
-      async list({ paginationOpts }: { paginationOpts: PaginationOpts }) {
-        ready();
-        return await backend.changes(paginationOpts);
-      },
-      subscribe({ listener }: { listener: () => void }) {
-        ready();
-        changes.add(listener);
-        return () => {
-          changes.delete(listener);
+      count: (ref) => {
+        const value: ContainerHandle<S, "count"> = {
+          get: () => this.read({ kind: "count", ref }, "get", {}),
         };
+        return Object.freeze(value);
       },
-    }),
-    status: Object.freeze({
-      get: (): FieldStatus => copy(status),
-      subscribe({ listener }: { listener: (value: FieldStatus) => void }) {
-        ready();
-        statuses.add(listener);
-        emit(new Set([listener]), status);
-        return () => {
-          statuses.delete(listener);
+      set: (ref) => {
+        const address: Address<S, "set"> = { kind: "set", ref };
+        const value: ContainerHandle<S, "set"> = {
+          has: (args) => this.read(address, "has", args),
+          list: (args) => this.read(address, "list", args),
         };
+        return Object.freeze(value);
       },
-    }),
-    async flush() {
-      ready();
-      await Promise.all([pending, control]);
-      await backend.flush();
-    },
-    close(): Promise<void> {
-      if (closing) return closing;
-      closing = (async () => {
-        try {
-          await Promise.all([pending, control]);
-          await backend.flush();
-        } finally {
-          closed = true;
-          unsubscribe();
-          try {
-            await backend.close();
-          } finally {
-            status = { ...status, lifecycle: "closed" };
-            emit(statuses, status);
-            changes.clear();
-            statuses.clear();
-          }
-        }
-      })();
-      return closing;
-    },
-  });
+      map: (ref) => {
+        const address: Address<S, "map"> = { kind: "map", ref };
+        const value: ContainerHandle<S, "map"> = {
+          get: (args) => this.read(address, "get", args),
+          list: (args) => this.read(address, "list", args),
+        };
+        return Object.freeze(value);
+      },
+      sequence: (ref) => {
+        const address: Address<S, "sequence"> = { kind: "sequence", ref };
+        const value: ContainerHandle<S, "sequence"> = {
+          get: (args) => this.read(address, "get", args),
+          list: (args) => this.read(address, "list", args),
+          position: {
+            capture: (args) => this.read(address, "position.capture", args),
+          },
+        };
+        return Object.freeze(value);
+      },
+      tree: (ref) => {
+        const address: Address<S, "tree"> = { kind: "tree", ref };
+        const value: ContainerHandle<S, "tree"> = {
+          get: (args) => this.read(address, "get", args),
+          list: (args) => this.read(address, "list", args),
+          position: {
+            capture: (args) => this.read(address, "position.capture", args),
+          },
+        };
+        return Object.freeze(value);
+      },
+      text: (ref) => {
+        const address: Address<S, "text"> = { kind: "text", ref };
+        const value: ContainerHandle<S, "text"> = {
+          get: (args) => this.read(address, "get", args),
+          list: (args) => this.read(address, "list", args),
+          position: {
+            capture: (args) => this.read(address, "position.capture", args),
+          },
+          mark: {
+            list: (args) => this.read(address, "mark.list", args),
+          },
+        };
+        return Object.freeze(value);
+      },
+    };
+    return handles[kind](ref);
+  }
 }

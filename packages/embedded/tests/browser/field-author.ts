@@ -59,8 +59,8 @@ test("authors and reopens a document field through the packaged browser runtime"
     expect(await step("initial body read", field.root.get({ key: "body" }))).toBeNull();
     const receipt = await step(
       "field author",
-      field.group.create((group) => {
-        const body = group.container.create("text");
+      field.author((group) => {
+        const body = group.text();
         group.map.assign({ target: group.root, key: "opened", value: true });
         group.map.assign({ target: group.root, key: "body", value: body });
         group.text.insert({ target: body, at: { type: "start" }, text: "durable text" });
@@ -145,7 +145,7 @@ test("authors and reopens a document field through the packaged browser runtime"
     ).toMatchObject({ page: [{ text: "durable text" }] });
     await step(
       "reopened body append",
-      field.group.create((group) => {
+      field.author((group) => {
         group.text.insert({
           target: reopenedRef.id as typeof receipt.result.body,
           at: { type: "end" },

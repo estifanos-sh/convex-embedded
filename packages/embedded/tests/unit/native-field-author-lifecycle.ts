@@ -12,7 +12,7 @@ const contract = JSON.parse(
 test("every platform acquires one stateless Rust command-plan execution", () => {
   expect(contract).toMatchObject({
     authoring: {
-      entry: "field.group.create",
+      entry: "field.author",
       builder: "synchronous-typed-command-plan",
       mutators: "uniform-plan-scoped-families-explicit-target",
       fieldHandleMutators: "forbidden",
@@ -80,7 +80,7 @@ test("the plan result resolves only declared plain projections after execution",
     },
     retention: "builder-and-plan-symbols-cannot-escape-callback",
     surface: {
-      containerCreate: "g.container.create(kind)",
+      containerCreate: "g.<kind>()",
       mapAssign: "g.map.assign({target,key,value})",
       textInsert: "g.text.insert({target,at,text})",
       treeInsert: "g.tree.insert({target,parent,at,value})",

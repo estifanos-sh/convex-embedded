@@ -36,8 +36,7 @@ import {
   type EmbeddedConnectionState,
   type EmbeddedRevision,
 } from "@estifanos-sh/convex-embedded/browser";
-import { createTextField } from "@estifanos-sh/convex-embedded/text";
-import type { TextFieldWriter } from "@estifanos-sh/convex-embedded/text";
+import { TextField } from "@estifanos-sh/convex-embedded/text";
 
 import { api } from "~convex/_generated/api";
 import type { DocumentSummary } from "~convex/documents";
@@ -202,7 +201,7 @@ export function App(): ReactElement {
   const [selectedHistoryRevId, setSelectedHistoryRevId] = useState<string | null>(null);
   const [historyBusy, setHistoryBusy] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
-  const titleFieldRef = useRef<TextFieldWriter | null>(null);
+  const titleFieldRef = useRef<TextField<unknown> | null>(null);
   const titleDocIdRef = useRef<Id<"documents"> | null>(null);
   const queryTitlesRef = useRef(new Map<Id<"documents">, string>());
   const settlingRef = useRef(false);
@@ -300,7 +299,7 @@ export function App(): ReactElement {
       return;
     }
     const docId = selectedDocumentId;
-    const field = createTextField<DocumentSummary>({
+    const field = new TextField<DocumentSummary>({
       read: () => queryTitlesRef.current.get(docId) ?? "",
       write: async (splice, base) => {
         const result = await client.mutation(api.documents.write, {

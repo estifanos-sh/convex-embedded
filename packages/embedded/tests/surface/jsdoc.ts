@@ -162,7 +162,7 @@ const SURFACES = {
   ],
   "vite.d.mts": ["ConvexEmbeddedPluginOptions", "convexEmbedded"],
   "values.d.mts": ["EmbeddedValue", "e"],
-  "text.d.mts": ["TextFieldOptions", "TextFieldWriter", "createTextField"],
+  "text.d.mts": ["TextFieldOptions", "TextField"],
   "devtools/index.d.mts": [
     "MountEmbeddedDevtoolsOptions",
     "MountedEmbeddedDevtools",
@@ -279,8 +279,7 @@ const SEMANTIC_SURFACES = {
   },
   "text.d.mts": {
     TextFieldOptions: ["@typeParam", "@remarks"],
-    TextFieldWriter: ["@remarks"],
-    createTextField: ["@typeParam", "@param", "@returns"],
+    TextField: ["@typeParam", "@remarks"],
   },
   "devtools/index.d.mts": {
     MountedEmbeddedDevtools: ["@remarks"],
@@ -382,7 +381,7 @@ const ENTRYPOINT_EXPORTS = {
   ],
   "vite.d.mts": ["ConvexEmbeddedPluginOptions", "convexEmbedded"],
   "values.d.mts": ["EmbeddedValue", "e"],
-  "text.d.mts": ["TextFieldOptions", "TextFieldWriter", "createTextField"],
+  "text.d.mts": ["TextFieldOptions", "TextField"],
   "devtools/index.d.mts": [
     "MountEmbeddedDevtoolsOptions",
     "MountedEmbeddedDevtools",

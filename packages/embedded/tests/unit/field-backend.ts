@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { makeFunctionReference } from "convex/server";
 import { expect, test, vi } from "vitest";
 
-import { bindField, type FieldStatus } from "../../src/merge/binding";
+import { Field, type FieldStatus } from "../../src/merge/binding";
 import { openDocument, openNativeFieldBackend } from "../../src/runtime/field";
 import { Change, type Commit } from "../../src/runtime/change";
 import { adapter, native, surface } from "../testkit/native";
@@ -66,7 +66,7 @@ test("document fields apply an authored group through the replicated mutation bo
       ),
   );
 
-  await field.group.create((group) => {
+  await field.author((group) => {
     group.map.assign({ target: group.root, key: "title", value: "durable" });
     return null;
   });
@@ -963,7 +963,7 @@ test("native position capture sends canonical exact unsigned indexes", async () 
     { ...address, kind: "text" },
     async () => undefined,
   );
-  const field = bindField(backend, "text");
+  const field = new Field(backend, "text");
 
   await field.root.position.capture({ index: 0n, affinity: "left" });
   await field.root.position.capture({ index: 9_007_199_254_740_993n, affinity: "right" });
@@ -1000,7 +1000,7 @@ test("a restore reaches the handle as a committed change and reads continue", as
       };
     },
   );
-  const field = bindField(backend, "text");
+  const field = new Field(backend, "text");
   const changes: number[] = [];
   field.change.subscribe({ listener: () => changes.push(changes.length) });
   const pageArgs = { paginationOpts: { numItems: 1, cursor: null } };

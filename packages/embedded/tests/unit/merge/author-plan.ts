@@ -1,7 +1,7 @@
 import { expect, test, vi } from "vitest";
 
-import { bindField, type FieldBackend } from "../../../src/merge/binding";
-import { createPlanGroup, type Plan, type PlanExecution } from "../../../src/merge/plan";
+import { Field, type FieldBackend } from "../../../src/merge/binding";
+import { Plan, type PlanCommands, type PlanExecution } from "../../../src/merge/plan";
 
 declare const planSymbol: unique symbol;
 
@@ -57,17 +57,14 @@ type Resolve<Value> =
 
 interface PlannedGroup {
   readonly root: PlanContainer<"map">;
-  readonly container: {
-    create<Kind extends "map" | "text" | "sequence" | "tree">(kind: Kind): PlanContainer<Kind>;
-  };
-  readonly map: {
+  readonly map: (() => PlanContainer<"map">) & {
     assign(args: {
       target: PlanContainer<"map">;
       key: string;
       value: PlanValue;
     }): Symbol<"operation">;
   };
-  readonly text: {
+  readonly text: (() => PlanContainer<"text">) & {
     insert(args: { target: PlanContainer<"text">; at: TextAt; text: string }): {
       readonly id: PlanTextWrite;
       readonly scalarCount: number;
@@ -82,12 +79,12 @@ interface PlannedGroup {
       }): Symbol<"operation">;
     };
   };
-  readonly sequence: {
+  readonly sequence: (() => PlanContainer<"sequence">) & {
     insert(args: { target: PlanContainer<"sequence">; at: SequenceAt; value: PlanValue }): {
       readonly positionId: PlanSequencePlacement;
     };
   };
-  readonly tree: {
+  readonly tree: (() => PlanContainer<"tree">) & {
     insert(args: {
       target: PlanContainer<"tree">;
       parent: Token | PlanNode | null;
@@ -98,14 +95,12 @@ interface PlannedGroup {
 }
 
 interface PlannedField {
-  readonly group: {
-    create<Result extends PlanResult>(
-      build: (group: PlannedGroup) => Result,
-    ): Promise<{ readonly id: Token; readonly result: Resolve<Result> }>;
-  };
+  author<Result extends PlanResult>(
+    build: (group: PlannedGroup) => Result,
+  ): Promise<{ readonly id: Token; readonly result: Resolve<Result> }>;
 }
 
-type Execute = (plan: Plan) => Promise<PlanExecution>;
+type Execute = (plan: PlanCommands) => Promise<PlanExecution>;
 
 const token = (byte: number): Token => ({
   bytes: Uint8Array.of(byte).buffer,
@@ -130,7 +125,7 @@ function fixture() {
   return {
     execute,
     loadMainAuthorWasm,
-    field: bindField(backend, "map") as unknown as PlannedField,
+    field: new Field(backend, "map") as unknown as PlannedField,
   };
 }
 
@@ -145,8 +140,8 @@ test("planned group builder is synchronous, scoped, and executes exactly once af
     };
   });
 
-  const result = await f.field.group.create((group) => {
-    const body = group.container.create("text");
+  const result = await f.field.author((group) => {
+    const body = group.text();
     group.map.assign({ target: group.root, key: "body", value: body });
     const write = group.text.insert({ target: body, at: { type: "start" }, text: "Draft" });
     returned = true;
@@ -167,7 +162,7 @@ test("plan symbols are private until execute resolves the returned result", asyn
   f.execute.mockResolvedValue({ id: token(4), result: { id: token(5) } });
   let symbol!: Symbol<"operation">;
 
-  const result = await f.field.group.create((group) => {
+  const result = await f.field.author((group) => {
     symbol = group.map.assign({ target: group.root, key: "title", value: "Draft" });
     expect(symbol).not.toHaveProperty("bytes");
     expect(symbol).not.toHaveProperty("key");
@@ -182,7 +177,7 @@ test("a callback throw issues no execute or author lifecycle call", async () => 
   const f = fixture();
 
   await expect(
-    f.field.group.create(() => {
+    f.field.author(() => {
       throw new Error("cancel plan");
     }),
   ).rejects.toThrow("cancel plan");
@@ -196,7 +191,7 @@ test("an execute rejection returns no receipt and does not retry native authorin
   f.execute.mockRejectedValue(new Error("storage rejected plan"));
 
   await expect(
-    f.field.group.create((group) => {
+    f.field.author((group) => {
       group.map.assign({ target: group.root, key: "title", value: "Draft" });
       return null;
     }),
@@ -207,14 +202,14 @@ test("an execute rejection returns no receipt and does not retry native authorin
 });
 
 test("symbols cannot cross plan callbacks and Unicode text uses scalar offsets", () => {
-  const first = createPlanGroup("map");
-  const text = first.group.container.create("text");
-  const second = createPlanGroup("map");
+  const first = new Plan("map");
+  const text = first.group.text();
+  const second = new Plan("map");
 
   expect(() =>
     second.group.map.assign({ target: second.group.root, key: "body", value: text }),
   ).toThrow("Plan value is not a symbol");
-  const unicode = createPlanGroup("text");
+  const unicode = new Plan("text");
   expect(
     unicode.group.text.insert({ target: unicode.group.root, at: { type: "start" }, text: "A🧪" })
       .scalarCount,
@@ -231,10 +226,10 @@ test("text and tree writes use exact relative anchors, never numeric capture", a
     result: { text: token(10), node: token(11), placement: token(12) },
   });
 
-  await f.field.group.create((group) => {
-    const text = group.container.create("text");
-    const sequence = group.container.create("sequence");
-    const tree = group.container.create("tree");
+  await f.field.author((group) => {
+    const text = group.text();
+    const sequence = group.sequence();
+    const tree = group.tree();
     const inserted = group.text.insert({
       target: text,
       at: { type: "after", anchor: scalar },
@@ -291,8 +286,8 @@ test("text and tree writes use exact relative anchors, never numeric capture", a
 });
 
 test("uses a moved placement as a later sequence and tree anchor", () => {
-  const planner = createPlanGroup("map");
-  const sequence = planner.group.container.create("sequence");
+  const planner = new Plan("map");
+  const sequence = planner.group.sequence();
   const first = planner.group.sequence.insert({
     target: sequence,
     at: { type: "start" },
@@ -308,7 +303,7 @@ test("uses a moved placement as a later sequence and tree anchor", () => {
     at: { type: "after", anchor: moved.positionId },
     value: "after",
   });
-  const tree = planner.group.container.create("tree");
+  const tree = planner.group.tree();
   const node = planner.group.tree.insert({
     target: tree,
     parent: null,
@@ -328,7 +323,7 @@ test("uses a moved placement as a later sequence and tree anchor", () => {
     value: "after",
   });
 
-  expect(planner.plan({ moved, afterMove, movedNode, afterMovedNode })).toMatchObject({
+  expect(planner.commands({ moved, afterMove, movedNode, afterMovedNode })).toMatchObject({
     commands: [
       { type: "containerCreate", slot: 0, kind: "sequence" },
       { type: "sequenceInsert", slot: 1 },
@@ -351,13 +346,13 @@ test("uses a moved placement as a later sequence and tree anchor", () => {
 });
 
 test("emits the Rust command-plan fixture with dense slots and tagged values", () => {
-  const planner = createPlanGroup("map");
-  const register = planner.group.container.create("register");
-  const count = planner.group.container.create("count");
-  const set = planner.group.container.create("set");
-  const sequence = planner.group.container.create("sequence");
-  const text = planner.group.container.create("text");
-  const tree = planner.group.container.create("tree");
+  const planner = new Plan("map");
+  const register = planner.group.register();
+  const count = planner.group.count();
+  const set = planner.group.set();
+  const sequence = planner.group.sequence();
+  const text = planner.group.text();
+  const tree = planner.group.tree();
   const registerWrite = planner.group.register.assign({ target: register, value: 9n });
   const countWrite = planner.group.count.add({ target: count, delta: -2n });
   const setAdd = planner.group.set.add({ target: set, value: Uint8Array.of(1, 2).buffer });
@@ -410,7 +405,7 @@ test("emits the Rust command-plan fixture with dense slots and tagged values", (
   });
 
   expect(
-    planner.plan({
+    planner.commands({
       register,
       registerWrite,
       countWrite,

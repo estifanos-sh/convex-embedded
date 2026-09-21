@@ -170,13 +170,13 @@ function writeCell<RootSetMember>(
   at: { type: "start" | "end" } | { type: "before" | "after"; anchor: Placement },
   cell: Cell,
 ) {
-  const map = group.container.create("map");
+  const map = group.map();
   const node = group.tree.insert({ target: cells, parent: null, at, value: map });
   group.map.assign({ target: map, key: "styledCell", value: !Array.isArray(cell) });
   if (!Array.isArray(cell))
     for (const [key, value] of Object.entries(cell.props))
       if (value !== undefined) group.map.assign({ target: map, key: `prop:${key}`, value });
-  const text = group.container.create("text");
+  const text = group.text();
   group.map.assign({ target: map, key: "content", value: text });
   writeInline(group, text, Array.isArray(cell) ? cell : cell.content);
   return node;
@@ -196,12 +196,12 @@ function writeTable<RootSetMember>(
     group.map.assign({ target: map, key: "headerRows", value: content.headerRows });
   if (content.headerCols !== undefined)
     group.map.assign({ target: map, key: "headerCols", value: content.headerCols });
-  const rows = group.container.create("tree");
+  const rows = group.tree();
   group.map.assign({ target: map, key: "content", value: rows });
   for (const row of content.rows) {
-    const rowMap = group.container.create("map");
+    const rowMap = group.map();
     group.tree.insert({ target: rows, parent: null, at: { type: "end" }, value: rowMap });
-    const cells = group.container.create("tree");
+    const cells = group.tree();
     group.map.assign({ target: rowMap, key: "cells", value: cells });
     for (const cell of row.cells) writeCell(group, cells, { type: "end" }, cell);
   }
@@ -217,7 +217,7 @@ function writeBlock<RootSetMember>(
 ) {
   if (!block.id || !(block.type in defaultBlockSpecs))
     throw new Error("Unsupported BlockNote block");
-  const map = group.container.create("map");
+  const map = group.map();
   const node = group.tree.insert({ target: tree, parent, at, value: map });
   planned?.set(block.id, node);
   group.map.assign({ target: map, key: "id", value: block.id });
@@ -225,7 +225,7 @@ function writeBlock<RootSetMember>(
   for (const [key, value] of Object.entries(block.props ?? {}))
     if (value !== undefined) group.map.assign({ target: map, key: `prop:${key}`, value });
   if (Array.isArray(block.content)) {
-    const text = group.container.create("text");
+    const text = group.text();
     group.map.assign({ target: map, key: "content", value: text });
     writeInline(group, text, block.content);
   } else if (block.content?.type === "tableContent") writeTable(group, map, block.content);
@@ -238,7 +238,7 @@ export function initializeEditor<RootSetMember>(
   group: MapPlanGroup<RootSetMember>,
   blocks: readonly Block[],
 ) {
-  const tree = group.container.create("tree");
+  const tree = group.tree();
   group.map.assign({ target: group.root, key: "blocks", value: tree });
   for (const block of blocks) writeBlock(group, tree, null, { type: "end" }, block);
 }
@@ -757,7 +757,7 @@ function replaceContent<RootSetMember>(
   block: Block,
 ) {
   if (Array.isArray(block.content)) {
-    const text = group.container.create("text");
+    const text = group.text();
     group.map.assign({ target: map, key: "content", value: text });
     writeInline(group, text, block.content);
   } else if (block.content?.type === "tableContent") writeTable(group, map, block.content);
@@ -774,9 +774,9 @@ function appendRow<RootSetMember>(
   at: { type: "start" | "end" } | { type: "before" | "after"; anchor: Placement },
   row: TableContent["rows"][number],
 ) {
-  const map = group.container.create("map");
+  const map = group.map();
   const node = group.tree.insert({ target, parent: null, at, value: map });
-  const cells = group.container.create("tree");
+  const cells = group.tree();
   group.map.assign({ target: map, key: "cells", value: cells });
   for (const cell of row.cells) writeCell(group, cells, { type: "end" }, cell);
   return node;

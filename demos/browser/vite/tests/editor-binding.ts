@@ -93,20 +93,16 @@ test("a commit parses each transaction document once and shares both maps", asyn
 test("opens when initialization committed before its response was lost", async () => {
   const model = createEditorField();
   const field = model.bind();
-  const create = field.group.create.bind(field.group);
   let first = true;
   const unreliable = {
     ...field,
-    group: {
-      ...field.group,
-      create: async (...args: Parameters<typeof create>) => {
-        const result = await create(...args);
-        if (first) {
-          first = false;
-          throw new Error("ownership changed");
-        }
-        return result;
-      },
+    author: async (...args: Parameters<typeof field.author>) => {
+      const result = await field.author(...args);
+      if (first) {
+        first = false;
+        throw new Error("ownership changed");
+      }
+      return result;
     },
   } as typeof field;
 
@@ -134,7 +130,7 @@ test("typed editor text survives close and reopening the same field", async () =
 
 test("reopens malformed causal state without rendering a block identity twice", async () => {
   const model = createEditorField();
-  await model.bind().group.create((group) => {
+  await model.bind().author((group) => {
     initializeEditor(group as never, [initial[0], initial[0]]);
     return null;
   });
@@ -373,7 +369,7 @@ test("committed remote invalidation rereads native state without writing it back
   const binding = await openEditorBinding(model.bind(), target, initial);
   const snapshot = await readEditor(model.field);
   const text = snapshot.state.texts.get("p")!;
-  await model.bind().group.create((group: any) => {
+  await model.bind().author((group: any) => {
     group.text.insert({
       target: text.ref,
       at: { type: "after", anchor: text.scalars[0] },
@@ -415,7 +411,7 @@ test("a remote text change read from the journal patches its block alone", async
   const binding = await openEditorBinding(journaled, target, initial);
   const snapshot = await readEditor(model.field);
   const text = snapshot.state.texts.get("p")!;
-  await field.group.create((group: any) => {
+  await field.author((group: any) => {
     group.text.insert({
       target: text.ref,
       at: { type: "after", anchor: text.scalars[0] },
@@ -462,12 +458,12 @@ test("a remote block read from the journal is inserted where the tree places it"
   const binding = await openEditorBinding(journaled, target, initial);
   const snapshot = await readEditor(model.field);
   const treeRef = { id: snapshot.state.tree, kind: "tree" as const };
-  await field.group.create((group: any) => {
-    const map = group.container.create("map");
+  await field.author((group: any) => {
+    const map = group.map();
     group.tree.insert({ target: treeRef.id, parent: null, at: { type: "start" }, value: map });
     group.map.assign({ target: map, key: "id", value: "q" });
     group.map.assign({ target: map, key: "type", value: "paragraph" });
-    const text = group.container.create("text");
+    const text = group.text();
     group.map.assign({ target: map, key: "content", value: text });
     group.text.insert({ target: text, at: { type: "end" }, text: "first" });
     return null;
@@ -506,7 +502,7 @@ test("a remote block read from the journal is inserted where the tree places it"
   expect(target.replacements()).toBe(1);
   expect(target.edits()).toBeGreaterThan(0);
 
-  await field.group.create((group: any) => {
+  await field.author((group: any) => {
     group.tree.retract({ target: treeRef.id, node: inserted.id });
     return null;
   });

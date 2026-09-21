@@ -22,233 +22,223 @@ export interface TextFieldOptions<R> {
   maxLatencyMs?: number;
 }
 
-/**
- * A closable, debounced writer for a controlled text value.
- *
- * @remarks `settle()` observes the latest queued value, including writes coalesced after it was
- * called.
- */
-export interface TextFieldWriter {
-  /** Queues `desired`; it supersedes any not-yet-written desired value. */
-  queue(desired: string): void;
-  /** Starts the pending write immediately, if one exists. */
-  flush(): void;
-  /** Resolves after the current queued value is acknowledged or rejects if its write fails. */
-  settle(): Promise<void>;
-  /** Cancels timers and permanently prevents future writes. */
-  close(): void;
-  /** Replaces the known authoritative base without scheduling a write. */
-  adopt(authoritative: string): void;
-  /** Whether the desired text differs from the last authoritative value. */
-  readonly draft: boolean;
-  /** Whether a persistence request is currently in flight or scheduled. */
-  readonly queued: boolean;
-}
-
 const DEFAULT_DELAY_MS = 40;
 const DEFAULT_MAX_LATENCY_MS = 160;
 
 /**
- * Creates a controlled text writer that coalesces rapid edits into splice writes.
+ * A closable, debounced writer for a controlled text value that coalesces rapid edits into
+ * splice writes.
  *
  * @typeParam R Result returned by the configured persistence callback.
- * @param options Read, write, result-extraction, and batching callbacks.
- * @returns A writer that remains active until `close()`.
+ * @remarks `settle()` observes the latest queued value, including writes coalesced after it was
+ * called. The writer remains active until `close()`.
  */
-export function createTextField<R>(options: TextFieldOptions<R>): TextFieldWriter {
-  const read = options.read;
-  const runWrite = options.write;
-  const extract = options.extract;
-  const delayMs = options.delayMs ?? DEFAULT_DELAY_MS;
-  const maxLatencyMs = options.maxLatencyMs ?? DEFAULT_MAX_LATENCY_MS;
+export class TextField<R> {
+  private readonly read: () => string;
+  private readonly write: TextFieldOptions<R>["write"];
+  private readonly extract: (result: R) => string;
+  private readonly delayMs: number;
+  private readonly maxLatencyMs: number;
+  private desired: string;
+  private baseline: string;
+  private inFlight: Promise<R> | null = null;
+  private flushAfterFlight = false;
+  private pendingAdopt: string | null = null;
+  private errored = false;
+  private lastError: Error | undefined;
+  private cancelTrailing: (() => void) | undefined;
+  private cancelMax: (() => void) | undefined;
+  private closed = false;
+  private readonly waiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
 
-  let desired = read();
-  let baseline = desired;
-  let inFlight: Promise<R> | null = null;
-  let flushAfterFlight = false;
-  let pendingAdopt: string | null = null;
-  let errored = false;
-  let lastError: Error | undefined;
-  let cancelTrailing: (() => void) | undefined;
-  let cancelMax: (() => void) | undefined;
-  let closed = false;
-  const waiters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
-
-  function clearTimers(): void {
-    cancelTrailing?.();
-    cancelMax?.();
-    cancelTrailing = undefined;
-    cancelMax = undefined;
+  constructor(options: TextFieldOptions<R>) {
+    this.read = options.read;
+    this.write = options.write;
+    this.extract = options.extract;
+    this.delayMs = options.delayMs ?? DEFAULT_DELAY_MS;
+    this.maxLatencyMs = options.maxLatencyMs ?? DEFAULT_MAX_LATENCY_MS;
+    this.desired = this.read();
+    this.baseline = this.desired;
   }
 
-  function schedule(): void {
-    if (closed) return;
-    cancelTrailing?.();
-    cancelTrailing = wait(delayMs, flush);
-    cancelMax ??= wait(maxLatencyMs, flush);
+  /** Whether the desired text differs from the last authoritative value. */
+  get draft(): boolean {
+    return this.desired !== this.baseline;
   }
 
-  function converged(): boolean {
+  /** Whether a persistence request is currently in flight or scheduled. */
+  get queued(): boolean {
     return (
-      !errored &&
-      inFlight === null &&
-      cancelTrailing === undefined &&
-      cancelMax === undefined &&
-      !flushAfterFlight &&
-      baseline === desired
+      this.inFlight !== null ||
+      this.cancelTrailing !== undefined ||
+      this.cancelMax !== undefined ||
+      this.flushAfterFlight
     );
   }
 
-  function notifySettled(): void {
-    if (errored) {
-      const failure = lastError ?? new Error("text field write failed");
-      for (const waiter of waiters.splice(0)) waiter.reject(failure);
+  /** Queues `desired`; it supersedes any not-yet-written desired value. */
+  queue(next: string): void {
+    if (this.closed) return;
+    this.desired = next;
+    this.errored = false;
+    this.lastError = undefined;
+    this.schedule();
+  }
+
+  /** Starts the pending write immediately, if one exists. */
+  readonly flush = (): void => {
+    if (this.closed) return;
+    this.clearTimers();
+    if (this.inFlight !== null) {
+      this.flushAfterFlight = true;
       return;
     }
-    if (!converged()) return;
-    for (const waiter of waiters.splice(0)) waiter.resolve();
-  }
+    this.errored = false;
+    this.lastError = undefined;
+    this.beginWrite();
+  };
 
-  function settleClean(): void {
-    baseline = desired;
-    clearTimers();
-    notifySettled();
-  }
-
-  function settleWrite(authoritative: string): void {
-    const adopted = pendingAdopt;
-    pendingAdopt = null;
-    baseline = adopted ?? authoritative;
-  }
-
-  function handleError(error: unknown): void {
-    if (staleText(error)) return;
-    errored = true;
-    lastError = error instanceof Error ? error : new Error(String(error));
-    notifySettled();
-  }
-
-  function beginWrite(): void {
-    if (desired === baseline) {
-      settleClean();
-      return;
+  /** Resolves after the current queued value is acknowledged or rejects if its write fails. */
+  settle(): Promise<void> {
+    if (this.errored) {
+      return Promise.reject(this.lastError ?? new Error("text field write failed"));
     }
-    const before = read();
-    const splice = diff(before, desired);
-    if (splice === undefined) {
-      settleClean();
-      return;
-    }
-    const task: Promise<R> = base(before).then((fingerprint) => runWrite(splice, fingerprint));
-    inFlight = task;
-    void task
-      .then(
-        (result) => {
-          if (inFlight === task) settleWrite(extract(result));
-        },
-        (error: unknown) => {
-          if (inFlight === task) handleError(error);
-        },
-      )
-      .finally(() => {
-        if (inFlight !== task) return;
-        inFlight = null;
-        if (errored) {
-          flushAfterFlight = false;
-          return;
-        }
-        if (desired === baseline) {
-          flushAfterFlight = false;
-          notifySettled();
-          return;
-        }
-        if (flushAfterFlight) {
-          flushAfterFlight = false;
-          beginWrite();
-        } else {
-          schedule();
-        }
-      });
-  }
-
-  function flush(): void {
-    if (closed) return;
-    clearTimers();
-    if (inFlight !== null) {
-      flushAfterFlight = true;
-      return;
-    }
-    errored = false;
-    lastError = undefined;
-    beginWrite();
-  }
-
-  function queue(next: string): void {
-    if (closed) return;
-    desired = next;
-    errored = false;
-    lastError = undefined;
-    schedule();
-  }
-
-  function adopt(authoritative: string): void {
-    if (closed) return;
-    errored = false;
-    lastError = undefined;
-    if (inFlight !== null) {
-      pendingAdopt = authoritative;
-      return;
-    }
-    const hadPendingEdit = desired !== baseline;
-    baseline = authoritative;
-    if (!hadPendingEdit) {
-      desired = authoritative;
-      clearTimers();
-      notifySettled();
-      return;
-    }
-    if (desired === baseline) {
-      clearTimers();
-      notifySettled();
-      return;
-    }
-    schedule();
-  }
-
-  function settle(): Promise<void> {
-    if (errored) return Promise.reject(lastError ?? new Error("text field write failed"));
-    if (converged()) return Promise.resolve();
+    if (this.converged()) return Promise.resolve();
     return new Promise<void>((resolve, reject) => {
-      waiters.push({ resolve: () => resolve(), reject });
+      this.waiters.push({ resolve: () => resolve(), reject });
     });
   }
 
-  function close(): void {
-    if (closed) return;
-    closed = true;
-    clearTimers();
-    inFlight = null;
-    flushAfterFlight = false;
-    pendingAdopt = null;
-    for (const waiter of waiters.splice(0)) waiter.resolve();
+  /** Cancels timers and permanently prevents future writes. */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.clearTimers();
+    this.inFlight = null;
+    this.flushAfterFlight = false;
+    this.pendingAdopt = null;
+    for (const waiter of this.waiters.splice(0)) waiter.resolve();
   }
 
-  return {
-    queue,
-    flush,
-    settle,
-    close,
-    adopt,
-    get draft(): boolean {
-      return desired !== baseline;
-    },
-    get queued(): boolean {
-      return (
-        inFlight !== null ||
-        cancelTrailing !== undefined ||
-        cancelMax !== undefined ||
-        flushAfterFlight
-      );
-    },
-  };
+  /** Replaces the known authoritative base without scheduling a write. */
+  adopt(authoritative: string): void {
+    if (this.closed) return;
+    this.errored = false;
+    this.lastError = undefined;
+    if (this.inFlight !== null) {
+      this.pendingAdopt = authoritative;
+      return;
+    }
+    const hadPendingEdit = this.desired !== this.baseline;
+    this.baseline = authoritative;
+    if (!hadPendingEdit) {
+      this.desired = authoritative;
+      this.clearTimers();
+      this.notifySettled();
+      return;
+    }
+    if (this.desired === this.baseline) {
+      this.clearTimers();
+      this.notifySettled();
+      return;
+    }
+    this.schedule();
+  }
+
+  private clearTimers(): void {
+    this.cancelTrailing?.();
+    this.cancelMax?.();
+    this.cancelTrailing = undefined;
+    this.cancelMax = undefined;
+  }
+
+  private schedule(): void {
+    if (this.closed) return;
+    this.cancelTrailing?.();
+    this.cancelTrailing = wait(this.delayMs, this.flush);
+    this.cancelMax ??= wait(this.maxLatencyMs, this.flush);
+  }
+
+  private converged(): boolean {
+    return (
+      !this.errored &&
+      this.inFlight === null &&
+      this.cancelTrailing === undefined &&
+      this.cancelMax === undefined &&
+      !this.flushAfterFlight &&
+      this.baseline === this.desired
+    );
+  }
+
+  private notifySettled(): void {
+    if (this.errored) {
+      const failure = this.lastError ?? new Error("text field write failed");
+      for (const waiter of this.waiters.splice(0)) waiter.reject(failure);
+      return;
+    }
+    if (!this.converged()) return;
+    for (const waiter of this.waiters.splice(0)) waiter.resolve();
+  }
+
+  private settleClean(): void {
+    this.baseline = this.desired;
+    this.clearTimers();
+    this.notifySettled();
+  }
+
+  private settleWrite(authoritative: string): void {
+    const adopted = this.pendingAdopt;
+    this.pendingAdopt = null;
+    this.baseline = adopted ?? authoritative;
+  }
+
+  private handleError(error: unknown): void {
+    if (staleText(error)) return;
+    this.errored = true;
+    this.lastError = error instanceof Error ? error : new Error(String(error));
+    this.notifySettled();
+  }
+
+  private beginWrite(): void {
+    if (this.desired === this.baseline) {
+      this.settleClean();
+      return;
+    }
+    const before = this.read();
+    const splice = diff(before, this.desired);
+    if (splice === undefined) {
+      this.settleClean();
+      return;
+    }
+    const task: Promise<R> = base(before).then((fingerprint) => this.write(splice, fingerprint));
+    this.inFlight = task;
+    void task
+      .then(
+        (result) => {
+          if (this.inFlight === task) this.settleWrite(this.extract(result));
+        },
+        (error: unknown) => {
+          if (this.inFlight === task) this.handleError(error);
+        },
+      )
+      .finally(() => {
+        if (this.inFlight !== task) return;
+        this.inFlight = null;
+        if (this.errored) {
+          this.flushAfterFlight = false;
+          return;
+        }
+        if (this.desired === this.baseline) {
+          this.flushAfterFlight = false;
+          this.notifySettled();
+          return;
+        }
+        if (this.flushAfterFlight) {
+          this.flushAfterFlight = false;
+          this.beginWrite();
+        } else {
+          this.schedule();
+        }
+      });
+  }
 }

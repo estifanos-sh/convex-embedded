@@ -13,10 +13,10 @@ function applySplice(value: string, splice: TextSplice): string {
 }
 
 async function titleWriter(initial: string, fail?: Error) {
-  const { createTextField } = await textModule;
+  const { TextField } = await textModule;
   const state = { title: initial };
   const writes: WriteArgs[] = [];
-  const field = createTextField({
+  const field = new TextField({
     read: () => state.title,
     write: async (splice, base) => {
       writes.push({ id: rowId, splices: [{ ...splice, base }] });

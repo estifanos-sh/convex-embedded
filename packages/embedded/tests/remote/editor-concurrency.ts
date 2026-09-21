@@ -113,7 +113,7 @@ test("two clients preserve concurrent BlockNote text edits after hosted settleme
     });
     try {
       const leftEditor = BlockNoteEditor.create({ initialContent: initial });
-      await leftField.group.create((group) => {
+      await leftField.author((group) => {
         initializeEditor(group, leftEditor.document);
         return null;
       });
@@ -131,11 +131,11 @@ test("two clients preserve concurrent BlockNote text edits after hosted settleme
       const [rightBefore, rightAfter] = editorTransactionBlocks(rightTransaction);
 
       await Promise.all([
-        leftField.group.create((group) => {
+        leftField.author((group) => {
           authorEditorTransaction(group, leftState, leftTransaction, leftBefore, leftAfter);
           return null;
         }),
-        rightField.group.create((group) => {
+        rightField.author((group) => {
           authorEditorTransaction(group, rightState, rightTransaction, rightBefore, rightAfter);
           return null;
         }),

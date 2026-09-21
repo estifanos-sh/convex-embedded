@@ -8,7 +8,7 @@ import { commitTsPlaceholder } from "../../src/runtime/pending";
 import { tables, Writer } from "../../src/runtime/database";
 import { openNativeFieldBackend } from "../../src/runtime/field";
 import { FieldEngine } from "../../src/component/merge/engine";
-import { bindField } from "../../src/merge/binding";
+import { Field } from "../../src/merge/binding";
 import {
   PENDING_COMMIT_TS,
   type DocWrite,
@@ -281,7 +281,7 @@ describe("native storage details", () => {
     );
     await expect(store.merge.manifest.read("roots", rowId, "doc")).resolves.toBeUndefined();
 
-    const field = bindField(
+    const field = new Field(
       await openNativeFieldBackend(
         native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
@@ -327,29 +327,29 @@ describe("native storage details", () => {
     };
 
     const doc = await openField("doc", "doc");
-    const docHandle = bindField(doc.backend, "map");
-    const docGroup = await docHandle.group.create((group) => {
+    const docHandle = new Field(doc.backend, "map");
+    const docGroup = await docHandle.author((group) => {
       group.map.assign({ target: group.root, key: "title", value: "native" });
       return null;
     });
 
     const text = await openField("text", "text");
-    const textHandle = bindField(text.backend, "text");
-    const textGroup = await textHandle.group.create((group) => {
+    const textHandle = new Field(text.backend, "text");
+    const textGroup = await textHandle.author((group) => {
       group.text.insert({ target: group.root, at: { type: "start" }, text: "native" });
       return null;
     });
 
     const count = await openField("count", "count");
-    const countHandle = bindField(count.backend, "count");
-    const countGroup = await countHandle.group.create((group) => {
+    const countHandle = new Field(count.backend, "count");
+    const countGroup = await countHandle.author((group) => {
       group.count.add({ target: group.root, delta: 7n });
       return null;
     });
 
     const set = await openField("set", "set");
-    const setHandle = bindField(set.backend, "set");
-    const setGroup = await setHandle.group.create((group) => {
+    const setHandle = new Field(set.backend, "set");
+    const setGroup = await setHandle.author((group) => {
       group.set.add({ target: group.root, value: "native" });
       return null;
     });
@@ -397,7 +397,7 @@ describe("native storage details", () => {
       await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
       await store.commit(writer.batch());
     };
-    const doc = bindField(
+    const doc = new Field(
       await openNativeFieldBackend(
         native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
@@ -410,7 +410,7 @@ describe("native storage details", () => {
     const stopChanges = doc.change.subscribe({ listener: () => changes.push(changes.length) });
     const stopStatuses = doc.status.subscribe({ listener: (status) => statuses.push(status) });
 
-    await doc.group.create((author) => {
+    await doc.author((author) => {
       author.map.assign({ target: author.root, key: "title", value: "observed" });
       return null;
     });
@@ -433,7 +433,7 @@ describe("native storage details", () => {
     stopChanges();
     stopStatuses();
 
-    const reopened = bindField(
+    const reopened = new Field(
       await openNativeFieldBackend(
         native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
@@ -476,9 +476,9 @@ describe("native storage details", () => {
         committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
       },
     );
-    const doc = bindField(backend, "map");
-    const authored = await doc.group.create((group) => {
-      const dynamic = group.container.create("text");
+    const doc = new Field(backend, "map");
+    const authored = await doc.author((group) => {
+      const dynamic = group.text();
       group.map.assign({ target: group.root, key: "body", value: dynamic });
       const insertion = group.text.insert({
         target: dynamic,
@@ -494,7 +494,7 @@ describe("native storage details", () => {
       });
       return { body: dynamic, write: insertion.id };
     });
-    await doc.group.create((group) => {
+    await doc.author((group) => {
       group.text.insert({
         target: authored.result.body,
         at: { type: "after", anchor: { operationId: authored.result.write, scalarOffset: 0 } },
@@ -562,7 +562,7 @@ describe("native storage details", () => {
       const result = await store.commit(writer.batch());
       committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
     };
-    const doc = bindField(
+    const doc = new Field(
       await openNativeFieldBackend(
         native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
@@ -571,14 +571,14 @@ describe("native storage details", () => {
       "map",
     );
 
-    await doc.group.create((group) => {
-      const register = group.container.create("register");
-      const count = group.container.create("count");
-      const set = group.container.create("set");
-      const map = group.container.create("map");
-      const sequence = group.container.create("sequence");
-      const text = group.container.create("text");
-      const tree = group.container.create("tree");
+    await doc.author((group) => {
+      const register = group.register();
+      const count = group.count();
+      const set = group.set();
+      const map = group.map();
+      const sequence = group.sequence();
+      const text = group.text();
+      const tree = group.tree();
       for (const [key, value] of [
         ["register", register],
         ["count", count],
@@ -691,7 +691,7 @@ describe("native storage details", () => {
 
     store = await open(path);
     await store.setup(rootSchema);
-    const reopened = bindField(
+    const reopened = new Field(
       await openNativeFieldBackend(
         native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },

@@ -128,10 +128,12 @@ export type ResolvePlanResult<Value> =
         : Value;
 
 /**
- * The synchronous command builder passed to `field.group.create`.
+ * The synchronous command builder passed to `field.author`.
  *
  * Every mutation names its target explicitly. Commands stage in order and execute atomically as
- * one worker-authored group after the callback returns.
+ * one worker-authored group after the callback returns. Each container noun is also the call
+ * that creates a plan-local container of that kind: `group.text()` creates one, and
+ * `group.text.insert(...)` writes into one.
  *
  * @typeParam RootKind The declared root container family for this field.
  * @remarks The callback is synchronous so its command order is deterministic. The completed plan
@@ -143,22 +145,13 @@ export interface PlanGroup<
 > {
   /** The declared root container, represented as an ordinary plan target. */
   readonly root: RootContainer<RootKind, RootSetMember>;
-  readonly container: {
-    /**
-     * Creates a plan-local container.
-     *
-     * @param kind The container kind to create.
-     * @returns A target/value symbol resolved only in this group's receipt.
-     */
-    create<Kind extends ContainerKind>(kind: Kind): PlanContainer<Kind>;
-  };
-  readonly register: {
+  readonly register: (() => PlanContainer<"register">) & {
     assign(args: { target: PlanTarget<"register">; value: PlanValue }): PlanSymbol<"operation">;
   };
-  readonly count: {
+  readonly count: (() => PlanContainer<"count">) & {
     add(args: { target: PlanTarget<"count">; delta: bigint }): PlanSymbol<"operation">;
   };
-  readonly set: {
+  readonly set: (() => PlanContainer<"set">) & {
     add(args: {
       target: PlanSetRoot<RootSetMember>;
       value: RootSetMember;
@@ -170,7 +163,7 @@ export interface PlanGroup<
     }): PlanSymbol<"operation">;
     retract(args: { target: PlanTarget<"set">; value: PlanValue }): PlanSymbol<"operation">;
   };
-  readonly map: {
+  readonly map: (() => PlanContainer<"map">) & {
     /**
      * Assigns a key on the explicit map target.
      *
@@ -185,7 +178,7 @@ export interface PlanGroup<
     /** Removes the value currently associated with `key` on the explicit map target. */
     retract(args: { target: PlanTarget<"map">; key: string }): PlanSymbol<"operation">;
   };
-  readonly text: {
+  readonly text: (() => PlanContainer<"text">) & {
     /**
      * Inserts text at an exact relative boundary.
      *
@@ -223,7 +216,7 @@ export interface PlanGroup<
       }): PlanSymbol<"operation">;
     };
   };
-  readonly sequence: {
+  readonly sequence: (() => PlanContainer<"sequence">) & {
     /** Inserts one sequence element at an exact placement boundary. */
     insert(args: { target: PlanTarget<"sequence">; at: PlanPlacementAnchor; value: PlanValue }): {
       /** The inserted element's plan-local identity. */
@@ -246,7 +239,7 @@ export interface PlanGroup<
       element: PlanToken | PlanSymbol<"sequence-element">;
     }): PlanSymbol<"operation">;
   };
-  readonly tree: {
+  readonly tree: (() => PlanContainer<"tree">) & {
     /** Inserts one tree node under an explicit parent at an exact placement boundary. */
     insert(args: {
       target: PlanTarget<"tree">;
@@ -284,7 +277,7 @@ type EncodedSymbol = { readonly type: "symbol"; readonly slot: number; readonly 
  *
  * @internal
  */
-export type Plan = {
+export type PlanCommands = {
   readonly commands: readonly Record<string, unknown>[];
   readonly result: unknown;
 };
@@ -320,468 +313,243 @@ const plainRecord = (value: unknown): value is Record<string, unknown> => {
   return prototype === Object.prototype || prototype === null;
 };
 
-/** @internal */
-export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = PlanValue>(
-  rootKind: RootKind,
-): {
-  group: PlanGroup<RootKind, RootSetMember>;
-  plan<Result extends PlanResult>(result: Result): Plan;
-  resolve<Result extends PlanResult>(
-    result: Result,
-    execution: PlanExecution,
-  ): ResolvePlanResult<Result>;
-} {
-  const symbols = new WeakMap<object, SymbolInfo>();
-  const operations: Record<string, unknown>[] = [];
-  let nextSlot = 1;
-  // Plan symbols carry their kind only as a phantom type; the casts on symbols, the root, and
-  // the group are where the builder's runtime table becomes those types.
-  const symbol = <Kind extends string>(kind: Kind, slot = nextSlot++): PlanSymbol<Kind> => {
-    const value = Object.freeze({}) as PlanSymbol<Kind>;
-    symbols.set(value, { kind, slot });
-    allPlanSymbols.add(value);
-    return value;
-  };
-  const root = symbol(`container:${rootKind}`, 0) as RootContainer<RootKind, RootSetMember>;
-  /** What a value plans, or `undefined` for anything that is not one of this group's symbols. */
-  const planned = (value: unknown): SymbolInfo | undefined =>
-    value !== null && typeof value === "object" ? symbols.get(value) : undefined;
-  const info = (value: unknown, expected?: string | readonly string[]): SymbolInfo => {
-    if (value === null || typeof value !== "object") throw new Error("Plan value is not a symbol");
-    const found = symbols.get(value);
-    const allowed =
-      expected === undefined ? undefined : Array.isArray(expected) ? expected : [expected];
-    if (!found || (allowed && !allowed.includes(found.kind)))
-      throw new Error("Plan symbol has the wrong kind");
-    return found;
-  };
-  const encodedSymbol = (value: unknown, expected?: string | readonly string[]): EncodedSymbol => {
-    const found = info(value, expected);
-    return { type: "symbol", slot: found.slot, kind: found.kind };
-  };
-  const encodedInfo = (value: unknown): SymbolInfo | undefined => {
-    if (!plainRecord(value) || value.type !== "symbol") return undefined;
-    const { slot, kind } = value;
-    if (typeof slot !== "number" || !Number.isSafeInteger(slot) || typeof kind !== "string")
-      throw new Error("Invalid planned symbol");
-    return { slot, kind };
-  };
-  const identity = (
-    value: unknown,
-    expected: string | readonly string[],
-  ): EncodedSymbol | PlanToken =>
-    planned(value) ? encodedSymbol(value, expected) : copiedToken(value);
-  const scalar = (value: PlanScalar): Record<string, unknown> => {
-    if (
-      !Number.isSafeInteger(value?.scalarOffset) ||
-      value.scalarOffset < 0 ||
-      value.scalarOffset > 32767
-    )
-      throw new Error("Invalid planned scalar selector");
-    return {
-      operationId: identity(value.operationId, "text-write"),
-      scalarOffset: value.scalarOffset,
-    };
-  };
-  const value = (input: unknown): unknown => {
-    if (
-      input === null ||
-      typeof input === "boolean" ||
-      typeof input === "string" ||
-      typeof input === "bigint" ||
-      typeof input === "number"
-    )
-      return input;
-    if (input instanceof ArrayBuffer) return input.slice(0);
-    const found = planned(input);
-    if (found) {
-      if (!found.kind.startsWith("container:")) throw new Error("Plan value is not a container");
-      return input;
-    }
-    if (input !== null && typeof input === "object" && allPlanSymbols.has(input))
-      throw new Error("Plan value is not a symbol");
-    if (concrete(input)) return copiedToken(input);
-    if (Array.isArray(input)) return input.map(value);
-    if (!plainRecord(input)) throw new Error("Invalid planned value");
-    return Object.fromEntries(Object.entries(input).map(([key, item]) => [key, value(item)]));
-  };
-  const anchor = (
-    input: PlanPlacementAnchor,
-    kinds: readonly string[],
-  ): Record<string, unknown> => {
-    if (input?.type === "start" || input?.type === "end") return { type: input.type };
-    if (input?.type !== "before" && input?.type !== "after")
-      throw new Error("Invalid relative position");
-    return { type: input.type, anchor: identity(input.anchor, kinds) };
-  };
-  const textAnchor = (input: PlanTextAnchor): Record<string, unknown> => {
-    if (input?.type === "start" || input?.type === "end") return { type: input.type };
-    if (input?.type !== "before" && input?.type !== "after")
-      throw new Error("Invalid relative position");
-    return { type: input.type, anchor: scalar(input.anchor) };
-  };
-  const operation = (entry: Record<string, unknown>) => {
-    const output = symbol("operation");
-    operations.push(Object.freeze({ ...entry, output: encodedSymbol(output) }));
-    return output;
-  };
-  const group = Object.freeze({
-    root,
-    container: Object.freeze({
-      create: <Kind extends ContainerKind>(kind: Kind): PlanContainer<Kind> => {
-        if (containerKind(kind) === undefined)
-          throw new Error("Unsupported planned container kind");
-        const created = symbol(`container:${kind}`) as PlanContainer<Kind>;
-        operations.push(
-          Object.freeze({ op: "container.create", kind, output: encodedSymbol(created) }),
-        );
-        return created;
-      },
-    }),
-    register: Object.freeze({
-      assign: ({
-        target,
-        value: assigned,
-      }: Parameters<PlanGroup<RootKind>["register"]["assign"]>[0]) =>
-        operation({
-          op: "register.assign",
-          target: identity(target, "container:register"),
-          value: value(assigned),
-        }),
-    }),
-    count: Object.freeze({
-      add: ({ target, delta }: Parameters<PlanGroup<RootKind>["count"]["add"]>[0]) => {
-        if (typeof delta !== "bigint") throw new Error("Count delta must be a bigint");
-        return operation({
-          op: "count.add",
-          target: identity(target, "container:count"),
-          delta,
-        });
-      },
-    }),
-    set: Object.freeze({
-      add: ({
-        target,
-        value: added,
-      }: {
-        target: PlanTarget<"set"> | PlanSetRoot<RootSetMember>;
-        value: PlanValue | RootSetMember;
-      }) =>
-        operation({
-          op: "set.add",
-          target: identity(target, "container:set"),
-          value: value(added),
-        }),
-      retract: ({
-        target,
-        value: removed,
-      }: {
-        target: PlanTarget<"set"> | PlanSetRoot<RootSetMember>;
-        value: PlanValue | RootSetMember;
-      }) =>
-        operation({
-          op: "set.retract",
-          target: identity(target, "container:set"),
-          value: value(removed),
-        }),
-    }),
-    map: Object.freeze({
-      assign: (args: Parameters<PlanGroup["map"]["assign"]>[0]) => {
-        const { target, key, value: assigned } = args;
-        if (typeof key !== "string") throw new Error("Map key must be a string");
-        return operation({
-          op: "map.assign",
-          target: identity(target, "container:map"),
-          key,
-          value: value(assigned),
-        });
-      },
-      retract: (args: Parameters<PlanGroup["map"]["retract"]>[0]) => {
-        const { target, key } = args;
-        if (typeof key !== "string") throw new Error("Map key must be a string");
-        return operation({
-          op: "map.retract",
-          target: identity(target, "container:map"),
-          key,
-        });
-      },
-    }),
-    text: Object.freeze({
-      insert: (args: Parameters<PlanGroup["text"]["insert"]>[0]) => {
-        const { target, at, text } = args;
-        if (typeof text !== "string" || text.length === 0)
-          throw new Error("Text insertion is empty");
-        const id = symbol("text-write");
-        operations.push(
-          Object.freeze({
-            op: "text.insert",
-            target: identity(target, "container:text"),
-            at: textAnchor(at),
-            text,
-            output: encodedSymbol(id),
-          }),
-        );
-        return Object.freeze({ id, scalarCount: Array.from(text).length });
-      },
-      retract: (args: Parameters<PlanGroup["text"]["retract"]>[0]) => {
-        const { target, scalarIds } = args;
-        return operation({
-          op: "text.retract",
-          target: identity(target, "container:text"),
-          scalarIds: selectors(scalarIds, scalar),
-        });
-      },
-      mark: Object.freeze({
+const wireToken = (input: unknown) => {
+  const copied = copiedToken(input);
+  return { bytes: Array.from(new Uint8Array(copied.bytes)), key: copied.key };
+};
+
+const outputKind = (kind: string) => {
+  if (kind.startsWith("container:")) return "container";
+  if (kind === "text-write" || kind === "operation") return "operation";
+  if (kind === "sequence-element") return "element";
+  if (kind === "tree-node") return "node";
+  if (kind === "sequence-placement" || kind === "tree-placement") return "position";
+  throw new Error("Unknown plan symbol output");
+};
+
+const encodedInfo = (value: unknown): SymbolInfo | undefined => {
+  if (!plainRecord(value) || value.type !== "symbol") return undefined;
+  const { slot, kind } = value;
+  if (typeof slot !== "number" || !Number.isSafeInteger(slot) || typeof kind !== "string")
+    throw new Error("Invalid planned symbol");
+  return { slot, kind };
+};
+
+/**
+ * One group's plan: the builder the callback authors through, the commands it staged, and the
+ * receipt resolution that turns its projected symbols into copied identities.
+ *
+ * @internal
+ */
+export class Plan<RootKind extends ContainerKind, RootSetMember = PlanValue> {
+  readonly group: PlanGroup<RootKind, RootSetMember>;
+  private readonly symbols = new WeakMap<object, SymbolInfo>();
+  private readonly operations: Record<string, unknown>[] = [];
+  private nextSlot = 1;
+
+  constructor(rootKind: RootKind) {
+    // Plan symbols carry their kind only as a phantom type; the casts on symbols, the root, and
+    // the group are where the builder's runtime table becomes those types.
+    const root = this.symbol(`container:${rootKind}`, 0) as RootContainer<RootKind, RootSetMember>;
+    const group = {
+      root,
+      register: Object.assign(() => this.create("register"), {
         assign: ({
           target,
-          scalarIds,
-          key,
-          value: marked,
-          affinity,
-        }: Parameters<PlanGroup<RootKind>["text"]["mark"]["assign"]>[0]) => {
-          const bounds = markAffinity(affinity);
-          if (typeof key !== "string" || bounds === undefined)
-            throw new Error("Text marks require a key and explicit boundary affinity");
-          return operation({
-            op: "text.mark.assign",
-            target: identity(target, "container:text"),
-            scalarIds: selectors(scalarIds, scalar),
-            key,
-            value: value(marked),
-            affinity: bounds,
-          });
-        },
-        retract: ({
-          target,
-          scalarIds,
-          key,
-          affinity,
-        }: Parameters<PlanGroup<RootKind>["text"]["mark"]["retract"]>[0]) => {
-          const bounds = markAffinity(affinity);
-          if (typeof key !== "string" || bounds === undefined)
-            throw new Error("Text marks require a key and explicit boundary affinity");
-          return operation({
-            op: "text.mark.retract",
-            target: identity(target, "container:text"),
-            scalarIds: selectors(scalarIds, scalar),
-            key,
-            affinity: bounds,
+          value: assigned,
+        }: Parameters<PlanGroup<RootKind>["register"]["assign"]>[0]) =>
+          this.operation({
+            op: "register.assign",
+            target: this.identity(target, "container:register"),
+            value: this.value(assigned),
+          }),
+      }),
+      count: Object.assign(() => this.create("count"), {
+        add: ({ target, delta }: Parameters<PlanGroup<RootKind>["count"]["add"]>[0]) => {
+          if (typeof delta !== "bigint") throw new Error("Count delta must be a bigint");
+          return this.operation({
+            op: "count.add",
+            target: this.identity(target, "container:count"),
+            delta,
           });
         },
       }),
-    }),
-    sequence: Object.freeze({
-      insert: (args: Parameters<PlanGroup["sequence"]["insert"]>[0]) => {
-        const { target, at, value: inserted } = args;
-        const id = symbol("sequence-element");
-        const positionId = symbol("sequence-placement", info(id).slot);
-        operations.push(
-          Object.freeze({
-            op: "sequence.insert",
-            target: identity(target, "container:sequence"),
-            at: anchor(at, ["sequence-placement"]),
-            value: value(inserted),
-            output: { id: encodedSymbol(id), positionId: encodedSymbol(positionId) },
+      set: Object.assign(() => this.create("set"), {
+        add: ({
+          target,
+          value: added,
+        }: {
+          target: PlanTarget<"set"> | PlanSetRoot<RootSetMember>;
+          value: PlanValue | RootSetMember;
+        }) =>
+          this.operation({
+            op: "set.add",
+            target: this.identity(target, "container:set"),
+            value: this.value(added),
           }),
-        );
-        return Object.freeze({ id, positionId });
-      },
-      move: ({ target, element, at }: Parameters<PlanGroup<RootKind>["sequence"]["move"]>[0]) => {
-        const id = symbol("sequence-element");
-        const positionId = symbol("sequence-placement", info(id).slot);
-        operations.push(
-          Object.freeze({
-            op: "sequence.move",
-            target: identity(target, "container:sequence"),
-            element: identity(element, "sequence-element"),
-            at: anchor(at, ["sequence-placement"]),
-            output: { id: encodedSymbol(id), positionId: encodedSymbol(positionId) },
+        retract: ({
+          target,
+          value: removed,
+        }: {
+          target: PlanTarget<"set"> | PlanSetRoot<RootSetMember>;
+          value: PlanValue | RootSetMember;
+        }) =>
+          this.operation({
+            op: "set.retract",
+            target: this.identity(target, "container:set"),
+            value: this.value(removed),
           }),
-        );
-        return Object.freeze({ id, positionId });
-      },
-      retract: ({ target, element }: Parameters<PlanGroup<RootKind>["sequence"]["retract"]>[0]) =>
-        operation({
-          op: "sequence.retract",
-          target: identity(target, "container:sequence"),
-          element: identity(element, "sequence-element"),
+      }),
+      map: Object.assign(() => this.create("map"), {
+        assign: (args: Parameters<PlanGroup["map"]["assign"]>[0]) => {
+          const { target, key, value: assigned } = args;
+          if (typeof key !== "string") throw new Error("Map key must be a string");
+          return this.operation({
+            op: "map.assign",
+            target: this.identity(target, "container:map"),
+            key,
+            value: this.value(assigned),
+          });
+        },
+        retract: (args: Parameters<PlanGroup["map"]["retract"]>[0]) => {
+          const { target, key } = args;
+          if (typeof key !== "string") throw new Error("Map key must be a string");
+          return this.operation({
+            op: "map.retract",
+            target: this.identity(target, "container:map"),
+            key,
+          });
+        },
+      }),
+      text: Object.assign(() => this.create("text"), {
+        insert: (args: Parameters<PlanGroup["text"]["insert"]>[0]) => {
+          const { target, at, text } = args;
+          if (typeof text !== "string" || text.length === 0)
+            throw new Error("Text insertion is empty");
+          const id = this.symbol("text-write");
+          this.operations.push(
+            Object.freeze({
+              op: "text.insert",
+              target: this.identity(target, "container:text"),
+              at: this.textAnchor(at),
+              text,
+              output: this.encodedSymbol(id),
+            }),
+          );
+          return Object.freeze({ id, scalarCount: Array.from(text).length });
+        },
+        retract: (args: Parameters<PlanGroup["text"]["retract"]>[0]) => {
+          const { target, scalarIds } = args;
+          return this.operation({
+            op: "text.retract",
+            target: this.identity(target, "container:text"),
+            scalarIds: selectors(scalarIds, this.scalar),
+          });
+        },
+        mark: Object.freeze({
+          assign: ({
+            target,
+            scalarIds,
+            key,
+            value: marked,
+            affinity,
+          }: Parameters<PlanGroup<RootKind>["text"]["mark"]["assign"]>[0]) => {
+            const bounds = markAffinity(affinity);
+            if (typeof key !== "string" || bounds === undefined)
+              throw new Error("Text marks require a key and explicit boundary affinity");
+            return this.operation({
+              op: "text.mark.assign",
+              target: this.identity(target, "container:text"),
+              scalarIds: selectors(scalarIds, this.scalar),
+              key,
+              value: this.value(marked),
+              affinity: bounds,
+            });
+          },
+          retract: ({
+            target,
+            scalarIds,
+            key,
+            affinity,
+          }: Parameters<PlanGroup<RootKind>["text"]["mark"]["retract"]>[0]) => {
+            const bounds = markAffinity(affinity);
+            if (typeof key !== "string" || bounds === undefined)
+              throw new Error("Text marks require a key and explicit boundary affinity");
+            return this.operation({
+              op: "text.mark.retract",
+              target: this.identity(target, "container:text"),
+              scalarIds: selectors(scalarIds, this.scalar),
+              key,
+              affinity: bounds,
+            });
+          },
         }),
-    }),
-    tree: Object.freeze({
-      insert: (args: Parameters<PlanGroup["tree"]["insert"]>[0]) => {
-        const { target, parent, at, value: inserted } = args;
-        const id = symbol("tree-node");
-        const positionId = symbol("tree-placement", info(id).slot);
-        operations.push(
-          Object.freeze({
-            op: "tree.insert",
-            target: identity(target, "container:tree"),
-            parent: parent === null ? null : identity(parent, "tree-node"),
-            at: anchor(at, ["tree-placement"]),
-            value: value(inserted),
-            output: { id: encodedSymbol(id), positionId: encodedSymbol(positionId) },
+      }),
+      sequence: Object.assign(() => this.create("sequence"), {
+        insert: (args: Parameters<PlanGroup["sequence"]["insert"]>[0]) => {
+          const { target, at, value: inserted } = args;
+          return this.placed("sequence.insert", "sequence-element", "sequence-placement", {
+            target: this.identity(target, "container:sequence"),
+            at: this.anchor(at, ["sequence-placement"]),
+            value: this.value(inserted),
+          });
+        },
+        move: ({ target, element, at }: Parameters<PlanGroup<RootKind>["sequence"]["move"]>[0]) =>
+          this.placed("sequence.move", "sequence-element", "sequence-placement", {
+            target: this.identity(target, "container:sequence"),
+            element: this.identity(element, "sequence-element"),
+            at: this.anchor(at, ["sequence-placement"]),
           }),
-        );
-        return Object.freeze({ id, positionId });
-      },
-      move: ({ target, node, parent, at }: Parameters<PlanGroup<RootKind>["tree"]["move"]>[0]) => {
-        const id = symbol("tree-node");
-        const positionId = symbol("tree-placement", info(id).slot);
-        operations.push(
-          Object.freeze({
-            op: "tree.move",
-            target: identity(target, "container:tree"),
-            node: identity(node, "tree-node"),
-            parent: parent === null ? null : identity(parent, "tree-node"),
-            at: anchor(at, ["tree-placement"]),
-            output: { id: encodedSymbol(id), positionId: encodedSymbol(positionId) },
+        retract: ({ target, element }: Parameters<PlanGroup<RootKind>["sequence"]["retract"]>[0]) =>
+          this.operation({
+            op: "sequence.retract",
+            target: this.identity(target, "container:sequence"),
+            element: this.identity(element, "sequence-element"),
           }),
-        );
-        return Object.freeze({ id, positionId });
-      },
-      retract: ({ target, node }: Parameters<PlanGroup<RootKind>["tree"]["retract"]>[0]) =>
-        operation({
-          op: "tree.retract",
-          target: identity(target, "container:tree"),
-          node: identity(node, "tree-node"),
-        }),
-    }),
-  });
-  const token = (input: unknown) => {
-    const copied = copiedToken(input);
-    return { bytes: Array.from(new Uint8Array(copied.bytes)), key: copied.key };
-  };
-  const output = (kind: string) => {
-    if (kind.startsWith("container:")) return "container";
-    if (kind === "text-write" || kind === "operation") return "operation";
-    if (kind === "sequence-element") return "element";
-    if (kind === "tree-node") return "node";
-    if (kind === "sequence-placement" || kind === "tree-placement") return "position";
-    throw new Error("Unknown plan symbol output");
-  };
-  const ref = (input: unknown, scalarOffset?: number): Record<string, unknown> => {
-    const found = planned(input) ?? encodedInfo(input);
-    if (found) {
-      if (found.slot === 0) throw new Error("The root is not a plan reference");
-      return {
-        type: "slot",
-        slot: found.slot - 1,
-        output: scalarOffset === undefined ? output(found.kind) : "scalar",
-        ...(scalarOffset === undefined ? {} : { scalarOffset }),
-      };
-    }
-    return { type: "external", token: token(input) };
-  };
-  const target = (input: unknown): Record<string, unknown> => {
-    const found = planned(input) ?? encodedInfo(input);
-    if (found) {
-      return found.slot === 0 ? { type: "root" } : { type: "slot", slot: found.slot - 1 };
-    }
-    return { type: "external", token: token(input) };
-  };
-  const scalarRef = (input: unknown): Record<string, unknown> => {
-    if (!plainRecord(input) || typeof input.scalarOffset !== "number")
-      throw new Error("Invalid planned scalar selector");
-    const { operationId, scalarOffset } = input;
-    return (planned(operationId) ?? encodedInfo(operationId)) !== undefined
-      ? ref(operationId, scalarOffset)
-      : { type: "externalScalar", selector: { operationId: token(operationId), scalarOffset } };
-  };
-  const authorValue = (input: unknown): Record<string, unknown> => {
-    if (input === null) return { type: "null" };
-    if (typeof input === "boolean") return { type: "boolean", value: input };
-    if (typeof input === "string") return { type: "string", value: input };
-    if (typeof input === "bigint") return { type: "integer", value: input.toString() };
-    if (typeof input === "number") {
-      const bytes = new DataView(new ArrayBuffer(8));
-      bytes.setFloat64(0, input);
-      return {
-        type: "float",
-        bits: (Number.isNaN(input) ? 0x7ff8000000000000n : bytes.getBigUint64(0))
-          .toString(16)
-          .padStart(16, "0"),
-      };
-    }
-    if (input instanceof ArrayBuffer)
-      return { type: "bytes", base64: base64(new Uint8Array(input)) };
-    const found = planned(input) ?? encodedInfo(input);
-    if (found) {
-      if (!found.kind.startsWith("container:")) throw new Error("Plan value is not a container");
-      return {
-        type: "container",
-        kind: found.kind.slice("container:".length),
-        ref: ref(input),
-      };
-    }
-    if (Array.isArray(input)) return { type: "array", items: input.map(authorValue) };
-    if (!plainRecord(input)) throw new Error("Invalid planned value");
-    if ("id" in input && "kind" in input && concrete(input.id) !== undefined) {
-      return {
-        type: "container",
-        kind: input.kind,
-        ref: { type: "external", token: token(input.id) },
-      };
-    }
-    return {
-      type: "object",
-      entries: Object.entries(input).map(([key, value]) => ({ key, value: authorValue(value) })),
+      }),
+      tree: Object.assign(() => this.create("tree"), {
+        insert: (args: Parameters<PlanGroup["tree"]["insert"]>[0]) => {
+          const { target, parent, at, value: inserted } = args;
+          return this.placed("tree.insert", "tree-node", "tree-placement", {
+            target: this.identity(target, "container:tree"),
+            parent: parent === null ? null : this.identity(parent, "tree-node"),
+            at: this.anchor(at, ["tree-placement"]),
+            value: this.value(inserted),
+          });
+        },
+        move: ({ target, node, parent, at }: Parameters<PlanGroup<RootKind>["tree"]["move"]>[0]) =>
+          this.placed("tree.move", "tree-node", "tree-placement", {
+            target: this.identity(target, "container:tree"),
+            node: this.identity(node, "tree-node"),
+            parent: parent === null ? null : this.identity(parent, "tree-node"),
+            at: this.anchor(at, ["tree-placement"]),
+          }),
+        retract: ({ target, node }: Parameters<PlanGroup<RootKind>["tree"]["retract"]>[0]) =>
+          this.operation({
+            op: "tree.retract",
+            target: this.identity(target, "container:tree"),
+            node: this.identity(node, "tree-node"),
+          }),
+      }),
     };
-  };
-  const projection = (input: unknown): Record<string, unknown> => {
-    if (planned(input)) return ref(input);
-    if (input !== null && typeof input === "object" && allPlanSymbols.has(input))
-      throw new Error("Plan result contains a foreign symbol");
-    const external = concrete(input);
-    if (external) return { type: "external", token: token(external) };
-    if (input === null || ["boolean", "string", "bigint", "number"].includes(typeof input))
-      return authorValue(input);
-    if (input instanceof ArrayBuffer) return authorValue(input);
-    if (Array.isArray(input)) return { type: "array", items: input.map(projection) };
-    if (!plainRecord(input)) throw new Error("Group result must be a plain projected value");
-    return {
-      type: "object",
-      entries: Object.entries(input).map(([key, value]) => ({ key, value: projection(value) })),
-    };
-  };
-  const command = (entry: Record<string, unknown>): Record<string, unknown> => {
-    const { op, output: created, target: addressed, at, value: payload, ...rest } = entry;
-    const base: Record<string, unknown> = { ...rest };
-    if (typeof op !== "string") throw new Error("Invalid planned command");
-    if (op === "container.create")
-      return { type: "containerCreate", slot: ref(created).slot, kind: base.kind };
-    const type = op
-      .split(".")
-      .map((part, index) => (index === 0 ? part : part.charAt(0).toUpperCase() + part.slice(1)))
-      .join("");
-    if (addressed !== undefined) base.target = target(addressed);
-    if (payload !== undefined) base.value = authorValue(payload);
-    if (typeof base.delta === "bigint") base.delta = base.delta.toString();
-    if (at !== undefined) {
-      if (!plainRecord(at) || typeof at.type !== "string")
-        throw new Error("Invalid planned anchor");
-      base.anchor =
-        at.type === "start" || at.type === "end"
-          ? { type: at.type }
-          : { type: at.type, ref: op === "text.insert" ? scalarRef(at.anchor) : ref(at.anchor) };
-    }
-    if (created !== undefined) {
-      base.slot = ref(plainRecord(created) && "id" in created ? created.id : created).slot;
-    }
-    if (Array.isArray(base.scalarIds)) {
-      base.scalars = base.scalarIds.map(scalarRef);
-      delete base.scalarIds;
-    }
-    if ("element" in base) base.element = ref(base.element);
-    if ("node" in base) base.node = ref(base.node);
-    if ("parent" in base && base.parent !== null) base.parent = ref(base.parent);
-    return { type, ...base };
-  };
-  const resolve = <Result extends PlanResult>(
+    for (const noun of Object.values(group)) Object.freeze(noun);
+    this.group = Object.freeze(group);
+  }
+
+  /** The staged commands and projected result, as the worker executes them. */
+  commands<Result extends PlanResult>(result: Result): PlanCommands {
+    return Object.freeze({
+      commands: Object.freeze(this.operations.map((entry) => this.command(entry))),
+      result: this.projection(result),
+    });
+  }
+
+  resolve<Result extends PlanResult>(
     template: Result,
     execution: PlanExecution,
-  ): ResolvePlanResult<Result> => {
+  ): ResolvePlanResult<Result> {
     const resolved = (expected: unknown, actual: unknown): unknown => {
-      if (planned(expected)) return copiedToken(actual);
+      if (this.planned(expected)) return copiedToken(actual);
       const expectedToken = concrete(expected);
       if (expectedToken) {
         const token = copiedToken(actual);
@@ -814,16 +582,259 @@ export function createPlanGroup<RootKind extends ContainerKind, RootSetMember = 
       );
     };
     return resolved(template, execution.result) as ResolvePlanResult<Result>;
+  }
+
+  private symbol<Kind extends string>(kind: Kind, slot = this.nextSlot++): PlanSymbol<Kind> {
+    const value = Object.freeze({}) as PlanSymbol<Kind>;
+    this.symbols.set(value, { kind, slot });
+    allPlanSymbols.add(value);
+    return value;
+  }
+
+  private create<Kind extends ContainerKind>(kind: Kind): PlanContainer<Kind> {
+    if (containerKind(kind) === undefined) throw new Error("Unsupported planned container kind");
+    const created = this.symbol(`container:${kind}`) as PlanContainer<Kind>;
+    this.operations.push(
+      Object.freeze({ op: "container.create", kind, output: this.encodedSymbol(created) }),
+    );
+    return created;
+  }
+
+  /** What a value plans, or `undefined` for anything that is not one of this group's symbols. */
+  private planned(value: unknown): SymbolInfo | undefined {
+    return value !== null && typeof value === "object" ? this.symbols.get(value) : undefined;
+  }
+
+  private info(value: unknown, expected?: string | readonly string[]): SymbolInfo {
+    if (value === null || typeof value !== "object") throw new Error("Plan value is not a symbol");
+    const found = this.symbols.get(value);
+    const allowed =
+      expected === undefined ? undefined : Array.isArray(expected) ? expected : [expected];
+    if (!found || (allowed && !allowed.includes(found.kind)))
+      throw new Error("Plan symbol has the wrong kind");
+    return found;
+  }
+
+  private encodedSymbol(value: unknown, expected?: string | readonly string[]): EncodedSymbol {
+    const found = this.info(value, expected);
+    return { type: "symbol", slot: found.slot, kind: found.kind };
+  }
+
+  private identity(
+    value: unknown,
+    expected: string | readonly string[],
+  ): EncodedSymbol | PlanToken {
+    return this.planned(value) ? this.encodedSymbol(value, expected) : copiedToken(value);
+  }
+
+  private readonly scalar = (value: PlanScalar): Record<string, unknown> => {
+    if (
+      !Number.isSafeInteger(value?.scalarOffset) ||
+      value.scalarOffset < 0 ||
+      value.scalarOffset > 32767
+    )
+      throw new Error("Invalid planned scalar selector");
+    return {
+      operationId: this.identity(value.operationId, "text-write"),
+      scalarOffset: value.scalarOffset,
+    };
   };
-  return {
-    group: group as PlanGroup<RootKind, RootSetMember>,
-    plan: (result) =>
+
+  private value(input: unknown): unknown {
+    if (
+      input === null ||
+      typeof input === "boolean" ||
+      typeof input === "string" ||
+      typeof input === "bigint" ||
+      typeof input === "number"
+    )
+      return input;
+    if (input instanceof ArrayBuffer) return input.slice(0);
+    const found = this.planned(input);
+    if (found) {
+      if (!found.kind.startsWith("container:")) throw new Error("Plan value is not a container");
+      return input;
+    }
+    if (input !== null && typeof input === "object" && allPlanSymbols.has(input))
+      throw new Error("Plan value is not a symbol");
+    if (concrete(input)) return copiedToken(input);
+    if (Array.isArray(input)) return input.map((item) => this.value(item));
+    if (!plainRecord(input)) throw new Error("Invalid planned value");
+    return Object.fromEntries(Object.entries(input).map(([key, item]) => [key, this.value(item)]));
+  }
+
+  private anchor(input: PlanPlacementAnchor, kinds: readonly string[]): Record<string, unknown> {
+    if (input?.type === "start" || input?.type === "end") return { type: input.type };
+    if (input?.type !== "before" && input?.type !== "after")
+      throw new Error("Invalid relative position");
+    return { type: input.type, anchor: this.identity(input.anchor, kinds) };
+  }
+
+  private textAnchor(input: PlanTextAnchor): Record<string, unknown> {
+    if (input?.type === "start" || input?.type === "end") return { type: input.type };
+    if (input?.type !== "before" && input?.type !== "after")
+      throw new Error("Invalid relative position");
+    return { type: input.type, anchor: this.scalar(input.anchor) };
+  }
+
+  private operation(entry: Record<string, unknown>): PlanSymbol<"operation"> {
+    const output = this.symbol("operation");
+    this.operations.push(Object.freeze({ ...entry, output: this.encodedSymbol(output) }));
+    return output;
+  }
+
+  /** An insert or move: one element or node identity and the placement it now holds. */
+  private placed<Id extends string, PositionId extends string>(
+    op: string,
+    idKind: Id,
+    positionKind: PositionId,
+    entry: Record<string, unknown>,
+  ): { readonly id: PlanSymbol<Id>; readonly positionId: PlanSymbol<PositionId> } {
+    const id = this.symbol(idKind);
+    const positionId = this.symbol(positionKind, this.info(id).slot);
+    this.operations.push(
       Object.freeze({
-        commands: Object.freeze(operations.map(command)),
-        result: projection(result),
+        op,
+        ...entry,
+        output: { id: this.encodedSymbol(id), positionId: this.encodedSymbol(positionId) },
       }),
-    resolve,
-  };
+    );
+    return Object.freeze({ id, positionId });
+  }
+
+  private ref(input: unknown, scalarOffset?: number): Record<string, unknown> {
+    const found = this.planned(input) ?? encodedInfo(input);
+    if (found) {
+      if (found.slot === 0) throw new Error("The root is not a plan reference");
+      return {
+        type: "slot",
+        slot: found.slot - 1,
+        output: scalarOffset === undefined ? outputKind(found.kind) : "scalar",
+        ...(scalarOffset === undefined ? {} : { scalarOffset }),
+      };
+    }
+    return { type: "external", token: wireToken(input) };
+  }
+
+  private target(input: unknown): Record<string, unknown> {
+    const found = this.planned(input) ?? encodedInfo(input);
+    if (found) {
+      return found.slot === 0 ? { type: "root" } : { type: "slot", slot: found.slot - 1 };
+    }
+    return { type: "external", token: wireToken(input) };
+  }
+
+  private scalarRef(input: unknown): Record<string, unknown> {
+    if (!plainRecord(input) || typeof input.scalarOffset !== "number")
+      throw new Error("Invalid planned scalar selector");
+    const { operationId, scalarOffset } = input;
+    return (this.planned(operationId) ?? encodedInfo(operationId)) !== undefined
+      ? this.ref(operationId, scalarOffset)
+      : { type: "externalScalar", selector: { operationId: wireToken(operationId), scalarOffset } };
+  }
+
+  private authorValue(input: unknown): Record<string, unknown> {
+    if (input === null) return { type: "null" };
+    if (typeof input === "boolean") return { type: "boolean", value: input };
+    if (typeof input === "string") return { type: "string", value: input };
+    if (typeof input === "bigint") return { type: "integer", value: input.toString() };
+    if (typeof input === "number") {
+      const bytes = new DataView(new ArrayBuffer(8));
+      bytes.setFloat64(0, input);
+      return {
+        type: "float",
+        bits: (Number.isNaN(input) ? 0x7ff8000000000000n : bytes.getBigUint64(0))
+          .toString(16)
+          .padStart(16, "0"),
+      };
+    }
+    if (input instanceof ArrayBuffer)
+      return { type: "bytes", base64: base64(new Uint8Array(input)) };
+    const found = this.planned(input) ?? encodedInfo(input);
+    if (found) {
+      if (!found.kind.startsWith("container:")) throw new Error("Plan value is not a container");
+      return {
+        type: "container",
+        kind: found.kind.slice("container:".length),
+        ref: this.ref(input),
+      };
+    }
+    if (Array.isArray(input))
+      return { type: "array", items: input.map((item) => this.authorValue(item)) };
+    if (!plainRecord(input)) throw new Error("Invalid planned value");
+    if ("id" in input && "kind" in input && concrete(input.id) !== undefined) {
+      return {
+        type: "container",
+        kind: input.kind,
+        ref: { type: "external", token: wireToken(input.id) },
+      };
+    }
+    return {
+      type: "object",
+      entries: Object.entries(input).map(([key, value]) => ({
+        key,
+        value: this.authorValue(value),
+      })),
+    };
+  }
+
+  private projection(input: unknown): Record<string, unknown> {
+    if (this.planned(input)) return this.ref(input);
+    if (input !== null && typeof input === "object" && allPlanSymbols.has(input))
+      throw new Error("Plan result contains a foreign symbol");
+    const external = concrete(input);
+    if (external) return { type: "external", token: wireToken(external) };
+    if (input === null || ["boolean", "string", "bigint", "number"].includes(typeof input))
+      return this.authorValue(input);
+    if (input instanceof ArrayBuffer) return this.authorValue(input);
+    if (Array.isArray(input))
+      return { type: "array", items: input.map((item) => this.projection(item)) };
+    if (!plainRecord(input)) throw new Error("Group result must be a plain projected value");
+    return {
+      type: "object",
+      entries: Object.entries(input).map(([key, value]) => ({
+        key,
+        value: this.projection(value),
+      })),
+    };
+  }
+
+  private command(entry: Record<string, unknown>): Record<string, unknown> {
+    const { op, output: created, target: addressed, at, value: payload, ...rest } = entry;
+    const base: Record<string, unknown> = { ...rest };
+    if (typeof op !== "string") throw new Error("Invalid planned command");
+    if (op === "container.create")
+      return { type: "containerCreate", slot: this.ref(created).slot, kind: base.kind };
+    const type = op
+      .split(".")
+      .map((part, index) => (index === 0 ? part : part.charAt(0).toUpperCase() + part.slice(1)))
+      .join("");
+    if (addressed !== undefined) base.target = this.target(addressed);
+    if (payload !== undefined) base.value = this.authorValue(payload);
+    if (typeof base.delta === "bigint") base.delta = base.delta.toString();
+    if (at !== undefined) {
+      if (!plainRecord(at) || typeof at.type !== "string")
+        throw new Error("Invalid planned anchor");
+      base.anchor =
+        at.type === "start" || at.type === "end"
+          ? { type: at.type }
+          : {
+              type: at.type,
+              ref: op === "text.insert" ? this.scalarRef(at.anchor) : this.ref(at.anchor),
+            };
+    }
+    if (created !== undefined) {
+      base.slot = this.ref(plainRecord(created) && "id" in created ? created.id : created).slot;
+    }
+    if (Array.isArray(base.scalarIds)) {
+      base.scalars = base.scalarIds.map((scalar) => this.scalarRef(scalar));
+      delete base.scalarIds;
+    }
+    if ("element" in base) base.element = this.ref(base.element);
+    if ("node" in base) base.node = this.ref(base.node);
+    if ("parent" in base && base.parent !== null) base.parent = this.ref(base.parent);
+    return { type, ...base };
+  }
 }
 
 function selectors<T>(values: readonly T[], encode: (value: T) => Record<string, unknown>) {

@@ -3,7 +3,7 @@ import { describe, expect, test } from "vitest";
 
 import { tables, Writer } from "../../src/runtime/database";
 import { openNativeFieldBackend } from "../../src/runtime/field";
-import { bindField } from "../../src/merge/binding";
+import { Field } from "../../src/merge/binding";
 import type { StoreSchema } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { native, nativeModule, openNativeStore } from "../testkit/native";
@@ -50,7 +50,7 @@ describe("native change journal", () => {
       await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
       await store.commit(writer.batch());
     };
-    const doc = bindField(
+    const doc = new Field(
       await openNativeFieldBackend(
         native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
@@ -58,12 +58,12 @@ describe("native change journal", () => {
       ),
       "map",
     );
-    const { result: text } = await doc.group.create((author) => {
-      const tree = author.container.create("tree");
+    const { result: text } = await doc.author((author) => {
+      const tree = author.tree();
       author.map.assign({ target: author.root, key: "blocks", value: tree });
-      const block = author.container.create("map");
+      const block = author.map();
       author.tree.insert({ target: tree, parent: null, at: { type: "end" }, value: block });
-      const text = author.container.create("text");
+      const text = author.text();
       author.map.assign({ target: block, key: "content", value: text });
       author.map.assign({ target: block, key: "type", value: "paragraph" });
       author.text.insert({ target: text, at: { type: "end" }, text: "hello" });
@@ -84,7 +84,7 @@ describe("native change journal", () => {
     expect(idle.isDone).toBe(true);
     expect(await doc.change.capture()).toBe(idle.continueCursor);
 
-    await doc.group.create((author) => {
+    await doc.author((author) => {
       author.text.insert({ target: text, at: { type: "end" }, text: "!" });
       return null;
     });
@@ -124,7 +124,7 @@ describe("native change journal", () => {
       await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
       await store.commit(writer.batch());
     };
-    const doc = bindField(
+    const doc = new Field(
       await openNativeFieldBackend(
         native(store),
         { table: "roots", rowId, field: "doc", kind: "doc" },
@@ -132,14 +132,14 @@ describe("native change journal", () => {
       ),
       "map",
     );
-    const { result: text } = await doc.group.create((author) => {
-      const text = author.container.create("text");
+    const { result: text } = await doc.author((author) => {
+      const text = author.text();
       author.map.assign({ target: author.root, key: "content", value: text });
       author.text.insert({ target: text, at: { type: "end" }, text: "0" });
       return text;
     });
     for (let index = 1; index < 300; index++) {
-      await doc.group.create((author) => {
+      await doc.author((author) => {
         author.text.insert({ target: text, at: { type: "end" }, text: String(index % 10) });
         return null;
       });

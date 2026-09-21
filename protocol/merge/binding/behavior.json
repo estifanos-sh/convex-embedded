@@ -623,7 +623,7 @@
         }
       ],
       "laws": [
-        "capture is synchronous inside group.create",
+        "capture is synchronous inside author",
         "capture reads the frozen view plus earlier ordinals in the same group",
         "capture authors no operation",
         "tree capture requires an explicit parentNodeId"

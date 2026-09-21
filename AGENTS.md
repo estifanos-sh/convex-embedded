@@ -67,7 +67,7 @@ A field's container kinds are `register`, `count`, `set`, `map`, `sequence`, `te
 A `group` is one actor-authored atomic unit. An `operation` belongs to one group. A `position` is
 a stable causal gap, never a mutable index. `epoch` is a restorable field generation.
 
-`field.group.create` is the ordinary atomic authoring boundary. It builds one synchronous typed
+`field.author` is the ordinary atomic authoring boundary. It builds one synchronous typed
 plan and resolves `{ id, result }` only after `mergeFieldAuthorExecute` authors it. Plan symbols,
 identities, values, and field updates never escape as raw authoring inputs. `ctx.db.field.merge`
 forwards one already-authored opaque field update after application authorization; callers supply

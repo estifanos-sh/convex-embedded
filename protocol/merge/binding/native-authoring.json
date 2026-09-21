@@ -1,6 +1,6 @@
 {
   "authoring": {
-    "entry": "field.group.create",
+    "entry": "field.author",
     "builder": "synchronous-typed-command-plan",
     "result": {
       "id": "copied-group-token",
@@ -12,7 +12,7 @@
     "retention": "builder-and-plan-symbols-cannot-escape-callback",
     "asyncBuilder": "forbidden",
     "surface": {
-      "containerCreate": "g.container.create(kind)",
+      "containerCreate": "g.<kind>()",
       "registerAssign": "g.register.assign({target,value})",
       "countAdd": "g.count.add({target,delta})",
       "setAdd": "g.set.add({target,value})",

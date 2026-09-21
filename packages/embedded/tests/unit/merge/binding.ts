@@ -1,12 +1,12 @@
 import { expect, test, vi } from "vitest";
 
-import { bindField, type FieldBackend } from "../../../src/merge/binding";
-import type { Plan, PlanExecution } from "../../../src/merge/plan";
+import { Field, type FieldBackend } from "../../../src/merge/binding";
+import type { PlanCommands, PlanExecution } from "../../../src/merge/plan";
 
 const token = (byte: number, key: string) => ({ bytes: Uint8Array.of(byte).buffer, key });
 
 function backend() {
-  const execute = vi.fn<(plan: Plan) => Promise<PlanExecution>>();
+  const execute = vi.fn<(plan: PlanCommands) => Promise<PlanExecution>>();
   const value = {
     execute,
     read: () => Promise.reject(new Error("no reads")),
@@ -27,9 +27,9 @@ test("group execution is one atomic plan with copied receipt identities", async 
     id: token(3, "cg_group"),
     result: { text: token(4, "cc_text"), write: token(5, "ci_write") },
   });
-  const field = bindField(value, "map");
-  const receipt = await field.group.create((group) => {
-    const text = group.container.create("text");
+  const field = new Field(value, "map");
+  const receipt = await field.author((group) => {
+    const text = group.text();
     group.map.assign({ target: group.root, key: "body", value: text });
     const write = group.text.insert({ target: text, at: { type: "start" }, text: "Draft" });
     return { text, write: write.id };
@@ -49,16 +49,16 @@ test("group execution is one atomic plan with copied receipt identities", async 
 
 test("callback and execute failures produce no second native call", async () => {
   const { execute, value } = backend();
-  const field = bindField(value, "map");
+  const field = new Field(value, "map");
   await expect(
-    field.group.create(() => {
+    field.author(() => {
       throw new Error("cancel");
     }),
   ).rejects.toThrow("cancel");
   expect(execute).not.toHaveBeenCalled();
   execute.mockRejectedValue(new Error("reject"));
   await expect(
-    field.group.create((group) => {
+    field.author((group) => {
       group.map.assign({ target: group.root, key: "x", value: null });
       return null;
     }),
