@@ -628,31 +628,36 @@ describe("current real Convex vertical slice", () => {
       mkdtemp(join(tmpdir(), "embedded-run-a-")),
       mkdtemp(join(tmpdir(), "embedded-run-b-")),
     ]);
-    const clients = await Promise.all(directories.map(openRemoteClient));
+    const clients = await Promise.all([
+      openRemoteClient(directories[0]),
+      openRemoteClient(directories[1]),
+    ]);
+    const [author, replica] = clients;
     const watches = clients.map((client) =>
       client.watch(api.documents.read, { prefix: slug }).onUpdate(() => undefined),
     );
     try {
-      const [author] = await Promise.all(
-        clients.map((client) => waitForLocalDocument(client, slug, `document ${slug}`)),
-      );
+      const [authored] = await Promise.all([
+        waitForLocalDocument(author, slug, `document ${slug}`),
+        waitForLocalDocument(replica, slug, `document ${slug}`),
+      ]);
       // Two splices in one mutation are two effects the deployment appends at one cursor.
-      await clients[0]!.mutation(api.documents.write, {
-        id: author!._id,
+      await author.mutation(api.documents.write, {
+        id: authored._id,
         splices: [
           { index: 3, delete: 0, insert: "C" },
           { index: 0, delete: 0, insert: "X" },
         ],
       });
       await waitForHostedTitle(hosted, created._id, "XabcC");
-      const replica = await waitUntil(
-        () => clients[1]!.query(api.documents.read, { slug }).then((rows) => rows[0]),
+      const replicated = await waitUntil(
+        () => replica.query(api.documents.read, { slug }).then((rows) => rows[0]),
         (row) => row?.title === "XabcC",
         "the second replica's title",
         15_000,
       );
-      expect(replica?.title).toBe("XabcC");
-      expect(clients[1]!.connection.get().replication.status).toBe("online");
+      expect(replicated?.title).toBe("XabcC");
+      expect(replica.connection.get().replication.status).toBe("online");
     } finally {
       watches.forEach((stop) => stop());
       await Promise.all(clients.map((client) => client.close()));
