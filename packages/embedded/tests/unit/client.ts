@@ -4,7 +4,7 @@ import type { Span } from "../../src/runtime/trace";
 import { describe, expect, test, vi } from "vitest";
 import { makeFunctionReference } from "convex/server";
 
-import { EMBEDDED_ERROR_CODES, embeddedError } from "../../src/lib/error";
+import { EMBEDDED_ERROR_CODES, EmbeddedClosedError, embeddedError } from "../../src/lib/error";
 import { EmbeddedClient } from "../../src/runtime/client";
 import { BrowserClient } from "../../src/browser/client";
 import { WorkerRunner, type BrowserGlobal, type PageLockManager } from "../../src/browser/proxy";
@@ -712,6 +712,33 @@ describe("connection invariants", () => {
       local: { status: "closed" },
       replication: { status: "closed" },
     });
+  });
+
+  test("a watch refuses a listener after the client closes and delivers nothing to one before", async () => {
+    let deliver: ((value: unknown) => void) | undefined;
+    const runner = {
+      ...createFrameRunner().runner,
+      route: async () => ({ execution: "local", placement: "local" }) as const,
+      watch: (_ref: unknown, _args: unknown, callback: (value: unknown) => void) => {
+        deliver = callback;
+        return () => {
+          deliver = undefined;
+        };
+      },
+    };
+    const client = prebuiltClient(runner);
+    await client.open();
+    const watch = client.watch(makeFunctionReference<"query">("documents:list"), {});
+    const updates: unknown[] = [];
+    watch.onUpdate(() => updates.push(watch.localQueryResult()));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    deliver?.(["first"]);
+    expect(updates).toEqual([["first"]]);
+
+    await client.close();
+    deliver?.(["late"]);
+    expect(updates).toEqual([["first"]]);
+    expect(() => watch.onUpdate(() => undefined)).toThrow(EmbeddedClosedError);
   });
 
   test("a runner whose open failed is still closed with the client", async () => {

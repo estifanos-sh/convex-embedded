@@ -625,36 +625,38 @@ export class EmbeddedClient {
   }
 
   /** Subscribes `watch` on the runner or the hosted client; the unsubscriber is what it returns. @internal */
-  async subscribe(
+  subscribe(
     watch: QueryWatch,
     query: QueryReference,
     args: Record<string, unknown>,
     publish: (value: unknown, error: unknown) => void,
   ): Promise<StopOnUpdate> {
+    this.ensureOpen();
     this.watches.add(watch);
-    const { runner } = await this.started;
-    const target = reference(query, runner.local.configured);
-    const name = functionName(target);
-    const route = await this.route(runner, name, args, "query");
-    const stop =
-      route.execution === "hosted"
-        ? this.requireHostedClient().onUpdate(
-            makeFunctionReference<"query">(name),
-            route.args,
-            (value) => publish(value, undefined),
-            (error) => publish(undefined, error),
-          )
-        : runner.watch(
-            target,
-            args,
-            (value) => publish(value, undefined),
-            (error) => publish(undefined, error),
-            { auth: await this.currentAuth() },
-          );
-    return () => {
-      this.watches.delete(watch);
-      stop();
-    };
+    return this.started.then(async ({ runner }) => {
+      const target = reference(query, runner.local.configured);
+      const name = functionName(target);
+      const route = await this.route(runner, name, args, "query");
+      const stop =
+        route.execution === "hosted"
+          ? this.requireHostedClient().onUpdate(
+              makeFunctionReference<"query">(name),
+              route.args,
+              (value) => publish(value, undefined),
+              (error) => publish(undefined, error),
+            )
+          : runner.watch(
+              target,
+              args,
+              (value) => publish(value, undefined),
+              (error) => publish(undefined, error),
+              { auth: await this.currentAuth() },
+            );
+      return () => {
+        this.watches.delete(watch);
+        stop();
+      };
+    });
   }
 
   private async field<S, K extends "map" | "text" | "count" | "set", Member = FieldValue<S>>(
@@ -1101,13 +1103,13 @@ class QueryWatch implements Watch<unknown> {
   ) {}
 
   onUpdate(callback: () => void): () => void {
-    this.callbacks.add(callback);
     this.subscription ??= this.client
       .subscribe(this, this.query, this.args, (value, error) => this.publish(value, error))
       .catch((error: unknown) => {
         this.publish(undefined, error);
         return () => undefined;
       });
+    this.callbacks.add(callback);
     let active = true;
     return () => {
       if (!active) return;
