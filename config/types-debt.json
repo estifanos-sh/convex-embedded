@@ -19,8 +19,7 @@
     "as": 2
   },
   "packages/embedded/src/local/internal.ts": {
-    "asUnknown": 1,
-    "as": 4
+    "as": 2
   },
   "packages/embedded/src/local/types.ts": {
     "any": 1

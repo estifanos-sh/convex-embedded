@@ -3,13 +3,10 @@ export {
   replicatedTable,
   localTable,
   EmbeddedSchema,
-  type DeviceModel,
   type DeviceDataModel,
   type EmbeddedTableDefinition,
   type EmbeddedTableValidator,
   type LocalTableDefinition,
-  type ServerModel,
   type ServerDataModel,
   type ReplicatedDataModel,
-  type WireModel,
 } from "./schema/define";

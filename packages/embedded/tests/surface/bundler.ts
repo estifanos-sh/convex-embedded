@@ -10,11 +10,8 @@ import { v } from "convex/values";
 
 import { Bundle } from "../../src/bundler/bundle";
 import { Project, type ProjectInput } from "../../src/bundler/project";
-import {
-  analyzeEmbeddedSchema,
-  defineEmbeddedSchema,
-  replicatedTable,
-} from "../../src/schema/define";
+import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
+import { embedded } from "../testkit/schema";
 import { convexEmbeddedUnplugin } from "../../src/bundler/unplugin";
 import { Virtual, VIRTUAL_MODULE_ID } from "../../src/bundler/virtual";
 import { convexEmbedded } from "../../src/bundler/vite";
@@ -33,7 +30,7 @@ const embeddedServerPath = fileURLToPath(new URL("../../src/server.ts", import.m
 const embeddedSchemaPath = fileURLToPath(new URL("../../src/schema.ts", import.meta.url));
 const embeddedValuesPath = fileURLToPath(new URL("../../src/values.ts", import.meta.url));
 const fixtureSchema = defineEmbeddedSchema({});
-const fixtureAnalysis = analyzeEmbeddedSchema(fixtureSchema);
+const fixtureAnalysis = embedded(fixtureSchema).analysis;
 
 describe("embedded bundler core", () => {
   test("discovers Convex modules and renders a lazy virtual registry", async () => {

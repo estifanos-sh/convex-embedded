@@ -1,5 +1,4 @@
 import {
-  analyzeEmbeddedSchema,
   Bundle,
   Project,
   type EmbeddedSchemaAnalysis,
@@ -19,6 +18,6 @@ void generate;
 
 describe("published bundler API", () => {
   test("exposes the schema analysis required by its generators", () => {
-    expect(analyzeEmbeddedSchema(schema).tables).toEqual(["notes"]);
+    expect(schema.analysis.tables).toEqual(["notes"]);
   });
 });

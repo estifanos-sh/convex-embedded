@@ -1,7 +1,7 @@
 import { getFunctionName } from "convex/server";
 import type { StorageBackend } from "../storage/binding";
 import type { RuntimeStorageWriter, ScheduledFunctionKind } from "../storage/types";
-import { localReferenceName } from "../local/internal";
+import { EMBEDDED_LOCAL_REFERENCE, Local } from "../local/internal";
 import type { FunctionReference } from "./functions";
 
 export interface RuntimeCalls {
@@ -26,7 +26,7 @@ export function fullStore(store: RuntimeStorageWriter): ServiceStore {
 }
 
 export function functionName(ref: FunctionReference): string {
-  const local = localReferenceName(ref);
+  const local = Local.decode(ref)?.[EMBEDDED_LOCAL_REFERENCE];
   if (local !== undefined) return local;
   if (typeof ref === "string") return ref;
   if ("kind" in ref) throw new Error("Expected a registered local function reference.");

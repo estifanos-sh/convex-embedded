@@ -1,9 +1,9 @@
 import type { ValidatorJSON } from "convex/values";
 import { record } from "../lib/record";
 import { embeddedComponentModules } from "../component/local";
-import { embeddedComponentStoreSchema } from "../schema/define";
+import { EmbeddedSchema } from "../schema/define";
 import { EmbeddedUnsupportedError } from "../lib/error";
-import { localFunction, stampLocal } from "../local/internal";
+import { Local, stampLocal } from "../local/internal";
 import { validatorIdReferences, validatorIdValues, type ValidatorIdValue } from "../schema/id";
 import type { RuntimeStorageWriter, StoreSchema, WriteBatch } from "../storage/types";
 import { assertNoPendingCommitTs, pendingCommitTsRead } from "./pending";
@@ -93,7 +93,7 @@ export class Registry {
     const scope: RuntimeScope = {
       instancePath: path,
       modules: embeddedComponentModules,
-      schema: tables(embeddedComponentStoreSchema()),
+      schema: tables(EmbeddedSchema.component),
     };
     this.scopes.set(path, scope);
     return scope;
@@ -444,7 +444,7 @@ async function ingestLocalModules(
       const exports = record(await load()) ?? {};
       stampLocal(moduleId, exports);
       for (const [exportName, value] of Object.entries(exports)) {
-        if (!localFunction(value)) continue;
+        if (Local.decode(value) === undefined) continue;
         const registration = runnable(value);
         if (registration) table.set(`${moduleId}:${exportName}`, registration);
       }

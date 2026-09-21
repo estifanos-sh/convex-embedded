@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { record } from "../lib/record";
-import { analyzeEmbeddedSchema, type EmbeddedSchema } from "../schema/define";
+import type { EmbeddedSchema } from "../schema/define";
 import { Bundle } from "./bundle";
 import type { Layout } from "./plugin";
 import { Project } from "./project";
@@ -153,7 +153,7 @@ export async function withConvexEmbedded<Config extends MetroConfigShape>(
 
   const root = path.resolve(options.root ?? config.projectRoot ?? process.cwd());
   const bundle = await Bundle.open(
-    new Project({ ...options, analysis: analyzeEmbeddedSchema(options.schema), root }),
+    new Project({ ...options, analysis: options.schema.analysis, root }),
   );
   await bundle.generated.write();
   for (const warning of bundle.warnings()) console.warn(warning);

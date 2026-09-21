@@ -45,7 +45,7 @@ const ENTRYPOINTS = {
   bundler: {
     class: "version-coupled tooling",
     signatures: [
-      "declare function analyzeEmbeddedSchema(schema: AnalyzableSchema): EmbeddedSchemaAnalysis;",
+      "get analysis(): EmbeddedSchemaAnalysis;",
       "declare class Bundle {",
       "declare class Project {",
     ],
@@ -125,14 +125,14 @@ const ENTRYPOINTS = {
     class: "stable app API",
     signatures: [
       'readonly placement: "local";',
-      "type LocalBuilders<DataModel extends GenericDataModel> = {",
-      'internalAction: LocalBuilder<"action", DataModel, "internal">;',
+      "declare class Local<DataModel extends GenericDataModel = GenericDataModel> {",
+      'readonly internalAction: LocalBuilder<"action", DataModel, "internal">;',
     ],
   },
   "internal/local": {
     class: "generated-only",
     signatures: [
-      "declare function defineLocal<Schema extends EmbeddedSchema>(schema: Schema): LocalBuilders<DeviceDataModel<Schema>>;",
+      "declare function defineLocal<Schema extends EmbeddedSchema>(schema: Schema): Local<DeviceDataModel<Schema>>;",
       "declare function stampLocal(moduleId: string, exports: Record<string, unknown>, graphHash?: string): void;",
     ],
   },
@@ -228,7 +228,7 @@ describe("package entrypoint contract", () => {
 
   test("bundler entrypoints expose tooling without internal helpers or redundant aliases", async () => {
     const bundler = await import("@estifanos-sh/convex-embedded/bundler");
-    expect(Object.keys(bundler).sort()).toEqual(["Bundle", "Project", "analyzeEmbeddedSchema"]);
+    expect(Object.keys(bundler).sort()).toEqual(["Bundle", "Project"]);
     const unplugin = await import("@estifanos-sh/convex-embedded/unplugin");
     expect(Object.keys(unplugin).sort()).toEqual(["convexEmbeddedUnplugin", "default"]);
     expect(unplugin.default).toBe(unplugin.convexEmbeddedUnplugin);
@@ -372,7 +372,6 @@ describe("package entrypoint contract", () => {
     writeFileSync(
       join(consumer, "index.ts"),
       `import {
-  analyzeEmbeddedSchema,
   Bundle,
   Project,
   type EmbeddedSchemaAnalysis,
@@ -385,7 +384,7 @@ import {
   setField,
   textField,
 } from "@estifanos-sh/convex-embedded/server";
-import type { LocalBuilders } from "@estifanos-sh/convex-embedded/local";
+import type { Local } from "@estifanos-sh/convex-embedded/local";
 import type {
   ConvexEmbeddedClient as BrowserClient,
   CountHandle as BrowserCountHandle,
@@ -415,9 +414,9 @@ import type {
   TextHandle as NodeTextHandle,
 } from "@estifanos-sh/convex-embedded/node";
 
-export type LocalContract = LocalBuilders<any>;
+export type LocalContract = Local<any>;
 
-const analysis: EmbeddedSchemaAnalysis = analyzeEmbeddedSchema(defineEmbeddedSchema({}));
+const analysis: EmbeddedSchemaAnalysis = defineEmbeddedSchema({}).analysis;
 const declared = [
   docField<{ title: string }>("documents", "documents:1", "body"),
   textField("documents", "documents:1", "text"),
@@ -499,22 +498,20 @@ import { defineLocal } from "@estifanos-sh/convex-embedded/local";
 import { local } from "@estifanos-sh/convex-embedded/local";
 // @ts-expect-error Local stamping stays package-private.
 import { stampLocal } from "@estifanos-sh/convex-embedded/local";
-// @ts-expect-error Local references stay package-private.
-import { localReferenceName } from "@estifanos-sh/convex-embedded/local";
 // @ts-expect-error The marker is package-private.
 import { EMBEDDED_LOCAL_REFERENCE } from "@estifanos-sh/convex-embedded/local";
 // @ts-expect-error Register stays package-private.
 import type { Register } from "@estifanos-sh/convex-embedded/local";
 
-void [defineLocal, local, stampLocal, localReferenceName, EMBEDDED_LOCAL_REFERENCE];
+void [defineLocal, local, stampLocal, EMBEDDED_LOCAL_REFERENCE];
 `,
     );
     writeFileSync(
       join(consumer, "runtime.mjs"),
       `import * as local from "@estifanos-sh/convex-embedded/local";
-import { analyzeEmbeddedSchema } from "@estifanos-sh/convex-embedded/bundler";
+import { Project } from "@estifanos-sh/convex-embedded/bundler";
 if (Object.keys(local).length !== 0) throw new Error("public local runtime exports must be empty");
-if (typeof analyzeEmbeddedSchema !== "function") throw new Error("bundler analyzer must be public");
+if (typeof Project !== "function") throw new Error("bundler project must be public");
 `,
     );
 

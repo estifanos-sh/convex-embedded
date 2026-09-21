@@ -5,7 +5,7 @@ import { commands } from "vitest/browser";
 import type { EmbeddedConnectionState } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import { DevtoolsSource } from "../../dist/devtools/testing.mjs";
-import { defineLocal, localReferenceName } from "../../src/local/internal";
+import { defineLocal, EMBEDDED_LOCAL_REFERENCE, Local } from "../../src/local/internal";
 import { getTimerTime } from "../../src/lib/time";
 import { browserStoragePath } from "../../src/browser/storage";
 import { read as readTime } from "../testkit/time";
@@ -694,8 +694,12 @@ describe("browser runtime", () => {
     useIsolatedBrowserStorage("local-direct");
     expect(typeof (documentCount as unknown as { handler?: unknown }).handler).toBe("function");
     expect(scope).toBe("device");
-    expect(localReferenceName(documentCount)).toBe("local/insights:documentCount");
-    expect(localReferenceName(documentTitles)).toBe("local/mixed:documentTitles");
+    expect(Local.decode(documentCount)?.[EMBEDDED_LOCAL_REFERENCE]).toBe(
+      "local/insights:documentCount",
+    );
+    expect(Local.decode(documentTitles)?.[EMBEDDED_LOCAL_REFERENCE]).toBe(
+      "local/mixed:documentTitles",
+    );
     const { ConvexEmbeddedClient } = await withTimeout(
       import("@estifanos-sh/convex-embedded/browser"),
       "browser package import",

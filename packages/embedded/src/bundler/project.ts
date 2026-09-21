@@ -2,8 +2,7 @@ import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 
-import { runtimeStoreSchema, type EmbeddedSchemaAnalysis } from "../schema/define";
-import type { StoreSchema } from "../storage/types";
+import type { EmbeddedSchemaAnalysis } from "../schema/define";
 
 /**
  * Where an application keeps its Convex sources, device-only modules, and generated contract.
@@ -11,7 +10,7 @@ import type { StoreSchema } from "../storage/types";
  * @example
  * ```ts
  * const bundle = await Bundle.open(
- *   new Project({ analysis: analyzeEmbeddedSchema(schema), root: process.cwd() }),
+ *   new Project({ analysis: schema.analysis, root: process.cwd() }),
  * );
  * ```
  *
@@ -64,9 +63,7 @@ export interface ProjectInput {
 }
 
 /** Schema analysis serialized into the generated embedded application contract. */
-export interface EmbeddedGeneratedSchema extends EmbeddedSchemaAnalysis {
-  runtimeStoreSchema: StoreSchema;
-}
+export type EmbeddedGeneratedSchema = EmbeddedSchemaAnalysis;
 
 const SOURCE_EXTENSIONS = /\.(?:ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
 const DECLARATION_EXTENSIONS = /\.d\.(?:ts|mts|cts)$/;
@@ -121,10 +118,7 @@ export class Project {
         }
       }
     }
-    this.schema = {
-      ...input.analysis,
-      runtimeStoreSchema: runtimeStoreSchema(input.analysis.storeSchema),
-    };
+    this.schema = input.analysis;
   }
 
   /** The Convex module id of a file under `dir`: its path there without the extension. */

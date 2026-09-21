@@ -4,12 +4,14 @@ import { expect, test } from "vitest";
 import { Bundle } from "../../src/bundler/bundle";
 import { Generated } from "../../src/bundler/generated";
 import { Project } from "../../src/bundler/project";
-import { localFacade, localGraphHash, localReferenceName } from "../../src/local/internal";
 import {
-  analyzeEmbeddedSchema,
-  defineEmbeddedSchema,
-  replicatedTable,
-} from "../../src/schema/define";
+  EMBEDDED_LOCAL_GRAPH_HASH,
+  EMBEDDED_LOCAL_REFERENCE,
+  Local,
+  localFacade,
+} from "../../src/local/internal";
+import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
+import { embedded } from "../testkit/schema";
 
 test("generated contract exports schema-bound local builders without carrying the device schema", () => {
   const source = new Generated(
@@ -57,10 +59,10 @@ test("generated local facades freeze an artifact-bound clone without changing th
   expect(facade.setup).not.toBe(source.setup);
   expect(Object.isFrozen(facade)).toBe(true);
   expect(Object.isFrozen(facade.setup)).toBe(true);
-  expect(localReferenceName(facade.setup)).toBe("local/setup:setup");
-  expect(localGraphHash(facade.setup)).toBe("artifact");
-  expect(localReferenceName(source.setup)).toBeUndefined();
-  expect(localGraphHash(source.setup)).toBeUndefined();
+  expect(Local.decode(facade.setup)?.[EMBEDDED_LOCAL_REFERENCE]).toBe("local/setup:setup");
+  expect(Local.decode(facade.setup)?.[EMBEDDED_LOCAL_GRAPH_HASH]).toBe("artifact");
+  expect(Local.decode(source.setup)?.[EMBEDDED_LOCAL_REFERENCE]).toBeUndefined();
+  expect(Local.decode(source.setup)?.[EMBEDDED_LOCAL_GRAPH_HASH]).toBeUndefined();
 });
 
 test("generator atomically creates the contract needed by bundler builds", async () => {
@@ -77,9 +79,7 @@ test("generator atomically creates the contract needed by bundler builds", async
       'import { replicated } from "./embedded";\nexport const list = replicated.query({});\n',
       "utf8",
     );
-    const bundle = await Bundle.open(
-      new Project({ analysis: analyzeEmbeddedSchema(schema), root }),
-    );
+    const bundle = await Bundle.open(new Project({ analysis: embedded(schema).analysis, root }));
     await bundle.generated.write();
     const source = bundle.generated.render();
 

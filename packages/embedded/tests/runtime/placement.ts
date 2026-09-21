@@ -2,8 +2,7 @@ import { emptyMergeStorage, idStorage } from "../testkit/storage";
 import { v } from "convex/values";
 import { describe, expect, expectTypeOf, test } from "vitest";
 
-import type { LocalBuilders } from "../../src/local/types";
-import { defineLocal, localFunction } from "../../src/local/internal";
+import { defineLocal, Local } from "../../src/local/internal";
 import { tables, Writer } from "../../src/runtime/database";
 import { defineFunctions } from "../testkit/functions";
 import { LocalRunner, type LocalModuleMap, type Runner } from "../../src/runtime/runner";
@@ -427,7 +426,7 @@ describe("device overlay reactivity", () => {
 describe("device-only namespace typing", () => {
   test("binds generated builders to their schema's device data model", () => {
     expectTypeOf<typeof deviceSchema>().toExtend<EmbeddedSchema>();
-    expectTypeOf(device).toEqualTypeOf<LocalBuilders<DeviceDataModel<typeof deviceSchema>>>();
+    expectTypeOf(device).toEqualTypeOf<Local<DeviceDataModel<typeof deviceSchema>>>();
 
     const setCompact = device.mutation({
       args: { compact: v.boolean() },
@@ -435,7 +434,7 @@ describe("device-only namespace typing", () => {
         await ctx.db.insert("preferences", { compact: args.compact });
       },
     });
-    expect(localFunction(setCompact)).toBe(true);
+    expect(Local.decode(setCompact)).toBeDefined();
   });
 });
 

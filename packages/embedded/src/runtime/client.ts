@@ -29,7 +29,7 @@ import type {
   PublicLocalMutation,
   PublicLocalQuery,
 } from "../local/types";
-import { localFunction, localGraphHash, localReferenceName } from "../local/internal";
+import { EMBEDDED_LOCAL_GRAPH_HASH, EMBEDDED_LOCAL_REFERENCE, Local } from "../local/internal";
 import { remoteDeploymentMismatch } from "../lib/error";
 import type { EmbeddedSchema } from "../schema/define";
 import type { DocFieldCapability } from "../schema/document";
@@ -1013,8 +1013,9 @@ export class EmbeddedClient {
 
   // An unstamped local function has no name yet; its watch is keyed by identity until it fails.
   private referenceKey(ref: FunctionReference<FunctionKind> | LocalFunction): string {
-    if (!localFunction(ref)) return functionName(ref);
-    const name = localReferenceName(ref);
+    const local = Local.decode(ref);
+    if (local === undefined) return functionName(ref);
+    const name = local[EMBEDDED_LOCAL_REFERENCE];
     if (name !== undefined) return name;
     let key = this.localKeys.get(ref);
     if (key === undefined) {
@@ -1171,8 +1172,9 @@ function reference(
   ref: FunctionReference<FunctionKind> | LocalFunction,
   localConfigured: boolean,
 ): RuntimeReference {
-  if (!localFunction(ref)) return ref;
-  const name = localReferenceName(ref);
+  const local = Local.decode(ref);
+  if (local === undefined) return ref;
+  const name = local[EMBEDDED_LOCAL_REFERENCE];
   if (name === undefined) {
     throw new Error(
       localConfigured
@@ -1191,8 +1193,9 @@ function setupIdentity(setup: LocalSetupAction | undefined): string {
 
 /** @internal */
 export function stamp(setup: LocalSetupAction): { reference: string; graphHash: string } {
-  const reference = localReferenceName(setup);
-  const graphHash = localGraphHash(setup);
+  const local = Local.decode(setup);
+  const reference = local?.[EMBEDDED_LOCAL_REFERENCE];
+  const graphHash = local?.[EMBEDDED_LOCAL_GRAPH_HASH];
   if (reference === undefined || graphHash === undefined) {
     throw new TypeError(
       "client.open() setup must be imported from a bundled local module; callbacks and unstamped references are not supported.",

@@ -99,12 +99,9 @@ const SCHEMA_SURFACE = [
   "EmbeddedTableDefinition",
   "EmbeddedTableValidator",
   "LocalTableDefinition",
-  "ServerModel",
   "ServerDataModel",
   "ReplicatedDataModel",
-  "DeviceModel",
   "DeviceDataModel",
-  "WireModel",
 ] as const;
 
 const SURFACES = {
@@ -152,7 +149,7 @@ const SURFACES = {
     "LocalFunctionArgs",
     "LocalFunctionReturns",
     "LocalBuilder",
-    "LocalBuilders",
+    "Local",
   ],
   "metro.d.mts": ["ConvexEmbeddedMetroOptions", "withConvexEmbedded"],
   "unplugin.d.mts": [
@@ -181,7 +178,6 @@ const SURFACES = {
     "AppArtifact",
     "EmbeddedGeneratedSchema",
     "EmbeddedGeneratedIdentity",
-    "analyzeEmbeddedSchema",
     "EmbeddedSchemaAnalysis",
   ],
 } as const;
@@ -393,7 +389,6 @@ const ENTRYPOINT_EXPORTS = {
     "AppArtifact",
     "EmbeddedGeneratedSchema",
     "EmbeddedGeneratedIdentity",
-    "analyzeEmbeddedSchema",
     "EmbeddedSchemaAnalysis",
   ],
 } as const;

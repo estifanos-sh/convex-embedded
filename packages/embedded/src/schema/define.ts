@@ -25,7 +25,6 @@ import { v } from "convex/values";
 import type {
   GenericValidator,
   GenericId,
-  Infer,
   ObjectFieldType,
   ObjectType,
   OptionalProperty,
@@ -157,15 +156,6 @@ type ServerFields<Fields extends EmbeddedFields> = {
         : Field
   ]: Fields[Field];
 };
-type WireFields<Fields extends EmbeddedFields> = {
-  [
-    Field in keyof Fields as IsCollaborative<Fields[Field]> extends true
-      ? never
-      : ValidatorPlacement<Fields[Field]> extends "replicated"
-        ? Field
-        : never
-  ]: Fields[Field];
-};
 type ReplicatedFields<Fields extends EmbeddedFields> = {
   [
     Field in keyof Fields as ValidatorPlacement<Fields[Field]> extends "replicated" ? Field : never
@@ -292,73 +282,6 @@ export type ReplicatedDataModel<Schema extends EmbeddedSchema> = DataModelFromSc
 export type DeviceDataModel<Schema extends EmbeddedSchema> = DataModelFromSchemaDefinition<
   SchemaDefinition<DeviceTables<SourceTableTypes<Schema>>, true>
 >;
-type LocalFieldValues<Fields extends EmbeddedFields> = {
-  [
-    Field in keyof Fields as ValidatorPlacement<Fields[Field]> extends "local" ? Field : never
-  ]?: Infer<Fields[Field]>;
-};
-type DocumentSystemFields<Name extends string> = {
-  _creationTime: number;
-  _id: GenericId<Name>;
-};
-type TableDocument<
-  Name extends string,
-  Fields extends EmbeddedFields,
-> = DocumentSystemFields<Name> & ObjectType<Fields>;
-type DeviceDocument<
-  Name extends string,
-  Fields extends EmbeddedFields,
-> = DocumentSystemFields<Name> & ObjectType<ReplicatedFields<Fields>> & LocalFieldValues<Fields>;
-
-/**
- * Hosted document shapes projected from an embedded schema.
- *
- * @typeParam Schema The embedded schema definition.
- */
-export type ServerModel<Schema extends EmbeddedSchema> = {
-  [
-    Name in keyof SourceTableTypes<Schema> as TablePlacementType<
-      SourceTableTypes<Schema>[Name]
-    > extends "local"
-      ? never
-      : Name
-  ]: TableDocument<Name & string, ServerFields<TableFields<SourceTableTypes<Schema>[Name]>>>;
-};
-
-/**
- * Replicated document shapes carried across the embedded wire.
- *
- * @typeParam Schema The embedded schema definition.
- */
-export type WireModel<Schema extends EmbeddedSchema> = {
-  [
-    Name in keyof SourceTableTypes<Schema> as TablePlacementType<
-      SourceTableTypes<Schema>[Name]
-    > extends "replicated"
-      ? Name
-      : never
-  ]: TableDocument<Name & string, WireFields<TableFields<SourceTableTypes<Schema>[Name]>>>;
-};
-
-/**
- * Document shapes materialized by an embedded client.
- *
- * @typeParam Schema The embedded schema definition.
- */
-export type DeviceModel<Schema extends EmbeddedSchema> = {
-  [
-    Name in keyof SourceTableTypes<Schema> as TablePlacementType<
-      SourceTableTypes<Schema>[Name]
-    > extends "local" | "replicated"
-      ? Name
-      : never
-  ]: TablePlacementType<SourceTableTypes<Schema>[Name]> extends "local"
-    ? TableDocument<Name & string, TableFields<SourceTableTypes<Schema>[Name]>>
-    : DeviceDocument<Name & string, TableFields<SourceTableTypes<Schema>[Name]>>;
-};
-
-type AnalyzableSchema = SchemaDefinition<GenericSchema, boolean>;
-
 /** Field names grouped by their embedded replication and merge behavior. */
 export interface EmbeddedFieldPlacements {
   merge: string[];
@@ -389,6 +312,8 @@ export interface EmbeddedSchemaAnalysis {
   placements: EmbeddedSchemaPlacements;
   storageIdPaths: Record<string, string[]>;
   storeSchema: StoreSchema;
+  /** The device store layout the runtime opens: the application's tables and the component's. */
+  runtimeStoreSchema: StoreSchema;
   tables: string[];
 }
 
@@ -411,8 +336,9 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
   readonly placements: EmbeddedSchemaPlacements;
   /** The collaborative fields of each device table, by dotted path. */
   readonly mergeFields: Readonly<Record<string, MergeField[]>>;
-  /** Placement and storage products of the device tables. */
-  readonly analysis: EmbeddedSchemaAnalysis;
+  /** The device store layout of the application's tables. */
+  readonly store: StoreSchema;
+  readonly storageIdPaths: Record<string, string[]> = {};
 
   /**
    * @param unmarked The placement of a table declared with Convex's own `defineTable`: hosted-only
@@ -424,8 +350,6 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     unmarked: "remote" | "replicated" = "remote",
   ) {
     this.source = Object.freeze({ ...tables });
-    const placement = (table: TableDefinition): EmbeddedTablePlacement | "remote" =>
-      tableMark.decode(table) ?? unmarked;
     const hosted: GenericSchema = {};
     for (const [name, table] of Object.entries(tables)) {
       const marked = tableMark.decode(table);
@@ -436,14 +360,27 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     // is what that loop computes.
     this.tables = hosted as HostedTables<Tables>;
     this.schemaValidation = options?.schemaValidation ?? true;
-    this.placements = analyzePlacement(tables, placement);
+    this.placements = analyzePlacement(tables, (table) => tableMark.decode(table) ?? unmarked);
     this.mergeFields = Object.fromEntries(
       Object.entries(tables).flatMap(([name, table]) => {
         const fields = mergeFieldsForValidator(table.validator);
         return fields.length ? [[name, fields]] : [];
       }),
     );
-    this.analysis = analyze(tables, this.placements, this.mergeFields);
+    const device = new Set([...this.placements.replicatedTables, ...this.placements.localTables]);
+    const stored = Object.entries(tables)
+      .filter(([name]) => device.has(name))
+      .map(([tableName, definition]) => {
+        const table = { tableName, ...exportDefinition<ExportedTableDefinition>(definition) };
+        const fields = fieldPlacements(this.placements, tableName);
+        const document = this.placements.replicatedTables.includes(tableName)
+          ? projectValidator(table.documentType, new Set([...fields.remote, ...fields.local]))
+          : table.documentType;
+        const paths = storageIdPaths(document, "");
+        if (paths.length > 0) this.storageIdPaths[tableName] = [...new Set(paths)].sort();
+        return storeTable(this.mergeFields[tableName], table, this.placements, document);
+      });
+    this.store = { hash: schemaFingerprint({ tables: stored }), tables: stored };
     schemaMark.write(this, this);
   }
 
@@ -462,6 +399,11 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     return tableMark.write(table, placement);
   }
 
+  /** The embedded component's own store layout, as the device runtime materializes it. */
+  static get component(): StoreSchema {
+    return new EmbeddedSchema(componentSchema.tables, undefined, "replicated").store;
+  }
+
   /** The validator for whole documents of a hosted table, as Convex's `schema.doc` gives. */
   doc<Name extends string>(name: Name): DocValidator<Name, TableDefinition["validator"]> {
     return docValidator(name, hostedTable(this.tables, name));
@@ -478,14 +420,31 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
     return exportDefinition<string>(hosted);
   }
 
-  /** The device store layout of the application's tables. */
-  get store(): StoreSchema {
-    return this.analysis.storeSchema;
-  }
-
   /** The device store layout the runtime opens: the application's tables and the component's. */
   get runtime(): StoreSchema {
-    return runtimeStoreSchema(this.store);
+    const component = EmbeddedSchema.component.tables.map((table) => {
+      const indexed = new Set(table.indexes.flatMap((index) => index.columns ?? index.fields));
+      const physical = {
+        ...table,
+        columns: table.columns.filter((column) => indexed.has(column.name)),
+        name: `__e_${table.name}`,
+      };
+      assertPhysicalIdentifiers(physical);
+      return physical;
+    });
+    const tables = [...this.store.tables, ...component];
+    return { ...this.store, hash: schemaFingerprint({ tables }), tables };
+  }
+
+  /** The placement and storage products the bundler serializes into the application artifact. */
+  get analysis(): EmbeddedSchemaAnalysis {
+    return {
+      placements: this.placements,
+      storageIdPaths: this.storageIdPaths,
+      storeSchema: this.store,
+      runtimeStoreSchema: this.runtime,
+      tables: [...this.placements.replicatedTables, ...this.placements.localTables].sort(),
+    };
   }
 }
 
@@ -577,37 +536,6 @@ function analyzePlacement(
   return placements;
 }
 
-function analyze(
-  tables: GenericSchema,
-  placements: EmbeddedSchemaPlacements,
-  mergeFields: Readonly<Record<string, MergeField[]>>,
-): EmbeddedSchemaAnalysis {
-  const storageIdPaths: Record<string, string[]> = {};
-  const localNames = new Set([...placements.replicatedTables, ...placements.localTables]);
-  const tableNames = [...localNames].sort();
-  const appTables = Object.entries(tables)
-    .filter(([name]) => localNames.has(name))
-    .map(([tableName, definition]) => {
-      const table = { tableName, ...exportDefinition<ExportedTableDefinition>(definition) };
-      const fields = fieldPlacements(placements, tableName);
-      const document = placements.replicatedTables.includes(tableName)
-        ? projectValidator(table.documentType, new Set([...fields.remote, ...fields.local]))
-        : table.documentType;
-      const paths = storageIdPathsForValidator(document, "");
-      if (paths.length > 0) storageIdPaths[tableName] = [...new Set(paths)].sort();
-      return storeTable(mergeFields[tableName], table, placements, document);
-    });
-  return {
-    placements,
-    storageIdPaths,
-    storeSchema: {
-      hash: schemaFingerprint({ tables: appTables }),
-      tables: appTables,
-    },
-    tables: tableNames,
-  };
-}
-
 /**
  * Defines a Convex schema with replicated and device-local table placement.
  *
@@ -695,68 +623,41 @@ function projectTableForServer(name: string, table: TableDefinition): TableDefin
   );
   let result: TableDefinition = defineTable(projected);
   const exported = exportDefinition<ExportedTableDefinition>(table);
-  for (const index of exported.indexes) {
-    assertStoredIndex(name, index.indexDescriptor, index.fields, fields);
-    result = result.index(index.indexDescriptor, indexFields(name, index));
+  const stored = (index: string, paths: readonly string[]) =>
+    assertStoredIndex(name, index, paths, fields);
+  for (const [staged, indexes] of [
+    [false, exported.indexes],
+    [true, exported.stagedDbIndexes],
+  ] as const) {
+    for (const index of indexes) {
+      stored(index.indexDescriptor, index.fields);
+      const fields = indexFields(name, index);
+      result = staged
+        ? result.index(index.indexDescriptor, { fields, staged })
+        : result.index(index.indexDescriptor, fields);
+    }
   }
-  for (const index of exported.stagedDbIndexes) {
-    assertStoredIndex(name, index.indexDescriptor, index.fields, fields);
-    result = result.index(index.indexDescriptor, {
-      fields: indexFields(name, index),
-      staged: true,
-    });
+  for (const [staged, indexes] of [
+    [false, exported.searchIndexes],
+    [true, exported.stagedSearchIndexes],
+  ] as const) {
+    for (const { indexDescriptor, searchField, filterFields } of indexes) {
+      stored(indexDescriptor, [searchField, ...filterFields]);
+      result = staged
+        ? result.searchIndex(indexDescriptor, { filterFields, searchField, staged })
+        : result.searchIndex(indexDescriptor, { filterFields, searchField });
+    }
   }
-  for (const index of exported.searchIndexes) {
-    assertStoredIndex(
-      name,
-      index.indexDescriptor,
-      [index.searchField, ...index.filterFields],
-      fields,
-    );
-    result = result.searchIndex(index.indexDescriptor, {
-      filterFields: index.filterFields,
-      searchField: index.searchField,
-    });
-  }
-  for (const index of exported.stagedSearchIndexes) {
-    assertStoredIndex(
-      name,
-      index.indexDescriptor,
-      [index.searchField, ...index.filterFields],
-      fields,
-    );
-    result = result.searchIndex(index.indexDescriptor, {
-      filterFields: index.filterFields,
-      searchField: index.searchField,
-      staged: true,
-    });
-  }
-  for (const index of exported.vectorIndexes) {
-    assertStoredIndex(
-      name,
-      index.indexDescriptor,
-      [index.vectorField, ...index.filterFields],
-      fields,
-    );
-    result = result.vectorIndex(index.indexDescriptor, {
-      dimensions: index.dimensions,
-      filterFields: index.filterFields,
-      vectorField: index.vectorField,
-    });
-  }
-  for (const index of exported.stagedVectorIndexes) {
-    assertStoredIndex(
-      name,
-      index.indexDescriptor,
-      [index.vectorField, ...index.filterFields],
-      fields,
-    );
-    result = result.vectorIndex(index.indexDescriptor, {
-      dimensions: index.dimensions,
-      filterFields: index.filterFields,
-      staged: true,
-      vectorField: index.vectorField,
-    });
+  for (const [staged, indexes] of [
+    [false, exported.vectorIndexes],
+    [true, exported.stagedVectorIndexes],
+  ] as const) {
+    for (const { indexDescriptor, vectorField, filterFields, dimensions } of indexes) {
+      stored(indexDescriptor, [vectorField, ...filterFields]);
+      result = staged
+        ? result.vectorIndex(indexDescriptor, { dimensions, filterFields, vectorField, staged })
+        : result.vectorIndex(indexDescriptor, { dimensions, filterFields, vectorField });
+    }
   }
   return result;
 }
@@ -871,52 +772,6 @@ function projectValidatorPaths(
   return { ...validator, value };
 }
 
-/**
- * Derives the placement and storage products consumed by embedded bundler adapters.
- *
- * @param schema The Convex or embedded schema to analyze.
- * @returns Canonical placement metadata and device storage schema.
- */
-export function analyzeEmbeddedSchema(schema: AnalyzableSchema): EmbeddedSchemaAnalysis {
-  const embedded =
-    EmbeddedSchema.decode(schema) ?? new EmbeddedSchema(schema.tables, undefined, "replicated");
-  return embedded.analysis;
-}
-
-/** The application's store layout with the component's physical tables added. @internal */
-export function runtimeStoreSchema(app: StoreSchema): StoreSchema {
-  const prefix = "__e_";
-  const component = embeddedComponentStoreSchema().tables.map((table) => {
-    const indexes = table.indexes;
-    const indexedColumns = new Set(indexes.flatMap((index) => index.columns ?? index.fields));
-    const physical = {
-      ...table,
-      columns: table.columns.filter((column) => indexedColumns.has(column.name)),
-      indexes,
-      name: `${prefix}${table.name}`,
-    };
-    assertPhysicalIdentifiers(physical);
-    return physical;
-  });
-  const tables = [...app.tables, ...component];
-  return { ...app, hash: schemaFingerprint({ tables }), tables };
-}
-
-/** @internal */
-export function embeddedComponentStoreSchema(): StoreSchema {
-  const schema = new EmbeddedSchema(componentSchema.tables, undefined, "replicated");
-  const tables = Object.entries(schema.source).map(([tableName, table]) => ({
-    tableName,
-    ...exportDefinition<ExportedTableDefinition>(table),
-  }));
-  return {
-    hash: schemaFingerprint({ tables }),
-    tables: tables.map((table) =>
-      storeTable(schema.mergeFields[table.tableName], table, schema.placements, table.documentType),
-    ),
-  };
-}
-
 /** Convex keeps `export()` off its declared surface; the definition's own method prints it. */
 function exportDefinition<Shape>(definition: object): Shape {
   const method: unknown = Reflect.get(definition, "export");
@@ -1003,106 +858,67 @@ function assertPhysicalIdentifiers(table: StoreSchema["tables"][number]): void {
   }
 }
 
-type StorageIdPathKind = "storage" | "string";
-
-function storageIdPathsForValidator(validator: ValidatorJSON, prefix: string): string[] {
-  return [...storageIdPathKindsForValidator(validator, prefix)]
+/** The paths under `prefix` where `validator` stores a `_storage` id. */
+function storageIdPaths(validator: ValidatorJSON, prefix: string): string[] {
+  return [...storageIdPathKinds(validator, prefix)]
     .filter(([, kinds]) => kinds.has("storage"))
     .map(([path]) => path);
 }
 
-function storageIdPathKindsForValidator(
+/**
+ * Every path under `prefix` that can hold a string, by whether that string is a `_storage` id or
+ * an ordinary one; a union branch that admits both at one path is refused, since the file
+ * reference counter could not tell them apart.
+ */
+function storageIdPathKinds(
   validator: ValidatorJSON,
   prefix: string,
-): Map<string, Set<StorageIdPathKind>> {
-  const paths = new Map<string, Set<StorageIdPathKind>>();
-  collectStorageIdPathKinds(validator, prefix, paths);
-  return paths;
-}
-
-function collectStorageIdPathKinds(
-  validator: ValidatorJSON,
-  prefix: string,
-  paths: Map<string, Set<StorageIdPathKind>>,
-): void {
-  if (validator.type === "id") {
-    if (prefix.length > 0) {
-      addStorageIdPathKind(
-        paths,
-        prefix,
-        validator.tableName === "_storage" ? "storage" : "string",
-      );
-    }
-    return;
-  }
-  if (validator.type === "string" || validator.type === "any") {
-    if (prefix.length > 0) addStorageIdPathKind(paths, prefix, "string");
-    return;
-  }
-  if (validator.type === "literal" && typeof validator.value === "string") {
-    if (prefix.length > 0) addStorageIdPathKind(paths, prefix, "string");
-    return;
-  }
-  if (validator.type === "array") {
-    collectStorageIdPathKinds(validator.value, `${prefix}[]`, paths);
-    return;
-  }
-  if (validator.type === "record") {
-    collectStorageIdPathKinds(validator.values.fieldType, `${prefix}{}`, paths);
-    return;
-  }
-  if (validator.type === "object") {
-    for (const [field, child] of Object.entries(validator.value)) {
-      collectStorageIdPathKinds(
-        child.fieldType,
-        prefix.length === 0
-          ? encodeStorageIdPathField(field)
-          : `${prefix}.${encodeStorageIdPathField(field)}`,
-        paths,
-      );
-    }
-    return;
-  }
-  if (validator.type === "union") {
-    const unionPaths = new Map<string, Set<StorageIdPathKind>>();
-    for (const member of validator.value) {
-      mergeStorageIdPathKinds(unionPaths, storageIdPathKindsForValidator(member, prefix));
-    }
-    for (const [path, kinds] of unionPaths) {
-      if (kinds.has("storage") && kinds.has("string")) {
-        throw new Error(
-          `storage id path ${path} is ambiguous: a union branch can store an ordinary string at the same path`,
+  paths = new Map<string, Set<"storage" | "string">>(),
+): Map<string, Set<"storage" | "string">> {
+  const add = (kind: "storage" | "string") => {
+    if (prefix.length > 0) paths.set(prefix, (paths.get(prefix) ?? new Set()).add(kind));
+  };
+  switch (validator.type) {
+    case "id":
+      add(validator.tableName === "_storage" ? "storage" : "string");
+      break;
+    case "string":
+    case "any":
+      add("string");
+      break;
+    case "literal":
+      if (typeof validator.value === "string") add("string");
+      break;
+    case "array":
+      storageIdPathKinds(validator.value, `${prefix}[]`, paths);
+      break;
+    case "record":
+      storageIdPathKinds(validator.values.fieldType, `${prefix}{}`, paths);
+      break;
+    case "object":
+      for (const [field, child] of Object.entries(validator.value)) {
+        const escaped = field.replace(/[.\\[\]{}]/g, (char) => `\\${char}`);
+        storageIdPathKinds(
+          child.fieldType,
+          prefix.length === 0 ? escaped : `${prefix}.${escaped}`,
+          paths,
         );
       }
+      break;
+    case "union": {
+      const branches = new Map<string, Set<"storage" | "string">>();
+      for (const member of validator.value) storageIdPathKinds(member, prefix, branches);
+      for (const [path, kinds] of branches) {
+        if (kinds.has("storage") && kinds.has("string")) {
+          throw new Error(
+            `storage id path ${path} is ambiguous: a union branch can store an ordinary string at the same path`,
+          );
+        }
+        for (const kind of kinds) paths.set(path, (paths.get(path) ?? new Set()).add(kind));
+      }
     }
-    mergeStorageIdPathKinds(paths, unionPaths);
   }
-}
-
-function mergeStorageIdPathKinds(
-  target: Map<string, Set<StorageIdPathKind>>,
-  source: Map<string, Set<StorageIdPathKind>>,
-): void {
-  for (const [path, kinds] of source) {
-    for (const kind of kinds) addStorageIdPathKind(target, path, kind);
-  }
-}
-
-function addStorageIdPathKind(
-  paths: Map<string, Set<StorageIdPathKind>>,
-  path: string,
-  kind: StorageIdPathKind,
-): void {
-  const existing = paths.get(path);
-  if (existing === undefined) {
-    paths.set(path, new Set([kind]));
-    return;
-  }
-  existing.add(kind);
-}
-
-function encodeStorageIdPathField(field: string): string {
-  return field.replace(/[.\\[\]{}]/g, (char) => `\\${char}`);
+  return paths;
 }
 
 function mergeFieldsForValidator(
@@ -1148,7 +964,7 @@ function assertNoStorageId(field: string, merge: EmbeddedMergeMeta): void {
   const declared =
     merge.kind === "doc" ? merge.projection : merge.kind === "set" ? merge.member : undefined;
   if (declared === undefined) return;
-  const [path] = storageIdPathsForValidator(declared, field);
+  const [path] = storageIdPaths(declared, field);
   if (path !== undefined) {
     throw new Error(
       `Collaborative field ${field} declares a storage id at ${path}: a file referenced only from ` +

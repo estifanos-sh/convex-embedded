@@ -55,7 +55,7 @@ export type LocalFunction<
   readonly kind: Kind;
   readonly placement: "local";
   readonly visibility: Visibility;
-  readonly [localFunction]: [Args, Returns];
+  readonly [localFunction]?: [Args, Returns];
 };
 
 /** Any public local query, as a constraint. */
@@ -133,12 +133,3 @@ export type LocalBuilder<
   ArgsArrayToObject<OneOrZeroArgs>,
   Kind extends "action" ? Awaited<ReturnValue> : ReturnValue
 >;
-
-/** Device-only function builders bound to an application data model. @typeParam DataModel Application data model. */
-export type LocalBuilders<DataModel extends GenericDataModel> = {
-  query: LocalBuilder<"query", DataModel, "public">;
-  mutation: LocalBuilder<"mutation", DataModel, "public">;
-  internalQuery: LocalBuilder<"query", DataModel, "internal">;
-  internalMutation: LocalBuilder<"mutation", DataModel, "internal">;
-  internalAction: LocalBuilder<"action", DataModel, "internal">;
-};

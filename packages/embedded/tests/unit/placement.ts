@@ -4,17 +4,14 @@ import { v } from "convex/values";
 import { describe, expect, expectTypeOf, test } from "vitest";
 
 import {
-  analyzeEmbeddedSchema,
   defineEmbeddedSchema,
-  type DeviceModel,
   type DeviceDataModel,
   localTable,
   type ReplicatedDataModel,
   replicatedTable,
   type ServerDataModel,
-  type ServerModel,
-  type WireModel,
 } from "../../src/schema/define";
+import { embedded } from "../testkit/schema";
 import { e } from "../../src/schema/values";
 import { validateJson } from "../../src/runtime/validate";
 import { branded } from "../testkit/id";
@@ -39,7 +36,7 @@ describe("embedded schema placement", () => {
     const structural = defineEmbeddedSchema({
       docs: replicatedTable({ body: e.doc(v.record(v.string(), v.any())) }),
     });
-    expect(analyzeEmbeddedSchema(structural).storeSchema.tables[0]?.mergeFields).toEqual([
+    expect(embedded(structural).analysis.storeSchema.tables[0]?.mergeFields).toEqual([
       {
         field: "body",
         kind: "doc",
@@ -64,9 +61,8 @@ describe("embedded schema placement", () => {
       v.object({ nested: v.object({ inner: v.string() }) }),
     ];
     const convert = (projection: GenericValidator) => () =>
-      analyzeEmbeddedSchema(
-        defineEmbeddedSchema({ docs: replicatedTable({ body: e.doc(projection) }) }),
-      );
+      embedded(defineEmbeddedSchema({ docs: replicatedTable({ body: e.doc(projection) }) }))
+        .analysis;
     // The schema zone cannot import the runtime validator, so the guard reimplements its question.
     // Both readings of every projection must agree or a row passes declaration and fails its read.
     for (const projection of admits) {
@@ -86,25 +82,25 @@ describe("embedded schema placement", () => {
     // still points at. Refusal at declaration is the only place this is catchable.
     const refuses: Record<string, () => unknown> = {
       "doc projection": () =>
-        analyzeEmbeddedSchema(
+        embedded(
           defineEmbeddedSchema({
             docs: replicatedTable({
               body: e.doc(v.object({ image: v.optional(v.id("_storage")) })),
             }),
           }),
-        ),
+        ).analysis,
       "doc projection nested under a key": () =>
-        analyzeEmbeddedSchema(
+        embedded(
           defineEmbeddedSchema({
             docs: replicatedTable({
               body: e.doc(v.object({ cover: v.optional(v.object({ file: v.id("_storage") })) })),
             }),
           }),
-        ),
+        ).analysis,
       "set member": () =>
-        analyzeEmbeddedSchema(
+        embedded(
           defineEmbeddedSchema({ docs: replicatedTable({ attachments: e.set(v.id("_storage")) }) }),
-        ),
+        ).analysis,
     };
     for (const [name, declare] of Object.entries(refuses)) {
       expect(declare, name).toThrow(/declares a storage id at/);
@@ -112,14 +108,14 @@ describe("embedded schema placement", () => {
 
     // The supported route is the same id in a plain replicated field, and it must still be counted —
     // otherwise this guard would be refusing the only shape that works.
-    const supported = analyzeEmbeddedSchema(
+    const supported = embedded(
       defineEmbeddedSchema({
         docs: replicatedTable({
           body: e.doc(v.record(v.string(), v.any())),
           image: v.id("_storage"),
         }),
       }),
-    );
+    ).analysis;
     expect(supported.storageIdPaths).toEqual({ docs: ["image"] });
   });
 
@@ -133,7 +129,7 @@ describe("embedded schema placement", () => {
   });
 
   test("projects the local store and preserves placement validators", () => {
-    const analysis = analyzeEmbeddedSchema(schema);
+    const analysis = embedded(schema).analysis;
     expect(analysis.placements).toMatchObject({
       localTables: ["preferences"],
       remoteTables: ["receipts"],
@@ -175,22 +171,14 @@ describe("embedded schema placement", () => {
   });
 
   test("derives distinct server, wire, and device document types", () => {
-    type ServerDocument = ServerModel<typeof schema>["documents"];
-    type WireDocument = WireModel<typeof schema>["documents"];
-    type DeviceDocument = DeviceModel<typeof schema>["documents"];
     type ServerDataDocument = ServerDataModel<typeof schema>["documents"]["document"];
     type ReplicatedDataDocument = ReplicatedDataModel<typeof schema>["documents"]["document"];
     type DeviceDataDocument = DeviceDataModel<typeof schema>["documents"]["document"];
     type ReplicatedIndexes = ReplicatedDataModel<typeof schema>["documents"]["indexes"];
     type DeviceIndexes = DeviceDataModel<typeof schema>["documents"]["indexes"];
 
-    expectTypeOf<ServerDocument["secret"]>().toEqualTypeOf<string>();
-    expectTypeOf<keyof ServerDocument>().not.toEqualTypeOf<"body">();
-    expectTypeOf<keyof ServerDocument>().not.toEqualTypeOf<"expanded">();
-    expectTypeOf<keyof WireDocument>().not.toEqualTypeOf<"body">();
-    expectTypeOf<keyof WireDocument>().not.toEqualTypeOf<"secret">();
-    expectTypeOf<DeviceDocument["body"]>().toEqualTypeOf<string>();
-    expectTypeOf<DeviceDocument["expanded"]>().toEqualTypeOf<boolean | undefined>();
+    expectTypeOf<keyof ServerDataDocument>().not.toEqualTypeOf<"expanded">();
+    expectTypeOf<DeviceDataDocument["body"]>().toEqualTypeOf<string>();
     expectTypeOf<ServerDataDocument["secret"]>().toEqualTypeOf<string>();
     expectTypeOf<keyof ServerDataDocument>().not.toEqualTypeOf<"body">();
     expectTypeOf<ReplicatedDataDocument["body"]>().toEqualTypeOf<string>();
@@ -201,7 +189,7 @@ describe("embedded schema placement", () => {
     >();
     expectTypeOf<keyof DeviceIndexes>().toEqualTypeOf<"by_creation_time" | "by_id" | "by_title">();
 
-    const deviceWithoutOverlay: DeviceDocument = {
+    const deviceWithoutOverlay: DeviceDataDocument = {
       _creationTime: 1,
       _id: branded("documents", "documents:1"),
       body: "",
@@ -217,13 +205,11 @@ describe("embedded schema placement", () => {
         title: e.text().asOptional(),
       }),
     });
-    type ServerDocument = ServerModel<typeof optionalSchema>["docs"];
-    type WireDocument = WireModel<typeof optionalSchema>["docs"];
+    type ServerDocument = ServerDataModel<typeof optionalSchema>["docs"]["document"];
 
     expectTypeOf<ServerDocument["secret"]>().toEqualTypeOf<string | undefined>();
     expectTypeOf<keyof ServerDocument>().not.toEqualTypeOf<"title">();
-    expectTypeOf<keyof WireDocument>().not.toEqualTypeOf<"title">();
-    expect(analyzeEmbeddedSchema(optionalSchema).placements.fields.docs).toEqual({
+    expect(embedded(optionalSchema).analysis.placements.fields.docs).toEqual({
       merge: ["title"],
       local: [],
       remote: ["secret"],
@@ -249,7 +235,7 @@ describe("embedded schema placement", () => {
     });
 
     const hashes = [replicated, remote, local].map(
-      (value) => analyzeEmbeddedSchema(value).storeSchema.hash,
+      (value) => embedded(value).analysis.storeSchema.hash,
     );
     expect(new Set(hashes)).toHaveLength(3);
   });
@@ -265,7 +251,7 @@ describe("embedded schema placement", () => {
         .vectorIndex("vector_embedding", { vectorField: "embedding", dimensions: 3 }),
     });
 
-    const analysis = analyzeEmbeddedSchema(hostedIndexes);
+    const analysis = embedded(hostedIndexes).analysis;
     type ReplicatedSearchIndexes = ReplicatedDataModel<
       typeof hostedIndexes
     >["docs"]["searchIndexes"];

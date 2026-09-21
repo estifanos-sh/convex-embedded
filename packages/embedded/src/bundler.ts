@@ -13,5 +13,4 @@ export {
 export type { EmbeddedGeneratedIdentity } from "./bundler/generated";
 export type { FunctionPlacement } from "./bundler/graph";
 export { Project, type EmbeddedGeneratedSchema, type ProjectInput } from "./bundler/project";
-export { analyzeEmbeddedSchema } from "./schema/define";
 export type { EmbeddedSchemaAnalysis } from "./schema/define";

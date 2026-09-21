@@ -8,7 +8,8 @@ import { Bundle } from "../../src/bundler/bundle";
 import { Project } from "../../src/bundler/project";
 import { Virtual, VIRTUAL_MODULE_ID } from "../../src/bundler/virtual";
 import { withConvexEmbedded } from "../../src/bundler/metro";
-import { analyzeEmbeddedSchema, defineEmbeddedSchema } from "../../src/schema/define";
+import { defineEmbeddedSchema } from "../../src/schema/define";
+import { embedded } from "../testkit/schema";
 import { writeEmbeddedEntrypoint, writeFixtureFile as file } from "../testkit/files";
 
 const fixtureSchema = defineEmbeddedSchema({});
@@ -248,7 +249,7 @@ async function withFixture(
 
 async function generateFixture(root: string): Promise<void> {
   const bundle = await Bundle.open(
-    new Project({ analysis: analyzeEmbeddedSchema(fixtureSchema), root }),
+    new Project({ analysis: embedded(fixtureSchema).analysis, root }),
   );
   await bundle.generated.write();
 }

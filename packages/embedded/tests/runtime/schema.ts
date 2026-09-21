@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 
-import { analyzeEmbeddedSchema, projectWireDoc } from "../../src/schema/define";
+import { projectWireDoc } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { embedded } from "../testkit/schema";
 
@@ -201,7 +201,7 @@ describe("Convex schema storage conversion", () => {
       }),
     });
 
-    const analysis = analyzeEmbeddedSchema(schema);
+    const analysis = embedded(schema).analysis;
     expect(analysis.storeSchema.tables[0]).toMatchObject({
       mergeFields: [
         { field: "body", kind: "text" },
@@ -272,7 +272,7 @@ describe("Convex schema storage conversion", () => {
       }),
     });
 
-    expect(analyzeEmbeddedSchema(schema).storageIdPaths).toEqual({
+    expect(embedded(schema).analysis.storageIdPaths).toEqual({
       docs: ["attachment", "cover.image", "gallery[].image", "metadata{}", "variant.value"],
     });
   });
@@ -287,9 +287,7 @@ describe("Convex schema storage conversion", () => {
       }),
     });
 
-    expect(() => analyzeEmbeddedSchema(schema)).toThrow(
-      "storage id path variant.value is ambiguous",
-    );
+    expect(() => embedded(schema).analysis).toThrow("storage id path variant.value is ambiguous");
   });
 
   test("escapes literal storage id field path separators and collection markers", () => {
@@ -304,7 +302,7 @@ describe("Convex schema storage conversion", () => {
       ),
     });
 
-    expect(analyzeEmbeddedSchema(schema).storageIdPaths).toEqual({
+    expect(embedded(schema).analysis.storageIdPaths).toEqual({
       docs: ["a\\.b", "literal\\[\\]", "literal\\{\\}", "nested.file\\.name"],
     });
   });
@@ -318,7 +316,7 @@ describe("Convex schema storage conversion", () => {
       }).index("by_slug", ["slug"]),
     });
 
-    expect(analyzeEmbeddedSchema(schema)).toMatchObject({
+    expect(embedded(schema).analysis).toMatchObject({
       storageIdPaths: { docs: ["file"] },
       storeSchema: {
         tables: [
