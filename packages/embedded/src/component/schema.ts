@@ -150,15 +150,7 @@ export default defineSchema({
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
     .index("by_createdat", ["createdAt"])
     .index("by_table_and_rowid_and_createdat", ["table", "rowId", "createdAt"])
-    .index("by_table_and_createdat", ["table", "createdAt"])
-    .index("by_table_and_status_and_createdat", ["table", "status", "createdAt"])
-    .index("by_table_and_origin_and_createdat", ["table", "origin", "createdAt"])
-    .index("by_table_and_status_and_origin_and_createdat", [
-      "table",
-      "status",
-      "origin",
-      "createdAt",
-    ]),
+    .index("by_table_and_createdat", ["table", "createdAt"]),
 
   snapshots: defineTable({
     revId: v.string(),

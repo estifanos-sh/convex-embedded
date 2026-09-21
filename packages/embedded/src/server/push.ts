@@ -19,7 +19,7 @@ import {
   assertWireAfterImages,
   boundedRejectionReason,
   convexErrorData,
-  embeddedFailure,
+  replayFailureOf,
   identityAttribute,
   replayHashes,
   replayRequestValidator,
@@ -119,7 +119,7 @@ export class Push {
       if (duplicate !== null) {
         return withCarriedEffectRows(replay.merge, await this.refreshed(ctx, duplicate));
       }
-      const failure = embeddedFailure(error) ?? {
+      const failure = replayFailureOf(error, true) ?? {
         code: "EMBEDDED_REJECTED" as const,
         targets: [],
         reason: error instanceof Error ? error.message : String(error),

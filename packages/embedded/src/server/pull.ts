@@ -14,6 +14,7 @@ import {
   selectWireContractId,
 } from "../contract/wire";
 import { canonicalJson, hashValue } from "../lib/hash";
+import { Pointer } from "../lib/pointer";
 import { record } from "../lib/record";
 import { fieldValue } from "../schema/field";
 import type { Embedded } from "./define";
@@ -200,24 +201,14 @@ function cursorBoundaryMatches(
   });
 }
 
-function paginationArgs(args: unknown, path: string, cursor: string | null) {
-  const value = structuredClone(args);
-  const segments = jsonPointerSegments(path);
-  if (segments.at(-1) !== "cursor") {
+/** The query's arguments with the pagination options at `path` asking for one row past `cursor`. */
+function paginationArgs(args: unknown, path: string, cursor: string | null): unknown {
+  if (!path.startsWith("/") || !path.endsWith("/cursor")) {
     throw new Error("Embedded cursor resolution path must address pagination cursor.");
   }
-  let parent: unknown = value;
-  for (const segment of segments.slice(0, -1)) {
-    if (parent === null || typeof parent !== "object") {
-      throw new Error("Embedded cursor resolution path is missing.");
-    }
-    parent = Array.isArray(parent) ? parent[Number(segment)] : record(parent)?.[segment];
-  }
-  const pagination = record(parent);
-  if (pagination === undefined) {
-    throw new Error("Embedded cursor resolution target is not pagination options.");
-  }
-  if (typeof pagination.numItems !== "number") {
+  const value = structuredClone(args);
+  const pagination = record(Pointer.read(value, path.slice(0, -"/cursor".length)));
+  if (typeof pagination?.numItems !== "number") {
     throw new Error("Embedded cursor resolution requires standard pagination options.");
   }
   pagination.cursor = cursor;
@@ -247,12 +238,4 @@ function paginationResult(result: unknown): {
     throw new Error("Embedded cursor target changed the standard pagination result.");
   }
   return { row, continueCursor, isDone };
-}
-
-function jsonPointerSegments(pointer: string): string[] {
-  if (!pointer.startsWith("/")) throw new Error("Invalid Embedded JSON pointer.");
-  return pointer
-    .split("/")
-    .slice(1)
-    .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
 }

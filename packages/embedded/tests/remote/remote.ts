@@ -859,7 +859,7 @@ describe("current real Convex vertical slice", () => {
         field: "title",
       });
       expect(field).toMatchObject({ epoch: expect.any(Number) });
-      expect(field?.compaction).toMatchObject({ state: "complete" });
+      expect(field?.checkpointBytes).toBeGreaterThan(0);
 
       await first.mutation(api.documents.write, {
         id: local._id,
@@ -1006,7 +1006,7 @@ describe("current real Convex vertical slice", () => {
         field: "title",
       });
       expect(field?.epoch).toBeGreaterThanOrEqual(0);
-      expect(field?.compaction).toMatchObject({ state: "complete" });
+      expect(field?.checkpointBytes).toBeGreaterThan(0);
     } finally {
       stop();
       await client.close();

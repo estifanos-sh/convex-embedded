@@ -302,45 +302,20 @@ export class Revisions<Ctx extends QueryCtx = QueryCtx> {
     const { table, rowId, status, origin, createdBefore } = where;
     const before = (range: IndexRange & { lt(field: "createdAt", value: number): IndexRange }) =>
       createdBefore === undefined ? range : range.lt("createdAt", createdBefore);
-    // A row holds few revisions, so its list filters them, as does one across every table; a
-    // table's are read by their index.
-    const matches = async (row: Revision) =>
-      (status === undefined || row.status === status) &&
-      (origin === undefined || row.origin === origin);
-    if (table === undefined) {
-      return revisions
-        .withIndex("by_createdat", (q) => before(q))
-        .order("desc")
-        .filterWith(matches);
-    }
-    if (rowId !== undefined) {
-      return revisions
-        .withIndex("by_table_and_rowid_and_createdat", (q) =>
-          before(q.eq("table", table).eq("rowId", rowId)),
-        )
-        .order("desc")
-        .filterWith(matches);
-    }
-    if (status !== undefined && origin !== undefined)
-      return revisions
-        .withIndex("by_table_and_status_and_origin_and_createdat", (q) =>
-          before(q.eq("table", table).eq("status", status).eq("origin", origin)),
-        )
-        .order("desc");
-    if (status !== undefined)
-      return revisions
-        .withIndex("by_table_and_status_and_createdat", (q) =>
-          before(q.eq("table", table).eq("status", status)),
-        )
-        .order("desc");
-    if (origin !== undefined)
-      return revisions
-        .withIndex("by_table_and_origin_and_createdat", (q) =>
-          before(q.eq("table", table).eq("origin", origin)),
-        )
-        .order("desc");
-    return revisions
-      .withIndex("by_table_and_createdat", (q) => before(q.eq("table", table)))
-      .order("desc");
+    const ranged =
+      table === undefined
+        ? revisions.withIndex("by_createdat", (q) => before(q))
+        : rowId === undefined
+          ? revisions.withIndex("by_table_and_createdat", (q) => before(q.eq("table", table)))
+          : revisions.withIndex("by_table_and_rowid_and_createdat", (q) =>
+              before(q.eq("table", table).eq("rowId", rowId)),
+            );
+    return ranged
+      .order("desc")
+      .filterWith(
+        async (row) =>
+          (status === undefined || row.status === status) &&
+          (origin === undefined || row.origin === origin),
+      );
   }
 }

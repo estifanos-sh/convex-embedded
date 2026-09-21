@@ -266,7 +266,7 @@ describe("production pull contract", () => {
         rowId: document._id,
         field: "title",
       });
-      expect(compactedField?.compaction).toMatchObject({ state: "complete" });
+      expect(compactedField?.checkpointBytes).toBeGreaterThan(0);
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
@@ -341,14 +341,10 @@ describe("production pull contract", () => {
       );
       const field = await waitUntil(
         () => hosted.query(api.merge.get, { rowId: document._id, field: "title" }),
-        (value) =>
-          value?.compaction?.state === "complete" && value.compaction.bytes > BLOB_CHUNK_BYTES,
+        (value) => (value?.checkpointBytes ?? 0) > BLOB_CHUNK_BYTES,
         "multi-chunk checkpoint",
       );
-      if (field?.compaction?.state !== "complete") {
-        throw new Error("Large checkpoint compaction did not complete.");
-      }
-      expect(field.compaction.bytes).toBeGreaterThan(BLOB_CHUNK_BYTES);
+      expect(field?.checkpointBytes ?? 0).toBeGreaterThan(BLOB_CHUNK_BYTES);
 
       second = new ConvexEmbeddedClient({
         modules: { documents },

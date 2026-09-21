@@ -19,6 +19,7 @@ import { pull as componentPull } from "../../src/component/protocol";
 import { completeQueryRows } from "../../src/server/query";
 import { EMBEDDED_PROTOCOL_MISMATCH, CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import { WIRE_SURFACE } from "../../src/contract/generated";
+import { MAX_MATERIALIZE_ROWS } from "../../src/component/server";
 import { seedEntropy } from "../../src/lib/entropy";
 import {
   assertIntentField,
@@ -2632,6 +2633,84 @@ describe("server surface", () => {
         disclosedFields: ["title"],
       },
     ]);
+  });
+
+  test("a page wider than the component's materialize bound is materialized in bounded reads", async () => {
+    const embedded = defineEmbedded({ component, schema });
+    const width = MAX_MATERIALIZE_ROWS + 1;
+    const documents = Array.from({ length: width }, (_unused, index) => ({
+      _id: `documents:${index}`,
+      _creationTime: index,
+      owner: "o",
+      title: `T${index}`,
+      body: "",
+    }));
+    const page = embedded.replicated.query({
+      args: {},
+      returns: v.any(),
+      handler: async (ctx) =>
+        (await ctx.db.query("documents").collect()).map((document) => document.title),
+    });
+    const reads: number[] = [];
+    const result = await fn.invoke(
+      page,
+      {
+        db: { query: () => ({ collect: async () => documents }), normalizeId: () => null },
+        meta: {
+          getFunctionMetadata: async () => ({ name: "documents:page", visibility: "public" }),
+        },
+        runQuery: async (reference: unknown, args: unknown) => {
+          if (reference !== component.protocol.materialize) throw new Error("Unexpected query.");
+          const rows = listed(at(args, "rows"));
+          reads.push(rows.length);
+          return materializeOverlays(
+            (id) => documents.find((document) => document._id === id),
+            args,
+          );
+        },
+      },
+      { embeddedTransport: { kind: "capture", installation, stack: [], topLevel: true } },
+    );
+    expect(at(result, "result")).toHaveLength(width);
+    expect(reads.reduce((total, count) => total + count, 0)).toBe(width);
+    expect(Math.max(...reads)).toBeLessThanOrEqual(MAX_MATERIALIZE_ROWS);
+  });
+
+  test("a search index is hosted-only: a replicated query cannot reach it", async () => {
+    const searched = defineEmbeddedSchema({
+      documents: replicatedTable({ title: v.string(), body: e.text() }).searchIndex(
+        "search_title",
+        { searchField: "title" },
+      ),
+    });
+    expect(searched.placements.indexes.documents?.remote).toEqual(["search_title"]);
+    const embedded = defineEmbedded({ component, schema: searched });
+    const search = embedded.replicated.query({
+      args: {},
+      handler: async (ctx) =>
+        await ctx.db
+          .query("documents")
+          .withSearchIndex(forged<never>("search_title"), (q) => forged(q))
+          .first(),
+    });
+    await expect(
+      fn.invoke(
+        search,
+        {
+          db: {
+            query: () => ({
+              withSearchIndex: () => {
+                throw new Error("search index reached the real database");
+              },
+            }),
+          },
+          meta: {
+            getFunctionMetadata: async () => ({ name: "documents:search", visibility: "public" }),
+          },
+        },
+        {},
+      ),
+    ).rejects.toThrow(/remote index documents\.search_title/);
   });
 
   test("rejects unqualified reads of remote tables from replicated queries", async () => {

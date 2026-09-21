@@ -287,8 +287,12 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
       }
       const exported = exportDefinition<ExportedTableDefinition>(table);
       const indexes: EmbeddedIndexPlacements = { local: [], remote: [], replicated: [] };
+      // The device store evaluates plain indexes over replicated fields; every other index kind,
+      // and any index reading a remote field, is the deployment's alone.
       for (const index of exportedIndexes(exported)) {
-        const remote = index.paths.some((path) => fields.remote.includes(root(path)));
+        const remote =
+          index.kind !== "database" ||
+          index.paths.some((path) => fields.remote.includes(root(path)));
         indexes[placement === "replicated" ? (remote ? "remote" : "replicated") : placement].push(
           index.name,
         );

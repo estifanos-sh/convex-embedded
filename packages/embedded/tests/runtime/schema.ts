@@ -3,7 +3,7 @@ import { v } from "convex/values";
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 
-import { projectWireDoc } from "../../src/schema/define";
+import { defineEmbeddedSchema, localTable, projectWireDoc } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { embedded } from "../testkit/schema";
 
@@ -52,17 +52,24 @@ describe("Convex schema storage conversion", () => {
     });
   });
 
-  test("rejects unsupported Convex index kinds explicitly", () => {
+  test("keeps a search index hosted-only and refuses one on a device table", () => {
     const schema = defineSchema({
       articles: defineTable({
         body: v.string(),
         category: v.string(),
       }).searchIndex("by_body", { searchField: "body", filterFields: ["category"] }),
     });
-
-    expect(() => embedded(schema).store).toThrow(
-      "embedded storage does not support search indexes on articles",
-    );
+    const analysis = embedded(schema).analysis;
+    expect(analysis.placements.indexes.articles?.remote).toEqual(["by_body"]);
+    expect(analysis.storeSchema.tables[0]?.indexes.map((index) => index.name)).toEqual([
+      "by_id",
+      "by_creation_time",
+    ]);
+    expect(() =>
+      defineEmbeddedSchema({
+        articles: localTable({ body: v.string() }).searchIndex("by_body", { searchField: "body" }),
+      }),
+    ).toThrow("embedded storage does not support search indexes on articles");
   });
 
   test("rejects user indexes with reserved system names", () => {

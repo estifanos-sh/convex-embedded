@@ -420,7 +420,7 @@ describe("merge maintenance", () => {
       kind: "doc",
       epoch: 2,
       detached: false,
-      compaction: { state: "complete", bytes: 128 },
+      checkpointBytes: 128,
     });
   });
 
@@ -1120,7 +1120,7 @@ describe("merge maintenance", () => {
       kind: "doc",
       epoch: 2,
       detached: false,
-      compaction: { state: "complete", bytes: 128 },
+      checkpointBytes: 128,
     });
     expect(state.payloads).toEqual([
       { _id: "payload:2", fieldId: "field:1", epoch: 2 },

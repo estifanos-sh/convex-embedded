@@ -18,7 +18,8 @@ export const mergeValueValidator = v.object({
   kind: mergeKindValidator,
   epoch: v.number(),
   detached: v.boolean(),
-  compaction: v.optional(v.object({ state: v.literal("complete"), bytes: v.number() })),
+  /** The size of the folded checkpoint the field stands on, once it has one. */
+  checkpointBytes: v.optional(v.number()),
 });
 
 /** One authoritative row as a pull, a commit, and a settlement all carry it. */

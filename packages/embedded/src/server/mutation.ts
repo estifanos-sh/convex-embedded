@@ -8,7 +8,6 @@ import type {
   RegisteredMutation,
 } from "convex/server";
 
-import { ReplicaId } from "../component/ledger";
 import { settlementValidator } from "../component/model";
 import { canonicalResult } from "../contract/result";
 import { currentRuntime } from "../contract/wire";
@@ -25,8 +24,7 @@ import {
   REPLAY_FIELD,
   assertExpectedInserts,
   assertWireAfterImages,
-  componentFailure,
-  embeddedFailure,
+  replayFailureOf,
   identityAttribute,
   replayFailure,
   replayHashes,
@@ -116,9 +114,6 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
         }
         return result;
       }
-      if (ReplicaId.decode(replay.replicaId) === undefined) {
-        throw new Error("Replica ID must be a nonzero lowercase 32-hex value.");
-      }
       assertReplicated(manifest, functionName, "mutation");
       assertWireAfterImages(replay.afterImages, placements);
       const runtime = currentRuntime(replay.runtime);
@@ -177,7 +172,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           handler(appCtx, authoredArgs),
         );
       } catch (error) {
-        if (embeddedFailure(error) !== null) throw error;
+        if (replayFailureOf(error, true) !== null) throw error;
         throw replayFailure(
           "EMBEDDED_REJECTED",
           [],
@@ -260,7 +255,7 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           },
         })
         .catch(async (error: unknown) => {
-          const failure = componentFailure(error);
+          const failure = replayFailureOf(error, false);
           if (!failure) throw error;
           throw replayFailure(failure.code, failure.targets, failure.reason);
         });

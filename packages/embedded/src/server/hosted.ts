@@ -52,6 +52,7 @@ export class ProjectedQuery implements HostedQuery {
   withSearchIndex(
     ...args: Parameters<HostedQuery["withSearchIndex"]>
   ): OrderedQuery<GenericTableInfo> {
+    assertReplicatedIndex(this.capture.placements, this.table, args[0]);
     return this.next(this.inner.withSearchIndex(...args));
   }
 

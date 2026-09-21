@@ -220,6 +220,30 @@ describe("embedded schema placement", () => {
     });
   });
 
+  test("a search index over replicated fields stays hosted-only beside a collaborative field", () => {
+    const searched = defineEmbeddedSchema({
+      docs: replicatedTable({ title: v.string(), body: e.text() }).searchIndex("search_title", {
+        searchField: "title",
+      }),
+    });
+    expect(searched.placements.indexes.docs).toEqual({
+      local: [],
+      remote: ["search_title"],
+      replicated: [],
+    });
+    expect(searched.store.tables[0]?.indexes.map((index) => index.name)).toEqual([
+      "by_id",
+      "by_creation_time",
+    ]);
+    expect(() =>
+      defineEmbeddedSchema({
+        docs: replicatedTable({ title: v.string(), body: e.text() }).searchIndex("search_body", {
+          searchField: "body",
+        }),
+      }),
+    ).toThrow("index an explicit derived field instead");
+  });
+
   test("rejects indexes over collaborative values", () => {
     expect(() =>
       defineEmbeddedSchema({

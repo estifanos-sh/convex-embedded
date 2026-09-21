@@ -204,22 +204,13 @@ export function replayFailure(
   });
 }
 
-export function embeddedFailure(error: unknown): ReplayFailure | null {
+/**
+ * The replay failure a `ConvexError` carries, or `null`. `framed` accepts only the replicated
+ * mutation's own refusal; an application handler that throws a failure code is a plain rejection.
+ */
+export function replayFailureOf(error: unknown, framed: boolean): ReplayFailure | null {
   const data = convexErrorData(error);
-  if (data?.kind !== "embeddedReplayFailure") return null;
-  return replayFailureData(data);
-}
-
-export function componentFailure(error: unknown): ReplayFailure | null {
-  const data = convexErrorData(error);
-  return data === null ? null : replayFailureData(data);
-}
-
-export function convexErrorData(error: unknown): Record<string, unknown> | null {
-  return error instanceof ConvexError ? (record(error.data) ?? null) : null;
-}
-
-function replayFailureData(data: Record<string, unknown>): ReplayFailure | null {
+  if (data === null || (framed && data.kind !== "embeddedReplayFailure")) return null;
   const code = REPLAY_FAILURE_CODES.find((known) => known === data.code);
   if (code === undefined) return null;
   const targets = Array.isArray(data.targets)
@@ -229,6 +220,10 @@ function replayFailureData(data: Record<string, unknown>): ReplayFailure | null 
       })
     : [];
   return { code, targets, ...(typeof data.reason === "string" ? { reason: data.reason } : {}) };
+}
+
+export function convexErrorData(error: unknown): Record<string, unknown> | null {
+  return error instanceof ConvexError ? (record(error.data) ?? null) : null;
 }
 
 /** A wire settlement, or `undefined` for anything else; both hosted paths return it bare. */

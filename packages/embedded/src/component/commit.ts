@@ -220,9 +220,8 @@ export class Commit {
   }
 
   /**
-   * A replay of an applied mutation answers with the settlement it already has. Its merge rows
-   * are the stored hosted rows: the retry ran the handler again and bound its effects to rows
-   * this refusal rolls back, so the push re-addresses the effects by id to what the replay carried.
+   * A replay of an applied mutation answers with the settlement it already has; the replicated
+   * mutation re-addresses its effects to the rows the replay names.
    */
   #duplicate(settlement: Settlement): never {
     throw new ConvexError({

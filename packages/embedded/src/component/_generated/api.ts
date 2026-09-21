@@ -12,7 +12,6 @@ import type * as blob from "../blob.js";
 import type * as commit from "../commit.js";
 import type * as crons from "../crons.js";
 import type * as file from "../file.js";
-import type * as fold from "../fold.js";
 import type * as ledger from "../ledger.js";
 import type * as local from "../local.js";
 import type * as materialize from "../materialize.js";
@@ -40,7 +39,6 @@ const fullApi: ApiFromModules<{
   commit: typeof commit;
   crons: typeof crons;
   file: typeof file;
-  fold: typeof fold;
   ledger: typeof ledger;
   local: typeof local;
   materialize: typeof materialize;

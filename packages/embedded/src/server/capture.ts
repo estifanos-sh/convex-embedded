@@ -8,6 +8,7 @@ import type {
   GenericQueryCtx,
 } from "convex/server";
 
+import { MAX_MATERIALIZE_FIELDS, MAX_MATERIALIZE_ROWS } from "../component/server";
 import { canonicalJson, hashDocument, hashValue } from "../lib/hash";
 import { record } from "../lib/record";
 import { assertReplicatedTable, projectWireDoc } from "../schema/define";
@@ -196,12 +197,22 @@ export class Capture implements HostedWriter {
         ? [{ table, rowId: row._id, fields }]
         : [],
     );
-    if (fields.length > 0 && missing.length > 0) {
+    // The component materializes a bounded number of rows and fields per read; a wider page is
+    // read in as many bounded batches as it takes.
+    const batch = Math.max(
+      1,
+      Math.min(
+        MAX_MATERIALIZE_ROWS,
+        Math.floor(MAX_MATERIALIZE_FIELDS / Math.max(1, fields.length)),
+      ),
+    );
+    for (let start = 0; fields.length > 0 && start < missing.length; start += batch) {
+      const rows = missing.slice(start, start + batch);
       const hydrated = await this.ctx.runQuery(this.installation.component.protocol.materialize, {
-        rows: missing,
+        rows,
       });
       const byId = new Map(hydrated.map((overlay) => [overlay.rowId, overlay.values]));
-      for (const { rowId } of missing) {
+      for (const { rowId } of rows) {
         this.overlays.set(
           memberKey(table, rowId),
           fillMergeValues(required, byId.get(rowId) ?? {}),

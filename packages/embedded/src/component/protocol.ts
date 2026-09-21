@@ -4,7 +4,6 @@ import { bytesHash } from "../lib/hash";
 import { internal } from "./_generated/api";
 import { Blobs } from "./blob";
 import { Commit } from "./commit";
-import { Fold } from "./fold";
 import { Ledger } from "./ledger";
 import { Materialize } from "./materialize";
 import { Fields } from "./merge/field";
@@ -139,7 +138,7 @@ export const foldRead = internalQuery({
       supersedes: v.union(v.id("checkpoints"), v.null()),
     }),
   ),
-  handler: (ctx, args) => new Fold(ctx).read(args.fieldId, args.epoch),
+  handler: (ctx, args) => new Fields(ctx).foldRead(args.fieldId, args.epoch),
 });
 
 export const foldWrite = internalMutation({
@@ -153,7 +152,7 @@ export const foldWrite = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, args) => {
-    await new Fold(ctx).write(args);
+    await new Fields(ctx).foldWrite(args);
     return null;
   },
 });

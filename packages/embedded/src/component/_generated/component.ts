@@ -64,7 +64,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       "internal",
       { field: string; rowId: string; table: string },
       {
-        compaction?: { bytes: number; state: "complete" };
+        checkpointBytes?: number;
         detached: boolean;
         epoch: number;
         field: string;
@@ -92,7 +92,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         continueCursor: string;
         isDone: boolean;
         page: Array<{
-          compaction?: { bytes: number; state: "complete" };
+          checkpointBytes?: number;
           detached: boolean;
           epoch: number;
           field: string;
@@ -230,7 +230,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               replayId: string;
               replicaId: string;
               runtime: {
-                contractId: "sha256:b7dedb50c17f489f5265973e0706eeafc3160e0fe86b440af7f97bbdc56201ff";
+                contractId: "sha256:8ee34fc77fb21936392fd3eff0cb8fbf4e8dfce46cd768b44b8991f92a68a2ae";
                 moduleGraphHash: string;
                 schemaHash: string;
               };
@@ -305,7 +305,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
                 | { content: "deleted"; rowId: string; table: string }
               >;
               runtime: {
-                contractId: "sha256:b7dedb50c17f489f5265973e0706eeafc3160e0fe86b440af7f97bbdc56201ff";
+                contractId: "sha256:8ee34fc77fb21936392fd3eff0cb8fbf4e8dfce46cd768b44b8991f92a68a2ae";
                 moduleGraphHash: string;
                 schemaHash: string;
               };
@@ -515,7 +515,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           table: string;
         }>;
         runtime: {
-          contractId: "sha256:b7dedb50c17f489f5265973e0706eeafc3160e0fe86b440af7f97bbdc56201ff";
+          contractId: "sha256:8ee34fc77fb21936392fd3eff0cb8fbf4e8dfce46cd768b44b8991f92a68a2ae";
           moduleGraphHash: string;
           schemaHash: string;
         };
