@@ -1,7 +1,7 @@
 use super::Scope;
 use crate::store::{
-    millis, sql, text_value, wall_ms, FileMetadata, FileStore, IdMapping, IdMappingContent,
-    OriginKind, PendingUpload, StorageError, UploadLease, Value,
+    millis, text_value, wall_ms, FileMetadata, FileStore, IdMapping, IdMappingContent, OriginKind,
+    PendingUpload, StorageError, UploadLease, Value,
 };
 
 #[derive(Clone, Copy)]
@@ -18,7 +18,7 @@ impl<'a> File<'a> {
     pub fn read(&self, storage_id: &str) -> Result<Option<FileMetadata>, StorageError> {
         self.scope.run(|txn| {
             txn.driver.run_row(
-                sql::assets::read_file(),
+                txn.sql.assets().read_file(),
                 vec![text_value(txn.identity_key), text_value(storage_id)],
                 crate::types::FileMetadata::decode,
             )
@@ -29,7 +29,7 @@ impl<'a> File<'a> {
         self.scope.run(|txn| {
             let now = millis(wall_ms()?);
             let existing = txn.driver.run_row(
-                sql::replication::read_id_mapping(),
+                txn.sql.replication().read_id_mapping(),
                 vec![
                     text_value(txn.identity_key),
                     text_value("_storage"),
@@ -52,15 +52,15 @@ impl<'a> File<'a> {
             };
             txn.atomic(|| {
                 txn.driver.execute(
-                    sql::ledger::delete_blob(),
+                    txn.sql.ledger().delete_blob(),
                     vec![text_value(txn.identity_key), text_value(storage_id)],
                 )?;
                 txn.driver.execute(
-                    sql::assets::delete_file(),
+                    txn.sql.assets().delete_file(),
                     vec![text_value(txn.identity_key), text_value(storage_id)],
                 )?;
                 txn.driver.execute(
-                    sql::assets::delete_upload(),
+                    txn.sql.assets().delete_upload(),
                     vec![text_value(txn.identity_key), text_value(storage_id)],
                 )?;
                 txn.id_write(&deleted)?;
@@ -93,7 +93,7 @@ impl<'a> File<'a> {
 
             txn.atomic(|| {
                 txn.driver.execute(
-                    sql::ledger::write_blob(),
+                    txn.sql.ledger().write_blob(),
                     vec![
                         text_value(txn.identity_key),
                         text_value(&input.metadata.storage_id),

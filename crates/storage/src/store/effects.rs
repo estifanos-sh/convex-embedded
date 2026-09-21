@@ -1,4 +1,4 @@
-use super::{json_decode, json_map_str, sql, text_value, FieldAt, StorageError, Txn, Value};
+use super::{json_decode, json_map_str, text_value, FieldAt, StorageError, Txn, Value};
 
 impl Txn<'_> {
     pub(super) fn merge_effect_payload_read(
@@ -64,7 +64,7 @@ impl Txn<'_> {
             .transpose()
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         self.driver.execute(
-            sql::merge_state::write_merge_effect(),
+            self.sql.merge_state().write_effect(),
             vec![
                 text_value(self.identity_key),
                 text_value(&effect.table),
@@ -131,7 +131,7 @@ impl Txn<'_> {
         effect_id: &str,
     ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
         self.driver.run_row(
-            sql::merge_state::read_merge_effect_by_id(),
+            self.sql.merge_state().read_effect_by_id(),
             vec![
                 text_value(self.identity_key),
                 text_value(at.table),
@@ -194,7 +194,7 @@ impl Txn<'_> {
         }
         match existing.status {
             crate::types::MergeEffectStatus::Pending => self.driver.execute(
-                sql::merge_state::accept_merge_effect(),
+                self.sql.merge_state().accept_effect(),
                 vec![
                     text_value(self.identity_key),
                     text_value(at.table),
@@ -270,7 +270,7 @@ impl Txn<'_> {
                 ) =>
             {
                 self.driver.execute(
-                    sql::merge_state::settle_merge_effect(),
+                    self.sql.merge_state().settle_effect(),
                     vec![
                         text_value(
                             crate::types::MergeEffectStatus::Applied

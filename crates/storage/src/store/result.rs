@@ -1,4 +1,4 @@
-use super::{sql, text_value, OriginKind, Txn, Value};
+use super::{text_value, OriginKind, Txn, Value};
 
 use rustc_hash::FxHashSet;
 
@@ -108,7 +108,7 @@ pub(super) fn result_paths_encode(
 impl Txn<'_> {
     pub(super) fn result_read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {
         self.driver.run_row(
-            sql::projections::read_result(),
+            self.sql.projections().read_result(),
             vec![text_value(key)],
             |row| {
                 Ok(ResultEntry {
@@ -128,7 +128,7 @@ impl Txn<'_> {
 
     pub(crate) fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
         let stored = self.driver.run_row(
-            sql::projections::read_result_write_gate(),
+            self.sql.projections().read_result_write_gate(),
             vec![text_value(&entry.key)],
             |row| Ok((row.text(0)?, row.blob(1)?.to_vec())),
         )?;
@@ -146,7 +146,7 @@ impl Txn<'_> {
             return Ok(false);
         }
         self.driver.execute(
-            sql::projections::write_result(),
+            self.sql.projections().write_result(),
             vec![
                 text_value(&entry.key),
                 text_value(&entry.function),
@@ -165,8 +165,10 @@ impl Txn<'_> {
     }
 
     pub(crate) fn result_delete(&self, key: &str) -> Result<(), StorageError> {
-        self.driver
-            .execute(sql::projections::delete_result(), vec![text_value(key)])?;
+        self.driver.execute(
+            self.sql.projections().delete_result(),
+            vec![text_value(key)],
+        )?;
         self.origin_delete(OriginKind::RemoteResult, key.as_bytes())
     }
 
@@ -176,7 +178,7 @@ impl Txn<'_> {
     ) -> Result<FxHashSet<RemoteMember>, StorageError> {
         let mut edges = FxHashSet::default();
         self.driver.run_rows(
-            sql::projections::read_result_paths(),
+            self.sql.projections().read_result_paths(),
             vec![text_value(self.identity_key)],
             |row| {
                 let key = row.text(0)?;

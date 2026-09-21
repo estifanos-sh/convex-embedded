@@ -1,6 +1,6 @@
 use super::Scope;
 use crate::store::{
-    sql, text_value, MutationCall, MutationRecord, MutationStatus, OriginKind, StorageError, Value,
+    text_value, MutationCall, MutationRecord, MutationStatus, OriginKind, StorageError, Value,
 };
 
 #[derive(Clone, Copy)]
@@ -24,7 +24,7 @@ impl<'a> Mutation<'a> {
             txn.store().clear_absent_mutation(&call.mutation_id);
             txn.atomic(|| {
                 txn.driver.execute(
-                    sql::ledger::write_mutation(),
+                    txn.sql.ledger().write_mutation(),
                     vec![
                         text_value(txn.identity_key),
                         text_value(&call.mutation_id),
@@ -51,7 +51,7 @@ impl<'a> Mutation<'a> {
             {
                 return txn.atomic(|| {
                     txn.driver.execute(
-                        sql::ledger::write_failed_mutation(),
+                        txn.sql.ledger().write_failed_mutation(),
                         vec![
                             text_value(txn.identity_key),
                             text_value(mutation_id),
@@ -69,7 +69,7 @@ impl<'a> Mutation<'a> {
             txn.store().clear_absent_mutation(mutation_id);
             txn.atomic(|| {
                 txn.driver.execute(
-                    sql::ledger::fail_mutation(),
+                    txn.sql.ledger().fail_mutation(),
                     vec![
                         text_value(MutationStatus::Failed.as_str().to_owned()),
                         text_value(error),

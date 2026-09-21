@@ -1,6 +1,5 @@
 use super::{
-    sql, text_value, IdMapping, IdMappingContent, ScheduledJob, ScheduledState, StorageError, Txn,
-    Value,
+    text_value, IdMapping, IdMappingContent, ScheduledJob, ScheduledState, StorageError, Txn, Value,
 };
 
 impl Txn<'_> {
@@ -22,7 +21,7 @@ impl Txn<'_> {
 
     pub(super) fn schedule_write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::schedules::write_schedule(),
+            self.sql.schedules().write_schedule(),
             vec![
                 text_value(self.identity_key),
                 text_value(&job.job_id),
@@ -72,7 +71,7 @@ impl Txn<'_> {
             }
 
             let current = self.driver.run_row(
-                sql::schedules::read_schedule(),
+                self.sql.schedules().read_schedule(),
                 vec![text_value(self.identity_key), text_value(job_id)],
                 crate::types::ScheduledJob::decode,
             )?;
@@ -84,7 +83,7 @@ impl Txn<'_> {
             match &current.state {
                 ScheduledState::Pending | ScheduledState::Running { .. } => {
                     self.driver.execute(
-                        sql::schedules::write_schedule_state(),
+                        self.sql.schedules().write_schedule_state(),
                         vec![
                             text_value(ScheduledState::Complete.as_str().to_owned()),
                             Value::from_i64(now_ms),
@@ -126,7 +125,7 @@ impl Txn<'_> {
             let job = self
                 .driver
                 .run_row(
-                    sql::schedules::read_schedule(),
+                    self.sql.schedules().read_schedule(),
                     vec![text_value(self.identity_key), text_value(job_id)],
                     crate::types::ScheduledJob::decode,
                 )?
@@ -173,7 +172,7 @@ impl Txn<'_> {
         now_ms: i64,
     ) -> Result<Option<ScheduledJob>, StorageError> {
         self.driver.execute(
-            sql::schedules::write_schedule_state(),
+            self.sql.schedules().write_schedule_state(),
             vec![
                 text_value(state.as_str()),
                 Value::from_i64(now_ms),
@@ -187,7 +186,7 @@ impl Txn<'_> {
             return Ok(None);
         }
         self.driver.run_row(
-            sql::schedules::read_schedule(),
+            self.sql.schedules().read_schedule(),
             vec![text_value(self.identity_key), text_value(job_id)],
             crate::types::ScheduledJob::decode,
         )

@@ -1,9 +1,9 @@
-use super::{sql, text_value, PendingUpload, StorageError, Txn, UploadLease, Value};
+use super::{text_value, PendingUpload, StorageError, Txn, UploadLease, Value};
 
 impl Txn<'_> {
     pub(super) fn upload_write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::assets::write_upload(),
+            self.sql.assets().write_upload(),
             vec![
                 text_value(self.identity_key),
                 text_value(&upload.local_storage_id),
@@ -29,7 +29,7 @@ impl Txn<'_> {
         lease_until: i64,
     ) -> Result<Option<PendingUpload>, StorageError> {
         let candidate = self.driver.run_row(
-            sql::assets::upload_lease_pending_read(),
+            self.sql.assets().upload_lease_pending_read(),
             vec![
                 text_value(self.identity_key),
                 text_value(UploadLease::PENDING),
@@ -42,7 +42,7 @@ impl Txn<'_> {
             return Ok(None);
         };
         self.driver.execute(
-            sql::assets::upload_lease_next_claimed_write(),
+            self.sql.assets().upload_lease_next_claimed_write(),
             vec![
                 text_value(UploadLease::CLAIMED),
                 text_value(&owner),
@@ -73,7 +73,7 @@ impl Txn<'_> {
         now_ms: i64,
     ) -> Result<Option<PendingUpload>, StorageError> {
         self.driver.execute(
-            sql::assets::upload_lease_pending_write(),
+            self.sql.assets().upload_lease_pending_write(),
             vec![
                 text_value(UploadLease::PENDING),
                 Value::from_i64(now_ms),
@@ -83,7 +83,7 @@ impl Txn<'_> {
             ],
         )?;
         if let Some(updated) = self.driver.run_row(
-            sql::assets::read_upload(),
+            self.sql.assets().read_upload(),
             vec![text_value(self.identity_key), text_value(local_storage_id)],
             crate::types::PendingUpload::decode,
         )? {
@@ -100,12 +100,12 @@ impl Txn<'_> {
         lease_until: i64,
     ) -> Result<Option<PendingUpload>, StorageError> {
         let row = self.driver.run_row(
-            sql::assets::read_upload(),
+            self.sql.assets().read_upload(),
             vec![text_value(self.identity_key), text_value(local_storage_id)],
             crate::types::PendingUpload::decode,
         )?;
         self.driver.execute(
-            sql::assets::upload_lease_claimed_write(),
+            self.sql.assets().upload_lease_claimed_write(),
             vec![
                 Value::from_i64(lease_until),
                 Value::from_i64(now_ms),

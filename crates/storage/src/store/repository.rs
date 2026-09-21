@@ -1,8 +1,8 @@
 #[cfg(any(test, feature = "testkit"))]
 use super::FAIL_NEXT_MERGE_PUBLISH;
 use super::{
-    json_decode, merge_hydrated_field_key, merge_hydration_effects, millis, sql, text_value,
-    wall_ms, FieldAt, MergeField, MergeOp, StorageError, Txn, Value, MERGE_MATERIALIZED_CURSOR_KEY,
+    json_decode, merge_hydrated_field_key, merge_hydration_effects, millis, text_value, wall_ms,
+    FieldAt, MergeField, MergeOp, StorageError, Txn, Value, MERGE_MATERIALIZED_CURSOR_KEY,
     READ_CAP, REPOSITORY_HYDRATE_MAX_BYTES,
 };
 use crate::row::Row;
@@ -96,7 +96,7 @@ impl Txn<'_> {
             }
         }
         self.driver.execute(
-            sql::merge_state::write_merge_manifest(),
+            self.sql.merge_state().write_manifest(),
             vec![
                 text_value(self.identity_key),
                 text_value(&manifest.table),
@@ -136,7 +136,7 @@ impl Txn<'_> {
         at: &FieldAt<'_>,
     ) -> Result<Option<crate::types::MergeFieldManifest>, StorageError> {
         self.driver.run_row(
-            sql::merge_state::read_merge_manifest(),
+            self.sql.merge_state().read_manifest(),
             vec![
                 text_value(self.identity_key),
                 text_value(at.table),
@@ -164,7 +164,7 @@ impl Txn<'_> {
             let mut params = vec![text_value(self.identity_key), text_value(table)];
             params.extend(chunk.iter().map(text_value));
             self.driver.run_rows(
-                &sql::merge_state::read_page_merge_manifests(chunk.len()),
+                &self.sql.merge_state().read_page_manifests(chunk.len()),
                 params,
                 |row| {
                     let row_id = row.text(0)?;
@@ -184,7 +184,7 @@ impl Txn<'_> {
 
     pub(super) fn merge_manifest_delete(&self, at: &FieldAt<'_>) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::merge_state::delete_merge_manifest(),
+            self.sql.merge_state().delete_manifest(),
             vec![
                 text_value(self.identity_key),
                 text_value(at.table),
@@ -240,7 +240,7 @@ impl Txn<'_> {
             }
         }
         self.driver.execute(
-            sql::merge_state::write_merge_checkpoint(),
+            self.sql.merge_state().write_checkpoint(),
             vec![
                 text_value(self.identity_key),
                 text_value(&checkpoint.table),
@@ -271,7 +271,7 @@ impl Txn<'_> {
             ));
         }
         self.driver.run_row(
-            sql::merge_state::read_merge_checkpoint(),
+            self.sql.merge_state().read_checkpoint(),
             vec![
                 text_value(self.identity_key),
                 text_value(at.table),
@@ -434,7 +434,7 @@ impl Txn<'_> {
     ) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
         let mut effects = Vec::new();
         self.driver.run_rows(
-            sql::merge_state::read_merge_effects(),
+            self.sql.merge_state().read_effects(),
             vec![
                 text_value(self.identity_key),
                 text_value(&manifest.table),
@@ -554,7 +554,7 @@ impl Txn<'_> {
     ) -> Result<std::collections::HashSet<String>, StorageError> {
         let mut ids = std::collections::HashSet::new();
         self.driver.run_rows(
-            sql::merge_state::read_merge_pending_payloads(),
+            self.sql.merge_state().read_pending_payloads(),
             vec![
                 text_value(self.identity_key.read()),
                 text_value(&manifest.table),
@@ -651,7 +651,7 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         self.driver
             .run_row(
-                sql::merge_state::has_merge_pending(),
+                self.sql.merge_state().has_pending(),
                 vec![
                     text_value(self.identity_key),
                     text_value(&manifest.table),

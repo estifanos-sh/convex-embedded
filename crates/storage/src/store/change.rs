@@ -7,7 +7,6 @@ use crate::field::{
     MergeChangePage, MergeChangeVersion, CHANGE_PAGE_ITEM_LIMIT, CHANGE_RETAINED_BYTE_LIMIT,
     CHANGE_RETAINED_VERSION_LIMIT, CHANGE_VERSION_BYTE_LIMIT,
 };
-use crate::sql;
 
 const CHANGE_TRIM_STRIDE: i64 = 64;
 const CHANGE_TRIM_BYTES: usize = 65_536;
@@ -1016,7 +1015,7 @@ impl Txn<'_> {
             }
             let (after, _) = self.merge_repository_hydrate(manifest)?;
             self.driver.execute(
-                sql::merge_state::write_merge_change_after_image(),
+                self.sql.merge_state().write_change_after_image(),
                 vec![
                     Value::Blob(after.checkpoint_bytes()),
                     text_value(self.identity_key),
@@ -1087,7 +1086,7 @@ impl Txn<'_> {
         change: &MergeChangeVersion,
     ) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::merge_state::write_merge_change_version(),
+            self.sql.merge_state().write_change_version(),
             vec![
                 text_value(self.identity_key),
                 text_value(at.table),
@@ -1126,7 +1125,7 @@ impl Txn<'_> {
     ) -> Result<bool, StorageError> {
         let mut active = false;
         self.driver.run_rows(
-            sql::merge_state::read_merge_change_baseline(),
+            self.sql.merge_state().read_change_baseline(),
             vec![
                 text_value(self.identity_key),
                 text_value(at.table),
@@ -1149,7 +1148,7 @@ impl Txn<'_> {
     ) -> Result<Vec<StoredMergeChangeVersion>, StorageError> {
         let mut versions = Vec::with_capacity(limit);
         self.driver.run_rows(
-            sql::merge_state::read_merge_change_versions(),
+            self.sql.merge_state().read_change_versions(),
             vec![
                 text_value(self.identity_key),
                 text_value(at.table),
@@ -1215,7 +1214,7 @@ impl Txn<'_> {
             .max(0);
         let mut retained = Vec::new();
         self.driver.run_rows(
-            sql::merge_state::read_merge_change_retention(),
+            self.sql.merge_state().read_change_retention(),
             vec![
                 text_value(self.identity_key.read()),
                 text_value(at.table.to_owned()),
@@ -1237,7 +1236,7 @@ impl Txn<'_> {
         }
         let floor = retained_floor(newest_version, &retained);
         self.driver.execute(
-            sql::merge_state::delete_merge_change_versions_before(),
+            self.sql.merge_state().delete_change_versions_before(),
             vec![
                 text_value(self.identity_key),
                 text_value(at.table),

@@ -1,7 +1,7 @@
 use super::Scope;
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
-    count, remote_cursor_key_encode, sql, text_value, AuthoritativeApplyResult, ControlFlow, Ident,
+    count, remote_cursor_key_encode, text_value, AuthoritativeApplyResult, ControlFlow, Ident,
     MembershipRange, OriginKind, RemoteMember, RemotePageWrite, RemotePageWriteResult,
     RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
     RowHead, StorageError, Value, REMOTE_CURSOR_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX,
@@ -78,7 +78,7 @@ impl<'a> Remote<'a> {
     pub fn consumed_seq(&self) -> Result<i64, StorageError> {
         self.scope.run(|txn| {
             let first = txn.driver.run_row(
-                sql::replication::read_remote_push_envelopes(),
+                txn.sql.replication().read_remote_push_envelopes(),
                 vec![
                     text_value(txn.identity_key),
                     text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
@@ -115,7 +115,7 @@ impl Cursor<'_> {
         self.scope.run(|txn| {
             txn.driver
                 .run_row(
-                    sql::replication::read_remote_cursor(),
+                    txn.sql.replication().read_remote_cursor(),
                     vec![
                         text_value(txn.identity_key),
                         text_value(remote_cursor_key_encode(subscription)),
@@ -136,7 +136,7 @@ impl Cursor<'_> {
         self.scope.run(|txn| {
             txn.atomic(|| {
                 txn.driver.execute(
-                    sql::replication::write_remote_cursor(),
+                    txn.sql.replication().write_remote_cursor(),
                     vec![
                         text_value(txn.identity_key),
                         text_value(remote_cursor_key_encode(subscription)),
@@ -162,7 +162,7 @@ impl Progress<'_> {
             Ok(txn
                 .driver
                 .run_row(
-                    sql::replication::remote_progress_has(),
+                    txn.sql.replication().remote_progress_has(),
                     vec![
                         text_value(txn.identity_key),
                         text_value(format!("{REMOTE_CURSOR_PREFIX}%")),
@@ -184,7 +184,7 @@ impl Subscription<'_> {
         self.scope.run(|txn| {
             let mut subscriptions = Vec::new();
             txn.driver.run_rows(
-                sql::projections::read_subscriptions(),
+                txn.sql.projections().read_subscriptions(),
                 vec![text_value(txn.identity_key)],
                 |row| {
                     subscriptions.push(row.text(0)?);
@@ -216,7 +216,7 @@ impl Subscription<'_> {
                     &mut projection,
                 )?;
                 txn.driver.execute(
-                    sql::replication::delete_remote_cursor(),
+                    txn.sql.replication().delete_remote_cursor(),
                     vec![
                         text_value(txn.identity_key),
                         text_value(remote_cursor_key_encode(subscription)),
@@ -247,7 +247,7 @@ impl Member<'_> {
         self.scope.run(|txn| {
             let mut members = Vec::new();
             txn.driver.run_rows(
-                sql::projections::read_membership(),
+                txn.sql.projections().read_membership(),
                 vec![text_value(txn.identity_key), text_value(subscription)],
                 |row| {
                     members.push(RemoteMember {
@@ -281,7 +281,7 @@ impl Membership<'_> {
     pub fn range(&self, subscription: &str) -> Result<Option<MembershipRange>, StorageError> {
         self.scope.run(|txn| {
             txn.driver.run_row(
-                sql::projections::read_membership_range(),
+                txn.sql.projections().read_membership_range(),
                 vec![text_value(txn.identity_key), text_value(subscription)],
                 |row| {
                     Ok(MembershipRange {
@@ -314,7 +314,7 @@ impl Envelope<'_> {
             txn.atomic(|| {
                 txn.commit_seq_note(ordinal);
                 txn.driver.execute(
-                    sql::replication::write_remote_cursor(),
+                    txn.sql.replication().write_remote_cursor(),
                     vec![
                         text_value(txn.identity_key),
                         text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}")),
@@ -339,7 +339,7 @@ impl Envelope<'_> {
             }
             let mut envelopes = Vec::with_capacity(num_items);
             txn.driver.run_rows_until(
-                sql::replication::read_remote_push_envelopes(),
+                txn.sql.replication().read_remote_push_envelopes(),
                 vec![
                     text_value(txn.identity_key),
                     text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
@@ -367,7 +367,7 @@ impl Envelope<'_> {
             }
             let mut envelopes = Vec::with_capacity(num_items);
             txn.driver.run_rows_until(
-                sql::replication::read_remote_push_envelopes(),
+                txn.sql.replication().read_remote_push_envelopes(),
                 vec![
                     text_value(txn.identity_key),
                     text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
@@ -411,7 +411,7 @@ impl Replay<'_> {
         let commit_seq = txn
             .driver
             .run_row(
-                sql::replication::read_remote_commit_seq(),
+                txn.sql.replication().read_remote_commit_seq(),
                 vec![text_value(txn.identity_key), text_value(&watermark)],
                 |row| row.int(0),
             )?
@@ -428,7 +428,7 @@ impl Replay<'_> {
         let envelope_json = txn
             .driver
             .run_row(
-                sql::replication::read_remote_cursor(),
+                txn.sql.replication().read_remote_cursor(),
                 vec![text_value(txn.identity_key), text_value(&watermark)],
                 |row| row.optional_text(0),
             )?
@@ -476,7 +476,7 @@ impl Replay<'_> {
         })?;
         txn.atomic(|| {
             txn.driver.execute(
-                sql::replication::write_remote_cursor(),
+                txn.sql.replication().write_remote_cursor(),
                 vec![
                     text_value(txn.identity_key),
                     text_value(watermark),
@@ -506,7 +506,7 @@ impl Pending<'_> {
             let range = |start: &str, end: &str| {
                 txn.driver
                     .run_row(
-                        sql::replication::read_remote_pending(),
+                        txn.sql.replication().read_remote_pending(),
                         vec![
                             text_value(txn.identity_key),
                             text_value(start),
@@ -520,7 +520,7 @@ impl Pending<'_> {
             let uploads = txn
                 .driver
                 .run_row(
-                    sql::assets::read_upload_pending(),
+                    txn.sql.assets().read_upload_pending(),
                     vec![text_value(txn.identity_key)],
                     |row| row.int(0),
                 )

@@ -1,5 +1,5 @@
 use super::{
-    origin_key, sql, text_value, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult,
+    origin_key, text_value, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult,
     CommitSource, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey, StorageError,
     Txn, Value, WriteBatch,
 };
@@ -12,7 +12,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let archived = state.lifecycle.archived();
         self.driver.execute(
-            sql::revisions::write_rev(),
+            self.sql.revisions().write_rev(),
             vec![
                 text_value(self.identity_key),
                 text_value(&state.key.row.table),
@@ -162,7 +162,7 @@ impl Txn<'_> {
         document_id: &str,
     ) -> Result<bool, StorageError> {
         let dirty = self.driver.run_row(
-            sql::revisions::dirty_head_has(),
+            self.sql.revisions().dirty_head_has(),
             vec![
                 text_value(self.identity_key),
                 text_value(table),
@@ -201,7 +201,7 @@ impl Txn<'_> {
             ]
         };
         self.driver
-            .execute(sql::projections::delete_projection_row(), params())?;
+            .execute(self.sql.projections().delete_projection_row(), params())?;
         self.remote_subscription_state_cache_clear();
         Ok(())
     }
@@ -219,12 +219,13 @@ impl Txn<'_> {
                 text_value("main"),
             ]
         };
-        self.driver.execute(sql::revisions::delete_rev(), params())
+        self.driver
+            .execute(self.sql.revisions().delete_rev(), params())
     }
 
     pub(super) fn read_rev(&self, key: &RevKey) -> Result<Option<RevState>, StorageError> {
         let stored = self.driver.run_row(
-            sql::revisions::read_rev(),
+            self.sql.revisions().read_rev(),
             vec![
                 text_value(self.identity_key),
                 text_value(&key.row.table),

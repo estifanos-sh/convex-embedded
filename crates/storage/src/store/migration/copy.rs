@@ -357,7 +357,7 @@ impl Txn<'_> {
     ) -> Result<Vec<crate::types::MergeCheckpoint>, StorageError> {
         let mut page = Vec::with_capacity(256);
         self.driver.run_rows(
-            sql::merge_state::read_merge_checkpoints_after(),
+            self.sql.merge_state().read_checkpoints_after(),
             vec![
                 text_value(self.identity_key),
                 text_value(&cursor.table),
@@ -397,7 +397,7 @@ impl Txn<'_> {
     ) -> Result<Vec<crate::types::MergeFieldManifest>, StorageError> {
         let mut page = Vec::with_capacity(256);
         self.driver.run_rows(
-            sql::merge_state::read_merge_manifests_after(),
+            self.sql.merge_state().read_manifests_after(),
             vec![
                 text_value(self.identity_key),
                 text_value(&cursor.table),
@@ -447,7 +447,7 @@ impl Txn<'_> {
     ) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
         let mut page = Vec::with_capacity(256);
         self.driver.run_rows(
-            sql::merge_state::read_merge_effects_after_global(),
+            self.sql.merge_state().read_effects_after_global(),
             vec![
                 text_value(self.identity_key),
                 text_value(&cursor.table),
@@ -503,7 +503,7 @@ impl Txn<'_> {
     ) -> Result<Vec<CandidateReplica>, StorageError> {
         let mut page = Vec::with_capacity(256);
         self.driver.run_rows(
-            sql::replication::read_replicas_after(),
+            self.sql.replication().read_replicas_after(),
             vec![text_value(identity_key), Value::from_i64(256)],
             |row| {
                 let replica_id = replica_id_from_bytes(row.blob(1)?)?;

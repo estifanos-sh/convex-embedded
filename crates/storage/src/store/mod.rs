@@ -15,10 +15,8 @@ use crate::error::StorageError;
 use crate::guarded::Guarded;
 use crate::row::Row;
 use crate::sql;
-use crate::sql::documents::{
-    compile_count, compile_page_read, decode_cursor, encode_cursor, read_count_key,
-    read_count_params, read_page_key, read_page_params, read_page_shape, Projection, ReadPlan,
-};
+use crate::sql::documents::{Projection, ReadPlan};
+use crate::sql::Sql;
 use crate::sql::{DEFAULT_READ_PAGE, READ_CAP};
 use crate::types::{
     origin_decode, origin_encode, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow,
@@ -708,6 +706,7 @@ struct RemoteSeedRecord {
 pub struct EmbeddedStore {
     instance: u64,
     driver: Driver,
+    sql: Sql,
     identity_key: core::MutableKey,
     selector_key: String,
     commit_seq_key: core::MutableKey,

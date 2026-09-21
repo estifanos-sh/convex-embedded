@@ -1,7 +1,7 @@
 use super::Scope;
 use crate::store::{
-    sql, text_value, IdMapping, IdMappingContent, OriginKind, PendingUpload, StorageError,
-    UploadLease, UploadLeaseWrite,
+    text_value, IdMapping, IdMappingContent, OriginKind, PendingUpload, StorageError, UploadLease,
+    UploadLeaseWrite,
 };
 
 #[derive(Clone, Copy)]
@@ -28,7 +28,7 @@ impl<'a> Upload<'a> {
         self.scope.run(|txn| {
             let mut out = Vec::new();
             txn.driver.run_rows(
-                sql::assets::read_uploads(),
+                txn.sql.assets().read_uploads(),
                 vec![text_value(txn.identity_key)],
                 |row| {
                     out.push(crate::types::PendingUpload::decode(row)?);
@@ -44,7 +44,7 @@ impl<'a> Upload<'a> {
             Ok(txn
                 .driver
                 .run_row(
-                    sql::assets::uploads_has(),
+                    txn.sql.assets().uploads_has(),
                     vec![text_value(txn.identity_key)],
                     |_row| Ok(()),
                 )?
@@ -56,7 +56,7 @@ impl<'a> Upload<'a> {
         self.scope.run(|txn| {
             txn.atomic(|| {
                 txn.driver.execute(
-                    sql::assets::delete_upload(),
+                    txn.sql.assets().delete_upload(),
                     vec![text_value(txn.identity_key), text_value(local_storage_id)],
                 )?;
                 txn.origin_delete(OriginKind::Upload, local_storage_id.as_bytes())
@@ -80,7 +80,7 @@ impl<'a> Upload<'a> {
 
             txn.atomic(|| {
                 let existing = txn.driver.run_row(
-                    sql::replication::read_id_mapping(),
+                    txn.sql.replication().read_id_mapping(),
                     vec![
                         text_value(txn.identity_key),
                         text_value("_storage"),
@@ -89,7 +89,7 @@ impl<'a> Upload<'a> {
                     crate::types::IdMapping::decode,
                 )?;
                 txn.driver.execute(
-                    sql::assets::complete_upload(),
+                    txn.sql.assets().complete_upload(),
                     vec![
                         text_value(txn.identity_key),
                         text_value(local_storage_id),

@@ -1,7 +1,7 @@
 use super::{
-    durable_doc_data, map_json_path, millis, parse_json_row, set_json_path, sql, text_value,
-    wall_ms, ControlFlow, DirtyHead, MergeField, RevKey, RowChangeOp, RowKey, StorageError,
-    TableDef, Txn, Value, WriteBatch,
+    durable_doc_data, map_json_path, millis, parse_json_row, set_json_path, text_value, wall_ms,
+    ControlFlow, DirtyHead, MergeField, RevKey, RowChangeOp, RowKey, StorageError, TableDef, Txn,
+    Value, WriteBatch,
 };
 
 impl Txn<'_> {
@@ -22,7 +22,7 @@ impl Txn<'_> {
         document_id: &str,
     ) -> Result<Option<DirtyHead>, StorageError> {
         self.driver.run_row(
-            sql::revisions::read_dirty_head(),
+            self.sql.revisions().read_dirty_head(),
             vec![
                 text_value(self.identity_key),
                 text_value(table),
@@ -38,7 +38,7 @@ impl Txn<'_> {
         document_id: &str,
     ) -> Result<(), StorageError> {
         self.driver.execute(
-            sql::revisions::delete_dirty_head(),
+            self.sql.revisions().delete_dirty_head(),
             vec![
                 text_value(self.identity_key),
                 text_value(table),
@@ -99,7 +99,7 @@ impl Txn<'_> {
         self.commit_seq_note(commit_seq);
         if fresh {
             let result = self.driver.execute(
-                sql::revisions::write_dirty_head_fresh(),
+                self.sql.revisions().write_dirty_head_fresh(),
                 vec![
                     text_value(self.identity_key),
                     text_value(&row.table),
@@ -115,7 +115,7 @@ impl Txn<'_> {
             return result;
         }
         self.driver.execute(
-            sql::revisions::write_dirty_head_from_projection(),
+            self.sql.revisions().write_dirty_head_from_projection(),
             vec![
                 text_value(self.identity_key),
                 text_value(&row.table),
@@ -143,7 +143,7 @@ impl Txn<'_> {
     pub(super) fn materialize_dirty_heads_in_tx(&self) -> Result<(), StorageError> {
         let mut heads = Vec::new();
         self.driver.run_rows(
-            sql::revisions::read_dirty_heads(),
+            self.sql.revisions().read_dirty_heads(),
             vec![text_value(self.identity_key)],
             |row| {
                 heads.push(DirtyHead::decode(row)?);
@@ -166,7 +166,7 @@ impl Txn<'_> {
     pub(super) fn dirty_heads_has(&self) -> Result<bool, StorageError> {
         let mut found = false;
         self.driver.run_rows_until(
-            sql::revisions::dirty_heads_has(),
+            self.sql.revisions().dirty_heads_has(),
             vec![text_value(self.identity_key)],
             |_| {
                 found = true;

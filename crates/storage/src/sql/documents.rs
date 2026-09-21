@@ -16,158 +16,6 @@ const DATA: &str = "data";
 
 pub(crate) const RESERVED: [&str; 4] = [ID, IDENTITY_KEY, CREATION_TIME, DATA];
 
-pub(crate) fn create_doc_table(def: &TableDef) -> String {
-    let mut table = Table::create();
-    table
-        .table(alias(doc_table(&def.name)))
-        .if_not_exists()
-        .col(text_col(ID))
-        .col(text_col(IDENTITY_KEY))
-        .col(real_col(CREATION_TIME))
-        .col(json_col(DATA))
-        .primary_key(Index::create().col(alias(IDENTITY_KEY)).col(alias(ID)));
-    for c in &def.columns {
-        table.col(blob_col(&c.name));
-    }
-    strict(&table.to_string(SqliteQueryBuilder))
-}
-
-pub(crate) fn doc_table_name(table: &str) -> Result<String, StorageError> {
-    validate_bare_ident(table)?;
-    let name = doc_table(table);
-    validate_bare_ident(&name)?;
-    Ok(name)
-}
-
-pub(crate) fn read_doc_columns(table: &str) -> Result<String, StorageError> {
-    validate_bare_ident(table)?;
-    let table = doc_table(table);
-    validate_bare_ident(&table)?;
-    Ok(format!("PRAGMA table_info({})", quote_ident(&table)))
-}
-
-pub(crate) fn read_doc_indexes(table: &str) -> Result<String, StorageError> {
-    let table = doc_table_name(table)?;
-    Ok(format!("PRAGMA index_list({})", quote_ident(&table)))
-}
-
-pub(crate) fn read_doc_index_columns(table: &str, index: &str) -> Result<String, StorageError> {
-    validate_bare_ident(table)?;
-    validate_bare_ident(index)?;
-    let name = format!("ix__{table}__{index}");
-    validate_bare_ident(&name)?;
-    Ok(format!("PRAGMA index_info({})", quote_ident(&name)))
-}
-
-pub(crate) fn create_doc_index(
-    table: &str,
-    index: &str,
-    columns: &[String],
-) -> Result<String, StorageError> {
-    validate_bare_ident(table)?;
-    validate_bare_ident(index)?;
-    let name = format!("ix__{table}__{index}");
-    let table = doc_table(table);
-    validate_bare_ident(&name)?;
-    validate_bare_ident(&table)?;
-
-    let mut indexed_columns = Vec::with_capacity(columns.len() + 1);
-    indexed_columns.push(IDENTITY_KEY);
-    for column in columns {
-        validate_bare_ident(column)?;
-        indexed_columns.push(column);
-    }
-
-    Ok(format!(
-        "CREATE INDEX IF NOT EXISTS {} ON {} ({})",
-        quote_ident(&name),
-        quote_ident(&table),
-        indexed_columns
-            .iter()
-            .map(|column| quote_ident(column))
-            .collect::<Vec<_>>()
-            .join(", ")
-    ))
-}
-
-pub(crate) fn read_doc(table: &str) -> String {
-    let sql = select_where(
-        doc_table(table),
-        [
-            Expr::col(alias(ID)),
-            Expr::col(alias(CREATION_TIME)),
-            Expr::col(alias(DATA)),
-        ],
-        [eq(IDENTITY_KEY), eq(ID)],
-    );
-    let doc = doc_table(table);
-    pin_index(&sql, &doc, &format!("ix__{table}__by_id"))
-}
-
-pub(crate) fn write_doc(def: &TableDef) -> String {
-    let columns = doc_write_columns(def);
-    for column in &columns {
-        debug_assert!(is_bare_ident(column));
-    }
-    let table = doc_table(&def.name);
-    debug_assert!(is_bare_ident(&table));
-    let placeholders = std::iter::repeat_n("?", columns.len())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let assignments = columns
-        .iter()
-        .filter(|column| column.as_str() != ID && column.as_str() != IDENTITY_KEY)
-        .map(|column| format!("{column} = excluded.{column}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "INSERT INTO {table} ({}) VALUES ({placeholders}) \
-         ON CONFLICT({IDENTITY_KEY}, {ID}) DO UPDATE SET {assignments}",
-        columns.join(", ")
-    )
-}
-
-pub(crate) fn write_docs(def: &TableDef, count: usize) -> String {
-    let columns = doc_write_columns(def);
-    let row = format!(
-        "({})",
-        std::iter::repeat_n("?", columns.len())
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
-    let values = std::iter::repeat_n(row, count)
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "INSERT INTO {} ({}) VALUES {values}",
-        doc_table(&def.name),
-        columns.join(", ")
-    )
-}
-
-pub(crate) fn update_doc_data(table: &str) -> String {
-    format!(
-        "UPDATE {} INDEXED BY ix__{table}__by_id SET {DATA} = ? WHERE {IDENTITY_KEY} = ? AND {ID} = ?",
-        doc_table(table)
-    )
-}
-
-pub(crate) fn delete_doc(table: &str) -> String {
-    delete_where(doc_table(table), [eq(IDENTITY_KEY), eq(ID)])
-}
-
-pub(crate) fn clear_docs(table: &str) -> String {
-    delete_where(doc_table(table), [eq(IDENTITY_KEY)])
-}
-
-pub(crate) fn doc_watermark(table: &str) -> String {
-    select_where(
-        doc_table(table),
-        [Expr::expr(Func::max(Expr::col(alias(CREATION_TIME))))],
-        [eq(IDENTITY_KEY)],
-    )
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ReadPlan {
     pub sql: String,
@@ -181,128 +29,12 @@ pub(crate) enum Projection {
     Keys,
 }
 
-pub(crate) fn compile_page_read(
-    spec: &ReadSpec,
-    table: &TableDef,
-    projection: Projection,
-    resume: bool,
-) -> Result<ReadPlan, StorageError> {
-    let cols = plan_columns(spec.index.as_deref(), table)?;
-    let order_cols = order_columns(&cols);
-    let bounds = bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), &cols)?;
-
-    let mut condition = all([eq(IDENTITY_KEY)]);
-    condition = merge(condition, bounds.condition);
-    if resume {
-        condition = merge(condition, cursor_condition(&order_cols, spec.order));
-    }
-
-    let doc = doc_table(&table.name);
-    let mut query = Query::select();
-    for expr in select_list(projection, &order_cols) {
-        query.expr(expr);
-    }
-    query.from(alias(&doc)).cond_where(condition);
-    for column in &order_cols {
-        query.order_by(
-            alias(column),
-            match spec.order {
-                Order::Asc => SqlOrder::Asc,
-                Order::Desc => SqlOrder::Desc,
-            },
-        );
-    }
-    query.limit(0);
-    let mut sql = placeholder_limit_sql(&query.build(SqliteQueryBuilder).0);
-    if let Some(index) = spec.index.as_deref() {
-        validate_bare_ident(index)?;
-        sql = pin_index(&sql, &doc, &format!("ix__{}__{index}", table.name));
-    }
-    Ok(ReadPlan {
-        sql,
-        columns: order_cols,
-        exact: bounds.exact,
-    })
-}
-
-pub(crate) fn compile_count(spec: &CountSpec, table: &TableDef) -> Result<ReadPlan, StorageError> {
-    let cols = plan_columns(spec.index.as_deref(), table)?;
-    let bounds = bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), &cols)?;
-    let doc = doc_table(&table.name);
-    let mut query = Query::select();
-    query
-        .expr_as(Func::count(Expr::col(Asterisk)), alias("n"))
-        .from(alias(&doc))
-        .cond_where(merge(all([eq(IDENTITY_KEY)]), bounds.condition));
-    let mut sql = query.build(SqliteQueryBuilder).0;
-    if let Some(index) = spec.index.as_deref() {
-        validate_bare_ident(index)?;
-        sql = pin_index(&sql, &doc, &format!("ix__{}__{index}", table.name));
-    }
-    Ok(ReadPlan {
-        sql,
-        columns: Vec::new(),
-        exact: bounds.exact,
-    })
-}
-
-pub(crate) fn read_page_params(
-    spec: &ReadSpec,
-    table: &TableDef,
-    cursor_values: Option<&[ColValue]>,
-    page_size: usize,
-) -> Result<Vec<Value>, StorageError> {
-    let cols = plan_columns(spec.index.as_deref(), table)?;
-    let mut params = bounds_params(spec.bounds.as_deref().unwrap_or(&[]), &cols);
-    if let Some(values) = cursor_values {
-        params.extend(cursor_params(values, &order_columns(&cols)));
-    }
-    params.push(Value::from_i64(super::page_limit(page_size)? + 1));
-    Ok(params)
-}
-
-pub(crate) fn read_count_params(
-    spec: &CountSpec,
-    table: &TableDef,
-) -> Result<Vec<Value>, StorageError> {
-    let cols = plan_columns(spec.index.as_deref(), table)?;
-    Ok(bounds_params(spec.bounds.as_deref().unwrap_or(&[]), &cols))
-}
-
 fn bind_col(col: &str, value: &ColValue) -> Value {
     if col == CREATION_TIME || col == ID {
         value.clone().into()
     } else {
         Value::Blob(value.encode_key())
     }
-}
-
-#[must_use]
-pub(crate) fn read_page_shape(spec: &ReadSpec) -> String {
-    format!(
-        "{}|{}|{}|{}|{}",
-        spec.table,
-        spec.index.as_deref().unwrap_or("@pk"),
-        bounds_shape(spec.bounds.as_deref()),
-        bounds_values(spec.bounds.as_deref()),
-        order_tag(spec.order),
-    )
-}
-
-#[must_use]
-pub(crate) fn read_page_key(spec: &ReadSpec, projection: Projection, resume: bool) -> String {
-    let proj = match projection {
-        Projection::Docs => "d",
-        Projection::Keys => "k",
-    };
-    format!(
-        "s|{}|{}|{}|{}|{proj}|{}",
-        spec.table,
-        spec.index.as_deref().unwrap_or("@pk"),
-        bounds_shape(spec.bounds.as_deref()),
-        order_tag(spec.order),
-        if resume { "r" } else { "" },
-    )
 }
 
 fn bounds_values(bounds: Option<&[Bound]>) -> String {
@@ -330,16 +62,6 @@ fn bounds_values(bounds: Option<&[Bound]>) -> String {
 fn push_value_hex(out: &mut String, value: &ColValue) {
     out.push_str(&merge::bytes::hex(&value.encode_key()));
     out.push('.');
-}
-
-#[must_use]
-pub(crate) fn read_count_key(spec: &CountSpec) -> String {
-    format!(
-        "c|{}|{}|{}",
-        spec.table,
-        spec.index.as_deref().unwrap_or("@pk"),
-        bounds_shape(spec.bounds.as_deref()),
-    )
 }
 
 fn plan_columns(index: Option<&str>, table: &TableDef) -> Result<Vec<String>, StorageError> {
@@ -498,119 +220,6 @@ fn bounds_shape(bounds: Option<&[Bound]>) -> String {
         .join(",")
 }
 
-#[must_use]
-pub(crate) fn encode_cursor(shape: &str, values: &[ColValue]) -> String {
-    let mut out = format!("ec2:{}:{shape}", shape.len());
-    for value in values {
-        match value {
-            ColValue::Undefined => out.push('u'),
-            ColValue::Null => out.push('n'),
-            ColValue::Integer(n) => {
-                out.push('i');
-                out.push_str(&n.to_string());
-                out.push(';');
-            }
-            ColValue::PendingCommitTs => {
-                out.push('i');
-                out.push_str(&i64::MAX.to_string());
-                out.push(';');
-            }
-            ColValue::Bool(b) => {
-                out.push('b');
-                out.push(if *b { '1' } else { '0' });
-            }
-            ColValue::Real(f) => {
-                use std::fmt::Write;
-                out.push('f');
-                write!(out, "{:016x}", f.to_bits()).expect("writing to a String cannot fail");
-            }
-            ColValue::Text(s) => {
-                out.push('s');
-                out.push_str(&s.len().to_string());
-                out.push(':');
-                out.push_str(s);
-            }
-        }
-    }
-    out
-}
-
-pub(crate) fn decode_cursor(
-    cursor: &str,
-    expected_shape: &str,
-) -> Result<Vec<ColValue>, StorageError> {
-    let invalid = |what: &str| StorageError::InvalidCursor(what.to_owned());
-    let rest = cursor
-        .strip_prefix("ec2:")
-        .ok_or_else(|| invalid("bad prefix"))?;
-    let (len, rest) = rest
-        .split_once(':')
-        .ok_or_else(|| invalid("missing shape length"))?;
-    let len: usize = len.parse().map_err(|_| invalid("bad shape length"))?;
-    if rest.len() < len || !rest.is_char_boundary(len) {
-        return Err(invalid("truncated shape"));
-    }
-    let (shape, mut rest) = rest.split_at(len);
-    if shape != expected_shape {
-        return Err(StorageError::InvalidCursor(format!(
-            "cursor was minted for a different scan shape: {shape:?}"
-        )));
-    }
-    let mut values = Vec::new();
-    while !rest.is_empty() {
-        let tag = rest.as_bytes()[0];
-        if !rest.is_char_boundary(1) {
-            return Err(invalid("unknown value tag"));
-        }
-        rest = &rest[1..];
-        match tag {
-            b'u' => values.push(ColValue::Undefined),
-            b'n' => values.push(ColValue::Null),
-            b'b' => {
-                let value = match rest.as_bytes().first().copied() {
-                    Some(b'1') => true,
-                    Some(b'0') => false,
-                    _ => return Err(invalid("bad bool")),
-                };
-                rest = &rest[1..];
-                values.push(ColValue::Bool(value));
-            }
-            b'i' => {
-                let (digits, tail) = rest
-                    .split_once(';')
-                    .ok_or_else(|| invalid("unterminated integer"))?;
-                values.push(ColValue::Integer(
-                    digits.parse().map_err(|_| invalid("bad integer"))?,
-                ));
-                rest = tail;
-            }
-            b'f' => {
-                if rest.len() < 16 || !rest.is_char_boundary(16) {
-                    return Err(invalid("truncated real"));
-                }
-                let (hex, tail) = rest.split_at(16);
-                let bits = u64::from_str_radix(hex, 16).map_err(|_| invalid("bad real"))?;
-                values.push(ColValue::Real(f64::from_bits(bits)));
-                rest = tail;
-            }
-            b's' => {
-                let (len, tail) = rest
-                    .split_once(':')
-                    .ok_or_else(|| invalid("missing text length"))?;
-                let len: usize = len.parse().map_err(|_| invalid("bad text length"))?;
-                if tail.len() < len || !tail.is_char_boundary(len) {
-                    return Err(invalid("truncated text"));
-                }
-                let (text, tail) = tail.split_at(len);
-                values.push(ColValue::Text(text.to_owned()));
-                rest = tail;
-            }
-            _ => return Err(invalid("unknown value tag")),
-        }
-    }
-    Ok(values)
-}
-
 fn cursor_condition(cols: &[String], order: Order) -> Cond {
     let after = |col: &str| -> Cond {
         match order {
@@ -655,4 +264,419 @@ fn doc_write_columns(def: &TableDef) -> Vec<String> {
 
 fn doc_table(table: &str) -> String {
     format!("doc__{table}")
+}
+
+/// The statements over the documents tables.
+#[derive(Clone, Copy)]
+pub(crate) struct Documents;
+
+impl Documents {
+    pub(crate) fn create_doc_table(self, def: &TableDef) -> String {
+        let mut table = Table::create();
+        table
+            .table(alias(doc_table(&def.name)))
+            .if_not_exists()
+            .col(text_col(ID))
+            .col(text_col(IDENTITY_KEY))
+            .col(real_col(CREATION_TIME))
+            .col(json_col(DATA))
+            .primary_key(Index::create().col(alias(IDENTITY_KEY)).col(alias(ID)));
+        for c in &def.columns {
+            table.col(blob_col(&c.name));
+        }
+        strict(&table.to_string(SqliteQueryBuilder))
+    }
+
+    pub(crate) fn doc_table_name(self, table: &str) -> Result<String, StorageError> {
+        validate_bare_ident(table)?;
+        let name = doc_table(table);
+        validate_bare_ident(&name)?;
+        Ok(name)
+    }
+
+    pub(crate) fn read_doc_columns(self, table: &str) -> Result<String, StorageError> {
+        validate_bare_ident(table)?;
+        let table = doc_table(table);
+        validate_bare_ident(&table)?;
+        Ok(format!("PRAGMA table_info({})", quote_ident(&table)))
+    }
+
+    pub(crate) fn read_doc_indexes(self, table: &str) -> Result<String, StorageError> {
+        let table = self.doc_table_name(table)?;
+        Ok(format!("PRAGMA index_list({})", quote_ident(&table)))
+    }
+
+    pub(crate) fn read_doc_index_columns(
+        self,
+        table: &str,
+        index: &str,
+    ) -> Result<String, StorageError> {
+        validate_bare_ident(table)?;
+        validate_bare_ident(index)?;
+        let name = format!("ix__{table}__{index}");
+        validate_bare_ident(&name)?;
+        Ok(format!("PRAGMA index_info({})", quote_ident(&name)))
+    }
+
+    pub(crate) fn create_doc_index(
+        self,
+        table: &str,
+        index: &str,
+        columns: &[String],
+    ) -> Result<String, StorageError> {
+        validate_bare_ident(table)?;
+        validate_bare_ident(index)?;
+        let name = format!("ix__{table}__{index}");
+        let table = doc_table(table);
+        validate_bare_ident(&name)?;
+        validate_bare_ident(&table)?;
+
+        let mut indexed_columns = Vec::with_capacity(columns.len() + 1);
+        indexed_columns.push(IDENTITY_KEY);
+        for column in columns {
+            validate_bare_ident(column)?;
+            indexed_columns.push(column);
+        }
+
+        Ok(format!(
+            "CREATE INDEX IF NOT EXISTS {} ON {} ({})",
+            quote_ident(&name),
+            quote_ident(&table),
+            indexed_columns
+                .iter()
+                .map(|column| quote_ident(column))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ))
+    }
+
+    pub(crate) fn read_doc(self, table: &str) -> String {
+        let sql = select_where(
+            doc_table(table),
+            [
+                Expr::col(alias(ID)),
+                Expr::col(alias(CREATION_TIME)),
+                Expr::col(alias(DATA)),
+            ],
+            [eq(IDENTITY_KEY), eq(ID)],
+        );
+        let doc = doc_table(table);
+        pin_index(&sql, &doc, &format!("ix__{table}__by_id"))
+    }
+
+    pub(crate) fn write_doc(self, def: &TableDef) -> String {
+        let columns = doc_write_columns(def);
+        for column in &columns {
+            debug_assert!(is_bare_ident(column));
+        }
+        let table = doc_table(&def.name);
+        debug_assert!(is_bare_ident(&table));
+        let placeholders = std::iter::repeat_n("?", columns.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let assignments = columns
+            .iter()
+            .filter(|column| column.as_str() != ID && column.as_str() != IDENTITY_KEY)
+            .map(|column| format!("{column} = excluded.{column}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "INSERT INTO {table} ({}) VALUES ({placeholders}) \
+             ON CONFLICT({IDENTITY_KEY}, {ID}) DO UPDATE SET {assignments}",
+            columns.join(", ")
+        )
+    }
+
+    pub(crate) fn write_docs(self, def: &TableDef, count: usize) -> String {
+        let columns = doc_write_columns(def);
+        let row = format!(
+            "({})",
+            std::iter::repeat_n("?", columns.len())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        let values = std::iter::repeat_n(row, count)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "INSERT INTO {} ({}) VALUES {values}",
+            doc_table(&def.name),
+            columns.join(", ")
+        )
+    }
+
+    pub(crate) fn update_doc_data(self, table: &str) -> String {
+        format!(
+            "UPDATE {} INDEXED BY ix__{table}__by_id SET {DATA} = ? WHERE {IDENTITY_KEY} = ? AND {ID} = ?",
+            doc_table(table)
+        )
+    }
+
+    pub(crate) fn delete_doc(self, table: &str) -> String {
+        delete_where(doc_table(table), [eq(IDENTITY_KEY), eq(ID)])
+    }
+
+    pub(crate) fn clear_docs(self, table: &str) -> String {
+        delete_where(doc_table(table), [eq(IDENTITY_KEY)])
+    }
+
+    pub(crate) fn doc_watermark(self, table: &str) -> String {
+        select_where(
+            doc_table(table),
+            [Expr::expr(Func::max(Expr::col(alias(CREATION_TIME))))],
+            [eq(IDENTITY_KEY)],
+        )
+    }
+
+    pub(crate) fn compile_page_read(
+        self,
+        spec: &ReadSpec,
+        table: &TableDef,
+        projection: Projection,
+        resume: bool,
+    ) -> Result<ReadPlan, StorageError> {
+        let cols = plan_columns(spec.index.as_deref(), table)?;
+        let order_cols = order_columns(&cols);
+        let bounds = bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), &cols)?;
+
+        let mut condition = all([eq(IDENTITY_KEY)]);
+        condition = merge(condition, bounds.condition);
+        if resume {
+            condition = merge(condition, cursor_condition(&order_cols, spec.order));
+        }
+
+        let doc = doc_table(&table.name);
+        let mut query = Query::select();
+        for expr in select_list(projection, &order_cols) {
+            query.expr(expr);
+        }
+        query.from(alias(&doc)).cond_where(condition);
+        for column in &order_cols {
+            query.order_by(
+                alias(column),
+                match spec.order {
+                    Order::Asc => SqlOrder::Asc,
+                    Order::Desc => SqlOrder::Desc,
+                },
+            );
+        }
+        query.limit(0);
+        let mut sql = placeholder_limit_sql(&query.build(SqliteQueryBuilder).0);
+        if let Some(index) = spec.index.as_deref() {
+            validate_bare_ident(index)?;
+            sql = pin_index(&sql, &doc, &format!("ix__{}__{index}", table.name));
+        }
+        Ok(ReadPlan {
+            sql,
+            columns: order_cols,
+            exact: bounds.exact,
+        })
+    }
+
+    pub(crate) fn compile_count(
+        self,
+        spec: &CountSpec,
+        table: &TableDef,
+    ) -> Result<ReadPlan, StorageError> {
+        let cols = plan_columns(spec.index.as_deref(), table)?;
+        let bounds = bounds_condition(spec.bounds.as_deref().unwrap_or(&[]), &cols)?;
+        let doc = doc_table(&table.name);
+        let mut query = Query::select();
+        query
+            .expr_as(Func::count(Expr::col(Asterisk)), alias("n"))
+            .from(alias(&doc))
+            .cond_where(merge(all([eq(IDENTITY_KEY)]), bounds.condition));
+        let mut sql = query.build(SqliteQueryBuilder).0;
+        if let Some(index) = spec.index.as_deref() {
+            validate_bare_ident(index)?;
+            sql = pin_index(&sql, &doc, &format!("ix__{}__{index}", table.name));
+        }
+        Ok(ReadPlan {
+            sql,
+            columns: Vec::new(),
+            exact: bounds.exact,
+        })
+    }
+
+    pub(crate) fn read_page_params(
+        self,
+        spec: &ReadSpec,
+        table: &TableDef,
+        cursor_values: Option<&[ColValue]>,
+        page_size: usize,
+    ) -> Result<Vec<Value>, StorageError> {
+        let cols = plan_columns(spec.index.as_deref(), table)?;
+        let mut params = bounds_params(spec.bounds.as_deref().unwrap_or(&[]), &cols);
+        if let Some(values) = cursor_values {
+            params.extend(cursor_params(values, &order_columns(&cols)));
+        }
+        params.push(Value::from_i64(super::page_limit(page_size)? + 1));
+        Ok(params)
+    }
+
+    pub(crate) fn read_count_params(
+        self,
+        spec: &CountSpec,
+        table: &TableDef,
+    ) -> Result<Vec<Value>, StorageError> {
+        let cols = plan_columns(spec.index.as_deref(), table)?;
+        Ok(bounds_params(spec.bounds.as_deref().unwrap_or(&[]), &cols))
+    }
+
+    #[must_use]
+    pub(crate) fn read_page_shape(self, spec: &ReadSpec) -> String {
+        format!(
+            "{}|{}|{}|{}|{}",
+            spec.table,
+            spec.index.as_deref().unwrap_or("@pk"),
+            bounds_shape(spec.bounds.as_deref()),
+            bounds_values(spec.bounds.as_deref()),
+            order_tag(spec.order),
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn read_page_key(
+        self,
+        spec: &ReadSpec,
+        projection: Projection,
+        resume: bool,
+    ) -> String {
+        let proj = match projection {
+            Projection::Docs => "d",
+            Projection::Keys => "k",
+        };
+        format!(
+            "s|{}|{}|{}|{}|{proj}|{}",
+            spec.table,
+            spec.index.as_deref().unwrap_or("@pk"),
+            bounds_shape(spec.bounds.as_deref()),
+            order_tag(spec.order),
+            if resume { "r" } else { "" },
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn read_count_key(self, spec: &CountSpec) -> String {
+        format!(
+            "c|{}|{}|{}",
+            spec.table,
+            spec.index.as_deref().unwrap_or("@pk"),
+            bounds_shape(spec.bounds.as_deref()),
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn encode_cursor(self, shape: &str, values: &[ColValue]) -> String {
+        let mut out = format!("ec2:{}:{shape}", shape.len());
+        for value in values {
+            match value {
+                ColValue::Undefined => out.push('u'),
+                ColValue::Null => out.push('n'),
+                ColValue::Integer(n) => {
+                    out.push('i');
+                    out.push_str(&n.to_string());
+                    out.push(';');
+                }
+                ColValue::PendingCommitTs => {
+                    out.push('i');
+                    out.push_str(&i64::MAX.to_string());
+                    out.push(';');
+                }
+                ColValue::Bool(b) => {
+                    out.push('b');
+                    out.push(if *b { '1' } else { '0' });
+                }
+                ColValue::Real(f) => {
+                    use std::fmt::Write;
+                    out.push('f');
+                    write!(out, "{:016x}", f.to_bits()).expect("writing to a String cannot fail");
+                }
+                ColValue::Text(s) => {
+                    out.push('s');
+                    out.push_str(&s.len().to_string());
+                    out.push(':');
+                    out.push_str(s);
+                }
+            }
+        }
+        out
+    }
+
+    pub(crate) fn decode_cursor(
+        self,
+        cursor: &str,
+        expected_shape: &str,
+    ) -> Result<Vec<ColValue>, StorageError> {
+        let invalid = |what: &str| StorageError::InvalidCursor(what.to_owned());
+        let rest = cursor
+            .strip_prefix("ec2:")
+            .ok_or_else(|| invalid("bad prefix"))?;
+        let (len, rest) = rest
+            .split_once(':')
+            .ok_or_else(|| invalid("missing shape length"))?;
+        let len: usize = len.parse().map_err(|_| invalid("bad shape length"))?;
+        if rest.len() < len || !rest.is_char_boundary(len) {
+            return Err(invalid("truncated shape"));
+        }
+        let (shape, mut rest) = rest.split_at(len);
+        if shape != expected_shape {
+            return Err(StorageError::InvalidCursor(format!(
+                "cursor was minted for a different scan shape: {shape:?}"
+            )));
+        }
+        let mut values = Vec::new();
+        while !rest.is_empty() {
+            let tag = rest.as_bytes()[0];
+            if !rest.is_char_boundary(1) {
+                return Err(invalid("unknown value tag"));
+            }
+            rest = &rest[1..];
+            match tag {
+                b'u' => values.push(ColValue::Undefined),
+                b'n' => values.push(ColValue::Null),
+                b'b' => {
+                    let value = match rest.as_bytes().first().copied() {
+                        Some(b'1') => true,
+                        Some(b'0') => false,
+                        _ => return Err(invalid("bad bool")),
+                    };
+                    rest = &rest[1..];
+                    values.push(ColValue::Bool(value));
+                }
+                b'i' => {
+                    let (digits, tail) = rest
+                        .split_once(';')
+                        .ok_or_else(|| invalid("unterminated integer"))?;
+                    values.push(ColValue::Integer(
+                        digits.parse().map_err(|_| invalid("bad integer"))?,
+                    ));
+                    rest = tail;
+                }
+                b'f' => {
+                    if rest.len() < 16 || !rest.is_char_boundary(16) {
+                        return Err(invalid("truncated real"));
+                    }
+                    let (hex, tail) = rest.split_at(16);
+                    let bits = u64::from_str_radix(hex, 16).map_err(|_| invalid("bad real"))?;
+                    values.push(ColValue::Real(f64::from_bits(bits)));
+                    rest = tail;
+                }
+                b's' => {
+                    let (len, tail) = rest
+                        .split_once(':')
+                        .ok_or_else(|| invalid("missing text length"))?;
+                    let len: usize = len.parse().map_err(|_| invalid("bad text length"))?;
+                    if tail.len() < len || !tail.is_char_boundary(len) {
+                        return Err(invalid("truncated text"));
+                    }
+                    let (text, tail) = tail.split_at(len);
+                    values.push(ColValue::Text(text.to_owned()));
+                    rest = tail;
+                }
+                _ => return Err(invalid("unknown value tag")),
+            }
+        }
+        Ok(values)
+    }
 }

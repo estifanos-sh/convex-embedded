@@ -1,5 +1,5 @@
 use super::{
-    sql, text_value, CommitOptions, EmbeddedStore, MutationCall, MutationRecord, StorageError, Txn,
+    text_value, CommitOptions, EmbeddedStore, MutationCall, MutationRecord, StorageError, Txn,
 };
 
 impl EmbeddedStore {
@@ -53,7 +53,7 @@ impl Txn<'_> {
         mutation_id: &str,
     ) -> Result<Option<MutationRecord>, StorageError> {
         self.driver.run_row(
-            sql::ledger::read_mutation(),
+            self.sql.ledger().read_mutation(),
             vec![text_value(self.identity_key), text_value(mutation_id)],
             crate::types::MutationRecord::decode,
         )
@@ -64,7 +64,7 @@ impl Txn<'_> {
         mutation_id: &str,
     ) -> Result<Option<MutationCall>, StorageError> {
         self.driver.run_row(
-            sql::ledger::read_mutation_call(),
+            self.sql.ledger().read_mutation_call(),
             vec![text_value(self.identity_key), text_value(mutation_id)],
             |row| {
                 Ok(MutationCall {
@@ -81,7 +81,7 @@ impl Txn<'_> {
         call: &MutationCall,
     ) -> Result<(), StorageError> {
         let existing = self.driver.run_row(
-            sql::ledger::read_mutation_call(),
+            self.sql.ledger().read_mutation_call(),
             vec![text_value(self.identity_key), text_value(&call.mutation_id)],
             |row| Ok((row.text(0)?, row.text(1)?)),
         )?;

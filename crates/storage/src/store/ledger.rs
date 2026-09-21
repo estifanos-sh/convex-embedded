@@ -1,5 +1,5 @@
 use super::{
-    require_terminal_mutation_call, sql, text_value, CommitOptions, CommitResult, CommitSource,
+    require_terminal_mutation_call, text_value, CommitOptions, CommitResult, CommitSource,
     MutationStatus, RowChange, StorageError, Txn, Value,
 };
 
@@ -40,7 +40,7 @@ impl Txn<'_> {
         let write_commit_row = !options.is_local();
         if write_commit_row {
             self.driver.execute(
-                sql::ledger::write_commit(),
+                self.sql.ledger().write_commit(),
                 [
                     text_value(self.identity_key),
                     Value::from_i64(commit_seq),
@@ -60,7 +60,7 @@ impl Txn<'_> {
         if let Some(mutation_id) = options.mutation_id() {
             if commit_existing_mutation {
                 self.driver.execute(
-                    sql::ledger::commit_mutation(),
+                    self.sql.ledger().commit_mutation(),
                     [
                         text_value(MutationStatus::Committed.as_str().to_owned()),
                         options.mutation_result().map_or(Value::Null, text_value),
@@ -82,7 +82,7 @@ impl Txn<'_> {
                     ))
                 })?;
                 self.driver.execute(
-                    sql::ledger::write_committed_mutation_ok(),
+                    self.sql.ledger().write_committed_mutation_ok(),
                     [
                         text_value(self.identity_key),
                         text_value(mutation_id),
@@ -107,7 +107,7 @@ impl Txn<'_> {
 
     pub(super) fn commit_has(&self, commit_seq: i64) -> Result<bool, StorageError> {
         let found = self.driver.run_row(
-            sql::ledger::commit_has(),
+            self.sql.ledger().commit_has(),
             vec![text_value(self.identity_key), Value::from_i64(commit_seq)],
             |_| Ok(()),
         )?;
@@ -115,7 +115,7 @@ impl Txn<'_> {
             return Ok(true);
         }
         let dirty = self.driver.run_row(
-            sql::ledger::dirty_head_commit_has(),
+            self.sql.ledger().dirty_head_commit_has(),
             vec![text_value(self.identity_key), Value::from_i64(commit_seq)],
             |_| Ok(()),
         )?;
@@ -123,7 +123,7 @@ impl Txn<'_> {
             return Ok(true);
         }
         let mutation = self.driver.run_row(
-            sql::ledger::mutation_commit_has(),
+            self.sql.ledger().mutation_commit_has(),
             vec![text_value(self.identity_key), Value::from_i64(commit_seq)],
             |_| Ok(()),
         )?;

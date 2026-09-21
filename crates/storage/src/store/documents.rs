@@ -1,9 +1,9 @@
+use crate::sql::Sql;
 use std::collections::hash_map::Entry;
 
 use super::{
     append_f64, append_json_string, changed_tables, cols_are_in_table_order, combine_rollback,
-    compile_page_read, decode_cursor, durable_doc_data, encode_cursor, hex, key_positions,
-    materialized_row, millis, origin_key, read_page_key, read_page_params, read_page_shape,
+    durable_doc_data, hex, key_positions, materialized_row, millis, origin_key,
     resolve_pending_commit_ts, row_changes, sql, text_value, wall_ms, wall_ns, Arc, ColValue,
     CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore, FxHashMap, Ident,
     MergeField, OriginKind, Page, Projection, ReadSpec, RowChange, RowChangeOp, RowKey, Sha256,
@@ -30,10 +30,10 @@ impl TableRuntime {
             .enumerate()
             .map(|(index, column)| (column.name.clone(), index))
             .collect();
-        let read_sql = sql::documents::read_doc(&def.name);
-        let update_data_sql = sql::documents::update_doc_data(&def.name);
-        let doc_write_sql = sql::documents::write_doc(&def);
-        let delete_sql = sql::documents::delete_doc(&def.name);
+        let read_sql = Sql.documents().read_doc(&def.name);
+        let update_data_sql = Sql.documents().update_doc_data(&def.name);
+        let doc_write_sql = Sql.documents().write_doc(&def);
+        let delete_sql = Sql.documents().delete_doc(&def.name);
         Self {
             column_positions,
             def: Arc::new(def),
@@ -260,7 +260,7 @@ impl EmbeddedStore {
         let mut rows: Vec<RowKey> = Vec::new();
         let mut seen: FxHashSet<RowKey> = FxHashSet::default();
         let collected = self.driver.run_rows(
-            sql::revisions::read_rev_frontiers(),
+            self.sql.revisions().read_rev_frontiers(),
             vec![text_value(&self.identity_key)],
             |row| {
                 let frontier = crate::types::RevFrontier::decode(row)?;
@@ -276,7 +276,7 @@ impl EmbeddedStore {
         for row in &rows {
             let mut revs: Vec<RevState> = Vec::new();
             let read = self.driver.run_rows(
-                sql::revisions::read_document_revs(),
+                self.sql.revisions().read_document_revs(),
                 vec![
                     text_value(&self.identity_key),
                     text_value(&row.table),
@@ -429,26 +429,29 @@ impl Txn<'_> {
                 "scan: page size {page_size} outside 1..={READ_CAP}"
             )));
         }
-        let shape = read_page_shape(spec);
+        let shape = self.sql.documents().read_page_shape(spec);
         let cursor_values = match (&spec.cursor, &spec.resume_after_key) {
             (Some(_), Some(_)) => {
                 return Err(StorageError::InvalidCursor(
                     "cursor and resume_after_key are mutually exclusive".to_owned(),
                 ));
             }
-            (Some(cursor), None) => Some(decode_cursor(cursor, &shape)?),
+            (Some(cursor), None) => Some(self.sql.documents().decode_cursor(cursor, &shape)?),
             (None, Some(key)) => Some(key.clone()),
             (None, None) => None,
         };
         let resume = cursor_values.is_some();
-        let plan = self
-            .store()
-            .plan(read_page_key(spec, projection, resume), || {
-                compile_page_read(spec, &table, projection, resume)
-            })?;
+        let plan = self.store().plan(
+            self.sql.documents().read_page_key(spec, projection, resume),
+            || {
+                self.sql
+                    .documents()
+                    .compile_page_read(spec, &table, projection, resume)
+            },
+        )?;
         let positions = key_positions(&plan.columns, projection);
         let mut params = vec![text_value(self.identity_key)];
-        params.extend(read_page_params(
+        params.extend(self.sql.documents().read_page_params(
             spec,
             &table,
             cursor_values.as_deref(),
@@ -477,7 +480,7 @@ impl Txn<'_> {
                 index: 0,
                 got: "missing last page row".to_owned(),
             })?;
-            Some(encode_cursor(&shape, &keys))
+            Some(self.sql.documents().encode_cursor(&shape, &keys))
         } else {
             None
         };
@@ -509,7 +512,7 @@ impl Txn<'_> {
             let mut params = vec![text_value(self.identity_key), text_value(table)];
             params.extend(chunk.iter().map(text_value));
             self.driver.run_rows(
-                &sql::merge_state::read_page_local_fields(chunk.len()),
+                &self.sql.merge_state().read_page_local_fields(chunk.len()),
                 params,
                 |row| {
                     let local_id = row.text(0)?;
@@ -540,7 +543,7 @@ impl Txn<'_> {
             let mut params = vec![text_value(self.identity_key), text_value(table)];
             params.extend(chunk.iter().map(text_value));
             self.driver.run_rows(
-                &sql::projections::read_page_versions(chunk.len()),
+                &self.sql.projections().read_page_versions(chunk.len()),
                 params,
                 |row| {
                     let local_id = row.text(0)?;
@@ -605,7 +608,7 @@ impl Txn<'_> {
         }
         let mut fields = serde_json::Map::new();
         self.driver.run_rows(
-            sql::merge_state::read_local_fields(),
+            self.sql.merge_state().read_local_fields(),
             vec![
                 text_value(self.identity_key),
                 text_value(table),
@@ -765,7 +768,7 @@ impl Txn<'_> {
                     got: error.to_string(),
                 })?;
             self.driver.execute(
-                sql::merge_state::write_local_field(),
+                self.sql.merge_state().write_local_field(),
                 vec![
                     text_value(self.identity_key),
                     text_value(&write.table),
@@ -779,7 +782,7 @@ impl Txn<'_> {
         }
         for delete in &batch.local_field_deletes {
             self.driver.execute(
-                sql::merge_state::delete_local_field(),
+                self.sql.merge_state().delete_local_field(),
                 vec![
                     text_value(self.identity_key),
                     text_value(&delete.table),

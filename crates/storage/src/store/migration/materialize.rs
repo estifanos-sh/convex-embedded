@@ -280,7 +280,7 @@ impl Txn<'_> {
             return Ok(());
         }
         self.driver.execute(
-            sql::merge_state::write_local_field(),
+            self.sql.merge_state().write_local_field(),
             vec![
                 text_value(&record.identity_key),
                 text_value(table_name),
@@ -374,7 +374,7 @@ impl Txn<'_> {
             )?;
         }
         self.driver.execute(
-            sql::replication::write_remote_cursor(),
+            self.sql.replication().write_remote_cursor(),
             vec![
                 text_value(&record.identity_key),
                 text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
@@ -481,7 +481,7 @@ impl Txn<'_> {
             )));
         }
         self.driver.execute(
-            sql::projections::write_membership(),
+            self.sql.projections().write_membership(),
             vec![
                 text_value(&record.identity_key),
                 text_value(json_str(value, "subscription")?.to_owned()),
@@ -565,7 +565,7 @@ impl Txn<'_> {
             }
         }
         self.driver.execute(
-            sql::replication::write_remote_cursor(),
+            self.sql.replication().write_remote_cursor(),
             vec![
                 text_value(&record.identity_key),
                 text_value(remote_cursor_key_encode(subscription)),
@@ -607,7 +607,7 @@ impl Txn<'_> {
         let status = json_str(value, "status")?;
         match status {
             "accepted" => self.driver.execute(
-                sql::ledger::write_mutation(),
+                self.sql.ledger().write_mutation(),
                 vec![
                     text_value(&record.identity_key),
                     text_value(mutation_id),
@@ -620,7 +620,7 @@ impl Txn<'_> {
                 let commit_seq = json_i64(value, "commitSeq")?;
                 self.commit_seq_note(commit_seq);
                 self.driver.execute(
-                    sql::ledger::write_committed_mutation_ok(),
+                    self.sql.ledger().write_committed_mutation_ok(),
                     vec![
                         text_value(&record.identity_key),
                         text_value(mutation_id),
@@ -633,7 +633,7 @@ impl Txn<'_> {
                 )
             }
             "failed" => self.driver.execute(
-                sql::ledger::write_failed_mutation(),
+                self.sql.ledger().write_failed_mutation(),
                 vec![
                     text_value(&record.identity_key),
                     text_value(mutation_id),
@@ -660,7 +660,7 @@ impl Txn<'_> {
             .origin_payload_read(&bytes_hash)?
             .ok_or_else(|| json_decode("blob payload"))?;
         self.driver.execute(
-            sql::ledger::write_blob(),
+            self.sql.ledger().write_blob(),
             vec![
                 text_value(&record.identity_key),
                 text_value(storage_id),

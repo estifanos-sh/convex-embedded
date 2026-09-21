@@ -51,7 +51,7 @@ impl Probe<'_> {
         self.scope.run(|txn| {
             let mut heads = Vec::new();
             txn.driver.run_rows(
-                sql::revisions::read_dirty_heads(),
+                txn.sql.revisions().read_dirty_heads(),
                 vec![text_value(txn.identity_key)],
                 |row| {
                     let head = DirtyHead::decode(row)?;

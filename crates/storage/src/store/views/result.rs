@@ -1,5 +1,5 @@
 use super::Scope;
-use crate::store::{sql, text_value, FxHashSet, ResultEntry, StorageError};
+use crate::store::{text_value, FxHashSet, ResultEntry, StorageError};
 
 #[derive(Clone, Copy)]
 pub struct Results<'a> {
@@ -28,7 +28,7 @@ impl Results<'_> {
         self.scope.run(|txn| {
             let mut stale = Vec::new();
             txn.driver.run_rows(
-                sql::projections::result_stale_read(),
+                txn.sql.projections().result_stale_read(),
                 vec![text_value(txn.identity_key)],
                 |row| {
                     let key = row.text(0)?;

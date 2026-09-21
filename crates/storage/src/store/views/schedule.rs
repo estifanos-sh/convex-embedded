@@ -1,6 +1,6 @@
 use super::Scope;
 use crate::store::{
-    schedule_lease_params, sql, text_value, ScheduledJob, ScheduledState, StorageError, Value,
+    schedule_lease_params, text_value, ScheduledJob, ScheduledState, StorageError, Value,
     SCHEDULE_LEASE_MS,
 };
 
@@ -27,12 +27,12 @@ impl<'a> Schedule<'a> {
     pub fn wake(&self) -> Result<Option<i64>, StorageError> {
         self.scope.run(|txn| {
             let pending = txn.schedule_next_bound(
-                sql::schedules::schedule_next_state_due(),
+                txn.sql.schedules().schedule_next_state_due(),
                 ScheduledState::PENDING,
             )?;
             let running = txn
                 .schedule_next_bound(
-                    sql::schedules::schedule_next_state_lease(),
+                    txn.sql.schedules().schedule_next_state_lease(),
                     ScheduledState::RUNNING,
                 )?
                 .map(|lease| lease.saturating_add(1));
@@ -47,7 +47,7 @@ impl<'a> Schedule<'a> {
         self.scope.run(|txn| {
             let mut out = Vec::new();
             txn.driver.run_rows(
-                sql::schedules::read_schedules(),
+                txn.sql.schedules().read_schedules(),
                 vec![text_value(txn.identity_key)],
                 |row| {
                     out.push(crate::types::ScheduledJob::decode(row)?);
@@ -138,7 +138,7 @@ impl Lease<'_> {
         self.scope.run(|txn| {
             let mut out = Vec::new();
             txn.driver.run_rows(
-                sql::schedules::schedule_lease_read(),
+                txn.sql.schedules().schedule_lease_read(),
                 schedule_lease_params(&txn.identity_key.read(), now_ms),
                 |row| {
                     out.push(crate::types::ScheduledJob::decode(row)?);
@@ -154,7 +154,7 @@ impl Lease<'_> {
             txn.atomic(|| {
                 let mut candidates = Vec::new();
                 txn.driver.run_rows(
-                    sql::schedules::schedule_lease_read(),
+                    txn.sql.schedules().schedule_lease_read(),
                     schedule_lease_params(&txn.identity_key.read(), now_ms),
                     |row| {
                         candidates.push(crate::types::ScheduledJob::decode(row)?);
@@ -164,7 +164,7 @@ impl Lease<'_> {
                 let lease_until = now_ms.saturating_add(SCHEDULE_LEASE_MS);
                 for candidate in candidates {
                     txn.driver.execute(
-                        sql::schedules::write_schedule_lease(),
+                        txn.sql.schedules().write_schedule_lease(),
                         vec![
                             text_value(ScheduledState::RUNNING.to_owned()),
                             Value::from_i64(now_ms),

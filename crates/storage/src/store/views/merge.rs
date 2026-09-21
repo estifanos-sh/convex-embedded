@@ -1,7 +1,7 @@
 use super::{FieldAt, Scope};
 use crate::store::{
     direct_merge_effect_id, hex, json_decode, merge_hydrated_field_key, merge_intent_needs_writer,
-    parse_json_row, read_json_path, sql, text_value, MergeDraftAuthority, MergeGroupDraft, MergeOp,
+    parse_json_row, read_json_path, text_value, MergeDraftAuthority, MergeGroupDraft, MergeOp,
     MergeOperation, Sha256, StorageError, Txn, Value, READ_CAP,
 };
 use sha2::Digest;
@@ -259,7 +259,7 @@ impl Effect<'_> {
             }
             let mut effects = Vec::with_capacity(limit.saturating_add(1));
             txn.driver.run_rows(
-                sql::merge_state::read_merge_effects(),
+                txn.sql.merge_state().read_effects(),
                 vec![
                     text_value(txn.identity_key),
                     text_value(at.table),

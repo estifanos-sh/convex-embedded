@@ -695,13 +695,15 @@ pub fn rev_doc_read(state: &RevState, document_id: &str) -> Result<Option<String
 
 /// Decode a keyset cursor against an expected scan shape (sql internals).
 pub fn decode_cursor(cursor: &str, expected_shape: &str) -> Result<Vec<ColValue>, StorageError> {
-    crate::sql::documents::decode_cursor(cursor, expected_shape)
+    crate::sql::Sql
+        .documents()
+        .decode_cursor(cursor, expected_shape)
 }
 
 /// Encode a keyset cursor for the given scan shape (sql internals) — paired with [`decode_cursor`]
 /// for round-trip property tests.
 pub fn encode_cursor(shape: &str, values: &[ColValue]) -> String {
-    crate::sql::documents::encode_cursor(shape, values)
+    crate::sql::Sql.documents().encode_cursor(shape, values)
 }
 
 /// A read-only view of a compiled plan: the SQL text and whether its bounds are exact.
@@ -711,15 +713,15 @@ pub struct ReadPlanView {
 }
 
 pub fn create_commits() -> &'static str {
-    crate::sql::ledger::create_commits()
+    crate::sql::Sql.ledger().create_commits()
 }
 
 pub fn create_commits_mutation_index() -> &'static str {
-    crate::sql::ledger::create_commits_mutation_index()
+    crate::sql::Sql.ledger().create_commits_mutation_index()
 }
 
 pub fn create_doc_table(def: &TableDef) -> String {
-    crate::sql::documents::create_doc_table(def)
+    crate::sql::Sql.documents().create_doc_table(def)
 }
 
 pub fn create_doc_index(
@@ -727,19 +729,23 @@ pub fn create_doc_index(
     name: &str,
     columns: &[String],
 ) -> Result<String, StorageError> {
-    crate::sql::documents::create_doc_index(table, name, columns)
+    crate::sql::Sql
+        .documents()
+        .create_doc_index(table, name, columns)
 }
 
 pub fn write_doc(def: &TableDef) -> String {
-    crate::sql::documents::write_doc(def)
+    crate::sql::Sql.documents().write_doc(def)
 }
 
 pub fn read_deleted_id_mappings_sql() -> &'static str {
-    crate::sql::replication::read_deleted_id_mappings_by_convex_id()
+    crate::sql::Sql
+        .replication()
+        .read_deleted_id_mappings_by_convex_id()
 }
 
 pub fn read_doc_sql(table: &str) -> String {
-    crate::sql::documents::read_doc(table)
+    crate::sql::Sql.documents().read_doc(table)
 }
 
 pub fn generation_sql(sql: &str) -> String {
@@ -749,30 +755,30 @@ pub fn generation_sql(sql: &str) -> String {
 /// Point-read SQL on the internal tables that share the composite-PK mis-planning hazard, exposed so
 /// the `explain` regression test can assert their query plans seek the intended index.
 pub fn read_projection_sql() -> &'static str {
-    crate::sql::projections::read_projection()
+    crate::sql::Sql.projections().read_projection()
 }
 
 /// Scheduler pump SQL, exposed so the `explain` regression test can assert the wake-time queries
 /// seek the state partition instead of walking the identity partition, and that the point read
 /// still seeks the composite primary key now that a secondary index shares its leading column.
 pub fn schedule_next_state_due_sql() -> &'static str {
-    crate::sql::schedules::schedule_next_state_due()
+    crate::sql::Sql.schedules().schedule_next_state_due()
 }
 
 pub fn schedule_next_state_lease_sql() -> &'static str {
-    crate::sql::schedules::schedule_next_state_lease()
+    crate::sql::Sql.schedules().schedule_next_state_lease()
 }
 
 pub fn read_schedule_sql() -> &'static str {
-    crate::sql::schedules::read_schedule()
+    crate::sql::Sql.schedules().read_schedule()
 }
 
 pub fn read_schedules_sql() -> &'static str {
-    crate::sql::schedules::read_schedules()
+    crate::sql::Sql.schedules().read_schedules()
 }
 
 pub fn delete_projection_row_sql() -> &'static str {
-    crate::sql::projections::delete_projection_row()
+    crate::sql::Sql.projections().delete_projection_row()
 }
 
 /// Compile a page read and return its SQL view (Docs projection).
@@ -781,7 +787,7 @@ pub fn page_plan(
     table: &TableDef,
     resume: bool,
 ) -> Result<ReadPlanView, StorageError> {
-    let plan = crate::sql::documents::compile_page_read(
+    let plan = crate::sql::Sql.documents().compile_page_read(
         spec,
         table,
         crate::sql::documents::Projection::Docs,
@@ -795,7 +801,7 @@ pub fn page_plan(
 
 /// Compile a count read and return its SQL view.
 pub fn count_plan(spec: &CountSpec, table: &TableDef) -> Result<ReadPlanView, StorageError> {
-    let plan = crate::sql::documents::compile_count(spec, table)?;
+    let plan = crate::sql::Sql.documents().compile_count(spec, table)?;
     Ok(ReadPlanView {
         sql: plan.sql,
         exact: plan.exact,
@@ -805,9 +811,9 @@ pub fn count_plan(spec: &CountSpec, table: &TableDef) -> Result<ReadPlanView, St
 /// Open-path watermark SQL, exposed so the `explain` regression test can assert these reads never
 /// degrade back into an `identity_key`-partition scan.
 pub fn doc_watermark_sql(table: &str) -> String {
-    crate::sql::documents::doc_watermark(table)
+    crate::sql::Sql.documents().doc_watermark(table)
 }
 
 pub fn max_commit_seq_sql() -> &'static str {
-    crate::sql::ledger::max_commit_seq()
+    crate::sql::Sql.ledger().max_commit_seq()
 }

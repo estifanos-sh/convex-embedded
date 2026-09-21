@@ -1,7 +1,6 @@
 use super::Scope;
 use crate::store::{
-    compile_count, millis, read_count_key, read_count_params, text_value, CountSpec, Ident, Page,
-    Projection, ReadSpec, StorageError,
+    millis, text_value, CountSpec, Ident, Page, Projection, ReadSpec, StorageError,
 };
 
 #[derive(Clone, Copy)]
@@ -123,12 +122,14 @@ impl Count<'_> {
             let table = txn.store().def(&spec.table)?;
             let plan = txn
                 .store()
-                .plan(read_count_key(spec), || compile_count(spec, &table))?;
+                .plan(txn.sql.documents().read_count_key(spec), || {
+                    txn.sql.documents().compile_count(spec, &table)
+                })?;
             if !plan.exact {
                 return Ok(None);
             }
             let mut params = vec![text_value(txn.identity_key)];
-            params.extend(read_count_params(spec, &table)?);
+            params.extend(txn.sql.documents().read_count_params(spec, &table)?);
             let n = txn.driver.run_row(&plan.sql, params, |row| row.int(0))?;
             Ok(Some(n.unwrap_or(0)))
         })
