@@ -258,9 +258,6 @@
     },
     {
       "path": "maintenance/checkpoint-normalized-source-free.json"
-    },
-    {
-      "path": "maintenance/full-fold.json"
     }
   ],
   "limits": [

@@ -47,7 +47,6 @@ const checkpointPaths = new Set([
   "maintenance/checkpoint-normalized-adversarial.json",
   "maintenance/checkpoint-normalized-canonical-output.json",
   "maintenance/checkpoint-normalized-source-free.json",
-  "maintenance/full-fold.json",
 ]);
 const ownerOfMaintenancePath = (path: string): string =>
   capsulePaths.has(path) ? "capsule" : checkpointPaths.has(path) ? "checkpoint" : "maintenance";

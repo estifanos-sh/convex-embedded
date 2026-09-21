@@ -6,9 +6,7 @@
     "unwrap": 1
   },
   "crates/merge/src/checkpoint.rs": {
-    "clone": 4,
-    "cast": 2,
-    "unwrap": 16
+    "unwrap": 4
   },
   "crates/merge/src/encode.rs": {
     "unwrap": 7
@@ -46,9 +44,6 @@
   },
   "crates/merge/src/engine/view.rs": {
     "clone": 11
-  },
-  "crates/merge/src/hashing.rs": {
-    "unwrap": 1
   },
   "crates/merge/src/wire.rs": {
     "clone": 5
