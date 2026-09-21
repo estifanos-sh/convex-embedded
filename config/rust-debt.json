@@ -1,9 +1,6 @@
 {
   "crates/merge/src/author.rs": {
-    "clone": 28,
-    "waiver": 1,
-    "longFn": 1,
-    "unwrap": 6
+    "clone": 2
   },
   "crates/merge/src/bytes.rs": {
     "cast": 1
@@ -14,53 +11,47 @@
   "crates/merge/src/checkpoint.rs": {
     "clone": 4,
     "cast": 2,
-    "unwrap": 17
+    "unwrap": 16
   },
   "crates/merge/src/encode.rs": {
     "unwrap": 7
   },
   "crates/merge/src/engine.rs": {
     "clone": 5,
-    "unwrap": 2
+    "unwrap": 1
   },
   "crates/merge/src/engine/bind.rs": {
     "clone": 7
   },
   "crates/merge/src/engine/change.rs": {
-    "clone": 49,
+    "clone": 42,
     "unwrap": 1
   },
   "crates/merge/src/engine/context.rs": {
     "unwrap": 1
   },
   "crates/merge/src/engine/fold.rs": {
-    "clone": 15,
-    "cast": 1,
-    "unwrap": 3
+    "clone": 13,
+    "cast": 1
   },
   "crates/merge/src/engine/sequence.rs": {
     "clone": 4
   },
   "crates/merge/src/engine/state.rs": {
-    "clone": 24,
-    "unwrap": 1
+    "clone": 24
   },
   "crates/merge/src/engine/text.rs": {
     "clone": 21,
-    "unwrap": 3
+    "unwrap": 1
   },
   "crates/merge/src/engine/tree.rs": {
     "clone": 3
   },
   "crates/merge/src/engine/view.rs": {
-    "clone": 11,
-    "unwrap": 3
+    "clone": 11
   },
   "crates/merge/src/hashing.rs": {
     "unwrap": 1
-  },
-  "crates/merge/src/rekey.rs": {
-    "cast": 1
   },
   "crates/merge/src/wire.rs": {
     "clone": 5
@@ -170,17 +161,16 @@
     "unwrap": 2
   },
   "crates/storage/src/field/read.rs": {
-    "clone": 6,
-    "cast": 1,
-    "unwrap": 1
+    "clone": 4,
+    "cast": 1
   },
   "crates/storage/src/field/row.rs": {
     "clone": 10
   },
   "crates/storage/src/field/state.rs": {
-    "clone": 21,
+    "clone": 18,
     "cast": 1,
-    "unwrap": 3
+    "unwrap": 1
   },
   "crates/storage/src/opfs.rs": {
     "clone": 1,
@@ -210,9 +200,8 @@
     "clone": 7
   },
   "crates/storage/src/store/documents.rs": {
-    "clone": 32,
-    "waiver": 6,
-    "longFn": 2
+    "clone": 13,
+    "waiver": 2
   },
   "crates/storage/src/store/effects.rs": {
     "clone": 8
@@ -256,7 +245,7 @@
     "clone": 74
   },
   "crates/storage/src/store/repository.rs": {
-    "clone": 15
+    "clone": 12
   },
   "crates/storage/src/store/result.rs": {
     "clone": 2
@@ -274,7 +263,7 @@
     "clone": 1
   },
   "crates/storage/src/store/writer.rs": {
-    "clone": 5
+    "clone": 3
   },
   "crates/storage/src/types/migration.rs": {
     "clone": 1,
