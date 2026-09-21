@@ -4,7 +4,7 @@ import { commands } from "vitest/browser";
 
 import type { EmbeddedConnectionState } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
-import { createEmbeddedDevtoolsSource } from "../../dist/devtools/testing.mjs";
+import { DevtoolsSource } from "../../dist/devtools/testing.mjs";
 import { defineLocal, localReferenceName } from "../../src/local/internal";
 import { getTimerTime } from "../../src/lib/time";
 import { browserStoragePath } from "../../src/browser/storage";
@@ -88,8 +88,10 @@ interface RuntimeClient {
   open(): Promise<void>;
   readonly trace: { subscribe(listener: (span: Span) => void): () => void };
   readonly connection: {
+    get(): EmbeddedConnectionState;
     subscribe(listener: (state: EmbeddedConnectionState) => void): () => void;
   };
+  readonly devtools: unknown;
 }
 
 /** A remote turn or replication transition, in the shape the assertions below read. */
@@ -99,7 +101,7 @@ interface RemoteRecord {
   tick?: Partial<RemoteTick>;
 }
 
-type DevtoolsSourceClient = Parameters<typeof createEmbeddedDevtoolsSource>[0];
+type DevtoolsSourceClient = ConstructorParameters<typeof DevtoolsSource>[0];
 
 /** Closed `client.*` spans: one per query, mutation, action, or upload the client ran. */
 function operations(client: RuntimeClient, into: Span[]): () => void {
@@ -146,12 +148,12 @@ function remote(client: RuntimeClient, into: RemoteRecord[]): () => void {
 }
 
 async function readDevtoolsSnapshot(client: RuntimeClient): Promise<unknown> {
-  const source = createEmbeddedDevtoolsSource(client as DevtoolsSourceClient);
+  const source = new DevtoolsSource(client as DevtoolsSourceClient);
   try {
     await source.refresh();
-    return source.getSnapshot("storage");
+    return source.views.storage.get();
   } finally {
-    source.dispose();
+    source.close();
   }
 }
 
@@ -512,12 +514,12 @@ describe("browser runtime", () => {
     );
     const client = track(new ConvexEmbeddedClient());
     await expect(withTimeout(client.open(), "incompatible local store open")).rejects.toThrow();
-    const source = createEmbeddedDevtoolsSource(client as DevtoolsSourceClient);
+    const source = new DevtoolsSource(client as DevtoolsSourceClient);
     try {
       await source.refresh();
-      expect(source.canResetFailedLocalStore()).toBe(true);
+      expect(source.resettable).toBe(true);
       await withTimeout(source.resetFailedLocalStore(), "reset incompatible local store");
-      await waitFor(() => expect(source.getSnapshot("storage").runtime.status).toBe("ready"));
+      await waitFor(() => expect(source.views.storage.get().runtime.status).toBe("ready"));
       const title = `fresh-after-reset-${getTimerTime()}`;
       await withTimeout(
         client.mutation(createDocument, { slug: title, title, updatedAt: getTimerTime() }),
@@ -527,7 +529,7 @@ describe("browser runtime", () => {
         withTimeout(client.query(listDocuments, {}), "fresh local read after reset"),
       ).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ title })]));
     } finally {
-      source.dispose();
+      source.close();
     }
   });
 
@@ -545,12 +547,12 @@ describe("browser runtime", () => {
 
   test("reports demo-shaped mutation timing with devtools activity open", async () => {
     useIsolatedBrowserStorage("timing-devtools");
-    const [{ ConvexEmbeddedClient }, { mountEmbeddedDevtools }] = await Promise.all([
+    const [{ ConvexEmbeddedClient }, { EmbeddedDevtools }] = await Promise.all([
       withTimeout(import("@estifanos-sh/convex-embedded/browser"), "browser package import"),
       withTimeout(import("@estifanos-sh/convex-embedded/devtools"), "devtools package import"),
     ]);
     const convex = await openClient(new ConvexEmbeddedClient());
-    const mounted = mountEmbeddedDevtools(convex, { defaultOpen: true });
+    const mounted = EmbeddedDevtools.open(convex, { defaultOpen: true });
     const spans: Span[] = [];
     operations(convex, spans);
 
@@ -581,7 +583,7 @@ describe("browser runtime", () => {
         stop();
       }
     } finally {
-      mounted.unmount();
+      mounted.close();
     }
   });
 

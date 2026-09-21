@@ -1,34 +1,38 @@
 /// <reference lib="dom" />
 
-import { onCleanup, onMount } from "solid-js";
-
 import { runtimeFailureRecovery } from "../../core/runtime-failure";
+import type { DevtoolsSource } from "../../core/source";
 import type {
   EmbeddedDevtoolsSchemaTable,
-  EmbeddedDevtoolsSource,
+  EmbeddedDevtoolsSnapshot,
   EmbeddedDevtoolsTable,
 } from "../../core/types";
 import { copyButton, rowId, valuePreview } from "../components";
 import { button, el, empty, setStatus } from "../dom";
-import { jsonViewer, parseObject, stringify } from "../json";
-import { jsonEditor, type JsonEditor } from "../json";
-import { clamp, readSize, splitHandle, writeSize } from "../split";
+import { JsonEditor, jsonViewer, parseObject, stringify } from "../json";
+import { Split } from "../split";
+import type { Tab } from "../tab";
 
 const PAGE_SIZE = 50;
 const CELL_MAX = 80;
 
-export function DataTab(props: { source: EmbeddedDevtoolsSource }): HTMLElement {
-  const host = document.createElement("div");
-  host.className = "ce-solid-host";
-  onMount(() => {
-    const cleanup = mountDataTab(host, props.source);
-    onCleanup(cleanup);
-  });
-  return host;
+interface Rows {
+  cursor: string | null;
+  done: boolean;
+  editError: string;
+  editing: boolean;
+  loadedTable: string | null;
+  pendingRefresh: boolean;
+  rows: Record<string, unknown>[];
+  rowsError: string | null;
+  rowsStatus: "error" | "idle" | "loading" | "ready";
+  schemaExpanded: boolean;
+  selectedRowId: string | null;
+  table: string | null;
 }
 
-export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource): () => void {
-  let state: DataTabState = {
+function idle(table: string | null): Rows {
+  return {
     cursor: null,
     done: true,
     editError: "",
@@ -40,144 +44,171 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
     rowsStatus: "idle",
     schemaExpanded: false,
     selectedRowId: null,
-    table: null,
+    table,
   };
-  let listWidth = readSize(DATA_LIST_KEY, 240);
-  let detailWidth = readSize(DATA_DETAIL_KEY, 460);
-  let detailEditor: JsonEditor | undefined;
-  let listOpen = false;
-  let narrow = false;
-  let resetPending = false;
+}
 
-  const list = el("aside", { className: "ce-data-list" });
-  const main = el("main", { className: "ce-data-main" });
-  const detail = el("aside", { className: "ce-data-detail" });
-  const listHandle = splitHandle({
-    container: main,
+export class DataTab implements Tab {
+  readonly id = "data";
+  readonly label = "Data";
+  private state = idle(null);
+  private editor: JsonEditor | undefined;
+  private listOpen = false;
+  private narrow = false;
+  private resetPending = false;
+  private stops: Array<() => void> = [];
+  private readonly list = el("aside", { className: "ce-data-list" });
+  private readonly main = el("main", { className: "ce-data-main" });
+  private readonly detail = el("aside", { className: "ce-data-detail" });
+  private readonly listSplit = new Split({
+    key: "convex-embedded-devtools-data-list-width",
     label: "Resize table list",
-    max: 420,
+    fallback: 240,
     min: 160,
-    onChange: (value) => {
-      listWidth = value;
-      writeSize(DATA_LIST_KEY, value);
-      applyDataGrid();
-    },
-    read: () => listWidth,
-    reset: () => {
-      listWidth = 240;
-      writeSize(DATA_LIST_KEY, listWidth);
-      applyDataGrid();
-    },
+    max: 420,
   });
-  const detailHandle = splitHandle({
-    container: main,
-    invert: true,
+  private readonly detailSplit = new Split({
+    key: "convex-embedded-devtools-data-detail-width",
     label: "Resize document detail",
-    max: 780,
+    fallback: 460,
     min: 320,
-    onChange: (value) => {
-      detailWidth = value;
-      writeSize(DATA_DETAIL_KEY, value);
-      applyDataGrid();
-    },
-    read: () => detailWidth,
-    reset: () => {
-      detailWidth = 460;
-      writeSize(DATA_DETAIL_KEY, detailWidth);
-      applyDataGrid();
-    },
+    max: 780,
+    invert: true,
   });
-  const root = el("div", { className: "ce-data" }, list, listHandle, main, detailHandle, detail);
-  host.replaceChildren(root);
-  const resizeObserver = new ResizeObserver(() => applyDataGrid());
-  resizeObserver.observe(root);
-
-  const observer = new IntersectionObserver(
+  private readonly root = el(
+    "div",
+    { className: "ce-data" },
+    this.list,
+    this.listSplit.handle,
+    this.main,
+    this.detailSplit.handle,
+    this.detail,
+  );
+  private readonly sentinels = new IntersectionObserver(
     (entries) => {
+      const { state } = this;
       if (
         entries.some((entry) => entry.isIntersecting) &&
         state.table &&
         !state.done &&
         state.rowsStatus !== "loading"
       ) {
-        void loadRows(false);
+        void this.loadRows(false);
       }
     },
-    { root: main, rootMargin: "220px" },
+    { root: this.main, rootMargin: "220px" },
   );
+  private readonly resizes = new ResizeObserver(() => this.layout());
 
-  const runtimeErrorState = (error: string | null, compact = false): HTMLElement => {
+  constructor(private readonly source: DevtoolsSource) {}
+
+  open(host: HTMLElement): void {
+    host.replaceChildren(this.root);
+    this.resizes.observe(this.root);
+    this.stops = [
+      this.listSplit.width.subscribe(() => this.layout()),
+      this.detailSplit.width.subscribe(() => this.layout()),
+      this.source.views.data.subscribe(() => {
+        this.renderList();
+        const { state } = this;
+        if (!state.table) return;
+        if (state.rowsStatus === "loading" || state.editing) {
+          state.pendingRefresh = true;
+          return;
+        }
+        void this.loadRows(true, state.selectedRowId ?? undefined);
+      }),
+    ];
+    this.renderList();
+    void this.loadRows(true);
+  }
+
+  close(): void {
+    this.editor?.close();
+    this.editor = undefined;
+    this.resizes.disconnect();
+    this.sentinels.disconnect();
+    for (const stop of this.stops) stop();
+    this.stops = [];
+  }
+
+  private get snapshot(): EmbeddedDevtoolsSnapshot {
+    return this.source.views.data.get();
+  }
+
+  private runtimeErrorState(error: string | null, compact = false): HTMLElement {
     const recovery = runtimeFailureRecovery(error);
     return errorState(
       recovery.title,
       recovery.summary,
       error,
-      recovery.retry ? () => void refreshRuntimeRows() : undefined,
-      recovery.reset && source.canResetFailedLocalStore()
-        ? () => void resetFailedLocalStore()
+      recovery.retry ? () => void this.refreshRuntimeRows() : undefined,
+      recovery.reset && this.source.resettable
+        ? () => void this.resetFailedLocalStore()
         : undefined,
-      resetPending,
+      this.resetPending,
       compact,
     );
-  };
+  }
 
-  const renderList = () => {
-    const snapshot = source.getSnapshot("data");
+  private renderList(): void {
+    const { snapshot } = this;
     const tables = snapshot.data.filter((table) => !table.system);
-    reconcileSelectedTable(tables);
+    this.reconcileSelectedTable(tables);
     const items: Array<HTMLElement | string> = [
-      ...(narrow && listOpen
+      ...(this.narrow && this.listOpen
         ? [
             button("Back to table", () => {
-              listOpen = false;
-              applyDataGrid();
+              this.listOpen = false;
+              this.layout();
             }),
           ]
         : []),
       el("div", { className: "ce-label", text: "Tables" }),
-      ...tables.map(tableButton),
+      ...tables.map((table) => this.tableButton(table)),
     ];
-    list.replaceChildren(...items);
+    this.list.replaceChildren(...items);
     if (tables.length) return;
     if (snapshot.runtime.status === "pending") {
-      list.append(empty("Loading tables..."));
+      this.list.append(empty("Loading tables..."));
       return;
     }
     if (snapshot.runtime.status === "error") {
-      list.append(runtimeErrorState(snapshot.runtime.error, true));
+      this.list.append(this.runtimeErrorState(snapshot.runtime.error, true));
       return;
     }
-    list.append(empty("No tables."));
-  };
+    this.list.append(empty("No tables."));
+  }
 
-  const tableButton = (table: EmbeddedDevtoolsTable): HTMLElement =>
-    el(
+  private tableButton(table: EmbeddedDevtoolsTable): HTMLElement {
+    return el(
       "button",
       {
         className: "ce-item",
-        dataset: { active: table.name === state.table },
+        dataset: { active: table.name === this.state.table },
         on: {
           click: () => {
-            selectTable(table.name);
-            renderList();
-            applyDataGrid();
-            void loadRows(true);
+            this.selectTable(table.name);
+            this.renderList();
+            this.layout();
+            void this.loadRows(true);
           },
         },
       },
       el("span", { text: table.name }),
       el("small", { text: String(table.rowCount) }),
     );
+  }
 
-  const renderMain = () => {
-    observer.disconnect();
+  private renderMain(): void {
+    const { main, snapshot, state } = this;
+    this.sentinels.disconnect();
     main.replaceChildren();
-    const snapshot = source.getSnapshot("data");
     if (!state.table) {
       if (snapshot.runtime.status === "pending") {
         main.append(empty("Loading tables..."));
       } else if (snapshot.runtime.status === "error") {
-        main.append(runtimeErrorState(snapshot.runtime.error));
+        main.append(this.runtimeErrorState(snapshot.runtime.error));
       } else {
         main.append(empty("No tables."));
       }
@@ -191,8 +222,8 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
         button(
           "Tables",
           () => {
-            listOpen = true;
-            applyDataGrid();
+            this.listOpen = true;
+            this.layout();
           },
           "ce-data-browse",
         ),
@@ -201,16 +232,16 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
         el("span", { text: `${state.rows.length} loaded` }),
         state.rowsStatus === "loading" ? el("span", { text: "loading" }) : null,
         snapshot.runtime.status === "ready"
-          ? button("Clear local data", () => void clearLocalData(), "ce-button-danger")
+          ? button("Clear local data", () => void this.clearLocalData(), "ce-button-danger")
           : null,
       ),
     );
     if (snapshot.runtime.status === "error") {
-      main.append(runtimeErrorState(snapshot.runtime.error));
+      main.append(this.runtimeErrorState(snapshot.runtime.error));
       if (!state.rows.length && state.loadedTable !== state.table) return;
     }
     const schema = snapshot.schema.find((entry) => entry.name === state.table);
-    const schemaNode = schemaBlock(schema);
+    const schemaNode = this.schemaBlock(schema);
     if (schemaNode) main.append(schemaNode);
     if (state.rowsError) {
       main.append(
@@ -218,9 +249,9 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
           "Rows unavailable",
           "The selected table could not be read.",
           state.rowsError,
-          () => void loadRows(true, state.selectedRowId ?? undefined),
+          () => void this.loadRows(true, state.selectedRowId ?? undefined),
           undefined,
-          resetPending,
+          this.resetPending,
         ),
       );
       return;
@@ -254,8 +285,8 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
                     state.selectedRowId = id;
                     state.editing = false;
                     state.editError = "";
-                    renderMain();
-                    renderDetail();
+                    this.renderMain();
+                    this.renderDetail();
                   },
                 },
               },
@@ -268,20 +299,21 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
     if (!state.done) {
       const sentinel = el("div", { className: "ce-sentinel" });
       main.append(sentinel);
-      observer.observe(sentinel);
+      this.sentinels.observe(sentinel);
     }
-  };
+  }
 
-  const renderDetail = () => {
-    detailEditor?.destroy();
-    detailEditor = undefined;
+  private renderDetail(): void {
+    const { detail, state } = this;
+    this.editor?.close();
+    this.editor = undefined;
     const row = state.selectedRowId
       ? state.rows.find((entry) => rowId(entry) === state.selectedRowId)
       : undefined;
     if (!row) {
       detail.replaceChildren();
       detail.dataset.open = "false";
-      applyDataGrid();
+      this.layout();
       return;
     }
     detail.dataset.open = "true";
@@ -299,64 +331,66 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
           editable && !state.editing
             ? button("Edit", () => {
                 state.editing = true;
-                renderDetail();
+                this.renderDetail();
               })
             : null,
           state.selectedRowId ? copyButton("Copy ID", state.selectedRowId) : null,
           button("Close", () => {
             state.selectedRowId = null;
             state.editing = false;
-            renderMain();
-            renderDetail();
+            this.renderMain();
+            this.renderDetail();
           }),
         ),
       ),
       state.editing && editable
-        ? editor(row, status)
+        ? this.editorBlock(row, status)
         : el("div", { className: "ce-section" }, jsonViewer(row)),
       status,
     );
-    applyDataGrid();
-  };
+    this.layout();
+  }
 
-  const editor = (row: Record<string, unknown>, status: HTMLElement): HTMLElement => {
+  private editorBlock(row: Record<string, unknown>, status: HTMLElement): HTMLElement {
+    const { state } = this;
     const fields = Object.fromEntries(
       Object.entries(row).filter(([key]) => key !== "_id" && key !== "_creationTime"),
     );
-    detailEditor = jsonEditor({ minHeight: 260, value: stringify(fields) });
+    const editor = new JsonEditor({ minHeight: 260, value: stringify(fields) });
+    this.editor = editor;
     return el(
       "div",
       { className: "ce-section" },
-      detailEditor.element,
+      editor.element,
       el(
         "div",
         { className: "ce-actions" },
         button("Save", () => {
-          void save(rowId(row), detailEditor?.value() ?? "{}", status);
+          void this.save(rowId(row), editor.value, status);
         }),
         button("Cancel", () => {
           state.editing = false;
           state.editError = "";
           if (state.pendingRefresh) {
             state.pendingRefresh = false;
-            void loadRows(true, state.selectedRowId ?? undefined);
+            void this.loadRows(true, state.selectedRowId ?? undefined);
             return;
           }
-          renderDetail();
+          this.renderDetail();
         }),
         button(
           "Delete",
           () => {
-            void remove(rowId(row), status);
+            void this.remove(rowId(row), status);
           },
           "ce-button-danger",
         ),
       ),
       state.editError ? el("div", { className: "ce-error", text: state.editError }) : null,
     );
-  };
+  }
 
-  const clearLocalData = async () => {
+  private async clearLocalData(): Promise<void> {
     if (
       !globalThis.confirm(
         "Clear all local embedded data for this browser origin? This removes OPFS-backed local rows and cannot be undone.",
@@ -364,77 +398,66 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
     ) {
       return;
     }
-    state = {
-      ...state,
-      cursor: null,
-      done: true,
-      editError: "",
-      editing: false,
-      loadedTable: null,
-      pendingRefresh: false,
-      rows: [],
-      rowsError: null,
-      rowsStatus: "idle",
-      selectedRowId: null,
-      table: null,
-    };
-    await source.clearLocalData();
-    renderList();
-    renderMain();
-    renderDetail();
-  };
+    this.state = { ...idle(null), schemaExpanded: this.state.schemaExpanded };
+    await this.source.clearLocalData();
+    this.renderList();
+    this.renderMain();
+    this.renderDetail();
+  }
 
-  const resetFailedLocalStore = async () => {
-    if (resetPending) return;
+  private async resetFailedLocalStore(): Promise<void> {
+    if (this.resetPending) return;
     if (
       !globalThis.confirm(
         "Delete this browser's local embedded store and reopen it fresh? Hosted Convex data is retained.",
       )
     )
       return;
-    resetPending = true;
-    renderList();
-    renderMain();
+    this.resetPending = true;
+    this.renderList();
+    this.renderMain();
     try {
-      await source.resetFailedLocalStore();
+      await this.source.resetFailedLocalStore();
     } catch {
     } finally {
-      resetPending = false;
-      renderList();
-      renderMain();
-      renderDetail();
+      this.resetPending = false;
+      this.renderList();
+      this.renderMain();
+      this.renderDetail();
     }
-  };
+  }
 
-  const save = async (id: string, raw: string, status: HTMLElement) => {
+  private async save(id: string, raw: string, status: HTMLElement): Promise<void> {
+    const { state } = this;
     if (!state.table) return;
     try {
-      await source.patchDocument(state.table, id, parseObject(raw));
+      await this.source.patchDocument(state.table, id, parseObject(raw));
       state.editing = false;
       state.editError = "";
-      await loadRows(true, id);
+      await this.loadRows(true, id);
       setStatus(status, "Saved", "success");
     } catch (error) {
       state.editError = error instanceof Error ? error.message : String(error);
-      renderDetail();
+      this.renderDetail();
     }
-  };
+  }
 
-  const remove = async (id: string, status: HTMLElement) => {
+  private async remove(id: string, status: HTMLElement): Promise<void> {
+    const { state } = this;
     if (!state.table) return;
     if (!confirm(`Delete ${id} from ${state.table}?`)) return;
     try {
-      await source.deleteDocument(state.table, id);
+      await this.source.deleteDocument(state.table, id);
       state.selectedRowId = null;
       state.editing = false;
-      await loadRows(true);
+      await this.loadRows(true);
       setStatus(status, "Deleted", "success");
     } catch (error) {
       setStatus(status, error instanceof Error ? error.message : String(error), "error");
     }
-  };
+  }
 
-  const schemaBlock = (schema: EmbeddedDevtoolsSchemaTable | undefined): HTMLElement | null => {
+  private schemaBlock(schema: EmbeddedDevtoolsSchemaTable | undefined): HTMLElement | null {
     if (!schema?.indexes.length) return null;
     return el(
       "div",
@@ -445,15 +468,15 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
           className: "ce-schema-toggle",
           on: {
             click: () => {
-              state.schemaExpanded = !state.schemaExpanded;
-              renderMain();
+              this.state.schemaExpanded = !this.state.schemaExpanded;
+              this.renderMain();
             },
           },
         },
-        caret(state.schemaExpanded),
+        caret(this.state.schemaExpanded),
         el("span", { text: `Indexes (${schema.indexes.length})` }),
       ),
-      state.schemaExpanded
+      this.state.schemaExpanded
         ? el(
             "div",
             { className: "ce-indexes" },
@@ -468,9 +491,10 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
           )
         : null,
     );
-  };
+  }
 
-  const loadRows = async (reset: boolean, keepId?: string) => {
+  private async loadRows(reset: boolean, keepId?: string): Promise<void> {
+    const { state } = this;
     if (!state.table || state.rowsStatus === "loading") return;
     const table = state.table;
     if (reset) {
@@ -483,103 +507,76 @@ export function mountDataTab(host: HTMLElement, source: EmbeddedDevtoolsSource):
     state.pendingRefresh = false;
     state.rowsError = null;
     state.rowsStatus = "loading";
-    renderMain();
+    this.renderMain();
     try {
-      const page = await source.listTableRows(table, { cursor: state.cursor, limit: PAGE_SIZE });
-      if (state.table !== table) return;
+      const page = await this.source.listTableRows(table, {
+        cursor: state.cursor,
+        limit: PAGE_SIZE,
+      });
+      if (this.state !== state || state.table !== table) return;
       state.rows = (reset ? page.rows : state.rows.concat(page.rows)).sort(compareRows);
       state.loadedTable = table;
       state.cursor = page.cursor;
       state.done = page.isDone;
       state.rowsStatus = "ready";
     } catch (error) {
-      if (state.table === table) {
+      if (this.state === state && state.table === table) {
         state.rowsError = formatError(error);
         state.loadedTable = table;
         state.done = true;
         state.rowsStatus = "error";
       }
     } finally {
-      if (state.table === table) {
-        renderMain();
-        renderDetail();
+      if (this.state === state && state.table === table) {
+        this.renderMain();
+        this.renderDetail();
         if (state.pendingRefresh && !state.editing) {
-          void loadRows(true, state.selectedRowId ?? undefined);
+          void this.loadRows(true, state.selectedRowId ?? undefined);
         }
       }
     }
-  };
+  }
 
-  const stop = source.subscribe("data", () => {
-    renderList();
-    if (!state.table) return;
-    if (state.rowsStatus === "loading" || state.editing) {
-      state.pendingRefresh = true;
-      return;
-    }
-    void loadRows(true, state.selectedRowId ?? undefined);
-  });
-  renderList();
-  void loadRows(true);
-  return () => {
-    detailEditor?.destroy();
-    resizeObserver.disconnect();
-    observer.disconnect();
-    stop();
-  };
-
-  function applyDataGrid(): void {
+  private layout(): void {
+    const { root, detail, listSplit, detailSplit } = this;
     if (!root.clientWidth) return;
     const hasDetail = detail.dataset.open === "true";
-    narrow = root.clientWidth < 760;
-    root.dataset.narrow = String(narrow);
-    root.dataset.listOpen = String(listOpen);
-    if (narrow) {
-      listHandle.style.display = "none";
-      detailHandle.style.display = "none";
+    this.narrow = root.clientWidth < 760;
+    root.dataset.narrow = String(this.narrow);
+    root.dataset.listOpen = String(this.listOpen);
+    if (this.narrow) {
+      listSplit.handle.style.display = "none";
+      detailSplit.handle.style.display = "none";
       detail.style.display = hasDetail ? "" : "none";
       root.style.gridTemplateColumns = "minmax(0,1fr)";
       return;
     }
-    listOpen = false;
-    const maxList = Math.max(160, root.clientWidth - 420);
-    listWidth = clamp(listWidth, 160, Math.min(420, maxList));
-    const maxDetail = Math.max(320, root.clientWidth - listWidth - 240);
-    detailWidth = clamp(detailWidth, 320, Math.min(780, maxDetail));
-    detailHandle.style.display = hasDetail ? "" : "none";
+    this.listOpen = false;
+    const listWidth = listSplit.fit(root.clientWidth - 420);
+    const detailWidth = detailSplit.fit(root.clientWidth - listWidth - 240);
+    detailSplit.handle.style.display = hasDetail ? "" : "none";
     detail.style.display = hasDetail ? "" : "none";
     root.style.gridTemplateColumns = hasDetail
       ? `${listWidth}px 7px minmax(0,1fr) 7px ${detailWidth}px`
       : `${listWidth}px 7px minmax(0,1fr)`;
   }
 
-  function selectTable(table: string | null): void {
-    if (state.table === table) return;
-    state.table = table;
-    state.rows = [];
-    state.loadedTable = null;
-    state.cursor = null;
-    state.done = true;
-    state.rowsStatus = "idle";
-    state.rowsError = null;
-    state.selectedRowId = null;
-    state.editing = false;
-    state.editError = "";
-    state.pendingRefresh = false;
-    state.schemaExpanded = false;
-    listOpen = false;
+  private selectTable(table: string | null): void {
+    if (this.state.table === table) return;
+    this.state = idle(table);
+    this.listOpen = false;
   }
 
-  function reconcileSelectedTable(tables: EmbeddedDevtoolsTable[]): void {
-    if (state.table && tables.some((table) => table.name === state.table)) return;
-    selectTable(tables[0]?.name ?? null);
+  private reconcileSelectedTable(tables: EmbeddedDevtoolsTable[]): void {
+    if (this.state.table && tables.some((table) => table.name === this.state.table)) return;
+    this.selectTable(tables[0]?.name ?? null);
   }
 
-  async function refreshRuntimeRows(): Promise<void> {
-    const table = state.table;
-    await source.refresh();
-    renderList();
-    if (table) await loadRows(true, state.selectedRowId ?? undefined);
+  private async refreshRuntimeRows(): Promise<void> {
+    const table = this.state.table;
+    await this.source.refresh();
+    this.renderList();
+    if (table) await this.loadRows(true, this.state.selectedRowId ?? undefined);
   }
 }
 
@@ -658,22 +655,4 @@ function errorState(
 
 function formatError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-const DATA_LIST_KEY = "convex-embedded-devtools-data-list-width";
-const DATA_DETAIL_KEY = "convex-embedded-devtools-data-detail-width";
-
-interface DataTabState {
-  cursor: string | null;
-  done: boolean;
-  editError: string;
-  editing: boolean;
-  loadedTable: string | null;
-  pendingRefresh: boolean;
-  rows: Record<string, unknown>[];
-  rowsError: string | null;
-  rowsStatus: "error" | "idle" | "loading" | "ready";
-  schemaExpanded: boolean;
-  selectedRowId: string | null;
-  table: string | null;
 }

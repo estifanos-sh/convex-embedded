@@ -139,10 +139,6 @@ export class ReplicationLog {
   }
 }
 
-export function emptyReplication(): EmbeddedDevtoolsReplication {
-  return { alerts: [], conflicts: [], events: [], totals: emptyTotals() };
-}
-
 function emptyTotals(): EmbeddedDevtoolsReplicationTotals {
   return {
     "push.attempted": 0,

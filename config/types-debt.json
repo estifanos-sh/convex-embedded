@@ -476,9 +476,6 @@
     "asUnknown": 2,
     "as": 2
   },
-  "packages/embedded/tests/unit/devtools-mount.ts": {
-    "nonNull": 7
-  },
   "packages/embedded/tests/unit/disclosure.ts": {
     "as": 1
   },

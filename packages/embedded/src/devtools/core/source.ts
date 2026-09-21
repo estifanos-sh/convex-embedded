@@ -1,32 +1,20 @@
-import { errorMessage, reportListenerError } from "../../lib/error";
+import { errorMessage } from "../../lib/error";
 import { deferred, type Deferred } from "../../lib/promise";
+import { Signal } from "../../lib/signal";
 import { getWallTime } from "../../lib/time";
-import type { EmbeddedClient, EmbeddedConnectionState } from "../../runtime/client";
 import type { ClientDevtools } from "../../runtime/bridge";
+import type { EmbeddedConnectionState } from "../../runtime/client";
 import type { RunnerDevtoolsRows, RunnerDevtoolsSnapshot } from "../../runtime/runner";
 import type { Span, SpanListener } from "../../runtime/trace";
-import type {
-  EmbeddedDevtoolsMerge,
-  EmbeddedDevtoolsRuntime,
-  EmbeddedDevtoolsRunFunctionInput,
-  EmbeddedDevtoolsSnapshot,
-  EmbeddedDevtoolsSource,
-  EmbeddedDevtoolsView,
-} from "./types";
-import { emptyMerge, emptySnapshot, mergeSnapshots } from "./types";
 import { mergeView } from "./merge";
+import { PerformanceWindow } from "./performance";
 import { count, ReplicationLog, strings } from "./replication";
 import { runtimeFailureRecovery } from "./runtime-failure";
-import { PerformanceWindow } from "./performance";
-
-/** What devtools reads from a client: its trace, its connection cell, and the runtime bridge. */
-export interface DevtoolsClient {
-  readonly trace: { subscribe(listener: SpanListener): () => void };
-  readonly connection: {
-    get(): EmbeddedConnectionState;
-    subscribe(listener: (state: EmbeddedConnectionState) => void): () => void;
-  };
-}
+import type {
+  EmbeddedDevtoolsRunFunctionInput,
+  EmbeddedDevtoolsSnapshot,
+  EmbeddedDevtoolsView,
+} from "./types";
 
 export type DevtoolsRuntime = Pick<
   ClientDevtools,
@@ -41,362 +29,326 @@ export type DevtoolsRuntime = Pick<
   | "clear"
 >;
 
+/** What devtools reads from a client: its trace, its connection cell, and the runtime bridge. */
+export interface DevtoolsClient {
+  readonly trace: { subscribe(listener: SpanListener): () => void };
+  readonly connection: {
+    get(): EmbeddedConnectionState;
+    subscribe(listener: (state: EmbeddedConnectionState) => void): () => void;
+  };
+  readonly devtools: DevtoolsRuntime;
+}
+
+type Runtime =
+  | { status: "pending"; snapshot: RunnerDevtoolsSnapshot | undefined }
+  | { status: "ready"; snapshot: RunnerDevtoolsSnapshot }
+  | { status: "error"; error: string; snapshot: RunnerDevtoolsSnapshot | undefined };
+
 const RETAINED_SPANS = 500;
 const STORAGE_TABLES = new Set(["_storage", "_pending_uploads", "_id_mappings"]);
 const SCHEDULER_TABLE = "_scheduled_jobs";
+const EMPTY_RUNTIME: RunnerDevtoolsSnapshot = {
+  merge: [],
+  data: [],
+  functions: [],
+  runtime: { role: "unknown", tableCount: 0 },
+  scheduler: { jobs: [] },
+  schema: [],
+  storage: { dirtyHeads: [], files: [], idMappings: [], projections: [], uploads: [] },
+};
 
 /**
- * Creates the panel's source for an open client.
- *
- * @param client The client whose trace, connection cell, and runtime bridge are read.
- * @returns A source that must be disposed when it is no longer rendered.
+ * Live devtools data and control surface for one open embedded client. Each view's signal carries
+ * the snapshot current when that view last changed; operations that alter or fetch runtime state
+ * resolve asynchronously.
  */
-export function createEmbeddedDevtoolsSource(client: EmbeddedClient): EmbeddedDevtoolsSource {
-  return new DevtoolsSource(client, client.devtools);
-}
-
-export class DevtoolsSource implements EmbeddedDevtoolsSource {
-  private readonly listeners = new Map<EmbeddedDevtoolsView, Set<() => void>>();
-  private runtime: RunnerDevtoolsSnapshot | undefined;
-  private runtimeError: string | null = null;
-  private runtimeStatus: EmbeddedDevtoolsRuntime["status"] = "pending";
-  private snapshot: EmbeddedDevtoolsSnapshot = emptySnapshot();
-  private connection: EmbeddedConnectionState;
-  private disposed = false;
-  private dirty = false;
-  private refreshPromise: Promise<void> | undefined;
-  private refreshQueued: Deferred<void> | undefined;
-  private runtimeGeneration = 0;
-  private refreshTimer: ReturnType<typeof setTimeout> | undefined;
-  private dataRefreshPromise: Promise<void> | undefined;
-  private dataRefreshTimer: ReturnType<typeof setTimeout> | undefined;
-  private readonly pendingDataTables = new Set<string>();
-  private eventTimer: ReturnType<typeof setTimeout> | undefined;
-  private readonly pendingViews = new Set<EmbeddedDevtoolsView>();
+export class DevtoolsSource {
+  readonly views: Readonly<Record<EmbeddedDevtoolsView, Signal<EmbeddedDevtoolsSnapshot>>>;
+  private readonly devtools: DevtoolsRuntime;
   private readonly stops: Array<() => void>;
   private readonly spans = new Map<string, Span>();
-  private activity: readonly Span[] = [];
-  private readonly replicationLog = new ReplicationLog();
+  private readonly log = new ReplicationLog();
   private readonly performance = new PerformanceWindow();
-  private merge: EmbeddedDevtoolsMerge = emptyMerge();
+  private readonly pendingTables = new Set<string>();
+  private activity: readonly Span[] = [];
+  private connection: EmbeddedConnectionState;
+  private runtime: Runtime = { status: "pending", snapshot: undefined };
+  private merge = mergeView([]);
+  private generation = 0;
+  private closed = false;
+  private reading: Promise<void> | undefined;
+  private trailing: Deferred<void> | undefined;
+  private counting: Promise<void> | undefined;
+  private refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  private countsTimer: ReturnType<typeof setTimeout> | undefined;
 
-  constructor(
-    client: DevtoolsClient,
-    private readonly bridge: DevtoolsRuntime,
-  ) {
+  constructor(client: DevtoolsClient) {
+    this.devtools = client.devtools;
     this.connection = client.connection.get();
+    const snapshot = this.build();
+    this.views = {
+      activity: new Signal(snapshot, true),
+      data: new Signal(snapshot, true),
+      functions: new Signal(snapshot, true),
+      merge: new Signal(snapshot, true),
+      replication: new Signal(snapshot, true),
+      scheduler: new Signal(snapshot, true),
+      storage: new Signal(snapshot, true),
+    };
     this.stops = [
       client.trace.subscribe((span) => this.observe(span)),
       client.connection.subscribe((state) => {
         this.connection = state;
-        this.dirty = true;
-        this.queueView("replication");
+        this.publish(["replication"]);
       }),
     ];
-    this.rebuild();
-    void this.readRuntime();
+    void this.read();
   }
 
-  getSnapshot(_view: EmbeddedDevtoolsView): EmbeddedDevtoolsSnapshot {
-    if (!this.disposed && !this.runtime && !this.refreshPromise && this.runtimeStatus !== "error") {
-      void this.readRuntime();
-    }
-    if (this.dirty || this.performance.read(getWallTime()) !== this.snapshot.performance) {
-      this.rebuild();
-    }
-    return this.snapshot;
+  /** Whether the local store can be reset: only after a recoverable local-store failure. */
+  get resettable(): boolean {
+    return (
+      this.runtime.status === "error" &&
+      runtimeFailureRecovery(this.runtime.error).reset &&
+      this.devtools.resettable
+    );
   }
 
-  subscribe(view: EmbeddedDevtoolsView, callback: () => void): () => void {
-    let callbacks = this.listeners.get(view);
-    if (!callbacks) {
-      callbacks = new Set();
-      this.listeners.set(view, callbacks);
-    }
-    callbacks.add(callback);
-    void this.readRuntime();
-    let active = true;
-    return () => {
-      if (!active) return;
-      active = false;
-      callbacks?.delete(callback);
-    };
+  /** Reads the runtime again, after any read already in flight. */
+  refresh(): Promise<void> {
+    if (this.closed || this.reading === undefined) return this.read();
+    this.trailing ??= deferred();
+    return this.trailing.promise;
   }
 
-  async refresh(): Promise<void> {
-    return this.readRuntime(true);
-  }
-
-  async listTableRows(
+  listTableRows(
     table: string,
     options: { cursor?: string | null; limit?: number } = {},
   ): Promise<RunnerDevtoolsRows> {
-    return this.bridge.rows(table, options.cursor ?? null, options.limit);
+    return this.devtools.rows(table, options.cursor ?? null, options.limit);
   }
 
   async runFunction(input: EmbeddedDevtoolsRunFunctionInput): Promise<unknown> {
-    const fn = await this.readFunction(input.path);
-    return this.bridge.run({ ...input, kind: fn.kind });
+    await this.read();
+    let fn = this.runtime.snapshot?.functions.find((entry) => entry.path === input.path);
+    if (!fn) {
+      await this.refresh();
+      fn = this.runtime.snapshot?.functions.find((entry) => entry.path === input.path);
+    }
+    if (!fn) throw new Error(`Unknown embedded function: ${input.path}`);
+    return this.devtools.run({ ...input, kind: fn.kind });
   }
 
   async patchDocument(table: string, id: string, fields: Record<string, unknown>): Promise<void> {
-    await this.bridge.patch(table, id, fields);
-    this.scheduleDataRefresh([table]);
+    await this.devtools.patch(table, id, fields);
+    this.scheduleCounts([table]);
   }
 
   async deleteDocument(table: string, id: string): Promise<void> {
-    await this.bridge.remove(table, id);
-    this.scheduleDataRefresh([table]);
+    await this.devtools.remove(table, id);
+    this.scheduleCounts([table]);
   }
 
   async clearLocalData(): Promise<void> {
-    await this.bridge.clear();
-    this.runtimeGeneration += 1;
-    this.pendingDataTables.clear();
-    if (this.dataRefreshTimer) clearTimeout(this.dataRefreshTimer);
-    this.dataRefreshTimer = undefined;
-    if (this.runtime) {
-      this.runtime = {
-        ...this.runtime,
-        merge: [],
-        data: this.runtime.data.map((table) => ({ ...table, rowCount: 0 })),
-        scheduler: { jobs: [] },
-        storage: { dirtyHeads: [], files: [], idMappings: [], projections: [], uploads: [] },
-      };
-      this.merge = emptyMerge();
-      this.runtimeError = null;
-      this.runtimeStatus = "ready";
-      this.rebuild();
-    } else {
+    await this.devtools.clear();
+    this.generation += 1;
+    this.pendingTables.clear();
+    clearTimeout(this.countsTimer);
+    this.countsTimer = undefined;
+    const { snapshot } = this.runtime;
+    if (snapshot === undefined) {
       void this.refresh();
+      return;
     }
-    this.emitAll();
+    this.runtime = {
+      status: "ready",
+      snapshot: {
+        ...snapshot,
+        merge: [],
+        data: snapshot.data.map((table) => ({ ...table, rowCount: 0 })),
+        scheduler: EMPTY_RUNTIME.scheduler,
+        storage: EMPTY_RUNTIME.storage,
+      },
+    };
+    this.merge = mergeView([]);
+    this.publishAll();
   }
 
   async resetFailedLocalStore(): Promise<void> {
-    if (!this.canResetFailedLocalStore()) {
+    if (!this.resettable) {
       throw new Error(
         "Local-store reset is available only after a recoverable local-store failure.",
       );
     }
     try {
-      await this.bridge.resetLocalStore();
-      this.runtimeGeneration += 1;
-      this.pendingDataTables.clear();
+      await this.devtools.resetLocalStore();
+      this.generation += 1;
+      this.pendingTables.clear();
     } catch (error) {
-      this.runtime = undefined;
-      this.runtimeError = errorMessage(error);
-      this.runtimeStatus = "error";
-      this.rebuild();
-      this.emitAll();
+      this.runtime = { status: "error", error: errorMessage(error), snapshot: undefined };
+      this.publishAll();
       throw error;
     }
     await this.refresh();
-    this.emitAll();
   }
 
-  canResetFailedLocalStore(): boolean {
-    return (
-      this.runtimeStatus === "error" &&
-      runtimeFailureRecovery(this.runtimeError).reset &&
-      this.bridge.resettable
-    );
-  }
-
+  /** Drops retained spans, replication history, and performance buckets. */
   clear(): void {
     this.spans.clear();
     this.activity = [];
-    this.replicationLog.clear();
+    this.log.clear();
     this.performance.clear();
-    this.rebuild();
-    this.emit("activity");
-    this.emit("replication");
+    this.publish(["activity", "replication"]);
   }
 
-  dispose(): void {
-    this.disposed = true;
-    this.runtimeGeneration += 1;
-    if (this.refreshTimer) clearTimeout(this.refreshTimer);
-    this.refreshTimer = undefined;
-    if (this.dataRefreshTimer) clearTimeout(this.dataRefreshTimer);
-    this.dataRefreshTimer = undefined;
-    this.pendingDataTables.clear();
-    if (this.eventTimer) clearTimeout(this.eventTimer);
-    this.eventTimer = undefined;
-    this.pendingViews.clear();
-    this.refreshQueued?.resolve(undefined);
-    this.refreshQueued = undefined;
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.generation += 1;
+    clearTimeout(this.refreshTimer);
+    clearTimeout(this.countsTimer);
+    this.pendingTables.clear();
+    this.trailing?.resolve(undefined);
+    this.trailing = undefined;
     for (const stop of this.stops) stop();
-    this.listeners.clear();
   }
 
-  private async readFunction(path: string) {
-    await this.readRuntime();
-    let fn = this.snapshot.functions.find((entry) => entry.path === path);
-    if (!fn) {
-      await this.refresh();
-      fn = this.snapshot.functions.find((entry) => entry.path === path);
-    }
-    if (!fn) throw new Error(`Unknown embedded function: ${path}`);
-    return fn;
+  async [Symbol.asyncDispose](): Promise<void> {
+    this.close();
   }
 
-  private async readRuntime(force = false): Promise<void> {
-    if (this.disposed) return;
-    if (this.refreshPromise) {
-      if (!force) return this.refreshPromise;
-      this.refreshQueued ??= deferred();
-      return this.refreshQueued.promise;
-    }
-    const generation = this.runtimeGeneration;
-    this.runtimeError = null;
-    this.runtimeStatus = "pending";
-    this.rebuild();
-    this.emitAll();
-    const refresh = this.bridge
+  private read(): Promise<void> {
+    if (this.closed) return Promise.resolve();
+    if (this.reading) return this.reading;
+    const generation = this.generation;
+    this.runtime = { status: "pending", snapshot: this.runtime.snapshot };
+    this.publishAll();
+    const reading = this.devtools
       .snapshot()
-      .then((snapshot) => {
-        if (generation !== this.runtimeGeneration) return;
-        this.runtime = snapshot;
-        this.merge = mergeView(this.runtime.merge);
-        this.runtimeError = null;
-        this.runtimeStatus = "ready";
-        this.rebuild();
-        this.emitAll();
-      })
-      .catch((error) => {
-        if (generation !== this.runtimeGeneration) return;
-        this.runtimeError = errorMessage(error);
-        this.runtimeStatus = "error";
-        this.rebuild();
-        this.emitAll();
-      })
-      .catch((error: unknown) => {
-        if (generation !== this.runtimeGeneration) return;
-        this.runtime = undefined;
-        this.runtimeError = errorMessage(error);
-        this.runtimeStatus = "error";
-      })
+      .then(
+        (snapshot) => {
+          if (generation !== this.generation) return;
+          this.runtime = { status: "ready", snapshot };
+          this.merge = mergeView(snapshot.merge);
+          this.publishAll();
+        },
+        (error: unknown) => {
+          if (generation !== this.generation) return;
+          this.runtime = {
+            status: "error",
+            error: errorMessage(error),
+            snapshot: this.runtime.snapshot,
+          };
+          this.publishAll();
+        },
+      )
       .finally(() => {
-        if (this.refreshPromise !== refresh) return;
-        this.refreshPromise = undefined;
-        const queued = this.refreshQueued;
-        this.refreshQueued = undefined;
-        if (!queued) return;
-        if (this.disposed) {
-          queued.resolve(undefined);
-          return;
-        }
-        void this.readRuntime().then(
-          () => queued.resolve(undefined),
-          (error: unknown) => queued.reject(error),
+        if (this.reading !== reading) return;
+        this.reading = undefined;
+        const trailing = this.trailing;
+        this.trailing = undefined;
+        if (!trailing) return;
+        this.read().then(
+          () => trailing.resolve(undefined),
+          (error: unknown) => trailing.reject(error),
         );
       });
-    this.refreshPromise = refresh;
-    return refresh;
+    this.reading = reading;
+    return reading;
   }
 
-  private scheduleRuntimeRefresh(): void {
-    if (this.disposed || this.refreshTimer) return;
+  private scheduleRefresh(): void {
+    if (this.closed || this.refreshTimer) return;
     this.refreshTimer = setTimeout(() => {
       this.refreshTimer = undefined;
       void this.refresh();
     }, 100);
   }
 
-  private scheduleDataRefresh(tables: readonly string[]): void {
+  private scheduleCounts(tables: readonly string[]): void {
     for (const table of tables) {
-      if (!table.startsWith("_")) this.pendingDataTables.add(table);
+      if (!table.startsWith("_")) this.pendingTables.add(table);
     }
-    if (
-      this.disposed ||
-      this.pendingDataTables.size === 0 ||
-      this.dataRefreshTimer ||
-      this.dataRefreshPromise
-    )
-      return;
-    this.dataRefreshTimer = setTimeout(() => {
-      this.dataRefreshTimer = undefined;
-      void this.refreshData();
+    if (this.closed || this.pendingTables.size === 0 || this.countsTimer || this.counting) return;
+    this.countsTimer = setTimeout(() => {
+      this.countsTimer = undefined;
+      void this.readCounts();
     }, 100);
   }
 
-  private async refreshData(): Promise<void> {
-    if (this.disposed || this.dataRefreshPromise) return;
-    const generation = this.runtimeGeneration;
-    const tables = [...this.pendingDataTables];
-    this.pendingDataTables.clear();
-    if (!tables.length) return;
-    const refresh = this.bridge
+  private readCounts(): Promise<void> {
+    if (this.closed || this.counting) return Promise.resolve();
+    const generation = this.generation;
+    const tables = [...this.pendingTables];
+    this.pendingTables.clear();
+    if (!tables.length) return Promise.resolve();
+    const counting = this.devtools
       .counts(tables)
-      .then((counts) => {
-        if (this.disposed || generation !== this.runtimeGeneration) return;
-        if (this.runtime) {
-          this.runtime = {
-            ...this.runtime,
-            data: this.runtime.data.map((table) => {
-              const rowCount = counts[table.name];
-              return typeof rowCount === "number" ? { ...table, rowCount } : table;
-            }),
-          };
-        }
-        this.queueView("data");
-      })
-      .catch(() => {
-        if (!this.disposed && generation === this.runtimeGeneration) this.queueView("data");
-      })
+      .then(
+        (counts) => {
+          if (this.closed || generation !== this.generation) return;
+          const { snapshot } = this.runtime;
+          if (snapshot) {
+            this.runtime = {
+              ...this.runtime,
+              snapshot: {
+                ...snapshot,
+                data: snapshot.data.map((table) => {
+                  const rowCount = counts[table.name];
+                  return typeof rowCount === "number" ? { ...table, rowCount } : table;
+                }),
+              },
+            };
+          }
+          this.publish(["data"]);
+        },
+        () => {
+          if (!this.closed && generation === this.generation) this.publish(["data"]);
+        },
+      )
       .finally(() => {
-        if (this.dataRefreshPromise !== refresh) return;
-        this.dataRefreshPromise = undefined;
-        if (this.pendingDataTables.size > 0) this.scheduleDataRefresh([]);
+        if (this.counting !== counting) return;
+        this.counting = undefined;
+        if (this.pendingTables.size > 0) this.scheduleCounts([]);
       });
-    this.dataRefreshPromise = refresh;
-    return refresh;
+    this.counting = counting;
+    return counting;
   }
 
-  private queueView(view: EmbeddedDevtoolsView): void {
-    if (this.disposed || !this.hasViewListeners(view)) return;
-    this.pendingViews.add(view);
-    this.eventTimer ??= setTimeout(() => {
-      this.eventTimer = undefined;
-      this.rebuild();
-      const views = [...this.pendingViews];
-      this.pendingViews.clear();
-      for (const pending of views) this.emit(pending);
-    }, 0);
-  }
-
-  private rebuild(): void {
-    this.dirty = false;
-    this.snapshot = mergeSnapshots({
+  private build(): EmbeddedDevtoolsSnapshot {
+    const runtime = this.runtime.snapshot ?? EMPTY_RUNTIME;
+    return {
       activity: this.activity,
       connection: this.connection,
-      error: this.runtimeError,
       merge: this.merge,
+      data: runtime.data,
+      functions: runtime.functions,
       performance: this.performance.read(getWallTime()),
-      replication: this.replicationLog.read(),
-      runtime: this.runtime,
-      status: this.runtimeStatus,
-    });
+      replication: this.log.read(),
+      runtime: {
+        error: this.runtime.status === "error" ? this.runtime.error : null,
+        role: runtime.runtime.role,
+        status: this.runtime.status,
+        tableCount: runtime.runtime.tableCount,
+      },
+      scheduler: runtime.scheduler,
+      schema: runtime.schema,
+      storage: runtime.storage,
+    };
   }
 
-  private emit(view: EmbeddedDevtoolsView): void {
-    for (const callback of Array.from(this.listeners.get(view) ?? [])) {
-      try {
-        callback();
-      } catch (error) {
-        reportListenerError(error);
-      }
-    }
+  private publish(views: readonly EmbeddedDevtoolsView[]): void {
+    const snapshot = this.build();
+    for (const view of views) this.views[view].write(snapshot);
   }
 
-  private emitAll(): void {
-    for (const view of this.listeners.keys()) this.emit(view);
+  private publishAll(): void {
+    const snapshot = this.build();
+    for (const view of Object.values(this.views)) view.write(snapshot);
   }
 
   /** A span arrives twice, open then closed; the retained copy is always the latest. */
   private observe(span: Span): void {
-    if (this.disposed) return;
     this.spans.delete(span.id);
     this.spans.set(span.id, span);
     while (this.spans.size > RETAINED_SPANS) {
@@ -405,34 +357,24 @@ export class DevtoolsSource implements EmbeddedDevtoolsSource {
       this.spans.delete(oldest);
     }
     this.activity = [...this.spans.values()];
-    this.dirty = true;
-    this.queueView("activity");
-    if (span.end === undefined) return;
-    this.performance.record(span, span.end);
+    if (span.end === undefined) return this.publish(["activity"]);
+    let replication = this.performance.record(span, span.end);
     if (span.name.startsWith("remote.")) {
-      this.replicationLog.record(span);
-      this.queueView("replication");
-      if (this.hasViewListeners("merge") && count(span.attributes, "rows_applied") > 0) {
-        this.scheduleRuntimeRefresh();
+      this.log.record(span);
+      replication = true;
+      if (this.views.merge.observed && count(span.attributes, "rows_applied") > 0) {
+        this.scheduleRefresh();
       }
     }
+    this.publish(replication ? ["activity", "replication"] : ["activity"]);
     if (span.name === "store.commit") this.committed(span);
   }
 
   private committed(span: Span): void {
     const names = strings(span.attributes, "tables");
-    if (this.hasViewListeners("data")) this.scheduleDataRefresh(names);
-    for (const view of ["storage", "scheduler"] as const) {
-      const touched = names.some((table) =>
-        view === "storage" ? STORAGE_TABLES.has(table) : table === SCHEDULER_TABLE,
-      );
-      if (!touched || !this.hasViewListeners(view)) continue;
-      this.queueView(view);
-      this.scheduleRuntimeRefresh();
-    }
-  }
-
-  private hasViewListeners(view: EmbeddedDevtoolsView): boolean {
-    return (this.listeners.get(view)?.size ?? 0) > 0;
+    if (this.views.data.observed) this.scheduleCounts(names);
+    const storage = this.views.storage.observed && names.some((name) => STORAGE_TABLES.has(name));
+    const scheduler = this.views.scheduler.observed && names.includes(SCHEDULER_TABLE);
+    if (storage || scheduler) this.scheduleRefresh();
   }
 }

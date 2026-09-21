@@ -163,12 +163,8 @@ const SURFACES = {
   "vite.d.mts": ["ConvexEmbeddedPluginOptions", "convexEmbedded"],
   "values.d.mts": ["EmbeddedValue", "e"],
   "text.d.mts": ["TextFieldOptions", "TextField"],
-  "devtools/index.d.mts": [
-    "MountEmbeddedDevtoolsOptions",
-    "MountedEmbeddedDevtools",
-    "mountEmbeddedDevtools",
-  ],
-  "devtools/testing.d.mts": ["EmbeddedDevtoolsSource", "createEmbeddedDevtoolsSource"],
+  "devtools/index.d.mts": ["EmbeddedDevtoolsOptions", "EmbeddedDevtools"],
+  "devtools/testing.d.mts": ["DevtoolsSource"],
   "bundler.d.mts": [
     "ProjectInput",
     "Project",
@@ -279,8 +275,7 @@ const SEMANTIC_SURFACES = {
     TextField: ["@typeParam", "@remarks"],
   },
   "devtools/index.d.mts": {
-    MountedEmbeddedDevtools: ["@remarks"],
-    mountEmbeddedDevtools: ["@param", "@returns", "@throws"],
+    EmbeddedDevtools: ["@remarks"],
   },
 } as const;
 
@@ -379,12 +374,8 @@ const ENTRYPOINT_EXPORTS = {
   "vite.d.mts": ["ConvexEmbeddedPluginOptions", "convexEmbedded"],
   "values.d.mts": ["EmbeddedValue", "e"],
   "text.d.mts": ["TextFieldOptions", "TextField"],
-  "devtools/index.d.mts": [
-    "MountEmbeddedDevtoolsOptions",
-    "MountedEmbeddedDevtools",
-    "mountEmbeddedDevtools",
-  ],
-  "devtools/testing.d.mts": ["EmbeddedDevtoolsSource", "createEmbeddedDevtoolsSource"],
+  "devtools/index.d.mts": ["EmbeddedDevtoolsOptions", "EmbeddedDevtools"],
+  "devtools/testing.d.mts": ["DevtoolsSource"],
   "bundler.d.mts": [
     "ProjectInput",
     "Project",
@@ -406,7 +397,12 @@ const ENTRYPOINT_EXPORTS = {
   ],
 } as const;
 
-const CLIENT_METHOD_DOCS = {
+const CLIENT_METHOD_DOCS: Record<string, Record<string, Record<string, readonly string[]>>> = {
+  "devtools/index.d.mts": {
+    EmbeddedDevtools: {
+      open: ["@param", "@returns", "@throws"],
+    },
+  },
   "browser.d.mts": {
     EmbeddedClient: {
       doc: ["@typeParam", "@param", "@returns", "@throws"],
@@ -463,7 +459,7 @@ const CLIENT_METHOD_DOCS = {
       close: ["@returns"],
     },
   },
-} as const;
+};
 
 function declarationName(statement: ts.Statement): string | undefined {
   if (

@@ -71,7 +71,8 @@ const ENTRYPOINTS = {
   devtools: {
     class: "experimental devtools",
     signatures: [
-      "declare function mountEmbeddedDevtools(client: EmbeddedClient, options?: MountEmbeddedDevtoolsOptions): MountedEmbeddedDevtools;",
+      "declare class EmbeddedDevtools {",
+      "static open(client: EmbeddedClient, options?: EmbeddedDevtoolsOptions): EmbeddedDevtools;",
     ],
   },
   node: {

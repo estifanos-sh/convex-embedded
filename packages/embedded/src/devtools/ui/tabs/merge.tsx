@@ -1,12 +1,16 @@
 /// <reference lib="dom" />
 
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { render } from "solid-js/web";
+
+import type { DevtoolsSource } from "../../core/source";
 
 import { mergeTailCell, mergeTailDepth } from "../../core/merge";
-import type { EmbeddedDevtoolsMergeField, EmbeddedDevtoolsSource } from "../../core/types";
+import type { EmbeddedDevtoolsMergeField } from "../../core/types";
 import { copyButton } from "../components";
 import { badge, size, time } from "../dom";
-import { createViewSnapshot } from "../signal";
+import { accessor } from "../solid";
+import type { Tab } from "../tab";
 
 const COLUMNS = ["Table", "Row", "Field", "Kind", "Tail", "Pending", "Rejected"];
 
@@ -22,51 +26,69 @@ function hasCounts(field: EmbeddedDevtoolsMergeField): boolean {
   return field.effectRead.status !== "unavailable";
 }
 
-export function MergeTab(props: { source: EmbeddedDevtoolsSource }) {
-  const snapshot = createViewSnapshot(props.source, "merge");
-  const [selected, setSelected] = createSignal("");
-  const merge = createMemo(() => snapshot().merge);
-  const fields = createMemo(() => merge().fields);
-  const field = createMemo(() => fields().find((entry) => key(entry) === selected()));
+export class MergeTab implements Tab {
+  readonly id = "merge";
+  readonly label = "merge";
+  private stop: (() => void) | undefined;
 
-  createEffect(() => {
-    if (!fields().some((entry) => key(entry) === selected())) {
-      const [first] = fields();
-      setSelected(first === undefined ? "" : key(first));
-    }
-  });
+  constructor(private readonly source: DevtoolsSource) {}
 
-  return (
-    <section class="ce-page">
-      <div class="ce-toolbar">
-        <h3>Collaborative fields</h3>
-        <span class="ce-status">{fields().length}</span>
-        <div class="ce-toolbar-spacer" />
-        <button class="ce-button" type="button" onClick={() => void props.source.refresh()}>
-          Refresh
-        </button>
-      </div>
-      <div class="ce-page-body">
-        <div class="ce-admin-grid" data-detail={Boolean(field())}>
-          <main class="ce-admin-main">
-            <Show
-              when={fields().length > 0}
-              fallback={<div class="ce-empty-state">No collaborative fields yet.</div>}
-            >
-              <MergeTable fields={fields()} selected={selected()} onSelect={setSelected} />
-            </Show>
-          </main>
-          <Show when={field()}>
-            {(entry) => (
-              <aside class="ce-admin-detail">
-                <MergeDetail field={entry()} />
-              </aside>
-            )}
-          </Show>
+  open(host: HTMLElement): void {
+    this.stop = render(() => this.view(), host);
+  }
+
+  close(): void {
+    this.stop?.();
+    this.stop = undefined;
+  }
+
+  private view() {
+    const { source } = this;
+    const snapshot = accessor(source.views.merge);
+    const [selected, setSelected] = createSignal("");
+    const merge = createMemo(() => snapshot().merge);
+    const fields = createMemo(() => merge().fields);
+    const field = createMemo(() => fields().find((entry) => key(entry) === selected()));
+
+    createEffect(() => {
+      if (!fields().some((entry) => key(entry) === selected())) {
+        const [first] = fields();
+        setSelected(first === undefined ? "" : key(first));
+      }
+    });
+
+    return (
+      <section class="ce-page">
+        <div class="ce-toolbar">
+          <h3>Collaborative fields</h3>
+          <span class="ce-status">{fields().length}</span>
+          <div class="ce-toolbar-spacer" />
+          <button class="ce-button" type="button" onClick={() => void source.refresh()}>
+            Refresh
+          </button>
         </div>
-      </div>
-    </section>
-  );
+        <div class="ce-page-body">
+          <div class="ce-admin-grid" data-detail={Boolean(field())}>
+            <main class="ce-admin-main">
+              <Show
+                when={fields().length > 0}
+                fallback={<div class="ce-empty-state">No collaborative fields yet.</div>}
+              >
+                <MergeTable fields={fields()} selected={selected()} onSelect={setSelected} />
+              </Show>
+            </main>
+            <Show when={field()}>
+              {(entry) => (
+                <aside class="ce-admin-detail">
+                  <MergeDetail field={entry()} />
+                </aside>
+              )}
+            </Show>
+          </div>
+        </div>
+      </section>
+    );
+  }
 }
 
 function MergeTable(props: {

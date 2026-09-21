@@ -18,9 +18,9 @@ const state = vi.hoisted(() => {
 
 vi.mock("@tanstack/devtools", () => ({ TanStackDevtoolsCore: state.Core }));
 
-import { mountEmbeddedDevtools } from "../../src/devtools";
+import { EmbeddedDevtools } from "../../src/devtools";
 
-function mountHandle() {
+function open() {
   const remove = vi.fn();
   const host = { remove } as unknown as HTMLDivElement;
   const target = { append: vi.fn() } as unknown as HTMLElement;
@@ -28,15 +28,15 @@ function mountHandle() {
     body: target,
     createElement: vi.fn(() => host),
   });
-  return { handle: mountEmbeddedDevtools({} as never, { target }), remove };
+  return { devtools: EmbeddedDevtools.open({} as never, { target }), remove };
 }
 
-test("public unmount is idempotent when the core mount failed", () => {
+test("public close is idempotent when the core mount failed", () => {
   state.cores.length = 0;
   state.values.unmountError = "Devtools is not mounted";
-  const { handle, remove } = mountHandle();
-  handle.unmount();
-  handle.unmount();
+  const { devtools, remove } = open();
+  devtools.close();
+  devtools.close();
 
   expect(state.cores).toHaveLength(1);
   expect(state.cores[0]!.mount).toHaveBeenCalledTimes(1);
@@ -45,13 +45,13 @@ test("public unmount is idempotent when the core mount failed", () => {
   vi.unstubAllGlobals();
 });
 
-test("public unmount finishes host cleanup before rethrowing an unrelated core error", () => {
+test("public close finishes host cleanup before rethrowing an unrelated core error", () => {
   state.cores.length = 0;
   state.values.unmountError = "core cleanup failed";
-  const { handle, remove } = mountHandle();
+  const { devtools, remove } = open();
 
-  expect(() => handle.unmount()).toThrow("core cleanup failed");
-  handle.unmount();
+  expect(() => devtools.close()).toThrow("core cleanup failed");
+  devtools.close();
 
   expect(state.cores[0]!.unmount).toHaveBeenCalledTimes(1);
   expect(remove).toHaveBeenCalledTimes(1);

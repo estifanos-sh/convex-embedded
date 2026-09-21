@@ -1,62 +1,12 @@
 import { describe, expect, test, vi } from "vitest";
 
-import { DevtoolsSource, type DevtoolsRuntime } from "../../src/devtools/core/source";
+import { DevtoolsSource } from "../../src/devtools/core/source";
 import { runtimeFailureRecovery } from "../../src/devtools/core/runtime-failure";
-import { IDLE_CONNECTION } from "../../src/devtools/core/types";
 import { time } from "../../src/devtools/ui/dom";
 import { deferred } from "../../src/lib/promise";
 import type { EmbeddedConnectionState } from "../../src/runtime/client";
-import type { RunnerDevtoolsSnapshot } from "../../src/runtime/runner";
-import { Trace, type Span } from "../../src/runtime/trace";
-
-const emptyRuntime = () => ({
-  merge: [],
-  data: [],
-  functions: [],
-  runtime: { role: "leader", tableCount: 0 },
-  scheduler: { jobs: [] },
-  schema: [],
-  storage: { dirtyHeads: [], files: [], idMappings: [], projections: [], uploads: [] },
-});
-
-function client() {
-  const listeners = new Set<(state: EmbeddedConnectionState) => void>();
-  let state = IDLE_CONNECTION;
-  return {
-    trace: new Trace("test"),
-    connection: {
-      get: () => state,
-      subscribe(listener: (state: EmbeddedConnectionState) => void) {
-        listeners.add(listener);
-        return () => listeners.delete(listener);
-      },
-      write(next: EmbeddedConnectionState) {
-        state = next;
-        for (const listener of listeners) listener(next);
-      },
-    },
-  };
-}
-
-function runtime(
-  snapshot: () => Promise<RunnerDevtoolsSnapshot>,
-  overrides: Partial<DevtoolsRuntime> & {
-    counts?: (tables: string[]) => Promise<Record<string, number>>;
-  } = {},
-) {
-  return {
-    resettable: false,
-    resetLocalStore: async () => undefined,
-    run: async () => undefined,
-    rows: async (table: string) => ({ cursor: null, isDone: true, rows: [], table }),
-    patch: async () => undefined,
-    remove: async () => undefined,
-    clear: async () => undefined,
-    ...overrides,
-    snapshot: vi.fn(snapshot),
-    counts: vi.fn(overrides.counts ?? (async () => ({}))),
-  };
-}
+import type { Span } from "../../src/runtime/trace";
+import { devtoolsClient, devtoolsRuntime, emptyRuntime } from "../testkit/devtools";
 
 function commit(tables: readonly string[], seq: number): Span {
   return {
@@ -105,80 +55,75 @@ describe("devtools runtime recovery", () => {
   test("does not offer a local-store reset for an artifact contract mismatch", async () => {
     const resetLocalStore = vi.fn(async () => undefined);
     const source = new DevtoolsSource(
-      client(),
-      runtime(
-        async () => {
-          throw new Error(
-            "storage artifact binding contract mismatch at wasm: expected new, got old",
-          );
-        },
-        { resettable: true, resetLocalStore },
+      devtoolsClient(
+        devtoolsRuntime(
+          async () => {
+            throw new Error(
+              "storage artifact binding contract mismatch at wasm: expected new, got old",
+            );
+          },
+          { resettable: true, resetLocalStore },
+        ),
       ),
     );
     try {
       await source.refresh();
-      expect(source.getSnapshot("data").runtime.status).toBe("error");
-      expect(source.canResetFailedLocalStore()).toBe(false);
+      expect(source.views.data.get().runtime.status).toBe("error");
+      expect(source.resettable).toBe(false);
       await expect(source.resetFailedLocalStore()).rejects.toThrow(
         "only after a recoverable local-store failure",
       );
       expect(resetLocalStore).not.toHaveBeenCalled();
     } finally {
-      source.dispose();
+      source.close();
     }
   });
 });
 
 describe("the devtools source as a window into the trace", () => {
   test("retains a span once, replacing the open copy when it closes", async () => {
-    const fake = client();
-    const source = new DevtoolsSource(
-      fake,
-      runtime(async () => emptyRuntime()),
-    );
+    const fake = devtoolsClient(devtoolsRuntime());
+    const source = new DevtoolsSource(fake);
     let invalidations = 0;
-    const stop = source.subscribe("activity", () => invalidations++);
+    const stop = source.views.activity.subscribe(() => invalidations++);
     try {
       await waitForInvalidation();
       invalidations = 0;
       const live = fake.trace.open("client.mutation", { function: "documents:write" });
       const child = fake.trace.open("runner.mutation", { handler_ms: 3 }, live.id);
       fake.trace.close(child);
-      expect(source.getSnapshot("activity").activity.map((span) => span.end)).toEqual([
+      expect(source.views.activity.get().activity.map((span) => span.end)).toEqual([
         undefined,
         expect.any(Number),
       ]);
       fake.trace.close(live, new Error("rejected"));
       await waitForInvalidation();
 
-      const activity = source.getSnapshot("activity").activity;
+      const activity = source.views.activity.get().activity;
       expect(activity).toHaveLength(2);
       expect(activity[1]).toMatchObject({ name: "client.mutation", error: "rejected" });
       expect(invalidations).toBe(1);
-      expect(source.getSnapshot("replication").performance.buckets[0]?.mutationErrors).toBe(1);
+      expect(source.views.replication.get().performance.buckets[0]?.mutationErrors).toBe(1);
 
       source.clear();
-      expect(source.getSnapshot("activity").activity).toEqual([]);
+      expect(source.views.activity.get().activity).toEqual([]);
     } finally {
       stop();
-      source.dispose();
+      source.close();
     }
   });
 
   test("keeps the replication view stable across spans and follows the connection cell", async () => {
-    const fake = client();
-    const source = new DevtoolsSource(
-      fake,
-      runtime(async () => emptyRuntime()),
-    );
+    const fake = devtoolsClient(devtoolsRuntime());
+    const source = new DevtoolsSource(fake);
     await source.refresh();
     let replicationInvalidations = 0;
-    const stop = source.subscribe("replication", () => replicationInvalidations++);
+    const stop = source.views.replication.subscribe(() => replicationInvalidations++);
     await waitForInvalidation();
     replicationInvalidations = 0;
     try {
-      const first = source.getSnapshot("replication");
-      expect(source.getSnapshot("replication")).toBe(first);
+      const first = source.views.replication.get();
+      expect(source.views.replication.get()).toBe(first);
       fake.trace.close(fake.trace.open("client.query", { function: "documents:list" }));
       await waitForInvalidation();
       expect(replicationInvalidations).toBe(0);
@@ -188,7 +133,7 @@ describe("the devtools source as a window into the trace", () => {
       fake.trace.close(tick);
       await waitForInvalidation();
       expect(replicationInvalidations).toBe(1);
-      const replication = source.getSnapshot("replication");
+      const replication = source.views.replication.get();
       expect(replication.replication.latest?.span.attributes).toMatchObject({
         "push.accepted": 1,
         wake_count: 2,
@@ -202,26 +147,26 @@ describe("the devtools source as a window into the trace", () => {
       fake.connection.write(online);
       await waitForInvalidation();
       expect(replicationInvalidations).toBe(2);
-      expect(source.getSnapshot("replication").connection).toBe(online);
+      expect(source.views.replication.get().connection).toBe(online);
     } finally {
       stop();
-      source.dispose();
+      source.close();
     }
   });
 
   test("coalesces concurrent forced refreshes into one trailing snapshot", async () => {
     const first = deferred<ReturnType<typeof emptyRuntime>>();
     let calls = 0;
-    const bridge = runtime(async () => {
+    const bridge = devtoolsRuntime(async () => {
       calls += 1;
       return calls === 1 ? first.promise : emptyRuntime();
     });
-    const source = new DevtoolsSource(client(), bridge);
+    const source = new DevtoolsSource(devtoolsClient(bridge));
     const refreshes = [source.refresh(), source.refresh(), source.refresh()];
     const callsBeforeRelease = bridge.snapshot.mock.calls.length;
     first.resolve(emptyRuntime());
     await Promise.all(refreshes);
-    source.dispose();
+    source.close();
 
     expect(callsBeforeRelease).toBe(1);
     expect(bridge.snapshot).toHaveBeenCalledTimes(2);
@@ -229,15 +174,17 @@ describe("the devtools source as a window into the trace", () => {
 
   test("a store commit refreshes only the application tables it names", async () => {
     vi.useFakeTimers();
-    const fake = client();
     const runtimeSnapshot = {
       ...emptyRuntime(),
       data: [{ name: "documents", rowCount: 0, system: false }],
     };
-    const bridge = runtime(async () => runtimeSnapshot, { counts: async () => ({ documents: 1 }) });
-    const source = new DevtoolsSource(fake, bridge);
+    const bridge = devtoolsRuntime(async () => runtimeSnapshot, {
+      counts: async () => ({ documents: 1 }),
+    });
+    const fake = devtoolsClient(bridge);
+    const source = new DevtoolsSource(fake);
     let invalidations = 0;
-    const stop = source.subscribe("data", () => invalidations++);
+    const stop = source.views.data.subscribe(() => invalidations++);
     try {
       await vi.runAllTimersAsync();
       bridge.counts.mockClear();
@@ -246,7 +193,7 @@ describe("the devtools source as a window into the trace", () => {
       await vi.runAllTimersAsync();
       expect(bridge.counts).toHaveBeenCalledOnce();
       expect(bridge.counts).toHaveBeenCalledWith(["documents"]);
-      expect(source.getSnapshot("data").data).toEqual([
+      expect(source.views.data.get().data).toEqual([
         { name: "documents", rowCount: 1, system: false },
       ]);
       expect(invalidations).toBe(1);
@@ -261,19 +208,22 @@ describe("the devtools source as a window into the trace", () => {
       expect(invalidations).toBe(0);
     } finally {
       stop();
-      source.dispose();
+      source.close();
       vi.useRealTimers();
     }
   });
 
   test("system tables refetch the runtime snapshot for the storage and scheduler tabs", async () => {
     vi.useFakeTimers();
-    const fake = client();
-    const bridge = runtime(async () => emptyRuntime());
-    const source = new DevtoolsSource(fake, bridge);
+    const bridge = devtoolsRuntime();
+    const fake = devtoolsClient(bridge);
+    const source = new DevtoolsSource(fake);
     const storage = vi.fn();
     const scheduler = vi.fn();
-    const stops = [source.subscribe("storage", storage), source.subscribe("scheduler", scheduler)];
+    const stops = [
+      source.views.storage.subscribe(storage),
+      source.views.scheduler.subscribe(scheduler),
+    ];
     try {
       await vi.runAllTimersAsync();
       bridge.snapshot.mockClear();
@@ -291,24 +241,24 @@ describe("the devtools source as a window into the trace", () => {
       expect(bridge.snapshot).toHaveBeenCalledTimes(1);
     } finally {
       for (const stop of stops) stop();
-      source.dispose();
+      source.close();
       vi.useRealTimers();
     }
   });
 
   test("bounds continuous data count refreshes to one in flight and one trailing read", async () => {
     vi.useFakeTimers();
-    const fake = client();
     const firstCounts = deferred<Record<string, number>>();
     let countReads = 0;
-    const bridge = runtime(async () => emptyRuntime(), {
+    const bridge = devtoolsRuntime(async () => emptyRuntime(), {
       counts: async () => {
         countReads += 1;
         return countReads === 1 ? firstCounts.promise : { documents: 2 };
       },
     });
-    const source = new DevtoolsSource(fake, bridge);
-    const stop = source.subscribe("data", () => undefined);
+    const fake = devtoolsClient(bridge);
+    const source = new DevtoolsSource(fake);
+    const stop = source.views.data.subscribe(() => undefined);
     try {
       await vi.runAllTimersAsync();
       bridge.counts.mockClear();
@@ -324,26 +274,23 @@ describe("the devtools source as a window into the trace", () => {
     } finally {
       firstCounts.resolve({ documents: 1 });
       stop();
-      source.dispose();
+      source.close();
       vi.useRealTimers();
     }
   });
 
   test("spans published before the panel subscribes are still listed", async () => {
-    const fake = client();
-    const source = new DevtoolsSource(
-      fake,
-      runtime(async () => emptyRuntime()),
-    );
+    const fake = devtoolsClient(devtoolsRuntime());
+    const source = new DevtoolsSource(fake);
     fake.trace.close(fake.trace.open("client.query", { function: "documents:list" }));
-    const stop = source.subscribe("activity", () => undefined);
+    const stop = source.views.activity.subscribe(() => undefined);
     try {
-      expect(source.getSnapshot("activity").activity.map((span) => span.name)).toEqual([
+      expect(source.views.activity.get().activity.map((span) => span.name)).toEqual([
         "client.query",
       ]);
-      source.dispose();
+      source.close();
       fake.trace.close(fake.trace.open("client.query", { function: "documents:list" }));
-      expect(source.getSnapshot("activity").activity).toHaveLength(1);
+      expect(source.views.activity.get().activity).toHaveLength(1);
     } finally {
       stop();
     }

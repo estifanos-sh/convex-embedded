@@ -7,68 +7,67 @@ import { basicSetup, EditorView } from "codemirror";
 import { owner } from "../../runtime/doc";
 import { button, el } from "./dom";
 
-export interface JsonEditor {
-  element: HTMLElement;
-  destroy(): void;
-  focus(): void;
-  setValue(value: string): void;
-  value(): string;
-}
-
-export function jsonEditor(options: {
+export interface JsonEditorOptions {
   minHeight?: number;
   onChange?: (value: string) => void;
   value: string;
-}): JsonEditor {
-  const editor = el("div", { className: "ce-json-codemirror" });
-  if (options.minHeight !== undefined) {
-    editor.style.setProperty("--ce-json-editor-min-height", `${options.minHeight}px`);
-  }
-  const diagnostic = el("div", { className: "ce-json-diagnostic" });
-  const host = el("div", { className: "ce-json-editor" }, editor, diagnostic);
+}
 
-  const validate = (value: string) => {
+/** A CodeMirror JSON editor with a diagnostic line under it. */
+export class JsonEditor {
+  readonly element: HTMLElement;
+  private readonly view: EditorView;
+  private readonly diagnostic = el("div", { className: "ce-json-diagnostic" });
+
+  constructor(options: JsonEditorOptions) {
+    const editor = el("div", { className: "ce-json-codemirror" });
+    if (options.minHeight !== undefined) {
+      editor.style.setProperty("--ce-json-editor-min-height", `${options.minHeight}px`);
+    }
+    this.element = el("div", { className: "ce-json-editor" }, editor, this.diagnostic);
+    this.view = new EditorView({
+      doc: options.value,
+      extensions: [
+        basicSetup,
+        jsonLanguage(),
+        lintGutter(),
+        linter(jsonParseLinter(), { delay: 250 }),
+        EditorView.lineWrapping,
+        jsonEditorTheme,
+        EditorView.updateListener.of((update) => {
+          if (!update.docChanged) return;
+          const value = update.state.doc.toString();
+          options.onChange?.(value);
+          this.validate(value);
+        }),
+      ],
+      parent: editor,
+    });
+    this.validate(options.value);
+  }
+
+  get value(): string {
+    return this.view.state.doc.toString();
+  }
+
+  set value(value: string) {
+    this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: value } });
+  }
+
+  close(): void {
+    this.view.destroy();
+  }
+
+  private validate(value: string): void {
     try {
       JSON.parse(value);
-      diagnostic.textContent = "";
-      diagnostic.dataset.tone = "success";
+      this.diagnostic.textContent = "";
+      this.diagnostic.dataset.tone = "success";
     } catch (error) {
-      diagnostic.textContent = error instanceof Error ? error.message : String(error);
-      diagnostic.dataset.tone = "error";
+      this.diagnostic.textContent = error instanceof Error ? error.message : String(error);
+      this.diagnostic.dataset.tone = "error";
     }
-  };
-
-  const view = new EditorView({
-    doc: options.value,
-    extensions: [
-      basicSetup,
-      jsonLanguage(),
-      lintGutter(),
-      linter(jsonParseLinter(), { delay: 250 }),
-      EditorView.lineWrapping,
-      jsonEditorTheme,
-      EditorView.updateListener.of((update) => {
-        if (!update.docChanged) return;
-        const value = update.state.doc.toString();
-        options.onChange?.(value);
-        validate(value);
-      }),
-    ],
-    parent: editor,
-  });
-  validate(options.value);
-
-  return {
-    element: host,
-    destroy() {
-      view.destroy();
-    },
-    focus: () => view.focus(),
-    setValue(value) {
-      view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: value } });
-    },
-    value: () => view.state.doc.toString(),
-  };
+  }
 }
 
 const jsonEditorTheme = EditorView.theme(

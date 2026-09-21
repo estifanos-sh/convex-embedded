@@ -1,76 +1,75 @@
 /// <reference lib="dom" />
 
 import { TanStackDevtoolsCore } from "@tanstack/devtools";
+import { closeAll } from "./devtools/close";
+import { Panel } from "./devtools/panel";
 import type { EmbeddedClient } from "./runtime/client";
-import { createEmbeddedDevtoolsSource } from "./devtools/core/source";
-import { createEmbeddedDevtoolsPanel } from "./devtools/mount";
-import type { MountEmbeddedDevtoolsOptions, MountedEmbeddedDevtools } from "./devtools/types";
 
-export type { MountEmbeddedDevtoolsOptions, MountedEmbeddedDevtools } from "./devtools/types";
+/** Options for the browser-only embedded devtools panel. */
+export interface EmbeddedDevtoolsOptions {
+  /** Whether the panel opens immediately. @defaultValue `false` */
+  defaultOpen?: boolean;
+  /** Corner in which the panel is initially anchored. @defaultValue `"bottom-right"` */
+  position?: "bottom-left" | "bottom-right" | "top-left" | "top-right";
+  /** DOM node that receives the devtools host. @defaultValue `document.body` */
+  target?: HTMLElement;
+}
 
 /**
- * Mounts the browser-only embedded devtools panel for an open client.
+ * The browser-only embedded devtools panel for an open client.
  *
- * @param client The open client whose trace and connection state the panel shows.
- * @param options Panel placement.
- * @returns A handle that removes the panel and its subscriptions.
- * @throws When called outside a DOM-capable browser environment.
+ * @remarks Call {@link EmbeddedDevtools.close} before its target is removed.
  */
-export function mountEmbeddedDevtools(
-  client: EmbeddedClient,
-  options: MountEmbeddedDevtoolsOptions = {},
-): MountedEmbeddedDevtools {
-  const panel = createEmbeddedDevtoolsPanel({
-    createSource: () => createEmbeddedDevtoolsSource(client),
-    loadApp: async () => {
-      const { mountEmbeddedDevtoolsApp } = await import("./devtools/ui/app");
-      return mountEmbeddedDevtoolsApp;
-    },
-  });
-  const target = options.target ?? document.body;
-  const host = document.createElement("div");
-  target.append(host);
+export class EmbeddedDevtools {
+  private readonly panel: Panel;
+  private readonly host = document.createElement("div");
+  private readonly shell: TanStackDevtoolsCore;
+  private closed = false;
 
-  const devtools = new TanStackDevtoolsCore({
-    config: {
-      defaultOpen: options.defaultOpen ?? false,
-      position: options.position ?? "bottom-right",
-    },
-    plugins: [panel.plugin],
-  });
-  devtools.mount(host);
-  let unmounted = false;
-  return {
-    unmount() {
-      if (unmounted) return;
-      unmounted = true;
-      let firstError: unknown;
-      let hasError = false;
-      try {
-        panel.dispose();
-      } catch (error) {
-        firstError = error;
-        hasError = true;
-      }
-      try {
-        devtools.unmount();
-      } catch (error) {
-        if (!(error instanceof Error) || error.message !== "Devtools is not mounted") {
-          if (!hasError) {
-            firstError = error;
-            hasError = true;
-          }
+  private constructor(client: EmbeddedClient, options: EmbeddedDevtoolsOptions) {
+    this.panel = new Panel(client, () => import("./devtools/ui/app").then((ui) => ui.App));
+    this.shell = new TanStackDevtoolsCore({
+      config: {
+        defaultOpen: options.defaultOpen ?? false,
+        position: options.position ?? "bottom-right",
+      },
+      plugins: [this.panel.plugin],
+    });
+  }
+
+  /**
+   * Mounts the panel for an open client.
+   *
+   * @param client The open client whose trace and connection state the panel shows.
+   * @param options Panel placement.
+   * @returns The mounted panel; {@link EmbeddedDevtools.close} removes it and its subscriptions.
+   * @throws When called outside a DOM-capable browser environment.
+   */
+  static open(client: EmbeddedClient, options: EmbeddedDevtoolsOptions = {}): EmbeddedDevtools {
+    const devtools = new EmbeddedDevtools(client, options);
+    (options.target ?? document.body).append(devtools.host);
+    devtools.shell.mount(devtools.host);
+    return devtools;
+  }
+
+  /** Removes the panel and stops what it opened. Idempotent. */
+  close(): void {
+    if (this.closed) return;
+    this.closed = true;
+    closeAll([
+      () => this.panel.close(),
+      () => {
+        try {
+          this.shell.unmount();
+        } catch (error) {
+          if (!(error instanceof Error) || error.message !== "Devtools is not mounted") throw error;
         }
-      }
-      try {
-        host.remove();
-      } catch (error) {
-        if (!hasError) {
-          firstError = error;
-          hasError = true;
-        }
-      }
-      if (hasError) throw firstError;
-    },
-  };
+      },
+      () => this.host.remove(),
+    ]);
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    this.close();
+  }
 }

@@ -23,7 +23,7 @@ void clientReady.catch((error) => {
 });
 
 if (import.meta.env.DEV) {
-  void import("@estifanos-sh/convex-embedded/devtools").then(({ mountEmbeddedDevtools }) => {
-    mountEmbeddedDevtools(client, { defaultOpen: false });
+  void import("@estifanos-sh/convex-embedded/devtools").then(({ EmbeddedDevtools }) => {
+    EmbeddedDevtools.open(client, { defaultOpen: false });
   });
 }

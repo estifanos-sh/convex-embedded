@@ -1,18 +1,16 @@
 /// <reference lib="dom" />
 
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { render } from "solid-js/web";
 
-import type {
-  EmbeddedDevtoolsFunction,
-  EmbeddedDevtoolsRunFunctionInput,
-  EmbeddedDevtoolsSource,
-} from "../../core/types";
+import type { DevtoolsSource } from "../../core/source";
+import type { EmbeddedDevtoolsFunction, EmbeddedDevtoolsRunFunctionInput } from "../../core/types";
 import { getTimerTime } from "../../../lib/time";
 import { badge, time } from "../dom";
-import { jsonViewer, parseObject } from "../json";
-import { jsonEditor, type JsonEditor } from "../json";
-import { clamp, handleSplitPointerDown, readSize, writeSize } from "../split";
-import { createViewSnapshot } from "../signal";
+import { JsonEditor, jsonViewer, parseObject } from "../json";
+import { accessor } from "../solid";
+import { Split } from "../split";
+import type { Tab } from "../tab";
 
 interface RunEntry {
   at: number;
@@ -22,273 +20,259 @@ interface RunEntry {
   result?: unknown;
 }
 
-export function FunctionsTab(props: { source: EmbeddedDevtoolsSource }) {
-  const snapshot = createViewSnapshot(props.source, "functions");
-  const [layoutElement, setLayoutElement] = createSignal<HTMLDivElement>();
-  const [history, setHistory] = createSignal<RunEntry[]>([]);
-  const [collapsed, setCollapsed] = createSignal(readCollapsed());
-  const [selected, setSelected] = createSignal(0);
-  const [pathValue, setPathValue] = createSignal("");
-  const [argsValue, setArgsValue] = createSignal("{}");
-  const [browserWidth, setBrowserWidth] = createSignal(
-    readSize(FUNCTION_BROWSER_KEY, FUNCTION_BROWSER_DEFAULT),
-  );
-  const [formWidth, setFormWidth] = createSignal(
-    readSize(FUNCTION_FORM_KEY, FUNCTION_FORM_DEFAULT),
-  );
-  const [filter, setFilter] = createSignal("");
-  const [selectedPath, setSelectedPath] = createSignal("");
-  const [statusMessage, setStatusMessage] = createSignal("");
-  const [statusTone, setStatusTone] = createSignal("neutral");
+export class FunctionsTab implements Tab {
+  readonly id = "functions";
+  readonly label = "Functions";
+  private stop: (() => void) | undefined;
 
-  const functions = createMemo(() => snapshot().functions);
-  const visible = createMemo(() => filterFunctions(functions(), filter()));
-  const groups = createMemo(() => groupFunctions(visible()));
-  const current = createMemo(() => history()[selected()]);
+  constructor(private readonly source: DevtoolsSource) {}
 
-  createEffect(() => {
-    const entries = functions();
-    if (!selectedPath() && !pathValue() && entries[0]) selectFunction(entries[0]);
-  });
-
-  createEffect(() => {
-    const length = history().length;
-    if (selected() >= length) setSelected(Math.max(0, length - 1));
-  });
-
-  onMount(() => {
-    const layout = layoutElement();
-    if (!layout) return;
-    const observer = new ResizeObserver(() => applyFunctionGrid());
-    observer.observe(layout);
-    requestAnimationFrame(() => applyFunctionGrid());
-    onCleanup(() => observer.disconnect());
-  });
-
-  createEffect(() => {
-    browserWidth();
-    formWidth();
-    requestAnimationFrame(() => applyFunctionGrid());
-  });
-
-  function recordFailure(
-    input: EmbeddedDevtoolsRunFunctionInput,
-    kind: EmbeddedDevtoolsFunction["kind"] | undefined,
-    error: unknown,
-    message: string,
-  ): void {
-    setHistory((entries) => [
-      {
-        at: getTimerTime(),
-        error: error instanceof Error ? error.message : String(error),
-        input,
-        kind,
-      },
-      ...entries,
-    ]);
-    setSelected(0);
-    setStatusMessage(message);
-    setStatusTone("error");
+  open(host: HTMLElement): void {
+    this.stop = render(() => this.view(), host);
   }
 
-  async function run(): Promise<void> {
-    const selectedFn = props.source
-      .getSnapshot("functions")
-      .functions.find((fn) => fn.path === pathValue());
-    let parsed: Record<string, unknown>;
-    try {
-      parsed = parseObject(argsValue());
-    } catch (error) {
-      const inputValue = { args: {}, path: pathValue() };
-      recordFailure(inputValue, selectedFn?.kind, error, "Invalid arguments");
-      return;
-    }
+  close(): void {
+    this.stop?.();
+    this.stop = undefined;
+  }
 
-    const inputValue: EmbeddedDevtoolsRunFunctionInput = {
-      args: parsed,
-      path: pathValue(),
-    };
-    setStatusMessage("Running");
-    setStatusTone("pending");
-    try {
-      const resultValue = await props.source.runFunction(inputValue);
+  private view() {
+    const { source } = this;
+    const snapshot = accessor(source.views.functions);
+    const browser = new Split({
+      key: "convex-embedded-devtools-functions-browser-width",
+      label: "Resize function list",
+      fallback: 380,
+      min: 320,
+      max: 560,
+    });
+    const form = new Split({
+      key: "convex-embedded-devtools-functions-form-width",
+      label: "Resize function arguments",
+      fallback: 600,
+      min: 440,
+      max: 780,
+    });
+    const browserWidth = accessor(browser.width);
+    const formWidth = accessor(form.width);
+    const [layoutElement, setLayoutElement] = createSignal<HTMLDivElement>();
+    const [history, setHistory] = createSignal<RunEntry[]>([]);
+    const [collapsed, setCollapsed] = createSignal(readCollapsed());
+    const [selected, setSelected] = createSignal(0);
+    const [pathValue, setPathValue] = createSignal("");
+    const [argsValue, setArgsValue] = createSignal("{}");
+    const [filter, setFilter] = createSignal("");
+    const [selectedPath, setSelectedPath] = createSignal("");
+    const [statusMessage, setStatusMessage] = createSignal("");
+    const [statusTone, setStatusTone] = createSignal("neutral");
+
+    const functions = createMemo(() => snapshot().functions);
+    const visible = createMemo(() => filterFunctions(functions(), filter()));
+    const groups = createMemo(() => groupFunctions(visible()));
+    const current = createMemo(() => history()[selected()]);
+
+    createEffect(() => {
+      const entries = functions();
+      if (!selectedPath() && !pathValue() && entries[0]) selectFunction(entries[0]);
+    });
+
+    createEffect(() => {
+      const length = history().length;
+      if (selected() >= length) setSelected(Math.max(0, length - 1));
+    });
+
+    onMount(() => {
+      const layout = layoutElement();
+      if (!layout) return;
+      const observer = new ResizeObserver(() => applyFunctionGrid());
+      observer.observe(layout);
+      requestAnimationFrame(() => applyFunctionGrid());
+      onCleanup(() => observer.disconnect());
+    });
+
+    createEffect(() => {
+      browserWidth();
+      formWidth();
+      requestAnimationFrame(() => applyFunctionGrid());
+    });
+
+    function recordFailure(
+      input: EmbeddedDevtoolsRunFunctionInput,
+      kind: EmbeddedDevtoolsFunction["kind"] | undefined,
+      error: unknown,
+      message: string,
+    ): void {
       setHistory((entries) => [
-        { at: getTimerTime(), input: inputValue, kind: selectedFn?.kind, result: resultValue },
+        {
+          at: getTimerTime(),
+          error: error instanceof Error ? error.message : String(error),
+          input,
+          kind,
+        },
         ...entries,
       ]);
       setSelected(0);
-      setStatusMessage("Complete");
-      setStatusTone("success");
-    } catch (error) {
-      recordFailure(inputValue, selectedFn?.kind, error, "Error");
+      setStatusMessage(message);
+      setStatusTone("error");
     }
-  }
 
-  function selectFunction(fn: EmbeddedDevtoolsFunction): void {
-    setPathValue(fn.path);
-    setSelectedPath(fn.path);
-    setArgsValue(stringifyPrefill(fn));
-  }
+    async function run(): Promise<void> {
+      const selectedFn = source.views.functions
+        .get()
+        .functions.find((fn) => fn.path === pathValue());
+      let parsed: Record<string, unknown>;
+      try {
+        parsed = parseObject(argsValue());
+      } catch (error) {
+        const inputValue = { args: {}, path: pathValue() };
+        recordFailure(inputValue, selectedFn?.kind, error, "Invalid arguments");
+        return;
+      }
 
-  function applyFunctionGrid(): void {
-    const layout = layoutElement();
-    if (!layout?.clientWidth) return;
-    const available = Math.max(0, layout.clientWidth - 14);
-    const maxBrowser = Math.min(
-      FUNCTION_BROWSER_MAX,
-      Math.max(FUNCTION_BROWSER_MIN, available - 760),
-    );
-    const nextBrowser = clamp(browserWidth(), FUNCTION_BROWSER_MIN, maxBrowser);
-    const maxForm = Math.min(
-      FUNCTION_FORM_MAX,
-      Math.max(FUNCTION_FORM_MIN, available - nextBrowser - 360),
-    );
-    const nextForm = clamp(formWidth(), FUNCTION_FORM_MIN, maxForm);
-    if (nextBrowser !== browserWidth()) setBrowserWidth(nextBrowser);
-    if (nextForm !== formWidth()) setFormWidth(nextForm);
-    layout.style.gridTemplateColumns = `${nextBrowser}px 7px ${nextForm}px 7px minmax(0,1fr)`;
-  }
+      const inputValue: EmbeddedDevtoolsRunFunctionInput = {
+        args: parsed,
+        path: pathValue(),
+      };
+      setStatusMessage("Running");
+      setStatusTone("pending");
+      try {
+        const resultValue = await source.runFunction(inputValue);
+        setHistory((entries) => [
+          { at: getTimerTime(), input: inputValue, kind: selectedFn?.kind, result: resultValue },
+          ...entries,
+        ]);
+        setSelected(0);
+        setStatusMessage("Complete");
+        setStatusTone("success");
+      } catch (error) {
+        recordFailure(inputValue, selectedFn?.kind, error, "Error");
+      }
+    }
 
-  function readLayout(): HTMLElement {
-    const layout = layoutElement();
-    if (!layout) throw new Error("Function layout is not mounted.");
-    return layout;
-  }
+    function selectFunction(fn: EmbeddedDevtoolsFunction): void {
+      setPathValue(fn.path);
+      setSelectedPath(fn.path);
+      setArgsValue(stringifyPrefill(fn));
+    }
 
-  const resizeBrowser = (value: number) => {
-    setBrowserWidth(value);
-    writeSize(FUNCTION_BROWSER_KEY, value);
-  };
+    function applyFunctionGrid(): void {
+      const layout = layoutElement();
+      if (!layout?.clientWidth) return;
+      const available = Math.max(0, layout.clientWidth - 14);
+      const nextBrowser = browser.fit(available - 760);
+      const nextForm = form.fit(available - nextBrowser - 360);
+      layout.style.gridTemplateColumns = `${nextBrowser}px 7px ${nextForm}px 7px minmax(0,1fr)`;
+    }
 
-  const resizeForm = (value: number) => {
-    setFormWidth(value);
-    writeSize(FUNCTION_FORM_KEY, value);
-  };
-
-  return (
-    <section class="ce-page">
-      <div class="ce-page-body">
-        <div class="ce-function-layout" ref={(element) => setLayoutElement(element)}>
-          <aside class="ce-function-browser">
-            <div class="ce-function-browser-head">
-              <input
-                class="ce-input"
-                value={filter()}
-                placeholder="Search functions..."
-                onInput={(event) => setFilter(event.currentTarget.value)}
-              />
-            </div>
-            <Show
-              when={visible().length > 0}
-              fallback={<div class="ce-empty">No matching functions.</div>}
-            >
-              <div class="ce-function-tree">
-                <For each={groups()}>
-                  {([module, entries]) => {
-                    const open = () => Boolean(filter().trim()) || !collapsed().has(module);
-                    return (
-                      <>
-                        <button
-                          class="ce-function-module"
-                          data-open={open()}
-                          type="button"
-                          onClick={() => setCollapsed(toggleModule(module))}
-                        >
-                          <span class="ce-caret">{open() ? "v" : ">"}</span>
-                          <span class="ce-function-module-icon">{"</>"}</span>
-                          <span>{module}</span>
-                        </button>
-                        <Show when={open()}>
-                          <div class="ce-function-group">
-                            <For each={entries}>
-                              {(fn) => (
-                                <button
-                                  class="ce-function-row"
-                                  data-active={fn.path === selectedPath()}
-                                  type="button"
-                                  onClick={() => selectFunction(fn)}
-                                >
-                                  <span class="ce-function-icon">fn</span>
-                                  <span class="ce-function-name">{fn.name}</span>
-                                  <span class="ce-function-kind">{fn.kind}</span>
-                                  <Show when={fn.visibility === "internal"}>
-                                    <span class="ce-function-lock">lock</span>
-                                  </Show>
-                                </button>
-                              )}
-                            </For>
-                          </div>
-                        </Show>
-                      </>
-                    );
-                  }}
-                </For>
+    return (
+      <section class="ce-page">
+        <div class="ce-page-body">
+          <div class="ce-function-layout" ref={(element) => setLayoutElement(element)}>
+            <aside class="ce-function-browser">
+              <div class="ce-function-browser-head">
+                <input
+                  class="ce-input"
+                  value={filter()}
+                  placeholder="Search functions..."
+                  onInput={(event) => setFilter(event.currentTarget.value)}
+                />
               </div>
-            </Show>
-          </aside>
-          <SplitButton
-            container={readLayout}
-            label="Resize function list"
-            max={FUNCTION_BROWSER_MAX}
-            min={FUNCTION_BROWSER_MIN}
-            onChange={resizeBrowser}
-            read={browserWidth}
-            reset={() => resizeBrowser(FUNCTION_BROWSER_DEFAULT)}
-          />
-          <aside class="ce-function-form">
-            <div class="ce-section">
-              <span class="ce-status" data-tone={statusTone()}>
-                {statusMessage()}
-              </span>
-              <div class="ce-form-stack">
-                <label class="ce-field">
-                  <span>Args JSON</span>
-                  <JsonEditorMount minHeight={178} value={argsValue()} onChange={setArgsValue} />
-                </label>
-                <button
-                  class="ce-button ce-button-primary"
-                  type="button"
-                  onClick={() => void run()}
-                >
-                  Run
-                </button>
+              <Show
+                when={visible().length > 0}
+                fallback={<div class="ce-empty">No matching functions.</div>}
+              >
+                <div class="ce-function-tree">
+                  <For each={groups()}>
+                    {([module, entries]) => {
+                      const open = () => Boolean(filter().trim()) || !collapsed().has(module);
+                      return (
+                        <>
+                          <button
+                            class="ce-function-module"
+                            data-open={open()}
+                            type="button"
+                            onClick={() => setCollapsed(toggleModule(module))}
+                          >
+                            <span class="ce-caret">{open() ? "v" : ">"}</span>
+                            <span class="ce-function-module-icon">{"</>"}</span>
+                            <span>{module}</span>
+                          </button>
+                          <Show when={open()}>
+                            <div class="ce-function-group">
+                              <For each={entries}>
+                                {(fn) => (
+                                  <button
+                                    class="ce-function-row"
+                                    data-active={fn.path === selectedPath()}
+                                    type="button"
+                                    onClick={() => selectFunction(fn)}
+                                  >
+                                    <span class="ce-function-icon">fn</span>
+                                    <span class="ce-function-name">{fn.name}</span>
+                                    <span class="ce-function-kind">{fn.kind}</span>
+                                    <Show when={fn.visibility === "internal"}>
+                                      <span class="ce-function-lock">lock</span>
+                                    </Show>
+                                  </button>
+                                )}
+                              </For>
+                            </div>
+                          </Show>
+                        </>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
+            </aside>
+            {browser.handle}
+            <aside class="ce-function-form">
+              <div class="ce-section">
+                <span class="ce-status" data-tone={statusTone()}>
+                  {statusMessage()}
+                </span>
+                <div class="ce-form-stack">
+                  <label class="ce-field">
+                    <span>Args JSON</span>
+                    <JsonEditorMount minHeight={178} value={argsValue()} onChange={setArgsValue} />
+                  </label>
+                  <button
+                    class="ce-button ce-button-primary"
+                    type="button"
+                    onClick={() => void run()}
+                  >
+                    Run
+                  </button>
+                </div>
               </div>
-            </div>
-            <Show when={history().length > 0}>
-              <div class="ce-function-history">
-                <div class="ce-label">Recent runs</div>
-                <For each={history()}>
-                  {(entry, index) => (
-                    <button
-                      class="ce-item"
-                      data-active={index() === selected()}
-                      type="button"
-                      onClick={() => setSelected(index())}
-                    >
-                      <span>{entry.input.path || "(missing path)"}</span>
-                      <small>{time(entry.at)}</small>
-                    </button>
-                  )}
-                </For>
-              </div>
-            </Show>
-          </aside>
-          <SplitButton
-            container={readLayout}
-            label="Resize function arguments"
-            max={FUNCTION_FORM_MAX}
-            min={FUNCTION_FORM_MIN}
-            onChange={resizeForm}
-            read={formWidth}
-            reset={() => resizeForm(FUNCTION_FORM_DEFAULT)}
-          />
-          <main class="ce-function-result">
-            <FunctionResult entry={current()} />
-          </main>
+              <Show when={history().length > 0}>
+                <div class="ce-function-history">
+                  <div class="ce-label">Recent runs</div>
+                  <For each={history()}>
+                    {(entry, index) => (
+                      <button
+                        class="ce-item"
+                        data-active={index() === selected()}
+                        type="button"
+                        onClick={() => setSelected(index())}
+                      >
+                        <span>{entry.input.path || "(missing path)"}</span>
+                        <small>{time(entry.at)}</small>
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </aside>
+            {form.handle}
+            <main class="ce-function-result">
+              <FunctionResult entry={current()} />
+            </main>
+          </div>
         </div>
-      </div>
-    </section>
-  );
+      </section>
+    );
+  }
 }
 
 function JsonEditorMount(props: {
@@ -302,7 +286,7 @@ function JsonEditorMount(props: {
   onMount(() => {
     const host = hostElement();
     if (!host) return;
-    editor = jsonEditor({
+    editor = new JsonEditor({
       minHeight: props.minHeight,
       onChange: props.onChange,
       value: props.value,
@@ -312,35 +296,12 @@ function JsonEditorMount(props: {
 
   createEffect(() => {
     const value = props.value;
-    if (editor && editor.value() !== value) editor.setValue(value);
+    if (editor && editor.value !== value) editor.value = value;
   });
 
-  onCleanup(() => editor?.destroy());
+  onCleanup(() => editor?.close());
 
   return <div ref={(element) => setHostElement(element)} />;
-}
-
-function SplitButton(props: {
-  container: () => HTMLElement;
-  label: string;
-  max: number;
-  min: number;
-  onChange: (value: number) => void;
-  read: () => number;
-  reset: () => void;
-}) {
-  return (
-    <button
-      aria-label={props.label}
-      class="ce-split-handle"
-      title={`${props.label}. Drag to resize. Double-click to reset.`}
-      type="button"
-      onDblClick={props.reset}
-      onPointerDown={(event) =>
-        handleSplitPointerDown(event, { ...props, container: props.container() })
-      }
-    />
-  );
 }
 
 function FunctionResult(props: { entry: RunEntry | undefined }) {
@@ -430,12 +391,4 @@ function toggleModule(module: string): (collapsed: Set<string>) => Set<string> {
   };
 }
 
-const FUNCTION_BROWSER_DEFAULT = 380;
-const FUNCTION_BROWSER_MAX = 560;
-const FUNCTION_BROWSER_MIN = 320;
-const FUNCTION_FORM_DEFAULT = 600;
-const FUNCTION_FORM_MAX = 780;
-const FUNCTION_FORM_MIN = 440;
-const FUNCTION_BROWSER_KEY = "convex-embedded-devtools-functions-browser-width";
-const FUNCTION_FORM_KEY = "convex-embedded-devtools-functions-form-width";
 const FUNCTION_COLLAPSED_KEY = "convex-embedded-devtools-functions-collapsed";

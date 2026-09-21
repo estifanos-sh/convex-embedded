@@ -211,18 +211,24 @@ export async function installHostedDevicePage(
         };
       };
       type TestDevtoolsSource = {
-        dispose(): void;
+        close(): void;
         refresh(): Promise<void>;
-        getSnapshot(view: "merge"): {
+        views: {
           merge: {
-            fields: Array<Record<string, unknown>>;
+            get(): {
+              merge: {
+                fields: Array<Record<string, unknown>>;
+              };
+            };
           };
-        };
-        getSnapshot(view: "storage"): {
           storage: {
-            dirtyHeads?: Array<Record<string, unknown>>;
-            idMappings: Array<Record<string, unknown>>;
-            projections: Array<Record<string, unknown>>;
+            get(): {
+              storage: {
+                dirtyHeads?: Array<Record<string, unknown>>;
+                idMappings: Array<Record<string, unknown>>;
+                projections: Array<Record<string, unknown>>;
+              };
+            };
           };
         };
         listTableRows(
@@ -234,11 +240,9 @@ export async function installHostedDevicePage(
           rows?: HostedDocument[];
         }>;
       };
-      const createDevtoolsSource = (
-        devtoolsTestModule as {
-          createEmbeddedDevtoolsSource(this: void, client: BrowserClient): TestDevtoolsSource;
-        }
-      ).createEmbeddedDevtoolsSource;
+      const { DevtoolsSource } = devtoolsTestModule as {
+        DevtoolsSource: new (client: BrowserClient) => TestDevtoolsSource;
+      };
       let client: BrowserClient | undefined;
       let devtools: TestDevtoolsSource | undefined;
       const bodyFields = new Map<string, HostedBodyField>();
@@ -513,18 +517,18 @@ export async function installHostedDevicePage(
       const dirtyHeads = async () => {
         const source = currentDevtools();
         await source.refresh();
-        return source.getSnapshot("storage").storage.dirtyHeads ?? [];
+        return source.views.storage.get().storage.dirtyHeads ?? [];
       };
       const projections = async () => {
         const source = currentDevtools();
         await source.refresh();
-        return source.getSnapshot("storage").storage.projections ?? [];
+        return source.views.storage.get().storage.projections ?? [];
       };
       const mergeFields = async () => {
         const source = currentDevtools();
         await source.refresh();
         const currentIds = new Set((await rows()).map((row) => row._id));
-        return source.getSnapshot("merge").merge.fields.filter((field) => {
+        return source.views.merge.get().merge.fields.filter((field) => {
           return (
             field.table === "documents" &&
             typeof field.rowId === "string" &&
@@ -537,7 +541,7 @@ export async function installHostedDevicePage(
         await source.refresh();
         const currentRows = await rows();
         const currentIds = new Set(currentRows.map((row) => row._id));
-        return source.getSnapshot("storage").storage.idMappings.filter((row) => {
+        return source.views.storage.get().storage.idMappings.filter((row) => {
           return (
             row.table === "documents" &&
             typeof row.localId === "string" &&
@@ -550,7 +554,7 @@ export async function installHostedDevicePage(
         stopWatch = undefined;
         stopEvents?.();
         stopEvents = undefined;
-        devtools?.dispose();
+        devtools?.close();
         devtools = undefined;
         await Promise.all([...bodyFields.values()].map((field) => field.close()));
         bodyFields.clear();
@@ -564,7 +568,7 @@ export async function installHostedDevicePage(
           remoteEnabled ? { url: remoteUrl } : {},
         ) as BrowserClient;
         client = created;
-        devtools = createDevtoolsSource(created);
+        devtools = new DevtoolsSource(created);
         stopEvents = created.trace.subscribe((event) => {
           const summary = summarizeEvent(event);
           pushEvent(summary);

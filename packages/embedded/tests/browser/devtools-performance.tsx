@@ -1,54 +1,35 @@
-import { render } from "solid-js/web";
 import { expect, test } from "vitest";
 
+import { DevtoolsSource } from "../../src/devtools/core/source";
 import { ReplicationTab } from "../../src/devtools/ui/tabs/replication";
-import { emptySnapshot, type EmbeddedDevtoolsSource } from "../../src/devtools/core/types";
+import { getWallTime } from "../../src/lib/time";
+import { devtoolsClient, devtoolsRuntime } from "../testkit/devtools";
 
 test("replication performance cards react to a new source snapshot", async () => {
-  let snapshot = emptySnapshot();
-  const listeners = new Set<() => void>();
-  const source = {
-    getSnapshot: () => snapshot,
-    subscribe: (_view: "replication", listener: () => void) => {
-      listeners.add(listener);
-      return () => listeners.delete(listener);
-    },
-  } as unknown as EmbeddedDevtoolsSource;
+  const client = devtoolsClient(devtoolsRuntime());
+  const source = new DevtoolsSource(client);
+  const tab = new ReplicationTab(source);
   const root = document.createElement("div");
   document.body.append(root);
-  const dispose = render(() => <ReplicationTab source={source} />, root);
+  tab.open(root);
   try {
     expect(root.textContent).not.toContain("Wake requests");
-    snapshot = {
-      ...snapshot,
-      performance: {
-        bucketCount: 1,
-        currentBucketAgeMs: 12,
-        buckets: [
-          {
-            startedAt: 0,
-            wakeRequests: 9,
-            ticks: 4,
-            transportOnlyTicks: 1,
-            errors: 0,
-            queueDepthLast: 2,
-            queueDepthMax: 5,
-            queueDepthSum: 7,
-            mutationCount: 1,
-            mutationErrors: 0,
-            mutationDurationSumMs: 8,
-            mutationDurationMaxMs: 8,
-          },
-        ],
-      },
-    };
-    for (const listener of listeners) listener();
+    const at = getWallTime();
+    client.trace.publish({
+      id: "remote:1",
+      name: "remote.tick",
+      start: at,
+      end: at,
+      attributes: { attempt: 1, wake_count: 9, "push.accepted": 1 },
+      events: [],
+    });
     await new Promise<void>((resolve) => queueMicrotask(resolve));
     expect(root.textContent).toContain("Wake requests");
     expect(root.textContent).toContain("Remote ticks (count / transport-only count)");
-    expect(root.textContent).toContain("4 / 1");
+    expect(root.textContent).toContain("1 / 0");
   } finally {
-    dispose();
+    tab.close();
+    source.close();
     root.remove();
   }
 });

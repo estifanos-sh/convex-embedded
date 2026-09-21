@@ -1,63 +1,84 @@
 /// <reference lib="dom" />
 
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { render } from "solid-js/web";
 
-import type { EmbeddedDevtoolsSource } from "../../core/types";
+import type { DevtoolsSource } from "../../core/source";
+
 import type { ScheduledJob } from "../../../storage/types";
 import { copyButton } from "../components";
 import { badge, time } from "../dom";
 import { jsonViewer } from "../json";
-import { createViewSnapshot } from "../signal";
+import { accessor } from "../solid";
+import type { Tab } from "../tab";
 
-export function SchedulerTab(props: { source: EmbeddedDevtoolsSource }) {
-  const snapshot = createViewSnapshot(props.source, "scheduler");
-  const [selected, setSelected] = createSignal("");
-  const [state, setState] = createSignal("all");
-  const jobs = createMemo(() => snapshot().scheduler.jobs);
-  const filtered = createMemo(() =>
-    state() === "all" ? jobs() : jobs().filter((job) => job.state === state()),
-  );
-  const job = createMemo(() => filtered().find((entry) => entry.jobId === selected()));
+export class SchedulerTab implements Tab {
+  readonly id = "scheduler";
+  readonly label = "Scheduler";
+  private stop: (() => void) | undefined;
 
-  createEffect(() => {
-    if (!filtered().some((entry) => entry.jobId === selected())) {
-      setSelected(filtered()[0]?.jobId ?? "");
-    }
-  });
+  constructor(private readonly source: DevtoolsSource) {}
 
-  return (
-    <section class="ce-page">
-      <div class="ce-toolbar">
-        <Filters
-          active={state()}
-          jobs={jobs()}
-          onChange={(next) => {
-            setState(next);
-            setSelected("");
-          }}
-        />
-      </div>
-      <div class="ce-page-body">
-        <div class="ce-admin-grid" data-detail={Boolean(job())}>
-          <main class="ce-admin-main">
-            <Show
-              when={filtered().length > 0}
-              fallback={<div class="ce-empty-state">No scheduled jobs.</div>}
-            >
-              <SchedulerTable jobs={filtered()} selected={selected()} onSelect={setSelected} />
-            </Show>
-          </main>
-          <Show when={job()}>
-            {(entry) => (
-              <aside class="ce-admin-detail">
-                <SchedulerDetail job={entry()} />
-              </aside>
-            )}
-          </Show>
+  open(host: HTMLElement): void {
+    this.stop = render(() => this.view(), host);
+  }
+
+  close(): void {
+    this.stop?.();
+    this.stop = undefined;
+  }
+
+  private view() {
+    const { source } = this;
+    const snapshot = accessor(source.views.scheduler);
+    const [selected, setSelected] = createSignal("");
+    const [state, setState] = createSignal("all");
+    const jobs = createMemo(() => snapshot().scheduler.jobs);
+    const filtered = createMemo(() =>
+      state() === "all" ? jobs() : jobs().filter((job) => job.state === state()),
+    );
+    const job = createMemo(() => filtered().find((entry) => entry.jobId === selected()));
+
+    createEffect(() => {
+      if (!filtered().some((entry) => entry.jobId === selected())) {
+        setSelected(filtered()[0]?.jobId ?? "");
+      }
+    });
+
+    return (
+      <section class="ce-page">
+        <div class="ce-toolbar">
+          <Filters
+            active={state()}
+            jobs={jobs()}
+            onChange={(next) => {
+              setState(next);
+              setSelected("");
+            }}
+          />
         </div>
-      </div>
-    </section>
-  );
+        <div class="ce-page-body">
+          <div class="ce-admin-grid" data-detail={Boolean(job())}>
+            <main class="ce-admin-main">
+              <Show
+                when={filtered().length > 0}
+                fallback={<div class="ce-empty-state">No scheduled jobs.</div>}
+              >
+                <SchedulerTable jobs={filtered()} selected={selected()} onSelect={setSelected} />
+              </Show>
+            </main>
+            <Show when={job()}>
+              {(entry) => (
+                <aside class="ce-admin-detail">
+                  <SchedulerDetail job={entry()} />
+                </aside>
+              )}
+            </Show>
+          </div>
+        </div>
+      </section>
+    );
+  }
 }
 
 function Filters(props: {

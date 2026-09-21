@@ -1,106 +1,127 @@
 /// <reference lib="dom" />
 
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { render } from "solid-js/web";
 
-import type { EmbeddedDevtoolsSource } from "../../core/types";
+import type { DevtoolsSource } from "../../core/source";
+
 import type { AttributeValue, Span } from "../../../runtime/trace";
 import { statusBadge } from "../components";
 import { time } from "../dom";
 import { jsonViewer } from "../json";
-import { createViewSnapshot } from "../signal";
+import { accessor } from "../solid";
+import type { Tab } from "../tab";
 
 const kinds = ["all", "query", "mutation", "action", "upload", "other"];
 
-export function ActivityTab(props: { source: EmbeddedDevtoolsSource }) {
-  const snapshot = createViewSnapshot(props.source, "activity");
-  const [filter, setFilter] = createSignal("");
-  const [kind, setKind] = createSignal("all");
-  const [selectedId, setSelectedId] = createSignal<string | null>(null);
-  const spans = createMemo(() => snapshot().activity);
-  const roots = createMemo(() => {
-    const retained = new Set(spans().map((span) => span.id));
-    return spans()
-      .filter((span) => span.parent === undefined || !retained.has(span.parent))
-      .filter((span) => span.name !== "remote.tick" && span.name !== "store.commit")
-      .sort((a, b) => b.start - a.start)
-      .filter((span) => {
-        if (kind() !== "all" && category(span) !== kind()) return false;
-        return `${span.name} ${text(span.attributes.function)} ${text(span.attributes.args)}`
-          .toLowerCase()
-          .includes(filter().toLowerCase());
-      });
-  });
-  const selected = createMemo(() => roots().find((span) => span.id === selectedId()));
-  const children = createMemo(() => {
-    const id = selected()?.id;
-    return id === undefined ? [] : spans().filter((span) => span.parent === id);
-  });
+export class ActivityTab implements Tab {
+  readonly id = "activity";
+  readonly label = "Activity";
+  private stop: (() => void) | undefined;
 
-  createEffect(() => {
-    if (!roots().some((span) => span.id === selectedId())) {
-      setSelectedId(roots()[0]?.id ?? null);
-    }
-  });
+  constructor(private readonly source: DevtoolsSource) {}
 
-  return (
-    <section class="ce-page">
-      <div class="ce-toolbar">
-        <input
-          class="ce-input"
-          value={filter()}
-          placeholder="Filter spans"
-          onInput={(event) => setFilter(event.currentTarget.value)}
-        />
-        <div class="ce-segmented">
-          <For each={kinds}>
-            {(item) => (
-              <button
-                class="ce-segment"
-                data-active={item === kind()}
-                type="button"
-                onClick={() => {
-                  setKind(item);
-                  setSelectedId(null);
-                }}
+  open(host: HTMLElement): void {
+    this.stop = render(() => this.view(), host);
+  }
+
+  close(): void {
+    this.stop?.();
+    this.stop = undefined;
+  }
+
+  private view() {
+    const { source } = this;
+    const snapshot = accessor(source.views.activity);
+    const [filter, setFilter] = createSignal("");
+    const [kind, setKind] = createSignal("all");
+    const [selectedId, setSelectedId] = createSignal<string | null>(null);
+    const spans = createMemo(() => snapshot().activity);
+    const roots = createMemo(() => {
+      const retained = new Set(spans().map((span) => span.id));
+      return spans()
+        .filter((span) => span.parent === undefined || !retained.has(span.parent))
+        .filter((span) => span.name !== "remote.tick" && span.name !== "store.commit")
+        .sort((a, b) => b.start - a.start)
+        .filter((span) => {
+          if (kind() !== "all" && category(span) !== kind()) return false;
+          return `${span.name} ${text(span.attributes.function)} ${text(span.attributes.args)}`
+            .toLowerCase()
+            .includes(filter().toLowerCase());
+        });
+    });
+    const selected = createMemo(() => roots().find((span) => span.id === selectedId()));
+    const children = createMemo(() => {
+      const id = selected()?.id;
+      return id === undefined ? [] : spans().filter((span) => span.parent === id);
+    });
+
+    createEffect(() => {
+      if (!roots().some((span) => span.id === selectedId())) {
+        setSelectedId(roots()[0]?.id ?? null);
+      }
+    });
+
+    return (
+      <section class="ce-page">
+        <div class="ce-toolbar">
+          <input
+            class="ce-input"
+            value={filter()}
+            placeholder="Filter spans"
+            onInput={(event) => setFilter(event.currentTarget.value)}
+          />
+          <div class="ce-segmented">
+            <For each={kinds}>
+              {(item) => (
+                <button
+                  class="ce-segment"
+                  data-active={item === kind()}
+                  type="button"
+                  onClick={() => {
+                    setKind(item);
+                    setSelectedId(null);
+                  }}
+                >
+                  {item}
+                </button>
+              )}
+            </For>
+          </div>
+          <div class="ce-toolbar-spacer" />
+          <button
+            class="ce-button"
+            type="button"
+            onClick={() => {
+              setSelectedId(null);
+              source.clear();
+            }}
+          >
+            Clear
+          </button>
+        </div>
+        <div class="ce-page-body">
+          <div class="ce-admin-grid" data-detail={Boolean(selected())}>
+            <main class="ce-admin-main">
+              <Show
+                when={roots().length > 0}
+                fallback={<div class="ce-empty-state">No activity yet.</div>}
               >
-                {item}
-              </button>
-            )}
-          </For>
-        </div>
-        <div class="ce-toolbar-spacer" />
-        <button
-          class="ce-button"
-          type="button"
-          onClick={() => {
-            setSelectedId(null);
-            props.source.clear();
-          }}
-        >
-          Clear
-        </button>
-      </div>
-      <div class="ce-page-body">
-        <div class="ce-admin-grid" data-detail={Boolean(selected())}>
-          <main class="ce-admin-main">
-            <Show
-              when={roots().length > 0}
-              fallback={<div class="ce-empty-state">No activity yet.</div>}
-            >
-              <SpanTable spans={roots()} selectedId={selectedId()} onSelect={setSelectedId} />
+                <SpanTable spans={roots()} selectedId={selectedId()} onSelect={setSelectedId} />
+              </Show>
+            </main>
+            <Show when={selected()}>
+              {(span) => (
+                <aside class="ce-admin-detail">
+                  <SpanDetail span={span()} children={children()} />
+                </aside>
+              )}
             </Show>
-          </main>
-          <Show when={selected()}>
-            {(span) => (
-              <aside class="ce-admin-detail">
-                <SpanDetail span={span()} children={children()} />
-              </aside>
-            )}
-          </Show>
+          </div>
         </div>
-      </div>
-    </section>
-  );
+      </section>
+    );
+  }
 }
 
 /** `client.<kind>` spans are the application's calls; everything else is runtime work. */

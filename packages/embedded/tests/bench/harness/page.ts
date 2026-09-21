@@ -197,11 +197,10 @@ export async function installBrowserBenchPage(
         try {
           if (!devtoolsTestModule)
             throw new Error("The devtools diagnostic scenario did not load its source.");
-          const source = (
-            devtoolsTestModule as {
-              createEmbeddedDevtoolsSource(this: void, client: unknown): { dispose(): void };
-            }
-          ).createEmbeddedDevtoolsSource(client);
+          const { DevtoolsSource } = devtoolsTestModule as {
+            DevtoolsSource: new (client: unknown) => { close(): void };
+          };
+          const source = new DevtoolsSource(client);
           const stopEvents = client.trace.subscribe((event: unknown) => {
             const operation = event as {
               at?: number;
@@ -248,7 +247,7 @@ export async function installBrowserBenchPage(
           mounted = {
             unmount: () => {
               stopEvents();
-              source.dispose();
+              source.close();
             },
           };
         } catch (error) {

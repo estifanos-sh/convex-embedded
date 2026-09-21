@@ -1,11 +1,14 @@
 /// <reference lib="dom" />
 
-import type { Component } from "solid-js";
+import type { EmbeddedDevtoolsView } from "../core/types";
 
-import type { EmbeddedDevtoolsSource, EmbeddedDevtoolsView } from "../core/types";
+/** A unit of the panel that renders into a host element it does not own. */
+export interface Frame {
+  open(host: HTMLElement): void;
+  close(): void;
+}
 
-export interface DevtoolsTab {
-  id: EmbeddedDevtoolsView;
-  label: string;
-  component: Component<{ source: EmbeddedDevtoolsSource }>;
+export interface Tab extends Frame {
+  readonly id: EmbeddedDevtoolsView;
+  readonly label: string;
 }

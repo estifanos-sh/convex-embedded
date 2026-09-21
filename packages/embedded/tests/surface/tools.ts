@@ -10,7 +10,7 @@ import { v } from "convex/values";
 import ts from "typescript";
 import { describe, expect, test } from "vitest";
 
-import { createEmbeddedDevtoolsSource } from "../../dist/devtools/testing.mjs";
+import { DevtoolsSource } from "../../dist/devtools/testing.mjs";
 import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
 import { defineEmbeddedSchema, replicatedTable } from "@estifanos-sh/convex-embedded/schema";
 import { e } from "@estifanos-sh/convex-embedded/values";
@@ -239,7 +239,7 @@ describe("the tabs that read the device only", () => {
     await withClient(async (client) => {
       const id = await client.mutation(add, { body: "", title: "one" });
       await client.mutation(typeInto, { id, text: "hello" });
-      const source = createEmbeddedDevtoolsSource(client);
+      const source = new DevtoolsSource(client);
       const installedFetch = globalThis.fetch;
       const installedSocket = globalThis.WebSocket;
       let reached = 0;
@@ -255,15 +255,15 @@ describe("the tabs that read the device only", () => {
       } as unknown as typeof WebSocket;
       try {
         await source.refresh();
-        const merge = source.getSnapshot("merge").merge;
-        const replication = source.getSnapshot("replication").replication;
+        const merge = source.views.merge.get().merge;
+        const replication = source.views.replication.get().replication;
         expect(reached).toBe(0);
         expect(merge.fields.map((field) => `${field.field}:${field.kind}`)).toEqual(["body:text"]);
         expect(replication.totals.ticks).toBe(0);
       } finally {
         globalThis.fetch = installedFetch;
         globalThis.WebSocket = installedSocket;
-        source.dispose();
+        source.close();
       }
     });
   });
@@ -272,14 +272,14 @@ describe("the tabs that read the device only", () => {
     await withClient(async (client) => {
       const id = await client.mutation(add, { body: "", title: "one" });
       await client.mutation(typeInto, { id, text: "hello" });
-      const source = createEmbeddedDevtoolsSource(client);
+      const source = new DevtoolsSource(client);
       try {
         await source.refresh();
-        const unavailable = source.getSnapshot("merge").merge.unavailable.join(" ");
+        const unavailable = source.views.merge.get().merge.unavailable.join(" ");
         expect(unavailable).toContain("detached");
         expect(unavailable).toContain("compaction");
       } finally {
-        source.dispose();
+        source.close();
       }
     });
   });

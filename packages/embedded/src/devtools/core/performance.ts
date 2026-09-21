@@ -32,12 +32,13 @@ export class PerformanceWindow {
   private buckets: Bucket[] = [];
   private view: EmbeddedDevtoolsPerformance = emptyPerformance();
 
-  record(span: Span, at: number): void {
-    if (span.end === undefined || !(tick(span) || span.name === "client.mutation")) return;
+  /** Whether the span counted: only a closed `remote.tick` or `client.mutation` does. */
+  record(span: Span, at: number): boolean {
+    if (span.end === undefined || !(tick(span) || span.name === "client.mutation")) return false;
     const startedAt = bucketStart(at);
     this.rotateTo(startedAt);
     const bucket = this.buckets.find((candidate) => candidate.startedAt === startedAt);
-    if (bucket === undefined) return;
+    if (bucket === undefined) return false;
     if (tick(span)) {
       const attributes = span.attributes;
       bucket.wakeRequests += count(attributes, "wake_count");
@@ -61,6 +62,7 @@ export class PerformanceWindow {
       bucket.mutationDurationMaxMs = Math.max(bucket.mutationDurationMaxMs, duration);
     }
     this.view = emptyPerformance();
+    return true;
   }
 
   read(now: number): EmbeddedDevtoolsPerformance {

@@ -1,104 +1,125 @@
 /// <reference lib="dom" />
 
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { render } from "solid-js/web";
+
+import type { DevtoolsSource } from "../../core/source";
 
 import type {
   EmbeddedDevtoolsReplicationAlert,
   EmbeddedDevtoolsReplicationEvent,
   EmbeddedDevtoolsPerformance,
   EmbeddedDevtoolsReplicationTotals,
-  EmbeddedDevtoolsSource,
 } from "../../core/types";
 import { conflicts, count, tick, type EmbeddedDevtoolsConflict } from "../../core/replication";
 import type { Span } from "../../../runtime/trace";
 import { copyButton } from "../components";
 import { badge, time } from "../dom";
 import { jsonViewer } from "../json";
-import { createViewSnapshot } from "../signal";
+import { accessor } from "../solid";
+import type { Tab } from "../tab";
 
 const FILTERS = ["all", "ticks", "errors"] as const;
 type Filter = (typeof FILTERS)[number];
 
-export function ReplicationTab(props: { source: EmbeddedDevtoolsSource }) {
-  const snapshot = createViewSnapshot(props.source, "replication");
-  const [filter, setFilter] = createSignal<Filter>("all");
-  const [selected, setSelected] = createSignal(0);
-  const replication = createMemo(() => snapshot().replication);
-  const events = createMemo(() => {
-    const all = replication().events;
-    if (filter() === "ticks") return all.filter((event) => tick(event.span));
-    if (filter() === "errors") return all.filter((event) => troubled(event.span));
-    return all;
-  });
-  const event = createMemo(() => events().find((entry) => entry.ordinal === selected()));
+export class ReplicationTab implements Tab {
+  readonly id = "replication";
+  readonly label = "Replication";
+  private stop: (() => void) | undefined;
 
-  createEffect(() => {
-    if (!events().some((entry) => entry.ordinal === selected())) {
-      setSelected(events()[0]?.ordinal ?? 0);
-    }
-  });
+  constructor(private readonly source: DevtoolsSource) {}
 
-  return (
-    <section class="ce-page">
-      <div class="ce-toolbar">
-        <div class="ce-segmented">
-          <For each={FILTERS}>
-            {(item) => (
-              <button
-                class="ce-segment"
-                data-active={item === filter()}
-                type="button"
-                onClick={() => setFilter(item)}
+  open(host: HTMLElement): void {
+    this.stop = render(() => this.view(), host);
+  }
+
+  close(): void {
+    this.stop?.();
+    this.stop = undefined;
+  }
+
+  private view() {
+    const { source } = this;
+    const snapshot = accessor(source.views.replication);
+    const [filter, setFilter] = createSignal<Filter>("all");
+    const [selected, setSelected] = createSignal(0);
+    const replication = createMemo(() => snapshot().replication);
+    const events = createMemo(() => {
+      const all = replication().events;
+      if (filter() === "ticks") return all.filter((event) => tick(event.span));
+      if (filter() === "errors") return all.filter((event) => troubled(event.span));
+      return all;
+    });
+    const event = createMemo(() => events().find((entry) => entry.ordinal === selected()));
+
+    createEffect(() => {
+      if (!events().some((entry) => entry.ordinal === selected())) {
+        setSelected(events()[0]?.ordinal ?? 0);
+      }
+    });
+
+    return (
+      <section class="ce-page">
+        <div class="ce-toolbar">
+          <div class="ce-segmented">
+            <For each={FILTERS}>
+              {(item) => (
+                <button
+                  class="ce-segment"
+                  data-active={item === filter()}
+                  type="button"
+                  onClick={() => setFilter(item)}
+                >
+                  {item} {counted(item, replication().events)}
+                </button>
+              )}
+            </For>
+          </div>
+          <div class="ce-toolbar-spacer" />
+          <span class="ce-status">
+            {badge(
+              snapshot().connection.replication.status,
+              connectionTone(snapshot().connection.replication.status),
+            )}{" "}
+            {replication().totals.ticks} tick{replication().totals.ticks === 1 ? "" : "s"} retained
+          </span>
+        </div>
+        <Show when={replication().alerts.length > 0}>
+          <div class="ce-alerts">
+            <For each={replication().alerts}>{(alert) => <Alert alert={alert} />}</For>
+          </div>
+        </Show>
+        <Totals totals={replication().totals} />
+        <PerformanceTotals performance={snapshot().performance} />
+        <div class="ce-page-body">
+          <div class="ce-admin-grid" data-detail={Boolean(event())}>
+            <main class="ce-admin-main">
+              <Show
+                when={events().length > 0}
+                fallback={
+                  <div class="ce-empty-state">
+                    No remote replication spans yet. Replication may be disabled for this client.
+                  </div>
+                }
               >
-                {item} {counted(item, replication().events)}
-              </button>
-            )}
-          </For>
-        </div>
-        <div class="ce-toolbar-spacer" />
-        <span class="ce-status">
-          {badge(
-            snapshot().connection.replication.status,
-            connectionTone(snapshot().connection.replication.status),
-          )}{" "}
-          {replication().totals.ticks} tick{replication().totals.ticks === 1 ? "" : "s"} retained
-        </span>
-      </div>
-      <Show when={replication().alerts.length > 0}>
-        <div class="ce-alerts">
-          <For each={replication().alerts}>{(alert) => <Alert alert={alert} />}</For>
-        </div>
-      </Show>
-      <Totals totals={replication().totals} />
-      <PerformanceTotals performance={snapshot().performance} />
-      <div class="ce-page-body">
-        <div class="ce-admin-grid" data-detail={Boolean(event())}>
-          <main class="ce-admin-main">
-            <Show
-              when={events().length > 0}
-              fallback={
-                <div class="ce-empty-state">
-                  No remote replication spans yet. Replication may be disabled for this client.
-                </div>
-              }
-            >
-              <TickTable events={events()} selected={selected()} onSelect={setSelected} />
+                <TickTable events={events()} selected={selected()} onSelect={setSelected} />
+              </Show>
+            </main>
+            <Show when={event()}>
+              {(entry) => (
+                <aside class="ce-admin-detail">
+                  <EventDetail span={entry().span} />
+                </aside>
+              )}
             </Show>
-          </main>
-          <Show when={event()}>
-            {(entry) => (
-              <aside class="ce-admin-detail">
-                <EventDetail span={entry().span} />
-              </aside>
-            )}
-          </Show>
+          </div>
         </div>
-      </div>
-      <Show when={replication().conflicts.length > 0}>
-        <ConflictStrip conflicts={replication().conflicts} />
-      </Show>
-    </section>
-  );
+        <Show when={replication().conflicts.length > 0}>
+          <ConflictStrip conflicts={replication().conflicts} />
+        </Show>
+      </section>
+    );
+  }
 }
 
 /** A tick that carried no progress and no failure is noise; both halves of trouble count here. */

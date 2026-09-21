@@ -9,7 +9,7 @@ import { v } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
-import { createEmbeddedDevtoolsSource } from "../../src/devtools/core/source";
+import { DevtoolsSource } from "../../src/devtools/core/source";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import type { Ledger } from "../../src/runtime/ledger";
 import { Trace, type Span } from "../../src/runtime/trace";
@@ -307,17 +307,17 @@ describe("current embedded client", () => {
       },
     });
     await expect(client.open()).rejects.toThrow("incompatible local store");
-    const source = createEmbeddedDevtoolsSource(client);
+    const source = new DevtoolsSource(client);
     try {
       await source.refresh();
       await new Promise<void>((resolve) => queueMicrotask(resolve));
-      expect(source.getSnapshot("storage").runtime.status).toBe("error");
+      expect(source.views.storage.get().runtime.status).toBe("error");
       await Promise.all([source.resetFailedLocalStore(), source.resetFailedLocalStore()]);
       expect(resets).toBe(1);
       expect(starts).toBe(2);
-      expect(source.getSnapshot("storage").runtime.status).toBe("ready");
+      expect(source.views.storage.get().runtime.status).toBe("ready");
     } finally {
-      source.dispose();
+      source.close();
       await client.close();
     }
   });
@@ -335,21 +335,21 @@ describe("current embedded client", () => {
       },
     });
     await expect(client.open()).rejects.toThrow("incompatible local store 1");
-    const source = createEmbeddedDevtoolsSource(client);
+    const source = new DevtoolsSource(client);
     try {
       await source.refresh();
       await expect(source.resetFailedLocalStore()).rejects.toThrow("incompatible local store 2");
-      expect(source.getSnapshot("storage").runtime).toMatchObject({
+      expect(source.views.storage.get().runtime).toMatchObject({
         error: "incompatible local store 2",
         status: "error",
       });
-      expect(source.canResetFailedLocalStore()).toBe(true);
+      expect(source.resettable).toBe(true);
       await source.resetFailedLocalStore();
       expect(resets).toBe(2);
       expect(starts).toBe(3);
-      expect(source.getSnapshot("storage").runtime.status).toBe("ready");
+      expect(source.views.storage.get().runtime.status).toBe("ready");
     } finally {
-      source.dispose();
+      source.close();
       await client.close();
     }
   });
