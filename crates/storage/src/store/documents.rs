@@ -1,3 +1,5 @@
+use std::collections::hash_map::Entry;
+
 use super::{
     append_doc, append_f64, append_json_string, changed_tables, cols_are_in_table_order,
     combine_rollback, compile_count, compile_page_read, decode_cursor, durable_doc_data,
@@ -45,7 +47,7 @@ impl TableRuntime {
     }
 }
 
-/// The CRDT fields a document page materialises. `disclosed` is the caller's declared field set;
+/// The merge fields a document page materialises. `disclosed` is the caller's declared field set;
 /// `None` keeps the legacy behavior of materialising every declared field.
 fn page_merge_fields(
     table: &TableDef,
@@ -63,12 +65,22 @@ fn page_merge_fields(
         .collect()
 }
 
+/// One document write whose index keys arrive already encoded.
+#[derive(Clone, Copy)]
+pub(super) struct EncodedWrite<'a> {
+    pub(super) table: &'a str,
+    pub(super) id: &'a str,
+    pub(super) data: &'a str,
+    pub(super) cols: &'a [Vec<u8>],
+    pub(super) creation_time: f64,
+}
+
 impl EmbeddedStore {
     pub fn doc_read(&self, table: &str, id: &str) -> Result<Option<String>, StorageError> {
         self.doc_read_fields(table, id, None)
     }
 
-    /// Reads one document, materialising only the CRDT `fields` the caller discloses (`None` keeps
+    /// Reads one document, materialising only the merge `fields` the caller discloses (`None` keeps
     /// every declared field). Undisclosed fields are still hidden from results by the read guard.
     pub fn doc_read_fields(
         &self,
@@ -94,10 +106,7 @@ impl EmbeddedStore {
         let table = self.runtime(table)?;
         self.driver.run_row(
             &table.read_sql,
-            vec![
-                text_value(self.identity_key.read()),
-                text_value(id.to_owned()),
-            ],
+            vec![text_value(&self.identity_key), text_value(id)],
             |row| text_at(row, 2),
         )
     }
@@ -118,10 +127,7 @@ impl EmbeddedStore {
     ) -> Result<Option<String>, StorageError> {
         let table = self.runtime(table)?;
         debug_assert!(is_valid_ident(&table.def.name));
-        let params = vec![
-            text_value(self.identity_key.read()),
-            text_value(id.to_owned()),
-        ];
+        let params = vec![text_value(&self.identity_key), text_value(id)];
         let stored = self.driver.run_row(&table.read_sql, params, |row| {
             let mut text = String::new();
             append_doc(&mut text, row)?;
@@ -159,7 +165,7 @@ impl EmbeddedStore {
         if !plan.exact {
             return Ok(None);
         }
-        let mut params = vec![text_value(self.identity_key.read())];
+        let mut params = vec![text_value(&self.identity_key)];
         params.extend(read_count_params(spec, &table)?);
         let _guard = lock(&self.operation_lock);
         let n = self
@@ -168,10 +174,6 @@ impl EmbeddedStore {
         Ok(Some(n.unwrap_or(0)))
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "the bounded SQL scan and its cursor/result assembly share one transaction boundary"
-    )]
     pub(super) fn read_page(
         &self,
         spec: &ReadSpec,
@@ -200,79 +202,36 @@ impl EmbeddedStore {
             compile_page_read(spec, &table, projection, resume)
         })?;
         let positions = key_positions(&plan.columns, projection);
-
-        let mut params = vec![text_value(self.identity_key.read())];
+        let mut params = vec![text_value(&self.identity_key)];
         params.extend(read_page_params(
             spec,
             &table,
             cursor_values.as_deref(),
             page_size,
         )?);
-
-        let mut count = 0usize;
-        let mut last_keys: Option<Vec<ColValue>> = None;
-        let mut docs = Vec::new();
-        let mut ids = String::from("[");
-        let mut cts = String::from("[");
-        let mut page_local_ids: Vec<String> = Vec::new();
+        let mut scan = PageScan::new(projection, page_size);
         {
             let _guard = lock(&self.operation_lock);
             self.driver.run_rows(&plan.sql, params, |row| {
-                if count + 1 == page_size {
-                    last_keys = Some(
-                        plan.columns
-                            .iter()
-                            .zip(&positions)
-                            .map(|(col, &i)| order_col_value_at(row, i, col))
-                            .collect::<Result<_, _>>()?,
-                    );
-                }
-                if count < page_size {
-                    match projection {
-                        Projection::Docs => {
-                            let id = text_ref_at(row, 0)?.to_owned();
-                            let mut stored = String::new();
-                            append_doc(&mut stored, row)?;
-                            page_local_ids.push(id.clone());
-                            docs.push((id, stored));
-                        }
-                        Projection::Keys => {
-                            if count > 0 {
-                                ids.push(',');
-                                cts.push(',');
-                            }
-                            append_json_string(&mut ids, text_ref_at(row, 0)?);
-                            append_f64(&mut cts, real_at(row, 1)?)?;
-                        }
-                    }
-                }
-                count += 1;
-                Ok(())
+                scan.row(row, &plan.columns, &positions)
             })?;
         }
-
+        let ids = scan
+            .docs
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect::<Vec<_>>();
         let text = match projection {
             Projection::Docs => {
                 let fields = page_merge_fields(&table, spec.merge.as_deref());
-                let rows = self.materialize_merge_rows_fields_unlocked(&table, &fields, &docs)?;
-                let mut text = String::from("[");
-                for (index, row) in rows.iter().enumerate() {
-                    if index > 0 {
-                        text.push(',');
-                    }
-                    text.push_str(row);
-                }
-                text.push(']');
-                text
+                let rows =
+                    self.materialize_merge_rows_fields_unlocked(&table, &fields, &scan.docs)?;
+                format!("[{}]", rows.join(","))
             }
-            Projection::Keys => {
-                ids.push(']');
-                cts.push(']');
-                format!("{{\"ids\":{ids},\"cts\":{cts}}}")
-            }
+            Projection::Keys => format!("{{\"ids\":{}],\"cts\":{}]}}", scan.ids, scan.cts),
         };
-        let cursor = if count > page_size {
-            let keys = last_keys.ok_or(StorageError::Decode {
+        let cursor = if scan.count > page_size {
+            let keys = scan.last_keys.ok_or(StorageError::Decode {
                 expected: "cursor key values",
                 index: 0,
                 got: "missing last page row".to_owned(),
@@ -281,13 +240,11 @@ impl EmbeddedStore {
         } else {
             None
         };
-        let versions = self.page_versions(&spec.table, &page_local_ids)?;
-        let local_fields = self.page_local_fields(&spec.table, &page_local_ids)?;
         Ok(Page {
             text,
             cursor,
-            versions,
-            local_fields,
+            versions: self.page_versions(&spec.table, &ids)?,
+            local_fields: self.page_local_fields(&spec.table, &ids)?,
         })
     }
 
@@ -309,11 +266,8 @@ impl EmbeddedStore {
         }
         let _guard = lock(&self.operation_lock);
         for chunk in local_ids.chunks(super::PAGE_READ_BATCH_IDS) {
-            let mut params = vec![
-                text_value(self.identity_key.read()),
-                text_value(table.to_owned()),
-            ];
-            params.extend(chunk.iter().map(|id| text_value(id.clone())));
+            let mut params = vec![text_value(&self.identity_key), text_value(table)];
+            params.extend(chunk.iter().map(text_value));
             self.driver.run_rows(
                 &sql::merge_state::read_page_local_fields(chunk.len()),
                 params,
@@ -358,9 +312,9 @@ impl EmbeddedStore {
         self.driver.run_rows(
             sql::merge_state::read_local_fields(),
             vec![
-                text_value(self.identity_key.read()),
-                text_value(table.to_owned()),
-                text_value(id.to_owned()),
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(id),
             ],
             |row| {
                 let field = text_at(row, 0)?;
@@ -387,11 +341,8 @@ impl EmbeddedStore {
         validate_ident(table)?;
         let _guard = lock(&self.operation_lock);
         for chunk in local_ids.chunks(super::PAGE_READ_BATCH_IDS) {
-            let mut params = vec![
-                text_value(self.identity_key.read()),
-                text_value(table.to_owned()),
-            ];
-            params.extend(chunk.iter().map(|id| text_value(id.clone())));
+            let mut params = vec![text_value(&self.identity_key), text_value(table)];
+            params.extend(chunk.iter().map(text_value));
             self.driver.run_rows(
                 &sql::projections::read_page_versions(chunk.len()),
                 params,
@@ -494,18 +445,16 @@ impl EmbeddedStore {
                 "encoded one-document commits cannot carry db.vars.commitTs".to_owned(),
             ));
         }
+        let write = EncodedWrite {
+            table: &table,
+            id: &id,
+            data: &data,
+            cols: &encoded_cols,
+            creation_time,
+        };
         let _guard = lock(&self.operation_lock);
         self.transaction_begin_unlocked()?;
-        let written = self.commit_one_doc_write_encoded_unlocked(
-            &table,
-            &id,
-            &data,
-            &encoded_cols,
-            creation_time,
-            options,
-            fresh,
-            data_only,
-        );
+        let written = self.commit_one_doc_write_encoded_unlocked(&write, options, fresh, data_only);
 
         match written {
             Ok(mut result) => match self.transaction_commit_unlocked() {
@@ -544,18 +493,20 @@ impl EmbeddedStore {
         Ok(next)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn commit_one_doc_write_encoded_unlocked(
         &self,
-        table_name: &str,
-        id: &str,
-        data: &str,
-        encoded_cols: &[Vec<u8>],
-        creation_time: f64,
+        write: &EncodedWrite<'_>,
         options: &CommitOptions,
         fresh: bool,
         data_only: bool,
     ) -> Result<CommitResult, StorageError> {
+        let EncodedWrite {
+            table: table_name,
+            id,
+            data,
+            cols: encoded_cols,
+            creation_time,
+        } = *write;
         let table = self.runtime(table_name)?;
         validate_table_commit_source(&table.def, options)?;
         if fresh {
@@ -570,15 +521,7 @@ impl EmbeddedStore {
                 options,
             )?;
         }
-        self.doc_write_encoded_unlocked(
-            table_name,
-            id,
-            data,
-            encoded_cols,
-            creation_time,
-            &table,
-            data_only,
-        )?;
+        self.doc_write_encoded_unlocked(write, &table, data_only)?;
         let changes = if options.includes_changes() {
             vec![RowChange {
                 op: RowChangeOp::Write,
@@ -622,10 +565,301 @@ impl EmbeddedStore {
         Ok(result)
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "the transaction stages one ordered commit and must remain visibly atomic"
-    )]
+    fn write_rows_unlocked(&self, batch: &WriteBatch) -> Result<(), StorageError> {
+        if batch.deletes.is_empty() && batch.doc_writes.len() == 1 {
+            let doc_write = &batch.doc_writes[0];
+            let table = self.runtime(&doc_write.table)?;
+            let data_only = is_data_only_id(&batch.data_only_ids, &doc_write.table, &doc_write.id);
+            self.doc_write_unlocked(doc_write, &table, data_only)?;
+        } else if batch.doc_writes.is_empty() && batch.deletes.len() == 1 {
+            let delete = &batch.deletes[0];
+            let table = self.runtime(&delete.table)?;
+            self.write_delete_unlocked(delete, &table)?;
+        } else {
+            let mut tables: FxHashMap<&str, Arc<TableRuntime>> = FxHashMap::default();
+            let names = batch.doc_writes.iter().map(|write| write.table.as_str());
+            for name in names.chain(batch.deletes.iter().map(|delete| delete.table.as_str())) {
+                if let Entry::Vacant(entry) = tables.entry(name) {
+                    entry.insert(self.runtime(name)?);
+                }
+            }
+
+            for doc_write in &batch.doc_writes {
+                let table = &tables[doc_write.table.as_str()];
+                let data_only =
+                    is_data_only_id(&batch.data_only_ids, &doc_write.table, &doc_write.id);
+                self.doc_write_unlocked(doc_write, table, data_only)?;
+            }
+            for delete in &batch.deletes {
+                let table = &tables[delete.table.as_str()];
+                self.write_delete_unlocked(delete, table)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn write_local_fields_unlocked(&self, batch: &WriteBatch) -> Result<(), StorageError> {
+        let logical_clock = if batch.local_field_writes.is_empty() {
+            0.0
+        } else {
+            lock(&self.clock).now(wall_ms()?)
+        };
+        for write in &batch.local_field_writes {
+            let value_json =
+                serde_json::to_string(&write.value).map_err(|error| StorageError::Decode {
+                    expected: "device field JSON value",
+                    index: 0,
+                    got: error.to_string(),
+                })?;
+            self.driver.execute(
+                sql::merge_state::write_local_field(),
+                vec![
+                    text_value(&self.identity_key),
+                    text_value(&write.table),
+                    text_value(&write.id),
+                    text_value(&write.field),
+                    text_value(value_json),
+                    Value::from_f64(logical_clock),
+                ],
+            )?;
+            self.origin_local_field_write_unlocked(
+                &write.table,
+                &write.id,
+                &write.field,
+                &write.value,
+            )?;
+        }
+        for delete in &batch.local_field_deletes {
+            self.driver.execute(
+                sql::merge_state::delete_local_field(),
+                vec![
+                    text_value(&self.identity_key),
+                    text_value(&delete.table),
+                    text_value(&delete.id),
+                    text_value(&delete.field),
+                ],
+            )?;
+            self.origin_delete_unlocked(
+                OriginKind::LocalField,
+                &origin_key(&[
+                    delete.table.as_bytes(),
+                    delete.id.as_bytes(),
+                    delete.field.as_bytes(),
+                ]),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn origin_merge_effects_write_unlocked(
+        &self,
+        result: &CommitResult,
+    ) -> Result<(), StorageError> {
+        for op in &result.merge_ops {
+            self.origin_json_write_unlocked(
+                OriginKind::MergeEffect,
+                &origin_key(&[
+                    result.commit_seq.to_be_bytes().as_slice(),
+                    op.table.as_bytes(),
+                    op.row_id.as_bytes(),
+                    op.field.as_bytes(),
+                    op.effect_id.as_bytes(),
+                ]),
+                &serde_json::json!({
+                    "commitSeq": result.commit_seq,
+                    "effectId": op.effect_id,
+                    "table": op.table,
+                    "rowId": op.row_id,
+                    "field": op.field,
+                    "kind": op.kind.as_wire(),
+                    "actorId": op.actor_id,
+                    "hash": op.hash,
+                    "intent": op.intent,
+                }),
+            )?;
+        }
+        Ok(())
+    }
+
+    fn restore_declared_unlocked(
+        &self,
+        restore: &crate::types::MergeRestore,
+    ) -> Result<(), StorageError> {
+        let definition = self.def(&restore.row.table)?;
+        let field = definition
+            .merge_fields
+            .iter()
+            .find(|field| field.field == restore.field)
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable(format!(
+                    "merge restore targets undeclared field {}.{}",
+                    restore.row.table, restore.field
+                ))
+            })?;
+        if field.kind != restore.kind {
+            return Err(StorageError::Unsatisfiable(format!(
+                "merge restore kind changed for {}.{}",
+                restore.row.table, restore.field
+            )));
+        }
+        Ok(())
+    }
+
+    fn merge_restore_unlocked(
+        &self,
+        restore: &crate::types::MergeRestore,
+        commit_seq: i64,
+    ) -> Result<(), StorageError> {
+        self.restore_declared_unlocked(restore)?;
+        if restore.clear {
+            return self.merge_restore_clear_unlocked(restore);
+        }
+        let bytes = restore_checkpoint(restore)?;
+        let existing = self.merge_manifest_read_unlocked(
+            &restore.row.table,
+            &restore.row.document_id,
+            &restore.field,
+        )?;
+        let before = existing
+            .as_ref()
+            .map(|manifest| {
+                self.merge_repository_hydrate_unlocked(manifest)
+                    .map(|(field, _)| field)
+            })
+            .transpose()?
+            .unwrap_or_default();
+        let lineage = self.merge_lineage_advance_unlocked(
+            &restore.row.table,
+            &restore.row.document_id,
+            &restore.field,
+            false,
+        )?;
+        let epoch = restore_epoch(lineage.as_ref(), existing.as_ref().map(|m| m.epoch), 0)?;
+        let version = existing.as_ref().map_or(Ok(1), |manifest| {
+            manifest.version.checked_add(1).ok_or_else(|| {
+                StorageError::Unsatisfiable("merge restore manifest version overflow".to_owned())
+            })
+        })?;
+        let bytes = restore_carried(bytes, epoch)?;
+        let hash = hex(&Sha256::digest(&bytes));
+        let mut doc = MergeField::default();
+        doc.admit_checkpoint(&bytes)?;
+        let checkpoint = crate::types::MergeCheckpoint {
+            table: restore.row.table.clone(),
+            row_id: restore.row.document_id.clone(),
+            field: restore.field.clone(),
+            kind: restore.kind,
+            epoch,
+            hash,
+            through_cursor: None,
+            bytes,
+            created_time: commit_seq,
+        };
+        self.merge_checkpoint_write_unlocked(&checkpoint)?;
+        let frontier = doc.frontier();
+        let manifest = crate::types::MergeFieldManifest {
+            table: checkpoint.table,
+            row_id: checkpoint.row_id,
+            field: checkpoint.field,
+            kind: restore.kind,
+            epoch,
+            version,
+            frontier: frontier.clone(),
+            accepted_frontier: frontier,
+            accepted_cursor: None,
+            checkpoint: Some(crate::types::MergeCheckpointRef {
+                hash: checkpoint.hash,
+                through_cursor: None,
+            }),
+            held: true,
+        };
+        self.merge_manifest_write_unlocked(&manifest)?;
+        let change = crate::field::MergeChangeVersion::derive(
+            &before,
+            &doc,
+            restore.kind,
+            epoch,
+            version,
+            merge::change::ChangeOrigin::Restore(merge::change::RestoreOrigin {
+                tag: merge::change::RestoreTag::Restore,
+                previous_epoch: existing.as_ref().map_or(0, |value| value.epoch).to_string(),
+                epoch: epoch.to_string(),
+            }),
+        )?;
+        self.merge_change_version_write_unlocked(
+            &restore.row.table,
+            &restore.row.document_id,
+            &restore.field,
+            restore.kind,
+            &change,
+        )?;
+        self.merge_writer_rotate_unlocked(
+            &restore.row.table,
+            &restore.row.document_id,
+            &restore.field,
+            epoch,
+        )?;
+        lock(&self.hydrated_field_cache).clear();
+        Ok(())
+    }
+
+    // Clearing a field ends its epoch: the tombstone journals what readers held, the lineage
+    // advances, and the manifest goes with the field.
+    fn merge_restore_clear_unlocked(
+        &self,
+        restore: &crate::types::MergeRestore,
+    ) -> Result<(), StorageError> {
+        let existing = self.merge_manifest_read_unlocked(
+            &restore.row.table,
+            &restore.row.document_id,
+            &restore.field,
+        )?;
+        let before = existing
+            .as_ref()
+            .map(|manifest| {
+                self.merge_repository_hydrate_unlocked(manifest)
+                    .map(|(field, _)| field)
+            })
+            .transpose()?;
+        let lineage = self.merge_lineage_advance_unlocked(
+            &restore.row.table,
+            &restore.row.document_id,
+            &restore.field,
+            true,
+        )?;
+        if let (Some(existing), Some(before)) = (existing, before) {
+            let epoch = restore_epoch(lineage.as_ref(), Some(existing.epoch), 0)?;
+            let version = existing.version.checked_add(1).ok_or_else(|| {
+                StorageError::Unsatisfiable("merge restore manifest version overflow".to_owned())
+            })?;
+            let change = crate::field::MergeChangeVersion::tombstone(
+                &before,
+                restore.kind,
+                epoch,
+                version,
+                merge::change::ChangeOrigin::Restore(merge::change::RestoreOrigin {
+                    tag: merge::change::RestoreTag::Restore,
+                    previous_epoch: existing.epoch.to_string(),
+                    epoch: epoch.to_string(),
+                }),
+            )?;
+            self.merge_change_version_write_unlocked(
+                &restore.row.table,
+                &restore.row.document_id,
+                &restore.field,
+                restore.kind,
+                &change,
+            )?;
+        }
+        self.merge_manifest_delete_unlocked(
+            &restore.row.table,
+            &restore.row.document_id,
+            &restore.field,
+        )?;
+        lock(&self.hydrated_field_cache).clear();
+        Ok(())
+    }
+
     pub(super) fn commit_unlocked(
         &self,
         batch: &WriteBatch,
@@ -654,311 +888,19 @@ impl EmbeddedStore {
             Vec::new()
         };
 
-        if batch.deletes.is_empty() && batch.doc_writes.len() == 1 {
-            let doc_write = &batch.doc_writes[0];
-            let table = self.runtime(&doc_write.table)?;
-            let data_only = is_data_only_id(&batch.data_only_ids, &doc_write.table, &doc_write.id);
-            self.doc_write_unlocked(doc_write, &table, data_only)?;
-        } else if batch.doc_writes.is_empty() && batch.deletes.len() == 1 {
-            let delete = &batch.deletes[0];
-            let table = self.runtime(&delete.table)?;
-            self.write_delete_unlocked(delete, &table)?;
-        } else {
-            let mut doc_write_tables: FxHashMap<String, Arc<TableRuntime>> = FxHashMap::default();
-            for up in &batch.doc_writes {
-                if !doc_write_tables.contains_key(&up.table) {
-                    let table = self.runtime(&up.table)?;
-                    doc_write_tables.insert(up.table.clone(), table);
-                }
-            }
-            let mut delete_tables: FxHashMap<String, Arc<TableRuntime>> = FxHashMap::default();
-            for del in &batch.deletes {
-                if !delete_tables.contains_key(&del.table) {
-                    let table = self.runtime(&del.table)?;
-                    delete_tables.insert(del.table.clone(), table);
-                }
-            }
-
-            for doc_write in &batch.doc_writes {
-                let table = &doc_write_tables[&doc_write.table];
-                let data_only =
-                    is_data_only_id(&batch.data_only_ids, &doc_write.table, &doc_write.id);
-                self.doc_write_unlocked(doc_write, table, data_only)?;
-            }
-            for delete in &batch.deletes {
-                let table = &delete_tables[&delete.table];
-                self.write_delete_unlocked(delete, table)?;
-            }
-        }
+        self.write_rows_unlocked(batch)?;
         for mapping in &batch.id_mappings {
             self.id_write_unlocked(mapping)?;
             self.origin_id_mapping_write_unlocked(mapping)?;
         }
-        let logical_clock = if batch.local_field_writes.is_empty() {
-            0.0
-        } else {
-            lock(&self.clock).now(wall_ms()?)
-        };
-        for write in &batch.local_field_writes {
-            let value_json =
-                serde_json::to_string(&write.value).map_err(|error| StorageError::Decode {
-                    expected: "device field JSON value",
-                    index: 0,
-                    got: error.to_string(),
-                })?;
-            self.driver.execute(
-                sql::merge_state::write_local_field(),
-                vec![
-                    text_value(self.identity_key.read()),
-                    text_value(write.table.clone()),
-                    text_value(write.id.clone()),
-                    text_value(write.field.clone()),
-                    text_value(value_json),
-                    Value::from_f64(logical_clock),
-                ],
-            )?;
-            self.origin_local_field_write_unlocked(
-                &write.table,
-                &write.id,
-                &write.field,
-                &write.value,
-            )?;
-        }
-        for delete in &batch.local_field_deletes {
-            self.driver.execute(
-                sql::merge_state::delete_local_field(),
-                vec![
-                    text_value(self.identity_key.read()),
-                    text_value(delete.table.clone()),
-                    text_value(delete.id.clone()),
-                    text_value(delete.field.clone()),
-                ],
-            )?;
-            self.origin_delete_unlocked(
-                OriginKind::LocalField,
-                &origin_key(&[
-                    delete.table.as_bytes(),
-                    delete.id.as_bytes(),
-                    delete.field.as_bytes(),
-                ]),
-            )?;
-        }
+        self.write_local_fields_unlocked(batch)?;
         for job in &batch.schedules {
             self.schedule_write_unlocked(job)?;
             self.origin_schedule_write_unlocked(job)?;
         }
         let mut result = self.write_commit_unlocked(changed_tables, changes, options)?;
         for restore in &batch.merge_restores {
-            let definition = self.def(&restore.row.table)?;
-            let field = definition
-                .merge_fields
-                .iter()
-                .find(|field| field.field == restore.field)
-                .ok_or_else(|| {
-                    StorageError::Unsatisfiable(format!(
-                        "CRDT restore targets undeclared field {}.{}",
-                        restore.row.table, restore.field
-                    ))
-                })?;
-            if field.kind != restore.kind {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "CRDT restore kind changed for {}.{}",
-                    restore.row.table, restore.field
-                )));
-            }
-            if restore.clear {
-                let existing = self.merge_manifest_read_unlocked(
-                    &restore.row.table,
-                    &restore.row.document_id,
-                    &restore.field,
-                )?;
-                let before = existing
-                    .as_ref()
-                    .map(|manifest| {
-                        self.merge_repository_hydrate_unlocked(manifest)
-                            .map(|(field, _)| field)
-                    })
-                    .transpose()?;
-                let lineage = self.merge_lineage_advance_unlocked(
-                    &restore.row.table,
-                    &restore.row.document_id,
-                    &restore.field,
-                    true,
-                )?;
-                if let (Some(existing), Some(before)) = (existing, before) {
-                    let epoch = lineage.map_or_else(
-                        || {
-                            existing.epoch.checked_add(1).ok_or_else(|| {
-                                StorageError::Unsatisfiable(
-                                    "CRDT restore epoch overflow".to_owned(),
-                                )
-                            })
-                        },
-                        |scope| {
-                            i64::try_from(scope.epoch).map_err(|_| {
-                                StorageError::Unsatisfiable(
-                                    "CRDT lineage epoch exceeds storage range".to_owned(),
-                                )
-                            })
-                        },
-                    )?;
-                    let version = existing.version.checked_add(1).ok_or_else(|| {
-                        StorageError::Unsatisfiable(
-                            "CRDT restore manifest version overflow".to_owned(),
-                        )
-                    })?;
-                    let change = crate::field::MergeChangeVersion::tombstone(
-                        &before,
-                        restore.kind,
-                        epoch,
-                        version,
-                        merge::change::ChangeOrigin::Restore(merge::change::RestoreOrigin {
-                            tag: merge::change::RestoreTag::Restore,
-                            previous_epoch: existing.epoch.to_string(),
-                            epoch: epoch.to_string(),
-                        }),
-                    )?;
-                    self.merge_change_version_write_unlocked(
-                        &restore.row.table,
-                        &restore.row.document_id,
-                        &restore.field,
-                        restore.kind,
-                        &change,
-                    )?;
-                }
-                self.merge_manifest_delete_unlocked(
-                    &restore.row.table,
-                    &restore.row.document_id,
-                    &restore.field,
-                )?;
-                lock(&self.hydrated_field_cache).clear();
-                continue;
-            }
-            let bytes = restore.bytes.as_deref().ok_or_else(|| {
-                StorageError::Unsatisfiable("CRDT restore is missing checkpoint bytes".to_owned())
-            })?;
-            let hash = restore.hash.as_deref().ok_or_else(|| {
-                StorageError::Unsatisfiable("CRDT restore is missing checkpoint hash".to_owned())
-            })?;
-            let mut hasher = Sha256::new();
-            hasher.update(bytes);
-            if hex(&hasher.finalize()) != hash {
-                return Err(StorageError::Unsatisfiable(
-                    "CRDT restore checkpoint hash mismatch".to_owned(),
-                ));
-            }
-            let existing = self.merge_manifest_read_unlocked(
-                &restore.row.table,
-                &restore.row.document_id,
-                &restore.field,
-            )?;
-            let before = existing
-                .as_ref()
-                .map(|manifest| {
-                    self.merge_repository_hydrate_unlocked(manifest)
-                        .map(|(field, _)| field)
-                })
-                .transpose()?
-                .unwrap_or_default();
-            let lineage = self.merge_lineage_advance_unlocked(
-                &restore.row.table,
-                &restore.row.document_id,
-                &restore.field,
-                false,
-            )?;
-            let epoch = if let Some(scope) = lineage {
-                i64::try_from(scope.epoch).map_err(|_| {
-                    StorageError::Unsatisfiable("CRDT lineage epoch exceeds storage range".into())
-                })?
-            } else {
-                existing.as_ref().map_or_else(
-                    || Ok(0),
-                    |manifest| {
-                        manifest.epoch.checked_add(1).ok_or_else(|| {
-                            StorageError::Unsatisfiable("CRDT restore epoch overflow".to_owned())
-                        })
-                    },
-                )?
-            };
-            let version = existing.as_ref().map_or_else(
-                || Ok(1),
-                |manifest| {
-                    manifest.version.checked_add(1).ok_or_else(|| {
-                        StorageError::Unsatisfiable(
-                            "CRDT restore manifest version overflow".to_owned(),
-                        )
-                    })
-                },
-            )?;
-            let wire_epoch = u64::try_from(epoch).map_err(|_| {
-                StorageError::Unsatisfiable("CRDT restore epoch is invalid".to_owned())
-            })?;
-            let bytes = merge::rekey::rekey(bytes, wire_epoch).map_err(|error| {
-                StorageError::Unsatisfiable(format!(
-                    "CRDT restore checkpoint cannot be carried into its epoch: {error:?}"
-                ))
-            })?;
-            let mut hasher = Sha256::new();
-            hasher.update(&bytes);
-            let hash = hex(&hasher.finalize());
-            let mut doc = MergeField::default();
-            doc.admit_checkpoint(&bytes)?;
-            let checkpoint = crate::types::MergeCheckpoint {
-                table: restore.row.table.clone(),
-                row_id: restore.row.document_id.clone(),
-                field: restore.field.clone(),
-                kind: restore.kind,
-                epoch,
-                hash: hash.clone(),
-                through_cursor: None,
-                bytes,
-                created_time: result.commit_seq,
-            };
-            self.merge_checkpoint_write_unlocked(&checkpoint)?;
-            let frontier = doc.frontier();
-            let manifest = crate::types::MergeFieldManifest {
-                table: restore.row.table.clone(),
-                row_id: restore.row.document_id.clone(),
-                field: restore.field.clone(),
-                kind: restore.kind,
-                epoch,
-                version,
-                frontier: frontier.clone(),
-                accepted_frontier: frontier,
-                accepted_cursor: None,
-                checkpoint: Some(crate::types::MergeCheckpointRef {
-                    hash,
-                    through_cursor: None,
-                }),
-                held: true,
-            };
-            self.merge_manifest_write_unlocked(&manifest)?;
-            let change = crate::field::MergeChangeVersion::derive(
-                &before,
-                &doc,
-                restore.kind,
-                epoch,
-                version,
-                merge::change::ChangeOrigin::Restore(merge::change::RestoreOrigin {
-                    tag: merge::change::RestoreTag::Restore,
-                    previous_epoch: existing.as_ref().map_or(0, |value| value.epoch).to_string(),
-                    epoch: epoch.to_string(),
-                }),
-            )?;
-            self.merge_change_version_write_unlocked(
-                &restore.row.table,
-                &restore.row.document_id,
-                &restore.field,
-                restore.kind,
-                &change,
-            )?;
-            self.merge_writer_rotate_unlocked(
-                &restore.row.table,
-                &restore.row.document_id,
-                &restore.field,
-                epoch,
-            )?;
-            lock(&self.hydrated_field_cache).clear();
+            self.merge_restore_unlocked(restore, result.commit_seq)?;
         }
         if options.is_local() {
             self.write_dirty_heads_for_batch_unlocked(result.commit_seq, batch)?;
@@ -995,29 +937,7 @@ impl EmbeddedStore {
             }
         }
         if options.is_local() {
-            for op in &result.merge_ops {
-                self.origin_json_write_unlocked(
-                    OriginKind::MergeEffect,
-                    &origin_key(&[
-                        result.commit_seq.to_be_bytes().as_slice(),
-                        op.table.as_bytes(),
-                        op.row_id.as_bytes(),
-                        op.field.as_bytes(),
-                        op.effect_id.as_bytes(),
-                    ]),
-                    &serde_json::json!({
-                        "commitSeq": result.commit_seq,
-                        "effectId": op.effect_id,
-                        "table": op.table,
-                        "rowId": op.row_id,
-                        "field": op.field,
-                        "kind": op.kind.as_wire(),
-                        "actorId": op.actor_id,
-                        "hash": op.hash,
-                        "intent": op.intent,
-                    }),
-                )?;
-            }
+            self.origin_merge_effects_write_unlocked(&result)?;
         }
         self.origin_committed_mutation_write_unlocked(options, &result)?;
         self.write_push_envelope_unlocked(options, &result)?;
@@ -1101,8 +1021,8 @@ impl EmbeddedStore {
                 &table.update_data_sql,
                 [
                     text_value(data),
-                    text_value(self.identity_key.read()),
-                    text_value(doc_write.id.clone()),
+                    text_value(&self.identity_key),
+                    text_value(&doc_write.id),
                 ],
             )?;
             if self.driver.changes() == 0 {
@@ -1114,8 +1034,8 @@ impl EmbeddedStore {
             return Ok(());
         }
         let mut params = Vec::with_capacity(4 + table.def.columns.len());
-        params.push(text_value(doc_write.id.clone()));
-        params.push(text_value(self.identity_key.read()));
+        params.push(text_value(&doc_write.id));
+        params.push(text_value(&self.identity_key));
         self.creation_time_note_unlocked(doc_write.creation_time);
         params.push(Value::from_f64(doc_write.creation_time));
         params.push(text_value(data));
@@ -1137,25 +1057,27 @@ impl EmbeddedStore {
         self.driver.execute(&table.doc_write_sql, params)
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn doc_write_encoded_unlocked(
         &self,
-        table_name: &str,
-        id: &str,
-        data: &str,
-        encoded_cols: &[Vec<u8>],
-        creation_time: f64,
+        write: &EncodedWrite<'_>,
         table: &TableRuntime,
         data_only: bool,
     ) -> Result<(), StorageError> {
+        let EncodedWrite {
+            table: table_name,
+            id,
+            data,
+            cols: encoded_cols,
+            creation_time,
+        } = *write;
         let data = durable_doc_data(&table.def, data, &[])?;
         if data_only {
             self.driver.execute(
                 &table.update_data_sql,
                 [
                     text_value(data),
-                    text_value(self.identity_key.read()),
-                    text_value(id.to_owned()),
+                    text_value(&self.identity_key),
+                    text_value(id),
                 ],
             )?;
             if self.driver.changes() == 0 {
@@ -1173,8 +1095,8 @@ impl EmbeddedStore {
             });
         }
         let mut params = Vec::with_capacity(4 + encoded_cols.len());
-        params.push(text_value(id.to_owned()));
-        params.push(text_value(self.identity_key.read()));
+        params.push(text_value(id));
+        params.push(text_value(&self.identity_key));
         self.creation_time_note_unlocked(creation_time);
         params.push(Value::from_f64(creation_time));
         params.push(text_value(data));
@@ -1192,10 +1114,7 @@ impl EmbeddedStore {
         debug_assert!(is_valid_ident(&delete.table));
         self.driver.execute(
             &table.delete_sql,
-            [
-                text_value(self.identity_key.read()),
-                text_value(delete.id.clone()),
-            ],
+            [text_value(&self.identity_key), text_value(&delete.id)],
         )
     }
 
@@ -1205,7 +1124,7 @@ impl EmbeddedStore {
         let mut seen: FxHashSet<RowKey> = FxHashSet::default();
         let collected = self.driver.run_rows(
             sql::revisions::read_rev_frontiers(),
-            vec![text_value(self.identity_key.read())],
+            vec![text_value(&self.identity_key)],
             |row| {
                 let frontier = row_to_rev_frontier(row)?;
                 if seen.insert(frontier.key.row.clone()) {
@@ -1222,9 +1141,9 @@ impl EmbeddedStore {
             let read = self.driver.run_rows(
                 sql::revisions::read_document_revs(),
                 vec![
-                    text_value(self.identity_key.read()),
-                    text_value(row.table.clone()),
-                    text_value(row.document_id.clone()),
+                    text_value(&self.identity_key),
+                    text_value(&row.table),
+                    text_value(&row.document_id),
                 ],
                 |data| {
                     revs.push(RevState {
@@ -1247,5 +1166,113 @@ impl EmbeddedStore {
                 panic!("rev-graph invariant violated: {violation}");
             }
         }
+    }
+}
+
+/// One bounded page read as its rows arrive: `page_size` rows are kept, the row after them only
+/// proves there is a next page, and the last kept row's order key becomes the cursor.
+struct PageScan {
+    projection: Projection,
+    page_size: usize,
+    count: usize,
+    last_keys: Option<Vec<ColValue>>,
+    docs: Vec<(String, String)>,
+    ids: String,
+    cts: String,
+}
+
+impl PageScan {
+    fn new(projection: Projection, page_size: usize) -> Self {
+        Self {
+            projection,
+            page_size,
+            count: 0,
+            last_keys: None,
+            docs: Vec::new(),
+            ids: String::from("["),
+            cts: String::from("["),
+        }
+    }
+
+    fn row(
+        &mut self,
+        row: &turso_core::Row,
+        columns: &[String],
+        positions: &[usize],
+    ) -> Result<(), StorageError> {
+        if self.count + 1 == self.page_size {
+            self.last_keys = Some(
+                columns
+                    .iter()
+                    .zip(positions)
+                    .map(|(col, &i)| order_col_value_at(row, i, col))
+                    .collect::<Result<_, _>>()?,
+            );
+        }
+        if self.count < self.page_size {
+            match self.projection {
+                Projection::Docs => {
+                    let id = text_ref_at(row, 0)?.to_owned();
+                    let mut stored = String::new();
+                    append_doc(&mut stored, row)?;
+                    self.docs.push((id, stored));
+                }
+                Projection::Keys => {
+                    if self.count > 0 {
+                        self.ids.push(',');
+                        self.cts.push(',');
+                    }
+                    append_json_string(&mut self.ids, text_ref_at(row, 0)?);
+                    append_f64(&mut self.cts, real_at(row, 1)?)?;
+                }
+            }
+        }
+        self.count += 1;
+        Ok(())
+    }
+}
+
+// A restore carries the checkpoint it reinstates; the hash proves the bytes are the ones it named.
+fn restore_checkpoint(restore: &crate::types::MergeRestore) -> Result<&[u8], StorageError> {
+    let bytes = restore.bytes.as_deref().ok_or_else(|| {
+        StorageError::Unsatisfiable("merge restore is missing checkpoint bytes".to_owned())
+    })?;
+    let hash = restore.hash.as_deref().ok_or_else(|| {
+        StorageError::Unsatisfiable("merge restore is missing checkpoint hash".to_owned())
+    })?;
+    if hex(&Sha256::digest(bytes)) != hash {
+        return Err(StorageError::Unsatisfiable(
+            "merge restore checkpoint hash mismatch".to_owned(),
+        ));
+    }
+    Ok(bytes)
+}
+
+// The checkpoint's bytes carried into the epoch the restore lands on.
+fn restore_carried(bytes: &[u8], epoch: i64) -> Result<Vec<u8>, StorageError> {
+    let wire_epoch = u64::try_from(epoch)
+        .map_err(|_| StorageError::Unsatisfiable("merge restore epoch is invalid".to_owned()))?;
+    merge::rekey::rekey(bytes, wire_epoch).map_err(|error| {
+        StorageError::Unsatisfiable(format!(
+            "merge restore checkpoint cannot be carried into its epoch: {error:?}"
+        ))
+    })
+}
+
+// The epoch a restore lands on: the lineage's when one advanced, else the next after the
+// existing manifest's, else `first` for a field that never had one.
+fn restore_epoch(
+    lineage: Option<&merge::checkpoint::CausalScope>,
+    existing: Option<i64>,
+    first: i64,
+) -> Result<i64, StorageError> {
+    match (lineage, existing) {
+        (Some(scope), _) => i64::try_from(scope.epoch).map_err(|_| {
+            StorageError::Unsatisfiable("merge lineage epoch exceeds storage range".to_owned())
+        }),
+        (None, Some(epoch)) => epoch
+            .checked_add(1)
+            .ok_or_else(|| StorageError::Unsatisfiable("merge restore epoch overflow".to_owned())),
+        (None, None) => Ok(first),
     }
 }
