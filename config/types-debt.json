@@ -108,18 +108,20 @@
     "asUnknown": 2,
     "as": 6
   },
-  "packages/embedded/src/server/define.ts": {
-    "any": 3,
-    "asUnknown": 1,
-    "as": 8
-  },
   "packages/embedded/src/server/hosted.ts": {
     "as": 1
   },
+  "packages/embedded/src/server/mutation.ts": {
+    "as": 1
+  },
   "packages/embedded/src/server/query.ts": {
-    "any": 1,
-    "asUnknown": 1,
-    "as": 5
+    "as": 4
+  },
+  "packages/embedded/src/server/replay.ts": {
+    "as": 1
+  },
+  "packages/embedded/src/server/witness.ts": {
+    "as": 1
   },
   "packages/embedded/src/storage/artifact.ts": {
     "as": 1

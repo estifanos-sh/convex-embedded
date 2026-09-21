@@ -1,10 +1,6 @@
 import { record } from "../lib/record";
 import type { ComponentApi } from "../component/_generated/component";
 import type {
-  ArgsArrayForOptionalValidator,
-  ArgsArrayToObject,
-  DefaultArgsForOptionalValidator,
-  ReturnValueForOptionalValidator,
   FunctionReference,
   FunctionVisibility,
   GenericDataModel,
@@ -47,7 +43,8 @@ import {
   type HostedReader,
   type Projection,
 } from "./hosted";
-import { embeddedFieldMeta, type EmbeddedMergeKind } from "../schema/meta";
+import { embeddedFieldMeta } from "../schema/meta";
+import type { Installation, MergeFields, MergeKind } from "./installation";
 import {
   disclosedFields,
   guardDisclosure,
@@ -106,28 +103,21 @@ type QueryTransportResult =
 
 export type QueryMergeDisclosure = DisclosureMap;
 
-export type EmbeddedQueryBuilder<
-  DataModel extends GenericDataModel,
-  Visibility extends "public" | "internal",
-> = <
-  ArgsValidator extends PropertyValidators | void | GenericValidator,
-  ReturnsValidator extends PropertyValidators | GenericValidator | void,
-  ReturnValue extends ReturnValueForOptionalValidator<ReturnsValidator> = any,
-  OneOrZeroArgs extends ArgsArrayForOptionalValidator<ArgsValidator> =
-    DefaultArgsForOptionalValidator<ArgsValidator>,
->(func: {
-  args?: ArgsValidator;
-  returns?: ReturnsValidator;
-  merge?: QueryMergeDisclosure;
-  handler: (ctx: GenericQueryCtx<DataModel>, ...args: OneOrZeroArgs) => ReturnValue;
-}) => RegisteredQuery<Visibility, ArgsArrayToObject<OneOrZeroArgs>, ReturnValue>;
-
-type QueryDefinition = {
+/**
+ * A replicated query as its builder's implementation receives it: the typed overload has already
+ * checked the handler against the definition's validators, so only its presence matters here.
+ */
+export type QueryDefinition<Ctx> = {
   args?: PropertyValidators | GenericValidator;
   returns?: PropertyValidators | GenericValidator;
   merge?: QueryMergeDisclosure;
-  handler: (ctx: GenericQueryCtx<GenericDataModel>, args: Record<string, unknown>) => unknown;
+  handler: (ctx: Ctx, ...args: never[]) => unknown;
 };
+
+type QueryHandler = (
+  ctx: GenericQueryCtx<GenericDataModel>,
+  args: Record<string, unknown>,
+) => unknown;
 
 const runtimeValidator = v.object({
   schemaHash: v.string(),
@@ -190,20 +180,17 @@ const liveResultValidator = v.object({
   resultRows: v.array(resultRowValidator),
 });
 
-export function buildQueryBuilder<
-  DataModel extends GenericDataModel,
-  Visibility extends FunctionVisibility,
->(
+/** Registers one replicated query: the hosted function that also captures what it read. */
+export function replicatedQuery<Visibility extends FunctionVisibility, Ctx>(
   base: QueryBuilder<GenericDataModel, Visibility>,
-  component: EmbeddedComponent,
-  tableNames: string[],
-  mergeFields: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
-  requiredMergeFields: ReadonlyMap<string, ReadonlyMap<string, EmbeddedMergeKind>>,
-  placements: EmbeddedSchemaPlacements,
-  manifest?: FunctionManifest,
-): EmbeddedQueryBuilder<DataModel, Visibility> {
-  // The public builder types each definition by its validators; the wrapper only reads them.
-  const build = (definition: QueryDefinition) => {
+  installation: Installation,
+  definition: QueryDefinition<Ctx>,
+): RegisteredQuery<Visibility, never, unknown> {
+  const { component, mergeFields, manifest } = installation;
+  // The overload typed the handler's context by the application's data model; the projected
+  // context built here is dynamic, so the handler takes it as the generic one.
+  const handler = definition.handler as QueryHandler;
+  {
     const disclosure = checkedDisclosure(definition.merge, mergeFields);
     const args = asObjectValidator(definition.args ?? {});
     if (args.kind !== "object") {
@@ -233,10 +220,7 @@ export function buildQueryBuilder<
         if (transport === undefined) {
           const capture = new QueryCapture(
             ctx.db,
-            tableNames,
-            mergeFields,
-            requiredMergeFields,
-            placements,
+            installation,
             disclosure,
             materializer(ctx, component),
           );
@@ -247,8 +231,8 @@ export function buildQueryBuilder<
               const component = componentPath(reference);
               if (component !== undefined) {
                 return projectComponentQueryResult(
-                  placements,
-                  tableNames,
+                  installation.placements,
+                  installation.tableNames,
                   component,
                   await runQuery(ctx, reference, args),
                 );
@@ -269,7 +253,7 @@ export function buildQueryBuilder<
               return nested.result;
             }),
           };
-          return await definition.handler(appCtx, authoredArgs);
+          return await handler(appCtx, authoredArgs);
         }
 
         const metadata = await ctx.meta.getFunctionMetadata();
@@ -291,10 +275,7 @@ export function buildQueryBuilder<
 
         const capture = new QueryCapture(
           ctx.db,
-          tableNames,
-          mergeFields,
-          requiredMergeFields,
-          placements,
+          installation,
           disclosure,
           materializer(ctx, component),
         );
@@ -306,8 +287,8 @@ export function buildQueryBuilder<
             const component = componentPath(reference);
             if (component !== undefined) {
               return projectComponentQueryResult(
-                placements,
-                tableNames,
+                installation.placements,
+                installation.tableNames,
                 component,
                 await runQuery(ctx, reference, args),
               );
@@ -349,7 +330,7 @@ export function buildQueryBuilder<
             return nested.result;
           }),
         };
-        const result = await definition.handler(appCtx, authoredArgs);
+        const result = await handler(appCtx, authoredArgs);
         const rows = discloseCapabilities(capture.read(), result);
         if (transport.kind === "live" && transport.topLevel) {
           return await completeQueryRows(ctx, component, transport.runtime, rows, result);
@@ -372,8 +353,7 @@ export function buildQueryBuilder<
       __embeddedPlacement: "replicated" as const,
       __embeddedMergeDisclosure: disclosure,
     });
-  };
-  return build as unknown as EmbeddedQueryBuilder<DataModel, Visibility>;
+  }
 }
 
 type Reference<Kind extends "query" | "mutation"> = FunctionReference<Kind, "public" | "internal">;
@@ -551,21 +531,24 @@ export function projectRevision(
 
 class QueryCapture implements Projection {
   private readonly rows = new Map<string, QueryRow>();
+  readonly tableNames: string[];
+  private readonly mergeFields: MergeFields;
+  private readonly requiredMergeFields: MergeFields;
+  readonly placements: EmbeddedSchemaPlacements;
 
   constructor(
     private readonly db: HostedReader,
-    readonly tableNames: string[],
-    private readonly mergeFields: ReadonlyMap<string, ReadonlyMap<string, unknown>>,
-    private readonly requiredMergeFields: ReadonlyMap<
-      string,
-      ReadonlyMap<string, EmbeddedMergeKind>
-    >,
-    readonly placements: EmbeddedSchemaPlacements,
+    { tableNames, mergeFields, requiredMergeFields, placements }: Installation,
     private readonly disclosure: QueryMergeDisclosure | undefined,
     private readonly hydrate: (
       rows: Array<{ table: string; rowId: string; fields: string[] }>,
     ) => Promise<Array<{ table: string; rowId: string; values: GenericDocument }>>,
-  ) {}
+  ) {
+    this.tableNames = tableNames;
+    this.mergeFields = mergeFields;
+    this.requiredMergeFields = requiredMergeFields;
+    this.placements = placements;
+  }
 
   reader(): HostedReader {
     return new ProjectedReader(this, this.db, [
@@ -627,7 +610,7 @@ class QueryCapture implements Projection {
     });
   }
 
-  private selectedRequiredFields(table: string): ReadonlyMap<string, EmbeddedMergeKind> {
+  private selectedRequiredFields(table: string): ReadonlyMap<string, MergeKind> {
     const required = this.requiredMergeFields.get(table);
     if (required === undefined || this.disclosure === undefined) return required ?? new Map();
     const selected = new Set(this.disclosure[table] ?? []);
@@ -823,10 +806,10 @@ export function replicatedMergeRow(
 export function schemaMergeFields(
   schema: SchemaDefinition<GenericSchema, boolean>,
   requiredOnly = false,
-): Map<string, Map<string, EmbeddedMergeKind>> {
-  const result = new Map<string, Map<string, EmbeddedMergeKind>>();
+): MergeFields {
+  const result: MergeFields = new Map();
   for (const [table, definition] of Object.entries(embeddedSourceTables(schema))) {
-    const fields = new Map<string, EmbeddedMergeKind>();
+    const fields = new Map<string, MergeKind>();
     collectMergeFields(definition.validator, "", fields, requiredOnly);
     if (fields.size > 0) result.set(table, fields);
   }
@@ -836,7 +819,7 @@ export function schemaMergeFields(
 function collectMergeFields(
   validator: GenericValidator,
   prefix: string,
-  fields: Map<string, EmbeddedMergeKind>,
+  fields: Map<string, MergeKind>,
   requiredOnly: boolean,
 ): void {
   const meta = embeddedFieldMeta(validator);

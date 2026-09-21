@@ -79,22 +79,23 @@ function componentOperations(): ComponentOperation[] {
 }
 
 /**
- * The protocol endpoints an application re-exports from its own Convex module. `DefinedEmbedded`
- * names them as `ReturnType<typeof build*>`, so the builder's declared return type is the
- * published argument shape.
+ * The protocol endpoints an application re-exports from its own Convex module: the registered
+ * function each endpoint class declares, whose declared type is the published argument shape.
  */
 function endpointArguments(): Array<{ path: string; args: ts.TypeNode }> {
   const found: Array<{ path: string; args: ts.TypeNode }> = [];
   for (const source of serverClosure) {
     for (const statement of source.statements) {
-      if (!ts.isFunctionDeclaration(statement) || statement.name === undefined) continue;
-      const returns = statement.type;
-      if (returns === undefined || !ts.isTypeReferenceNode(returns)) continue;
-      const registered = text(returns.typeName);
-      if (registered !== "RegisteredQuery" && registered !== "RegisteredMutation") continue;
-      const args = returns.typeArguments?.[1];
-      if (args === undefined) continue;
-      found.push({ path: statement.name.text, args });
+      if (!ts.isClassDeclaration(statement) || statement.name === undefined) continue;
+      for (const member of statement.members) {
+        if (!ts.isPropertyDeclaration(member) || member.type === undefined) continue;
+        if (!ts.isTypeReferenceNode(member.type)) continue;
+        const registered = text(member.type.typeName);
+        if (registered !== "RegisteredQuery" && registered !== "RegisteredMutation") continue;
+        const args = member.type.typeArguments?.[1];
+        if (args === undefined) continue;
+        found.push({ path: `${statement.name.text}.${text(member.name)}`, args });
+      }
     }
   }
   return found;
@@ -163,7 +164,7 @@ describe("the published surface was read", () => {
       expect.arrayContaining(["merge.get", "merge.list", "merge.remove", "rev.get", "rev.list"]),
     );
     expect(ENDPOINTS.map((endpoint) => endpoint.path)).toEqual(
-      expect.arrayContaining(["buildPull", "buildPush", "buildUpload"]),
+      expect.arrayContaining(["Pull.query", "Push.mutation", "Upload.mutation"]),
     );
     expect(MERGE_WRITERS.map((writer) => writer.path)).toEqual([
       "ctx.db.field.merge",
