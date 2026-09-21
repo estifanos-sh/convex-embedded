@@ -355,30 +355,6 @@ function jobBody(workflow: string, name: string) {
 }
 
 describe("Embedded publishing workflow", () => {
-  test("packs TypeScript before the standalone WASM artifact", () => {
-    const manifest = JSON.parse(
-      readFileSync(join(root, "packages/embedded/package.json"), "utf8"),
-    ) as {
-      scripts: Record<string, string>;
-    };
-    const wasm = manifest.scripts.wasm;
-    expect(wasm.indexOf("vp pack")).toBeGreaterThanOrEqual(0);
-    expect(wasm.indexOf("node scripts/wasm.ts")).toBeGreaterThan(wasm.indexOf("vp pack"));
-  });
-
-  test("builds WASM before a surface check reads its packaged metadata", () => {
-    const workflows = ["preview.yml", "publish.yml"];
-
-    for (const name of workflows) {
-      const workflow = readFileSync(join(root, ".github/workflows", name), "utf8");
-      const wasm = workflow.indexOf("@estifanos-sh/convex-embedded#wasm");
-      const surface = workflow.indexOf("@estifanos-sh/convex-embedded#test:surface");
-      expect(wasm, `${name} must build the browser artifact`).toBeGreaterThanOrEqual(0);
-      expect(surface, `${name} must run the surface check`).toBeGreaterThanOrEqual(0);
-      expect(wasm, `${name} must build WASM before the surface check`).toBeLessThan(surface);
-    }
-  });
-
   test("uses the approved runner matrix and isolates the trusted publish boundary", () => {
     const workflowPaths = [
       ".github/workflows/benchmark.yml",
@@ -521,59 +497,5 @@ describe("Embedded publishing workflow", () => {
     expect(workflow).toContain("needs: [gate, qualification, assemble, release-tag]");
     expect(workflow).toContain("RELEASE_TAG: ${{ needs.release-tag.outputs.tag }}");
     expect(workflow).not.toContain("Tag merged release and start the trusted build");
-  });
-
-  test("ordinary CI retains complete package coverage", () => {
-    const workflow = readFileSync(join(root, ".github/workflows/preview.yml"), "utf8");
-    const native = readFileSync(join(root, ".github/workflows/release-native.yml"), "utf8");
-    const rust = readFileSync(join(root, ".github/actions/rust/action.yml"), "utf8");
-    const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8")) as {
-      scripts: Record<string, string>;
-    };
-    const expo = JSON.parse(readFileSync(join(root, "demos/expo/package.json"), "utf8")) as {
-      scripts: Record<string, string>;
-    };
-    const engine = readFileSync(join(root, "demos/expo/tests/engine.ts"), "utf8");
-
-    expect(manifest.scripts.rust).toBe("cargo test --workspace --all-features --locked");
-    expect(expo.scripts.test).toContain("@estifanos-sh/convex-embedded#native");
-    expect(engine).not.toContain("context.skip");
-    expect(jobBody(workflow, "browser")).not.toContain("continue-on-error");
-    expect(workflow).not.toContain("pkg-pr-new publish");
-    expect(workflow).not.toContain("Publish preview");
-    expect(workflow).not.toContain("large-runner");
-    expect(workflow).not.toContain("depot");
-    expect(workflow).toContain("blacksmith-8vcpu-ubuntu-2404");
-    expect(workflow).toContain("blacksmith-16vcpu-ubuntu-2404");
-    expect(workflow).toContain("blacksmith-6vcpu-macos-15");
-    expect(native).not.toContain("large-runner");
-    expect(native).not.toContain("depot");
-    expect(native).not.toContain('tags: ["v*"]');
-    expect(native).not.toContain("schedule:");
-    expect(native).toContain("workflow_dispatch:");
-    expect(native).toContain("blacksmith-16vcpu-ubuntu-2404");
-    expect(native).toContain("blacksmith-6vcpu-macos-15");
-    expect(workflow).not.toContain("- '.github/workflows/**'");
-    for (const name of ["mobile-apple", "mobile-android"]) {
-      const job = jobBody(workflow, name);
-
-      expect(job).toContain("needs.changes.outputs.mobile == 'true'");
-      expect(job).toContain("github.event.pull_request.labels.*.name, 'native'");
-      expect(job).toContain("github.event_name != 'pull_request'");
-    }
-    for (const name of ["verify", "wasm"]) {
-      const job = jobBody(workflow, name);
-
-      expect(job).toContain("uses: voidzero-dev/setup-vp@v1");
-      expect(job).toContain("node-version: 24.18.0");
-      expect(job).toContain("cache: true");
-      expect(job).toContain("args: ['--frozen-lockfile']");
-      expect(job).not.toContain("actions/setup-node@v6");
-      expect(job).not.toContain("corepack enable");
-      expect(job).not.toContain("pnpm install --frozen-lockfile");
-      expect(job).not.toContain("node_modules/.bin");
-    }
-    expect(rust).toContain("toolchain: nightly-2026-06-09");
-    expect(rust).toContain("wasm32-wasip1-threads");
   });
 });

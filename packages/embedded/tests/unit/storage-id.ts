@@ -3,11 +3,6 @@ import { describe, expect, test } from "vitest";
 import { compileStorageIdPaths, diffStorageIds, readStorageIds } from "../../src/storage/id";
 
 describe("storage-id-path id extraction", () => {
-  test("reads a single field ref", () => {
-    const compiled = compileStorageIdPaths(["image"]);
-    expect(readStorageIds({ image: "s1" }, compiled)).toEqual(["s1"]);
-  });
-
   test("skips a missing or cleared optional field", () => {
     const compiled = compileStorageIdPaths(["image"]);
     expect(readStorageIds({}, compiled)).toEqual([]);

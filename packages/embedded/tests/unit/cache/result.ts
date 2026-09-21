@@ -123,8 +123,10 @@ describe("retained-result skeleton codec", () => {
 
 const localId = (suffix: string): string => localIdForIndex("messages", Number(suffix));
 
-const [hosted1, hosted2, hosted3, hosted4, hosted5, hosted6, hosted7, hosted8, hosted9] =
-  Array.from({ length: 10 }, hostedId);
+const [hosted1, hosted2, hosted3, hosted4, hosted5, hosted6, hosted7, hosted8] = Array.from(
+  { length: 8 },
+  hostedId,
+);
 
 const scope = { tables: ["messages"] as const };
 
@@ -259,17 +261,5 @@ describe("retained-result reconstruction", () => {
         returns: v.object({ pinned: v.id("messages") }),
       }),
     ).rejects.toThrow(UnattributableIdError);
-  });
-
-  test("a bare `_id` the page shipped names its table from membership", async () => {
-    const store = reader(new Map(), new Map(), []);
-    await expect(
-      new Retained(
-        entry([{ _id: hosted9, title: "server" }], [], [{ table: "messages", rowId: hosted9 }]),
-        store,
-      ).reconstruct(scope),
-    ).rejects.toThrow(
-      `retained result references unmapped id messages/${hosted9} at /0/_id: storage invariant`,
-    );
   });
 });

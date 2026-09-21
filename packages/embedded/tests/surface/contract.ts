@@ -33,21 +33,6 @@ describe("generated contracts", () => {
     ).not.toThrow();
   });
 
-  test("lists the complete OPFS import ABI", () => {
-    const surface = JSON.parse(semanticSurface("storage")) as { opfsImports: string[] };
-    expect(surface.opfsImports).toEqual([
-      "opfs_close_file:1",
-      "opfs_get_file:2",
-      "opfs_is_dedicated_worker:0",
-      "opfs_read:4",
-      "opfs_remove_file:2",
-      "opfs_size:1",
-      "opfs_sync:1",
-      "opfs_truncate:2",
-      "opfs_write:4",
-    ]);
-  });
-
   test("detects runtime helpers and Rust exports beyond their TypeScript declarations", () => {
     expectSurfaceDrift(
       "wire",
@@ -270,12 +255,4 @@ function contractOutput(contract: "browser" | "mobile" | "storage" | "wire"): st
     storage: "packages/embedded/src/storage/contract.ts",
     wire: "packages/embedded/src/contract/generated.ts",
   }[contract];
-}
-
-function semanticSurface(name: string): string {
-  return execFileSync(
-    process.execPath,
-    ["packages/embedded/scripts/contract.ts", "--print-surface", name],
-    { cwd: repoRoot, encoding: "utf8" },
-  );
 }

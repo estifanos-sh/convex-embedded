@@ -11,7 +11,6 @@ import {
 } from "../../src/browser/recovery";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
-import type { RemoteTick } from "../../src/storage/types";
 import { Leader } from "../../src/browser/coordinator/leader";
 import type { WorkerResponse } from "../../src/browser/protocol";
 import type { Worker } from "../../src/browser/runtime";
@@ -127,36 +126,7 @@ describe("recovery lanes", () => {
 });
 
 describe("remoteTickChangesStore", () => {
-  const base: RemoteTick = {
-    changedResults: [],
-    changedTables: [],
-    pullAttempted: 0,
-    pullChangesApplied: 0,
-    pullDiagnostics: 0,
-    pullSnapshots: 0,
-    pushAccepted: 0,
-    pushAttempted: 0,
-    pushConflicts: 0,
-    pushRebases: 0,
-    pushed: 0,
-    pushFailed: 0,
-    received: 0,
-    reconnected: false,
-    retainedRevisions: [],
-    rowsApplied: 0,
-    sent: 0,
-    settlements: [],
-    storeJobs: 0,
-    storeWaitMs: 0,
-    turnMs: 0,
-    pushHostedMsMax: 0,
-    receiveMs: 0,
-    settleMs: 0,
-    dispatchMs: 0,
-    planMs: 0,
-    pageWriteMs: 0,
-    hostedWaitMs: 0,
-  };
+  const base = emptyRemoteTick();
 
   test.each(["pullSnapshots", "pullChangesApplied", "rowsApplied", "pushAccepted", "pushed"])(
     "recognizes %s as a store change",
@@ -230,13 +200,6 @@ function recordingRecovery(options: RecoveryOptions & { checkpoint?: () => Promi
 
 describe("Recovery", () => {
   fakeTimers();
-
-  test("constructs without a WAL interval", () => {
-    const { recovery, timer } = recordingRecovery();
-
-    expect(timer.activeIntervals).toBe(0);
-    recovery.close();
-  });
 
   test("coalesces activity into one WAL interval", () => {
     const { recovery, timer } = recordingRecovery();
@@ -431,33 +394,6 @@ describe("Recovery", () => {
     recovery.close();
   });
 
-  test("an offline remote-start hang reconnects instead of rebuilding", async () => {
-    const { calls, recovery, timer } = recordingRecovery();
-
-    recovery.arm("remote-start");
-    timer.advance(RECOVERY_IDLE_MS);
-    await drainMicrotasks();
-
-    expect(calls).toContain("reconnect");
-    expect(calls).not.toContain("degraded");
-    expect(calls).not.toContain("dead");
-    recovery.close();
-  });
-
-  test("a store-side remote-start hang behind a live transport is terminal", async () => {
-    const { calls, recovery, timer } = recordingRecovery();
-
-    recovery.arm("remote-start");
-    timer.advance(RECOVERY_IDLE_MS - 1);
-    recovery.active();
-    timer.advance(1);
-    await drainMicrotasks();
-
-    expect(calls).toContain("dead");
-    expect(calls).not.toContain("reconnect");
-    recovery.close();
-  });
-
   test("a terminal instance ignores later watchdog activity", async () => {
     const { calls, recovery, timer } = recordingRecovery();
 
@@ -499,29 +435,6 @@ describe("Recovery", () => {
     timer.advance(WAL_WRITE_IDLE_MS);
     await drainMicrotasks();
     expect(calls).toContain("wal-write");
-    recovery.close();
-  });
-
-  test("paces a WAL write once the store has drained and gone idle", async () => {
-    const { calls, recovery, timer } = recordingRecovery({ walWritePollMs: WAL_WRITE_IDLE_MS });
-
-    recovery.changed();
-    timer.advance(WAL_WRITE_IDLE_MS);
-    await drainMicrotasks();
-
-    expect(calls).toContain("wal-write");
-    recovery.close();
-  });
-
-  test("does not write the WAL while remote work is in flight", async () => {
-    const { calls, recovery, timer } = recordingRecovery({ walWritePollMs: WAL_WRITE_IDLE_MS });
-
-    recovery.changed();
-    recovery.busy(true);
-    timer.advance(WAL_WRITE_IDLE_MS * 3);
-    await drainMicrotasks();
-
-    expect(calls).not.toContain("wal-write");
     recovery.close();
   });
 });

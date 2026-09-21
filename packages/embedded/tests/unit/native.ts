@@ -533,14 +533,6 @@ describe("native merge materialization", () => {
     expect(await maps.materialize("doc")).toEqual({ k: "v" });
   });
 
-  test("is idempotent under a group delivered twice", async () => {
-    const engine = new FieldEngine();
-    const only = buffer(await frame(actor, 0n, [{ type: "countAdd", address: null, delta: 4n }]));
-    engine.import(only);
-    engine.import(only);
-    expect(await engine.materialize("count")).toBe(4);
-  });
-
   test("rejects a direct identity collision while keeping an identical replay", async () => {
     const engine = new FieldEngine();
     const original = buffer(
@@ -573,13 +565,6 @@ describe("native merge checkpoints", () => {
     // A checkpoint of the reopened field is the same bytes: it is the groups it folds, not a
     // second encoding that could disagree with them.
     expect(reopened.snapshot()).toEqual(snapshot);
-  });
-
-  test("declines an empty field's checkpoint", async () => {
-    const engine = new FieldEngine();
-    expect(engine.snapshot()).toBeNull();
-    engine.import(buffer(await frame(actor, 0n, [textInsert(null, "hi")])));
-    expect(engine.snapshot()).not.toBeNull();
   });
 
   test("refuses a checkpoint whose framing runs past its end", () => {

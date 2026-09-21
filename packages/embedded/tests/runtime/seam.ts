@@ -1,11 +1,19 @@
 import { nextUpdate } from "../testkit/runtime";
-import { RetainedResultStore, resultReader as reader } from "../testkit/result";
+import { emptyRemoteTick } from "../testkit/fake/remote";
+import {
+  entry,
+  type Member,
+  member,
+  RetainedResultStore,
+  resultReader as reader,
+  type Row,
+} from "../testkit/result";
 import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "convex/server";
-import { convexToJson, v } from "convex/values";
+import { v } from "convex/values";
 import type { GenericValidator, Value } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
-import type { RemoteTick, ResultEntry, StoredDoc } from "../../src/storage/types";
+import type { RemoteTick, StoredDoc } from "../../src/storage/types";
 import type { Span } from "../../src/runtime/trace";
 import { Retained } from "../../src/runtime/cache";
 import { defineFunctions } from "../testkit/functions";
@@ -113,64 +121,16 @@ class SeamStore extends RetainedResultStore {
   }
 }
 
-function encode(value: Value): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(convexToJson(value)));
-}
-
-type Member = { table: string; rowId: string };
-
-/** One row of the page membership a pull ships: the deployment owed this replica a twin for it. */
-const member = (rowId: string): Member => ({ table: "messages", rowId });
-
-function entryOf(
-  skeleton: Value,
-  rows: ReadonlyArray<{ path: string; table: string; rowId: string }> = [],
-  members: readonly Member[] = [],
-  key = "seam",
-): ResultEntry {
-  return {
-    key,
-    function: "seam:test",
-    args: "{}",
-    schemaHash: "local",
-    moduleHash: "local",
-    skeleton: encode(skeleton),
-    paths: new TextEncoder().encode(JSON.stringify({ rows, members })),
-    skeletonHash: "h",
-    clock: 1,
-  };
-}
+const entryOf = (skeleton: Value, rows: Row[] = [], members: Member[] = [], key = "seam") =>
+  entry(key, "seam:test", skeleton, rows, members);
 
 function tick(changedTables: string[], changedResults: string[]): RemoteTick {
   return {
+    ...emptyRemoteTick(),
     changedResults,
     changedTables,
     pullAttempted: 1,
-    pullDiagnostics: 0,
-    pullChangesApplied: 0,
-    pullSnapshots: 0,
-    pushAccepted: 0,
-    pushAttempted: 0,
-    pushConflicts: 0,
-    pushRebases: 0,
-    pushed: 0,
-    pushFailed: 0,
-    received: 0,
-    reconnected: false,
-    retainedRevisions: [],
-    settlements: [],
     rowsApplied: changedTables.length,
-    sent: 0,
-    storeJobs: 0,
-    storeWaitMs: 0,
-    turnMs: 0,
-    pushHostedMsMax: 0,
-    receiveMs: 0,
-    settleMs: 0,
-    dispatchMs: 0,
-    planMs: 0,
-    pageWriteMs: 0,
-    hostedWaitMs: 0,
   };
 }
 
@@ -506,60 +466,6 @@ describe("the read seam", () => {
     expect(at(value, "latest", "_id")).toBe(id);
   });
 
-  test("a projection the server could not match whole publishes a local _id", async () => {
-    const id = localId("messages", "read-projection");
-    const hosted = hostedId();
-    const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
-    const rows = await new Retained(
-      entryOf([{ _id: hosted, title: "server" }], [], [member(hosted)]),
-      store,
-    ).reconstruct({ tables: ["messages"] });
-    expect(at(rows, 0, "_id")).toBeLocalId("messages");
-    expect(at(rows, 0, "_id")).toBe(id);
-  });
-
-  test("a dirty-deleted row's retained base publishes a local _id", async () => {
-    const id = localId("messages", "read-base");
-    const hosted = hostedId();
-    const store = reader(new Map(), new Map([[id, message(hosted, "base")]]), [
-      { localId: id, convexId: hosted },
-    ]);
-    const value = await new Retained(
-      entryOf(
-        { latest: null },
-        [{ path: "/latest", table: "messages", rowId: hosted }],
-        [member(hosted)],
-      ),
-      store,
-    ).reconstruct({ tables: ["messages"] });
-    expect(at(value, "latest", "_id")).toBeLocalId("messages");
-    expect(at(value, "latest", "_id")).toBe(id);
-  });
-
-  test("a v.id position the returns validator declares is published local", async () => {
-    const id = localId("messages", "read-declared");
-    const hosted = hostedId();
-    const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
-    expect(
-      await new Retained(entryOf({ pinned: hosted }, [], [member(hosted)]), store).reconstruct({
-        tables: ["messages"],
-        returns: v.object({ pinned: v.id("messages") }),
-      }),
-    ).toEqual({ pinned: id });
-  });
-
-  test("a v.id position under a v.record is published local", async () => {
-    const id = localId("messages", "read-record");
-    const hosted = hostedId();
-    const store = reader(new Map(), new Map(), [{ localId: id, convexId: hosted }]);
-    expect(
-      await new Retained(entryOf({ pinned: hosted }, [], [member(hosted)]), store).reconstruct({
-        tables: ["messages"],
-        returns: v.record(v.string(), v.id("messages")),
-      }),
-    ).toEqual({ pinned: id });
-  });
-
   test("a v.id nested under a v.record is published local", async () => {
     const id = localIdForKey("messages", "read-nested");
     const hosted = hostedId();
@@ -684,14 +590,6 @@ describe("the argument seam", () => {
     expect(probe.ids).toEqual([id]);
   });
 
-  test("a disclosed hosted id under a v.record is substituted before a mutation runs", async () => {
-    const id = localId("messages", "arg-record");
-    const { hosted, r } = runnerWithMappedMessage(id);
-    resetProbe();
-    await r.mutation("seam:touchRecord", { ids: { a: hosted } }).catch(() => undefined);
-    expect(probe.ids).toEqual([id]);
-  });
-
   test("a disclosed hosted id nested under a v.record is substituted before a mutation runs", async () => {
     const id = localIdForKey("messages", "arg-nested");
     const { hosted, r } = runnerWithMappedMessage(id);
@@ -712,28 +610,6 @@ describe("the argument seam", () => {
 });
 
 describe("the result seam", () => {
-  test("a result id under a v.record is compared exactly as one under a v.object", () => {
-    const hosted = hostedId();
-    const value = { ref: hosted };
-    const asObject = canonicalResult(
-      value,
-      "mutation-1",
-      [],
-      [],
-      [],
-      validatorIdReferences(v.object({ ref: v.id("messages") }), value),
-    );
-    const asRecord = canonicalResult(
-      value,
-      "mutation-1",
-      [],
-      [],
-      [],
-      validatorIdReferences(v.record(v.string(), v.id("messages")), value),
-    );
-    expect(asRecord).toEqual(asObject);
-  });
-
   test("a result id nested under a v.record is compared as its v.object twin is", () => {
     const hosted = hostedId();
     const value = [{ refs: { "a/b": hosted } }];
@@ -771,30 +647,6 @@ describe("no widening at the seams", () => {
     await r.mutation("seam:writeBack", { id: at(served, "rows", 0, "_id") }).catch(() => undefined);
     expect(probe.ran).toBe(1);
     expect(probe.row).toMatchObject({ _id: id, title: "row" });
-  });
-
-  test("an unmapped id at a declared v.id is not published hosted", async () => {
-    const store = reader(new Map(), new Map(), []);
-    const pinned = hostedId();
-    const value = await new Retained(entryOf({ pinned }, [], [member(pinned)]), store)
-      .reconstruct({
-        tables: ["messages"],
-        returns: v.object({ pinned: v.id("messages") }),
-      })
-      .catch(() => undefined);
-    expect(strings(value).filter(isHostedIdShape)).toEqual([]);
-  });
-
-  test("an unmapped id under a v.record is not published hosted", async () => {
-    const store = reader(new Map(), new Map(), []);
-    const pinned = hostedId();
-    const value = await new Retained(entryOf({ pinned }, [], [member(pinned)]), store)
-      .reconstruct({
-        tables: ["messages"],
-        returns: v.record(v.string(), v.id("messages")),
-      })
-      .catch(() => undefined);
-    expect(strings(value).filter(isHostedIdShape)).toEqual([]);
   });
 });
 

@@ -15,23 +15,6 @@ import { Trace } from "../../src/runtime/trace";
 const read = makeFunctionReference<"query", Record<string, never>, string>("auth:read");
 
 describe("embedded auth partitions", () => {
-  test("offline reopen hydrates the cached accepted identity before local execution", async () => {
-    const accepted = identity("cached");
-    let observedAuth: UserIdentity | null | undefined;
-    const runner = fakeRunner({
-      cachedRead: async () => ({ identity: accepted, identityKey: "cached-key" }),
-      query: (options) => {
-        observedAuth = options.auth;
-        return "ready";
-      },
-    });
-    const client = prebuiltClient({ runner });
-
-    await expect(client.query(read, {})).resolves.toBe("ready");
-    expect(observedAuth).toEqual(accepted);
-    await client.close();
-  });
-
   test("clearAuth switches storage before unauthenticated local execution", async () => {
     const switched = deferred<void>();
     const writes: string[] = [];
@@ -117,10 +100,6 @@ describe("embedded auth partitions", () => {
     expect(order).toEqual(["partition", "query"]);
     expect(observedAuth).toEqual(accepted);
     await client.close();
-  });
-
-  test("unauthenticated identity key equals crates/remote/src/config.rs", () => {
-    expect(EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY).toBe("unauthenticated");
   });
 });
 

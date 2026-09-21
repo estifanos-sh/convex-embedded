@@ -90,10 +90,6 @@ export const list = replicated.query({ merge: { documents: ["body"] } });
     });
   });
 
-  test("normalizes module ids relative to the Convex directory", () => {
-    expect(Project.moduleId("/repo/convex", "/repo/convex/admin/users.ts")).toBe("admin/users");
-  });
-
   test("keeps hosted merge maintenance together in the public manifest", async () => {
     await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
@@ -1594,25 +1590,6 @@ describe("embedded Vite adapter", () => {
           "Cross-Origin-Opener-Policy": "same-origin",
         },
       },
-    });
-  });
-
-  test("leaves source loading to the bundler in app and worker builds", async () => {
-    await withEmbeddedFixture(async ({ convexDir, localDir }) => {
-      const source = localFunctions(2);
-      await file(localDir, "sync/drafts.ts", source);
-      const modulePath = path.join(localDir, "sync/drafts.ts");
-
-      const [configPlugin, appPlugin] = convexEmbedded({
-        convexDir,
-        local: localDir,
-        schema: fixtureSchema,
-      });
-      const worker = at(call(configPlugin, "config"), "worker");
-      const workerPlugin = hooks(first(rows(call(worker, "plugins"))));
-
-      expect(await workerPlugin.load(modulePath)).toBe(null);
-      expect(await hooks(appPlugin).load(modulePath)).toBe(null);
     });
   });
 

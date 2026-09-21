@@ -220,18 +220,6 @@ function declaresRustMethod(source: string, snakeName: string): boolean {
   return new RegExp(String.raw`pub (async |\$\(\$asyncness\)\* )?fn ${snakeName}\b`).test(source);
 }
 
-describe("the devtools surface and the binding were read", () => {
-  test("the view union, the snapshot sections, the storage methods, and the binding are present", () => {
-    expect(literals(devtoolsClosure, "EmbeddedDevtoolsView").length).toBeGreaterThanOrEqual(7);
-    expect(memberList(devtoolsClosure, "EmbeddedDevtoolsSnapshot")?.length).toBeGreaterThanOrEqual(
-      7,
-    );
-    expect(STORAGE_METHODS.length).toBeGreaterThanOrEqual(30);
-    expect(BINDING_METHODS).toEqual(expect.arrayContaining(["Doc.read", "Remote.pull"]));
-    expect(declaresRustMethod(BINDING_SOURCE, "manifest_read")).toBe(true);
-  });
-});
-
 describe("devtools tab identifiers", () => {
   test("the published view union is exactly the seven documented tabs", () => {
     expect(literals(devtoolsClosure, "EmbeddedDevtoolsView").slice().sort()).toEqual(

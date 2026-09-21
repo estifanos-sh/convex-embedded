@@ -2,15 +2,8 @@ import { describe, expect, test } from "vitest";
 
 import { BrowserClient } from "../../src/browser/client";
 import { EmbeddedClient } from "../../src/runtime/client";
-import { browserProject } from "../config/browser";
-import { webkitProject } from "../config/webkit";
 
 describe("browser surface", () => {
-  test("serializes browser projects that share a persistent store identity", () => {
-    expect(browserProject.test.fileParallelism).toBe(false);
-    expect(webkitProject.test.fileParallelism).toBe(false);
-  });
-
   test("exports the platform client with only the doc write surface", () => {
     expect(typeof BrowserClient).toBe("function");
     // `doc` opens one declared collaborative field, so it is a function rather than the

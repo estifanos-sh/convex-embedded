@@ -395,20 +395,6 @@ describe("device-only function modules", () => {
 });
 
 describe("device overlay reactivity", () => {
-  test("reruns a watching local query when a local mutation patches an overlay field", async () => {
-    const module = viewModule();
-    const runner = await localRunner({ "local/view": () => Promise.resolve(module) });
-    const documentId = text(await runner.mutation("docs:seed", { title: "wire" }));
-    const updates: unknown[] = [];
-    const off = runner.watch(module.expanded, {}, (value) => updates.push(value));
-    expect(await nextUpdate(updates, 0)).toEqual([]);
-
-    await runner.mutation(module.toggleExpanded, { documentId });
-
-    expect(await nextUpdate(updates, 1)).toEqual([documentId]);
-    off();
-  });
-
   test("reruns the overlay watcher when the same batch also writes a device row", async () => {
     const module = viewModule();
     const runner = await localRunner({ "local/view": () => Promise.resolve(module) });

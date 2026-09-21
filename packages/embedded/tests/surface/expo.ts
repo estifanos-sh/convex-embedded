@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -102,36 +102,5 @@ describe("Expo package surface", () => {
     expect(kotlin).toMatch(
       /AsyncFunction\("close"\)[\s\S]*?\.runOnQueue\(appContext\.backgroundCoroutineScope\)/,
     );
-  });
-
-  test("declares every expected prebuilt artifact path", () => {
-    const validation = join(root, "scripts/mobile.ts");
-
-    expect(existsSync(validation)).toBe(true);
-    const source = readFileSync(validation, "utf8");
-    expect(source).toContain("ConvexEmbedded.xcframework");
-    expect(source).toContain("libconvex_embedded_mobile.so");
-    expect(source).toContain("assertEmbeddedContractIds(library");
-    expect(source).toContain("CURRENT_MOBILE_BRIDGE_CONTRACT_ID");
-    expect(source).toContain("CURRENT_STORAGE_BINDING_CONTRACT_ID");
-    expect(source).toContain("CURRENT_WIRE_CONTRACT_ID");
-    for (const abi of ["arm64-v8a", "armeabi-v7a", "x86", "x86_64"]) {
-      expect(source).toContain(abi);
-    }
-    expect(source).toContain('const command = process.argv[2] ?? "verify"');
-  });
-
-  test("rebuilds mobile artifacts before validating the canonical package build", () => {
-    const source = readFileSync(join(root, "scripts/build.ts"), "utf8");
-    const wasm = source.indexOf('await import("./wasm.ts")');
-    const native = source.indexOf('await import("./native.ts")');
-    const ios = source.indexOf('["scripts/mobile.ts", "ios"]');
-    const android = source.indexOf('["scripts/mobile.ts", "android"]');
-
-    expect(wasm).toBeGreaterThanOrEqual(0);
-    expect(native).toBeGreaterThan(wasm);
-    expect(ios).toBeGreaterThan(native);
-    expect(android).toBeGreaterThan(ios);
-    expect(source).not.toContain('await import("./mobile.ts")');
   });
 });

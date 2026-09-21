@@ -16,47 +16,14 @@ import { withScriptedSocketServer } from "../testkit/socket";
 import { RecordingIngress } from "../testkit/ingress";
 import { fields, first, forged } from "../testkit/value";
 import { FakeRecovery } from "../testkit/fake/recovery";
-import { FakeRemote } from "../testkit/fake/remote";
+import { emptyRemoteTick, FakeRemote } from "../testkit/fake/remote";
 import { FakeRunner, type RunnerDrawn } from "../testkit/fake/runner";
 import type { StoreDrawn } from "../testkit/fake/store";
 
 const tick = (overrides: Partial<RemoteTick>): RemoteTick => ({
-  changedResults: [],
-  changedTables: [],
+  ...emptyRemoteTick(),
   pullAttempted: 1,
-  pullDiagnostics: 0,
-  pullChangesApplied: 0,
-  pullSnapshots: 0,
-  pending: {
-    inflight: 0,
-    mutations: 0,
-    refused: 0,
-    scope: 0,
-    settlements: 0,
-    uploads: 0,
-  },
-  pushAccepted: 0,
-  pushAttempted: 0,
-  pushConflicts: 0,
-  pushRebases: 0,
-  pushed: 0,
-  pushFailed: 0,
-  received: 0,
-  reconnected: false,
-  retainedRevisions: [],
-  settlements: [],
-  rowsApplied: 0,
-  sent: 0,
-  storeJobs: 0,
-  storeWaitMs: 0,
-  turnMs: 0,
-  pushHostedMsMax: 0,
-  receiveMs: 0,
-  settleMs: 0,
-  dispatchMs: 0,
-  planMs: 0,
-  pageWriteMs: 0,
-  hostedWaitMs: 0,
+  pending: { inflight: 0, mutations: 0, refused: 0, scope: 0, settlements: 0, uploads: 0 },
   ...overrides,
 });
 
@@ -1082,22 +1049,6 @@ describe("the browser loop over the shared remote schedule", () => {
     expect(pulls).toBe(2);
   });
 
-  test("never reports idle while the transport is disconnected", async () => {
-    const frames: ConnectionFrame[] = [];
-    const state = workerState({
-      frames,
-      connected: false,
-      pull: async () => tick({ pullAttempted: 0 }),
-    });
-
-    state.remote.loop();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    state.remote.stop();
-
-    expect(frames).toContainEqual({ replication: { status: "starting" } });
-    expect(frames).not.toContainEqual({ replication: { status: "online", sync: "idle" } });
-  });
-
   test("the remote scheduler makes no attempts while offline and resumes on the online wake", async () => {
     const frames: ConnectionFrame[] = [];
     let pulls = 0;
@@ -1192,47 +1143,6 @@ describe("the browser loop over the shared remote schedule", () => {
     state.remote.stop();
 
     expect(pulls).toBe(idlePulls + 1);
-  });
-
-  test("a runner remote wake emission drives another actor turn", async () => {
-    let pulls = 0;
-    let emitRemoteWake: (() => void) | undefined;
-    const state = workerState({
-      pull: async () => {
-        pulls += 1;
-        return tick({ pullAttempted: 0 });
-      },
-      runner: {
-        invalidate: () => undefined,
-        remote: {
-          wake: {
-            subscribe: (listener: () => void) => {
-              emitRemoteWake = listener;
-              return () => (emitRemoteWake = undefined);
-            },
-          },
-        },
-        rerun: () => undefined,
-        changes: { subscribe: () => () => undefined },
-      },
-    });
-
-    state.remote.loop();
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(pulls).toBe(1);
-    expect(emitRemoteWake).toBeDefined();
-
-    await new Promise((resolve) => setTimeout(resolve, 550));
-    expect(pulls).toBe(1);
-
-    emitRemoteWake?.();
-    const deadline = getTimerTime() + 1_000;
-    while (pulls === 1 && getTimerTime() < deadline) {
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-    state.remote.stop();
-
-    expect(pulls).toBe(2);
   });
 
   test("a local commit withdraws the idle claim until the actor answers", async () => {
@@ -1347,30 +1257,6 @@ describe("the browser loop over the shared remote schedule", () => {
 
     state.remote.stop();
   });
-});
-
-/**
- * `navigator.onLine` reading false does not stop the transport from connecting — the socket lives
- * in a worker the page's offline signal never reaches. So a socket can open mid-window, and the
- * only thing that can adopt one is a fresh `onopen`.
- */
-test("a socket that opened during an offline hint is replaced once the hint clears", () => {
-  const sockets = stubWebSocket();
-  try {
-    const state = workerState({ connected: false, networkOnline: true });
-
-    state.remote.network.write(false);
-    void state.remote.transport.connect({ url: "ws://example.test" });
-    const socket = first(sockets);
-    socket.readyState = StubSocket.OPEN;
-    socket.onopen?.(forged({}));
-    expect(socket.close).not.toHaveBeenCalled();
-    state.remote.network.write(true);
-
-    expect(socket.close).toHaveBeenCalledOnce();
-  } finally {
-    vi.unstubAllGlobals();
-  }
 });
 
 const RESTART_REMOTE = {

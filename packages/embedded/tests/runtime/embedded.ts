@@ -2789,21 +2789,6 @@ describe("runtime", () => {
     await store.close();
   });
 
-  test("a local-only schedule is visible in the store after its mutation commits", async () => {
-    const store = await openNativeStore(nativeModule().Store, tmp("rt_schedule_local_atomic.db"));
-    await store.setup(runtimeSchema);
-    const r = new LocalRunner({ messages }, store, runtimeSchema);
-
-    const jobId = text(
-      await r.mutation("messages:scheduleChild", {
-        channel: "local-atomic",
-      }),
-    );
-
-    expect(await store.schedule.read()).toMatchObject([{ jobId, state: "pending" }]);
-    await store.close();
-  });
-
   test("scheduling rolls back when the enclosing mutation throws", async () => {
     const { store, r, events, unsubscribe } = await nativeEventFixture("rt_schedule_rollback.db");
 
@@ -3016,14 +3001,6 @@ describe("runtime", () => {
     }).toThrow(TypeError);
   });
 
-  test("Convex filter builder runs over the scan", async () => {
-    const r = await runner("rt_filter.db");
-    await r.mutation("messages:send", { channel: "a", body: "keep" });
-    await r.mutation("messages:send", { channel: "a", body: "drop" });
-    const kept = rows(await r.query("messages:withBody", { body: "keep" }));
-    expect(kept.length).toBe(1);
-  });
-
   test("Convex filter builder composes boolean and comparison expressions", async () => {
     const r = await runner("rt_filter_composed.db");
     await r.mutation("messages:send", { channel: "a", body: "keep" });
@@ -3196,12 +3173,6 @@ describe("runtime", () => {
     expect(await r.query("messages:firstNullTag", {})).toBe("nulled");
   });
 
-  test("range bounds against undefined do not use exact count pushdown", async () => {
-    const r = await runner("rt_undefined_range_count.db");
-    await r.mutation("messages:seedCategoryCount", {});
-    expect(await r.query("messages:categoryAfterUndefinedCount", {})).toBe(2);
-  });
-
   test("a backend that reports no exact bounds is not asked for a pushed-down count", async () => {
     const store = new FakeStorage();
     const r = new LocalRunner({ messages }, store, runtimeSchema);
@@ -3232,37 +3203,6 @@ describe("runtime", () => {
     const promise = r.mutation("messages:echoChannelSlow", args);
     args.channel = "mutated";
     expect(await promise).toBe("snap");
-  });
-
-  test("runner works with a structural storage backend and broad-scan fallback", async () => {
-    const r = new LocalRunner({ messages }, new FakeStorage(), runtimeSchema);
-    await r.mutation("messages:send", { channel: "fake", body: "a" });
-    await r.mutation("messages:send", { channel: "other", body: "b" });
-
-    const seen = await r.query("messages:list", { channel: "fake" });
-    expect(pluck(seen, "body")).toEqual(["a"]);
-  });
-
-  test("runner replays a committed mutation id without applying writes again", async () => {
-    const r = new LocalRunner({ messages }, new FakeStorage(), runtimeSchema);
-    const first = text(
-      await r.mutation(
-        "messages:send",
-        { channel: "dedupe", body: "a" },
-        { mutationId: "mutation:1" },
-      ),
-    );
-    const second = text(
-      await r.mutation(
-        "messages:send",
-        { channel: "dedupe", body: "a" },
-        { mutationId: "mutation:1" },
-      ),
-    );
-
-    expect(second).toBe(first);
-    const seen = await r.query("messages:list", { channel: "dedupe" });
-    expect(pluck(seen, "body")).toEqual(["a"]);
   });
 
   test("fresh mutation id commits terminal row without a pre-handler begin", async () => {

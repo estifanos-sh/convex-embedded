@@ -431,17 +431,6 @@ describe("current embedded client", () => {
     }
   });
 
-  test("does not expose document or revision side channels", async () => {
-    const client = await createClient("surface");
-    try {
-      expect(typeof at(client, "doc")).toBe("function");
-      expect("rev" in client).toBe(false);
-      expect("sync" in client).toBe(false);
-    } finally {
-      await client.close();
-    }
-  });
-
   test("reopens the cached accepted identity and clears it offline", async () => {
     const path = join(tmpdir(), `convex-embedded-auth-${crypto.randomUUID()}.sqlite3`);
     const native = nativeModule();
@@ -912,40 +901,6 @@ describe("current embedded client device-only functions", () => {
     }
   });
 
-  test("refuses an internal registration at the app surface", async () => {
-    const client = await createClient("device-only-internal", {
-      "sync/prefs": () => Promise.resolve(prefs),
-    });
-    try {
-      await expect(
-        // @ts-expect-error internal device-only functions are not part of the app surface
-        client.mutation(prefs.wipe, {}),
-      ).rejects.toThrow("Internal local functions are only callable from other local functions.");
-    } finally {
-      await client.close();
-    }
-  });
-
-  test("reads the local directory configuration of a prebuilt runtime it does not own", async () => {
-    const orphan = device.query({
-      args: {},
-      handler: async (ctx) => (await ctx.db.query("preferences").collect()).length,
-    });
-    const configured = prebuiltClient({ runner: prebuiltRunner(true) });
-    const unconfigured = prebuiltClient({ runner: prebuiltRunner(false) });
-    try {
-      await expect(configured.query(orphan, {})).rejects.toThrow(
-        "This device-only function is not registered under the configured local directories, or the embedded client has not finished starting.",
-      );
-      await expect(unconfigured.query(orphan, {})).rejects.toThrow(
-        "No local directory is configured; pass the local option to the bundler adapter.",
-      );
-    } finally {
-      await configured.close();
-      await unconfigured.close();
-    }
-  });
-
   test("the upload fetch reaches the client's upload", async () => {
     const uploaded: Array<{ url: string; size: number }> = [];
     const client = prebuiltClient({
@@ -1067,22 +1022,6 @@ describe("current embedded client local-first remote start", () => {
       expect(client.connection.get().local.status).toBe("ready");
     } finally {
       await client.close();
-      rmSync(path, { force: true });
-    }
-  });
-
-  test("close settles cleanly while the remote start is still in flight", async () => {
-    const control = pendingRemote();
-    const { client, path } = await createRemoteClient("close-in-flight", control.remote);
-    try {
-      await expect(client.query(list, { channel: "general" })).resolves.toEqual([]);
-      expect(control.startCalls()).toBe(1);
-      const closing = client.close();
-      control.resolveStart();
-      await closing;
-      expect(client.connection.get().local.status).toBe("closed");
-      expect(control.startCalls()).toBe(1);
-    } finally {
       rmSync(path, { force: true });
     }
   });

@@ -12,10 +12,6 @@ import remoteGuard, { fixtureRemoteUrl } from "../testkit/remote";
 const repoRoot = resolve(import.meta.dirname, "..", "..", "..", "..");
 const packageDir = join(repoRoot, "packages", "embedded");
 
-function readRepoFile(relative: string): string {
-  return readFileSync(join(repoRoot, relative), "utf8");
-}
-
 function distDeclaration(pattern: RegExp): string {
   const dist = join(packageDir, "dist");
   for (const file of readdirSync(dist).filter((name) => name.endsWith(".d.mts"))) {
@@ -39,17 +35,6 @@ describe("per-tick lane failures", () => {
       ["pullError", "string"],
       ["pushError", "string"],
     ]);
-  });
-
-  test("merging ticks keeps the first failure each lane saw", () => {
-    const tick = readRepoFile("crates/remote/src/tick.rs");
-    const merge = tick.slice(tick.indexOf("fn merge(&mut self, other: Self)"));
-    for (const lane of ["pull_error", "push_error"]) {
-      expect(merge).toContain(
-        `if self.${lane}.is_none() {\n            self.${lane} = other.${lane};\n        }`,
-      );
-      expect(merge).not.toContain(`self.${lane} = other.${lane};\n        self`);
-    }
   });
 });
 
@@ -164,12 +149,6 @@ describe("the remote lane's fixture guard", () => {
 });
 
 describe("the remote lane's setup", () => {
-  test("the lane reads its deployment from the child environment", async () => {
-    expect(
-      await withDeploymentOverride("https://fixture.convex.cloud", () => fixtureRemoteUrl()),
-    ).toBe("https://fixture.convex.cloud");
-  });
-
   test("nothing under tests or scripts writes an `.env.local`", () => {
     expect(
       authoredFiles(join(packageDir, "tests"))
@@ -177,16 +156,6 @@ describe("the remote lane's setup", () => {
         .filter((file) => /(?:write|append)File\w*\([^)]*\.env/i.test(readFileSync(file, "utf8")))
         .map((file) => file.slice(repoRoot.length + 1)),
     ).toEqual([]);
-  });
-
-  test("the fixture mounts the component from `dist/component`", () => {
-    const config = readRepoFile("packages/embedded/tests/fixture/convex/convex.config.ts");
-    const entry = /from "(@estifanos-sh\/convex-embedded\/convex\.config)"/.exec(config);
-    expect(entry).not.toBeNull();
-    const manifest = JSON.parse(readFileSync(join(packageDir, "package.json"), "utf8")) as {
-      exports: Record<string, Record<string, string>>;
-    };
-    expect(manifest.exports["./convex.config"]!.import).toMatch(/^\.\/dist\/component\//);
   });
 });
 

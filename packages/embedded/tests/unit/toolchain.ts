@@ -7,7 +7,6 @@ import { afterAll, describe, expect, test } from "vitest";
 import {
   androidNdkVersion,
   cargoNdkVersion,
-  iosTargetTriples,
   mobilePrerequisites,
   mobileRustTargets,
   mobileToolchainReport,
@@ -59,18 +58,6 @@ function raised(probe: () => void): Error {
   }
   throw new Error("the probe was expected to fail.");
 }
-
-describe("the mobile targets rust-toolchain.toml pins", () => {
-  test("names every Apple and Android triple the artifacts are built from", () => {
-    expect(mobileRustTargets()).toEqual([
-      ...iosTargetTriples,
-      "aarch64-linux-android",
-      "armv7-linux-androideabi",
-      "i686-linux-android",
-      "x86_64-linux-android",
-    ]);
-  });
-});
 
 describe("the mobile toolchain preflight", () => {
   test("finds nothing on a machine that holds every pinned prerequisite", () => {

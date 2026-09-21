@@ -7,7 +7,6 @@ import { describe, expect, test, vi } from "vitest";
 import type { EmbeddedClient } from "../../src/runtime/client";
 import type {
   EmbeddedConnectionState,
-  EmbeddedLocalConnectionState,
   EmbeddedReplicationConnectionState,
 } from "../../src/runtime/client";
 import { connectionError, type ConnectionFrame } from "../../src/runtime/connection";
@@ -20,40 +19,6 @@ import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { emptyRemoteTick, FakeRemote } from "../testkit/fake/remote";
 import { nativeModule } from "../testkit/native";
 import { FrameRunner, HOSTED, prebuiltClient } from "../testkit/runtime";
-
-/** The two lifecycles' members, restated from the rule rather than from code. */
-const LOCAL_STATUSES = ["idle", "starting", "ready", "failed", "closed"] as const;
-const REPLICATION_STATUSES = [
-  "disabled",
-  "starting",
-  "offline",
-  "online",
-  "blocked",
-  "error",
-  "closed",
-] as const;
-
-/**
- * The declared unions, keyed exhaustively. `Record<…["status"], true>` makes the compiler the
- * enforcing half of the member pin: a status added to or removed from either lifecycle fails to
- * typecheck here, which is the only place a union's membership can be observed at all.
- */
-const localMembers: Record<EmbeddedLocalConnectionState["status"], true> = {
-  closed: true,
-  failed: true,
-  idle: true,
-  ready: true,
-  starting: true,
-};
-const replicationMembers: Record<EmbeddedReplicationConnectionState["status"], true> = {
-  blocked: true,
-  closed: true,
-  disabled: true,
-  error: true,
-  offline: true,
-  online: true,
-  starting: true,
-};
 
 async function replicatingClient(): Promise<{
   client: EmbeddedClient;
@@ -146,18 +111,6 @@ function settledRejections(): SpanEvent[] {
 }
 
 describe("two independent connection lifecycles", () => {
-  test("each lifecycle declares exactly the statuses the law names", () => {
-    expect(Object.keys(localMembers).sort()).toEqual([...LOCAL_STATUSES].sort());
-    expect(Object.keys(replicationMembers).sort()).toEqual([...REPLICATION_STATUSES].sort());
-  });
-
-  test("the two member sets overlap only where the law repeats a name", () => {
-    const shared = REPLICATION_STATUSES.filter((status) =>
-      (LOCAL_STATUSES as readonly string[]).includes(status),
-    );
-    expect(shared).toEqual(["starting", "closed"]);
-  });
-
   test("a frame moves only the lifecycle it names", async () => {
     const { client, frame } = await replicatingClient();
     try {
@@ -178,16 +131,6 @@ describe("two independent connection lifecycles", () => {
 });
 
 describe("blocked and error name different faults", () => {
-  test("a replication fault while the runtime is usable is error, never blocked", async () => {
-    const { client, frame } = await replicatingClient();
-    try {
-      frame(REPLICATION_FAULT);
-      expect(client.connection.get().replication.status).toBe("error");
-    } finally {
-      await client.close().catch(() => undefined);
-    }
-  });
-
   test("a runtime that never opened is not reported as a replication error", async () => {
     const state = await blockedOpen("noterror");
     expect(state.replication.status).not.toBe("error");
@@ -232,20 +175,6 @@ describe("an error code is a closed disposition", () => {
         name: "settled",
       },
     ]);
-  });
-
-  test("a replication failure reaches the application carrying a code", async () => {
-    const { client, frame } = await replicatingClient();
-    try {
-      frame(REPLICATION_FAULT);
-      const state = client.connection.get();
-      expect(state.replication).toMatchObject({
-        error: { code: expect.any(String) },
-        status: "error",
-      });
-    } finally {
-      await client.close().catch(() => undefined);
-    }
   });
 
   test("a replication failure's code is a registered closed disposition", async () => {

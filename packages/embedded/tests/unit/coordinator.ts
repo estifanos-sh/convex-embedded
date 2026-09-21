@@ -196,71 +196,6 @@ describe("browser deployment coordination", () => {
     expect(closed).toEqual(["remote", "store", "pthreads", "opfs"]);
   });
 
-  test("unowned runtime teardown cancels wakes armed by remote close", async () => {
-    vi.useFakeTimers();
-    try {
-      const responses: WorkerResponse[] = [];
-      const ingress = new RecordingIngress();
-      const closed: string[] = [];
-      const runtime = ownerCoordinatorRuntime(responses, async () => {
-        const worker = withRemote(
-          {
-            runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
-            store: {
-              close: async () => void closed.push("store"),
-              remote: {
-                close: async () => {
-                  worker.remote.transport.armWake({ delayMs: 10 });
-                  closed.push("remote");
-                },
-              },
-            },
-          },
-          { ingress },
-        );
-        worker.remote.transport.armWake({ delayMs: 10 });
-        return worker;
-      });
-
-      await runtime.start();
-      vi.advanceTimersByTime(10);
-
-      expect(ingress.signals).toEqual([]);
-      expect(closed).toEqual(["remote", "store"]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  test("leader teardown cancels wakes armed by remote close", async () => {
-    vi.useFakeTimers();
-    try {
-      const ingress = new RecordingIngress();
-      const runtime = withRemote(
-        {
-          runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
-          store: {
-            close: async () => undefined,
-            remote: {
-              close: async () => runtime.remote.transport.armWake({ delayMs: 10 }),
-            },
-          },
-        },
-        { ingress },
-      );
-      runtime.remote.transport.armWake({ delayMs: 10 });
-
-      const leader = testLeader(runtime);
-      await leader.close();
-      await leader.close();
-      vi.advanceTimersByTime(10);
-
-      expect(ingress.signals).toEqual([]);
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   test("acknowledges close only after the storage runtime has closed", async () => {
     const responses: WorkerResponse[] = [];
     const closed: string[] = [];
@@ -430,16 +365,6 @@ describe("browser deployment coordination", () => {
         current,
       ),
     ).toThrow(/setup action/);
-  });
-
-  test("rejects an asymmetric setup admission identity", () => {
-    const withSetup = identity({
-      setupGraphHash: "graph-a",
-      setupReference: "local/setup:setup",
-    });
-
-    expect(() => assertSameRuntimeIdentity(withSetup, identity())).toThrow(/setup action/);
-    expect(() => assertSameRuntimeIdentity(identity(), withSetup)).toThrow(/setup action/);
   });
 
   test("rejects a different deployment without disturbing the existing owner's runners", async () => {

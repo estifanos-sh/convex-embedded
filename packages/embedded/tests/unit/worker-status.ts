@@ -6,40 +6,11 @@ import type { Worker } from "../../src/browser/runtime";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import type { RemoteTick } from "../../src/storage/types";
+import { emptyRemoteTick } from "../testkit/fake/remote";
 import { forged } from "../testkit/value";
 
 function remoteTick(overrides: Partial<RemoteTick>): RemoteTick {
-  return {
-    changedResults: [],
-    changedTables: [],
-    pullAttempted: 1,
-    pullChangesApplied: 0,
-    pullDiagnostics: 0,
-    pullSnapshots: 0,
-    pushAccepted: 0,
-    pushAttempted: 0,
-    pushConflicts: 0,
-    pushFailed: 0,
-    pushRebases: 0,
-    pushed: 0,
-    received: 0,
-    reconnected: false,
-    retainedRevisions: [],
-    rowsApplied: 0,
-    sent: 0,
-    settlements: [],
-    storeJobs: 0,
-    storeWaitMs: 0,
-    turnMs: 0,
-    pushHostedMsMax: 0,
-    receiveMs: 0,
-    settleMs: 0,
-    dispatchMs: 0,
-    planMs: 0,
-    pageWriteMs: 0,
-    hostedWaitMs: 0,
-    ...overrides,
-  };
+  return { ...emptyRemoteTick(), pullAttempted: 1, ...overrides };
 }
 
 function offlineWorker(

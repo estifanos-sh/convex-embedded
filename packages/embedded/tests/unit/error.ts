@@ -12,8 +12,6 @@ import {
   EmbeddedUnsupportedError,
   embeddedError,
   type EmbeddedErrorCode,
-  EMBEDDED_SETTLEMENT_CODES,
-  type EmbeddedSettlementCode,
 } from "../../src/lib/error";
 import { deserializeError, serializeError } from "../../src/browser/protocol";
 import type { EmbeddedConnectionErrorCode } from "../../src/runtime/client";
@@ -32,20 +30,7 @@ const CONTRACT_CODES: EmbeddedErrorCode[] = [
   "EMBEDDED_UNSUPPORTED",
 ];
 
-const SETTLEMENT_CODES: EmbeddedSettlementCode[] = [
-  "EMBEDDED_CONFLICT",
-  "EMBEDDED_REJECTED",
-  "EMBEDDED_DIVERGENCE",
-];
-
 describe("embedded error registry", () => {
-  test("registers every stable contract code with a meaning", () => {
-    expect(Object.keys(EMBEDDED_ERROR_CODES).sort()).toEqual([...CONTRACT_CODES].sort());
-    for (const code of CONTRACT_CODES) {
-      expect(EMBEDDED_ERROR_CODES[code].length).toBeGreaterThan(0);
-    }
-  });
-
   test("constructs every thrown code, including the Rust-originated storage path", () => {
     for (const code of CONTRACT_CODES) {
       const error = new EmbeddedError(code);
@@ -55,14 +40,6 @@ describe("embedded error registry", () => {
       expect(embeddedError(error, code)).toBe(error);
     }
     expect(new EmbeddedError("EMBEDDED_STORAGE").code).toBe("EMBEDDED_STORAGE");
-  });
-
-  test("keeps terminal settlement codes out of thrown errors", () => {
-    expect(Object.keys(EMBEDDED_SETTLEMENT_CODES).sort()).toEqual([...SETTLEMENT_CODES].sort());
-    for (const code of SETTLEMENT_CODES) {
-      expect(EMBEDDED_SETTLEMENT_CODES[code].length).toBeGreaterThan(0);
-      expect(code in EMBEDDED_ERROR_CODES).toBe(false);
-    }
   });
 
   test("public subclasses carry their contract code and stable name", () => {

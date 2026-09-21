@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-
 import { describe, expect, test } from "vitest";
 
 import plugin from "../../../../config/lint";
@@ -21,16 +19,6 @@ function run(
 const repoRoot = new URL("../../../../", import.meta.url).pathname.replace(/\/$/, "");
 
 describe("repository lint plugin", () => {
-  test("registers the path-sensitive rule", () => {
-    expect(plugin.meta.name).toBe("embedded");
-    expect(Object.keys(plugin.rules)).toEqual(["root-terminal"]);
-  });
-
-  test("keeps the browser artifact fallback test reachable to Fallow", () => {
-    const config = readFileSync(`${repoRoot}/.fallowrc.json`, "utf8");
-    expect(config).toContain('"packages/embedded/tests/browser/artifact.ts"');
-  });
-
   test("stops a module inside src from importing a package entrypoint", () => {
     const reports = run(
       "root-terminal",

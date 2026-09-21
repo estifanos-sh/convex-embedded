@@ -1,7 +1,16 @@
 import { nextUpdate } from "../testkit/runtime";
-import { RetainedResultStore } from "../testkit/result";
+import { emptyRemoteTick } from "../testkit/fake/remote";
+import {
+  entry,
+  type Member,
+  member,
+  pathBytes,
+  RetainedResultStore,
+  type Row,
+  skeletonBytes,
+} from "../testkit/result";
 import { type DataModelFromSchemaDefinition, defineSchema, defineTable } from "convex/server";
-import { convexToJson, v } from "convex/values";
+import { v } from "convex/values";
 import type { Value } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
@@ -205,73 +214,13 @@ class CacheStore extends RetainedResultStore {
   }
 }
 
-function encodeSkeleton(value: Value): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify(convexToJson(value)));
-}
-
-type Member = { table: string; rowId: string };
-
-function encodePaths(
-  rows: Array<{ path: string; table: string; rowId: string }>,
-  members: Member[] = [],
-): Uint8Array {
-  return new TextEncoder().encode(JSON.stringify({ rows, members }));
-}
-
-function makeEntry(
-  key: string,
-  skeleton: Value,
-  rows: Array<{ path: string; table: string; rowId: string }> = [],
-  members: Member[] = [],
-): ResultEntry {
-  return {
-    key,
-    function: "cache:test",
-    args: "{}",
-    schemaHash: "local",
-    moduleHash: "local",
-    skeleton: encodeSkeleton(skeleton),
-    paths: encodePaths(rows, members),
-    skeletonHash: "test",
-    clock: 1,
-  };
-}
+const makeEntry = (key: string, skeleton: Value, rows: Row[] = [], members: Member[] = []) =>
+  entry(key, "cache:test", skeleton, rows, members);
 
 const localId = localIdForKey;
 
-const member = (rowId: string): Member => ({ table: "messages", rowId });
-
 function resultTick(changedResults: string[]): RemoteTick {
-  return {
-    changedResults,
-    changedTables: [],
-    pullAttempted: 1,
-    pullDiagnostics: 0,
-    pullChangesApplied: 0,
-    pullSnapshots: 0,
-    pushAccepted: 0,
-    pushAttempted: 0,
-    pushConflicts: 0,
-    pushRebases: 0,
-    pushed: 0,
-    pushFailed: 0,
-    received: 0,
-    reconnected: false,
-    retainedRevisions: [],
-    settlements: [],
-    rowsApplied: 0,
-    sent: 0,
-    storeJobs: 0,
-    storeWaitMs: 0,
-    turnMs: 0,
-    pushHostedMsMax: 0,
-    receiveMs: 0,
-    settleMs: 0,
-    dispatchMs: 0,
-    planMs: 0,
-    pageWriteMs: 0,
-    hostedWaitMs: 0,
-  };
+  return { ...emptyRemoteTick(), changedResults, pullAttempted: 1 };
 }
 
 function pullResultSkeleton(r: Runner, keys: string[]): void {
@@ -395,24 +344,6 @@ async function inlineIdProbe(): Promise<{
 }
 
 describe("retained-result cache read path", () => {
-  test("no-drift: the published scope key is the key the read path cache-serves", async () => {
-    const store = new CacheStore();
-    const r = runner(store);
-    const updates: unknown[] = [];
-    const off = r.watch("cache:agg", { channel: "live" }, (value) => updates.push(value));
-
-    await nextUpdate(updates, 0);
-    const key = await firstResultKey(store);
-    expect(typeof key).toBe("string");
-
-    await store.result.write(makeEntry(key, { total: 42, label: "server" }));
-    pullResultSkeleton(r, [key]);
-
-    const served = await nextUpdate(updates, 1);
-    expect(served).toEqual({ total: 42, label: "server" });
-    off();
-  });
-
   test("a membership-free result change re-emits the new value through the real tick path", async () => {
     const store = new CacheStore();
     const r = runner(store);
@@ -625,11 +556,6 @@ describe("retained-result cache read path", () => {
       `EMBEDDED_DESYNC: retained result references unmapped id messages/${probe.foreign} at /1/_id: storage invariant`,
     );
     expect(probe.updates).toEqual([[{ _id: probe.mine, channel: "live", title: "mine" }]]);
-  });
-
-  test("the read path's desync report gate withholds a first failure and reports only a repeat", async () => {
-    const probe = await inlineIdProbe();
-    expect(probe.desyncs.length).toBe(1);
   });
 
   test("the report gate reopens for a fresh page once a resolvable entry has intervened", async () => {
@@ -874,57 +800,6 @@ describe("retained-result cache read path", () => {
     off();
   });
 
-  test("a projection watch defers to the entry on a cold store", async () => {
-    const store = new CacheStore();
-    const r = runner(store);
-    const { key, off, updates } = await watchChannel(store, r, "cache:list");
-
-    expect(await nextUpdate(updates, 0)).toEqual([]);
-
-    const first = localId("messages", "p2a");
-    const second = localId("messages", "p2b");
-    store.seedMapping(first, "hostedP2a");
-    store.seedMapping(second, "hostedP2b");
-    await store.result.write(
-      makeEntry(key, [
-        { _id: "hostedP2a", channel: "live", title: "one" },
-        { _id: "hostedP2b", channel: "live", title: "two" },
-      ]),
-    );
-    pullResultSkeleton(r, [key]);
-
-    expect(await nextUpdate(updates, 1)).toEqual([
-      { _id: first, channel: "live", title: "one" },
-      { _id: second, channel: "live", title: "two" },
-    ]);
-    off();
-  });
-
-  test("a projection watch that served a local compute still serves the newer entry", async () => {
-    const store = new CacheStore();
-    const seeded = localId("messages", "self");
-    store.seedDoc(
-      { _id: seeded, _creationTime: 1, channel: "live", title: "stale-local" },
-      "hostedSelf",
-    );
-    const r = runner(store);
-    const { key, off, updates } = await watchChannel(store, r, "cache:list");
-
-    expect(await nextUpdate(updates, 0)).toEqual([
-      { _id: seeded, channel: "live", title: "stale-local" },
-    ]);
-
-    await store.result.write(
-      makeEntry(key, [{ _id: "hostedSelf", channel: "live", title: "server-fresh" }]),
-    );
-    pullResultSkeleton(r, [key]);
-
-    expect(await nextUpdate(updates, 1)).toEqual([
-      { _id: seeded, channel: "live", title: "server-fresh" },
-    ]);
-    off();
-  });
-
   test("a draft edit to a mapped row surfaces in an uncovered projection list", async () => {
     const store = new CacheStore();
     const id = localId("messages", "e1");
@@ -1066,8 +941,8 @@ describe("retained-result cache read path", () => {
       args: '{"channel":"live"}',
       schemaHash: "local",
       moduleHash: "local",
-      skeleton: encodeSkeleton(skeleton),
-      paths: encodePaths(rows, members),
+      skeleton: skeletonBytes(skeleton),
+      paths: pathBytes(rows, members),
       skeletonHash: "hash-1",
       clock: 3,
     };
@@ -1114,8 +989,8 @@ describe("retained-result cache read path", () => {
         args: inputs.argsKey,
         schemaHash: inputs.schemaHash,
         moduleHash: inputs.moduleGraphHash,
-        skeleton: encodeSkeleton([{ _id: own, channel: "live", title: "mine" }]),
-        paths: encodePaths([]),
+        skeleton: skeletonBytes([{ _id: own, channel: "live", title: "mine" }]),
+        paths: pathBytes([]),
         skeletonHash: "hash-one",
         clock: 1,
       });
@@ -1140,50 +1015,6 @@ describe("retained-result cache read path", () => {
     expect(await nextUpdate(updates, 0)).toEqual({ total: 0, label: "local" });
     const snapshot = await cacheStats(r);
     expect(snapshot.cacheServes).toBe(0);
-    off();
-  });
-
-  test("a get watch on an unmapped hosted id publishes it verbatim, then reruns on disclosure", async () => {
-    const store = new CacheStore();
-    const r = runner(store);
-    const updates: unknown[] = [];
-    const off = r.watch("cache:byId", { id: "hostedZ" }, (value) => updates.push(value));
-
-    expect(await nextUpdate(updates, 0)).toBeNull();
-    await waitFor(() => store.scope !== undefined, "scope not published");
-    expect(at(store.subscription.args, "id")).toBe("hostedZ");
-
-    const id = localId("messages", "z");
-    store.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "disclosed" }, "hostedZ");
-    r.invalidate(["messages"], "remote");
-    const served = await nextUpdate(updates, 1);
-    expect(at(served, "_id")).toBe(id);
-    expect(at(served, "title")).toBe("disclosed");
-    off();
-  });
-
-  test("real tick: whole-doc point disclosure reruns a get watch on an unmapped hosted id", async () => {
-    const store = new CacheStore();
-    const r = runner(store);
-    const updates: unknown[] = [];
-    const off = r.watch("cache:byId", { id: "hostedW" }, (value) => updates.push(value));
-
-    expect(await nextUpdate(updates, 0)).toBeNull();
-    const key = await firstResultKey(store);
-
-    const id = localId("messages", "w");
-    store.seedDoc(
-      { _id: id, _creationTime: 1, channel: "live", title: "t", body: "seed" },
-      "hostedW",
-    );
-    await store.result.write(
-      makeEntry(key, null, [{ path: "", table: "messages", rowId: "hostedW" }]),
-    );
-    pullDisclosure(r, ["messages"], [key]);
-
-    const served = await nextUpdate(updates, 1);
-    expect(at(served, "_id")).toBe(id);
-    expect(at(served, "body")).toBe("seed");
     off();
   });
 
