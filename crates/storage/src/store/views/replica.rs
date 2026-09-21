@@ -1,5 +1,6 @@
 use super::scoped;
 use super::Scope;
+#[cfg(any(test, feature = "testkit"))]
 use crate::sql;
 use crate::store::{StorageError, Txn};
 

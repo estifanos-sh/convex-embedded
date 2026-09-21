@@ -117,28 +117,6 @@ impl GroupTokenValue {
     }
 }
 
-/// The identity an identity token names, held under its brand.
-#[derive(Clone, Copy, Debug)]
-pub enum TokenIdentity<'a> {
-    Operation(&'a OperationId),
-    Container(&'a ContainerId),
-    Element(&'a crate::ElementId),
-    Node(&'a NodeId),
-    Position(&'a PositionId),
-}
-
-impl<'a> TokenIdentity<'a> {
-    const fn operation(self) -> &'a OperationId {
-        match self {
-            Self::Operation(operation) => operation,
-            Self::Container(container) => container.operation(),
-            Self::Element(element) => element.operation(),
-            Self::Node(node) => node.operation(),
-            Self::Position(position) => position.operation(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdentityTokenValue {
     pub kind: IdentityKind,
@@ -153,13 +131,13 @@ impl IdentityTokenValue {
         field_lineage_key: [u8; 32],
         epoch: u64,
         kind: IdentityKind,
-        identity: TokenIdentity<'_>,
+        operation: &OperationId,
     ) -> Self {
         Self {
             kind,
             field_lineage_key,
             epoch,
-            raw_identity: *identity.operation().as_bytes(),
+            raw_identity: *operation.as_bytes(),
         }
     }
 
@@ -494,7 +472,6 @@ impl PositionTokenValue {
         epoch: u64,
         container: &PositionContainer,
         kind: PositionKind,
-        parent: Option<[u8; 25]>,
     ) -> Result<(), String> {
         if &self.field_lineage_key != lineage_key {
             return Err("position lineage differs".to_owned());
@@ -507,9 +484,6 @@ impl PositionTokenValue {
         }
         if self.kind != kind {
             return Err("position kind differs".to_owned());
-        }
-        if self.parent != parent {
-            return Err("position tree parent differs".to_owned());
         }
         Ok(())
     }

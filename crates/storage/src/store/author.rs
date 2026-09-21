@@ -372,14 +372,13 @@ impl Txn<'_> {
         field: MergeAuthorField,
     ) -> Result<MergeGroupDraft, StorageError> {
         let reservation = self.merge_writer_reserve_field(&field.at(), field.kind)?;
-        self.merge_field_author_open_reserved(field, &reservation, true)
+        self.merge_field_author_open_reserved(field, &reservation)
     }
 
     pub(super) fn merge_field_author_open_reserved(
         &self,
         field: MergeAuthorField,
         reservation: &MergeWriterReservation,
-        retain_capsule: bool,
     ) -> Result<MergeGroupDraft, StorageError> {
         let manifest = self.merge_manifest_read(&field.at())?.ok_or_else(|| {
             StorageError::Unsatisfiable("merge group reservation has no manifest".to_owned())
@@ -393,21 +392,14 @@ impl Txn<'_> {
         let reservation_epoch = u64::try_from(reservation.epoch).map_err(|_| {
             StorageError::Unsatisfiable("CRDT manifest epoch is invalid".to_owned())
         })?;
-        // The execution path reads the cached field in place: a capsule needs the field rendered
-        // whole, an execution only what the plan touches, container by container.
-        let (view, epoch, (context_root, context)) =
+        let (source, epoch, (context_root, context)) =
             self.merge_field_current_read(&manifest, |doc| {
-                let view = if retain_capsule {
-                    merge::AuthorView::decode(
-                        field.kind.root(),
-                        &doc.author_observation(field.kind)?,
-                    )
-                    .map_err(StorageError::from)?
-                } else {
-                    merge::AuthorView::new(field.kind.root(), doc.author_source())
-                };
                 let epoch = doc.authoring_epoch(reservation_epoch)?;
-                Ok((view, epoch, doc.author_context(field.kind, epoch)?))
+                Ok((
+                    doc.author_source(),
+                    epoch,
+                    doc.author_context(field.kind, epoch)?,
+                ))
             })?;
         let actor = crate::field::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
             StorageError::Unsatisfiable("CRDT writer reservation actor is invalid".to_owned())
@@ -420,7 +412,8 @@ impl Txn<'_> {
                 context_root,
                 context,
             },
-            view,
+            field.kind.root(),
+            source,
         )
         .map_err(StorageError::from)?;
         Ok(MergeGroupDraft {

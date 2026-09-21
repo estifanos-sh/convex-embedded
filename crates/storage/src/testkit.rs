@@ -539,7 +539,7 @@ pub fn merge_encoded_group(
     group_id: crate::MergeToken,
     update: Vec<u8>,
 ) -> crate::field::MergeEncodedGroup {
-    crate::field::MergeEncodedGroup::new(group_id, update)
+    crate::field::MergeEncodedGroup { group_id, update }
 }
 
 pub fn set_merge_actor_draws(draws: Vec<[u8; 16]>) {

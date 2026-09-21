@@ -620,7 +620,7 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
     .expect("publish text");
     let inserted = seed.text_insert(&text.id, None, "x").expect("insert text");
     let encoded = store.merge().author().encode(seed).expect("encode seed");
-    commit_update(&store, encoded.into_update(), "seed-text");
+    commit_update(&store, encoded.update, "seed-text");
 
     let mut retract = store
         .merge()
@@ -635,7 +635,7 @@ fn stateless_plan_preserves_retracted_anchors_and_rejects_unknown_foreign_or_sta
         .author()
         .encode(retract)
         .expect("encode scalar retraction");
-    commit_update(&store, encoded.into_update(), "retract-text");
+    commit_update(&store, encoded.update, "retract-text");
 
     let execution = execute(
         &store,
@@ -921,7 +921,7 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
         .expect("insert tree sibling");
     let seed = store.merge().author().encode(seed).expect("encode seed");
     let seed_group = seed.group_id.clone();
-    commit_update(&store, seed.into_update(), "retained-placement-seed");
+    commit_update(&store, seed.update, "retained-placement-seed");
 
     let mut retract = store
         .merge()
@@ -939,14 +939,14 @@ fn stateless_plan_keeps_retracted_and_hidden_sequence_tree_placements_traversabl
         .author()
         .encode(retract)
         .expect("encode retractions");
-    commit_update(&store, retract.into_update(), "retained-placement-retract");
+    commit_update(&store, retract.update, "retained-placement-retract");
 
     let hidden = store
         .merge()
         .visibility()
         .encode(request(MergeFieldKind::Doc), &seed_group, false)
         .expect("hide seed group");
-    commit_update(&store, hidden.into_update(), "retained-placement-hide");
+    commit_update(&store, hidden.update, "retained-placement-hide");
 
     let sequence_execution = execute(
         &store,

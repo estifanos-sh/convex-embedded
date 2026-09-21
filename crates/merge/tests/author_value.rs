@@ -1,5 +1,8 @@
+#[path = "support/author.rs"]
+mod author;
+
 use merge::protocol::{CanonicalValue, ObjectEntry};
-use merge::{Author, AuthorView, GroupHeader};
+use merge::{Author, GroupHeader};
 
 fn author() -> Author {
     Author::new(
@@ -10,11 +13,8 @@ fn author() -> Author {
             context_root: merge::engine::empty_context_root(7),
             context: Vec::new(),
         },
-        AuthorView::decode(
-            merge::protocol::ContainerKind::Map,
-            &serde_json::json!({"": {"kind": "map", "entries": {}}}),
-        )
-        .expect("root view"),
+        merge::protocol::ContainerKind::Map,
+        std::sync::Arc::new(author::Observed::default()),
     )
     .expect("author")
 }

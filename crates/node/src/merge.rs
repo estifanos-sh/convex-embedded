@@ -452,12 +452,10 @@ impl JsMergeAuthorExecution {
 
 impl JsMergeVisibilityGroup {
     pub(crate) fn encode(group: MergeVisibilityGroup) -> Self {
-        let group_id = group.group_id.clone();
-        let operation_id = group.operation_id.clone();
         JsMergeVisibilityGroup {
-            group_id: JsMergeToken::encode(group_id),
-            operation_id: JsMergeToken::encode(operation_id),
-            update: group.into_update().into(),
+            group_id: JsMergeToken::encode(group.group_id),
+            operation_id: JsMergeToken::encode(group.operation_id),
+            update: group.update.into(),
         }
     }
 }

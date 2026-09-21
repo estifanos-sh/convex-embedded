@@ -4,10 +4,9 @@ use merge::checkpoint::CausalScope;
 use merge::protocol::{CanonicalValue, ContainerKind, ObjectEntry, TextMarkAffinity};
 use merge::token::{
     GroupTokenValue, IdentityKind, IdentityTokenValue, PositionAffinity, PositionContainer,
-    PositionKind, PositionTokenValue, TokenIdentity,
+    PositionKind, PositionTokenValue,
 };
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 
 use crate::store::MergeGroupDraft;
 use crate::{MergeFieldKind, StorageError};
@@ -17,6 +16,57 @@ use crate::{MergeFieldKind, StorageError};
 pub struct MergeToken {
     pub bytes: Vec<u8>,
     pub key: String,
+}
+
+impl MergeToken {
+    /// The identity of `kind` this token names at `scope`.
+    pub(crate) fn identity(
+        &self,
+        scope: CausalScope,
+        kind: IdentityKind,
+    ) -> Result<IdentityTokenValue, String> {
+        if IdentityTokenValue::key(&self.bytes) != self.key {
+            return Err("forged identity token".to_owned());
+        }
+        let value = IdentityTokenValue::decode(&self.bytes)?;
+        if value.field_lineage_key != scope.lineage_key {
+            return Err("scopeMismatch".to_owned());
+        }
+        if value.epoch != scope.epoch {
+            return Err("staleEpoch".to_owned());
+        }
+        if value.kind != kind {
+            return Err("wrongIdentityKind".to_owned());
+        }
+        Ok(value)
+    }
+
+    /// The position this token names, captured in `container` at `scope`.
+    pub(crate) fn position(
+        &self,
+        scope: CausalScope,
+        container: &PositionContainer,
+        kind: PositionKind,
+    ) -> Result<PositionTokenValue, String> {
+        if PositionTokenValue::key(&self.bytes) != self.key {
+            return Err("forged position token".to_owned());
+        }
+        let value = PositionTokenValue::decode(&self.bytes)?;
+        value.verify(&scope.lineage_key, scope.epoch, container, kind)?;
+        Ok(value)
+    }
+
+    /// The container a position is captured in: the root, or the dynamic container `token` names.
+    pub(crate) fn position_container(
+        scope: CausalScope,
+        token: Option<&Self>,
+    ) -> Result<PositionContainer, String> {
+        token.map_or(Ok(PositionContainer::Root), |token| {
+            token
+                .identity(scope, IdentityKind::Container)
+                .map(|value| PositionContainer::Dynamic(value.raw_identity))
+        })
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -39,75 +89,6 @@ pub enum MergeAuthorValue {
     Container { id: MergeToken, kind: ContainerKind },
     Array(Vec<Self>),
     Object(Vec<(String, Self)>),
-}
-
-#[derive(Deserialize)]
-#[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
-enum MergeAuthorValueWire {
-    Null,
-    Boolean {
-        value: bool,
-    },
-    String {
-        value: String,
-    },
-    Integer {
-        value: String,
-    },
-    Float {
-        bits: String,
-    },
-    Bytes {
-        base64: String,
-    },
-    Container {
-        id: MergeToken,
-        kind: ContainerKind,
-    },
-    Array {
-        items: Vec<Self>,
-    },
-    Object {
-        entries: Vec<MergeAuthorObjectEntryWire>,
-    },
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct MergeAuthorObjectEntryWire {
-    key: String,
-    value: MergeAuthorValueWire,
-}
-
-impl MergeAuthorValue {
-    pub fn from_json(json: &str) -> Result<Self, StorageError> {
-        serde_json::from_str::<MergeAuthorValueWire>(json)
-            .map(Self::from)
-            .map_err(|error| author_error(format!("invalid author value: {error}")))
-    }
-}
-
-impl From<MergeAuthorValueWire> for MergeAuthorValue {
-    fn from(value: MergeAuthorValueWire) -> Self {
-        match value {
-            MergeAuthorValueWire::Null => Self::Null,
-            MergeAuthorValueWire::Boolean { value } => Self::Boolean(value),
-            MergeAuthorValueWire::String { value } => Self::String(value),
-            MergeAuthorValueWire::Integer { value } => Self::Integer(value),
-            MergeAuthorValueWire::Float { bits } => Self::Float(bits),
-            MergeAuthorValueWire::Bytes { base64 } => Self::Bytes(base64),
-            MergeAuthorValueWire::Container { id, kind } => Self::Container { id, kind },
-            MergeAuthorValueWire::Array { items } => {
-                Self::Array(items.into_iter().map(Self::from).collect())
-            }
-            MergeAuthorValueWire::Object { entries } => Self::Object(
-                entries
-                    .into_iter()
-                    .map(|entry| (entry.key, Self::from(entry.value)))
-                    .collect(),
-            ),
-        }
-    }
 }
 
 const AUTHOR_PLAN_MAX_BYTES: usize = 262_144;
@@ -374,8 +355,7 @@ enum MergeAuthorSlot {
     Container(MergeCreatedContainer),
     Operation(MergeToken),
     Text(MergeTextInsertion),
-    Sequence(MergeSequenceInsertion),
-    Tree(MergeTreeInsertion),
+    Placement(MergePlacement),
 }
 
 pub struct MergeAuthorExecution {
@@ -391,38 +371,21 @@ pub struct MergeScalarSelector {
     pub scalar_offset: u16,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct MergeCreatedContainer {
     pub id: MergeToken,
     pub operation_id: MergeToken,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MergeTreeInsertion {
+/// An element or node placed by this group: its identity, the operation, and the placement.
+#[derive(Clone, Debug)]
+pub struct MergePlacement {
     pub id: MergeToken,
     pub operation_id: MergeToken,
     pub position_id: MergeToken,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MergeSequenceInsertion {
-    pub id: MergeToken,
-    pub operation_id: MergeToken,
-    pub position_id: MergeToken,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MergePositionWrite {
-    pub id: MergeToken,
-    pub operation_id: MergeToken,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Debug)]
 pub struct MergeTextInsertion {
     pub operation_id: MergeToken,
     pub scalars: Vec<MergeScalarSelector>,
@@ -432,110 +395,26 @@ pub struct MergeFieldDraft {
     pub(crate) scope: CausalScope,
     pub(crate) inner: MergeGroupDraft,
     positions: HashMap<Vec<u8>, merge::GroupPosition>,
-    capsule: Vec<u8>,
 }
 
 pub struct MergeEncodedGroup {
     pub group_id: MergeToken,
-    update: Vec<u8>,
+    pub update: Vec<u8>,
 }
 
 pub struct MergeVisibilityGroup {
     pub group_id: MergeToken,
     pub operation_id: MergeToken,
-    update: Vec<u8>,
-}
-
-impl MergeVisibilityGroup {
-    pub(crate) fn new(group_id: MergeToken, operation_id: MergeToken, update: Vec<u8>) -> Self {
-        Self {
-            group_id,
-            operation_id,
-            update,
-        }
-    }
-
-    #[must_use]
-    pub fn into_update(self) -> Vec<u8> {
-        self.update
-    }
-
-    #[cfg(feature = "testkit")]
-    #[must_use]
-    pub fn update_for_testkit(&self) -> &[u8] {
-        &self.update
-    }
-}
-
-impl MergeEncodedGroup {
-    #[doc(hidden)]
-    #[must_use]
-    pub fn new(group_id: MergeToken, update: Vec<u8>) -> Self {
-        Self { group_id, update }
-    }
-
-    pub(crate) fn into_parts(self) -> (MergeToken, Vec<u8>) {
-        (self.group_id, self.update)
-    }
-
-    #[doc(hidden)]
-    #[must_use]
-    pub fn into_update(self) -> Vec<u8> {
-        self.update
-    }
-
-    #[cfg(feature = "testkit")]
-    #[must_use]
-    pub fn update_for_testkit(&self) -> &[u8] {
-        &self.update
-    }
+    pub update: Vec<u8>,
 }
 
 impl MergeFieldDraft {
-    pub(crate) fn new(scope: CausalScope, inner: MergeGroupDraft) -> Result<Self, StorageError> {
-        let capsule = encode_field_author_capsule(scope, &inner.author.capsule()?)?;
-        Ok(Self {
-            scope,
-            inner,
-            positions: HashMap::new(),
-            capsule,
-        })
-    }
-
-    pub(crate) fn for_execution(scope: CausalScope, inner: MergeGroupDraft) -> Self {
+    pub(crate) fn new(scope: CausalScope, inner: MergeGroupDraft) -> Self {
         Self {
             scope,
             inner,
             positions: HashMap::new(),
-            capsule: Vec::new(),
         }
-    }
-
-    #[doc(hidden)]
-    #[must_use]
-    pub fn capsule(&self) -> Vec<u8> {
-        self.capsule.clone()
-    }
-
-    #[doc(hidden)]
-    pub fn from_capsule(bytes: &[u8]) -> Result<Self, StorageError> {
-        let (scope, author) = decode_field_author_capsule(bytes)?;
-        Ok(Self {
-            scope,
-            inner: MergeGroupDraft::from_capsule(author)?,
-            positions: HashMap::new(),
-            capsule: bytes.to_vec(),
-        })
-    }
-
-    #[doc(hidden)]
-    pub fn encode_capsule(self) -> Result<MergeEncodedGroup, StorageError> {
-        let scope = self.scope;
-        let authored = self.inner.encode_capsule()?;
-        Ok(MergeEncodedGroup::new(
-            group_token(scope, &authored.group_id)?,
-            authored.frame().to_vec(),
-        ))
     }
 
     pub(crate) fn into_parts(self) -> (CausalScope, MergeGroupDraft) {
@@ -548,8 +427,8 @@ impl MergeFieldDraft {
     ) -> Result<MergeCreatedContainer, StorageError> {
         let container = self.inner.author.container_create(kind)?;
         Ok(MergeCreatedContainer {
-            id: self.container_token(&container)?,
-            operation_id: self.container_operation_token(&container)?,
+            id: self.token(IdentityKind::Container, container.operation())?,
+            operation_id: self.token(IdentityKind::Operation, container.operation())?,
         })
     }
 
@@ -642,7 +521,7 @@ impl MergeFieldDraft {
         parent: Option<&MergeToken>,
         after: Option<&MergeToken>,
         value: MergeAuthorValue,
-    ) -> Result<MergeTreeInsertion, StorageError> {
+    ) -> Result<MergePlacement, StorageError> {
         let container = self.container_id(container)?;
         let parent = parent.map(|token| self.node_id(token)).transpose()?;
         let after = after.map(|token| self.node_id(token)).transpose()?;
@@ -653,11 +532,7 @@ impl MergeFieldDraft {
             after.as_ref(),
             value,
         )?;
-        Ok(MergeTreeInsertion {
-            id: self.node_token(&node)?,
-            operation_id: self.node_operation_token(&node)?,
-            position_id: self.node_position_token(&node)?,
-        })
+        self.placement(IdentityKind::Node, node.operation())
     }
 
     pub fn text_insert(
@@ -797,7 +672,7 @@ impl MergeFieldDraft {
         container: Option<&MergeToken>,
         position: &MergeToken,
         value: MergeAuthorValue,
-    ) -> Result<MergeTreeInsertion, StorageError> {
+    ) -> Result<MergePlacement, StorageError> {
         let position_container = self.position_container(container)?;
         let container = container
             .map(|token| self.container_id(token))
@@ -808,11 +683,7 @@ impl MergeFieldDraft {
             .inner
             .author
             .tree_insert_at(container.as_ref(), &position, value)?;
-        Ok(MergeTreeInsertion {
-            id: self.node_token(&node)?,
-            operation_id: self.node_operation_token(&node)?,
-            position_id: self.node_position_token(&node)?,
-        })
+        self.placement(IdentityKind::Node, node.operation())
     }
 
     pub fn sequence_insert_at(
@@ -820,7 +691,7 @@ impl MergeFieldDraft {
         container: Option<&MergeToken>,
         position: &MergeToken,
         value: MergeAuthorValue,
-    ) -> Result<MergeSequenceInsertion, StorageError> {
+    ) -> Result<MergePlacement, StorageError> {
         let position_container = self.position_container(container)?;
         let container = container
             .map(|token| self.container_id(token))
@@ -832,11 +703,7 @@ impl MergeFieldDraft {
             .inner
             .author
             .sequence_insert_at(container.as_ref(), &position, value)?;
-        Ok(MergeSequenceInsertion {
-            id: self.element_token(&element)?,
-            operation_id: self.element_operation_token(&element)?,
-            position_id: self.element_position_token(&element)?,
-        })
+        self.placement(IdentityKind::Element, element.operation())
     }
 
     pub fn sequence_move_at(
@@ -844,11 +711,12 @@ impl MergeFieldDraft {
         container: Option<&MergeToken>,
         element: &MergeToken,
         position: &MergeToken,
-    ) -> Result<MergePositionWrite, StorageError> {
+    ) -> Result<MergePlacement, StorageError> {
         let position_container = self.position_container(container)?;
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
+        let element_token = element.clone();
         let element = self.element_id(element)?;
         let position =
             self.group_position(position, &position_container, PositionKind::Sequence)?;
@@ -856,7 +724,7 @@ impl MergeFieldDraft {
             self.inner
                 .author
                 .sequence_move_at(container.as_ref(), &element, &position)?;
-        self.position_write(&operation)
+        self.moved(element_token, &operation)
     }
 
     pub fn sequence_retract(
@@ -936,18 +804,19 @@ impl MergeFieldDraft {
         container: Option<&MergeToken>,
         node: &MergeToken,
         position: &MergeToken,
-    ) -> Result<MergePositionWrite, StorageError> {
+    ) -> Result<MergePlacement, StorageError> {
         let position_container = self.position_container(container)?;
         let container = container
             .map(|token| self.container_id(token))
             .transpose()?;
+        let node_token = node.clone();
         let node = self.node_id(node)?;
         let position = self.group_position(position, &position_container, PositionKind::Tree)?;
         let operation = self
             .inner
             .author
             .tree_move_at(container.as_ref(), &node, &position)?;
-        self.position_write(&operation)
+        self.moved(node_token, &operation)
     }
 
     pub fn tree_retract(
@@ -1112,7 +981,7 @@ impl MergeFieldDraft {
                     &position,
                     Self::plan_value(slots, value)?,
                 )?;
-                Self::insert_slot(slots, slot, MergeAuthorSlot::Sequence(inserted))
+                Self::insert_slot(slots, slot, MergeAuthorSlot::Placement(inserted))
             }
             MergeAuthorCommand::SequenceMove {
                 slot,
@@ -1130,15 +999,7 @@ impl MergeFieldDraft {
                     PositionKind::Sequence,
                 )?;
                 let moved = self.sequence_move_at(target.as_ref(), &element, &position)?;
-                Self::insert_slot(
-                    slots,
-                    slot,
-                    MergeAuthorSlot::Sequence(MergeSequenceInsertion {
-                        id: element,
-                        operation_id: moved.operation_id,
-                        position_id: moved.id,
-                    }),
-                )
+                Self::insert_slot(slots, slot, MergeAuthorSlot::Placement(moved))
             }
             MergeAuthorCommand::SequenceRetract {
                 slot,
@@ -1174,7 +1035,7 @@ impl MergeFieldDraft {
                     &position,
                     Self::plan_value(slots, value)?,
                 )?;
-                Self::insert_slot(slots, slot, MergeAuthorSlot::Tree(inserted))
+                Self::insert_slot(slots, slot, MergeAuthorSlot::Placement(inserted))
             }
             MergeAuthorCommand::TreeMove {
                 slot,
@@ -1197,15 +1058,7 @@ impl MergeFieldDraft {
                     PositionKind::Tree,
                 )?;
                 let moved = self.tree_move_at(target.as_ref(), &node, &position)?;
-                Self::insert_slot(
-                    slots,
-                    slot,
-                    MergeAuthorSlot::Tree(MergeTreeInsertion {
-                        id: node,
-                        operation_id: moved.operation_id,
-                        position_id: moved.id,
-                    }),
-                )
+                Self::insert_slot(slots, slot, MergeAuthorSlot::Placement(moved))
             }
             MergeAuthorCommand::TreeRetract { slot, target, node } => {
                 let target = Self::target(slots, &target)?;
@@ -1353,8 +1206,8 @@ impl MergeFieldDraft {
                 if *output == Some(MergeAuthorSlotOutput::Node) =>
             {
                 match Self::slot(slots, *slot)? {
-                    MergeAuthorSlot::Tree(insertion) => Ok(insertion.id.clone()),
-                    _ => Err(author_error("slot is not a tree node")),
+                    MergeAuthorSlot::Placement(placed) => Ok(placed.id.clone()),
+                    _ => Err(author_error("slot is not a placement")),
                 }
             }
             _ => Err(author_error("reference is not a node")),
@@ -1371,8 +1224,8 @@ impl MergeFieldDraft {
                 if *output == Some(MergeAuthorSlotOutput::Element) =>
             {
                 match Self::slot(slots, *slot)? {
-                    MergeAuthorSlot::Sequence(insertion) => Ok(insertion.id.clone()),
-                    _ => Err(author_error("slot is not a sequence element")),
+                    MergeAuthorSlot::Placement(placed) => Ok(placed.id.clone()),
+                    _ => Err(author_error("slot is not a placement")),
                 }
             }
             MergeAuthorReference::ExternalScalar { .. } => {
@@ -1392,8 +1245,7 @@ impl MergeFieldDraft {
                 if *output == Some(MergeAuthorSlotOutput::Position) =>
             {
                 match Self::slot(slots, *slot)? {
-                    MergeAuthorSlot::Sequence(insertion) => Ok(insertion.position_id.clone()),
-                    MergeAuthorSlot::Tree(insertion) => Ok(insertion.position_id.clone()),
+                    MergeAuthorSlot::Placement(placed) => Ok(placed.position_id.clone()),
                     _ => Err(author_error("slot is not a placement")),
                 }
             }
@@ -1542,16 +1394,11 @@ impl MergeFieldDraft {
                         .ok_or_else(|| author_error("scalar projection offset is unknown"))?;
                     serde_json::to_value(scalar)
                 }
-                (MergeAuthorSlot::Sequence(value), MergeAuthorSlotOutput::Element) => {
-                    serde_json::to_value(&value.id)
-                }
-                (MergeAuthorSlot::Sequence(value), MergeAuthorSlotOutput::Position) => {
-                    serde_json::to_value(&value.position_id)
-                }
-                (MergeAuthorSlot::Tree(value), MergeAuthorSlotOutput::Node) => {
-                    serde_json::to_value(&value.id)
-                }
-                (MergeAuthorSlot::Tree(value), MergeAuthorSlotOutput::Position) => {
+                (
+                    MergeAuthorSlot::Placement(value),
+                    MergeAuthorSlotOutput::Element | MergeAuthorSlotOutput::Node,
+                ) => serde_json::to_value(&value.id),
+                (MergeAuthorSlot::Placement(value), MergeAuthorSlotOutput::Position) => {
                     serde_json::to_value(&value.position_id)
                 }
                 _ => return Err(author_error("projection output does not match its slot")),
@@ -1623,21 +1470,8 @@ impl MergeFieldDraft {
         &self,
         token: &MergeToken,
         kind: IdentityKind,
-    ) -> Result<merge::token::IdentityTokenValue, StorageError> {
-        if IdentityTokenValue::key(&token.bytes) != token.key {
-            return Err(author_error("forged"));
-        }
-        let value = IdentityTokenValue::decode(&token.bytes).map_err(author_error)?;
-        if value.field_lineage_key != self.scope.lineage_key {
-            return Err(author_error("scopeMismatch"));
-        }
-        if value.epoch != self.scope.epoch {
-            return Err(author_error("staleEpoch"));
-        }
-        if value.kind != kind {
-            return Err(author_error("wrongIdentityKind"));
-        }
-        Ok(value)
+    ) -> Result<IdentityTokenValue, StorageError> {
+        token.identity(self.scope, kind).map_err(author_error)
     }
 
     fn group_position(
@@ -1646,18 +1480,8 @@ impl MergeFieldDraft {
         container: &PositionContainer,
         kind: PositionKind,
     ) -> Result<merge::GroupPosition, StorageError> {
-        if PositionTokenValue::key(&token.bytes) != token.key {
-            return Err(author_error("forged"));
-        }
-        let value = PositionTokenValue::decode(&token.bytes).map_err(author_error)?;
-        value
-            .verify(
-                &self.scope.lineage_key,
-                self.scope.epoch,
-                container,
-                kind,
-                value.parent,
-            )
+        token
+            .position(self.scope, container, kind)
             .map_err(author_error)?;
         self.positions
             .get(&token.bytes)
@@ -1669,10 +1493,7 @@ impl MergeFieldDraft {
         &self,
         token: Option<&MergeToken>,
     ) -> Result<PositionContainer, StorageError> {
-        token.map_or(Ok(PositionContainer::Root), |token| {
-            self.checked_identity(token, IdentityKind::Container)
-                .map(|value| PositionContainer::Dynamic(value.raw_identity))
-        })
+        MergeToken::position_container(self.scope, token).map_err(author_error)
     }
 
     fn container_id(&self, token: &MergeToken) -> Result<merge::ContainerId, StorageError> {
@@ -1711,139 +1532,42 @@ impl MergeFieldDraft {
     }
 
     fn operation_token(&self, operation: &merge::OperationId) -> Result<MergeToken, StorageError> {
-        operation_token(self.scope, operation)
+        self.token(IdentityKind::Operation, operation)
     }
 
-    fn container_token(&self, container: &merge::ContainerId) -> Result<MergeToken, StorageError> {
-        Ok(identity_token(
-            IdentityTokenValue::new(
-                self.scope.lineage_key,
-                self.scope.epoch,
-                IdentityKind::Container,
-                TokenIdentity::Container(container),
-            )
-            .encode()
-            .map_err(author_error)?,
-        ))
-    }
-
-    fn container_operation_token(
+    fn token(
         &self,
-        container: &merge::ContainerId,
-    ) -> Result<MergeToken, StorageError> {
-        Ok(identity_token(
-            IdentityTokenValue::new(
-                self.scope.lineage_key,
-                self.scope.epoch,
-                IdentityKind::Operation,
-                TokenIdentity::Container(container),
-            )
-            .encode()
-            .map_err(author_error)?,
-        ))
-    }
-
-    fn node_token(&self, node: &merge::NodeId) -> Result<MergeToken, StorageError> {
-        Ok(identity_token(
-            IdentityTokenValue::new(
-                self.scope.lineage_key,
-                self.scope.epoch,
-                IdentityKind::Node,
-                TokenIdentity::Node(node),
-            )
-            .encode()
-            .map_err(author_error)?,
-        ))
-    }
-
-    fn element_token(&self, element: &merge::ElementId) -> Result<MergeToken, StorageError> {
-        Ok(identity_token(
-            IdentityTokenValue::new(
-                self.scope.lineage_key,
-                self.scope.epoch,
-                IdentityKind::Element,
-                TokenIdentity::Element(element),
-            )
-            .encode()
-            .map_err(author_error)?,
-        ))
-    }
-
-    fn element_operation_token(
-        &self,
-        element: &merge::ElementId,
-    ) -> Result<MergeToken, StorageError> {
-        Ok(identity_token(
-            IdentityTokenValue::new(
-                self.scope.lineage_key,
-                self.scope.epoch,
-                IdentityKind::Operation,
-                TokenIdentity::Element(element),
-            )
-            .encode()
-            .map_err(author_error)?,
-        ))
-    }
-
-    fn element_position_token(
-        &self,
-        element: &merge::ElementId,
-    ) -> Result<MergeToken, StorageError> {
-        Ok(identity_token(
-            IdentityTokenValue::new(
-                self.scope.lineage_key,
-                self.scope.epoch,
-                IdentityKind::Position,
-                TokenIdentity::Element(element),
-            )
-            .encode()
-            .map_err(author_error)?,
-        ))
-    }
-
-    fn position_write(
-        &self,
+        kind: IdentityKind,
         operation: &merge::OperationId,
-    ) -> Result<MergePositionWrite, StorageError> {
-        Ok(MergePositionWrite {
-            id: identity_token(
-                IdentityTokenValue::new(
-                    self.scope.lineage_key,
-                    self.scope.epoch,
-                    IdentityKind::Position,
-                    TokenIdentity::Operation(operation),
-                )
-                .encode()
-                .map_err(author_error)?,
-            ),
-            operation_id: self.operation_token(operation)?,
+    ) -> Result<MergeToken, StorageError> {
+        identity_token(self.scope, kind, operation)
+    }
+
+    /// The placement a move produces: the moved element or node under its new position.
+    fn moved(
+        &self,
+        id: MergeToken,
+        operation: &merge::OperationId,
+    ) -> Result<MergePlacement, StorageError> {
+        Ok(MergePlacement {
+            id,
+            operation_id: self.token(IdentityKind::Operation, operation)?,
+            position_id: self.token(IdentityKind::Position, operation)?,
         })
     }
 
-    fn node_operation_token(&self, node: &merge::NodeId) -> Result<MergeToken, StorageError> {
-        Ok(identity_token(
-            IdentityTokenValue::new(
-                self.scope.lineage_key,
-                self.scope.epoch,
-                IdentityKind::Operation,
-                TokenIdentity::Node(node),
-            )
-            .encode()
-            .map_err(author_error)?,
-        ))
-    }
-
-    fn node_position_token(&self, node: &merge::NodeId) -> Result<MergeToken, StorageError> {
-        Ok(identity_token(
-            IdentityTokenValue::new(
-                self.scope.lineage_key,
-                self.scope.epoch,
-                IdentityKind::Position,
-                TokenIdentity::Node(node),
-            )
-            .encode()
-            .map_err(author_error)?,
-        ))
+    /// The placement an insert produces: its identity, the operation, and the position are all
+    /// spelled by the one operation, under three kinds.
+    fn placement(
+        &self,
+        kind: IdentityKind,
+        operation: &merge::OperationId,
+    ) -> Result<MergePlacement, StorageError> {
+        Ok(MergePlacement {
+            id: self.token(kind, operation)?,
+            operation_id: self.token(IdentityKind::Operation, operation)?,
+            position_id: self.token(IdentityKind::Position, operation)?,
+        })
     }
 }
 
@@ -1861,70 +1585,21 @@ pub(crate) fn group_token(
     })
 }
 
-pub(crate) fn operation_token(
+pub(crate) fn identity_token(
     scope: CausalScope,
+    kind: IdentityKind,
     operation: &merge::OperationId,
 ) -> Result<MergeToken, StorageError> {
-    Ok(identity_token(
-        IdentityTokenValue::new(
-            scope.lineage_key,
-            scope.epoch,
-            IdentityKind::Operation,
-            TokenIdentity::Operation(operation),
-        )
+    let bytes = IdentityTokenValue::new(scope.lineage_key, scope.epoch, kind, operation)
         .encode()
-        .map_err(author_error)?,
-    ))
-}
-
-fn identity_token(bytes: [u8; 66]) -> MergeToken {
-    let bytes = bytes.to_vec();
-    MergeToken {
+        .map_err(author_error)?
+        .to_vec();
+    Ok(MergeToken {
         key: IdentityTokenValue::key(&bytes),
         bytes,
-    }
+    })
 }
 
 fn author_error(error: impl std::fmt::Display) -> StorageError {
     StorageError::Unsatisfiable(format!("merge field authoring refused: {error}"))
-}
-
-fn encode_field_author_capsule(scope: CausalScope, author: &[u8]) -> Result<Vec<u8>, StorageError> {
-    let length = u32::try_from(author.len())
-        .map_err(|_| author_error("field author capsule exceeds its length field"))?;
-    let mut output = Vec::with_capacity(76 + author.len());
-    output.extend_from_slice(&scope.lineage_key);
-    output.extend_from_slice(&scope.epoch.to_be_bytes());
-    output.extend_from_slice(&length.to_be_bytes());
-    output.extend_from_slice(author);
-    output.extend_from_slice(&Sha256::digest(&output));
-    Ok(output)
-}
-
-fn decode_field_author_capsule(bytes: &[u8]) -> Result<(CausalScope, &[u8]), StorageError> {
-    if bytes.len() < 76 {
-        return Err(author_error("invalid field author capsule"));
-    }
-    let lineage_key = bytes[..32]
-        .try_into()
-        .map_err(|_| author_error("invalid field author capsule lineage"))?;
-    let epoch = u64::from_be_bytes(
-        bytes[32..40]
-            .try_into()
-            .map_err(|_| author_error("invalid field author capsule epoch"))?,
-    );
-    let length = usize::try_from(u32::from_be_bytes(
-        bytes[40..44]
-            .try_into()
-            .map_err(|_| author_error("invalid field author capsule length"))?,
-    ))
-    .map_err(|_| author_error("invalid field author capsule length"))?;
-    let payload_end = 44_usize.saturating_add(length);
-    if bytes.len() != payload_end.saturating_add(32) {
-        return Err(author_error("invalid field author capsule length"));
-    }
-    if Sha256::digest(&bytes[..payload_end]).as_slice() != &bytes[payload_end..] {
-        return Err(author_error("invalid field author capsule integrity"));
-    }
-    Ok((CausalScope { lineage_key, epoch }, &bytes[44..payload_end]))
 }

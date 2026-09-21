@@ -1,3 +1,6 @@
+#[path = "support/author.rs"]
+mod author;
+
 use std::{fs, path::PathBuf};
 
 use merge::{
@@ -6,9 +9,9 @@ use merge::{
     token::{
         IdentityKind, IdentityTokenValue, PositionAffinity, PositionAnchor, PositionTokenValue,
     },
-    Author, AuthorView, GroupHeader,
+    Author, GroupHeader,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 
 fn corpus() -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -17,7 +20,7 @@ fn corpus() -> Value {
         .expect("binding behavior json")
 }
 
-fn author(counter: u64, observation: &Value) -> Author {
+fn author(counter: u64, observed: author::Observed) -> Author {
     Author::new(
         GroupHeader {
             actor: [0x11; 16],
@@ -26,7 +29,8 @@ fn author(counter: u64, observation: &Value) -> Author {
             context_root: [0x22; 32],
             context: Vec::new(),
         },
-        AuthorView::decode(ContainerKind::Map, observation).expect("valid view"),
+        ContainerKind::Map,
+        std::sync::Arc::new(observed),
     )
     .expect("valid author")
 }
@@ -79,7 +83,7 @@ fn registered_fresh_ordered_containers_capture_their_first_gap_without_authoring
             "right" => PositionAffinity::Right,
             other => panic!("unknown affinity {other}"),
         };
-        let mut draft = author(counter as u64 + 1, &json!({}));
+        let mut draft = author(counter as u64 + 1, author::Observed::default());
         let container_kind = match kind {
             "sequence" => ContainerKind::Sequence,
             "text" => ContainerKind::Text,
@@ -140,19 +144,20 @@ fn repeated_capture_affinity_uses_frozen_and_earlier_ordinal_order() {
         };
         let raw_container = raw_operation(0x33, counter as u64 + 20, 0);
         let frozen_container = format!("{}:{}:0", "33".repeat(16), counter + 20);
-        let frozen_a = format!("{}:{}:0", "44".repeat(16), counter + 20);
-        let frozen_b = format!("{}:{}:1", "44".repeat(16), counter + 20);
-        let observation = if source == "frozen" {
-            json!({
-                frozen_container.clone(): {
-                    "kind": "sequence",
-                    "elements": [{"id": frozen_a}, {"id": frozen_b}]
-                }
-            })
-        } else {
-            json!({})
-        };
-        let mut draft = author(counter as u64 + 40, &observation);
+        let mut observed = author::Observed::default();
+        if source == "frozen" {
+            observed
+                .kinds
+                .insert(frozen_container.clone(), ContainerKind::Sequence);
+            observed.sequences.insert(
+                frozen_container,
+                vec![
+                    raw_operation(0x44, counter as u64 + 20, 0),
+                    raw_operation(0x44, counter as u64 + 20, 1),
+                ],
+            );
+        }
+        let mut draft = author(counter as u64 + 40, observed);
         let container = if source == "frozen" {
             container(raw_container)
         } else {
@@ -216,7 +221,7 @@ fn repeated_capture_affinity_uses_frozen_and_earlier_ordinal_order() {
 
 #[test]
 fn group_positions_reject_wrong_group_scope_kind_parent_and_index() {
-    let mut first = author(80, &json!({}));
+    let mut first = author(80, author::Observed::default());
     let sequence = first
         .container_create(ContainerKind::Sequence)
         .expect("sequence");
@@ -259,7 +264,7 @@ fn group_positions_reject_wrong_group_scope_kind_parent_and_index() {
         )
         .is_err());
 
-    let mut second = author(81, &json!({}));
+    let mut second = author(81, author::Observed::default());
     let second_sequence = second
         .container_create(ContainerKind::Sequence)
         .expect("sequence");
@@ -270,7 +275,7 @@ fn group_positions_reject_wrong_group_scope_kind_parent_and_index() {
 
 #[test]
 fn text_marks_refuse_container_ownership_without_consuming_an_ordinal() {
-    let mut draft = author(90, &json!({}));
+    let mut draft = author(90, author::Observed::default());
     let text = draft
         .container_create(ContainerKind::Text)
         .expect("text container");

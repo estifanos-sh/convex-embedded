@@ -151,24 +151,6 @@ pub struct MergePublishedGroup {
     pub operation_ids: Vec<merge::OperationId>,
 }
 
-impl MergeGroupDraft {
-    pub(crate) fn from_capsule(bytes: &[u8]) -> Result<Self, StorageError> {
-        Ok(Self {
-            authority: None,
-            author: merge::Author::decode(bytes)?,
-        })
-    }
-
-    pub(crate) fn encode_capsule(self) -> Result<merge::AuthoredGroup, StorageError> {
-        if self.authority.is_some() {
-            return Err(StorageError::Unsatisfiable(
-                "durable merge draft cannot encode outside its store".to_owned(),
-            ));
-        }
-        Ok(self.author.finish()?)
-    }
-}
-
 #[cfg(any(test, feature = "testkit"))]
 std::thread_local! {
     static FAIL_NEXT_MERGE_PUBLISH: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };

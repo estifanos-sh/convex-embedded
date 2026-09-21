@@ -6,9 +6,9 @@ use merge::{
     protocol::{CanonicalValue, ContainerKind},
     token::{
         IdentityKind, IdentityTokenValue, PositionAffinity, PositionAnchor, PositionContainer,
-        PositionKind, PositionTokenValue, TokenIdentity,
+        PositionKind, PositionTokenValue,
     },
-    ContainerId, ElementId, NodeId, OperationId, PositionId, ScalarId,
+    ContainerId, NodeId, OperationId, ScalarId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -851,13 +851,11 @@ impl<'a> MergeMaterializedReader<'a> {
         &self,
         address: &MergeReadContainer,
     ) -> Result<PositionContainer, StorageError> {
-        Ok(match address {
-            MergeReadContainer::Root { .. } => PositionContainer::Root,
-            MergeReadContainer::Dynamic { id, .. } => PositionContainer::Dynamic(
-                self.checked_identity(id, IdentityKind::Container)?
-                    .raw_identity,
-            ),
-        })
+        let token = match address {
+            MergeReadContainer::Root { .. } => None,
+            MergeReadContainer::Dynamic { id, .. } => Some(id),
+        };
+        MergeToken::position_container(self.scope, token).map_err(read_error)
     }
 
     fn capture_anchor(
@@ -877,7 +875,7 @@ impl<'a> MergeMaterializedReader<'a> {
                     .ok_or_else(|| read_error("sequence is not active"))?;
                 capture_anchor(&entries, index, affinity, |entry| {
                     let id = required(entry.production_position_id, &entry.position_id)?;
-                    self.position_capture_anchor(&id)
+                    Ok(PositionAnchor::Position(*id.operation().as_bytes()))
                 })
             }
             PositionKind::Text => {
@@ -887,7 +885,10 @@ impl<'a> MergeMaterializedReader<'a> {
                     .ok_or_else(|| read_error("text is not active"))?;
                 capture_anchor(&entries, index, affinity, |entry| {
                     let id = required(entry.production_scalar_id, &entry.scalar_id)?;
-                    self.scalar_capture_anchor(&id)
+                    let mut bytes = [0; 27];
+                    bytes[..25].copy_from_slice(id.operation_id.as_bytes());
+                    bytes[25..].copy_from_slice(&id.scalar_offset.to_be_bytes());
+                    Ok(PositionAnchor::Scalar(bytes))
                 })
             }
             PositionKind::Tree => {
@@ -910,27 +911,10 @@ impl<'a> MergeMaterializedReader<'a> {
                     .collect::<Vec<_>>();
                 capture_anchor(&entries, index, affinity, |entry| {
                     let id = required(entry.production_position_id, &entry.position_id)?;
-                    self.position_capture_anchor(&id)
+                    Ok(PositionAnchor::Position(*id.operation().as_bytes()))
                 })
             }
         }
-    }
-
-    fn position_capture_anchor(&self, id: &PositionId) -> Result<PositionAnchor, StorageError> {
-        let token = self.position_token(id)?;
-        Ok(PositionAnchor::Position(
-            self.checked_identity(&token, IdentityKind::Position)?
-                .raw_identity,
-        ))
-    }
-
-    fn scalar_capture_anchor(&self, id: &ScalarId) -> Result<PositionAnchor, StorageError> {
-        let operation = self.operation_token(&id.operation_id)?;
-        let identity = self.checked_identity(&operation, IdentityKind::Operation)?;
-        let mut bytes = [0; 27];
-        bytes[..25].copy_from_slice(&identity.raw_identity);
-        bytes[25..].copy_from_slice(&id.scalar_offset.to_be_bytes());
-        Ok(PositionAnchor::Scalar(bytes))
     }
 
     fn position_start(
@@ -945,20 +929,12 @@ impl<'a> MergeMaterializedReader<'a> {
         let Some(token) = token else {
             return Ok(0);
         };
-        if PositionTokenValue::key(&token.bytes) != token.key {
-            return Err(read_error("forged position token"));
-        }
-        let value = PositionTokenValue::decode(&token.bytes).map_err(read_error)?;
-        let expected_container = self.position_container(address)?;
-        value
-            .verify(
-                &self.scope.lineage_key,
-                self.scope.epoch,
-                &expected_container,
-                kind,
-                parent.1,
-            )
+        let value = token
+            .position(self.scope, &self.position_container(address)?, kind)
             .map_err(read_error)?;
+        if value.parent != parent.1 {
+            return Err(read_error("position tree parent differs"));
+        }
         engine
             .materialized()
             .position_token_index(container, parent.0, &value)
@@ -1038,21 +1014,8 @@ impl<'a> MergeMaterializedReader<'a> {
         &self,
         token: &MergeToken,
         kind: IdentityKind,
-    ) -> Result<merge::token::IdentityTokenValue, StorageError> {
-        if IdentityTokenValue::key(&token.bytes) != token.key {
-            return Err(read_error("forged identity token"));
-        }
-        let value = IdentityTokenValue::decode(&token.bytes).map_err(read_error)?;
-        if value.field_lineage_key != self.scope.lineage_key {
-            return Err(read_error("scopeMismatch"));
-        }
-        if value.epoch != self.scope.epoch {
-            return Err(read_error("staleEpoch"));
-        }
-        if value.kind != kind {
-            return Err(read_error("wrongIdentityKind"));
-        }
-        Ok(value)
+    ) -> Result<IdentityTokenValue, StorageError> {
+        token.identity(self.scope, kind).map_err(read_error)
     }
 
     fn checked_scalar_id(&self, scalar: &MergeReadScalarId) -> Result<ScalarId, StorageError> {
@@ -1225,9 +1188,14 @@ impl<'a> MergeMaterializedReader<'a> {
         entry: merge::engine::MaterializedSequenceEntry,
     ) -> Result<MergeReadSequenceEntry, StorageError> {
         Ok(MergeReadSequenceEntry {
-            id: self.element_token(&required(entry.production_element_id, &entry.element_id)?)?,
-            position_id: self
-                .position_token(&required(entry.production_position_id, &entry.position_id)?)?,
+            id: self.token(
+                IdentityKind::Element,
+                required(entry.production_element_id, &entry.element_id)?.operation(),
+            )?,
+            position_id: self.token(
+                IdentityKind::Position,
+                required(entry.production_position_id, &entry.position_id)?.operation(),
+            )?,
             value: self.value(engine, entry.value)?,
         })
     }
@@ -1239,14 +1207,19 @@ impl<'a> MergeMaterializedReader<'a> {
     ) -> Result<MergeReadTreeEntry, StorageError> {
         let parent_node_id = match (entry.parent_node_id, entry.production_parent_node_id) {
             (None, None) => None,
-            (Some(_), Some(parent)) => Some(self.node_token(&parent)?),
+            (Some(_), Some(parent)) => Some(self.token(IdentityKind::Node, parent.operation())?),
             (raw, _) => return Err(read_error(format!("missing production identity {raw:?}"))),
         };
         Ok(MergeReadTreeEntry {
-            id: self.node_token(&required(entry.production_node_id, &entry.node_id)?)?,
+            id: self.token(
+                IdentityKind::Node,
+                required(entry.production_node_id, &entry.node_id)?.operation(),
+            )?,
             parent_node_id,
-            position_id: self
-                .position_token(&required(entry.production_position_id, &entry.position_id)?)?,
+            position_id: self.token(
+                IdentityKind::Position,
+                required(entry.production_position_id, &entry.position_id)?.operation(),
+            )?,
             value: self.value(engine, entry.value)?,
         })
     }
@@ -1366,63 +1339,15 @@ impl<'a> MergeMaterializedReader<'a> {
     }
 
     fn operation_token(&self, id: &OperationId) -> Result<MergeToken, StorageError> {
-        Self::token(
-            IdentityTokenValue::new(
-                self.scope.lineage_key,
-                self.scope.epoch,
-                IdentityKind::Operation,
-                TokenIdentity::Operation(id),
-            )
-            .encode(),
-        )
+        self.token(IdentityKind::Operation, id)
     }
 
     fn container_token(&self, id: &ContainerId) -> Result<MergeToken, StorageError> {
-        Self::token(
-            IdentityTokenValue::new(
-                self.scope.lineage_key,
-                self.scope.epoch,
-                IdentityKind::Container,
-                TokenIdentity::Container(id),
-            )
-            .encode(),
-        )
+        self.token(IdentityKind::Container, id.operation())
     }
 
-    fn element_token(&self, id: &ElementId) -> Result<MergeToken, StorageError> {
-        Self::token(
-            IdentityTokenValue::new(
-                self.scope.lineage_key,
-                self.scope.epoch,
-                IdentityKind::Element,
-                TokenIdentity::Element(id),
-            )
-            .encode(),
-        )
-    }
-
-    fn node_token(&self, id: &NodeId) -> Result<MergeToken, StorageError> {
-        Self::token(
-            IdentityTokenValue::new(
-                self.scope.lineage_key,
-                self.scope.epoch,
-                IdentityKind::Node,
-                TokenIdentity::Node(id),
-            )
-            .encode(),
-        )
-    }
-
-    fn position_token(&self, id: &PositionId) -> Result<MergeToken, StorageError> {
-        Self::token(
-            IdentityTokenValue::new(
-                self.scope.lineage_key,
-                self.scope.epoch,
-                IdentityKind::Position,
-                TokenIdentity::Position(id),
-            )
-            .encode(),
-        )
+    fn token(&self, kind: IdentityKind, id: &OperationId) -> Result<MergeToken, StorageError> {
+        super::identity_token(self.scope, kind, id)
     }
 
     fn scalar_id(&self, id: ScalarId) -> Result<MergeReadScalarId, StorageError> {
@@ -1438,14 +1363,6 @@ impl<'a> MergeMaterializedReader<'a> {
                 .map_err(read_error)?,
             operation_id,
             scalar_offset,
-        })
-    }
-
-    fn token(bytes: Result<[u8; 66], String>) -> Result<MergeToken, StorageError> {
-        let bytes = bytes.map_err(read_error)?.to_vec();
-        Ok(MergeToken {
-            key: IdentityTokenValue::key(&bytes),
-            bytes,
         })
     }
 }

@@ -1,5 +1,7 @@
+use super::scoped;
+#[cfg(any(test, feature = "testkit"))]
+use super::subviews;
 use super::Scope;
-use super::{scoped, subviews};
 use crate::sql;
 use crate::store::{text_value, DirtyHead, DirtyHeadDebug, StorageError};
 #[cfg(any(test, feature = "testkit"))]

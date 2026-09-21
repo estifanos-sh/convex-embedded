@@ -3,8 +3,8 @@ use super::{FieldAt, Scope};
 use crate::sql;
 use crate::store::{
     direct_merge_effect_id, hex, json_decode, merge_hydrated_field_key, merge_intent_needs_writer,
-    parse_json_row, read_json_path, text_value, MergeDraftAuthority, MergeGroupDraft, MergeOp,
-    MergeOperation, Sha256, StorageError, Txn, Value, READ_CAP,
+    parse_json_row, read_json_path, text_value, MergeGroupDraft, MergeOp, MergeOperation, Sha256,
+    StorageError, Txn, Value, READ_CAP,
 };
 use sha2::Digest;
 
@@ -13,6 +13,8 @@ use sha2::Digest;
 use crate::store::lineage::InsertProvenance;
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::merge_hydration_effects;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::MergeDraftAuthority;
 #[cfg(any(test, feature = "testkit"))]
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::MergeField;
@@ -504,7 +506,7 @@ impl Author<'_> {
                     "merge field lineage epoch changed during reservation".to_owned(),
                 ));
             }
-            crate::field::MergeFieldDraft::new(scope, inner)
+            Ok(crate::field::MergeFieldDraft::new(scope, inner))
         })
     }
 
@@ -515,11 +517,11 @@ impl Author<'_> {
     ) -> Result<crate::field::MergeAuthorExecution, StorageError> {
         self.scope.run(|txn| {
             let field = txn.store().merge_author_field(request)?;
-            let (result, encoded) = txn.atomic(|| {
+            let (result, group_id, update) = txn.atomic(|| {
                 let scope = txn.merge_lineage_ensure(&field.at())?;
                 let reservation =
                     txn.merge_writer_reserve_field_in_transaction(&field.at(), field.kind)?;
-                let inner = txn.merge_field_author_open_reserved(field, &reservation, false)?;
+                let inner = txn.merge_field_author_open_reserved(field, &reservation)?;
                 if i64::try_from(scope.epoch).ok()
                     != inner.authority.as_ref().map(|authority| authority.epoch)
                 {
@@ -527,20 +529,18 @@ impl Author<'_> {
                         "merge field lineage epoch changed during reservation".to_owned(),
                     ));
                 }
-                let mut draft = crate::field::MergeFieldDraft::for_execution(scope, inner);
+                let mut draft = crate::field::MergeFieldDraft::new(scope, inner);
                 let result = draft.execute_plan(plan)?;
                 let (scope, inner) = draft.into_parts();
                 let MergeGroupDraft { authority, author } = inner;
                 txn.merge_draft_authority(authority, "encoding")?;
                 let authored = author.finish().map_err(StorageError::from)?;
-                let encoded = crate::field::MergeEncodedGroup::new(
+                Ok((
+                    result,
                     crate::field::group_token(scope, &authored.group_id)?,
                     authored.frame().to_vec(),
-                );
-                Ok((result, encoded))
+                ))
             })?;
-            let group_id = encoded.group_id.clone();
-            let update = encoded.into_update();
             Ok(crate::field::MergeAuthorExecution {
                 group_id,
                 result,
@@ -558,44 +558,10 @@ impl Author<'_> {
             let MergeGroupDraft { authority, author } = inner;
             let authored = author.finish().map_err(StorageError::from)?;
             txn.merge_draft_authority(authority, "encoding")?;
-            Ok(crate::field::MergeEncodedGroup::new(
-                crate::field::group_token(scope, &authored.group_id)?,
-                authored.frame().to_vec(),
-            ))
-        })
-    }
-
-    pub fn validate(
-        &self,
-        draft: crate::field::MergeFieldDraft,
-        encoded: crate::field::MergeEncodedGroup,
-    ) -> Result<crate::field::MergeEncodedGroup, StorageError> {
-        self.scope.run(|txn| {
-            let (scope, inner) = draft.into_parts();
-            let MergeGroupDraft { authority, author } = inner;
-            let (group_token, frame) = encoded.into_parts();
-            if merge::token::GroupTokenValue::key(&group_token.bytes) != group_token.key {
-                return Err(StorageError::Unsatisfiable(
-                    "merge encoded group token is forged".to_owned(),
-                ));
-            }
-            let token = merge::token::GroupTokenValue::decode(&group_token.bytes)
-                .map_err(StorageError::Unsatisfiable)?;
-            let expected_group_token = crate::field::group_token(scope, author.group_id())?;
-            if group_token != expected_group_token
-                || token.field_lineage_key != scope.lineage_key
-                || token.epoch != scope.epoch
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "merge encoded group does not match its reserved scope".to_owned(),
-                ));
-            }
-            let authored = author.replay(&frame).map_err(StorageError::from)?;
-            txn.merge_draft_authority(authority, "validation")?;
-            Ok(crate::field::MergeEncodedGroup::new(
-                crate::field::group_token(scope, &authored.group_id)?,
-                authored.frame().to_vec(),
-            ))
+            Ok(crate::field::MergeEncodedGroup {
+                group_id: crate::field::group_token(scope, &authored.group_id)?,
+                update: authored.frame().to_vec(),
+            })
         })
     }
 }
@@ -667,11 +633,15 @@ impl Visibility<'_> {
             let operation_id = authored.operation_ids.first().ok_or_else(|| {
                 StorageError::Unsatisfiable("merge visibility group is empty".to_owned())
             })?;
-            Ok(crate::field::MergeVisibilityGroup::new(
-                crate::field::group_token(scope, &authored.group_id)?,
-                crate::field::operation_token(scope, operation_id)?,
-                authored.frame().to_vec(),
-            ))
+            Ok(crate::field::MergeVisibilityGroup {
+                group_id: crate::field::group_token(scope, &authored.group_id)?,
+                operation_id: crate::field::identity_token(
+                    scope,
+                    merge::token::IdentityKind::Operation,
+                    operation_id,
+                )?,
+                update: authored.frame().to_vec(),
+            })
         })
     }
 }

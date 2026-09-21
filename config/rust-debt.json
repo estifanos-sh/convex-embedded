@@ -1,7 +1,4 @@
 {
-  "crates/merge/src/author.rs": {
-    "clone": 2
-  },
   "crates/merge/src/bytes.rs": {
     "cast": 1
   },
@@ -83,9 +80,6 @@
   "crates/node/src/lib.rs": {
     "clone": 3,
     "waiver": 1
-  },
-  "crates/node/src/merge.rs": {
-    "clone": 2
   },
   "crates/node/src/remote.rs": {
     "clone": 5,
@@ -178,7 +172,7 @@
     "clone": 10
   },
   "crates/storage/src/field/state.rs": {
-    "clone": 18,
+    "clone": 16,
     "unwrap": 1
   },
   "crates/storage/src/opfs.rs": {
@@ -267,7 +261,7 @@
     "clone": 5
   },
   "crates/storage/src/store/views/merge.rs": {
-    "clone": 14
+    "clone": 13
   },
   "crates/storage/src/store/views/migration.rs": {
     "clone": 7,

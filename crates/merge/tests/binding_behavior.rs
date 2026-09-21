@@ -847,10 +847,6 @@ fn binding_position_semantics_cover_gaps_history_and_ordinal_extension() {
 }
 
 #[test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one exhaustive malformed-token matrix"
-)]
 fn binding_position_tokens_fail_closed_for_malformed_and_cross_scope_inputs() {
     let fixture = fixture();
     let root = binding_reference::decode_hex_bytes(&fixture.position.vectors[0].bytes_hex).unwrap();
@@ -888,13 +884,7 @@ fn binding_position_tokens_fail_closed_for_malformed_and_cross_scope_inputs() {
     let value = binding_reference::position_from_vector(&fixture.position, vector).expect("vector");
     assert!(PositionTokenValue::decode(&[]).is_err());
     assert!(value
-        .verify(
-            &[0x22; 32],
-            value.epoch,
-            &value.container,
-            value.kind,
-            value.parent
-        )
+        .verify(&[0x22; 32], value.epoch, &value.container, value.kind,)
         .is_err());
     assert!(value
         .verify(
@@ -902,7 +892,6 @@ fn binding_position_tokens_fail_closed_for_malformed_and_cross_scope_inputs() {
             value.epoch + 1,
             &value.container,
             value.kind,
-            value.parent
         )
         .is_err());
     assert!(value
@@ -911,7 +900,6 @@ fn binding_position_tokens_fail_closed_for_malformed_and_cross_scope_inputs() {
             value.epoch,
             &binding_reference::PositionContainer::Root,
             value.kind,
-            value.parent
         )
         .is_err());
     assert!(value
@@ -920,7 +908,6 @@ fn binding_position_tokens_fail_closed_for_malformed_and_cross_scope_inputs() {
             value.epoch,
             &value.container,
             binding_reference::PositionKind::Tree,
-            value.parent
         )
         .is_err());
     assert!(binding_reference::validate_anchor(false, false, None, None).is_err());

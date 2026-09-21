@@ -9,7 +9,7 @@ mod row;
 mod state;
 
 pub(crate) use author::MergeEncodedGroup;
-pub(crate) use author::{group_token, operation_token};
+pub(crate) use author::{group_token, identity_token};
 pub use author::{
     MergeAuthorExecution, MergeAuthorPlan, MergeAuthorValue, MergeFieldAuthorRequest,
     MergeFieldDraft, MergeScalarSelector, MergeToken, MergeVisibilityGroup,

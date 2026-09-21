@@ -1,12 +1,15 @@
+#[path = "support/author.rs"]
+mod author;
+
 use std::{collections::BTreeSet, fs, path::PathBuf};
 
 use merge::{
     decode_group,
     protocol::{CanonicalValue, ContainerKind, MarkBoundaryAffinity, TextMarkAffinity},
     token::PositionAffinity,
-    Author, AuthorView, GroupHeader,
+    Author, GroupHeader,
 };
-use serde_json::{json, Value};
+use serde_json::Value;
 
 fn operation_vectors() -> Value {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -24,11 +27,8 @@ fn author() -> Author {
             context_root: [0x41; 32],
             context: Vec::new(),
         },
-        AuthorView::decode(
-            ContainerKind::Map,
-            &json!({"": {"kind": "map", "entries": []}}),
-        )
-        .expect("root map view"),
+        ContainerKind::Map,
+        std::sync::Arc::new(author::Observed::default()),
     )
     .expect("group author")
 }

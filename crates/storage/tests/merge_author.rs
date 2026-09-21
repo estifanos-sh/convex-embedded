@@ -225,7 +225,7 @@ fn commit_field_author(
                     field: "body".to_owned(),
                     seed: None,
                     operation: MergeOperation::FieldMerge {
-                        update: encoded.into_update(),
+                        update: encoded.update,
                     },
                 }],
                 ..WriteBatch::default()
@@ -427,7 +427,7 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
             field: "body".to_owned(),
             seed: None,
             operation: MergeOperation::FieldMerge {
-                update: prepared.update_for_testkit().to_vec(),
+                update: prepared.update.clone(),
             },
         }],
         ..WriteBatch::default()
@@ -458,7 +458,7 @@ fn prepared_group_replicates_only_through_one_authorized_mutation_commit() {
         .expect("authorized commit");
     assert_eq!(committed.merge_ops.len(), 1);
     let effect = &committed.merge_ops[0];
-    assert_eq!(effect.payload, prepared.update_for_testkit());
+    assert_eq!(effect.payload, prepared.update);
 
     let queued = store.remote().envelope().list(1).unwrap();
     assert_eq!(queued.len(), 1);
@@ -590,7 +590,7 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
         .expect("encode visibility control");
     assert_ne!(visibility.group_id, ordinary.group_id);
     assert_ne!(visibility.operation_id, visibility.group_id);
-    let decoded = merge::decode_group(visibility.update_for_testkit()).expect("decode visibility");
+    let decoded = merge::decode_group(&visibility.update).expect("decode visibility");
     assert_eq!(decoded.operations.len(), 1);
     let merge::protocol::Operation::GroupVisibilityAssign {
         group_id, visible, ..
@@ -616,7 +616,7 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
                     field: "body".to_owned(),
                     seed: None,
                     operation: MergeOperation::FieldMerge {
-                        update: visibility.update_for_testkit().to_vec(),
+                        update: visibility.update.clone(),
                     },
                 }],
                 ..WriteBatch::default()
@@ -663,7 +663,7 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
                     field: "body".to_owned(),
                     seed: None,
                     operation: MergeOperation::FieldMerge {
-                        update: restored.update_for_testkit().to_vec(),
+                        update: restored.update.clone(),
                     },
                 }],
                 ..WriteBatch::default()
@@ -687,132 +687,6 @@ fn visibility_is_a_separate_actor_scoped_single_operation_group() {
         )
         .expect("commit winning visibility control");
     assert!(titled(&store));
-}
-
-#[test]
-fn copied_capsule_stages_without_storage_and_worker_validates_the_exact_frame() {
-    storage::testkit::set_merge_actor_draws(vec![[0x3c; 16]]);
-    let store = test_store("merge-author-capsule.db", MergeFieldKind::Doc, 7);
-    install_row_mapping(&store);
-    let retained = store
-        .merge()
-        .author()
-        .open(field_author_request())
-        .expect("open retained author");
-    let capsule = retained.capsule();
-    let copied = capsule.clone();
-    let mut caller =
-        storage::MergeFieldDraft::from_capsule(&copied).expect("rehydrate copied author capsule");
-    caller
-        .map_assign(
-            None,
-            "title",
-            MergeAuthorValue::String("capsule".to_owned()),
-        )
-        .expect("stage without store access");
-    let encoded = caller.encode_capsule().expect("encode caller plan");
-    let validated = store
-        .merge()
-        .author()
-        .validate(retained, encoded)
-        .expect("validate caller frame against retained reservation");
-
-    assert_eq!(copied, capsule);
-    assert!(!validated.update_for_testkit().is_empty());
-    assert!(store.remote().envelope().list(1).unwrap().is_empty());
-    assert!(store
-        .merge()
-        .effect()
-        .read(&FieldAt::new("notes", "note-1", "body"), "capsule")
-        .unwrap()
-        .is_none());
-}
-
-#[test]
-fn capsule_stage_and_encode_do_not_call_storage() {
-    storage::testkit::set_merge_actor_draws(vec![[0x3d; 16]]);
-    let store = test_store("merge-author-capsule-offline.db", MergeFieldKind::Doc, 7);
-    install_row_mapping(&store);
-    let draft = store
-        .merge()
-        .author()
-        .open(field_author_request())
-        .expect("open retained author");
-    let capsule = draft.capsule();
-    drop(draft);
-    drop(store);
-
-    let mut caller =
-        storage::MergeFieldDraft::from_capsule(&capsule).expect("rehydrate copied author capsule");
-    caller
-        .map_assign(
-            None,
-            "title",
-            MergeAuthorValue::String("offline".to_owned()),
-        )
-        .expect("stage after store close");
-    assert!(!caller
-        .encode_capsule()
-        .expect("encode after store close")
-        .update_for_testkit()
-        .is_empty());
-}
-
-#[test]
-fn worker_refuses_forged_capsules_frames_and_mismatched_reservations() {
-    storage::testkit::set_merge_actor_draws(vec![[0x3e; 16]]);
-    let store = test_store("merge-author-capsule-refusal.db", MergeFieldKind::Doc, 7);
-    install_row_mapping(&store);
-
-    let retained = store
-        .merge()
-        .author()
-        .open(field_author_request())
-        .expect("open retained author");
-    let mut forged_capsule = retained.capsule();
-    forged_capsule[0] ^= 1;
-    assert!(storage::MergeFieldDraft::from_capsule(&forged_capsule).is_err());
-
-    let mut caller = storage::MergeFieldDraft::from_capsule(&retained.capsule())
-        .expect("rehydrate caller author");
-    caller
-        .map_assign(None, "title", MergeAuthorValue::String("frame".to_owned()))
-        .expect("stage frame");
-    let encoded = caller.encode_capsule().expect("encode frame");
-    let mut frame = encoded.update_for_testkit().to_vec();
-    frame[0] ^= 1;
-    let forged = storage::testkit::merge_encoded_group(encoded.group_id.clone(), frame);
-    assert!(store.merge().author().validate(retained, forged).is_err());
-
-    let retained = store
-        .merge()
-        .author()
-        .open(field_author_request())
-        .expect("open next retained author");
-    let mut wrong_scope = retained.capsule();
-    wrong_scope[5] ^= 1;
-    assert!(storage::MergeFieldDraft::from_capsule(&wrong_scope).is_err());
-
-    let retained = store
-        .merge()
-        .author()
-        .open(field_author_request())
-        .expect("open third retained author");
-    let other = store
-        .merge()
-        .author()
-        .open(field_author_request())
-        .expect("open mismatched reservation");
-    let mut caller = storage::MergeFieldDraft::from_capsule(&other.capsule())
-        .expect("rehydrate mismatched reservation");
-    caller
-        .map_assign(None, "title", MergeAuthorValue::String("other".to_owned()))
-        .expect("stage mismatched frame");
-    assert!(store
-        .merge()
-        .author()
-        .validate(retained, caller.encode_capsule().expect("encode mismatch"))
-        .is_err());
 }
 
 fn install_row_mapping(store: &EmbeddedStore) {
@@ -2357,7 +2231,7 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .sequence_move_at(Some(&sequence), &second.id, &start)
         .expect("sequence move");
     assert_eq!(
-        merge::token::IdentityTokenValue::decode(&moved.id.bytes)
+        merge::token::IdentityTokenValue::decode(&moved.position_id.bytes)
             .expect("sequence move position")
             .kind,
         merge::token::IdentityKind::Position
@@ -2396,7 +2270,7 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .tree_move_at(Some(&tree), &second_node.id, &tree_start)
         .expect("tree move");
     assert_eq!(
-        merge::token::IdentityTokenValue::decode(&moved.id.bytes)
+        merge::token::IdentityTokenValue::decode(&moved.position_id.bytes)
             .expect("tree move position")
             .kind,
         merge::token::IdentityKind::Position
@@ -2442,7 +2316,7 @@ fn field_author_exposes_every_registered_native_operation_through_scoped_tokens(
         .author()
         .encode(draft)
         .expect("encode authored operations");
-    let decoded = merge::decode_group(encoded.update_for_testkit()).expect("decode group");
+    let decoded = merge::decode_group(&encoded.update).expect("decode group");
     let authored_types = decoded
         .operations
         .iter()
@@ -2504,7 +2378,7 @@ fn text_root_marks_and_u64_position_indices_use_one_cross_platform_surface() {
         .author()
         .encode(draft)
         .expect("encode text root author");
-    let decoded = merge::decode_group(encoded.update_for_testkit()).expect("decode text root");
+    let decoded = merge::decode_group(&encoded.update).expect("decode text root");
     assert_eq!(decoded.operations.len(), 2);
     assert!(decoded.operations.iter().all(|operation| {
         let value = serde_json::to_value(operation).expect("operation JSON");

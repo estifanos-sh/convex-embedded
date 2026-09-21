@@ -234,7 +234,7 @@ fn seeded(scalars: usize, shape: MarkShape) -> SeededText {
                     field: "body".into(),
                     seed: None,
                     operation: MergeOperation::FieldMerge {
-                        update: encoded.into_update(),
+                        update: encoded.update,
                     },
                 }],
                 ..WriteBatch::default()

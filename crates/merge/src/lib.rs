@@ -20,7 +20,7 @@ mod wire;
 
 pub use author::{
     raw_position, raw_scalar, raw_scalar_at, scalar_text, Author, AuthorSource, AuthorTree,
-    AuthorView, AuthoredGroup, GroupPosition, RawPosition, RawScalar, TextInsertion,
+    AuthoredGroup, GroupPosition, RawPosition, RawScalar, TextInsertion,
 };
 pub use identity::{ContainerId, ElementId, GroupId, NodeId, OperationId, PositionId, ScalarId};
 

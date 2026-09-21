@@ -487,7 +487,7 @@ fn merge_field_visibility(host: &host::StoreHost, request: &Request) -> BridgeRe
     })?;
     let group_id = encoded.group_id.clone();
     let operation_id = encoded.operation_id.clone();
-    let update = encoded.into_update();
+    let update = encoded.update;
     Response::with_buffers(
         &serde_json::json!({
             "groupId": {

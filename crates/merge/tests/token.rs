@@ -354,13 +354,7 @@ fn position_tokens_refuse_malformed_structure_and_foreign_scope() {
 
     let value = position_value(fixture, &fixture["vectors"][1]);
     assert!(value
-        .verify(
-            &[0x22; 32],
-            value.epoch,
-            &value.container,
-            value.kind,
-            value.parent
-        )
+        .verify(&[0x22; 32], value.epoch, &value.container, value.kind,)
         .is_err());
     assert!(value
         .verify(
@@ -368,7 +362,6 @@ fn position_tokens_refuse_malformed_structure_and_foreign_scope() {
             value.epoch + 1,
             &value.container,
             value.kind,
-            value.parent
         )
         .is_err());
     assert!(value
@@ -377,7 +370,6 @@ fn position_tokens_refuse_malformed_structure_and_foreign_scope() {
             value.epoch,
             &PositionContainer::Root,
             value.kind,
-            value.parent
         )
         .is_err());
     assert!(value
@@ -386,18 +378,6 @@ fn position_tokens_refuse_malformed_structure_and_foreign_scope() {
             value.epoch,
             &value.container,
             PositionKind::Tree,
-            value.parent
-        )
-        .is_err());
-
-    let tree = position_value(fixture, &fixture["vectors"][3]);
-    assert!(tree
-        .verify(
-            &tree.field_lineage_key,
-            tree.epoch,
-            &tree.container,
-            tree.kind,
-            None
         )
         .is_err());
 }

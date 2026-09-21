@@ -96,7 +96,8 @@ impl ContainerId {
         Self(operation)
     }
 
-    pub(crate) const fn operation(&self) -> &OperationId {
+    #[must_use]
+    pub const fn operation(&self) -> &OperationId {
         &self.0
     }
 }
@@ -106,7 +107,8 @@ impl ElementId {
         Self(operation)
     }
 
-    pub(crate) const fn operation(&self) -> &OperationId {
+    #[must_use]
+    pub const fn operation(&self) -> &OperationId {
         &self.0
     }
 }
@@ -116,7 +118,8 @@ impl NodeId {
         Self(operation)
     }
 
-    pub(crate) const fn operation(&self) -> &OperationId {
+    #[must_use]
+    pub const fn operation(&self) -> &OperationId {
         &self.0
     }
 }
@@ -126,7 +129,8 @@ impl PositionId {
         Self(operation)
     }
 
-    pub(crate) const fn operation(&self) -> &OperationId {
+    #[must_use]
+    pub const fn operation(&self) -> &OperationId {
         &self.0
     }
 }
@@ -248,7 +252,7 @@ impl OperationId {
 
     /// Borrows the authoritative fixed-width bytes.
     #[must_use]
-    pub(crate) const fn as_bytes(&self) -> &[u8; OPERATION_BYTES] {
+    pub const fn as_bytes(&self) -> &[u8; OPERATION_BYTES] {
         &self.0
     }
 }

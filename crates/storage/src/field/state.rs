@@ -439,20 +439,6 @@ impl MergeField {
         Ok(self.materialized(kind)?.observe())
     }
 
-    pub(crate) fn author_observation(
-        &self,
-        kind: MergeFieldKind,
-    ) -> Result<JsonValue, StorageError> {
-        let mut observation = self.observation(kind)?;
-        let Some(containers) = observation.as_object_mut() else {
-            return Err(StorageError::Unsatisfiable(
-                "CRDT author observation is not an object".to_owned(),
-            ));
-        };
-        AuthorHistory::from_groups(&self.groups).write_into(containers);
-        Ok(observation)
-    }
-
     /// Install the engine for this kind, without rendering anything through it.
     ///
     /// Separate from [`Self::observation`] because a caller that only needs the merge state — the
@@ -751,42 +737,6 @@ impl AuthorHistory {
             _ => {}
         }
     }
-
-    fn write_into(self, containers: &mut JsonMap<String, JsonValue>) {
-        for (container, kind) in self.kinds {
-            containers
-                .entry(container)
-                .or_insert_with(|| author_container(kind));
-        }
-        for (container, elements) in self.sequences {
-            if let Some(value) = containers.get_mut(&container) {
-                value["elements"] =
-                    JsonValue::Array(elements.into_iter().map(|id| json!({ "id": id })).collect());
-            }
-        }
-        for (container, scalars) in self.scalars {
-            if let Some(value) = containers.get_mut(&container) {
-                value["scalars"] = JsonValue::Array(
-                    scalars
-                        .iter()
-                        .filter_map(merge::scalar_text)
-                        .map(JsonValue::String)
-                        .collect(),
-                );
-            }
-        }
-        for (container, nodes) in self.tree_nodes {
-            if let Some(value) = containers.get_mut(&container) {
-                value["roots"] = JsonValue::Array(historical_tree(
-                    &container,
-                    None,
-                    &nodes,
-                    &self.tree_orders,
-                    &mut BTreeSet::new(),
-                ));
-            }
-        }
-    }
 }
 
 impl merge::AuthorSource for AuthorHistory {
@@ -840,49 +790,6 @@ fn historical_place(order: &mut Vec<String>, id: &str, after: Option<&str>) {
         .and_then(|anchor| order.iter().position(|candidate| candidate == anchor))
         .map_or(0, |index| index + 1);
     order.insert(index, id.to_owned());
-}
-
-fn historical_tree(
-    container: &str,
-    parent: Option<&str>,
-    nodes: &BTreeSet<String>,
-    orders: &BTreeMap<(String, Option<String>), Vec<String>>,
-    seen: &mut BTreeSet<String>,
-) -> Vec<JsonValue> {
-    let mut entries = orders
-        .get(&(container.to_owned(), parent.map(str::to_owned)))
-        .into_iter()
-        .flatten()
-        .filter(|node| nodes.contains(*node))
-        .filter_map(|node| {
-            if !seen.insert(node.clone()) {
-                return None;
-            }
-            let children = historical_tree(container, Some(node), nodes, orders, seen);
-            Some(json!({ "id": node, "children": children }))
-        })
-        .collect::<Vec<_>>();
-    if parent.is_none() {
-        for node in nodes {
-            if seen.insert(node.clone()) {
-                let children = historical_tree(container, Some(node), nodes, orders, seen);
-                entries.push(json!({ "id": node, "children": children }));
-            }
-        }
-    }
-    entries
-}
-
-fn author_container(kind: ContainerKind) -> JsonValue {
-    match kind {
-        ContainerKind::Register => json!({ "kind": "register", "value": null }),
-        ContainerKind::Count => json!({ "kind": "count", "value": "0" }),
-        ContainerKind::Set => json!({ "kind": "set", "values": [] }),
-        ContainerKind::Map => json!({ "kind": "map", "entries": [] }),
-        ContainerKind::Sequence => json!({ "kind": "sequence", "elements": [] }),
-        ContainerKind::Text => json!({ "kind": "text", "scalars": [] }),
-        ContainerKind::Tree => json!({ "kind": "tree", "roots": [] }),
-    }
 }
 
 fn root_container(kind: MergeFieldKind) -> merge::protocol::Container {
