@@ -4727,6 +4727,89 @@ async fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() 
     );
 }
 
+/// A capability query that throws — its row deleted on the deployment while a device still
+/// subscribes to it — is re-run by Convex on every change to what it read, each time with a
+/// message naming a fresh request. It is one refusal: reported once, held through re-runs that
+/// still throw, and released the moment the query returns a value again.
+#[tokio::test]
+async fn a_throwing_subscription_is_held_until_it_returns_a_value() {
+    let trace = Arc::new(Mutex::new(TransportTrace {
+        state_version: Some(StateVersion::initial()),
+        ..TransportTrace::default()
+    }));
+    let transport = TraceTransport {
+        trace: Arc::clone(&trace),
+    };
+    let store = converged_documents_store("remote-throwing-subscription");
+    let mut driver = RemoteDriver::open_with_store(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        Arc::clone(&store),
+        transport,
+        SystemRemoteClock::default(),
+    );
+    driver.connected = true;
+
+    let subscription = RemoteSubscription {
+        pull_fn: "documents:body".to_owned(),
+        pull_args: serde_json::json!({ "id": "srv1" }),
+        result_cache_key: None,
+        cursor: None,
+    };
+    let key = super::remote_subscription_key(&subscription).unwrap();
+    let subscriber_id = driver.base.subscribe(
+        crate::protocol::pull_function().unwrap().into_udf_path(),
+        crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
+    );
+    driver.scope = RemoteScope {
+        subscriptions: vec![subscription],
+    };
+    driver.pull_subscriptions.push(PullSubscription {
+        last_result: None,
+        last_failed_result: None,
+        key: key.clone(),
+        subscriber_id,
+        cursor: None,
+    });
+    let thrown = |request: &str| {
+        FunctionResult::ErrorMessage(format!(
+            "[Request ID: {request}] Server Error\nUncaught Error: Document not found."
+        ))
+    };
+
+    let first = driver
+        .enqueue_pull_result(thrown("a"), &key)
+        .await
+        .expect("a throwing query is a diagnostic, not a driver failure");
+    assert_eq!(first.pull_diagnostics, 1);
+    assert!(first
+        .pull_error
+        .as_deref()
+        .is_some_and(|error| error.contains("Document not found")));
+    assert_eq!(driver.pending_read().unwrap().refused, 1);
+
+    let rerun = driver.enqueue_pull_result(thrown("b"), &key).await.unwrap();
+    assert_eq!(
+        rerun,
+        crate::RemoteTick::default(),
+        "a re-run that still throws is held, whatever request it names",
+    );
+    assert_eq!(driver.pending_read().unwrap().refused, 1);
+
+    let released = driver
+        .enqueue_pull_result(
+            FunctionResult::Value(documents_converged_result("srv1", "cursor-1")),
+            &key,
+        )
+        .await
+        .unwrap();
+    assert_eq!(released.pull_diagnostics, 0);
+    assert_eq!(
+        driver.pending_read().unwrap().refused,
+        0,
+        "a value releases the hold"
+    );
+}
+
 /// A live manifest naming the exact epoch and cursor the store has already accepted.
 fn documents_converged_result(server_id: &str, cursor: &str) -> Value {
     Value::try_from(serde_json::json!({

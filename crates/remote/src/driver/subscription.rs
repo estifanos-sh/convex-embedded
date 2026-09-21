@@ -393,7 +393,12 @@ where
     fn pull_result_already_failed(&self, subscription: &str, result: &FunctionResult) -> bool {
         self.active(subscription)
             .and_then(|active| active.last_failed_result.as_ref())
-            .is_some_and(|failed| failed == result)
+            .is_some_and(|failed| {
+                // A query that throws is re-run on every change to what it read and its
+                // message names a fresh request each time; it stays held until it returns a
+                // value again.
+                failed == result || !matches!(result, FunctionResult::Value(_))
+            })
     }
 
     fn record_pull_failure(&mut self, subscription: &str, result: FunctionResult) {
