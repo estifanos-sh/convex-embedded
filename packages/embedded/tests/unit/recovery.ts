@@ -1,5 +1,5 @@
 import { withRemote, workerPage } from "../testkit/runtime";
-import { describe, expect, test } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 
 import {
   WAL_WRITE_IDLE_MS,
@@ -7,7 +7,6 @@ import {
   RECOVERY_IDLE_MS,
   remoteTickChangesStore,
   type RecoveryOptions,
-  type RecoveryTimer,
 } from "../../src/browser/recovery";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
@@ -19,44 +18,26 @@ import { withScriptedSocketServer } from "../testkit/socket";
 import { forged } from "../testkit/value";
 import { createRecordingIngress, type RecordingIngress } from "../testkit/ingress";
 
-/** Controllable clock + interval registry driven by hand, matching the outbox test style. */
-class FakeTimer implements RecoveryTimer {
-  private clock = 0;
-  private nextHandle = 1;
-  private readonly intervals = new Map<number, { callback: () => void; ms: number }>();
-
-  now(): number {
-    return this.clock;
-  }
-
-  interval(callback: () => void, ms: number): () => void {
-    const handle = this.nextHandle++;
-    this.intervals.set(handle, { callback, ms });
-    return () => this.intervals.delete(handle);
-  }
-
-  /** Advances the clock and fires every registered interval once per elapsed period. */
-  advance(ms: number): void {
-    this.clock += ms;
-    this.fireIntervals();
-  }
-
-  /** Fires all registered intervals without moving the clock. */
-  tick(): void {
-    this.fireIntervals();
-  }
-
-  private fireIntervals(): void {
-    for (const interval of Array.from(this.intervals.values())) interval.callback();
-  }
-
+/**
+ * The recovery's clock and intervals under vitest's fake timers: `advance` moves both, and
+ * `activeIntervals` counts the poll and the WAL ticker it holds.
+ */
+const timer = {
+  advance: (ms: number) => vi.advanceTimersByTime(ms),
   get activeIntervals(): number {
-    return this.intervals.size;
-  }
+    return vi.getTimerCount();
+  },
+};
 
-  activeIntervalsWithPeriod(ms: number): number {
-    return Array.from(this.intervals.values()).filter((interval) => interval.ms === ms).length;
-  }
+function fakeTimers(): void {
+  beforeEach(() => {
+    vi.useFakeTimers({
+      toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout", "performance"],
+    });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
 }
 
 function recoveryWorker(runner: Partial<Worker["runner"]>): Worker {
@@ -79,6 +60,8 @@ function recoveryLeader(runtime: Worker): Leader {
 }
 
 describe("recovery lanes", () => {
+  fakeTimers();
+
   test("tells a wedge once the idle deadline passes with no progress", () => {
     const { calls, recovery, timer } = recordingRecovery();
 
@@ -212,11 +195,10 @@ function recordingRecovery(options: RecoveryOptions & { checkpoint?: () => Promi
   calls: string[];
   errors: string[];
   recovery: Recovery;
-  timer: FakeTimer;
+  timer: typeof timer;
 } {
   const calls: string[] = [];
   const errors: string[] = [];
-  const timer = options.timer instanceof FakeTimer ? options.timer : new FakeTimer();
   const worker = withRemote({
     page: {
       frame: (frame) => {
@@ -243,12 +225,14 @@ function recordingRecovery(options: RecoveryOptions & { checkpoint?: () => Promi
       calls.push("dead");
       errors.push(error.message);
     },
-    { ...options, timer },
+    options,
   );
   return { calls, errors, recovery, timer };
 }
 
 describe("Recovery", () => {
+  fakeTimers();
+
   test("constructs without a WAL interval", () => {
     const { recovery, timer } = recordingRecovery();
 
@@ -269,7 +253,7 @@ describe("Recovery", () => {
   });
 
   test("a commit that reports the WAL past its bound checkpoints as the next job, without a timer", async () => {
-    const { calls, recovery, timer } = recordingRecovery();
+    const { calls, recovery } = recordingRecovery();
 
     recovery.changed(false);
     await drainMicrotasks();
@@ -278,7 +262,6 @@ describe("Recovery", () => {
     recovery.changed(true);
     await drainMicrotasks();
     expect(calls).toEqual(["wal-write"]);
-    expect(timer.now()).toBe(0);
 
     recovery.changed(true);
     recovery.changed(true);
@@ -355,10 +338,10 @@ describe("Recovery", () => {
     await drainMicrotasks();
 
     expect(calls).toEqual(["wal-write"]);
-    expect(timer.activeIntervalsWithPeriod(10)).toBe(1);
+    expect(timer.activeIntervals, "one ticker and the poll for the held wal-write lane").toBe(2);
     write.resolve();
     await drainMicrotasks();
-    expect(timer.activeIntervalsWithPeriod(10)).toBe(0);
+    expect(timer.activeIntervals).toBe(0);
     recovery.close();
   });
 
@@ -373,13 +356,13 @@ describe("Recovery", () => {
     recovery.changed();
     timer.advance(10);
     recovery.changed();
-    expect(timer.activeIntervalsWithPeriod(10)).toBe(1);
+    expect(timer.activeIntervals, "one ticker and the poll for the held wal-write lane").toBe(2);
 
     recovery.close();
-    expect(timer.activeIntervalsWithPeriod(10)).toBe(0);
+    expect(timer.activeIntervals).toBe(0);
     write.resolve();
     await drainMicrotasks();
-    expect(timer.activeIntervalsWithPeriod(10)).toBe(0);
+    expect(timer.activeIntervals).toBe(0);
   });
 
   test("a failed WAL write remains paced for retry", async () => {

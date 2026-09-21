@@ -202,7 +202,9 @@ export class WorkerRemote {
 
   private async start(init: RemoteInit, post: Post, eventGeneration: number): Promise<void> {
     const host = this.host;
-    if (!host.store.remote) {
+    const { remote } = host.store;
+    const { remoteIngress: ingress, remoteRun } = host.store.binding;
+    if (!remote || !ingress || !remoteRun) {
       throw new Error("Browser remote replication requires a WASM artifact with remote support.");
     }
     this.rejectAuth(new Error("Browser remote replication restarting."));
@@ -220,22 +222,10 @@ export class WorkerRemote {
             post({ authRequestId, forceRefreshToken, op: "auth" });
           })
       : undefined;
-    const ingress = host.store.binding.remoteIngress;
-    if (!ingress) {
-      throw new Error(
-        "Browser remote replication requires a WASM artifact with transport ingress support.",
-      );
-    }
     this.ingress = ingress;
     this.connectTimeoutMs = init.operationTimeoutMs ?? 30_000;
-    const { remoteRun } = host.store.binding;
-    if (!remoteRun) {
-      throw new Error(
-        "Browser remote replication requires a WASM artifact that exports remoteRun.",
-      );
-    }
     this.pullDiagnostic = undefined;
-    await host.store.remote.start({
+    await remote.start({
       auth,
       convexClientHeader: init.convexClientHeader,
       moduleGraphHash: init.moduleGraphHash,
@@ -265,12 +255,9 @@ export class WorkerRemote {
         void this.restart(error);
       },
     );
-    if (!host.store.remote.identity) {
-      throw new Error("Browser remote replication requires identity negotiation support.");
-    }
     const disarm = host.recovery?.arm("remote-start");
     try {
-      await host.store.remote.identity();
+      await remote.identity();
       if (this.stale(eventGeneration)) return;
       await host.runner.remote?.scope.write();
     } finally {
@@ -716,11 +703,6 @@ export class WorkerRemote {
     const remote = host.store.remote;
     if (!remote) {
       throw new Error("Browser remote replication requires a WASM artifact with remote support.");
-    }
-    if (!remote.pull) {
-      throw new Error(
-        "Browser remote replication requires a WASM artifact that exports remotePull.",
-      );
     }
     const control = new Replication(
       remote,

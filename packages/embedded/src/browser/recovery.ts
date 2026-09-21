@@ -1,3 +1,4 @@
+import { getTimerTime } from "../lib/time";
 import { failed } from "../runtime/connection";
 import type { RemoteTick } from "../storage/types";
 import type { Worker } from "./runtime";
@@ -8,26 +9,11 @@ export const WAL_WRITE_IDLE_MS = 30_000;
 
 export type RecoveryLane = "pull" | "remote-start" | "wal-write";
 
-export interface RecoveryTimer {
-  now(): number;
-  /** Starts a repeating callback and returns what stops it. */
-  interval(callback: () => void, ms: number): () => void;
-}
-
-const defaultTimer: RecoveryTimer = {
-  now: () => performance.now(),
-  interval: (callback, ms) => {
-    const handle = setInterval(callback, ms);
-    return () => clearInterval(handle);
-  },
-};
-
 export interface RecoveryOptions {
   idleMs?: number;
   pollMs?: number;
   walWriteIdleMs?: number;
   walWritePollMs?: number;
-  timer?: RecoveryTimer;
 }
 
 interface Lane {
@@ -37,10 +23,12 @@ interface Lane {
   reconnected: boolean;
 }
 
+type Interval = ReturnType<typeof setInterval>;
+
 type RecoveryState =
   | { kind: "idle" }
-  | { kind: "armed"; stop: () => void }
-  | { kind: "suspect"; stop: () => void }
+  | { kind: "armed"; poll: Interval }
+  | { kind: "suspect"; poll: Interval }
   | { kind: "closed" };
 
 const LANES: readonly RecoveryLane[] = ["pull", "remote-start", "wal-write"];
@@ -68,12 +56,11 @@ export function remoteTickChangesStore(tick: RemoteTick): boolean {
 export class Recovery {
   state: RecoveryState = { kind: "idle" };
   private readonly lanes: { [L in RecoveryLane]?: Lane } = {};
-  private readonly timer: RecoveryTimer;
   private readonly idleMs: number;
   private readonly pollMs: number;
   private readonly walWriteIdleMs: number;
   private readonly walWritePollMs: number;
-  private walTicker: (() => void) | undefined;
+  private walTicker: Interval | undefined;
   private walWriteInFlight = false;
   private remoteBusy = false;
   private activityGeneration = 0;
@@ -86,12 +73,11 @@ export class Recovery {
     private readonly abandon: (error: Error) => void,
     options: RecoveryOptions = {},
   ) {
-    this.timer = options.timer ?? defaultTimer;
     this.idleMs = options.idleMs ?? RECOVERY_IDLE_MS;
     this.pollMs = options.pollMs ?? RECOVERY_POLL_MS;
     this.walWriteIdleMs = options.walWriteIdleMs ?? WAL_WRITE_IDLE_MS;
     this.walWritePollMs = options.walWritePollMs ?? this.walWriteIdleMs;
-    this.lastActivityAt = this.timer.now();
+    this.lastActivityAt = getTimerTime();
     this.lastWalWriteAt = this.lastActivityAt;
     this.lastTransportActivityAt = this.lastActivityAt;
   }
@@ -99,11 +85,11 @@ export class Recovery {
   /** Holds `lane` until the returned disarm runs; a lane already held keeps its older deadline. */
   arm(lane: RecoveryLane): () => void {
     if (this.state.kind === "closed" || this.lanes[lane] !== undefined) return () => undefined;
-    const at = this.timer.now();
+    const at = getTimerTime();
     const held: Lane = { armedAt: at, progressAt: at, reconnected: false };
     this.lanes[lane] = held;
     if (this.state.kind === "idle") {
-      this.state = { kind: "armed", stop: this.timer.interval(() => this.check(), this.pollMs) };
+      this.state = { kind: "armed", poll: setInterval(() => this.check(), this.pollMs) };
     }
     return () => {
       if (this.lanes[lane] !== held) return;
@@ -115,13 +101,13 @@ export class Recovery {
   /** Ingress on `lane`: its deadline and the transport's liveness both move. */
   progress(lane: RecoveryLane): void {
     const held = this.lanes[lane];
-    if (held !== undefined) held.progressAt = this.timer.now();
+    if (held !== undefined) held.progressAt = getTimerTime();
     this.active();
   }
 
   /** The socket opened, spoke, or was spoken to. */
   active(): void {
-    this.lastTransportActivityAt = this.timer.now();
+    this.lastTransportActivityAt = getTimerTime();
   }
 
   /** A WASM thread died: the instance is wedged wherever it was. */
@@ -138,7 +124,7 @@ export class Recovery {
    * checkpoint runs as the next store job — no timer, and never inside the commit.
    */
   changed(walCheckpointDue = false): void {
-    this.lastActivityAt = this.timer.now();
+    this.lastActivityAt = getTimerTime();
     this.activityGeneration += 1;
     this.armWalTicker();
     if (walCheckpointDue) void this.checkpoint(true);
@@ -146,7 +132,7 @@ export class Recovery {
 
   close(): void {
     if (this.state.kind === "closed") return;
-    if (this.state.kind !== "idle") this.state.stop();
+    if (this.state.kind !== "idle") clearInterval(this.state.poll);
     this.state = { kind: "closed" };
     for (const lane of LANES) this.lanes[lane] = undefined;
     this.stopWalTicker();
@@ -159,11 +145,11 @@ export class Recovery {
       lane !== "wal-write" &&
       held !== undefined &&
       !held.reconnected &&
-      this.timer.now() - this.lastTransportActivityAt >= this.idleMs
+      getTimerTime() - this.lastTransportActivityAt >= this.idleMs
     ) {
       held.reconnected = true;
-      held.armedAt = held.progressAt = this.timer.now();
-      if (this.state.kind === "suspect") this.state = { kind: "armed", stop: this.state.stop };
+      held.armedAt = held.progressAt = getTimerTime();
+      if (this.state.kind === "suspect") this.state = { kind: "armed", poll: this.state.poll };
       this.worker.remote.error("embedded remote replication offline; reconnecting");
       void this.worker.remote.transport.close();
       return;
@@ -178,17 +164,17 @@ export class Recovery {
   private settle(): void {
     if (this.state.kind === "idle" || this.state.kind === "closed") return;
     if (LANES.some((lane) => this.lanes[lane] !== undefined)) return;
-    this.state.stop();
+    clearInterval(this.state.poll);
     this.state = { kind: "idle" };
   }
 
   private check(): void {
     if (this.state.kind !== "armed") return;
-    const cutoff = this.timer.now() - this.idleMs;
+    const cutoff = getTimerTime() - this.idleMs;
     for (const lane of LANES) {
       const held = this.lanes[lane];
       if (held !== undefined && Math.max(held.armedAt, held.progressAt) <= cutoff) {
-        this.state = { kind: "suspect", stop: this.state.stop };
+        this.state = { kind: "suspect", poll: this.state.poll };
         this.suspect(lane);
         return;
       }
@@ -197,7 +183,7 @@ export class Recovery {
 
   private walWriteDue(): boolean {
     if (this.remoteBusy) return false;
-    const now = this.timer.now();
+    const now = getTimerTime();
     return (
       now - this.lastActivityAt >= this.walWriteIdleMs &&
       now - this.lastWalWriteAt >= this.walWriteIdleMs
@@ -208,7 +194,7 @@ export class Recovery {
     if (this.state.kind === "closed" || this.walWriteInFlight) return;
     if (!forced && !this.walWriteDue()) return;
     this.walWriteInFlight = true;
-    this.lastWalWriteAt = this.timer.now();
+    this.lastWalWriteAt = getTimerTime();
     const activityGeneration = this.activityGeneration;
     const disarm = this.arm("wal-write");
     let succeeded = false;
@@ -226,12 +212,11 @@ export class Recovery {
 
   private armWalTicker(): void {
     if (this.state.kind === "closed" || this.walTicker !== undefined) return;
-    this.walTicker = this.timer.interval(() => void this.checkpoint(), this.walWritePollMs);
+    this.walTicker = setInterval(() => void this.checkpoint(), this.walWritePollMs);
   }
 
   private stopWalTicker(): void {
-    if (this.walTicker === undefined) return;
-    this.walTicker();
+    clearInterval(this.walTicker);
     this.walTicker = undefined;
   }
 }

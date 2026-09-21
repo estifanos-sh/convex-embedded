@@ -215,9 +215,9 @@
     "as": 2
   },
   "packages/embedded/tests/browser/runtime.ts": {
-    "nonNull": 11,
+    "nonNull": 5,
     "asUnknown": 6,
-    "as": 23
+    "as": 22
   },
   "packages/embedded/tests/browser/stress.ts": {
     "nonNull": 10
