@@ -396,8 +396,9 @@ export class Query<
     integer(options.numItems, "paginate", 1);
     const query = this.consumeForUse();
     const orderFields = query.orderFields();
-    const start = PageCursor.read(options.cursor);
-    const end = PageCursor.read(options.endCursor ?? null);
+    const signature = query.signature();
+    const start = PageCursor.read(options.cursor, signature);
+    const end = PageCursor.read(options.endCursor ?? null, signature);
     if (start?.end) {
       return {
         continueCursor: PageCursor.END,
@@ -432,7 +433,7 @@ export class Query<
         ? (options.endCursor ?? PageCursor.END)
         : exhausted || lastKey === undefined
           ? PageCursor.END
-          : PageCursor.encode(lastKey, orderFields);
+          : PageCursor.encode(lastKey, orderFields, signature);
     return {
       continueCursor,
       isDone: end === undefined ? exhausted : end.end && exhausted,
@@ -621,6 +622,31 @@ export class Query<
     return [...new Set([...this.indexFields, "_creationTime", "_id"])];
   }
 
+  /** What a cursor of this read stands for: the range it walks, so another read cannot use it. */
+  private signature(): string {
+    const column = (value: ColValue | undefined): JSONValue => {
+      if (value === undefined) return [];
+      if (typeof value === "object" && value !== null) return ["commitTs"];
+      return [convexToJson(value)];
+    };
+    return JSON.stringify({
+      table: this.def.name,
+      index: this.indexName ?? null,
+      order: this.orderDir,
+      bounds: (this.bounds ?? []).map((bound) =>
+        bound.kind === "eq"
+          ? ["eq", column(bound.value)]
+          : [
+              "range",
+              column(bound.lower),
+              bound.lowerInclusive ?? null,
+              column(bound.upper),
+              bound.upperInclusive ?? null,
+            ],
+      ),
+    });
+  }
+
   private key(doc: StoredDoc, orderFields: readonly string[]): KeyTuple {
     return orderFields.map((field) => fieldValue(doc, field));
   }
@@ -789,9 +815,10 @@ export class PageCursor {
     private readonly fields: readonly string[],
     private readonly keys: readonly JSONValue[],
     private readonly missing: ReadonlySet<number>,
+    private readonly query: string | undefined,
   ) {}
 
-  static encode(key: KeyTuple, fields: readonly string[]): string {
+  static encode(key: KeyTuple, fields: readonly string[], query: string): string {
     const missing: number[] = [];
     const values = key.map((value, i) => {
       if (value === undefined) {
@@ -800,13 +827,13 @@ export class PageCursor {
       }
       return convexToJson(Value.check(value));
     });
-    return base64url(JSON.stringify({ f: fields, k: values, u: missing }));
+    return base64url(JSON.stringify({ f: fields, k: values, u: missing, q: query }));
   }
 
   /** The cursor `value` carries, the end marker included; anything else decodes to `undefined`. */
   static decode(value: unknown): PageCursor | undefined {
     if (typeof value !== "string") return undefined;
-    if (value === PageCursor.END) return new PageCursor(value, [], [], new Set());
+    if (value === PageCursor.END) return new PageCursor(value, [], [], new Set(), undefined);
     let parsed: JSONValue;
     try {
       parsed = Value.parse(unbase64url(value));
@@ -814,7 +841,7 @@ export class PageCursor {
       return undefined;
     }
     if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-    const { f: fields, k: keys, u: missing } = parsed;
+    const { f: fields, k: keys, u: missing, q: query } = parsed;
     if (
       !Array.isArray(fields) ||
       !Array.isArray(keys) ||
@@ -825,14 +852,25 @@ export class PageCursor {
     ) {
       return undefined;
     }
-    return new PageCursor(value, fields, keys, new Set(missing));
+    return new PageCursor(
+      value,
+      fields,
+      keys,
+      new Set(missing),
+      typeof query === "string" ? query : undefined,
+    );
   }
 
-  /** The cursor a request carries; a present one that is not ours is refused. */
-  static read(text: string | null): PageCursor | undefined {
+  /** The cursor a request carries; one that is not ours, or came from another read, is refused. */
+  static read(text: string | null, query: string): PageCursor | undefined {
     if (text === null) return undefined;
     const cursor = PageCursor.decode(text);
     if (cursor === undefined) throw new Error(`invalid pagination cursor: ${text}`);
+    if (!cursor.end && cursor.query !== query) {
+      throw new Error(
+        "Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.",
+      );
+    }
     return cursor;
   }
 

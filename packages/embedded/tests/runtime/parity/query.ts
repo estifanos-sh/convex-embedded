@@ -273,6 +273,38 @@ describe("db.query parity", () => {
     expect(e).toMatchObject({ ok: { isDone: true } });
   });
 
+  test("a cursor from another read is refused, not walked", async () => {
+    const first = await parity.step("query", "query", {
+      plan: {
+        index: "by_kind_rank",
+        kind: "a",
+        terminal: { paginate: { numItems: 1, cursor: null } },
+      },
+    });
+    const cursor = (o: Outcome) =>
+      "ok" in o ? String(Reflect.get(Object(o.ok), "continueCursor")) : null;
+    for (const read of [
+      { index: "by_kind_rank" as const, kind: "b" },
+      { index: "by_kind_rank" as const },
+      { index: "by_kind_rank" as const, kind: "a", order: "desc" as const },
+      {},
+    ]) {
+      const [, e] = await parity.step("query", "query", {
+        hosted: {
+          plan: { ...read, terminal: { paginate: { numItems: 1, cursor: cursor(first[0]) } } },
+        },
+        embedded: {
+          plan: { ...read, terminal: { paginate: { numItems: 1, cursor: cursor(first[1]) } } },
+        },
+      });
+      expect(e).toEqual({
+        error:
+          "Tried to run a query starting from a cursor, but it looks like this cursor is from a different query.",
+        name: "Error",
+      });
+    }
+  });
+
   test("a cursor stays valid across an insert and a delete between pages", async () => {
     const step = async (cursors: [string | null, string | null]) => {
       const outcomes = await parity.step("query", "query", {

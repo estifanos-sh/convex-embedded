@@ -42,7 +42,15 @@ const noMergeRuntimeSchema = tables(noMergeSchema.runtime);
 const noMergeId = localIdForKey("documents", "b1c2d3e4f5061728");
 const noMergeStored = { _id: noMergeId, _creationTime: 1 };
 const noMergeDeviceFields = { [noMergeId]: { expanded: true } };
-const startCursor = btoa(JSON.stringify({ f: ["_creationTime", "_id"], k: [0, ""], u: [] }))
+// A cursor names the read it came from: a full scan of `documents`, ascending.
+const startCursor = btoa(
+  JSON.stringify({
+    f: ["_creationTime", "_id"],
+    k: [0, ""],
+    u: [],
+    q: JSON.stringify({ table: "documents", index: null, order: "asc", bounds: [] }),
+  }),
+)
   .replaceAll("+", "-")
   .replaceAll("/", "_")
   .replaceAll("=", "");
