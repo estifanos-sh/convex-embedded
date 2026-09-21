@@ -408,7 +408,7 @@ export class Mutations {
             ...snapshot,
           });
         }
-        for (const field of core.table(restored.table)?.mergeFields ?? []) {
+        for (const field of tables.get(restored.table)?.mergeFields ?? []) {
           if (restoredFields.has(field.field)) continue;
           root.writer(core.scope).mergeRestore({
             table: restored.table,

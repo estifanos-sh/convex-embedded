@@ -36,25 +36,24 @@ export class Signal<T> {
 
   write(next: T): void {
     this.value = next;
-    if (!this.deferred) {
-      for (const listener of Array.from(this.listeners)) deliver(listener, next);
-      return;
-    }
+    if (!this.deferred) return deliver(Array.from(this.listeners), next);
     const idle = this.queued.size === 0;
     for (const listener of this.listeners) this.queued.add(listener);
     if (!idle || this.queued.size === 0) return;
     queueMicrotask(() => {
       const flushed = [...this.queued];
       this.queued.clear();
-      for (const listener of flushed) deliver(listener, this.value);
+      deliver(flushed, this.value);
     });
   }
 }
 
-function deliver<T>(listener: Listener<T>, value: T): void {
-  try {
-    listener(value);
-  } catch (error) {
-    reportListenerError(error);
+function deliver<T>(listeners: Listener<T>[], value: T): void {
+  for (const listener of listeners) {
+    try {
+      listener(value);
+    } catch (error) {
+      reportListenerError(error);
+    }
   }
 }

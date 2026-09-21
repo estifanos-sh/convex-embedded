@@ -1,10 +1,4 @@
-import {
-  createEmbeddedAuthState,
-  EmbeddedClient,
-  stamp,
-  type LocalSetupAction,
-  type EmbeddedAuthState,
-} from "../runtime/client";
+import { EmbeddedAuthState, EmbeddedClient, stamp, type LocalSetupAction } from "../runtime/client";
 import { validateLocalSetup } from "../local/internal";
 import { createRuntimeIdentity } from "./identity";
 import { storageOwnerLockName } from "./coordinator/protocol";
@@ -77,7 +71,7 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
    * @param options Browser storage and optional hosted replication settings.
    */
   constructor(options: ConvexEmbeddedClientOptions = {}) {
-    const authState = createEmbeddedAuthState();
+    const authState = new EmbeddedAuthState();
     let browserSetup: { graphHash: string; reference: string } | undefined;
     const configure = (setup: LocalSetupAction | undefined): void => {
       if (setup === undefined) return;

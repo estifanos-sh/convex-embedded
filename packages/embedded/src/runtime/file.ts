@@ -1,7 +1,7 @@
 import type { FileMetadata, FileStore, RuntimeStorageWriter } from "../storage/types";
 import { changeSpan, type Core } from "./core";
 import { getTimerTime } from "../lib/time";
-import { createUploadUrl, readUploadToken } from "./upload";
+import { uploadToken, uploadUrl } from "./upload";
 import { randomId } from "../lib/random";
 import { copyArrayBuffer, localStorageId, sha256Hex } from "../storage/file";
 import { fullStore, type ServiceStore } from "./service";
@@ -113,13 +113,13 @@ export class FileWriter extends FileReader implements StorageWriterService {
       source: "generateUploadUrl",
       used: false,
     });
-    const url = createUploadUrl(token);
+    const url = uploadUrl(token);
     this.options.generated?.push(url);
     return url;
   }
 
   async _handleUpload(url: string, blob: Blob): Promise<{ storageId: string }> {
-    const token = readUploadToken(url);
+    const token = uploadToken(url);
     if (!token) throw new Error("Embedded upload URL is not local to this runtime.");
     const entry = this.core.uploads.get(token);
     if (!entry || entry.used || entry.expiresAt < getTimerTime()) {
@@ -132,11 +132,6 @@ export class FileWriter extends FileReader implements StorageWriterService {
 
 /** `ctx.storage` as an action sees it: it also reads and stores blobs directly. */
 export class FileActions extends FileWriter implements StorageActionService {
-  get(storageId: string): Promise<Blob | null> {
-    return this.blob(storageId);
-  }
-
-  store(blob: Blob): Promise<string> {
-    return this.write(blob);
-  }
+  get = (storageId: string) => this.blob(storageId);
+  store = (blob: Blob) => this.write(blob);
 }

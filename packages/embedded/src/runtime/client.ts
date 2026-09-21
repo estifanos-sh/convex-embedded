@@ -167,11 +167,11 @@ export type LocalArgs<Fn> =
     ? [args?: Record<string, never>]
     : [args: LocalFunctionArgs<Fn>];
 
-/** @internal */
-export interface EmbeddedAuthState {
+/** The hosted identity a client negotiated, shared with the runtime that owns the store. @internal */
+export class EmbeddedAuthState {
   fetchToken?: AuthTokenFetcher;
   onChange?: (isAuthenticated: boolean) => void;
-  identity: UserIdentity | null;
+  identity: UserIdentity | null = null;
 }
 
 /** @internal */
@@ -316,7 +316,7 @@ export class EmbeddedClient {
 
   constructor(options: EmbeddedClientOptions) {
     this.options = options;
-    this.authState = options.authState ?? createEmbeddedAuthState();
+    this.authState = options.authState ?? new EmbeddedAuthState();
     this.hosted = options.hosted;
     if (options.otel) this.tracer.subscribe(otelMirror(options.otel));
     this.devtools = new ClientDevtools(this, () => this.runner(), {
@@ -657,6 +657,10 @@ export class EmbeddedClient {
         : Promise.resolve(this.hostedClient?.close()).then(() => undefined)
     ).catch(() => undefined);
     return this.closePromise;
+  }
+
+  async [Symbol.asyncDispose](): Promise<void> {
+    await this.close();
   }
 
   private field<T>(open: (backend: OpenMergeFieldBackend) => Promise<T>): Promise<T> {
@@ -1156,11 +1160,6 @@ export class EmbeddedClient {
     this.authState.identity = accepted.identity;
     this.authState.onChange?.(accepted.identity !== null);
   }
-}
-
-/** @internal */
-export function createEmbeddedAuthState(): EmbeddedAuthState {
-  return { identity: null };
 }
 
 function remoteOptions(

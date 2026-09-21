@@ -41,8 +41,8 @@ export interface MergeDocScope<Projection> {
  * @remarks The root is a map container. `group.create` stages one atomic authored group, and its
  * receipt resolves plan-local symbols to durable identities.
  */
-export type DocHandle<Projection extends Value> = ReturnType<
-  typeof bindField<MergeDocScope<Projection>, "map">
+export type DocHandle<Projection extends Value> = Handle<
+  ReturnType<typeof bindField<MergeDocScope<Projection>, "map">>
 >;
 /**
  * The handle a document field's `container.get` returns for a dynamic container of `Kind`: what
@@ -67,13 +67,13 @@ export type DocChange<Projection extends Value> = MaterializedChange<MergeDocSco
  * @remarks Text positions and scalar identities remain stable across concurrent edits; visible
  * indexes are only captured or located through the handle.
  */
-export type TextHandle = ReturnType<typeof bindField<MergeTextScope, "text">>;
+export type TextHandle = Handle<ReturnType<typeof bindField<MergeTextScope, "text">>>;
 /**
  * A collaborative counter field handle rooted at a count container.
  *
  * @remarks Counts accept exact `bigint` deltas and materialize as an exact `bigint` total.
  */
-export type CountHandle = ReturnType<typeof bindField<MergeCountScope, "count">>;
+export type CountHandle = Handle<ReturnType<typeof bindField<MergeCountScope, "count">>>;
 type TypedSetRoot<Member> = {
   has(args: { value: Member }): Promise<boolean>;
   list(args: { paginationOpts: PaginationOpts }): Promise<Page<Member>>;
@@ -85,10 +85,14 @@ type TypedSetRoot<Member> = {
  * @typeParam Member Value category admitted by the set root.
  * @remarks Membership changes become part of an atomic group and are read through bounded pages.
  */
-export type SetHandle<Member = unknown> = Omit<
-  ReturnType<typeof bindField<MergeSetScope<Member>, "set", Member>>,
-  "root"
-> & { readonly root: TypedSetRoot<Member> };
+export type SetHandle<Member = unknown> = Handle<
+  Omit<ReturnType<typeof bindField<MergeSetScope<Member>, "set", Member>>, "root"> & {
+    readonly root: TypedSetRoot<Member>;
+  }
+>;
+
+/** A field handle the client returns: `close` is also its `Symbol.asyncDispose`. */
+type Handle<T> = T & { [Symbol.asyncDispose](): Promise<void> };
 
 declare const textScope: unique symbol;
 declare const countScope: unique symbol;
@@ -326,8 +330,8 @@ export async function openNativeFieldBackend<S>(
       () => undefined,
     );
   };
-  type RefreshScope = "pending" | "committed";
-  const scopeRank = (scope: RefreshScope): number => (scope === "pending" ? 1 : 2);
+  type RefreshScope = "queued" | "committed";
+  const scopeRank = (scope: RefreshScope): number => (scope === "queued" ? 1 : 2);
   let requestedRefresh: RefreshScope | undefined;
   let refreshing = false;
   const refresh = async (scope: RefreshScope): Promise<void> => {
@@ -392,7 +396,7 @@ export async function openNativeFieldBackend<S>(
   };
   const stopSettlements = subscribeSettlements?.((rejected) => {
     if (!status.draft) return;
-    requestRefresh(rejected ? "committed" : "pending");
+    requestRefresh(rejected ? "committed" : "queued");
   });
   if (await hasPending()) updateStatus({ draft: true });
   const pageRequest = (paginationOpts: PaginationOpts): NativeFieldPageRequest => {
@@ -591,6 +595,10 @@ async function openField<
   };
 }
 
+function handle<T extends { close(): Promise<void> }>(bound: T): Handle<T> {
+  return Object.freeze({ ...bound, [Symbol.asyncDispose]: () => bound.close() });
+}
+
 export async function openDocument<
   Args extends Record<string, Value>,
   Projection extends Value,
@@ -600,14 +608,16 @@ export async function openDocument<
   options: DocOptions<Args, Projection, MutationResult>,
   open: OpenMergeFieldBackend,
 ): Promise<DocHandle<Projection>> {
-  return bindField<MergeDocScope<Projection>, "map">(
-    await openField<MergeDocScope<Projection>, Args, MutationResult, DocFieldCapability>(
-      client,
-      options,
-      open,
-      "doc",
+  return handle(
+    bindField<MergeDocScope<Projection>, "map">(
+      await openField<MergeDocScope<Projection>, Args, MutationResult, DocFieldCapability>(
+        client,
+        options,
+        open,
+        "doc",
+      ),
+      "map",
     ),
-    "map",
   );
 }
 
@@ -616,14 +626,16 @@ export async function openText<Args extends Record<string, Value>, MutationResul
   options: TextOptions<Args, MutationResult>,
   open: OpenMergeFieldBackend,
 ): Promise<TextHandle> {
-  return bindField<MergeTextScope, "text">(
-    await openField<MergeTextScope, Args, MutationResult, TextFieldCapability>(
-      client,
-      options,
-      open,
+  return handle(
+    bindField<MergeTextScope, "text">(
+      await openField<MergeTextScope, Args, MutationResult, TextFieldCapability>(
+        client,
+        options,
+        open,
+        "text",
+      ),
       "text",
     ),
-    "text",
   );
 }
 
@@ -632,14 +644,16 @@ export async function openCount<Args extends Record<string, Value>, MutationResu
   options: CountOptions<Args, MutationResult>,
   open: OpenMergeFieldBackend,
 ): Promise<CountHandle> {
-  return bindField<MergeCountScope, "count">(
-    await openField<MergeCountScope, Args, MutationResult, CountFieldCapability>(
-      client,
-      options,
-      open,
+  return handle(
+    bindField<MergeCountScope, "count">(
+      await openField<MergeCountScope, Args, MutationResult, CountFieldCapability>(
+        client,
+        options,
+        open,
+        "count",
+      ),
       "count",
     ),
-    "count",
   );
 }
 
@@ -649,13 +663,15 @@ export async function openSet<Args extends Record<string, Value>, Member, Mutati
   open: OpenMergeFieldBackend,
 ): Promise<SetHandle<Member>> {
   // `bindField` types the set root by the scope's field value; the handle names its member.
-  return bindField<MergeSetScope<Member>, "set", Member>(
-    await openField<MergeSetScope<Member>, Args, MutationResult, SetFieldCapability<Member>>(
-      client,
-      options,
-      open,
+  return handle(
+    bindField<MergeSetScope<Member>, "set", Member>(
+      await openField<MergeSetScope<Member>, Args, MutationResult, SetFieldCapability<Member>>(
+        client,
+        options,
+        open,
+        "set",
+      ),
       "set",
-    ),
-    "set",
-  ) as SetHandle<Member>;
+    ) as SetHandle<Member>,
+  );
 }

@@ -915,6 +915,17 @@ describe("connection invariants", () => {
     }
   });
 
+  test("disposing the client closes it", async () => {
+    const { runner } = createFrameRunner();
+    const client = prebuiltClient({ runner });
+    await client.open();
+    await client[Symbol.asyncDispose]();
+    expect(client.connection.get()).toEqual({
+      local: { status: "closed" },
+      replication: { status: "closed" },
+    });
+  });
+
   test("publishes only changed nested connection snapshots and closes terminally", async () => {
     const { runner, frame } = createFrameRunner();
     const client = prebuiltClient({ runner }, { hosted: HOSTED });

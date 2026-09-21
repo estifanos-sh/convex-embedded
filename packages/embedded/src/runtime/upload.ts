@@ -71,12 +71,12 @@ function origin(): string {
 }
 
 /** @internal */
-export function createUploadUrl(token: string): string {
+export function uploadUrl(token: string): string {
   return `${origin()}${EMBEDDED_UPLOAD_PATH}${encodeURIComponent(token)}`;
 }
 
 /** @internal */
-export function readUploadToken(url: string): string | undefined {
+export function uploadToken(url: string): string | undefined {
   let parsed: URL;
   try {
     parsed = new URL(url, origin());

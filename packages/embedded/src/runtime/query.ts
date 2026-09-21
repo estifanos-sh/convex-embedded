@@ -419,7 +419,7 @@ export class QueryBuilder<
     let exhausted = true;
     outer: for await (const batch of query.batches(after, options.numItems)) {
       for (const doc of batch) {
-        const key = query.keyOf(doc, orderFields);
+        const key = query.key(doc, orderFields);
         if (end !== undefined && end !== END && query.compareKeys(key, end) > 0) {
           exhausted = false;
           break outer;
@@ -499,7 +499,7 @@ export class QueryBuilder<
     const passes = (doc: RawDoc): boolean =>
       this.matchesBounds(doc) &&
       doc._id !== afterId &&
-      (after === undefined || this.compareKeys(this.keyOf(doc, orderFields), after) > 0) &&
+      (after === undefined || this.compareKeys(this.key(doc, orderFields), after) > 0) &&
       this.predicates.every((predicate) => predicate(doc));
 
     const bounds = boundsArg ?? this.buildBounds();
@@ -690,7 +690,7 @@ export class QueryBuilder<
     return fields.map((field) => ({ field, segments: compileFieldPath(field) }));
   }
 
-  private keyOf(doc: RawDoc, orderFields: readonly OrderField[]): KeyTuple {
+  private key(doc: RawDoc, orderFields: readonly OrderField[]): KeyTuple {
     return orderFields.map((key) => docValue(doc, key));
   }
 
@@ -723,7 +723,7 @@ export class QueryBuilder<
     return { field, value: convexToJson(value), inclusive };
   }
 
-  private readRangeOf(bounds: Bound[] | undefined): ReadRange | undefined {
+  private readRange(bounds: Bound[] | undefined): ReadRange | undefined {
     if (this.indexName === undefined) return undefined;
     const range: ReadRange = {
       table: this.def.name,
@@ -768,7 +768,7 @@ export class QueryBuilder<
     versions: Record<string, number> | undefined,
   ): Promise<void> {
     if (this.tracker?.range === undefined) return;
-    const range = this.readRangeOf(bounds);
+    const range = this.readRange(bounds);
     if (range === undefined) return;
     const ids = members.map((doc) => doc._id);
     const allFields = (this.def.mergeFields ?? []).map(({ field }) => field);

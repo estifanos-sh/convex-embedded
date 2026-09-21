@@ -1,5 +1,5 @@
 import {
-  createEmbeddedAuthState,
+  EmbeddedAuthState,
   EmbeddedClient,
   type ConvexLocalModules,
   type ConvexModules,
@@ -50,7 +50,7 @@ export interface NativeClientOptions {
 /** @internal */
 export class NativeEmbeddedClient extends EmbeddedClient {
   constructor(options: NativeClientOptions, loadNativeModule: () => StorageArtifactModule) {
-    const authState = createEmbeddedAuthState();
+    const authState = new EmbeddedAuthState();
     super({
       authState,
       hosted:

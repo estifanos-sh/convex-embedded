@@ -14,7 +14,7 @@ import { ConvexEmbeddedClient } from "../../src/node/client";
 import type { Ledger } from "../../src/runtime/ledger";
 import { Trace, type Span } from "../../src/runtime/trace";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS } from "../../src/runtime/replicate";
-import { createConvexEmbeddedUploadFetch, createUploadUrl } from "../../src/runtime/upload";
+import { createConvexEmbeddedUploadFetch, uploadUrl } from "../../src/runtime/upload";
 import type { Runner } from "../../src/runtime/runner";
 import {
   CURRENT_WIRE_CONTRACT_ID,
@@ -963,7 +963,7 @@ describe("current embedded client device-only functions", () => {
     });
     try {
       const upload = createConvexEmbeddedUploadFetch(client);
-      const url = createUploadUrl("token");
+      const url = uploadUrl("token");
       const response = await upload(url, { body: new Blob(["hello"]), method: "POST" });
       expect(response.status).toBe(200);
       await expect(response.json()).resolves.toEqual({ storageId: "_storage|1" });

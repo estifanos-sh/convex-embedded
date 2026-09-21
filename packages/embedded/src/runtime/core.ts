@@ -1,4 +1,4 @@
-import type { CommitResult, RuntimeStorageWriter, StoreSchema, TableDef } from "../storage/types";
+import type { CommitResult, RuntimeStorageWriter, StoreSchema } from "../storage/types";
 import type { RunnerMode } from "../storage/candidate";
 import { withEntropy } from "../lib/entropy";
 import { getTimerTime } from "../lib/time";
@@ -56,7 +56,6 @@ export class Core {
   readonly cache: CacheCounters = { entries: new Set(), serves: 0, misses: 0, foreign: 0 };
   readonly trace: Trace;
   readonly defer: (run: () => void) => void;
-  private readonly defs: Map<string, TableDef>;
   private queued: Promise<void> | null = null;
   private span: Promise<void> | null = null;
   // The store clock read once and advanced by the timer, so schedule times stay monotonic.
@@ -74,7 +73,6 @@ export class Core {
     this.remoteEnabled = options.remote === true;
     this.moduleGraphHash = options.moduleGraphHash ?? schema.hash ?? "local";
     this.manifest = options.manifest;
-    this.defs = new Map(schema.tables.map((table) => [table.name, table]));
     this.tables = new Set(
       [...this.scope.schema.keys()].map((table) => invalidationKey(this.scope.instancePath, table)),
     );
@@ -90,10 +88,6 @@ export class Core {
     this.trace = options.trace ?? new Trace("runner");
     this.defer = options.deferNotify ?? ((run) => run());
     this.anchor = { absolute: store.clock.read(), timer: getTimerTime() };
-  }
-
-  table(name: string): TableDef | undefined {
-    return this.defs.get(name);
   }
 
   /** The store clock as the scheduler reads it: anchored once, advanced by the timer. */

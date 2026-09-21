@@ -20,16 +20,14 @@ export interface ReplicationOptions {
   lifecycle?: { active: () => void; settled: () => void };
 }
 
-/** `idle` waits for a wake or a timer; `pull` has one pull in flight; `stopped` is terminal. */
-export type ReplicationState = "idle" | "pull" | "stopped";
-
 /**
  * The pull loop against one remote surface. A local commit or a remote wake schedules a pull; a
  * pull that fails backs off exponentially until one succeeds, and a refused subscription backs
  * off only on the tick that reports it.
  */
 export class Replication {
-  state: ReplicationState = "idle";
+  /** `idle` waits for a wake or a timer; `pull` has one in flight; `stopped` is terminal. */
+  state: "idle" | "pull" | "stopped" = "idle";
   private woken = false;
   private wakes = 0;
   private progress = true;
@@ -77,7 +75,7 @@ export class Replication {
     }
     this.wakes++;
     if (progress) this.progress = true;
-    if (this.state === "stopped" || this.paused) return;
+    if (this.state === "stopped" || this.paused()) return;
     if (this.state === "pull") {
       this.woken = true;
       return;
@@ -99,13 +97,8 @@ export class Replication {
     this.frame({ status: "closed" });
   }
 
-  private get paused(): boolean {
-    return this.options.paused?.() === true;
-  }
-
-  private get stale(): boolean {
-    return this.options.fresh?.() === false;
-  }
+  private readonly paused = () => this.options.paused?.() === true;
+  private readonly stale = () => this.options.fresh?.() === false;
 
   private frame(next: EmbeddedReplicationConnectionState, tick?: RemoteTick): void {
     this.reported = next;
@@ -151,7 +144,7 @@ export class Replication {
   }
 
   private schedule(delay: number): void {
-    if (this.state === "stopped" || this.paused) return;
+    if (this.state === "stopped" || this.paused()) return;
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -176,7 +169,7 @@ export class Replication {
   }
 
   private run(): void {
-    if (this.state !== "idle" || this.paused) return;
+    if (this.state !== "idle" || this.paused()) return;
     if (this.timer !== undefined) {
       clearTimeout(this.timer);
       this.timer = undefined;
@@ -197,7 +190,7 @@ export class Replication {
     void this.identity()
       .then(() => this.remote.pull(progress))
       .then((tick) => {
-        if (this.stale) return;
+        if (this.stale()) return;
         this.immediate = false;
         live.set(tickAttributes(tick));
         tickEvents(tick, live);
@@ -224,7 +217,7 @@ export class Replication {
         nextDelay = delay;
       })
       .catch((error: unknown) => {
-        if (this.stale) return;
+        if (this.stale()) return;
         if (progress) this.progress = true;
         if (this.options.terminal?.(error) === true) {
           this.state = "stopped";
@@ -232,7 +225,7 @@ export class Replication {
           this.runner.trace.close(live, error);
           return;
         }
-        if (this.paused) {
+        if (this.paused()) {
           this.immediate = false;
           this.notBefore = 0;
           this.errors = 0;
@@ -254,7 +247,7 @@ export class Replication {
         this.runner.trace.close(live);
         if (this.state === "pull") this.state = "idle";
         this.options.lifecycle?.settled();
-        if (this.paused) return;
+        if (this.paused()) return;
         if (this.woken) {
           this.schedule(Math.max(0, this.notBefore - getTimerTime()));
         } else if (nextDelay !== undefined) {

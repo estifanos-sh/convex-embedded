@@ -2,7 +2,7 @@ import type { UserIdentity } from "convex/server";
 import { makeFunctionReference } from "convex/server";
 import { describe, expect, test } from "vitest";
 
-import { createEmbeddedAuthState } from "../../src/runtime/client";
+import { EmbeddedAuthState } from "../../src/runtime/client";
 import { runner } from "../testkit/fake";
 import { prebuiltClient } from "../testkit/runtime";
 import {
@@ -35,7 +35,7 @@ describe("embedded auth partitions", () => {
   test("clearAuth switches storage before unauthenticated local execution", async () => {
     const switched = deferred<void>();
     const writes: string[] = [];
-    const auth = createEmbeddedAuthState();
+    const auth = new EmbeddedAuthState();
     auth.identity = identity("old");
     let observedAuth: UserIdentity | null | undefined;
     const runner = fakeRunner({
@@ -64,7 +64,7 @@ describe("embedded auth partitions", () => {
 
   test("failed identity refresh retains the last server-accepted identity", async () => {
     const accepted = identity("accepted");
-    const auth = createEmbeddedAuthState();
+    const auth = new EmbeddedAuthState();
     auth.identity = accepted;
     let observedAuth: UserIdentity | null | undefined;
     const runner = fakeRunner({

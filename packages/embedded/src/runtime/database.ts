@@ -431,17 +431,10 @@ export class Reader<DM extends GenericDataModel> implements DatabaseReader<DM> {
   }
 
   query<T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> {
+    const { store, tracker, view, disclosure } = this;
     const def = tableDef(this.schema, table);
-    assertViewTable(def, this.view);
-    return new QueryBuilder<DM, T>(
-      this.store,
-      def,
-      undefined,
-      this.tracker,
-      {},
-      this.view,
-      this.disclosure,
-    );
+    assertViewTable(def, view);
+    return new QueryBuilder<DM, T>(store, def, undefined, tracker, {}, view, disclosure);
   }
 
   get system(): DatabaseReader<DM> {
@@ -486,10 +479,10 @@ interface RevisionRestore {
 export class Writer<DM extends GenericDataModel> {
   readonly db: DatabaseWriter<DM>;
   readonly rows = {
-    get: (id: string): Promise<RawDoc | null> => this.read(id),
-    patch: (table: string, id: string, partial: Record<string, unknown>): Promise<void> =>
+    get: (id: string) => this.read(id),
+    patch: (table: string, id: string, partial: Record<string, unknown>) =>
       this.patchRow(table, id, partial),
-    delete: (table: string, id: string): Promise<void> => this.deleteRow(table, id),
+    delete: (table: string, id: string) => this.deleteRow(table, id),
   };
   private readonly docWritesByTable = new Map<string, Map<string, StagedWrite>>();
   private readonly deletesByTable = new Map<string, Set<string>>();
@@ -998,7 +991,7 @@ export class Writer<DM extends GenericDataModel> {
   }
 
   private database(): DatabaseWriter<DM> {
-    const { store, schema, view } = this;
+    const { store, schema, view, tracker, disclosure } = this;
     const db: DatabaseWriter<DM> = {
       vars: { commitTs: commitTsPlaceholder },
       count: {
@@ -1062,15 +1055,8 @@ export class Writer<DM extends GenericDataModel> {
       query: <T extends TableNamesInDataModel<DM>>(table: T): Query<DM, T> => {
         const def = tableDef(schema, table);
         assertViewTable(def, view);
-        return new QueryBuilder<DM, T>(
-          store,
-          def,
-          () => this.overlay(table),
-          this.tracker,
-          {},
-          view,
-          this.disclosure,
-        );
+        const overlay = () => this.overlay(table);
+        return new QueryBuilder<DM, T>(store, def, overlay, tracker, {}, view, disclosure);
       },
       get system(): DatabaseReader<DM> {
         return systemReader<DM>(store);

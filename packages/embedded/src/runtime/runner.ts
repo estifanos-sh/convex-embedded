@@ -238,21 +238,15 @@ export class LocalRunner implements Runner {
   };
 
   readonly doc: NonNullable<Runner["doc"]> = {
-    read: async (table, id, field) => {
-      const snapshot = (await this.store.merge.materialize.read(table, id)).find(
+    read: async (table, id, field) =>
+      (await this.store.merge.materialize.read(table, id)).find(
         (candidate) => candidate.field === field && candidate.kind === "doc",
-      );
-      return snapshot?.bytes;
-    },
+      )?.bytes,
   };
 
   readonly remote: NonNullable<Runner["remote"]> = {
-    identity: {
-      read: async () => this.core.queue(async () => await this.store.remote?.identity()),
-    },
-    scope: {
-      write: () => this.watches.publish(),
-    },
+    identity: { read: () => this.core.queue(async () => this.store.remote?.identity()) },
+    scope: { write: () => this.watches.publish() },
     wake: this.wakes,
   };
 

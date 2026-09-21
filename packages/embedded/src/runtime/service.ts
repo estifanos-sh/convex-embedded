@@ -12,7 +12,7 @@ export interface RuntimeCalls {
 
 /**
  * `fullStore` is an unchecked widening, and the runner's store is a `RuntimeStorageWriter`: the
- * bench and runtime fakes that reach `createRunner` implement none of these members, so the
+ * bench and runtime fakes that reach `LocalRunner` implement none of these members, so the
  * optionality is load-bearing and every read of one stays guarded.
  */
 export type ServiceStore = RuntimeStorageWriter &

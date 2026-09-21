@@ -78,8 +78,9 @@ test("document fields apply an authored group through the replicated mutation bo
   });
   expect(watch).toHaveBeenCalledWith(capability, { id: "documents:1" });
   expect(release).not.toHaveBeenCalled();
-  await field.close();
+  await field[Symbol.asyncDispose]();
   expect(release).toHaveBeenCalledOnce();
+  expect(field.status.get().lifecycle).toBe("closed");
 });
 
 test("an authorized field reads before its first causal operation", async () => {

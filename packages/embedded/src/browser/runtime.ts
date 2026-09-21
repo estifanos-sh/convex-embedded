@@ -37,7 +37,7 @@ import {
   type WorkerResponse,
 } from "./protocol";
 import { WasmStore } from "./store";
-import { readUploadToken } from "../runtime/upload";
+import { uploadToken } from "../runtime/upload";
 import { remoteConfigKey } from "./remote";
 declare const self: {
   close?: () => void;
@@ -838,7 +838,7 @@ export async function transferRemoteUpload(
   const owned = new Uint8Array(bytes.byteLength);
   owned.set(bytes);
   const blob = new Blob([owned], contentType ? { type: contentType } : undefined);
-  if (readUploadToken(uploadUrl) !== undefined) {
+  if (uploadToken(uploadUrl) !== undefined) {
     return handleUpload(uploadUrl, blob);
   }
   const response = await fetchImpl(uploadUrl, {
