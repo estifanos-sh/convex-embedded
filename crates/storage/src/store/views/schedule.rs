@@ -48,7 +48,7 @@ impl<'a> Schedule<'a> {
             let mut out = Vec::new();
             txn.driver.run_rows(
                 sql::schedules::read_schedules(),
-                vec![text_value(&txn.identity_key)],
+                vec![text_value(txn.identity_key)],
                 |row| {
                     out.push(row_to_scheduled_job(row)?);
                     Ok(())
@@ -169,7 +169,7 @@ impl Lease<'_> {
                             text_value(ScheduledState::RUNNING.to_owned()),
                             Value::from_i64(now_ms),
                             Value::from_i64(lease_until),
-                            text_value(&txn.identity_key),
+                            text_value(txn.identity_key),
                             text_value(&candidate.job_id),
                             text_value(ScheduledState::PENDING.to_owned()),
                             Value::from_i64(now_ms),

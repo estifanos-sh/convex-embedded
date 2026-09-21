@@ -26,7 +26,7 @@ impl Rev<'_> {
             txn.driver.run_rows(
                 sql::revisions::read_document_revs(),
                 vec![
-                    text_value(&txn.identity_key),
+                    text_value(txn.identity_key),
                     text_value(&row.table),
                     text_value(&row.document_id),
                 ],

@@ -10,7 +10,7 @@ impl Clock<'_> {
     pub fn read(&self) -> Result<f64, StorageError> {
         self.scope.run(|txn| {
             let wall = wall_ms()?;
-            Ok(lock(&txn.clock).now(wall))
+            Ok(lock(&txn.store().clock).now(wall))
         })
     }
 }

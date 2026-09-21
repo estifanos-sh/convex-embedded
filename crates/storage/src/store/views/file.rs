@@ -20,7 +20,7 @@ impl<'a> File<'a> {
         self.scope.run(|txn| {
             txn.driver.run_row(
                 sql::assets::read_file(),
-                vec![text_value(&txn.identity_key), text_value(storage_id)],
+                vec![text_value(txn.identity_key), text_value(storage_id)],
                 row_to_file_metadata,
             )
         })
@@ -32,7 +32,7 @@ impl<'a> File<'a> {
             let existing = txn.driver.run_row(
                 sql::replication::read_id_mapping(),
                 vec![
-                    text_value(&txn.identity_key),
+                    text_value(txn.identity_key),
                     text_value("_storage"),
                     text_value(storage_id),
                 ],
@@ -54,15 +54,15 @@ impl<'a> File<'a> {
             txn.atomic(|| {
                 txn.driver.execute(
                     sql::ledger::delete_blob(),
-                    vec![text_value(&txn.identity_key), text_value(storage_id)],
+                    vec![text_value(txn.identity_key), text_value(storage_id)],
                 )?;
                 txn.driver.execute(
                     sql::assets::delete_file(),
-                    vec![text_value(&txn.identity_key), text_value(storage_id)],
+                    vec![text_value(txn.identity_key), text_value(storage_id)],
                 )?;
                 txn.driver.execute(
                     sql::assets::delete_upload(),
-                    vec![text_value(&txn.identity_key), text_value(storage_id)],
+                    vec![text_value(txn.identity_key), text_value(storage_id)],
                 )?;
                 txn.id_write(&deleted)?;
                 txn.origin_delete(OriginKind::Blob, storage_id.as_bytes())?;
@@ -96,7 +96,7 @@ impl<'a> File<'a> {
                 txn.driver.execute(
                     sql::ledger::write_blob(),
                     vec![
-                        text_value(&txn.identity_key),
+                        text_value(txn.identity_key),
                         text_value(&input.metadata.storage_id),
                         Value::Blob(input.bytes.clone()),
                     ],

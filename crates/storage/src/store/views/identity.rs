@@ -13,7 +13,7 @@ impl Identity<'_> {
         self.scope.run(|txn| {
             let identity_key = txn.identity_key.read();
             let state = txn
-                .read_meta_for_identity(&txn.selector_key, IDENTITY_STATE_META)?
+                .read_meta_for_identity(&txn.store().selector_key, IDENTITY_STATE_META)?
                 .map(|state| {
                     serde_json::from_str::<(String, Option<String>)>(&state).map_err(|error| {
                         StorageError::IncompatibleStore(format!(
@@ -44,16 +44,21 @@ impl Identity<'_> {
             let state = serde_json::to_string(&(identity_key, identity_json))
                 .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
             let has_origin = txn
+                .store()
                 .read_tables()?
                 .iter()
                 .any(|table| table == sql::bootstrap::ORIGIN);
             let replica_id = txn.atomic(|| {
-                txn.write_meta_for_identity(&txn.selector_key, IDENTITY_STATE_META, &state)?;
+                txn.write_meta_for_identity(
+                    &txn.store().selector_key,
+                    IDENTITY_STATE_META,
+                    &state,
+                )?;
                 if has_origin {
                     txn.origin_write_for_identity(
                         identity_key,
                         OriginKind::Identity,
-                        txn.selector_key.as_bytes(),
+                        txn.store().selector_key.as_bytes(),
                         state.as_bytes(),
                     )?;
                     return txn.ensure_replica_for_identity(identity_key).map(Some);
@@ -62,19 +67,20 @@ impl Identity<'_> {
             })?;
             if txn.identity_key.read() == identity_key {
                 if let Some(replica_id) = replica_id {
-                    *lock(&txn.replica_id) = Some(replica_id);
+                    *lock(&txn.store().replica_id) = Some(replica_id);
                 }
                 return Ok(());
             }
             txn.identity_key.write(identity_key.to_owned());
-            txn.commit_seq_key
-                .write(commit_seq_key(&txn.path_key, identity_key));
-            *lock(&txn.replica_id) = replica_id;
-            lock(&txn.absent_mutations).clear();
-            *lock(&txn.clock) = Clock::new();
-            txn.reset_commit_seq_cache(txn.commit_seq_high()?);
+            txn.store()
+                .commit_seq_key
+                .write(commit_seq_key(&txn.store().path_key, identity_key));
+            *lock(&txn.store().replica_id) = replica_id;
+            lock(&txn.store().absent_mutations).clear();
+            *lock(&txn.store().clock) = Clock::new();
+            txn.store().reset_commit_seq_cache(txn.commit_seq_high()?);
             let high = txn.creation_time_high()?;
-            lock(&txn.clock).observe(high);
+            lock(&txn.store().clock).observe(high);
             Ok(())
         })
     }

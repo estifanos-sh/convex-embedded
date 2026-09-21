@@ -24,7 +24,7 @@ impl Txn<'_> {
         self.driver.run_row(
             sql::revisions::read_dirty_head(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(document_id),
             ],
@@ -40,7 +40,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::revisions::delete_dirty_head(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(document_id),
             ],
@@ -53,7 +53,7 @@ impl Txn<'_> {
         commit_seq: i64,
         batch: &WriteBatch,
     ) -> Result<(), StorageError> {
-        let logical_clock = lock(&self.clock).now(wall_ms()?);
+        let logical_clock = lock(&self.store().clock).now(wall_ms()?);
         let now_ms = millis(logical_clock);
         for doc_write in &batch.doc_writes {
             self.write_dirty_head(
@@ -98,7 +98,7 @@ impl Txn<'_> {
             let result = self.driver.execute(
                 sql::revisions::write_dirty_head_fresh(),
                 vec![
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(&row.table),
                     text_value(&row.document_id),
                     text_value(op.as_str()),
@@ -114,7 +114,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::revisions::write_dirty_head_from_projection(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&row.table),
                 text_value(&row.document_id),
                 text_value(op.as_str()),
@@ -123,7 +123,7 @@ impl Txn<'_> {
                 Value::from_i64(now_ms),
                 Value::from_i64(now_ms),
                 Value::from_f64(logical_clock),
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&row.table),
                 text_value(&row.document_id),
             ],
@@ -141,7 +141,7 @@ impl Txn<'_> {
         let mut heads = Vec::new();
         self.driver.run_rows(
             sql::revisions::read_dirty_heads(),
-            vec![text_value(&self.identity_key)],
+            vec![text_value(self.identity_key)],
             |row| {
                 heads.push(row_to_dirty_head(row)?);
                 Ok(())
@@ -164,7 +164,7 @@ impl Txn<'_> {
         let mut found = false;
         self.driver.run_rows_until(
             sql::revisions::dirty_heads_has(),
-            vec![text_value(&self.identity_key)],
+            vec![text_value(self.identity_key)],
             |_| {
                 found = true;
                 Ok(ControlFlow::Break(()))
@@ -187,7 +187,7 @@ impl Txn<'_> {
         &self,
         head: &DirtyHead,
     ) -> Result<(), StorageError> {
-        let table_def = self.def(&head.row.table)?;
+        let table_def = self.store().def(&head.row.table)?;
         let key = RevKey {
             rev_id: "main".to_owned(),
             row: head.row.clone(),

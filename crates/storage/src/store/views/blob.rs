@@ -11,7 +11,7 @@ impl Blob<'_> {
         self.scope.run(|txn| {
             txn.driver.run_row(
                 sql::ledger::read_blob(),
-                vec![text_value(&txn.identity_key), text_value(key)],
+                vec![text_value(txn.identity_key), text_value(key)],
                 |row| blob_at(row, 0),
             )
         })
@@ -22,7 +22,7 @@ impl Blob<'_> {
             txn.driver.execute(
                 sql::ledger::write_blob(),
                 vec![
-                    text_value(&txn.identity_key),
+                    text_value(txn.identity_key),
                     text_value(key),
                     Value::Blob(bytes),
                 ],
@@ -34,7 +34,7 @@ impl Blob<'_> {
         self.scope.run(|txn| {
             txn.driver.execute(
                 sql::ledger::delete_blob(),
-                vec![text_value(&txn.identity_key), text_value(key)],
+                vec![text_value(txn.identity_key), text_value(key)],
             )
         })
     }

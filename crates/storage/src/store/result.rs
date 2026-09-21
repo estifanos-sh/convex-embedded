@@ -151,7 +151,7 @@ impl Txn<'_> {
                 text_value(&entry.key),
                 text_value(&entry.function),
                 text_value(&entry.args),
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&entry.schema_hash),
                 text_value(&entry.module_hash),
                 Value::Blob(entry.skeleton.clone()),
@@ -177,7 +177,7 @@ impl Txn<'_> {
         let mut edges = FxHashSet::default();
         self.driver.run_rows(
             sql::projections::read_result_paths(),
-            vec![text_value(&self.identity_key)],
+            vec![text_value(self.identity_key)],
             |row| {
                 let key = text_at(row, 0)?;
                 if replacing_result_key == Some(key.as_str()) {

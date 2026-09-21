@@ -80,7 +80,7 @@ impl<'a> Remote<'a> {
             let first = txn.driver.run_row(
                 sql::replication::read_remote_push_envelopes(),
                 vec![
-                    text_value(&txn.identity_key),
+                    text_value(txn.identity_key),
                     text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
                     text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
                 ],
@@ -117,7 +117,7 @@ impl Cursor<'_> {
                 .run_row(
                     sql::replication::read_remote_cursor(),
                     vec![
-                        text_value(&txn.identity_key),
+                        text_value(txn.identity_key),
                         text_value(remote_cursor_key_encode(subscription)),
                     ],
                     |row| optional_text_at(row, 0),
@@ -138,7 +138,7 @@ impl Cursor<'_> {
                 txn.driver.execute(
                     sql::replication::write_remote_cursor(),
                     vec![
-                        text_value(&txn.identity_key),
+                        text_value(txn.identity_key),
                         text_value(remote_cursor_key_encode(subscription)),
                         Value::from_i64(0),
                         cursor.map_or(Value::Null, text_value),
@@ -164,7 +164,7 @@ impl Progress<'_> {
                 .run_row(
                     sql::replication::remote_progress_has(),
                     vec![
-                        text_value(&txn.identity_key),
+                        text_value(txn.identity_key),
                         text_value(format!("{REMOTE_CURSOR_PREFIX}%")),
                     ],
                     |_row| Ok(()),
@@ -185,7 +185,7 @@ impl Subscription<'_> {
             let mut subscriptions = Vec::new();
             txn.driver.run_rows(
                 sql::projections::read_subscriptions(),
-                vec![text_value(&txn.identity_key)],
+                vec![text_value(txn.identity_key)],
                 |row| {
                     subscriptions.push(text_at(row, 0)?);
                     Ok(())
@@ -218,7 +218,7 @@ impl Subscription<'_> {
                 txn.driver.execute(
                     sql::replication::delete_remote_cursor(),
                     vec![
-                        text_value(&txn.identity_key),
+                        text_value(txn.identity_key),
                         text_value(remote_cursor_key_encode(subscription)),
                     ],
                 )?;
@@ -230,7 +230,8 @@ impl Subscription<'_> {
                     result_changed: None,
                 })
             })?;
-            txn.observe_commit_results(&result.projection.committed);
+            txn.store()
+                .observe_commit_results(&result.projection.committed);
             Ok(result)
         })
     }
@@ -247,7 +248,7 @@ impl Member<'_> {
             let mut members = Vec::new();
             txn.driver.run_rows(
                 sql::projections::read_membership(),
-                vec![text_value(&txn.identity_key), text_value(subscription)],
+                vec![text_value(txn.identity_key), text_value(subscription)],
                 |row| {
                     members.push(RemoteMember {
                         table: text_at(row, 0)?,
@@ -281,7 +282,7 @@ impl Membership<'_> {
         self.scope.run(|txn| {
             txn.driver.run_row(
                 sql::projections::read_membership_range(),
-                vec![text_value(&txn.identity_key), text_value(subscription)],
+                vec![text_value(txn.identity_key), text_value(subscription)],
                 |row| {
                     Ok(MembershipRange {
                         lower: optional_text_at(row, 0)?,
@@ -315,7 +316,7 @@ impl Envelope<'_> {
                 txn.driver.execute(
                     sql::replication::write_remote_cursor(),
                     vec![
-                        text_value(&txn.identity_key),
+                        text_value(txn.identity_key),
                         text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{op_id}")),
                         Value::from_i64(ordinal),
                         text_value(envelope_json),
@@ -340,7 +341,7 @@ impl Envelope<'_> {
             txn.driver.run_rows_until(
                 sql::replication::read_remote_push_envelopes(),
                 vec![
-                    text_value(&txn.identity_key),
+                    text_value(txn.identity_key),
                     text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
                     text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
                 ],
@@ -368,7 +369,7 @@ impl Envelope<'_> {
             txn.driver.run_rows_until(
                 sql::replication::read_remote_push_envelopes(),
                 vec![
-                    text_value(&txn.identity_key),
+                    text_value(txn.identity_key),
                     text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
                     text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
                 ],
@@ -411,7 +412,7 @@ impl Replay<'_> {
             .driver
             .run_row(
                 sql::replication::read_remote_commit_seq(),
-                vec![text_value(&txn.identity_key), text_value(&watermark)],
+                vec![text_value(txn.identity_key), text_value(&watermark)],
                 |row| int_at(row, 0),
             )?
             .ok_or_else(|| {
@@ -428,7 +429,7 @@ impl Replay<'_> {
             .driver
             .run_row(
                 sql::replication::read_remote_cursor(),
-                vec![text_value(&txn.identity_key), text_value(&watermark)],
+                vec![text_value(txn.identity_key), text_value(&watermark)],
                 |row| optional_text_at(row, 0),
             )?
             .flatten()
@@ -477,7 +478,7 @@ impl Replay<'_> {
             txn.driver.execute(
                 sql::replication::write_remote_cursor(),
                 vec![
-                    text_value(&txn.identity_key),
+                    text_value(txn.identity_key),
                     text_value(watermark),
                     Value::from_i64(commit_seq),
                     text_value(&encoded),
@@ -507,7 +508,7 @@ impl Pending<'_> {
                     .run_row(
                         sql::replication::read_remote_pending(),
                         vec![
-                            text_value(&txn.identity_key),
+                            text_value(txn.identity_key),
                             text_value(start),
                             text_value(end),
                         ],
@@ -520,7 +521,7 @@ impl Pending<'_> {
                 .driver
                 .run_row(
                     sql::assets::read_upload_pending(),
-                    vec![text_value(&txn.identity_key)],
+                    vec![text_value(txn.identity_key)],
                     |row| int_at(row, 0),
                 )
                 .map(count)?;
@@ -544,14 +545,15 @@ impl Settlement<'_> {
         settlement: &RemoteSettlementWrite,
     ) -> Result<RemoteSettlementWriteResult, StorageError> {
         self.scope.run(|txn| {
-            txn.validate_remote_push_settlement(settlement)?;
+            txn.store().validate_remote_push_settlement(settlement)?;
             let result = txn.atomic(|| txn.remote_settlement_write(settlement))?;
-            txn.observe_commit_results(&result.projection.committed);
+            txn.store()
+                .observe_commit_results(&result.projection.committed);
             let projections = match &settlement.outcome {
                 RemoteSettlementOutcome::Applied { projections, .. }
                 | RemoteSettlementOutcome::Rejected { projections, .. } => projections,
             };
-            txn.observe_authoritative_clocks(projections);
+            txn.store().observe_authoritative_clocks(projections);
             Ok(result)
         })
     }
@@ -608,10 +610,11 @@ impl RemotePage<'_> {
             }
             txn.validate_remote_pull(pull)?;
             let result = txn.atomic(|| txn.remote_page_write(pull))?;
-            txn.observe_commit_results(&result.projection.committed);
-            txn.observe_authoritative_clocks(&pull.projections);
+            txn.store()
+                .observe_commit_results(&result.projection.committed);
+            txn.store().observe_authoritative_clocks(&pull.projections);
             #[cfg(debug_assertions)]
-            txn.debug_assert_rev_invariants();
+            txn.store().debug_assert_rev_invariants();
             Ok(result)
         })
     }

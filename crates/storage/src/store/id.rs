@@ -16,7 +16,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::replication::write_id_mapping(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&mapping.table),
                 text_value(&mapping.local_id),
                 mapping.convex_id().map_or(Value::Null, text_value),
@@ -35,7 +35,7 @@ impl Txn<'_> {
         self.driver.run_row(
             sql::replication::read_id_mapping(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(local_id),
             ],

@@ -162,7 +162,7 @@ impl Txn<'_> {
                     got: error.to_string(),
                 }
             })?;
-            for field in &self.def(&write.table)?.merge_fields {
+            for field in &self.store().def(&write.table)?.merge_fields {
                 if batch.merge_ops.iter().any(|op| {
                     op.row.table == write.table
                         && op.row.document_id == write.id
@@ -243,6 +243,7 @@ impl Txn<'_> {
         field: &str,
     ) -> Result<Option<crate::types::MergeFieldKind>, StorageError> {
         Ok(self
+            .store()
             .def(table)?
             .merge_fields
             .iter()
@@ -402,7 +403,7 @@ impl Txn<'_> {
                 #[cfg(any(test, feature = "testkit"))]
                 publication: None,
                 epoch: reservation.epoch,
-                store_instance: self.instance,
+                store_instance: self.store().instance,
                 generation: self.driver.generation(),
             }),
             author,
@@ -433,7 +434,7 @@ impl Txn<'_> {
         let change_baseline_active =
             self.merge_change_baseline_active(&request.table, &request.row_id, &request.field)?;
         let cache_key = merge_hydrated_field_key(&manifest);
-        let (doc, prior_bytes) = lock(&self.hydrated_field_cache)
+        let (doc, prior_bytes) = lock(&self.store().hydrated_field_cache)
             .remove(&cache_key)
             .map_or_else(|| self.merge_repository_hydrate(&manifest), Ok)?;
         let before = change_baseline_active

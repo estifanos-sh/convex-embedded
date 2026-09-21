@@ -76,7 +76,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::merge_state::write_merge_effect(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&effect.table),
                 text_value(&effect.row_id),
                 text_value(&effect.field),
@@ -153,7 +153,7 @@ impl Txn<'_> {
         self.driver.run_row(
             sql::merge_state::read_merge_effect_by_id(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(row_id),
                 text_value(field),
@@ -219,7 +219,7 @@ impl Txn<'_> {
             crate::types::MergeEffectStatus::Pending => self.driver.execute(
                 sql::merge_state::accept_merge_effect(),
                 vec![
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(table),
                     text_value(row_id),
                     text_value(field),
@@ -300,7 +300,7 @@ impl Txn<'_> {
                                 .to_owned(),
                         ),
                         text_value(&incoming.cursor),
-                        text_value(&self.identity_key),
+                        text_value(self.identity_key),
                         text_value(table),
                         text_value(row_id),
                         text_value(field),

@@ -64,7 +64,7 @@ impl Txn<'_> {
             sql::bootstrap::DELETE_ORIGIN,
             vec![
                 Value::from_i64(self.driver.generation()),
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 Value::from_i64(kind as i64),
                 Value::Blob(record_key.to_vec()),
             ],

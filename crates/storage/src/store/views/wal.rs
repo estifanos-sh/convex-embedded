@@ -10,7 +10,9 @@ impl Wal<'_> {
     pub fn write(&self) -> Result<(), StorageError> {
         self.scope.run(|txn| {
             txn.driver.wal_write()?;
-            txn.wal_checkpoint_due.store(false, Ordering::Release);
+            txn.store()
+                .wal_checkpoint_due
+                .store(false, Ordering::Release);
             Ok(())
         })
     }
@@ -25,6 +27,6 @@ impl Wal<'_> {
     #[must_use]
     pub fn checkpoint_due(&self) -> bool {
         self.scope
-            .run(|txn| txn.wal_checkpoint_due.load(Ordering::Acquire))
+            .run(|txn| txn.store().wal_checkpoint_due.load(Ordering::Acquire))
     }
 }

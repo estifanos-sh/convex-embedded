@@ -99,7 +99,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::merge_state::write_merge_manifest(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&manifest.table),
                 text_value(&manifest.row_id),
                 text_value(&manifest.field),
@@ -141,7 +141,7 @@ impl Txn<'_> {
         self.driver.run_row(
             sql::merge_state::read_merge_manifest(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(row_id),
                 text_value(field),
@@ -164,7 +164,7 @@ impl Txn<'_> {
             fields.iter().map(|field| field.field.as_str()).collect();
         let mut manifests = super::MergeManifestIndex::default();
         for chunk in row_ids.chunks(super::PAGE_READ_BATCH_IDS) {
-            let mut params = vec![text_value(&self.identity_key), text_value(table)];
+            let mut params = vec![text_value(self.identity_key), text_value(table)];
             params.extend(chunk.iter().map(text_value));
             self.driver.run_rows(
                 &sql::merge_state::read_page_merge_manifests(chunk.len()),
@@ -193,7 +193,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::merge_state::delete_merge_manifest(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(row_id),
                 text_value(field),
@@ -256,7 +256,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::merge_state::write_merge_checkpoint(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&checkpoint.table),
                 text_value(&checkpoint.row_id),
                 text_value(&checkpoint.field),
@@ -289,7 +289,7 @@ impl Txn<'_> {
         self.driver.run_row(
             sql::merge_state::read_merge_checkpoint(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(row_id),
                 text_value(field),
@@ -352,7 +352,7 @@ impl Txn<'_> {
         let doc = match manifest.as_ref() {
             Some(manifest) => {
                 let cache_key = merge_hydrated_field_key(manifest);
-                lock(&self.hydrated_field_cache)
+                lock(&self.store().hydrated_field_cache)
                     .get_mut(&cache_key)
                     .map_or_else(
                         || self.merge_repository_hydrate(manifest).map(|(doc, _)| doc),
@@ -457,7 +457,7 @@ impl Txn<'_> {
         self.driver.run_rows(
             sql::merge_state::read_merge_effects(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&manifest.table),
                 text_value(&manifest.row_id),
                 text_value(&manifest.field),
@@ -532,7 +532,7 @@ impl Txn<'_> {
         read: impl FnOnce(&MergeField) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let key = merge_hydrated_field_key(manifest);
-        let mut cache = lock(&self.hydrated_field_cache);
+        let mut cache = lock(&self.store().hydrated_field_cache);
         if let Some((doc, _)) = cache.get_mut_with_bytes(&key) {
             doc.materialize(manifest.kind)?;
             return read(doc);
@@ -541,7 +541,7 @@ impl Txn<'_> {
         let (doc, bytes) = self.merge_repository_hydrate(manifest)?;
         doc.materialize(manifest.kind)?;
         let value = read(&doc)?;
-        lock(&self.hydrated_field_cache).insert(key, doc, bytes);
+        lock(&self.store().hydrated_field_cache).insert(key, doc, bytes);
         Ok(value)
     }
 
@@ -553,7 +553,7 @@ impl Txn<'_> {
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<(MergeField, usize), StorageError> {
         let key = merge_hydrated_field_key(manifest);
-        let (doc, bytes) = lock(&self.hydrated_field_cache)
+        let (doc, bytes) = lock(&self.store().hydrated_field_cache)
             .remove(&key)
             .map_or_else(|| self.merge_repository_hydrate(manifest), Ok)?;
         doc.materialize(manifest.kind)?;
@@ -603,7 +603,8 @@ impl Txn<'_> {
         include_pending: bool,
         include_rejected: bool,
     ) -> Result<(MergeField, usize), StorageError> {
-        self.hydrations
+        self.store()
+            .hydrations
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let checkpoint = match &manifest.checkpoint {
             Some(reference) => {
@@ -671,7 +672,7 @@ impl Txn<'_> {
             .run_row(
                 sql::merge_state::has_merge_pending(),
                 vec![
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(&manifest.table),
                     text_value(&manifest.row_id),
                     text_value(&manifest.field),
@@ -706,12 +707,12 @@ impl Txn<'_> {
             ));
         }
         let key = merge_hydrated_field_key(manifest);
-        if let Some(doc) = lock(&self.hydrated_field_cache).get_mut(&key) {
+        if let Some(doc) = lock(&self.store().hydrated_field_cache).get_mut(&key) {
             return crate::field::merge_doc_value(doc, kind).map(Some);
         }
         let (doc, bytes) = self.merge_repository_hydrate(manifest)?;
         let value = crate::field::merge_doc_value(&doc, kind)?;
-        lock(&self.hydrated_field_cache).insert(key, doc, bytes);
+        lock(&self.store().hydrated_field_cache).insert(key, doc, bytes);
         Ok(Some(value))
     }
 }

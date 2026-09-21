@@ -24,7 +24,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::schedules::write_schedule(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&job.job_id),
                 text_value(job.kind.as_str()),
                 text_value(&job.name),
@@ -46,7 +46,7 @@ impl Txn<'_> {
         self.driver
             .run_row(
                 statement,
-                vec![text_value(&self.identity_key), text_value(state)],
+                vec![text_value(self.identity_key), text_value(state)],
                 |row| optional_int_at(row, 0),
             )
             .map(Option::flatten)
@@ -73,7 +73,7 @@ impl Txn<'_> {
 
             let current = self.driver.run_row(
                 sql::schedules::read_schedule(),
-                vec![text_value(&self.identity_key), text_value(job_id)],
+                vec![text_value(self.identity_key), text_value(job_id)],
                 row_to_scheduled_job,
             )?;
             let Some(current) = current else {
@@ -89,7 +89,7 @@ impl Txn<'_> {
                             text_value(ScheduledState::Complete.as_str().to_owned()),
                             Value::from_i64(now_ms),
                             Value::Null,
-                            text_value(&self.identity_key),
+                            text_value(self.identity_key),
                             text_value(job_id),
                             text_value(current.state.as_str()),
                         ],
@@ -127,7 +127,7 @@ impl Txn<'_> {
                 .driver
                 .run_row(
                     sql::schedules::read_schedule(),
-                    vec![text_value(&self.identity_key), text_value(job_id)],
+                    vec![text_value(self.identity_key), text_value(job_id)],
                     row_to_scheduled_job,
                 )?
                 .ok_or_else(|| {
@@ -178,7 +178,7 @@ impl Txn<'_> {
                 text_value(state.as_str()),
                 Value::from_i64(now_ms),
                 Value::Null,
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(job_id),
                 text_value(expected),
             ],
@@ -188,7 +188,7 @@ impl Txn<'_> {
         }
         self.driver.run_row(
             sql::schedules::read_schedule(),
-            vec![text_value(&self.identity_key), text_value(job_id)],
+            vec![text_value(self.identity_key), text_value(job_id)],
             row_to_scheduled_job,
         )
     }

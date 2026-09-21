@@ -359,7 +359,7 @@ impl Txn<'_> {
         self.driver.run_rows(
             sql::merge_state::read_merge_checkpoints_after(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&cursor.table),
                 text_value(&cursor.table),
                 text_value(&cursor.row_id),
@@ -397,7 +397,7 @@ impl Txn<'_> {
         self.driver.run_rows(
             sql::merge_state::read_merge_manifests_after(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&cursor.table),
                 text_value(&cursor.table),
                 text_value(&cursor.row_id),
@@ -445,7 +445,7 @@ impl Txn<'_> {
         self.driver.run_rows(
             sql::merge_state::read_merge_effects_after_global(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&cursor.table),
                 text_value(&cursor.table),
                 text_value(&cursor.row_id),

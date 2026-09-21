@@ -369,7 +369,7 @@ impl Txn<'_> {
         change: &crate::types::RemoteMergeChange,
         now_ms: i64,
     ) -> Result<Option<(String, bool)>, StorageError> {
-        let definition = self.def(&change.table)?;
+        let definition = self.store().def(&change.table)?;
         let Some(field) = definition
             .merge_fields
             .iter()
@@ -688,7 +688,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::replication::write_remote_cursor(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
                 Value::from_i64(result.commit_seq),
                 text_value(&envelope_json),
@@ -727,7 +727,7 @@ impl Txn<'_> {
             self.driver.execute(
                 sql::ledger::write_blob(),
                 vec![
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(&blob_key),
                     Value::Blob(bytes),
                 ],
@@ -797,7 +797,7 @@ impl Txn<'_> {
             .driver
             .run_row(
                 sql::ledger::read_blob(),
-                vec![text_value(&self.identity_key), text_value(blob_key)],
+                vec![text_value(self.identity_key), text_value(blob_key)],
                 |row| blob_at(row, 0),
             )?
             .ok_or_else(|| {
@@ -845,7 +845,7 @@ impl Txn<'_> {
             .driver
             .run_row(
                 sql::replication::read_remote_commit_seq(),
-                vec![text_value(&self.identity_key), text_value(watermark)],
+                vec![text_value(self.identity_key), text_value(watermark)],
                 |row| int_at(row, 0),
             )?
             .ok_or_else(|| {
@@ -901,7 +901,7 @@ impl Txn<'_> {
                 self.driver.execute(
                     sql::merge_state::delete_local_fields_row(),
                     vec![
-                        text_value(&self.identity_key),
+                        text_value(self.identity_key),
                         text_value(&projection.table),
                         text_value(mapping.local_id),
                     ],
@@ -958,7 +958,7 @@ impl Txn<'_> {
             .driver
             .run_row(
                 sql::replication::read_remote_cursor(),
-                vec![text_value(&self.identity_key), text_value(&push_watermark)],
+                vec![text_value(self.identity_key), text_value(&push_watermark)],
                 |row| optional_text_at(row, 0),
             )?
             .flatten()
@@ -969,12 +969,12 @@ impl Txn<'_> {
         }
         self.driver.execute(
             sql::replication::delete_remote_cursor(),
-            vec![text_value(&self.identity_key), text_value(push_watermark)],
+            vec![text_value(self.identity_key), text_value(push_watermark)],
         )?;
         for blob_key in revision_blob_keys.unwrap_or_default() {
             self.driver.execute(
                 sql::ledger::delete_blob(),
-                vec![text_value(&self.identity_key), text_value(blob_key)],
+                vec![text_value(self.identity_key), text_value(blob_key)],
             )?;
         }
         self.origin_delete(OriginKind::PushEnvelope, op_id.as_bytes())?;
@@ -1086,7 +1086,7 @@ impl Txn<'_> {
         let batch = match accepted_row.as_ref() {
             Some(row) => WriteBatch {
                 doc_writes: vec![remote_doc_encode(
-                    self.def(table)?.as_ref(),
+                    self.store().def(table)?.as_ref(),
                     local_id,
                     row,
                     now_ms,
@@ -1127,7 +1127,7 @@ impl Txn<'_> {
             .run_row(
                 sql::replication::read_remote_cursor(),
                 vec![
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
                 ],
                 |row| optional_text_at(row, 0),
@@ -1172,7 +1172,7 @@ impl Txn<'_> {
                     self.driver.execute(
                         sql::merge_state::reject_merge_effect(),
                         vec![
-                            text_value(&self.identity_key),
+                            text_value(self.identity_key),
                             text_value(table),
                             text_value(row_id),
                             text_value(field),
@@ -1203,7 +1203,7 @@ impl Txn<'_> {
             manifest.accepted_frontier = accepted.frontier();
             manifest.frontier = hydrated.frontier();
             self.merge_manifest_write(&manifest)?;
-            lock(&self.hydrated_field_cache).insert(
+            lock(&self.store().hydrated_field_cache).insert(
                 merge_hydrated_field_key(&manifest),
                 hydrated,
                 bytes,
@@ -1272,7 +1272,7 @@ impl Txn<'_> {
                     {
                         self.archive_dirty_projection(record, &local_id, dirty, &mut reroots)?;
                     }
-                    let table = self.def(&record.table)?;
+                    let table = self.store().def(&record.table)?;
                     committed.push(self.commit(
                         &adopt_batch(&table, record, &local_id, &stale_document_ids)?,
                         &CommitOptions {
@@ -1378,7 +1378,7 @@ impl Txn<'_> {
                     "remote projection page contains a duplicate row".to_owned(),
                 ));
             }
-            let table = self.runtime(&record.table)?;
+            let table = self.store().runtime(&record.table)?;
             let local_id = remote_doc_id_encode(&record.table, &record.server_document_id);
             let row = record.row.as_deref().ok_or_else(|| {
                 StorageError::Unsatisfiable("cold remote seed row is missing".to_owned())
@@ -1418,7 +1418,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let identity_key = self.identity_key.read();
         for (table_name, indexes) in by_table {
-            let table = self.runtime(table_name)?;
+            let table = self.store().runtime(table_name)?;
             let width = 4 + table.def.columns.len();
             let chunk_size = (REMOTE_SEED_PARAMETER_BUDGET / width).max(1);
             for chunk in indexes.chunks(chunk_size) {
@@ -1574,7 +1574,7 @@ impl Txn<'_> {
         let mut previous = FxHashSet::default();
         self.driver.run_rows(
             sql::projections::read_membership(),
-            vec![text_value(&self.identity_key), text_value(subscription)],
+            vec![text_value(self.identity_key), text_value(subscription)],
             |row| {
                 previous.insert(RemoteMember {
                     table: text_at(row, 0)?,
@@ -1595,7 +1595,7 @@ impl Txn<'_> {
             (&left.table, &left.server_document_id).cmp(&(&right.table, &right.server_document_id))
         });
         for member in &current {
-            self.def(&member.table)?;
+            self.store().def(&member.table)?;
         }
         if previous.len() == current.len()
             && previous.iter().all(|member| {
@@ -1615,7 +1615,7 @@ impl Txn<'_> {
 
         self.driver.execute(
             sql::projections::delete_subscription_membership(),
-            vec![text_value(&self.identity_key), text_value(subscription)],
+            vec![text_value(self.identity_key), text_value(subscription)],
         )?;
         for member in &previous {
             self.origin_delete(
@@ -1631,7 +1631,7 @@ impl Txn<'_> {
             let mut params = Vec::with_capacity(chunk.len() * 4);
             for member in chunk {
                 params.extend([
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(subscription),
                     text_value(&member.table),
                     text_value(&member.server_document_id),
@@ -1677,7 +1677,7 @@ impl Txn<'_> {
             .run_row(
                 sql::projections::membership_has_row(),
                 vec![
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(&member.table),
                     text_value(&member.server_document_id),
                 ],
@@ -1695,13 +1695,16 @@ impl Txn<'_> {
             self.identity_key.read(),
             subscription.to_owned(),
         );
-        if let Some(cached) = lock(&self.remote_state_cache).get(&cache_key).copied() {
+        if let Some(cached) = lock(&self.store().remote_state_cache)
+            .get(&cache_key)
+            .copied()
+        {
             return Ok(cached.finish());
         }
         let mut members = Vec::new();
         self.driver.run_rows(
             sql::projections::read_membership(),
-            vec![text_value(&self.identity_key), text_value(subscription)],
+            vec![text_value(self.identity_key), text_value(subscription)],
             |row| {
                 members.push(RemoteMember {
                     table: text_at(row, 0)?,
@@ -1714,18 +1717,22 @@ impl Txn<'_> {
             members,
             &format!("remote subscription {subscription}"),
         )?;
-        lock(&self.remote_state_cache).insert(cache_key, digest);
+        lock(&self.store().remote_state_cache).insert(cache_key, digest);
         Ok(digest.finish())
     }
 
     pub(super) fn remote_subscription_state_cache_invalidate(&self, subscription: &str) {
         let generation = self.driver.generation();
         let identity = self.identity_key.read();
-        lock(&self.remote_state_cache).remove(&(generation, identity, subscription.to_owned()));
+        lock(&self.store().remote_state_cache).remove(&(
+            generation,
+            identity,
+            subscription.to_owned(),
+        ));
     }
 
     pub(super) fn remote_subscription_state_cache_clear(&self) {
-        lock(&self.remote_state_cache).clear();
+        lock(&self.store().remote_state_cache).clear();
     }
 
     pub(super) fn remote_result_projection_hash(
@@ -1774,7 +1781,7 @@ impl Txn<'_> {
             .driver
             .run_row(
                 sql::projections::count_table_projections(),
-                vec![text_value(&self.identity_key), text_value(table)],
+                vec![text_value(self.identity_key), text_value(table)],
                 |row| int_at(row, 0),
             )
             .map(count)?;
@@ -1802,7 +1809,7 @@ impl Txn<'_> {
         let mut found = 0;
         self.driver.run_rows(
             sql::projections::read_table_projections(),
-            vec![text_value(&self.identity_key), text_value(table)],
+            vec![text_value(self.identity_key), text_value(table)],
             |row| {
                 let server_document_id = text_at(row, 1)?;
                 if !requested.contains(server_document_id.as_str()) {
@@ -1850,7 +1857,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         for chunk in members.chunks(896) {
             let mut params = Vec::with_capacity(chunk.len().saturating_add(2));
-            params.push(text_value(&self.identity_key));
+            params.push(text_value(self.identity_key));
             params.push(text_value(table));
             for member in chunk {
                 params.push(text_value(&member.server_document_id));
@@ -1909,7 +1916,7 @@ impl Txn<'_> {
         self.driver.run_row(
             sql::projections::read_projection_by_server(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(server_document_id),
             ],
@@ -1973,7 +1980,7 @@ impl Txn<'_> {
     pub(super) fn validate_remote_pull(&self, pull: &RemotePageWrite) -> Result<(), StorageError> {
         let mut members = FxHashSet::default();
         for member in &pull.members {
-            self.replicated_def(&member.table)?;
+            self.store().replicated_def(&member.table)?;
             if !members.insert((member.table.as_str(), member.server_document_id.as_str())) {
                 return Err(StorageError::Unsatisfiable(
                     "remote pull membership contains a duplicate row".to_owned(),
@@ -1983,7 +1990,7 @@ impl Txn<'_> {
 
         let mut projections = FxHashSet::default();
         for projection in &pull.projections {
-            self.replicated_def(&projection.table)?;
+            self.store().replicated_def(&projection.table)?;
             if projection.row.is_none() {
                 return Err(StorageError::Unsatisfiable(
                     "complete remote pull pages cannot contain projection tombstones".to_owned(),
@@ -2091,7 +2098,7 @@ impl Txn<'_> {
             self.driver.execute(
                 sql::ledger::write_blob(),
                 vec![
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(&blob.key),
                     Value::Blob(blob.bytes.clone()),
                 ],
@@ -2106,7 +2113,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::replication::write_remote_cursor(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(remote_cursor_key_encode(&pull.subscription)),
                 Value::from_i64(0),
                 pull.cursor.clone().map_or(Value::Null, text_value),
@@ -2167,7 +2174,7 @@ impl Txn<'_> {
     ) -> Result<AuthoritativeApplyResult, StorageError> {
         let mut applicable = Vec::with_capacity(projections.len());
         for projection in projections {
-            self.def(&projection.table)?;
+            self.store().def(&projection.table)?;
             let local_id = self
                 .projection_map_remote_id(
                     &projection.table,
@@ -2353,7 +2360,7 @@ impl Txn<'_> {
         self.driver.run_rows(
             sql::projections::read_membership_subscriptions_for_row(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&state.table),
                 text_value(&state.server_document_id),
             ],
@@ -2365,7 +2372,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::projections::write_projection(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&state.table),
                 text_value(&state.local_document_id),
                 text_value(&state.current_rev_id),
@@ -2396,7 +2403,7 @@ impl Txn<'_> {
             let identity = self.identity_key.read();
             let previous_hash = previous.as_ref().map(remote_member_projection_hash);
             let next_hash = remote_member_projection_hash(state);
-            let mut cache = lock(&self.remote_state_cache);
+            let mut cache = lock(&self.store().remote_state_cache);
             for subscription in subscriptions {
                 if let Some(digest) = cache.get_mut(&(generation, identity.clone(), subscription)) {
                     if let Some(previous_hash) = previous_hash.as_ref() {
@@ -2417,7 +2424,7 @@ impl Txn<'_> {
         self.driver.run_row(
             sql::projections::read_projection(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(local_document_id),
             ],
@@ -2447,7 +2454,7 @@ impl Txn<'_> {
         self.driver.run_row(
             sql::projections::read_projection_head_by_server(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(server_document_id),
             ],
@@ -2479,7 +2486,7 @@ impl Txn<'_> {
             .run_row(
                 sql::replication::read_id_mapping_by_convex_id(),
                 vec![
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(table),
                     text_value(server_document_id),
                     text_value(
@@ -2546,7 +2553,7 @@ impl Txn<'_> {
             self.driver.execute(
                 sql::replication::delete_id_mapping(),
                 vec![
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(table),
                     text_value(stale_document_id),
                 ],
@@ -2586,7 +2593,7 @@ impl Txn<'_> {
             sql::merge_state::rekey_local_fields(),
             vec![
                 text_value(to_id),
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(from_id),
             ],
@@ -2594,7 +2601,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::merge_state::delete_local_fields_row(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(from_id),
             ],
@@ -2610,7 +2617,7 @@ impl Txn<'_> {
         self.driver.run_rows(
             sql::replication::read_deleted_id_mappings_by_convex_id(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(server_document_id),
             ],

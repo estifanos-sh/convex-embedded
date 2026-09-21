@@ -29,7 +29,7 @@ impl<'a> Upload<'a> {
             let mut out = Vec::new();
             txn.driver.run_rows(
                 sql::assets::read_uploads(),
-                vec![text_value(&txn.identity_key)],
+                vec![text_value(txn.identity_key)],
                 |row| {
                     out.push(row_to_pending_upload(row)?);
                     Ok(())
@@ -45,7 +45,7 @@ impl<'a> Upload<'a> {
                 .driver
                 .run_row(
                     sql::assets::uploads_has(),
-                    vec![text_value(&txn.identity_key)],
+                    vec![text_value(txn.identity_key)],
                     |_row| Ok(()),
                 )?
                 .is_some())
@@ -57,7 +57,7 @@ impl<'a> Upload<'a> {
             txn.atomic(|| {
                 txn.driver.execute(
                     sql::assets::delete_upload(),
-                    vec![text_value(&txn.identity_key), text_value(local_storage_id)],
+                    vec![text_value(txn.identity_key), text_value(local_storage_id)],
                 )?;
                 txn.origin_delete(OriginKind::Upload, local_storage_id.as_bytes())
             })
@@ -82,7 +82,7 @@ impl<'a> Upload<'a> {
                 let existing = txn.driver.run_row(
                     sql::replication::read_id_mapping(),
                     vec![
-                        text_value(&txn.identity_key),
+                        text_value(txn.identity_key),
                         text_value("_storage"),
                         text_value(local_storage_id),
                     ],
@@ -91,7 +91,7 @@ impl<'a> Upload<'a> {
                 txn.driver.execute(
                     sql::assets::complete_upload(),
                     vec![
-                        text_value(&txn.identity_key),
+                        text_value(txn.identity_key),
                         text_value(local_storage_id),
                         text_value(owner),
                         text_value(UploadLease::CLAIMED),

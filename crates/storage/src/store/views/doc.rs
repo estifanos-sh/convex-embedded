@@ -120,12 +120,14 @@ pub struct Count<'a> {
 impl Count<'_> {
     pub fn read(&self, spec: &CountSpec) -> Result<Option<i64>, StorageError> {
         self.scope.run(|txn| {
-            let table = txn.def(&spec.table)?;
-            let plan = txn.plan(read_count_key(spec), || compile_count(spec, &table))?;
+            let table = txn.store().def(&spec.table)?;
+            let plan = txn
+                .store()
+                .plan(read_count_key(spec), || compile_count(spec, &table))?;
             if !plan.exact {
                 return Ok(None);
             }
-            let mut params = vec![text_value(&txn.identity_key)];
+            let mut params = vec![text_value(txn.identity_key)];
             params.extend(read_count_params(spec, &table)?);
             let n = txn
                 .driver

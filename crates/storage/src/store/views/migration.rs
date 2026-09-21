@@ -57,7 +57,7 @@ impl<'a> Migration<'a> {
         let target_contract_hash = target
             .hash()
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        let existing_tables = txn.read_tables()?;
+        let existing_tables = txn.store().read_tables()?;
         if existing_tables.is_empty() {
             let base_schema = txn.store_create(schema, &existing_tables)?;
             if !schema.setup_hash.is_empty() {
@@ -158,7 +158,7 @@ impl<'a> Migration<'a> {
                     "cannot bind a candidate while another store generation is active".to_owned(),
                 ));
             }
-            let active_tables = lock(&txn.tables).clone();
+            let active_tables = lock(&txn.store().tables).clone();
             txn.driver.generation_write(generation);
             if let Err(error) = txn.create_doc_schema(schema) {
                 txn.driver.generation_write(active_generation);
@@ -166,7 +166,7 @@ impl<'a> Migration<'a> {
             }
             if let Err(error) = txn.activate_schema(schema) {
                 txn.driver.generation_write(active_generation);
-                *lock(&txn.tables) = active_tables;
+                *lock(&txn.store().tables) = active_tables;
                 return Err(error);
             }
             Ok(())
@@ -176,7 +176,7 @@ impl<'a> Migration<'a> {
     pub fn unbind(&self) -> Result<(), StorageError> {
         self.scope.run(|txn| {
             let bound_generation = txn.driver.generation();
-            let bound_tables = lock(&txn.tables).clone();
+            let bound_tables = lock(&txn.store().tables).clone();
             let active_generation =
                 txn.bootstrap_i64_read(ACTIVE_GENERATION_KEY)?
                     .ok_or_else(|| {
@@ -194,7 +194,7 @@ impl<'a> Migration<'a> {
             })?;
             if let Err(error) = txn.activate_schema(&active_schema) {
                 txn.driver.generation_write(bound_generation);
-                *lock(&txn.tables) = bound_tables;
+                *lock(&txn.store().tables) = bound_tables;
                 return Err(error);
             }
             Ok(())
@@ -253,8 +253,8 @@ impl<'a> Migration<'a> {
                 ));
             }
             let previous_generation = txn.driver.generation();
-            let previous_tables = lock(&txn.tables).clone();
-            *lock(&txn.tables) = schema
+            let previous_tables = lock(&txn.store().tables).clone();
+            *lock(&txn.store().tables) = schema
                 .tables
                 .iter()
                 .map(|table| {
@@ -270,7 +270,7 @@ impl<'a> Migration<'a> {
                 txn.write_bootstrap(CANDIDATE_FINALIZE_STATE_KEY, b"running")
             });
             txn.driver.generation_write(previous_generation);
-            *lock(&txn.tables) = previous_tables;
+            *lock(&txn.store().tables) = previous_tables;
             reset
         })
     }
@@ -303,7 +303,7 @@ impl<'a> Migration<'a> {
                 ));
             }
             let (target, target_setup) = txn.candidate_target(schema)?;
-            let previous_tables = lock(&txn.tables).clone();
+            let previous_tables = lock(&txn.store().tables).clone();
             if let Err(error) = txn.candidate_publish(
                 schema,
                 generation,
@@ -311,7 +311,7 @@ impl<'a> Migration<'a> {
                 &target,
                 &target_setup,
             ) {
-                *lock(&txn.tables) = previous_tables;
+                *lock(&txn.store().tables) = previous_tables;
                 return Err(error);
             }
             Ok(())
@@ -429,6 +429,7 @@ impl DeletePhase<'_> {
             }
             let prefix = format!("g{generation}__");
             if let Some(table) = txn
+                .store()
                 .read_tables()?
                 .into_iter()
                 .find(|table| table.starts_with(&prefix))

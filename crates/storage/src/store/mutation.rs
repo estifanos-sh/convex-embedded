@@ -55,7 +55,7 @@ impl Txn<'_> {
     ) -> Result<Option<MutationRecord>, StorageError> {
         self.driver.run_row(
             sql::ledger::read_mutation(),
-            vec![text_value(&self.identity_key), text_value(mutation_id)],
+            vec![text_value(self.identity_key), text_value(mutation_id)],
             row_to_mutation_record,
         )
     }
@@ -66,7 +66,7 @@ impl Txn<'_> {
     ) -> Result<Option<MutationCall>, StorageError> {
         self.driver.run_row(
             sql::ledger::read_mutation_call(),
-            vec![text_value(&self.identity_key), text_value(mutation_id)],
+            vec![text_value(self.identity_key), text_value(mutation_id)],
             |row| {
                 Ok(MutationCall {
                     mutation_id: mutation_id.to_owned(),
@@ -83,10 +83,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let existing = self.driver.run_row(
             sql::ledger::read_mutation_call(),
-            vec![
-                text_value(&self.identity_key),
-                text_value(&call.mutation_id),
-            ],
+            vec![text_value(self.identity_key), text_value(&call.mutation_id)],
             |row| Ok((text_at(row, 0)?, text_at(row, 1)?)),
         )?;
         let Some((existing_name, existing_args)) = existing else {

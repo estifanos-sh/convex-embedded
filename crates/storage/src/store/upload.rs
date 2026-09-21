@@ -7,7 +7,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::assets::write_upload(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&upload.local_storage_id),
                 text_value(&upload.sha256),
                 Value::from_i64(upload.size),
@@ -33,7 +33,7 @@ impl Txn<'_> {
         let candidate = self.driver.run_row(
             sql::assets::upload_lease_pending_read(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(UploadLease::PENDING),
                 Value::from_i64(now_ms),
                 Value::from_i64(1),
@@ -50,7 +50,7 @@ impl Txn<'_> {
                 text_value(&owner),
                 Value::from_i64(lease_until),
                 Value::from_i64(now_ms),
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&candidate.local_storage_id),
                 text_value(UploadLease::PENDING),
                 Value::from_i64(now_ms),
@@ -79,14 +79,14 @@ impl Txn<'_> {
             vec![
                 text_value(UploadLease::PENDING),
                 Value::from_i64(now_ms),
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(local_storage_id),
                 text_value(owner),
             ],
         )?;
         if let Some(updated) = self.driver.run_row(
             sql::assets::read_upload(),
-            vec![text_value(&self.identity_key), text_value(local_storage_id)],
+            vec![text_value(self.identity_key), text_value(local_storage_id)],
             row_to_pending_upload,
         )? {
             self.origin_upload_write(&updated)?;
@@ -103,7 +103,7 @@ impl Txn<'_> {
     ) -> Result<Option<PendingUpload>, StorageError> {
         let row = self.driver.run_row(
             sql::assets::read_upload(),
-            vec![text_value(&self.identity_key), text_value(local_storage_id)],
+            vec![text_value(self.identity_key), text_value(local_storage_id)],
             row_to_pending_upload,
         )?;
         self.driver.execute(
@@ -111,7 +111,7 @@ impl Txn<'_> {
             vec![
                 Value::from_i64(lease_until),
                 Value::from_i64(now_ms),
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(local_storage_id),
                 text_value(&owner),
                 text_value(UploadLease::CLAIMED),

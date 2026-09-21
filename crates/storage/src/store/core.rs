@@ -173,7 +173,7 @@ impl EmbeddedStore {
         let schema_manifest = serde_json::to_string(schema)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         let txn = self.lock();
-        let existing_tables = txn.read_tables()?;
+        let existing_tables = txn.store().read_tables()?;
         let has_bootstrap = existing_tables
             .iter()
             .any(|table| table == sql::bootstrap::BOOTSTRAP);
@@ -298,12 +298,12 @@ impl EmbeddedStore {
         txn.driver
             .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
         txn.atomic(|| {
-            let names: Vec<String> = lock(&txn.tables).keys().cloned().collect();
+            let names: Vec<String> = lock(&txn.store().tables).keys().cloned().collect();
             for name in names {
                 debug_assert!(Ident::decode(&name).is_ok());
                 txn.driver.execute(
                     &sql::documents::clear_docs(&name),
-                    vec![text_value(&txn.identity_key)],
+                    vec![text_value(txn.identity_key)],
                 )?;
             }
             for sql in [
@@ -329,18 +329,18 @@ impl EmbeddedStore {
                 sql::schedules::clear_schedules(),
             ] {
                 txn.driver
-                    .execute(sql, vec![text_value(&txn.identity_key)])?;
+                    .execute(sql, vec![text_value(txn.identity_key)])?;
             }
             txn.origin_payload_orphan_delete()?;
             txn.driver.execute(
                 sql::bootstrap::DELETE_BOOTSTRAP,
-                vec![text_value(txn.commit_seq_high_key())],
+                vec![text_value(txn.store().commit_seq_high_key())],
             )?;
             txn.write_replica_for_identity(&identity_key, replica_id)?;
             Ok(())
         })?;
-        *lock(&txn.replica_id) = Some(replica_id);
-        txn.reset_commit_seq_cache(0);
+        *lock(&txn.store().replica_id) = Some(replica_id);
+        txn.store().reset_commit_seq_cache(0);
         Ok(())
     }
 
@@ -455,8 +455,8 @@ impl Txn<'_> {
                 return Err(combine_rollback(error, rolled));
             }
         }
-        *lock(&self.replica_id) = None;
-        self.reset_commit_seq_cache(0);
+        *lock(&self.store().replica_id) = None;
+        self.store().reset_commit_seq_cache(0);
         self.driver.clear_statements();
         Ok(())
     }
@@ -613,13 +613,13 @@ impl Txn<'_> {
     /// it cached at versions that never became durable.
     pub(super) fn rolled_back(&self) {
         self.remote_subscription_state_cache_clear();
-        let staged = std::mem::take(&mut *lock(&self.hydrated_field_staged));
-        let mut cache = lock(&self.hydrated_field_cache);
+        let staged = std::mem::take(&mut *lock(&self.store().hydrated_field_staged));
+        let mut cache = lock(&self.store().hydrated_field_cache);
         for key in staged {
             cache.remove(&key);
         }
-        let writers = std::mem::take(&mut *lock(&self.merge_writer_staged));
-        let mut reserved = lock(&self.merge_writer_reserved);
+        let writers = std::mem::take(&mut *lock(&self.store().merge_writer_staged));
+        let mut reserved = lock(&self.store().merge_writer_reserved);
         for (key, previous) in writers.into_iter().rev() {
             match previous {
                 Some(state) => {
@@ -654,7 +654,7 @@ impl Txn<'_> {
         let prefix = format!("g{generation}__");
         let repository = sql::bootstrap::merge_repository_tables(generation);
         let replicas = sql::bootstrap::replica_table(generation);
-        for table in self.read_tables()? {
+        for table in self.store().read_tables()? {
             if table.starts_with(&prefix) && !repository.contains(&table) && table != replicas {
                 self.driver
                     .execute(&sql::core::drop_table(&table), Vec::new())?;
@@ -711,7 +711,7 @@ impl Txn<'_> {
     }
 
     pub(super) fn activate_schema(&self, schema: &StoreSchema) -> Result<(), StorageError> {
-        self.reset_commit_seq_cache(self.commit_seq_high()?);
+        self.store().reset_commit_seq_cache(self.commit_seq_high()?);
 
         let tables = schema
             .tables
@@ -723,10 +723,10 @@ impl Txn<'_> {
                 )
             })
             .collect();
-        *lock(&self.tables) = tables;
-        lock(&self.plans).clear();
+        *lock(&self.store().tables) = tables;
+        lock(&self.store().plans).clear();
         let high = self.creation_time_high()?;
-        lock(&self.clock).observe(high);
+        lock(&self.store().clock).observe(high);
         Ok(())
     }
 
@@ -840,7 +840,7 @@ impl Txn<'_> {
     }
 
     pub(super) fn creation_time_floor_read(&self) -> Result<Option<f64>, StorageError> {
-        let key = self.creation_time_floor_key();
+        let key = self.store().creation_time_floor_key();
         self.bootstrap_read(&key)?
             .map(|bytes| {
                 let text = std::str::from_utf8(&bytes).map_err(|error| {
@@ -873,7 +873,7 @@ impl Txn<'_> {
             return Ok(());
         }
         self.write_bootstrap(
-            &self.creation_time_floor_key(),
+            &self.store().creation_time_floor_key(),
             value.to_string().as_bytes(),
         )
     }
@@ -882,7 +882,7 @@ impl Txn<'_> {
         if !value.is_finite() {
             return;
         }
-        let mut pending = lock(&self.creation_time_pending);
+        let mut pending = lock(&self.store().creation_time_pending);
         if value > *pending {
             *pending = value;
         }
@@ -898,7 +898,7 @@ impl Txn<'_> {
     }
 
     pub(super) fn commit_seq_high_read(&self) -> Result<Option<i64>, StorageError> {
-        let key = self.commit_seq_high_key();
+        let key = self.store().commit_seq_high_key();
         self.bootstrap_read(&key)?
             .map(|bytes| {
                 let text = std::str::from_utf8(&bytes).map_err(|error| {
@@ -922,11 +922,14 @@ impl Txn<'_> {
         if value <= self.commit_seq_high_read()?.unwrap_or(0) {
             return Ok(());
         }
-        self.write_bootstrap(&self.commit_seq_high_key(), value.to_string().as_bytes())
+        self.write_bootstrap(
+            &self.store().commit_seq_high_key(),
+            value.to_string().as_bytes(),
+        )
     }
 
     pub(super) fn commit_seq_note(&self, value: i64) {
-        let mut pending = lock(&self.commit_seq_pending);
+        let mut pending = lock(&self.store().commit_seq_pending);
         if value > *pending {
             *pending = value;
         }
@@ -953,20 +956,20 @@ impl Txn<'_> {
     }
 
     pub(super) fn transaction_begin(&self) -> Result<(), StorageError> {
-        *lock(&self.creation_time_pending) = 0.0;
-        *lock(&self.commit_seq_pending) = 0;
+        *lock(&self.store().creation_time_pending) = 0.0;
+        *lock(&self.store().commit_seq_pending) = 0;
         self.driver
             .execute(sql::bootstrap::BEGIN_TRANSACTION, Vec::new())
     }
 
     pub(super) fn transaction_commit(&self) -> Result<(), StorageError> {
-        let creation_time = *lock(&self.creation_time_pending);
+        let creation_time = *lock(&self.store().creation_time_pending);
         self.creation_time_floor_raise(creation_time)?;
-        let commit_seq = *lock(&self.commit_seq_pending);
+        let commit_seq = *lock(&self.store().commit_seq_pending);
         self.commit_seq_high_raise(commit_seq)?;
         self.driver.execute(sql::bootstrap::COMMIT, Vec::new())?;
-        lock(&self.hydrated_field_staged).clear();
-        lock(&self.merge_writer_staged).clear();
+        lock(&self.store().hydrated_field_staged).clear();
+        lock(&self.store().merge_writer_staged).clear();
         Ok(())
     }
 
@@ -979,17 +982,17 @@ impl Txn<'_> {
         bytes: usize,
     ) {
         let key = super::merge_hydrated_field_key(manifest);
-        lock(&self.hydrated_field_staged).push(key.clone());
-        lock(&self.hydrated_field_cache).insert(key, doc, bytes);
+        lock(&self.store().hydrated_field_staged).push(key.clone());
+        lock(&self.store().hydrated_field_cache).insert(key, doc, bytes);
     }
 
     pub(super) fn max_creation_time(&self) -> Result<f64, StorageError> {
-        let names: Vec<String> = lock(&self.tables).keys().cloned().collect();
+        let names: Vec<String> = lock(&self.store().tables).keys().cloned().collect();
         let mut max = 0.0_f64;
         for name in names {
             debug_assert!(Ident::decode(&name).is_ok());
             let sql = sql::documents::doc_watermark(&name);
-            let params = vec![text_value(&self.identity_key)];
+            let params = vec![text_value(self.identity_key)];
             let m = self
                 .driver
                 .run_row(&sql, params, |row| match row.get_value(0) {
@@ -1007,12 +1010,14 @@ impl Txn<'_> {
 
     pub(super) fn wal_checkpoint_due(&self) -> Result<bool, StorageError> {
         let due = self.driver.wal_frames()? >= crate::WAL_CHECKPOINT_FRAMES;
-        self.wal_checkpoint_due.store(due, Ordering::Release);
+        self.store()
+            .wal_checkpoint_due
+            .store(due, Ordering::Release);
         Ok(due)
     }
 
     pub(super) fn reserve_commit_seq(&self) -> Result<i64, StorageError> {
-        let key = self.commit_seq_key.read();
+        let key = self.store().commit_seq_key.read();
         let next = if let Some(max_seq) = lock(&COMMIT_SEQ_CACHE).get_mut(&key) {
             *max_seq += 1;
             *max_seq

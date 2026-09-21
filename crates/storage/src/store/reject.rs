@@ -61,7 +61,7 @@ impl Txn<'_> {
             self.driver.execute(
                 crate::sql::merge_state::reject_merge_effect(),
                 vec![
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(table),
                     text_value(row_id),
                     text_value(field),

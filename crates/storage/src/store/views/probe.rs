@@ -52,7 +52,7 @@ impl Probe<'_> {
             let mut heads = Vec::new();
             txn.driver.run_rows(
                 sql::revisions::read_dirty_heads(),
-                vec![text_value(&txn.identity_key)],
+                vec![text_value(txn.identity_key)],
                 |row| {
                     let head = row_to_dirty_head(row)?;
                     heads.push(DirtyHeadDebug {
@@ -170,7 +170,7 @@ impl CreationFloor<'_> {
         self.scope.run(|txn| {
             txn.driver.execute(
                 sql::bootstrap::DELETE_BOOTSTRAP,
-                vec![text_value(txn.creation_time_floor_key())],
+                vec![text_value(txn.store().creation_time_floor_key())],
             )
         })
     }
@@ -199,7 +199,7 @@ impl CommitSeq<'_> {
         self.scope.run(|txn| {
             txn.driver.execute(
                 sql::bootstrap::DELETE_BOOTSTRAP,
-                vec![text_value(txn.commit_seq_high_key())],
+                vec![text_value(txn.store().commit_seq_high_key())],
             )
         })
     }

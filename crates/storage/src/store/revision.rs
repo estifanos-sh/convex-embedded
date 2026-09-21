@@ -14,7 +14,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::revisions::write_rev(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&state.key.row.table),
                 text_value(&state.key.row.document_id),
                 text_value(&state.key.rev_id),
@@ -121,7 +121,7 @@ impl Txn<'_> {
         if stale_document_ids.is_empty() {
             return Ok(None);
         }
-        let runtime = self.runtime(table)?;
+        let runtime = self.store().runtime(table)?;
         let mut deletes = Vec::new();
         for stale_id in stale_document_ids {
             if self.row_has_pending_edit(table, stale_id)? {
@@ -129,7 +129,7 @@ impl Txn<'_> {
             }
             let exists = self.driver.run_row(
                 &runtime.read_sql,
-                vec![text_value(&self.identity_key), text_value(stale_id)],
+                vec![text_value(self.identity_key), text_value(stale_id)],
                 |_| Ok(()),
             )?;
             if exists.is_some() {
@@ -164,7 +164,7 @@ impl Txn<'_> {
         let dirty = self.driver.run_row(
             sql::revisions::dirty_head_has(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(document_id),
             ],
@@ -195,7 +195,7 @@ impl Txn<'_> {
         self.clear_pending_row(table, document_id)?;
         let params = || {
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(document_id),
             ]
@@ -213,7 +213,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let params = || {
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(document_id),
                 text_value("main"),
@@ -226,7 +226,7 @@ impl Txn<'_> {
         let stored = self.driver.run_row(
             sql::revisions::read_rev(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&key.row.table),
                 text_value(&key.row.document_id),
                 text_value(&key.rev_id),
@@ -246,7 +246,7 @@ impl Txn<'_> {
             return Ok(None);
         }
         let row = self.materialized_doc_row(&key.row)?;
-        let table = self.def(&key.row.table)?;
+        let table = self.store().def(&key.row.table)?;
         Ok(Some(crate::field::projection_to_state(
             &key.row,
             Some(table.as_ref()),

@@ -29,7 +29,7 @@ impl Results<'_> {
             let mut stale = Vec::new();
             txn.driver.run_rows(
                 sql::projections::result_stale_read(),
-                vec![text_value(&txn.identity_key)],
+                vec![text_value(txn.identity_key)],
                 |row| {
                     let key = text_at(row, 0)?;
                     let entry_schema = text_at(row, 1)?;

@@ -130,8 +130,11 @@ impl<'a> Merge<'a> {
 
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn hydrations(&self) -> usize {
-        self.scope
-            .run(|txn| txn.hydrations.load(std::sync::atomic::Ordering::Relaxed))
+        self.scope.run(|txn| {
+            txn.store()
+                .hydrations
+                .load(std::sync::atomic::Ordering::Relaxed)
+        })
     }
 }
 
@@ -158,7 +161,7 @@ impl Manifest<'_> {
     pub fn write(&self, manifest: &crate::types::MergeFieldManifest) -> Result<(), StorageError> {
         self.scope.run(|txn| {
             if txn.atomic(|| txn.merge_manifest_write(manifest))? {
-                lock(&txn.hydrated_field_cache).remove_field(
+                lock(&txn.store().hydrated_field_cache).remove_field(
                     &manifest.table,
                     &manifest.row_id,
                     &manifest.field,
@@ -193,7 +196,7 @@ impl Checkpoint<'_> {
     pub fn write(&self, checkpoint: &crate::types::MergeCheckpoint) -> Result<(), StorageError> {
         self.scope.run(|txn| {
             if txn.atomic(|| txn.merge_checkpoint_write(checkpoint))? {
-                lock(&txn.hydrated_field_cache).remove_field(
+                lock(&txn.store().hydrated_field_cache).remove_field(
                     &checkpoint.table,
                     &checkpoint.row_id,
                     &checkpoint.field,
@@ -213,7 +216,7 @@ impl Effect<'_> {
     pub fn push(&self, effect: &crate::types::MergeEffectRecord) -> Result<(), StorageError> {
         self.scope.run(|txn| {
             txn.atomic(|| txn.merge_effect_append(effect))?;
-            lock(&txn.hydrated_field_cache).remove_field(
+            lock(&txn.store().hydrated_field_cache).remove_field(
                 &effect.table,
                 &effect.row_id,
                 &effect.field,
@@ -293,7 +296,7 @@ impl Effect<'_> {
             txn.driver.run_rows(
                 sql::merge_state::read_merge_effects(),
                 vec![
-                    text_value(&txn.identity_key),
+                    text_value(txn.identity_key),
                     text_value(table),
                     text_value(row_id),
                     text_value(field),
@@ -467,7 +470,7 @@ impl Field<'_> {
                 field: field.to_owned(),
                 version: manifest.version,
             };
-            if let Some(doc) = lock(&txn.hydrated_field_cache).get_mut(&cache_key) {
+            if let Some(doc) = lock(&txn.store().hydrated_field_cache).get_mut(&cache_key) {
                 return Ok(Some(doc.fork()));
             }
             let checkpoint = match &manifest.checkpoint {
@@ -515,7 +518,7 @@ impl Field<'_> {
                 max_effects,
                 max_bytes,
             )?;
-            lock(&txn.hydrated_field_cache).insert(cache_key, doc.fork(), bytes);
+            lock(&txn.store().hydrated_field_cache).insert(cache_key, doc.fork(), bytes);
             Ok(Some(doc))
         })
     }
@@ -543,7 +546,7 @@ impl Field<'_> {
                 field,
             } = self.at;
             txn.atomic(|| {
-                let definition = txn.def(table)?;
+                let definition = txn.store().def(table)?;
                 let definition = definition
                     .merge_fields
                     .iter()
@@ -609,7 +612,11 @@ impl Intent<'_> {
             Txn::merge_publish_fault_inject();
             let (effect, manifest, doc, bytes) =
                 txn.atomic(|| txn.merge_repository_intent_apply(&request, reservation.as_ref()))?;
-            lock(&txn.hydrated_field_cache).insert(merge_hydrated_field_key(&manifest), doc, bytes);
+            lock(&txn.store().hydrated_field_cache).insert(
+                merge_hydrated_field_key(&manifest),
+                doc,
+                bytes,
+            );
             let effect = effect.ok_or_else(|| {
                 StorageError::Unsatisfiable(
                     "merge repository intent produced an empty update".to_owned(),
@@ -631,7 +638,11 @@ impl Intent<'_> {
             Txn::merge_publish_fault_inject();
             let (effect, manifest, doc, bytes) =
                 txn.atomic(|| txn.merge_repository_intent_apply(request, reservation.as_ref()))?;
-            lock(&txn.hydrated_field_cache).insert(merge_hydrated_field_key(&manifest), doc, bytes);
+            lock(&txn.store().hydrated_field_cache).insert(
+                merge_hydrated_field_key(&manifest),
+                doc,
+                bytes,
+            );
             Ok(effect)
         })
     }
@@ -648,7 +659,7 @@ impl Author<'_> {
         request: crate::field::MergeFieldAuthorRequest,
     ) -> Result<crate::field::MergeFieldDraft, StorageError> {
         self.scope.run(|txn| {
-            let field = txn.merge_author_field(request)?;
+            let field = txn.store().merge_author_field(request)?;
             let scope =
                 txn.atomic(|| txn.merge_lineage_ensure(&field.table, &field.row_id, &field.field))?;
             let inner = txn.merge_field_author_open(field)?;
@@ -669,7 +680,7 @@ impl Author<'_> {
         plan: crate::field::MergeAuthorPlan,
     ) -> Result<crate::field::MergeAuthorExecution, StorageError> {
         self.scope.run(|txn| {
-            let field = txn.merge_author_field(request)?;
+            let field = txn.store().merge_author_field(request)?;
             let (result, encoded) = txn.atomic(|| {
                 let scope = txn.merge_lineage_ensure(&field.table, &field.row_id, &field.field)?;
                 let reservation = txn.merge_writer_reserve_field_in_transaction(
@@ -703,7 +714,7 @@ impl Author<'_> {
                         "merge draft capsule has no store authority".to_owned(),
                     )
                 })?;
-                if store_instance != txn.instance || generation != txn.driver.generation() {
+                if store_instance != txn.store().instance || generation != txn.driver.generation() {
                     return Err(StorageError::Unsatisfiable(
                         "merge group draft belongs to another store generation".to_owned(),
                     ));
@@ -754,7 +765,7 @@ impl Author<'_> {
                 StorageError::Unsatisfiable("merge draft capsule has no store authority".to_owned())
             })?;
             let authored = author.finish().map_err(StorageError::from)?;
-            if store_instance != txn.instance || generation != txn.driver.generation() {
+            if store_instance != txn.store().instance || generation != txn.driver.generation() {
                 return Err(StorageError::Unsatisfiable(
                     "merge group draft belongs to another store generation".to_owned(),
                 ));
@@ -811,7 +822,7 @@ impl Author<'_> {
                 ));
             }
             let authored = author.replay(&frame).map_err(StorageError::from)?;
-            if store_instance != txn.instance || generation != txn.driver.generation() {
+            if store_instance != txn.store().instance || generation != txn.driver.generation() {
                 return Err(StorageError::Unsatisfiable(
                     "merge group draft belongs to another store generation".to_owned(),
                 ));
@@ -847,7 +858,7 @@ impl Visibility<'_> {
         visible: bool,
     ) -> Result<crate::field::MergeVisibilityGroup, StorageError> {
         self.scope.run(|txn| {
-            let field = txn.merge_author_field(request)?;
+            let field = txn.store().merge_author_field(request)?;
             let scope =
                 txn.atomic(|| txn.merge_lineage_ensure(&field.table, &field.row_id, &field.field))?;
             let reservation = txn.merge_writer_reserve_field(
@@ -936,7 +947,7 @@ impl Materialization<'_> {
         ops: &[MergeOp],
     ) -> Result<Vec<crate::types::MergeMaterialization>, StorageError> {
         self.scope.run(|txn| {
-            let definition = txn.def(table)?;
+            let definition = txn.store().def(table)?;
             let replica_id = txn.merge_fork_replica()?;
             let mut values = Vec::with_capacity(definition.merge_fields.len());
             for field in &definition.merge_fields {
@@ -974,7 +985,7 @@ impl ProjectedValue<'_> {
                 row_id,
                 field,
             } = *at;
-            let definition = txn.def(table)?;
+            let definition = txn.store().def(table)?;
             let Some(definition) = definition
                 .merge_fields
                 .iter()
@@ -1011,7 +1022,7 @@ impl Observation<'_> {
                 row_id,
                 field,
             } = *at;
-            let definition = txn.def(table)?;
+            let definition = txn.store().def(table)?;
             let Some(definition) = definition
                 .merge_fields
                 .iter()
@@ -1056,7 +1067,7 @@ impl Materialized<'_> {
             } = *at;
             validate_merge_repository_key(table, row_id, field)?;
             txn.atomic(|| {
-                let definition = txn.def(table)?;
+                let definition = txn.store().def(table)?;
                 let definition = definition
                     .merge_fields
                     .iter()
@@ -1100,24 +1111,23 @@ impl Materialized<'_> {
                 }
                 let cursor_key = txn.merge_materialized_cursor_key()?;
                 let cache_key = merge_hydrated_field_key(&manifest);
-                if let Some(result) =
-                    lock(&txn.hydrated_field_cache)
-                        .get_mut(&cache_key)
-                        .map(|cached| {
-                            crate::field::MergeMaterializedReader::new(
-                                cached,
-                                definition.kind,
-                                scope,
-                                manifest.version,
-                                cursor_key,
-                            )
-                            .execute(request.clone())
-                        })
+                if let Some(result) = lock(&txn.store().hydrated_field_cache)
+                    .get_mut(&cache_key)
+                    .map(|cached| {
+                        crate::field::MergeMaterializedReader::new(
+                            cached,
+                            definition.kind,
+                            scope,
+                            manifest.version,
+                            cursor_key,
+                        )
+                        .execute(request.clone())
+                    })
                 {
                     return result.map(Some);
                 }
                 let (doc, bytes) = txn.merge_repository_hydrate(&manifest)?;
-                lock(&txn.hydrated_field_cache).insert(cache_key, doc.fork(), bytes);
+                lock(&txn.store().hydrated_field_cache).insert(cache_key, doc.fork(), bytes);
                 crate::field::MergeMaterializedReader::new(
                     &doc,
                     definition.kind,
@@ -1163,6 +1173,7 @@ impl Lineage<'_> {
             } = *at;
             validate_merge_repository_key(table, row_id, field)?;
             if !txn
+                .store()
                 .def(table)?
                 .merge_fields
                 .iter()
@@ -1322,7 +1333,7 @@ impl Writer<'_> {
             let key = merge_writer_key(&txn.identity_key.read(), table, row_id, field, epoch);
             // Bytes written under the store stand for what a restart would read; the reserved state
             // yields to them the way it would to a reopen.
-            lock(&txn.merge_writer_reserved).remove(&key);
+            lock(&txn.store().merge_writer_reserved).remove(&key);
             txn.atomic(|| txn.write_bootstrap(&key, encoded))
         })
     }
@@ -1339,13 +1350,14 @@ impl Cache<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn clear(&self) {
         self.scope.run(|txn| {
-            lock(&txn.hydrated_field_cache).clear();
+            lock(&txn.store().hydrated_field_cache).clear();
         });
     }
 
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn len(&self) -> usize {
-        self.scope.run(|txn| lock(&txn.hydrated_field_cache).len())
+        self.scope
+            .run(|txn| lock(&txn.store().hydrated_field_cache).len())
     }
 }
 
@@ -1388,7 +1400,7 @@ impl Group<'_> {
         request: MergeGroupRequest,
     ) -> Result<MergeGroupDraft, StorageError> {
         self.scope.run(|txn| {
-            txn.validate_merge_group_request(&request)?;
+            txn.store().validate_merge_group_request(&request)?;
             txn.merge_group_begin(request)
         })
     }
@@ -1421,7 +1433,7 @@ impl Group<'_> {
             let operation_ids = authored.operation_ids;
             Txn::merge_publish_fault_inject();
             let (manifest, doc, bytes) = txn.atomic(|| {
-                if store_instance != txn.instance || generation != txn.driver.generation() {
+                if store_instance != txn.store().instance || generation != txn.driver.generation() {
                     return Err(StorageError::Unsatisfiable(
                         "merge group draft belongs to another store generation".to_owned(),
                     ));
@@ -1439,7 +1451,7 @@ impl Group<'_> {
                     ));
                 }
                 let cache_key = merge_hydrated_field_key(&manifest);
-                let (mut doc, prior_bytes) = lock(&txn.hydrated_field_cache)
+                let (mut doc, prior_bytes) = lock(&txn.store().hydrated_field_cache)
                     .get_mut_with_bytes(&cache_key)
                     .map_or_else(
                         || txn.merge_repository_hydrate(&manifest),
@@ -1487,7 +1499,11 @@ impl Group<'_> {
                 )?;
                 Ok((next_manifest, doc, prior_bytes.saturating_add(frame.len())))
             })?;
-            lock(&txn.hydrated_field_cache).insert(merge_hydrated_field_key(&manifest), doc, bytes);
+            lock(&txn.store().hydrated_field_cache).insert(
+                merge_hydrated_field_key(&manifest),
+                doc,
+                bytes,
+            );
             Ok(MergePublishedGroup {
                 group_id,
                 #[cfg(any(test, feature = "testkit"))]

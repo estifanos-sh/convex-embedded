@@ -17,7 +17,7 @@ impl<'a> Id<'a> {
     pub fn write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
         self.scope.run(|txn| {
             Ident::decode(&mapping.table)?;
-            txn.validate_id_mapping_table(&mapping.table)?;
+            txn.store().validate_id_mapping_table(&mapping.table)?;
             txn.atomic(|| {
                 txn.id_write(mapping)?;
                 txn.origin_id_mapping_write(mapping)
@@ -28,7 +28,7 @@ impl<'a> Id<'a> {
     pub fn read(&self, table: &str, local_id: &str) -> Result<Option<IdMapping>, StorageError> {
         self.scope.run(|txn| {
             Ident::decode(table)?;
-            txn.validate_id_mapping_table(table)?;
+            txn.store().validate_id_mapping_table(table)?;
             txn.id_read(table, local_id)
         })
     }
@@ -37,10 +37,10 @@ impl<'a> Id<'a> {
         self.scope.run(|txn| {
             Ident::decode(table)?;
             let mut out = Vec::new();
-            txn.validate_id_mapping_table(table)?;
+            txn.store().validate_id_mapping_table(table)?;
             txn.driver.run_rows(
                 sql::replication::read_id_mappings(),
-                vec![text_value(&txn.identity_key), text_value(table)],
+                vec![text_value(txn.identity_key), text_value(table)],
                 |row| {
                     out.push(row_to_id_mapping(row)?);
                     Ok(())
@@ -53,12 +53,12 @@ impl<'a> Id<'a> {
     pub fn delete(&self, table: &str, local_id: &str) -> Result<(), StorageError> {
         self.scope.run(|txn| {
             Ident::decode(table)?;
-            txn.validate_id_mapping_table(table)?;
+            txn.store().validate_id_mapping_table(table)?;
             txn.atomic(|| {
                 txn.driver.execute(
                     sql::replication::delete_id_mapping(),
                     vec![
-                        text_value(&txn.identity_key),
+                        text_value(txn.identity_key),
                         text_value(table),
                         text_value(local_id),
                     ],
@@ -85,7 +85,7 @@ impl Local<'_> {
     ) -> Result<Option<String>, StorageError> {
         self.scope.run(|txn| {
             Ident::decode(table)?;
-            txn.validate_id_mapping_table(table)?;
+            txn.store().validate_id_mapping_table(table)?;
             txn.local_id_for_server(table, server_document_id)
         })
     }

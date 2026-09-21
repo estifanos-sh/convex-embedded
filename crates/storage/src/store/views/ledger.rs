@@ -16,12 +16,12 @@ impl Ledger<'_> {
             }
             txn.driver.execute(
                 sql::ledger::delete_commits(),
-                vec![text_value(&txn.identity_key), Value::from_i64(bound)],
+                vec![text_value(txn.identity_key), Value::from_i64(bound)],
             )?;
             let commits_deleted = txn.driver.changes();
             txn.driver.execute(
                 sql::ledger::delete_mutations(),
-                vec![text_value(&txn.identity_key), Value::from_i64(bound)],
+                vec![text_value(txn.identity_key), Value::from_i64(bound)],
             )?;
             let mutations_deleted = txn.driver.changes();
             Ok(DeleteResult {

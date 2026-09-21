@@ -36,7 +36,7 @@ impl Replica<'_> {
                     vec![text_value(identity_key), Value::Blob(bytes.to_vec())],
                 )
             })?;
-            *lock(&txn.replica_id) = None;
+            *lock(&txn.store().replica_id) = None;
             Ok(())
         })
     }
@@ -51,7 +51,7 @@ impl Replica<'_> {
                     vec![text_value(identity_key)],
                 )
             })?;
-            *lock(&txn.replica_id) = None;
+            *lock(&txn.store().replica_id) = None;
             Ok(())
         })
     }

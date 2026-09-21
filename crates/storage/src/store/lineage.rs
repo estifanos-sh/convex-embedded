@@ -73,7 +73,7 @@ impl Txn<'_> {
         field: &str,
     ) -> Result<String, StorageError> {
         let row = self.lineage_resolved_row(table, row_id, field)?;
-        Ok(self.lineage_key(prefix, table, &row, field))
+        Ok(self.store().lineage_key(prefix, table, &row, field))
     }
 
     fn lineage_resolved_row(
@@ -92,11 +92,13 @@ impl Txn<'_> {
                 ));
             }
             let Some(bytes) =
-                self.bootstrap_read(&self.lineage_key("merge_alias:", table, &row, field))?
+                self.bootstrap_read(&self.store().lineage_key("merge_alias:", table, &row, field))?
             else {
                 for alias in path {
                     self.write_bootstrap(
-                        &self.lineage_key("merge_alias:", table, &alias, field),
+                        &self
+                            .store()
+                            .lineage_key("merge_alias:", table, &alias, field),
                         row.as_bytes(),
                     )?;
                 }
@@ -123,7 +125,7 @@ impl Txn<'_> {
         if from == to {
             return Ok(());
         }
-        for field in &self.def(table)?.merge_fields {
+        for field in &self.store().def(table)?.merge_fields {
             for prefix in ["merge_lineage:", "merge_insert:"] {
                 let source = self.lineage_resolved_key(prefix, table, from, &field.field)?;
                 let target = self.lineage_resolved_key(prefix, table, to, &field.field)?;
@@ -145,7 +147,9 @@ impl Txn<'_> {
             let target = self.lineage_resolved_row(table, to, &field.field)?;
             if from != target {
                 self.write_bootstrap(
-                    &self.lineage_key("merge_alias:", table, from, &field.field),
+                    &self
+                        .store()
+                        .lineage_key("merge_alias:", table, from, &field.field),
                     target.as_bytes(),
                 )?;
             }
@@ -166,7 +170,7 @@ impl Txn<'_> {
         if batch
             .fresh_ids
             .iter()
-            .map(|row| self.def(&row.table))
+            .map(|row| self.store().def(&row.table))
             .collect::<Result<Vec<_>, _>>()?
             .iter()
             .all(|table| table.merge_fields.is_empty())
@@ -174,7 +178,7 @@ impl Txn<'_> {
             return Ok(());
         }
         let state = self
-            .read_meta_for_identity(&self.selector_key, IDENTITY_STATE_META)?
+            .read_meta_for_identity(&self.store().selector_key, IDENTITY_STATE_META)?
             .map(|state| serde_json::from_str::<(String, Option<String>)>(&state))
             .transpose()
             .map_err(|error| {
@@ -211,7 +215,7 @@ impl Txn<'_> {
         for (ordinal, row) in batch.fresh_ids.iter().enumerate() {
             let insert_ordinal = u32::try_from(ordinal)
                 .map_err(|_| StorageError::Unsatisfiable("insert ordinal overflow".into()))?;
-            for field in &self.def(&row.table)?.merge_fields {
+            for field in &self.store().def(&row.table)?.merge_fields {
                 let provenance = InsertProvenance {
                     identity_key,
                     mutation_id: mutation_id.to_owned(),
@@ -293,9 +297,12 @@ impl Txn<'_> {
             }
             return Ok(record.scope);
         }
-        let lineage = if let Some(bytes) =
-            self.bootstrap_read(&self.lineage_key("merge_insert:", table, row_id, field))?
-        {
+        let lineage = if let Some(bytes) = self.bootstrap_read(&self.store().lineage_key(
+            "merge_insert:",
+            table,
+            row_id,
+            field,
+        ))? {
             let provenance: InsertProvenance = serde_json::from_slice(&bytes).map_err(|error| {
                 StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
             })?;
@@ -398,7 +405,9 @@ impl Txn<'_> {
         field: &str,
         provenance: &InsertProvenance,
     ) -> Result<(), StorageError> {
-        let key = self.lineage_key("merge_insert:", table, row_id, field);
+        let key = self
+            .store()
+            .lineage_key("merge_insert:", table, row_id, field);
         let bytes = serde_json::to_vec(provenance).map_err(|error| {
             StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
         })?;

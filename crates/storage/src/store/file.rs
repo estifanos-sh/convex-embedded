@@ -5,7 +5,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::assets::write_file(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(&metadata.storage_id),
                 text_value(&metadata.sha256),
                 Value::from_i64(metadata.size),

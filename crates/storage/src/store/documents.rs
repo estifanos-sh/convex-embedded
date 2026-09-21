@@ -425,7 +425,7 @@ impl Txn<'_> {
         spec: &ReadSpec,
         projection: Projection,
     ) -> Result<Page, StorageError> {
-        let table = self.def(&spec.table)?;
+        let table = self.store().def(&spec.table)?;
         let page_size = spec.page_size.unwrap_or(DEFAULT_READ_PAGE);
         if page_size == 0 || page_size > READ_CAP {
             return Err(StorageError::Unsatisfiable(format!(
@@ -444,11 +444,13 @@ impl Txn<'_> {
             (None, None) => None,
         };
         let resume = cursor_values.is_some();
-        let plan = self.plan(read_page_key(spec, projection, resume), || {
-            compile_page_read(spec, &table, projection, resume)
-        })?;
+        let plan = self
+            .store()
+            .plan(read_page_key(spec, projection, resume), || {
+                compile_page_read(spec, &table, projection, resume)
+            })?;
         let positions = key_positions(&plan.columns, projection);
-        let mut params = vec![text_value(&self.identity_key)];
+        let mut params = vec![text_value(self.identity_key)];
         params.extend(read_page_params(
             spec,
             &table,
@@ -499,7 +501,7 @@ impl Txn<'_> {
         StorageError,
     > {
         let mut fields = std::collections::BTreeMap::new();
-        let definition = self.def(table)?;
+        let definition = self.store().def(table)?;
         if local_ids.is_empty()
             || definition.placement != TablePlacement::Replicated
             || definition.local_fields.is_empty()
@@ -507,7 +509,7 @@ impl Txn<'_> {
             return Ok(fields);
         }
         for chunk in local_ids.chunks(super::PAGE_READ_BATCH_IDS) {
-            let mut params = vec![text_value(&self.identity_key), text_value(table)];
+            let mut params = vec![text_value(self.identity_key), text_value(table)];
             params.extend(chunk.iter().map(text_value));
             self.driver.run_rows(
                 &sql::merge_state::read_page_local_fields(chunk.len()),
@@ -538,7 +540,7 @@ impl Txn<'_> {
         let mut versions = std::collections::BTreeMap::new();
         Ident::decode(table)?;
         for chunk in local_ids.chunks(super::PAGE_READ_BATCH_IDS) {
-            let mut params = vec![text_value(&self.identity_key), text_value(table)];
+            let mut params = vec![text_value(self.identity_key), text_value(table)];
             params.extend(chunk.iter().map(text_value));
             self.driver.run_rows(
                 &sql::projections::read_page_versions(chunk.len()),
@@ -561,10 +563,10 @@ impl Txn<'_> {
         table: &str,
         id: &str,
     ) -> Result<Option<String>, StorageError> {
-        let table = self.runtime(table)?;
+        let table = self.store().runtime(table)?;
         self.driver.run_row(
             &table.read_sql,
-            vec![text_value(&self.identity_key), text_value(id)],
+            vec![text_value(self.identity_key), text_value(id)],
             |row| text_at(row, 2),
         )
     }
@@ -579,9 +581,9 @@ impl Txn<'_> {
         id: &str,
         fields: Option<&[String]>,
     ) -> Result<Option<String>, StorageError> {
-        let table = self.runtime(table)?;
+        let table = self.store().runtime(table)?;
         debug_assert!(Ident::decode(&table.def.name).is_ok());
-        let params = vec![text_value(&self.identity_key), text_value(id)];
+        let params = vec![text_value(self.identity_key), text_value(id)];
         let stored = self.driver.run_row(&table.read_sql, params, |row| {
             let mut text = String::new();
             append_doc(&mut text, row)?;
@@ -600,7 +602,7 @@ impl Txn<'_> {
         id: &str,
     ) -> Result<serde_json::Map<String, serde_json::Value>, StorageError> {
         Ident::decode(table)?;
-        let definition = self.def(table)?;
+        let definition = self.store().def(table)?;
         if definition.placement != TablePlacement::Replicated {
             return Ok(serde_json::Map::new());
         }
@@ -608,7 +610,7 @@ impl Txn<'_> {
         self.driver.run_rows(
             sql::merge_state::read_local_fields(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(id),
             ],
@@ -657,7 +659,7 @@ impl Txn<'_> {
             cols: encoded_cols,
             creation_time,
         } = *write;
-        let table = self.runtime(table_name)?;
+        let table = self.store().runtime(table_name)?;
         validate_table_commit_source(&table.def, options)?;
         if fresh {
             self.merge_capture_insert_provenance(
@@ -684,7 +686,7 @@ impl Txn<'_> {
         };
         let result = self.write_commit(vec![table_name.to_owned()], changes, options)?;
         if options.is_local() {
-            let logical_clock = lock(&self.clock).now(wall_ms()?);
+            let logical_clock = lock(&self.store().clock).now(wall_ms()?);
             self.write_dirty_head(
                 &RowKey {
                     document_id: id.to_owned(),
@@ -718,19 +720,19 @@ impl Txn<'_> {
     fn write_rows(&self, batch: &WriteBatch) -> Result<(), StorageError> {
         if batch.deletes.is_empty() && batch.doc_writes.len() == 1 {
             let doc_write = &batch.doc_writes[0];
-            let table = self.runtime(&doc_write.table)?;
+            let table = self.store().runtime(&doc_write.table)?;
             let data_only = is_data_only_id(&batch.data_only_ids, &doc_write.table, &doc_write.id);
             self.doc_write(doc_write, &table, data_only)?;
         } else if batch.doc_writes.is_empty() && batch.deletes.len() == 1 {
             let delete = &batch.deletes[0];
-            let table = self.runtime(&delete.table)?;
+            let table = self.store().runtime(&delete.table)?;
             self.write_delete(delete, &table)?;
         } else {
             let mut tables: FxHashMap<&str, Arc<TableRuntime>> = FxHashMap::default();
             let names = batch.doc_writes.iter().map(|write| write.table.as_str());
             for name in names.chain(batch.deletes.iter().map(|delete| delete.table.as_str())) {
                 if let Entry::Vacant(entry) = tables.entry(name) {
-                    entry.insert(self.runtime(name)?);
+                    entry.insert(self.store().runtime(name)?);
                 }
             }
 
@@ -752,7 +754,7 @@ impl Txn<'_> {
         let logical_clock = if batch.local_field_writes.is_empty() {
             0.0
         } else {
-            lock(&self.clock).now(wall_ms()?)
+            lock(&self.store().clock).now(wall_ms()?)
         };
         for write in &batch.local_field_writes {
             let value_json =
@@ -764,7 +766,7 @@ impl Txn<'_> {
             self.driver.execute(
                 sql::merge_state::write_local_field(),
                 vec![
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(&write.table),
                     text_value(&write.id),
                     text_value(&write.field),
@@ -778,7 +780,7 @@ impl Txn<'_> {
             self.driver.execute(
                 sql::merge_state::delete_local_field(),
                 vec![
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(&delete.table),
                     text_value(&delete.id),
                     text_value(&delete.field),
@@ -824,7 +826,7 @@ impl Txn<'_> {
     }
 
     fn restore_declared(&self, restore: &crate::types::MergeRestore) -> Result<(), StorageError> {
-        let definition = self.def(&restore.row.table)?;
+        let definition = self.store().def(&restore.row.table)?;
         let field = definition
             .merge_fields
             .iter()
@@ -935,7 +937,7 @@ impl Txn<'_> {
             &restore.field,
             epoch,
         )?;
-        lock(&self.hydrated_field_cache).clear();
+        lock(&self.store().hydrated_field_cache).clear();
         Ok(())
     }
 
@@ -985,7 +987,7 @@ impl Txn<'_> {
             )?;
         }
         self.merge_manifest_delete(&restore.row.table, &restore.row.document_id, &restore.field)?;
-        lock(&self.hydrated_field_cache).clear();
+        lock(&self.store().hydrated_field_cache).clear();
         Ok(())
     }
 
@@ -994,7 +996,7 @@ impl Txn<'_> {
         batch: &WriteBatch,
         options: &CommitOptions,
     ) -> Result<CommitResult, StorageError> {
-        self.validate_batch_placement(batch, options)?;
+        self.store().validate_batch_placement(batch, options)?;
         self.merge_capture_insert_provenance(batch, options)?;
         let changed_tables = changed_tables(batch);
         let changes = if options.includes_changes() {
@@ -1051,12 +1053,12 @@ impl Txn<'_> {
             }
         }
         for write in &batch.doc_writes {
-            if self.def(&write.table)?.placement == TablePlacement::Device {
+            if self.store().def(&write.table)?.placement == TablePlacement::Device {
                 self.origin_device_document_write(write)?;
             }
         }
         for delete in &batch.deletes {
-            if self.def(&delete.table)?.placement == TablePlacement::Device {
+            if self.store().def(&delete.table)?.placement == TablePlacement::Device {
                 self.origin_delete(
                     OriginKind::DeviceDocument,
                     &origin_key(&[delete.table.as_bytes(), delete.id.as_bytes()]),
@@ -1069,7 +1071,7 @@ impl Txn<'_> {
         self.origin_committed_mutation_write(options, &result)?;
         self.write_push_envelope(options, &result)?;
         #[cfg(debug_assertions)]
-        self.debug_assert_rev_invariants();
+        self.store().debug_assert_rev_invariants();
         Ok(result)
     }
 
@@ -1086,7 +1088,7 @@ impl Txn<'_> {
                 &table.update_data_sql,
                 [
                     text_value(data),
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(&doc_write.id),
                 ],
             )?;
@@ -1100,7 +1102,7 @@ impl Txn<'_> {
         }
         let mut params = Vec::with_capacity(4 + table.def.columns.len());
         params.push(text_value(&doc_write.id));
-        params.push(text_value(&self.identity_key));
+        params.push(text_value(self.identity_key));
         self.creation_time_note(doc_write.creation_time);
         params.push(Value::from_f64(doc_write.creation_time));
         params.push(text_value(data));
@@ -1141,7 +1143,7 @@ impl Txn<'_> {
                 &table.update_data_sql,
                 [
                     text_value(data),
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(id),
                 ],
             )?;
@@ -1161,7 +1163,7 @@ impl Txn<'_> {
         }
         let mut params = Vec::with_capacity(4 + encoded_cols.len());
         params.push(text_value(id));
-        params.push(text_value(&self.identity_key));
+        params.push(text_value(self.identity_key));
         self.creation_time_note(creation_time);
         params.push(Value::from_f64(creation_time));
         params.push(text_value(data));
@@ -1179,7 +1181,7 @@ impl Txn<'_> {
         debug_assert!(Ident::decode(&delete.table).is_ok());
         self.driver.execute(
             &table.delete_sql,
-            [text_value(&self.identity_key), text_value(&delete.id)],
+            [text_value(self.identity_key), text_value(&delete.id)],
         )
     }
 }

@@ -986,7 +986,7 @@ impl Txn<'_> {
             epoch: manifest.epoch,
             version,
         };
-        if let Some((_, items)) = lock(&self.change_baseline_cache)
+        if let Some((_, items)) = lock(&self.store().change_baseline_cache)
             .as_ref()
             .filter(|(cached, _)| *cached == key)
         {
@@ -995,7 +995,7 @@ impl Txn<'_> {
         let items = std::sync::Arc::new(
             self.merge_change_baseline_derive(table, row_id, field, manifest, version)?,
         );
-        *lock(&self.change_baseline_cache) = Some((key, std::sync::Arc::clone(&items)));
+        *lock(&self.store().change_baseline_cache) = Some((key, std::sync::Arc::clone(&items)));
         Ok(items)
     }
 
@@ -1029,7 +1029,7 @@ impl Txn<'_> {
                 sql::merge_state::write_merge_change_after_image(),
                 vec![
                     Value::Blob(after.checkpoint_bytes()),
-                    text_value(&self.identity_key),
+                    text_value(self.identity_key),
                     text_value(table),
                     text_value(row_id),
                     text_value(field),
@@ -1107,7 +1107,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::merge_state::write_merge_change_version(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(row_id),
                 text_value(field),
@@ -1148,7 +1148,7 @@ impl Txn<'_> {
         self.driver.run_rows(
             sql::merge_state::read_merge_change_baseline(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(row_id),
                 text_value(field),
@@ -1173,7 +1173,7 @@ impl Txn<'_> {
         self.driver.run_rows(
             sql::merge_state::read_merge_change_versions(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(row_id),
                 text_value(field),
@@ -1263,7 +1263,7 @@ impl Txn<'_> {
         self.driver.execute(
             sql::merge_state::delete_merge_change_versions_before(),
             vec![
-                text_value(&self.identity_key),
+                text_value(self.identity_key),
                 text_value(table),
                 text_value(row_id),
                 text_value(field),

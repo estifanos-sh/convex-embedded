@@ -62,7 +62,7 @@ impl Txn<'_> {
         };
         let encoded = serde_json::to_vec(&origin_cursor_json(&next))
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        *lock(&self.candidate_seed_source) = self.candidate_source_schema(generation)?;
+        *lock(&self.store().candidate_seed_source) = self.candidate_source_schema(generation)?;
         let written = self.atomic(|| {
             for record in &page {
                 self.materialize_checked_origin_record(record)?;
@@ -70,7 +70,7 @@ impl Txn<'_> {
             self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"running")?;
             self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY, &encoded)
         });
-        *lock(&self.candidate_seed_source) = None;
+        *lock(&self.store().candidate_seed_source) = None;
         written?;
         Ok(MigrationStep {
             done: false,
@@ -102,7 +102,7 @@ impl Txn<'_> {
         if table.placement != TablePlacement::Replicated || table.merge_fields.is_empty() {
             return Ok(Vec::new());
         }
-        let Some(source) = lock(&self.candidate_seed_source).clone() else {
+        let Some(source) = lock(&self.store().candidate_seed_source).clone() else {
             return Ok(Vec::new());
         };
         let Some(source_table) = source.tables.iter().find(|def| def.name == table.name) else {
@@ -236,7 +236,7 @@ impl Txn<'_> {
 
     fn materialize_device_document(&self, value: &serde_json::Value) -> Result<(), StorageError> {
         let table_name = json_str(value, "table")?;
-        let table = self.runtime(table_name)?;
+        let table = self.store().runtime(table_name)?;
         if table.def.placement != TablePlacement::Device {
             return Err(StorageError::Unsatisfiable(format!(
                 "originated device document targets non-device table {table_name}"
@@ -266,7 +266,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let table_name = json_str(value, "table")?;
         let field = json_str(value, "field")?;
-        let table = lock(&self.tables).get(table_name).cloned();
+        let table = lock(&self.store().tables).get(table_name).cloned();
         let Some(table) = table else {
             return Ok(());
         };
@@ -322,7 +322,7 @@ impl Txn<'_> {
         {
             let table_name = json_str(after_image, "table")?;
             let document_id = json_str(after_image, "rowId")?;
-            let Some(table) = lock(&self.tables).get(table_name).cloned() else {
+            let Some(table) = lock(&self.store().tables).get(table_name).cloned() else {
                 continue;
             };
             if table.def.placement != TablePlacement::Replicated {
@@ -443,8 +443,8 @@ impl Txn<'_> {
         let table_name = json_str(value, "table")?;
         let local_id = json_str(value, "localDocumentId")?;
         let server_id = json_str(value, "serverDocumentId")?;
-        let definition = self.replicated_def(table_name)?;
-        let table = self.runtime(table_name)?;
+        let definition = self.store().replicated_def(table_name)?;
+        let table = self.store().runtime(table_name)?;
         let head = RowHead {
             table: table_name.to_owned(),
             local_document_id: local_id.to_owned(),
@@ -474,7 +474,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let table_name = json_str(value, "table")?;
         let server_id = json_str(value, "serverDocumentId")?;
-        self.replicated_def(table_name)?;
+        self.store().replicated_def(table_name)?;
         if self.remote_doc_id_read(table_name, server_id)?.is_none() {
             return Err(StorageError::IncompatibleStore(format!(
                 "remote membership {table_name}:{server_id} has no carried projection"
