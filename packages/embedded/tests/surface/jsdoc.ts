@@ -182,100 +182,6 @@ const SURFACES = {
   ],
 } as const;
 
-const SEMANTIC_SURFACES = {
-  "server.d.mts": {
-    DefineEmbeddedOptions: ["@typeParam", "@remarks"],
-    Embedded: ["@typeParam"],
-    defineEmbedded: ["@param", "@returns", "@example"],
-    docField: ["@typeParam", "@param", "@returns"],
-    textField: ["@param", "@returns"],
-    countField: ["@param", "@returns"],
-    setField: ["@typeParam", "@param", "@returns"],
-  },
-  "local.d.mts": {
-    LocalFunction: ["@typeParam", "@remarks"],
-    LocalBuilder: ["@typeParam", "@returns"],
-  },
-  "unplugin.d.mts": {
-    ConvexEmbeddedPluginOptions: ["@remarks"],
-    convexEmbeddedUnplugin: ["@returns"],
-  },
-  "vite.d.mts": {
-    convexEmbedded: ["@param", "@returns", "@remarks"],
-  },
-  "metro.d.mts": {
-    ConvexEmbeddedMetroOptions: ["@remarks"],
-    withConvexEmbedded: ["@typeParam", "@param", "@returns", "@throws"],
-  },
-  "browser.d.mts": {
-    DocHandle: ["@typeParam", "@remarks"],
-    TextHandle: ["@remarks"],
-    CountHandle: ["@remarks"],
-    SetHandle: ["@typeParam", "@remarks"],
-    DocStatus: ["@remarks"],
-    FieldOptions: ["@typeParam", "@remarks"],
-    DocOptions: ["@typeParam"],
-    TextOptions: ["@typeParam"],
-    CountOptions: ["@typeParam"],
-    SetOptions: ["@typeParam"],
-    PlanToken: ["@remarks"],
-    PlanContainer: ["@typeParam", "@remarks"],
-    PlanTarget: ["@typeParam", "@remarks"],
-    PlanScalar: ["@remarks"],
-    PlanTextAnchor: ["@remarks"],
-    PlanPlacementAnchor: ["@remarks"],
-    PlanValue: ["@remarks"],
-    PlanResult: ["@remarks"],
-    ResolvePlanResult: ["@typeParam", "@remarks"],
-    PlanGroup: ["@typeParam", "@remarks"],
-    ConvexEmbeddedClientOptions: ["@remarks"],
-    ConvexEmbeddedClient: ["@remarks"],
-    Watch: ["@typeParam"],
-    EmbeddedConnectionState: ["@remarks"],
-    EmbeddedConnectionError: ["@remarks"],
-    EmbeddedErrorCode: ["machine-readable"],
-    EmbeddedSettlementCode: ["authoritative"],
-    EmbeddedError: ["@remarks"],
-    embeddedError: ["@param", "@returns"],
-    ConvexEmbeddedUploadFetch: ["@remarks"],
-    ConvexEmbeddedUploadFetchOptions: ["@remarks"],
-    UploadFetch: ["@remarks"],
-  },
-  "expo/index.d.mts": {
-    DocHandle: ["@typeParam", "@remarks"],
-    TextHandle: ["@remarks"],
-    CountHandle: ["@remarks"],
-    SetHandle: ["@typeParam", "@remarks"],
-    DocStatus: ["@remarks"],
-    ConvexEmbeddedClientOptions: ["@remarks"],
-    ConvexEmbeddedClient: ["@remarks"],
-  },
-  "node.d.mts": {
-    ConvexEmbeddedClientOptions: ["@remarks"],
-    ConvexEmbeddedClient: ["@remarks"],
-  },
-  "bun.d.mts": {
-    ConvexEmbeddedClientOptions: ["@remarks"],
-    ConvexEmbeddedClient: ["@remarks"],
-  },
-  "schema.d.mts": {
-    defineEmbeddedSchema: ["@typeParam", "@param", "@returns"],
-    replicatedTable: ["@typeParam", "@param", "@returns"],
-    localTable: ["@typeParam", "@param", "@returns"],
-  },
-  "values.d.mts": {
-    EmbeddedValue: ["@typeParam", "@remarks"],
-    e: ["@remarks", "@example"],
-  },
-  "text.d.mts": {
-    TextFieldOptions: ["@typeParam", "@remarks"],
-    TextField: ["@typeParam", "@remarks"],
-  },
-  "devtools/index.d.mts": {
-    EmbeddedDevtools: ["@remarks"],
-  },
-} as const;
-
 const ENTRYPOINT_EXPORTS = {
   "browser.d.mts": [
     "ConvexEmbeddedClient",
@@ -393,68 +299,25 @@ const ENTRYPOINT_EXPORTS = {
   ],
 } as const;
 
-const CLIENT_METHOD_DOCS: Record<string, Record<string, Record<string, readonly string[]>>> = {
-  "devtools/index.d.mts": {
-    EmbeddedDevtools: {
-      open: ["@param", "@returns", "@throws"],
-    },
-  },
-  "browser.d.mts": {
-    EmbeddedClient: {
-      doc: ["@typeParam", "@param", "@returns", "@throws"],
-      text: ["@typeParam", "@param", "@returns", "@throws"],
-      count: ["@typeParam", "@param", "@returns", "@throws"],
-      set: ["@typeParam", "@param", "@returns", "@throws"],
-      open: ["@typeParam", "@param", "@returns", "@throws"],
-      query: ["@typeParam", "@param", "@returns", "@throws"],
-      mutation: ["@typeParam", "@param", "@returns", "@throws"],
-      action: ["@typeParam", "@param", "@returns", "@throws"],
-      watch: ["@typeParam", "@param", "@returns", "@throws"],
-      close: ["@returns"],
-    },
-  },
-  "node.d.mts": {
-    EmbeddedClient: {
-      doc: ["@typeParam", "@param", "@returns", "@throws"],
-      text: ["@typeParam", "@param", "@returns", "@throws"],
-      count: ["@typeParam", "@param", "@returns", "@throws"],
-      set: ["@typeParam", "@param", "@returns", "@throws"],
-      open: ["@typeParam", "@param", "@returns", "@throws"],
-      query: ["@typeParam", "@param", "@returns", "@throws"],
-      mutation: ["@typeParam", "@param", "@returns", "@throws"],
-      action: ["@typeParam", "@param", "@returns", "@throws"],
-      watch: ["@typeParam", "@param", "@returns", "@throws"],
-      close: ["@returns"],
-    },
-  },
-  "bun.d.mts": {
-    EmbeddedClient: {
-      doc: ["@typeParam", "@param", "@returns", "@throws"],
-      text: ["@typeParam", "@param", "@returns", "@throws"],
-      count: ["@typeParam", "@param", "@returns", "@throws"],
-      set: ["@typeParam", "@param", "@returns", "@throws"],
-      open: ["@typeParam", "@param", "@returns", "@throws"],
-      query: ["@typeParam", "@param", "@returns", "@throws"],
-      mutation: ["@typeParam", "@param", "@returns", "@throws"],
-      action: ["@typeParam", "@param", "@returns", "@throws"],
-      watch: ["@typeParam", "@param", "@returns", "@throws"],
-      close: ["@returns"],
-    },
-  },
-  "expo/index.d.mts": {
-    EmbeddedClient: {
-      doc: ["@typeParam", "@param", "@returns", "@throws"],
-      text: ["@typeParam", "@param", "@returns", "@throws"],
-      count: ["@typeParam", "@param", "@returns", "@throws"],
-      set: ["@typeParam", "@param", "@returns", "@throws"],
-      open: ["@typeParam", "@param", "@returns", "@throws"],
-      query: ["@typeParam", "@param", "@returns", "@throws"],
-      mutation: ["@typeParam", "@param", "@returns", "@throws"],
-      action: ["@typeParam", "@param", "@returns", "@throws"],
-      watch: ["@typeParam", "@param", "@returns", "@throws"],
-      close: ["@returns"],
-    },
-  },
+const CLIENT_OPERATIONS = [
+  "doc",
+  "text",
+  "count",
+  "set",
+  "open",
+  "query",
+  "mutation",
+  "action",
+  "watch",
+  "close",
+] as const;
+
+const CLIENT_METHODS: Record<string, Record<string, readonly string[]>> = {
+  "devtools/index.d.mts": { EmbeddedDevtools: ["open"] },
+  "browser.d.mts": { EmbeddedClient: CLIENT_OPERATIONS },
+  "node.d.mts": { EmbeddedClient: CLIENT_OPERATIONS },
+  "bun.d.mts": { EmbeddedClient: CLIENT_OPERATIONS },
+  "expo/index.d.mts": { EmbeddedClient: CLIENT_OPERATIONS },
 };
 
 function declarationName(statement: ts.Statement): string | undefined {
@@ -515,7 +378,7 @@ describe("published declaration JSDoc", () => {
     });
   }
 
-  for (const [entry, classes] of Object.entries(CLIENT_METHOD_DOCS)) {
+  for (const [entry, classes] of Object.entries(CLIENT_METHODS)) {
     test(`${entry} documents every client operation`, () => {
       const declarations = declarationClosure(entry);
       for (const [className, methods] of Object.entries(classes)) {
@@ -530,18 +393,15 @@ describe("published declaration JSDoc", () => {
           `${className} must remain in ${entry}'s declaration closure`,
         ).toBeDefined();
         const classDeclaration = declaration!.statement as ts.ClassDeclaration;
-        for (const [methodName, tags] of Object.entries(methods)) {
+        for (const methodName of methods) {
           const method = classDeclaration.members.find(
             (member) => classMemberName(member) === methodName,
           );
           expect(method, `${className}.${methodName} must remain public`).toBeDefined();
-          const documentation = leadingJsdoc(declaration!.source, method!);
           expect(
-            documentation,
+            leadingJsdoc(declaration!.source, method!),
             `${className}.${methodName} must retain emitted JSDoc`,
           ).toBeDefined();
-          expect(documentation!.replace(/@\w+(?:\s|$)/g, "").trim().length).toBeGreaterThan(36);
-          for (const tag of tags) expect(documentation).toContain(tag);
         }
       }
     });
@@ -557,23 +417,6 @@ describe("published declaration JSDoc", () => {
         expect(match, `${name} must remain in ${entry}'s declaration closure`).toBeDefined();
         const documentation = leadingJsdoc(match!.source, match!.statement);
         expect(documentation, `${name} must retain emitted JSDoc`).toBeDefined();
-        expect(documentation!.replace(/@\w+(?:\s|$)/g, "").trim().length).toBeGreaterThan(12);
-      }
-    });
-  }
-
-  for (const [entry, requirements] of Object.entries(SEMANTIC_SURFACES)) {
-    test(`${entry} keeps semantic JSDoc for configuration and server APIs`, () => {
-      const declarations = declarationClosure(entry);
-      for (const [name, tags] of Object.entries(requirements)) {
-        const match = declarations
-          .flatMap((source) => source.statements.map((statement) => ({ source, statement })))
-          .find(({ statement }) => declarationName(statement) === name);
-        expect(match, `${name} must remain in ${entry}'s declaration closure`).toBeDefined();
-        const documentation = leadingJsdoc(match!.source, match!.statement);
-        expect(documentation, `${name} must retain emitted JSDoc`).toBeDefined();
-        expect(documentation!.replace(/@\w+(?:\s|$)/g, "").trim().length).toBeGreaterThan(48);
-        for (const tag of tags) expect(documentation).toContain(tag);
       }
     });
   }

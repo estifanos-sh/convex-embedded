@@ -11,39 +11,40 @@ export type IngressSignal =
   | { kind: "frame"; message: string }
   | { kind: "wake" };
 
-export interface RecordingIngress extends RemoteTransportIngress {
-  readonly signals: IngressSignal[];
-  /** Refuse every frame from here on, the way a channel over its input limit does. */
-  refuse(): void;
-  /** Resolves with the recorded signals once `count` of them have arrived. */
-  settled(count: number): Promise<IngressSignal[]>;
-}
+export class RecordingIngress implements RemoteTransportIngress {
+  readonly signals: IngressSignal[] = [];
+  private readonly waiters: Array<() => void> = [];
+  private refusing = false;
 
-export function createRecordingIngress(): RecordingIngress {
-  const signals: IngressSignal[] = [];
-  const waiters: Array<() => void> = [];
-  let refusing = false;
-  const record = (signal: IngressSignal) => {
-    signals.push(signal);
-    for (const waiter of waiters.splice(0)) waiter();
-  };
-  return {
-    signals,
-    closed: (reason) => record({ kind: "closed", reason }),
-    frame: (message) => {
-      if (refusing) return false;
-      record({ kind: "frame", message });
-      return true;
-    },
-    refuse: () => {
-      refusing = true;
-    },
-    settled: async (count) => {
-      while (signals.length < count) {
-        await new Promise<void>((woken) => waiters.push(woken));
-      }
-      return signals;
-    },
-    wake: () => record({ kind: "wake" }),
-  };
+  closed(reason: string): void {
+    this.record({ kind: "closed", reason });
+  }
+
+  frame(message: string): boolean {
+    if (this.refusing) return false;
+    this.record({ kind: "frame", message });
+    return true;
+  }
+
+  wake(): void {
+    this.record({ kind: "wake" });
+  }
+
+  /** Refuse every frame from here on, the way a channel over its input limit does. */
+  refuse(): void {
+    this.refusing = true;
+  }
+
+  /** Resolves with the recorded signals once `count` of them have arrived. */
+  async settled(count: number): Promise<IngressSignal[]> {
+    while (this.signals.length < count) {
+      await new Promise<void>((woken) => this.waiters.push(woken));
+    }
+    return this.signals;
+  }
+
+  private record(signal: IngressSignal): void {
+    this.signals.push(signal);
+    for (const waiter of this.waiters.splice(0)) waiter();
+  }
 }

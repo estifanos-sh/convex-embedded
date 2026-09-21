@@ -1,7 +1,10 @@
 import type { EmbeddedWorker, WorkerRequest, WorkerResponse } from "../../src/browser/protocol";
-import { forged } from "./value";
 
 type Answer = (request: WorkerRequest) => WorkerResponse | undefined;
+
+type Listener =
+  | [type: "message", callback: (event: { data: WorkerResponse }) => void]
+  | [type: "error" | "messageerror", callback: (event: unknown) => void];
 
 /** Answers every request at once: `init` with no local modules, a call with `undefined`. */
 export const answered: Answer = (request) =>
@@ -13,18 +16,21 @@ export const answered: Answer = (request) =>
 export class FakeWorker implements EmbeddedWorker {
   readonly requests: WorkerRequest[] = [];
   terminated = false;
-  private readonly listeners = new Map<string, Set<(event: never) => void>>();
+  private readonly messages = new Set<(event: { data: WorkerResponse }) => void>();
+  private readonly failures = new Set<(event: unknown) => void>();
 
   constructor(private readonly answer: Answer = () => undefined) {}
 
-  addEventListener(type: string, callback: (event: never) => void): void {
-    const set = this.listeners.get(type) ?? new Set();
-    set.add(callback);
-    this.listeners.set(type, set);
+  addEventListener(...args: Listener): void {
+    const [type, callback] = args;
+    if (type === "message") this.messages.add(callback);
+    else this.failures.add(callback);
   }
 
-  removeEventListener(type: string, callback: (event: never) => void): void {
-    this.listeners.get(type)?.delete(callback);
+  removeEventListener(...args: Listener): void {
+    const [type, callback] = args;
+    if (type === "message") this.messages.delete(callback);
+    else this.failures.delete(callback);
   }
 
   postMessage(message: WorkerRequest): void {
@@ -41,8 +47,14 @@ export class FakeWorker implements EmbeddedWorker {
 
   close(): void {}
 
-  emit(type: "error" | "message" | "messageerror", event: unknown): void {
-    for (const callback of this.listeners.get(type) ?? []) callback(forged(event));
+  emit(
+    ...args:
+      | [type: "message", event: { data: WorkerResponse }]
+      | [type: "error" | "messageerror", event: unknown]
+  ): void {
+    const [type, event] = args;
+    if (type === "message") for (const callback of this.messages) callback(event);
+    else for (const callback of this.failures) callback(event);
   }
 
   /** The requests of one op, in order. */

@@ -13,7 +13,7 @@ import { consumeRemoteTick, remotePendingIsEmpty } from "../../src/runtime/rev";
 import type { RemotePending, RemoteStartOptions, RemoteTick } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { withScriptedSocketServer } from "../testkit/socket";
-import { createRecordingIngress, type RecordingIngress } from "../testkit/ingress";
+import { RecordingIngress } from "../testkit/ingress";
 import { fields, first, forged } from "../testkit/value";
 import { FakeRecovery } from "../testkit/fake/recovery";
 import { FakeRemote } from "../testkit/fake/remote";
@@ -172,7 +172,7 @@ function pullRecovery() {
 test("closing a connecting transport waits for open before closing its socket", async () => {
   const sockets = stubWebSocket();
   try {
-    const transport = createTestTransport(createRecordingIngress());
+    const transport = createTestTransport(new RecordingIngress());
     const connection = transport.connect({ url: "ws://example.test" });
     const rejected = expect(connection).rejects.toThrow("websocket closed during connect");
 
@@ -192,7 +192,7 @@ test("closing a connecting transport waits for open before closing its socket", 
 describe("remote transport over a real websocket", () => {
   test("hands every server frame to the actor's ingress", async () => {
     await withScriptedSocketServer(async (server) => {
-      const ingress = createRecordingIngress();
+      const ingress = new RecordingIngress();
       const transport = createTestTransport(ingress);
       await transport.connect({ url: server.url });
       const connection = await server.connection(0);
@@ -214,7 +214,7 @@ describe("remote transport over a real websocket", () => {
   // the socket that enforces the rule.
   test("closes with a code the real socket accepts when the ingress refuses a frame", async () => {
     await withScriptedSocketServer(async (server) => {
-      const ingress = createRecordingIngress();
+      const ingress = new RecordingIngress();
       const transport = createTestTransport(ingress);
       await transport.connect({ url: server.url });
       const connection = await server.connection(0);
@@ -234,7 +234,7 @@ describe("remote transport over a real websocket", () => {
 
   test("reconnects after a refusal and feeds the ingress again", async () => {
     await withScriptedSocketServer(async (server) => {
-      const ingress = createRecordingIngress();
+      const ingress = new RecordingIngress();
       const transport = createTestTransport(ingress);
       await transport.connect({ url: server.url });
       const connection = await server.connection(0);
@@ -242,7 +242,7 @@ describe("remote transport over a real websocket", () => {
       connection.send('{"type":"Ping","n":1}');
       await transport.disconnected;
 
-      const restored = createRecordingIngress();
+      const restored = new RecordingIngress();
       const reconnected = createTestTransport(restored);
       await reconnected.connect({ url: server.url });
       (await server.connection(1)).send('{"type":"Ping","n":4}');
@@ -256,7 +256,7 @@ describe("remote transport over a real websocket", () => {
 
   test("puts what it sends on the wire", async () => {
     await withScriptedSocketServer(async (server) => {
-      const transport = createTestTransport(createRecordingIngress());
+      const transport = createTestTransport(new RecordingIngress());
       await transport.connect({ url: server.url });
       const connection = await server.connection(0);
 
@@ -269,7 +269,7 @@ describe("remote transport over a real websocket", () => {
 
   test("refuses to send once the connection is gone", async () => {
     await withScriptedSocketServer(async (server) => {
-      const ingress = createRecordingIngress();
+      const ingress = new RecordingIngress();
       const transport = createTestTransport(ingress);
       await transport.connect({ url: server.url });
       const connection = await server.connection(0);
@@ -289,7 +289,7 @@ describe("remote transport over a real websocket", () => {
   // were both unreachable from this file.
   test("recovers a working connection after the server drops it", async () => {
     await withScriptedSocketServer(async (server) => {
-      const ingress = createRecordingIngress();
+      const ingress = new RecordingIngress();
       const transport = createTestTransport(ingress);
       await transport.connect({ url: server.url });
       (await server.connection(0)).terminate(4_100, "deployment restarted");
@@ -314,7 +314,7 @@ describe("remote transport over a real websocket", () => {
   test("delivers an armed wake to the ingress", () => {
     vi.useFakeTimers();
     try {
-      const ingress = createRecordingIngress();
+      const ingress = new RecordingIngress();
       const transport = createTestTransport(ingress);
 
       transport.armWake({ delayMs: 10 });
@@ -331,7 +331,7 @@ describe("remote transport over a real websocket", () => {
   test("supersedes a pending armed wake instead of accumulating callbacks", () => {
     vi.useFakeTimers();
     try {
-      const ingress = createRecordingIngress();
+      const ingress = new RecordingIngress();
       const transport = createTestTransport(ingress);
 
       transport.armWake({ delayMs: 10 });
@@ -351,15 +351,13 @@ describe("remote transport over a real websocket", () => {
     try {
       let transport: ReturnType<typeof createTestTransport>;
       let wakes = 0;
-      const baseIngress = createRecordingIngress();
-      const ingress: RecordingIngress = {
-        ...baseIngress,
-        wake: () => {
+      class RearmingIngress extends RecordingIngress {
+        override wake(): void {
           wakes += 1;
           if (wakes === 1) transport.armWake({ delayMs: 10 });
-        },
-      };
-      transport = createTestTransport(ingress);
+        }
+      }
+      transport = createTestTransport(new RearmingIngress());
 
       transport.armWake({ delayMs: 10 });
       vi.advanceTimersByTime(10);
@@ -375,7 +373,7 @@ describe("remote transport over a real websocket", () => {
   test("preserves a pending reconnect wake when the socket closes", async () => {
     vi.useFakeTimers();
     try {
-      const ingress = createRecordingIngress();
+      const ingress = new RecordingIngress();
       const transport = createTestTransport(ingress);
 
       transport.armWake({ delayMs: 10 });
@@ -394,7 +392,7 @@ describe("remote transport over a real websocket", () => {
   test("cancels an armed wake during terminal remote teardown", async () => {
     vi.useFakeTimers();
     try {
-      const ingress = createRecordingIngress();
+      const ingress = new RecordingIngress();
       const state = workerState();
       state.remote.ingress = ingress;
       const { transport } = state.remote;
@@ -422,7 +420,7 @@ describe("remote transport over a real websocket", () => {
       return captured;
     })();
 
-    const transport = createTestTransport(createRecordingIngress());
+    const transport = createTestTransport(new RecordingIngress());
     await expect(transport.connect({ url: server })).rejects.toThrow();
   });
 });
@@ -1438,7 +1436,7 @@ test("worker remote ticks preserve coalesced wake counters", async () => {
 test("startup teardown cancels a wake armed during remote close", async () => {
   vi.useFakeTimers();
   try {
-    const ingress = createRecordingIngress();
+    const ingress = new RecordingIngress();
     const state = restartableState(ingress);
     const remote = fields(state.store.remote);
     remote.start = async () => {
@@ -1463,7 +1461,7 @@ test("startup teardown cancels a wake armed during remote close", async () => {
 test("a stopped connection cannot break the socket the next incarnation opens", async () => {
   const sockets = stubWebSocket();
   try {
-    const ingress = createRecordingIngress();
+    const ingress = new RecordingIngress();
     const starts: RemoteStartOptions[] = [];
     const state = restartableState(ingress, starts);
     const closes = () => ingress.signals.filter((signal) => signal.kind === "closed").length;

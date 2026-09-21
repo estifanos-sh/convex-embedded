@@ -17,7 +17,7 @@ import type { WorkerResponse } from "../../src/browser/protocol";
 import type { Worker } from "../../src/browser/runtime";
 import { withScriptedSocketServer } from "../testkit/socket";
 import { forged } from "../testkit/value";
-import { createRecordingIngress, type RecordingIngress } from "../testkit/ingress";
+import { RecordingIngress } from "../testkit/ingress";
 
 /**
  * The recovery's clock and intervals under vitest's fake timers: `advance` moves both, and
@@ -572,7 +572,7 @@ describe("remote transport connect lifecycle", () => {
   ])("over $name", ({ over }) => {
     test("close during a pending connect settles the connect promise", async () => {
       await over(async (url) => {
-        const ingress = createRecordingIngress();
+        const ingress = new RecordingIngress();
         const transport = connectTransport(ingress);
         const connecting = transport.connect({ url });
         await transport.close();
@@ -585,7 +585,7 @@ describe("remote transport connect lifecycle", () => {
 
     test("a superseding connect settles the previous pending connect", async () => {
       await over(async (url) => {
-        const transport = connectTransport(createRecordingIngress());
+        const transport = connectTransport(new RecordingIngress());
         const first = transport.connect({ url });
         const second = transport.connect({ url });
         await expect(first).rejects.toThrow(/superseded/);
@@ -615,7 +615,7 @@ describe("stale-generation start continuation", () => {
       },
       store: {
         binding: {
-          remoteIngress: createRecordingIngress(),
+          remoteIngress: new RecordingIngress(),
           remoteRun: async () => new Promise<void>(() => undefined),
         },
         remote: {

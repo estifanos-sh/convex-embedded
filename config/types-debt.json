@@ -324,7 +324,7 @@
     "as": 3
   },
   "packages/embedded/tests/surface/jsdoc.ts": {
-    "nonNull": 11,
+    "nonNull": 6,
     "as": 1
   },
   "packages/embedded/tests/surface/publish.ts": {

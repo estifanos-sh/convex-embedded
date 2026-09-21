@@ -23,7 +23,7 @@ import { Coordinator, type OpenRuntime } from "../../src/browser/coordinator/run
 import { Leader } from "../../src/browser/coordinator/leader";
 import { Peer } from "../../src/browser/coordinator/peer";
 import type { Worker } from "../../src/browser/runtime";
-import { createRecordingIngress } from "../testkit/ingress";
+import { RecordingIngress } from "../testkit/ingress";
 import { at, fields, first as one, forged, pluck } from "../testkit/value";
 import {
   controlChannelName,
@@ -200,7 +200,7 @@ describe("browser deployment coordination", () => {
     vi.useFakeTimers();
     try {
       const responses: WorkerResponse[] = [];
-      const ingress = createRecordingIngress();
+      const ingress = new RecordingIngress();
       const closed: string[] = [];
       const runtime = ownerCoordinatorRuntime(responses, async () => {
         const worker = withRemote(
@@ -235,7 +235,7 @@ describe("browser deployment coordination", () => {
   test("leader teardown cancels wakes armed by remote close", async () => {
     vi.useFakeTimers();
     try {
-      const ingress = createRecordingIngress();
+      const ingress = new RecordingIngress();
       const runtime = withRemote(
         {
           runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
@@ -1172,7 +1172,7 @@ function remoteRuntime(order?: string[]): Worker {
       close: async () => undefined,
       leader: { fence: { write: async () => String(++nextLeaderFence) } },
       binding: {
-        remoteIngress: createRecordingIngress(),
+        remoteIngress: new RecordingIngress(),
         remoteRun: async () => new Promise<void>(() => undefined),
       },
       remote: {

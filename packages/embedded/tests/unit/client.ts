@@ -16,7 +16,7 @@ import type { Runner } from "../../src/runtime/runner";
 import { BundleIdentity } from "../../src/browser/identity";
 import { defineLocal, stampLocal } from "../../src/local/internal";
 import { locks as pageLocks } from "../testkit/browser/locks";
-import { at, forged, text } from "../testkit/value";
+import { at, first as one, forged, text } from "../testkit/value";
 import { FakeRunner } from "../testkit/fake/runner";
 import { FakeTrace } from "../testkit/fake/trace";
 import { answered, FakeWorker } from "../testkit/worker";
@@ -127,7 +127,7 @@ describe("browser page lifecycle", () => {
       (error) => errors.push(error),
     );
     await settled();
-    const first = at(workers[0]?.of("watch.open"), 0, "watchId");
+    const first = one(workers[0]?.of("watch.open") ?? [], "watch").watchId;
 
     workers[0]?.emit("message", { data: { op: "watch.value", value: "first", watchId: first } });
     runtime.suspend();
@@ -136,7 +136,7 @@ describe("browser page lifecycle", () => {
     });
     await runtime.resume();
     await settled();
-    const second = at(workers[1]?.of("watch.open"), 0, "watchId");
+    const second = one(workers[1]?.of("watch.open") ?? [], "watch").watchId;
     workers[1]?.emit("message", { data: { op: "watch.value", value: "second", watchId: second } });
 
     expect(workers).toHaveLength(2);
