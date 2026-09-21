@@ -1,11 +1,7 @@
 import {
-  actionGeneric,
-  internalActionGeneric,
-  internalMutationGeneric,
   internalQueryGeneric,
   mutationGeneric,
   queryGeneric,
-  type ActionBuilder,
   type GenericDataModel,
   type MutationBuilder,
   type QueryBuilder,
@@ -33,12 +29,6 @@ export class Remote<DataModel extends GenericDataModel> {
     remote(queryGeneric(definition), definition);
   readonly mutation: MutationBuilder<DataModel, "public"> = (definition) =>
     remote(mutationGeneric(definition), definition);
-  readonly action: ActionBuilder<DataModel, "public"> = (definition) =>
-    remote(actionGeneric(definition), definition);
   readonly internalQuery: QueryBuilder<DataModel, "internal"> = (definition) =>
     remote(internalQueryGeneric(definition), definition);
-  readonly internalMutation: MutationBuilder<DataModel, "internal"> = (definition) =>
-    remote(internalMutationGeneric(definition), definition);
-  readonly internalAction: ActionBuilder<DataModel, "internal"> = (definition) =>
-    remote(internalActionGeneric(definition), definition);
 }

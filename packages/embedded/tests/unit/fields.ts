@@ -46,14 +46,12 @@ vi.mock("../../src/component/merge/engine", async (importOriginal) => ({
   FieldEngine: engines.FieldEngine,
 }));
 
-import { remove } from "../../src/component/merge";
 import { Fields } from "../../src/component/merge/field";
 import {
   create as revisionCreate,
   get as revisionGet,
   remove as revisionRemove,
   restore as revisionRestore,
-  restoreRead as revisionRestoreRead,
 } from "../../src/component/rev";
 import schema from "../../src/component/schema";
 import type { MutationCtx } from "../../src/component/server";
@@ -77,24 +75,7 @@ import { ConvexError } from "convex/values";
 import { bytesHash } from "../../src/lib/hash";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 
-type Checkpoint = {
-  _id: string;
-  fieldId: string;
-  epoch: number;
-  blobId?: string;
-  state?: "failed" | "requested" | "ready";
-};
-type Field = {
-  _id: string;
-  detached: boolean;
-  epoch: number;
-  table?: string;
-  rowId?: string;
-  field?: string;
-};
-type Payload = { _id: string; epoch: number; fieldId: string };
 type Blob = { _id: string; hash?: string; bytes?: number; chunks?: number; state?: string };
-type Link = { _id: string; revId: string; field?: string; blobId?: string };
 type Row = Record<string, unknown> & { _id: string };
 type BoundOperator = "gt" | "gte" | "lt" | "lte";
 type Bound = { name: string; operator: BoundOperator; value: unknown };
@@ -334,58 +315,6 @@ function blobRow(blob: string | Blob): Row {
   };
 }
 
-function context(input: {
-  field: Field | null;
-  checkpoints?: Checkpoint[];
-  payloads?: Payload[];
-  chunks?: Record<string, string[]>;
-  blobs?: Array<string | Blob>;
-  snapshots?: Link[];
-}) {
-  const store = database({
-    fields: input.field
-      ? [{ table: "documents", rowId: "documents:1", field: "body", kind: "doc", ...input.field }]
-      : [],
-    checkpoints: (input.checkpoints ?? []).map((checkpoint) => ({ bytes: 128, ...checkpoint })),
-    effects: input.payloads ?? [],
-    blobs: (input.blobs ?? []).map(blobRow),
-    chunks: Object.entries(input.chunks ?? {}).flatMap(([blobId, ids]) =>
-      ids.map((_id, ordinal) => ({ _id, blobId, ordinal })),
-    ),
-    snapshots: input.snapshots ?? [],
-  });
-  return {
-    ctx: { db: store.db },
-    store,
-    deleted: store.deleted,
-    inserted: store.inserted,
-    get blobs() {
-      return new Set(store.table("blobs").map((row) => row._id));
-    },
-    get chunks() {
-      const remaining = new Map<string, string[]>();
-      for (const blobId of Object.keys(input.chunks ?? {})) remaining.set(blobId, []);
-      for (const row of store.table("chunks"))
-        remaining.set(String(row.blobId), [...(remaining.get(String(row.blobId)) ?? []), row._id]);
-      return remaining;
-    },
-    get checkpoints() {
-      return store.table("checkpoints");
-    },
-    get payloads() {
-      return store.table("effects");
-    },
-  };
-}
-
-const args = {
-  table: "documents",
-  rowId: "documents:1",
-  field: "body",
-  expectedEpoch: 1,
-  numItems: 10,
-};
-
 describe("merge maintenance", () => {
   test("revision create reuses its matching fingerprint on retry", async () => {
     const existing = {
@@ -603,100 +532,6 @@ describe("merge maintenance", () => {
     ]);
   });
 
-  test("rejects active state and removes a detached field", async () => {
-    const active = context({ field: { _id: "field:1", detached: false, epoch: 1 } });
-    await expect(fn.invoke(remove, active.ctx, args)).rejects.toThrow("detached merge epoch");
-    expect(active.deleted).toEqual([]);
-
-    const detached = context({ field: { _id: "field:1", detached: true, epoch: 1 } });
-    await expect(fn.invoke(remove, detached.ctx, args)).resolves.toEqual({
-      deleted: 1,
-      isDone: true,
-    });
-    expect(detached.deleted).toEqual([{ table: "fields", id: "field:1" }]);
-  });
-
-  test("preserves a blob while another checkpoint still references it", async () => {
-    const state = context({
-      field: { _id: "field:1", detached: true, epoch: 1 },
-      checkpoints: [
-        { _id: "checkpoint:1", fieldId: "field:1", epoch: 1, blobId: "blob:1" },
-        { _id: "checkpoint:2", fieldId: "field:2", epoch: 1, blobId: "blob:1" },
-      ],
-      chunks: { "blob:1": ["chunk:1"] },
-      blobs: ["blob:1"],
-    });
-
-    await expect(fn.invoke(remove, state.ctx, args)).resolves.toEqual({ deleted: 2, isDone: true });
-    expect(state.deleted).toEqual([
-      { table: "checkpoints", id: "checkpoint:1" },
-      { table: "fields", id: "field:1" },
-    ]);
-    expect(state.blobs).toEqual(new Set(["blob:1"]));
-    expect(state.chunks.get("blob:1")).toEqual(["chunk:1"]);
-  });
-
-  test("resumes bounded cleanup until unique blob chunks are gone", async () => {
-    const state = context({
-      field: { _id: "field:1", detached: true, epoch: 1 },
-      checkpoints: [{ _id: "checkpoint:1", fieldId: "field:1", epoch: 1, blobId: "blob:1" }],
-      chunks: { "blob:1": ["chunk:1", "chunk:2", "chunk:3"] },
-      blobs: ["blob:1"],
-    });
-
-    await expect(fn.invoke(remove, state.ctx, { ...args, numItems: 4 })).resolves.toEqual({
-      deleted: 4,
-      isDone: false,
-    });
-    await expect(fn.invoke(remove, state.ctx, { ...args, numItems: 4 })).resolves.toEqual({
-      deleted: 2,
-      isDone: true,
-    });
-    expect(state.deleted).toEqual([
-      { table: "blobs", id: "blob:1" },
-      { table: "chunks", id: "chunk:1" },
-      { table: "chunks", id: "chunk:2" },
-      { table: "chunks", id: "chunk:3" },
-      { table: "checkpoints", id: "checkpoint:1" },
-      { table: "fields", id: "field:1" },
-    ]);
-  });
-
-  test("reclaims chunks staged before a failed concurrent checkpoint completion", async () => {
-    const state = context({
-      field: { _id: "field:1", detached: true, epoch: 1 },
-      checkpoints: [
-        {
-          _id: "checkpoint:1",
-          fieldId: "field:1",
-          epoch: 1,
-          state: "failed",
-          blobId: "blob:1",
-        },
-      ],
-      chunks: { "blob:1": ["chunk:1", "chunk:2"] },
-      blobs: ["blob:1"],
-    });
-
-    await expect(fn.invoke(remove, state.ctx, { ...args, numItems: 3 })).resolves.toEqual({
-      deleted: 3,
-      isDone: false,
-    });
-    await expect(fn.invoke(remove, state.ctx, { ...args, numItems: 3 })).resolves.toEqual({
-      deleted: 2,
-      isDone: true,
-    });
-    expect(state.deleted).toEqual([
-      { table: "blobs", id: "blob:1" },
-      { table: "chunks", id: "chunk:1" },
-      { table: "chunks", id: "chunk:2" },
-      { table: "checkpoints", id: "checkpoint:1" },
-      { table: "fields", id: "field:1" },
-    ]);
-    expect(state.blobs).toEqual(new Set());
-    expect(state.chunks.get("blob:1")).toEqual([]);
-  });
-
   test("restore advances the field epoch and removes nothing from the superseded one", async () => {
     const kept = (
       await structuralEffect({ effectId: "kept", actorId: "aa".repeat(16), counter: 1n, epoch: 1n })
@@ -794,129 +629,180 @@ describe("merge maintenance", () => {
     expect(store.deleted).toEqual([]);
   });
 
-  test("removes an epoch superseded by restore while the field stays active", async () => {
-    const state = context({
-      field: { _id: "field:1", detached: false, epoch: 2 },
-      payloads: [
-        { _id: "payload:1", fieldId: "field:1", epoch: 1 },
-        { _id: "payload:2", fieldId: "field:1", epoch: 2 },
-        { _id: "payload:3", fieldId: "field:2", epoch: 1 },
-      ],
-      checkpoints: [
-        { _id: "checkpoint:1", fieldId: "field:1", epoch: 1, blobId: "blob:1" },
-        { _id: "checkpoint:2", fieldId: "field:1", epoch: 2, state: "ready", blobId: "blob:2" },
-      ],
-      chunks: { "blob:1": ["chunk:1"], "blob:2": ["chunk:2"] },
-      blobs: ["blob:1", "blob:2"],
-    });
-
-    await expect(fn.invoke(remove, state.ctx, { ...args, expectedEpoch: 1 })).resolves.toEqual({
-      deleted: 4,
-      isDone: true,
-    });
-    expect(state.deleted).toEqual([
-      { table: "effects", id: "payload:1" },
-      { table: "blobs", id: "blob:1" },
-      { table: "chunks", id: "chunk:1" },
-      { table: "checkpoints", id: "checkpoint:1" },
+  test("starts each requested row field lookup before any lookup resolves", async () => {
+    const started: string[] = [];
+    const releases: Array<() => void> = [];
+    let gateOpen = false;
+    const store = database(
+      {
+        fields: [
+          {
+            _id: "field:1",
+            table: "documents",
+            rowId: "documents:1",
+            field: "body",
+            kind: "text",
+            epoch: 1,
+            detached: true,
+          },
+          {
+            _id: "field:2",
+            table: "documents",
+            rowId: "documents:2",
+            field: "body",
+            kind: "text",
+            epoch: 1,
+            detached: true,
+          },
+        ],
+      },
+      {
+        beforeFieldsTake: (rowId) => {
+          started.push(rowId);
+          if (gateOpen) return;
+          return new Promise<void>((resolve) => releases.push(resolve));
+        },
+      },
+    );
+    const pending = fn.invoke(
+      materialize,
+      { db: store.db },
+      {
+        rows: [
+          { table: "documents", rowId: "documents:1", fields: ["body"] },
+          { table: "documents", rowId: "documents:2", fields: ["body"] },
+        ],
+      },
+    );
+    try {
+      expect(started).toEqual(["documents:1", "documents:2"]);
+    } finally {
+      gateOpen = true;
+      for (const release of releases) release();
+    }
+    await expect(pending).resolves.toEqual([
+      { table: "documents", rowId: "documents:1", values: {} },
+      { table: "documents", rowId: "documents:2", values: {} },
     ]);
-    expect(state.checkpoints.map((row) => row._id)).toEqual(["checkpoint:2"]);
-    expect(state.payloads).toEqual([
-      { _id: "payload:2", fieldId: "field:1", epoch: 2 },
-      { _id: "payload:3", fieldId: "field:2", epoch: 1 },
+  });
+
+  test("deduplicates one row's disjoint fields in first-seen order", async () => {
+    const started: string[] = [];
+    const store = database(
+      {
+        fields: [
+          {
+            _id: "field:1",
+            table: "documents",
+            rowId: "documents:1",
+            field: "body",
+            kind: "text",
+            epoch: 1,
+            detached: false,
+          },
+          {
+            _id: "field:2",
+            table: "documents",
+            rowId: "documents:1",
+            field: "title",
+            kind: "text",
+            epoch: 1,
+            detached: false,
+          },
+        ],
+        effects: [
+          {
+            _id: "effect:1",
+            fieldId: "field:1",
+            epoch: 1,
+            state: "applied",
+            appendCursor: 1n,
+            bytes: new Uint8Array([1]).buffer,
+          },
+          {
+            _id: "effect:2",
+            fieldId: "field:2",
+            epoch: 1,
+            state: "applied",
+            appendCursor: 2n,
+            bytes: new Uint8Array([2, 3]).buffer,
+          },
+        ],
+      },
+      { beforeFieldsTake: (rowId) => void started.push(rowId) },
+    );
+
+    await expect(
+      materializeRows(store, [
+        { table: "documents", rowId: "documents:1", fields: ["body"] },
+        { table: "documents", rowId: "documents:1", fields: ["title"] },
+      ]),
+    ).resolves.toEqual([
+      {
+        table: "documents",
+        rowId: "documents:1",
+        values: {
+          body: { sources: 1, bytes: 1 },
+          title: { sources: 1, bytes: 2 },
+        },
+      },
     ]);
-    expect(state.blobs).toEqual(new Set(["blob:2"]));
+    expect(started).toEqual(["documents:1"]);
   });
 
-  test("rejects the current epoch of an active field and any unreached epoch", async () => {
-    const active = context({
-      field: { _id: "field:1", detached: false, epoch: 2 },
-      payloads: [{ _id: "payload:2", fieldId: "field:1", epoch: 2 }],
-      checkpoints: [{ _id: "checkpoint:2", fieldId: "field:1", epoch: 2 }],
-    });
-    await expect(fn.invoke(remove, active.ctx, { ...args, expectedEpoch: 2 })).rejects.toThrow(
-      "detached merge epoch",
-    );
-    expect(active.deleted).toEqual([]);
-
-    const ahead = context({ field: { _id: "field:1", detached: true, epoch: 2 } });
-    await expect(fn.invoke(remove, ahead.ctx, { ...args, expectedEpoch: 3 })).rejects.toThrow(
-      "detached merge epoch",
-    );
-    expect(ahead.deleted).toEqual([]);
-  });
-
-  test("keeps a deduplicated capture readable when it lands mid removal", async () => {
-    const bytes = new Uint8Array([4, 5, 6]).buffer;
-    const hash = await bytesHash(bytes);
-    const state = context({
-      field: { _id: "field:1", detached: false, epoch: 2 },
-      checkpoints: [
-        { _id: "checkpoint:1", fieldId: "field:1", epoch: 1, state: "ready", blobId: "blob:1" },
+  test("keeps checkpoint first and paged effect rows ordered without skips", async () => {
+    const store = database({
+      fields: [
+        {
+          _id: "field:1",
+          table: "documents",
+          rowId: "documents:1",
+          field: "body",
+          kind: "text",
+          epoch: 1,
+          detached: false,
+        },
       ],
-      chunks: { "blob:1": ["chunk:1"] },
-      blobs: [{ _id: "blob:1", hash, bytes: 3, chunks: 1, state: "ready" }],
-    });
-
-    await expect(
-      fn.invoke(remove, state.ctx, { ...args, expectedEpoch: 1, numItems: 1 }),
-    ).resolves.toEqual({ deleted: 1, isDone: false });
-
-    const created = await fn.invoke(revisionCreate, state.ctx, {
-      table: "documents",
-      rowId: "documents:1",
-      value: { title: "draft" },
-      deleted: false,
-      replay: { mutationId: "mutation:1", ordinal: 0, createdAt: 1 },
-      snapshots: [{ field: "body", kind: "doc", bytes, hash }],
-    });
-
-    await expect(
-      fn.invoke(remove, state.ctx, { ...args, expectedEpoch: 1, numItems: 8 }),
-    ).resolves.toEqual({ deleted: 2, isDone: true });
-
-    const snapshots = await fn.invoke(revisionRestoreRead, state.ctx, {
-      table: "documents",
-      rowId: "documents:1",
-      revId: at(created, "revId"),
-    });
-    expect(new Uint8Array(buffer(at(snapshots, 0, "bytes")))).toEqual(new Uint8Array(bytes));
-    expect(state.store.table("snapshots")[0]?.blobId).not.toBe("blob:1");
-  });
-
-  test("never adopts a blob whose bytes a removal already released", async () => {
-    const bytes = new Uint8Array([1, 1, 2]).buffer;
-    const hash = await bytesHash(bytes);
-    const state = context({
-      field: { _id: "field:1", detached: false, epoch: 2 },
       checkpoints: [
-        { _id: "checkpoint:1", fieldId: "field:1", epoch: 1, state: "ready", blobId: "blob:1" },
+        {
+          _id: "checkpoint:1",
+          fieldId: "field:1",
+          epoch: 1,
+          state: "ready",
+          blobId: "blob:1",
+        },
       ],
-      chunks: { "blob:1": ["chunk:1", "chunk:2"] },
-      blobs: [{ _id: "blob:1", hash, bytes: 3, chunks: 2, state: "ready" }],
+      blobs: [{ _id: "blob:1", state: "ready" }],
+      chunks: [{ _id: "chunk:1", blobId: "blob:1", ordinal: 0, bytes: new Uint8Array([7]).buffer }],
+      effects: [
+        {
+          _id: "effect:1",
+          fieldId: "field:1",
+          epoch: 1,
+          state: "applied",
+          appendCursor: 1n,
+          bytes: new Uint8Array([1]).buffer,
+        },
+        {
+          _id: "effect:3",
+          fieldId: "field:1",
+          epoch: 1,
+          state: "applied",
+          appendCursor: 3n,
+          bytes: new Uint8Array([2, 3]).buffer,
+        },
+      ],
     });
-    const capture = {
-      table: "documents",
-      rowId: "documents:1",
-      value: { title: "draft" },
-      deleted: false,
-      replay: { mutationId: "mutation:1", ordinal: 0, createdAt: 1 },
-      snapshots: [{ field: "body", kind: "doc", bytes, hash }],
-    };
 
     await expect(
-      fn.invoke(remove, state.ctx, { ...args, expectedEpoch: 1, numItems: 1 }),
-    ).resolves.toEqual({ deleted: 1, isDone: false });
-    await fn.invoke(revisionCreate, state.ctx, capture);
-    expect(state.store.table("snapshots")[0].blobId).not.toBe("blob:1");
-
-    const mismatched = context({
-      field: null,
-      blobs: [{ _id: "blob:9", hash, bytes: 2, chunks: 1 }],
-    });
-    await expect(fn.invoke(revisionCreate, mismatched.ctx, capture)).rejects.toThrow(
-      "Revision blob is unavailable.",
-    );
+      materializeRows(store, [{ table: "documents", rowId: "documents:1", fields: ["body"] }]),
+    ).resolves.toEqual([
+      {
+        table: "documents",
+        rowId: "documents:1",
+        values: { body: { sources: 3, bytes: 4 } },
+      },
+    ]);
   });
 
   test("rejects materialization row and field bounds before reading fields", async () => {
@@ -1409,27 +1295,6 @@ describe("merge verification engine", () => {
           before,
         );
       }
-      await store.db.patch("fields", field._id, { detached: true });
-      await store.transaction(() =>
-        fn.invoke(remove, ctx, {
-          table: fixture.table,
-          rowId: fixture.rowId,
-          field: fixture.field,
-          expectedEpoch: fixture.restoredEpoch,
-          numItems: 1024,
-        }),
-      );
-      expect(store.table("fields")).toHaveLength(0);
-      expect(store.table("lineages")).toEqual([{ ...saved, epoch: fixture.restoredEpoch + 1 }]);
-      const recreated = {
-        ...next,
-        replayId: "lineage:recreated",
-        settlement: { ...next.settlement, mutationId: "lineage:recreated" },
-        merge: [{ ...effect, effectId: "lineage:recreated" }],
-      };
-      await store.transaction(() => fn.invoke(commit, ctx, { request: recreated }));
-      expect(first(store.table("fields")).epoch).toBe(fixture.restoredEpoch + 1);
-      expect(store.table("lineages")).toEqual([{ ...saved, epoch: fixture.restoredEpoch + 1 }]);
     }
   });
   test("rejects ambiguous or noncanonical settlement insert ordinals atomically", async () => {

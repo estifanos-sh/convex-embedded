@@ -17,7 +17,6 @@ import {
   type Id,
   type MutationCtx,
 } from "./server";
-import { read as readTime } from "./time";
 
 type Field = Doc<"fields">;
 type Request = Infer<typeof commitRequestValidator>;
@@ -31,15 +30,13 @@ type Witnesses = Extract<
 
 /** Every group placed at a multiple of this height asks the deployment to fold the field. */
 const FOLD_EVERY_HEIGHT = 32n;
-const MAX_FILES = 1_024;
 const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
 const MAX_WITNESS_TAIL = 256;
 const MAX_MERGE_WITNESSES = 8192;
 
 /**
  * One replicated mutation's push: its settlement recorded against the replica's ledger, its
- * merge effects appended to their fields' logs, and its file references and retained revisions
- * written — or the settlement it already has when the push is a replay.
+ * merge effects appended to their fields' logs, and its retained revisions written — or the settlement it already has when the push is a replay.
  */
 export class Commit {
   readonly #fields: Fields<MutationCtx>;
@@ -143,7 +140,6 @@ export class Commit {
       for (const fold of folds.values()) {
         await this.ctx.scheduler.runAfter(0, internal.protocol.fold, fold);
       }
-      await this.#files(request.files);
     }
     const revisions =
       request.kind === "failure"
@@ -175,9 +171,6 @@ export class Commit {
       throw new Error(`Embedded commit accepts at most ${MAX_ROWS} row changes.`);
     }
     if (request.kind !== "apply") return;
-    if (request.files.length > MAX_FILES) {
-      throw new Error(`Embedded commit accepts at most ${MAX_FILES} file changes.`);
-    }
     if (request.merge.length > MAX_SOURCE_EFFECTS)
       throw new Error("Embedded commit carries too many merge effects.");
     const targets = new Set<string>();
@@ -399,41 +392,6 @@ export class Commit {
       message: "A merge group stands on causal history the deployment has not applied yet.",
       targets: targets.map(({ table, rowId }) => ({ table, rowId })),
     });
-  }
-
-  async #files(files: readonly { storageId: string; delta: number }[]): Promise<void> {
-    const seen = new Set<string>();
-    for (const file of files) {
-      if (file.storageId.length === 0 || !Number.isSafeInteger(file.delta) || file.delta === 0) {
-        throw new Error("File changes require a storage ID and a non-zero safe-integer delta.");
-      }
-      if (seen.has(file.storageId)) {
-        throw new Error("File changes must contain at most one delta per storage ID.");
-      }
-      seen.add(file.storageId);
-      const current = await this.ctx.db
-        .query("files")
-        .withIndex("by_storageid", (q) => q.eq("storageId", file.storageId))
-        .unique();
-      const references = (current?.references ?? 0) + file.delta;
-      if (!Number.isSafeInteger(references) || references < 0) {
-        throw new Error("File reference accounting would become negative or exceed safe bounds.");
-      }
-      if (current) {
-        await this.ctx.db.patch("files", current._id, {
-          references,
-          version: current.version + 1,
-          updatedAt: readTime(),
-        });
-      } else {
-        await this.ctx.db.insert("files", {
-          storageId: file.storageId,
-          references,
-          version: 1,
-          updatedAt: readTime(),
-        });
-      }
-    }
   }
 
   /** Retain the rows a failed mutation displaced, one revision group per commit. */

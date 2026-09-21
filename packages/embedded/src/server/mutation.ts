@@ -251,7 +251,6 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
             settlement,
             changes: authoritative,
             merge: effects.all(),
-            files: await capture.files(),
           },
         })
         .catch(async (error: unknown) => {

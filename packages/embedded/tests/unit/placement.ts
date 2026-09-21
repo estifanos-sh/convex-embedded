@@ -72,50 +72,6 @@ describe("embedded schema placement", () => {
     }
   });
 
-  test("refuses a storage id inside a collaborative field, where nothing would count it", () => {
-    // `WriteCapture.files()` diffs storage ids across a plain row's before and after images, and a
-    // collaborative field has no hosted-row representation — so a reference declared inside one is
-    // never counted, `files.references` stays at zero, and `file.remove` deletes bytes the document
-    // still points at. Refusal at declaration is the only place this is catchable.
-    const refuses: Record<string, () => unknown> = {
-      "doc projection": () =>
-        embedded(
-          defineEmbeddedSchema({
-            docs: replicatedTable({
-              body: e.doc(v.object({ image: v.optional(v.id("_storage")) })),
-            }),
-          }),
-        ).analysis,
-      "doc projection nested under a key": () =>
-        embedded(
-          defineEmbeddedSchema({
-            docs: replicatedTable({
-              body: e.doc(v.object({ cover: v.optional(v.object({ file: v.id("_storage") })) })),
-            }),
-          }),
-        ).analysis,
-      "set member": () =>
-        embedded(
-          defineEmbeddedSchema({ docs: replicatedTable({ attachments: e.set(v.id("_storage")) }) }),
-        ).analysis,
-    };
-    for (const [name, declare] of Object.entries(refuses)) {
-      expect(declare, name).toThrow(/declares a storage id at/);
-    }
-
-    // The supported route is the same id in a plain replicated field, and it must still be counted —
-    // otherwise this guard would be refusing the only shape that works.
-    const supported = embedded(
-      defineEmbeddedSchema({
-        docs: replicatedTable({
-          body: e.doc(v.record(v.string(), v.any())),
-          image: v.id("_storage"),
-        }),
-      }),
-    ).analysis;
-    expect(supported.storageIdPaths).toEqual({ docs: ["image"] });
-  });
-
   test("exports only server tables and fields to Convex", () => {
     const exported: unknown = JSON.parse(fn.exported(schema));
     expect(pluck(at(exported, "tables"), "tableName")).toEqual(["documents", "receipts"]);

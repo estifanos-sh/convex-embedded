@@ -98,7 +98,6 @@ export const list = replicated.query({ merge: { documents: ["body"] } });
         `import { remote } from "./embedded";
 export const get = remote.query({});
 export const list = remote.query({});
-export const compact = remote.action({});
 export const remove = remote.mutation({});
 `,
       );
@@ -108,7 +107,6 @@ export const remove = remote.mutation({});
       expect(bundle.manifest.merge).toEqual({
         get: { kind: "query", placement: "remote", visibility: "public" },
         list: { kind: "query", placement: "remote", visibility: "public" },
-        compact: { kind: "action", placement: "remote", visibility: "public" },
         remove: { kind: "mutation", placement: "remote", visibility: "public" },
       });
     });
@@ -541,16 +539,6 @@ export const count = (embedded.replicated.query)({ merge: { documents: ["title"]
     });
   });
 
-  test("has no replicated action to register; actions are remote", async () => {
-    await withEmbeddedFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "jobs.ts", canonical("replicated", "action", "compact"));
-
-      await expect(createFixtureBundle(root)).rejects.toThrow(
-        "replicated.action is not a function",
-      );
-    });
-  });
-
   test("accepts NodeNext specifiers", async () => {
     await withEmbeddedFixture(async ({ convexDir, root }) => {
       await file(
@@ -921,18 +909,14 @@ export const second = replicated.query({});
 
   test("keeps a remote barrel in the manifest and its target out of the device graph", async () => {
     await withEmbeddedFixture(async ({ convexDir, root }) => {
-      await file(
-        root,
-        "src/hosted.ts",
-        canonical("remote", "action", "echo", "../convex/embedded"),
-      );
+      await file(root, "src/hosted.ts", canonical("remote", "query", "echo", "../convex/embedded"));
       await file(convexDir, "hosted.ts", `export * from "../src/hosted";\n`);
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
 
       const bundle = await createFixtureBundle(root);
 
       expect(bundle.manifest.hosted?.echo).toEqual({
-        kind: "action",
+        kind: "query",
         placement: "remote",
         visibility: "public",
       });
@@ -944,11 +928,7 @@ export const second = replicated.query({});
 
   test("refuses a device module that imports a remote barrel's target directly", async () => {
     await withEmbeddedFixture(async ({ convexDir, root }) => {
-      await file(
-        root,
-        "src/hosted.ts",
-        canonical("remote", "action", "echo", "../convex/embedded"),
-      );
+      await file(root, "src/hosted.ts", canonical("remote", "query", "echo", "../convex/embedded"));
       await file(convexDir, "hosted.ts", `export * from "../src/hosted";\n`);
       await file(
         convexDir,
@@ -1839,13 +1819,7 @@ export const run = migrations.runner(internal.migrations.normalizeUpdatedAt);
 
 function canonical(
   placement: "replicated" | "remote",
-  builder:
-    | "query"
-    | "mutation"
-    | "action"
-    | "internalQuery"
-    | "internalMutation"
-    | "internalAction",
+  builder: "query" | "mutation" | "internalQuery" | "internalMutation",
   name: string,
   specifier = "./embedded",
 ): string {

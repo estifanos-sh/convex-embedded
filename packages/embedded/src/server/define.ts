@@ -15,7 +15,6 @@ import type {
   ReplicatedDataModel,
   ServerDataModel,
 } from "../schema/define";
-import { StorageIds } from "../storage/id";
 import { Pull } from "./pull";
 import { Push } from "./push";
 import type { FunctionManifest } from "./query";
@@ -68,7 +67,6 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
   /** The collaborative fields of each replicated table, by name. */
   readonly mergeFields: MergeFields;
   readonly placements: EmbeddedSchemaPlacements;
-  readonly storageIdPaths: Map<string, StorageIds>;
   readonly replicated: Replicated<ReplicatedDataModel<Schema>>;
   readonly remote = new Remote<ServerDataModel<Schema>>();
   readonly pull: Pull["query"];
@@ -111,12 +109,6 @@ export class Embedded<Schema extends EmbeddedSchema = EmbeddedSchema> {
       Object.entries(schema.mergeFields).map(([table, fields]) => [
         table,
         new Map(fields.map((field) => [field.field, field])),
-      ]),
-    );
-    this.storageIdPaths = new Map(
-      Object.entries(schema.analysis.storageIdPaths).map(([table, paths]) => [
-        table,
-        StorageIds.decode(paths),
       ]),
     );
     this.replicated = new Replicated(this);

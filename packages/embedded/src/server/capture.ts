@@ -14,7 +14,6 @@ import { record } from "../lib/record";
 import { assertReplicatedTable, projectWireDoc } from "../schema/define";
 import { disclosedFields, guardDisclosure, hidesMergeFields } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
-import { StorageIds } from "../storage/id";
 import { ProjectedQuery } from "./hosted";
 import type { Embedded } from "./define";
 import type { QueryMergeDisclosure, QueryRow } from "./query";
@@ -304,25 +303,6 @@ export class Capture implements HostedWriter {
 
   async writeMerge(effect: Address): Promise<void> {
     await this.track(effect.table, effect.rowId, false);
-  }
-
-  async files(): Promise<Array<{ storageId: string; delta: number }>> {
-    const deltas = new Map<string, number>();
-    for (const touched of this.touched.values()) {
-      const paths = this.installation.storageIdPaths.get(touched.table);
-      if (!paths) continue;
-      const after = await this.known(touched.table, touched.id);
-      const diff = StorageIds.diff(paths.read(touched.before), paths.read(after));
-      for (const storageId of diff.dereferenced) {
-        deltas.set(storageId, (deltas.get(storageId) ?? 0) - 1);
-      }
-      for (const storageId of diff.newlyReferenced) {
-        deltas.set(storageId, (deltas.get(storageId) ?? 0) + 1);
-      }
-    }
-    return Array.from(deltas, ([storageId, delta]) => ({ storageId, delta })).filter(
-      (change) => change.delta !== 0,
-    );
   }
 
   /** Rows of collaborative tables this mutation deleted, whose fields the component still holds. */

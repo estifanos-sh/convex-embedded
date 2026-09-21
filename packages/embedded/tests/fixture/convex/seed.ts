@@ -36,7 +36,6 @@ export const commit = remote.mutation({
       v.literal("rejected"),
       v.literal("rebase"),
     ),
-    files: v.array(v.object({ storageId: v.string(), delta: v.number() })),
     revisions: v.array(revisionValidator),
   },
   returns: v.any(),
@@ -72,30 +71,6 @@ export const commit = remote.mutation({
           settlement: { ...common, outcome: args.outcome, result: null },
           changes: [],
           merge: [],
-          files: args.files,
-        }),
-      });
-    }
-    if (args.files.length > 0) {
-      await ctx.runMutation(components.embedded.protocol.commit as any, {
-        request: commitRequest({
-          ...identity,
-          replayId: `${args.mutationId}:files`,
-          fingerprint: `${args.mutationId}:files`,
-          logicalFingerprint: `${args.mutationId}:files`,
-          tokenHash: `token:${args.mutationId}:files`,
-          commitSeq: args.commitSeq + 1n,
-          kind: "apply",
-          verification: { kind: "ready", witnesses: [] },
-          settlement: {
-            ...common,
-            mutationId: `${args.mutationId}:files`,
-            outcome: "applied",
-            result: null,
-          },
-          changes: [],
-          merge: [],
-          files: args.files,
         }),
       });
     }

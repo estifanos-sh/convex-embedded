@@ -9,19 +9,6 @@ export const mergeKindValidator = v.union(
   v.literal("set"),
 );
 
-export const deleteResultValidator = v.object({ deleted: v.number(), isDone: v.boolean() });
-
-export const mergeValueValidator = v.object({
-  table: v.string(),
-  rowId: v.string(),
-  field: v.string(),
-  kind: mergeKindValidator,
-  epoch: v.number(),
-  detached: v.boolean(),
-  /** The size of the folded checkpoint the field stands on, once it has one. */
-  checkpointBytes: v.optional(v.number()),
-});
-
 /** One authoritative row as a pull, a commit, and a settlement all carry it. */
 export const changeValidator = v.union(
   v.object({
@@ -40,12 +27,6 @@ export const rowInputValidator = v.object({
   fields: v.any(),
   mergeFields: v.array(v.string()),
   disclosedFields: v.optional(v.array(v.string())),
-});
-
-export const resultRowValidator = v.object({
-  path: v.string(),
-  table: v.string(),
-  rowId: v.string(),
 });
 
 export const snapshotValidator = v.object({
@@ -217,7 +198,6 @@ export const commitRequestValidator = v.union(
     ),
     settlement: appliedSettlementInputValidator,
     merge: v.array(mergeEffectValidator),
-    files: v.array(v.object({ storageId: v.string(), delta: v.number() })),
   }),
   v.object({
     ...commitFields,

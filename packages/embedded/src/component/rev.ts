@@ -7,7 +7,7 @@ import {
   revisionStatusValidator,
   revisionValidator,
 } from "../contract/revision";
-import { deleteResultValidator, snapshotValidator } from "./model";
+import { snapshotValidator } from "./model";
 import { Revisions } from "./revision";
 import { internalQuery, mutation, query } from "./server";
 
@@ -81,7 +81,7 @@ export const restore = mutation({
 
 export const remove = mutation({
   args: { ...at, numItems: v.number() },
-  returns: deleteResultValidator,
+  returns: v.object({ deleted: v.number(), isDone: v.boolean() }),
   handler: (ctx, args) =>
     new Revisions(ctx).remove(args.table, args.rowId, args.revId, args.numItems),
 });

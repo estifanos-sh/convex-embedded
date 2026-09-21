@@ -49,20 +49,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
     return fields.length > MAX_MERGE_FIELDS_PER_ROW ? undefined : fields;
   }
 
-  /** The field as the public merge API describes it. */
-  async value(field: Field) {
-    const checkpoint = await this.checkpoint(field);
-    return {
-      table: field.table,
-      rowId: field.rowId,
-      field: field.field,
-      kind: field.kind,
-      epoch: field.epoch,
-      detached: field.detached,
-      ...(checkpoint === undefined ? {} : { checkpointBytes: checkpoint.bytes }),
-    };
-  }
-
   /** The checkpoint furthest along the field's epoch, or `undefined` before its first fold. */
   async checkpoint(field: Field): Promise<Checkpoint | undefined> {
     const [checkpoint] = await this.ctx.db
@@ -228,43 +214,6 @@ export class Fields<Ctx extends QueryCtx = QueryCtx> {
         }
       }
     }
-  }
-
-  /**
-   * Delete up to `limit` rows of one epoch's history — its effects, then its checkpoints — and,
-   * for the field's own detached epoch, the field row last.
-   */
-  async remove(
-    this: Fields<MutationCtx>,
-    field: Field,
-    epoch: number,
-    limit: number,
-  ): Promise<{ deleted: number; isDone: boolean }> {
-    const historical = epoch < field.epoch;
-    if (!historical && (!field.detached || field.epoch !== epoch)) {
-      throw new Error("Only the expected detached merge epoch can be removed.");
-    }
-    const effects = await new Effects(this.ctx).remove(field._id, epoch, limit);
-    if (!effects.isDone) return effects;
-    let { deleted } = effects;
-    while (deleted < limit) {
-      const [checkpoint] = await this.ctx.db
-        .query("checkpoints")
-        .withIndex("by_fieldid_and_epoch_and_throughcursor", (q) =>
-          q.eq("fieldId", field._id).eq("epoch", epoch),
-        )
-        .take(1);
-      if (!checkpoint) {
-        if (historical) return { deleted, isDone: true };
-        await this.lineage(field, field.epoch + 1);
-        await this.ctx.db.delete("fields", field._id);
-        return { deleted: deleted + 1, isDone: true };
-      }
-      const result = await this.checkpointRemove(checkpoint, limit - deleted);
-      deleted += result.deleted;
-      if (!result.isDone) return { deleted, isDone: false };
-    }
-    return { deleted, isDone: false };
   }
 
   checkpointWrite(

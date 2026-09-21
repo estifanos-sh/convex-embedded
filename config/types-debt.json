@@ -184,8 +184,8 @@
     "as": 1
   },
   "packages/embedded/tests/fixture/convex/seed.ts": {
-    "any": 5,
-    "as": 3
+    "any": 4,
+    "as": 2
   },
   "packages/embedded/tests/remote/production.ts": {
     "any": 2,
@@ -196,7 +196,7 @@
   },
   "packages/embedded/tests/remote/remote.ts": {
     "any": 4,
-    "nonNull": 10,
+    "nonNull": 9,
     "asNever": 9,
     "asUnknown": 2,
     "as": 14

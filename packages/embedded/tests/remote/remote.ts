@@ -278,13 +278,11 @@ describe("current real Convex vertical slice", () => {
     const client = new ConvexHttpClient(remoteUrl);
     const prefix = `cut4-${crypto.randomUUID()}`;
     const identityKey = `identity-${prefix}`;
-    const storageIds = ["a", "b", "c"].map((suffix) => `\u0001${prefix}-${suffix}`);
     const revisionIds: Array<{ revId: string; rowId: string; table: string }> = [];
     let documentId: string | undefined;
 
     const commit = async (
       outcome: "applied" | "conflict" | "rejected",
-      files: Array<{ storageId: string; delta: number }> = [],
       revisions: Array<
         | { content: "value"; table: string; rowId: string; value: unknown }
         | { content: "deleted"; table: string; rowId: string }
@@ -301,7 +299,6 @@ describe("current real Convex vertical slice", () => {
         consumedSeq,
         mutationId,
         outcome,
-        files,
         revisions,
       });
       return { mutationId, result };
@@ -315,7 +312,6 @@ describe("current real Convex vertical slice", () => {
       documentId = document._id;
       const retained = await commit(
         "conflict",
-        storageIds.map((storageId) => ({ storageId, delta: 1 })),
         Array.from({ length: 3 }, (_, index) => ({
           content: "value" as const,
           table: "documents",
@@ -327,22 +323,7 @@ describe("current real Convex vertical slice", () => {
         expect(revision).toMatchObject({ rowId: document._id, table: "documents" });
         revisionIds.push(revision);
       }
-      await commit("applied", [{ storageId: storageIds[2]!, delta: -1 }]);
-
-      const firstFilePage = await client.query(api.file.read, {
-        state: "unreferenced",
-        updatedBefore: readTime() + 60_000,
-        paginationOpts: { cursor: null, numItems: 1 },
-      });
-      expect(firstFilePage).toMatchObject({ page: [], isDone: false });
-      const secondFilePage = await client.query(api.file.read, {
-        state: "unreferenced",
-        updatedBefore: readTime() + 60_000,
-        paginationOpts: { cursor: firstFilePage.continueCursor, numItems: 1 },
-      });
-      expect(secondFilePage.page).toEqual([
-        expect.objectContaining({ references: 0, storageId: storageIds[2] }),
-      ]);
+      await commit("applied");
 
       const firstRevisionPage = await client.query(api.rev.list, {
         where: {
@@ -395,17 +376,10 @@ describe("current real Convex vertical slice", () => {
       if (documentId !== undefined) {
         await client.mutation(api.documents.del, { id: documentId as never });
       }
-      await commit(
-        "applied",
-        storageIds.slice(0, 2).map((storageId) => ({ storageId, delta: -1 })),
-      );
-      for (const storageId of storageIds) {
-        await client.mutation(api.file.remove, { storageId, expectedVersion: 2 });
-      }
     }
   }, 30_000);
 
-  test("composes first-party migrations through the Embedded internal mutation", async () => {
+  test("composes first-party migrations beside the replicated functions", async () => {
     const client = new ConvexHttpClient(remoteUrl);
     const prefix = `migration-${crypto.randomUUID()}`;
     const document = await client.mutation(api.documents.write, {
@@ -818,7 +792,7 @@ describe("current real Convex vertical slice", () => {
     }
   }, 40_000);
 
-  test("folds accepted merge history and removes only detached state", async () => {
+  test("retains a deleted row's merge history for its revision", async () => {
     const { hosted, slug, created } = await createHostedText("merge-checkpoint");
     const directories = await Promise.all([
       mkdtemp(join(tmpdir(), "embedded-checkpoint-a-")),
@@ -854,32 +828,12 @@ describe("current real Convex vertical slice", () => {
       remote = await waitForHostedTitle(hosted, created._id, "aXYZbc");
       expect(remote?.title).toBe("aXYZbc");
 
-      let field = await hosted.query(api.merge.get, {
-        rowId: created._id,
-        field: "title",
-      });
-      expect(field).toMatchObject({ epoch: expect.any(Number) });
-      expect(field?.checkpointBytes).toBeGreaterThan(0);
-
       await first.mutation(api.documents.write, {
         id: local._id,
         splices: [{ index: 4, delete: 0, insert: "W" }],
       });
       remote = await waitForHostedTitle(hosted, created._id, "aXYZWbc");
       expect(remote?.title).toBe("aXYZWbc");
-      field = await hosted.query(api.merge.get, {
-        rowId: created._id,
-        field: "title",
-      });
-      if (!field) throw new Error("Hosted merge field disappeared after checkpointing.");
-      await expect(
-        hosted.mutation(api.merge.remove, {
-          rowId: created._id,
-          field: "title",
-          expectedEpoch: field.epoch,
-          numItems: 100,
-        }),
-      ).rejects.toThrow(/detached merge epoch/i);
       second = await openRemoteClient(directories[1]!);
       const secondWatch = second.watch(api.documents.read, { prefix: slug });
       stopSecond = secondWatch.onUpdate(() => undefined);
@@ -928,33 +882,9 @@ describe("current real Convex vertical slice", () => {
         ).page.map((row) => row.revId),
       ).toContain(revision.revId);
       expect(
-        (
-          await hosted.query(api.merge.list, {
-            where: { detached: true },
-            paginationOpts: { cursor: null, numItems: 10 },
-          })
-        ).page,
-      ).toContainEqual(expect.objectContaining({ field: "title", rowId: created._id }));
-      await expect(
-        hosted.mutation(api.merge.remove, {
-          rowId: created._id,
-          field: "title",
-          expectedEpoch: field.epoch,
-          numItems: 100,
-        }),
-      ).rejects.toThrow(/retained revision/i);
-      expect(
         await hosted.mutation(api.rev.remove, {
           id: created._id,
           revId: revision.revId,
-          numItems: 100,
-        }),
-      ).toMatchObject({ isDone: true });
-      expect(
-        await hosted.mutation(api.merge.remove, {
-          rowId: created._id,
-          field: "title",
-          expectedEpoch: field.epoch,
           numItems: 100,
         }),
       ).toMatchObject({ isDone: true });
@@ -968,52 +898,6 @@ describe("current real Convex vertical slice", () => {
       );
     }
   }, 30_000);
-
-  test("folds a sustained merge edit stream into a completed checkpoint", async () => {
-    const hosted = new ConvexHttpClient(remoteUrl);
-    const slug = `merge-checkpoint-stream-${crypto.randomUUID()}`;
-    const created = await hosted.mutation(api.documents.write, {
-      slug,
-      title: "a",
-      updatedAt: readTime(),
-    });
-    const directory = await mkdtemp(join(tmpdir(), "embedded-checkpoint-stream-"));
-    const client = await openRemoteClient(directory);
-    const watch = client.watch(api.documents.read, { prefix: slug });
-    const stop = watch.onUpdate(() => undefined);
-    try {
-      const local = await waitForLocalDocument(client, slug, "checkpoint stream document");
-
-      let text = "a";
-      for (let edit = 0; edit < 17; edit += 1) {
-        const insert = String.fromCharCode(98 + edit);
-        await client.mutation(api.documents.write, {
-          id: local._id,
-          splices: [{ index: text.length, delete: 0, insert }],
-        });
-        text += insert;
-        const deadline = getTimerTime() + 15_000;
-        let remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-        while (remote?.title !== text && getTimerTime() < deadline) {
-          await new Promise((resolve) => setTimeout(resolve, 50));
-          remote = (await hosted.query(api.documents.read, { id: created._id }))[0];
-        }
-        expect(remote?.title).toBe(text);
-      }
-
-      const field = await hosted.query(api.merge.get, {
-        rowId: created._id,
-        field: "title",
-      });
-      expect(field?.epoch).toBeGreaterThanOrEqual(0);
-      expect(field?.checkpointBytes).toBeGreaterThan(0);
-    } finally {
-      stop();
-      await client.close();
-      await hosted.mutation(api.documents.del, { id: created._id });
-      await rm(directory, { recursive: true, force: true });
-    }
-  }, 60_000);
 
   test("executes a scheduled mutation once on the authoritative server", async () => {
     const hosted = new ConvexHttpClient(remoteUrl);

@@ -18,7 +18,7 @@ import {
   type PropertyValidators,
 } from "convex/values";
 
-import { changeValidator, pullMergeValidator, resultRowValidator } from "../component/model";
+import { changeValidator, pullMergeValidator } from "../component/model";
 import { canonicalJson, hashDocument } from "../lib/hash";
 import { currentRuntime } from "../contract/wire";
 import { replayRuntimeValidator } from "./replay";
@@ -126,7 +126,7 @@ export const liveResultValidator = v.object({
   changes: v.array(changeValidator),
   merge: v.array(pullMergeValidator),
   result: v.any(),
-  resultRows: v.array(resultRowValidator),
+  resultRows: v.array(v.object({ path: v.string(), table: v.string(), rowId: v.string() })),
 });
 
 /** Registers one replicated query: the hosted function that also captures what it read. */

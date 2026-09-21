@@ -57,9 +57,7 @@ export default defineSchema({
     detached: v.boolean(),
     createdAt: v.number(),
     updatedAt: v.number(),
-  })
-    .index("by_table_and_rowid_and_field", ["table", "rowId", "field"])
-    .index("by_detached_and_updatedat", ["detached", "updatedAt"]),
+  }).index("by_table_and_rowid_and_field", ["table", "rowId", "field"]),
 
   effects: defineTable({
     fieldId: v.id("fields"),
@@ -160,11 +158,4 @@ export default defineSchema({
   })
     .index("by_revid", ["revId"])
     .index("by_blobid", ["blobId"]),
-
-  files: defineTable({
-    storageId: v.string(),
-    references: v.number(),
-    version: v.number(),
-    updatedAt: v.number(),
-  }).index("by_storageid", ["storageId"]),
 });

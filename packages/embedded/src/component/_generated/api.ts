@@ -11,11 +11,9 @@
 import type * as blob from "../blob.js";
 import type * as commit from "../commit.js";
 import type * as crons from "../crons.js";
-import type * as file from "../file.js";
 import type * as ledger from "../ledger.js";
 import type * as local from "../local.js";
 import type * as materialize from "../materialize.js";
-import type * as merge from "../merge.js";
 import type * as merge_effect from "../merge/effect.js";
 import type * as merge_engine from "../merge/engine.js";
 import type * as merge_field from "../merge/field.js";
@@ -38,11 +36,9 @@ const fullApi: ApiFromModules<{
   blob: typeof blob;
   commit: typeof commit;
   crons: typeof crons;
-  file: typeof file;
   ledger: typeof ledger;
   local: typeof local;
   materialize: typeof materialize;
-  merge: typeof merge;
   "merge/effect": typeof merge_effect;
   "merge/engine": typeof merge_engine;
   "merge/field": typeof merge_field;

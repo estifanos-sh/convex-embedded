@@ -37,7 +37,6 @@ import {
   Annotated,
   fieldMeta,
   validatorJson,
-  type EmbeddedMergeMeta,
   type EmbeddedMergeValidator,
   type EmbeddedValidator,
 } from "./meta";
@@ -215,7 +214,6 @@ export interface EmbeddedSchemaPlacements {
 /** Complete placement and storage interpretation of an embedded application schema. */
 export interface EmbeddedSchemaAnalysis {
   placements: EmbeddedSchemaPlacements;
-  storageIdPaths: Record<string, string[]>;
   storeSchema: StoreSchema;
   /** The device store layout the runtime opens: the application's tables and the component's. */
   runtimeStoreSchema: StoreSchema;
@@ -250,7 +248,6 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
   readonly mergeFields: Record<string, MergeField[]> = {};
   /** The device store layout of the application's tables. */
   readonly store: StoreSchema;
-  readonly storageIdPaths: Record<string, string[]> = {};
 
   /**
    * @param unmarked The placement of a table declared with Convex's own `defineTable`: hosted-only
@@ -315,8 +312,6 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
         placement === "replicated"
           ? projectValidator(exported.documentType, [...fields.remote, ...fields.local])
           : exported.documentType;
-      const paths = storageIdPaths(document, "");
-      if (paths.length > 0) this.storageIdPaths[name] = [...new Set(paths)].sort();
       stored.push(
         storeTable(
           name,
@@ -412,7 +407,6 @@ export class EmbeddedSchema<Tables extends GenericSchema = GenericSchema> {
   get analysis(): EmbeddedSchemaAnalysis {
     return {
       placements: this.placements,
-      storageIdPaths: this.storageIdPaths,
       storeSchema: this.store,
       runtimeStoreSchema: this.runtime,
       tables: [...this.placements.replicatedTables, ...this.placements.localTables].sort(),
@@ -735,76 +729,12 @@ function declaresPath(validator: ValidatorJSON, segments: readonly string[]): bo
   return field !== undefined && declaresPath(field.fieldType, rest);
 }
 
-/** The paths under `prefix` where `validator` stores a `_storage` id. */
-function storageIdPaths(validator: ValidatorJSON, prefix: string): string[] {
-  return [...storageIdPathKinds(validator, prefix)]
-    .filter(([, kinds]) => kinds.has("storage"))
-    .map(([path]) => path);
-}
-
-/**
- * Every path under `prefix` that can hold a string, by whether that string is a `_storage` id or
- * an ordinary one; a union branch that admits both at one path is refused, since the file
- * reference counter could not tell them apart.
- */
-function storageIdPathKinds(
-  validator: ValidatorJSON,
-  prefix: string,
-  paths = new Map<string, Set<"storage" | "string">>(),
-): Map<string, Set<"storage" | "string">> {
-  const add = (kind: "storage" | "string") => {
-    if (prefix.length > 0) paths.set(prefix, (paths.get(prefix) ?? new Set()).add(kind));
-  };
-  switch (validator.type) {
-    case "id":
-      add(validator.tableName === "_storage" ? "storage" : "string");
-      break;
-    case "string":
-    case "any":
-      add("string");
-      break;
-    case "literal":
-      if (typeof validator.value === "string") add("string");
-      break;
-    case "array":
-      storageIdPathKinds(validator.value, `${prefix}[]`, paths);
-      break;
-    case "record":
-      storageIdPathKinds(validator.values.fieldType, `${prefix}{}`, paths);
-      break;
-    case "object":
-      for (const [field, child] of Object.entries(validator.value)) {
-        const escaped = field.replace(/[.\\[\]{}]/g, (char) => `\\${char}`);
-        storageIdPathKinds(
-          child.fieldType,
-          prefix.length === 0 ? escaped : `${prefix}.${escaped}`,
-          paths,
-        );
-      }
-      break;
-    case "union": {
-      const branches = new Map<string, Set<"storage" | "string">>();
-      for (const member of validator.value) storageIdPathKinds(member, prefix, branches);
-      for (const [path, kinds] of branches) {
-        if (kinds.has("storage") && kinds.has("string")) {
-          throw new Error(
-            `storage id path ${path} is ambiguous: a union branch can store an ordinary string at the same path`,
-          );
-        }
-        for (const kind of kinds) paths.set(path, (paths.get(path) ?? new Set()).add(kind));
-      }
-    }
-  }
-  return paths;
-}
-
 function mergeFieldsForValidator(validator: GenericValidator): MergeField[] {
   if (validator.kind !== "object") return [];
   return Object.entries(validator.fields).flatMap(([field, child]) => {
     const meta = fieldMeta.decode(child);
     if (meta?.placement !== "replicated") return [];
     if (meta.merge.kind === "doc") assertEmptyDocument(field, meta.merge.projection);
-    assertNoStorageId(field, meta.merge);
     const optional = child.isOptional === "optional";
     return [{ field, ...meta.merge, ...(optional ? { optional: true as const } : {}) }];
   });
@@ -820,27 +750,6 @@ function assertEmptyDocument(field: string, projection: ValidatorJSON): void {
   if (missing !== undefined) {
     throw new Error(
       `Collaborative document field ${field} declares a projection an empty document does not satisfy: ${missing} is required but absent`,
-    );
-  }
-}
-
-/**
- * A collaborative field has no hosted-row representation, so the file reference counter — which
- * diffs storage ids across a plain row's before and after images — can never see a reference
- * declared inside one. The count stays at zero for a file the document still points at, and
- * `file.remove` accepts it. Refuse the declaration where it is written rather than lose the bytes
- * later; only `doc` and `set` can carry one, since `text` is a string and `count` a number.
- */
-function assertNoStorageId(field: string, merge: EmbeddedMergeMeta): void {
-  const declared =
-    merge.kind === "doc" ? merge.projection : merge.kind === "set" ? merge.member : undefined;
-  if (declared === undefined) return;
-  const [path] = storageIdPaths(declared, field);
-  if (path !== undefined) {
-    throw new Error(
-      `Collaborative field ${field} declares a storage id at ${path}: a file referenced only from ` +
-        `collaborative state is never counted and can be removed while the document still points ` +
-        `at it. Hold the storage id in a plain replicated field.`,
     );
   }
 }

@@ -262,11 +262,7 @@ describe("production pull contract", () => {
       expect(beforeRequestField?.checkpoint?.hash).toBe(firstField.checkpoint?.hash);
       expect(beforeRequestField?.latestCursor).not.toBe(firstField.latestCursor);
 
-      const compactedField = await hosted.query(api.merge.get, {
-        rowId: document._id,
-        field: "title",
-      });
-      expect(compactedField?.checkpointBytes).toBeGreaterThan(0);
+      expect(beforeRequestField?.checkpoint?.bytes).toBeGreaterThan(0);
 
       await embedded.mutation(api.documents.write, {
         id: local._id,
@@ -339,12 +335,19 @@ describe("production pull contract", () => {
         (value) => value[0]?.title === expectedText,
         "large checkpoint hosted replay",
       );
-      const field = await waitUntil(
-        () => hosted.query(api.merge.get, { rowId: document._id, field: "title" }),
-        (value) => (value?.checkpointBytes ?? 0) > BLOB_CHUNK_BYTES,
-        "multi-chunk checkpoint",
-      );
-      expect(field?.checkpointBytes ?? 0).toBeGreaterThan(BLOB_CHUNK_BYTES);
+      const checkpointBytes = () =>
+        pull(hosted, { functionName: "documents:read", args: { prefix }, runtime }).then(
+          (result) =>
+            result.merge.find((field) => field.field === "title" && field.rowId === document._id)
+              ?.checkpoint?.bytes ?? 0,
+        );
+      expect(
+        await waitUntil(
+          checkpointBytes,
+          (bytes) => bytes > BLOB_CHUNK_BYTES,
+          "multi-chunk checkpoint",
+        ),
+      ).toBeGreaterThan(BLOB_CHUNK_BYTES);
 
       second = new ConvexEmbeddedClient({
         modules: { documents },

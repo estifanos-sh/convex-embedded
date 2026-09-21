@@ -110,58 +110,29 @@ describe("Convex schema storage conversion", () => {
     expect(() => embedded(schema).store).toThrow("index an explicit derived field instead");
   });
 
-  test("extracts hosted storage id paths from exported schema JSON", () => {
+  test("analyzes the store schema from one schema pass", () => {
     const schema = defineSchema({
       docs: defineTable({
-        attachment: v.optional(v.id("_storage")),
-        cover: v.object({
-          image: v.id("_storage"),
-        }),
-        gallery: v.array(v.object({ image: v.id("_storage") })),
-        metadata: v.record(v.string(), v.id("_storage")),
-        owner: v.id("users"),
-        variant: v.union(
-          v.object({ kind: v.literal("text"), body: v.string() }),
-          v.object({ kind: v.literal("file"), value: v.id("_storage") }),
-        ),
-      }),
-      users: defineTable({
-        name: v.string(),
-      }),
+        body: e.text(),
+        file: v.id("_storage"),
+        slug: v.string(),
+      }).index("by_slug", ["slug"]),
     });
 
-    expect(embedded(schema).analysis.storageIdPaths).toEqual({
-      docs: ["attachment", "cover.image", "gallery[].image", "metadata{}", "variant.value"],
-    });
-  });
-
-  test("rejects ambiguous storage id paths in mixed string unions", () => {
-    const schema = defineSchema({
-      docs: defineTable({
-        variant: v.union(
-          v.object({ kind: v.literal("text"), value: v.string() }),
-          v.object({ kind: v.literal("file"), value: v.id("_storage") }),
-        ),
-      }),
-    });
-
-    expect(() => embedded(schema).analysis).toThrow("storage id path variant.value is ambiguous");
-  });
-
-  test("escapes literal storage id field path separators and collection markers", () => {
-    const schema = defineSchema({
-      docs: defineTable(
-        v.object({
-          "a.b": v.id("_storage"),
-          "literal[]": v.id("_storage"),
-          "literal{}": v.id("_storage"),
-          nested: v.object({ "file.name": v.id("_storage") }),
-        }),
-      ),
-    });
-
-    expect(embedded(schema).analysis.storageIdPaths).toEqual({
-      docs: ["a\\.b", "literal\\[\\]", "literal\\{\\}", "nested.file\\.name"],
+    expect(embedded(schema).analysis).toMatchObject({
+      storeSchema: {
+        tables: [
+          {
+            mergeFields: [{ field: "body", kind: "text" }],
+            indexes: [
+              { columns: ["idx_slug", "creation_time_ms"], fields: ["slug", "_creationTime"] },
+              { columns: ["id"], fields: ["_id"] },
+              { columns: ["creation_time_ms"], fields: ["_creationTime"] },
+            ],
+            name: "docs",
+          },
+        ],
+      },
     });
   });
 });
