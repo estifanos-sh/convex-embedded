@@ -1,84 +1,14 @@
 use super::{
-    blob_at, int_at, lock, origin_encode, origin_hash, origin_key, remote_result_content_hash, sql,
+    blob_at, int_at, origin_encode, origin_hash, origin_key, remote_result_content_hash, sql,
     text_at, text_value, CommitOptions, CommitResult, Digest, DocWrite, EmbeddedStore, FileStore,
     IdMapping, MutationCall, MutationStatus, OriginCursor, OriginKind, OriginPage, OriginRecord,
     PendingUpload, RemoteMember, ResultEntry, RevState, RowHead, ScheduledJob, Sha256,
-    StorageError, Value, ORIGIN_FLAGS_NONE, READ_CAP,
+    StorageError, Txn, Value, ORIGIN_FLAGS_NONE, READ_CAP,
 };
 #[cfg(any(test, feature = "testkit"))]
 use super::{origin_payload_references, FxHashSet};
 
 impl EmbeddedStore {
-    pub(super) fn origin_write_unlocked(
-        &self,
-        kind: OriginKind,
-        record_key: &[u8],
-        payload: &[u8],
-    ) -> Result<(), StorageError> {
-        self.origin_write_for_identity_unlocked(
-            &self.identity_key.read(),
-            kind,
-            record_key,
-            payload,
-        )
-    }
-
-    pub(super) fn origin_write_for_identity_unlocked(
-        &self,
-        identity_key: &str,
-        kind: OriginKind,
-        record_key: &[u8],
-        payload: &[u8],
-    ) -> Result<(), StorageError> {
-        self.origin_write_for_generation_identity_unlocked(
-            self.driver.generation(),
-            identity_key,
-            kind,
-            record_key,
-            payload,
-        )
-    }
-
-    pub(super) fn origin_write_for_generation_identity_unlocked(
-        &self,
-        generation: i64,
-        identity_key: &str,
-        kind: OriginKind,
-        record_key: &[u8],
-        payload: &[u8],
-    ) -> Result<(), StorageError> {
-        let kind = kind as i64;
-        let payload_hash = origin_hash(identity_key, kind, record_key, ORIGIN_FLAGS_NONE, payload);
-        self.driver.execute(
-            sql::bootstrap::WRITE_ORIGIN,
-            vec![
-                Value::from_i64(generation),
-                text_value(identity_key),
-                Value::from_i64(kind),
-                Value::Blob(record_key.to_vec()),
-                Value::from_i64(ORIGIN_FLAGS_NONE),
-                Value::Blob(payload.to_vec()),
-                Value::Blob(payload_hash),
-            ],
-        )
-    }
-
-    pub(super) fn origin_delete_unlocked(
-        &self,
-        kind: OriginKind,
-        record_key: &[u8],
-    ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::bootstrap::DELETE_ORIGIN,
-            vec![
-                Value::from_i64(self.driver.generation()),
-                text_value(&self.identity_key),
-                Value::from_i64(kind as i64),
-                Value::Blob(record_key.to_vec()),
-            ],
-        )
-    }
-
     pub fn origin_page_read(
         &self,
         generation: i64,
@@ -92,7 +22,7 @@ impl EmbeddedStore {
         }
         let after = after.cloned().unwrap_or_default();
         let mut records = Vec::with_capacity(page_size);
-        let _guard = lock(&self.operation_lock);
+        let txn = self.lock();
         let params = vec![
             Value::from_i64(generation),
             text_value(&after.identity_key),
@@ -103,7 +33,7 @@ impl EmbeddedStore {
             Value::Blob(after.record_key),
             Value::from_i64(sql::page_limit(page_size)?),
         ];
-        self.driver
+        txn.driver
             .run_rows(sql::bootstrap::READ_ORIGIN, params, |row| {
                 records.push(OriginRecord {
                     identity_key: text_at(row, 0)?,
@@ -137,17 +67,169 @@ impl EmbeddedStore {
         Ok(OriginPage { records, cursor })
     }
 
-    pub(super) fn origin_json_write_unlocked(
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn origin_payload_count_debug_read(&self) -> Result<i64, StorageError> {
+        let txn = self.lock();
+        Ok(txn
+            .driver
+            .run_row(
+                "SELECT COUNT(*) FROM __embedded_origin_payload",
+                Vec::new(),
+                |row| int_at(row, 0),
+            )?
+            .unwrap_or(0))
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn origin_payload_references_debug_validate(&self) -> Result<usize, StorageError> {
+        let txn = self.lock();
+        let generation = txn.driver.generation();
+        let mut cursor = OriginCursor::default();
+        let mut references = FxHashSet::default();
+        loop {
+            let page = txn.origin_page_read(generation, &cursor, 512)?;
+            if page.is_empty() {
+                break;
+            }
+            for record in &page {
+                for hash in origin_payload_references(record.kind, record.flags, &record.payload)? {
+                    txn.origin_payload_read(&hash)?.ok_or_else(|| {
+                        StorageError::IncompatibleStore(
+                            "originated payload reference is missing".to_owned(),
+                        )
+                    })?;
+                    references.insert(hash);
+                }
+            }
+            cursor = page
+                .last()
+                .map_or_else(OriginCursor::default, |record| OriginCursor {
+                    identity_key: record.identity_key.clone(),
+                    kind: record.kind,
+                    record_key: record.record_key.clone(),
+                });
+        }
+        Ok(references.len())
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn origin_payload_corrupt_debug_write(&self) -> Result<(), StorageError> {
+        let txn = self.lock();
+        txn.driver.execute(
+            "UPDATE __embedded_origin_payload SET bytes = X'00' \
+             WHERE rowid = (SELECT rowid FROM __embedded_origin_payload LIMIT 1)",
+            Vec::new(),
+        )
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn origin_payload_debug_write(
+        &self,
+        generation: i64,
+        identity_key: &str,
+        kind: i64,
+        record_key: &[u8],
+        payload: &[u8],
+    ) -> Result<(), StorageError> {
+        let txn = self.lock();
+        let record = txn
+            .origin_record_read(generation, identity_key, kind, record_key)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("originated record is missing".to_owned())
+            })?;
+        let payload_hash = origin_hash(identity_key, kind, record_key, record.flags, payload);
+        txn.driver.execute(
+            "UPDATE __embedded_origin SET payload = ?, payload_hash = ? \
+             WHERE generation = ? AND identity_key = ? AND kind = ? AND record_key = ?",
+            vec![
+                Value::Blob(payload.to_vec()),
+                Value::Blob(payload_hash),
+                Value::from_i64(generation),
+                text_value(identity_key),
+                Value::from_i64(kind),
+                Value::Blob(record_key.to_vec()),
+            ],
+        )
+    }
+}
+
+impl Txn<'_> {
+    pub(super) fn origin_write(
+        &self,
+        kind: OriginKind,
+        record_key: &[u8],
+        payload: &[u8],
+    ) -> Result<(), StorageError> {
+        self.origin_write_for_identity(&self.identity_key.read(), kind, record_key, payload)
+    }
+
+    pub(super) fn origin_write_for_identity(
+        &self,
+        identity_key: &str,
+        kind: OriginKind,
+        record_key: &[u8],
+        payload: &[u8],
+    ) -> Result<(), StorageError> {
+        self.origin_write_for_generation_identity(
+            self.driver.generation(),
+            identity_key,
+            kind,
+            record_key,
+            payload,
+        )
+    }
+
+    pub(super) fn origin_write_for_generation_identity(
+        &self,
+        generation: i64,
+        identity_key: &str,
+        kind: OriginKind,
+        record_key: &[u8],
+        payload: &[u8],
+    ) -> Result<(), StorageError> {
+        let kind = kind as i64;
+        let payload_hash = origin_hash(identity_key, kind, record_key, ORIGIN_FLAGS_NONE, payload);
+        self.driver.execute(
+            sql::bootstrap::WRITE_ORIGIN,
+            vec![
+                Value::from_i64(generation),
+                text_value(identity_key),
+                Value::from_i64(kind),
+                Value::Blob(record_key.to_vec()),
+                Value::from_i64(ORIGIN_FLAGS_NONE),
+                Value::Blob(payload.to_vec()),
+                Value::Blob(payload_hash),
+            ],
+        )
+    }
+
+    pub(super) fn origin_delete(
+        &self,
+        kind: OriginKind,
+        record_key: &[u8],
+    ) -> Result<(), StorageError> {
+        self.driver.execute(
+            sql::bootstrap::DELETE_ORIGIN,
+            vec![
+                Value::from_i64(self.driver.generation()),
+                text_value(&self.identity_key),
+                Value::from_i64(kind as i64),
+                Value::Blob(record_key.to_vec()),
+            ],
+        )
+    }
+
+    pub(super) fn origin_json_write(
         &self,
         kind: OriginKind,
         record_key: &[u8],
         value: &serde_json::Value,
     ) -> Result<(), StorageError> {
         let payload = origin_encode(kind, value)?;
-        self.origin_write_unlocked(kind, record_key, &payload)
+        self.origin_write(kind, record_key, &payload)
     }
 
-    pub(super) fn origin_json_batch_write_unlocked(
+    pub(super) fn origin_json_batch_write(
         &self,
         records: &[(OriginKind, Vec<u8>, serde_json::Value)],
     ) -> Result<(), StorageError> {
@@ -181,11 +263,11 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    pub(super) fn origin_remote_projection_write_unlocked(
+    pub(super) fn origin_remote_projection_write(
         &self,
         head: &RowHead,
     ) -> Result<(), StorageError> {
-        self.origin_json_write_unlocked(
+        self.origin_json_write(
             OriginKind::RemoteProjection,
             &origin_key(&[head.table.as_bytes(), head.local_document_id.as_bytes()]),
             &serde_json::json!({
@@ -204,7 +286,7 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn origin_remote_memberships_write_unlocked(
+    pub(super) fn origin_remote_memberships_write(
         &self,
         subscription: &str,
         members: &[RemoteMember],
@@ -253,11 +335,11 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    pub(super) fn origin_remote_result_write_unlocked(
+    pub(super) fn origin_remote_result_write(
         &self,
         entry: &ResultEntry,
     ) -> Result<(), StorageError> {
-        self.origin_json_write_unlocked(
+        self.origin_json_write(
             OriginKind::RemoteResult,
             entry.key.as_bytes(),
             &serde_json::json!({
@@ -274,18 +356,18 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn origin_remote_cursor_write_unlocked(
+    pub(super) fn origin_remote_cursor_write(
         &self,
         subscription: &str,
         cursor: Option<&str>,
         result_key: Option<&str>,
         now_ms: i64,
     ) -> Result<(), StorageError> {
-        let state_hash = self.remote_subscription_state_hash_unlocked(subscription)?;
+        let state_hash = self.remote_subscription_state_hash(subscription)?;
         let result_key = cursor.and(result_key);
         let result_hash = result_key
             .map(|key| {
-                self.result_read_unlocked(key)?
+                self.result_read(key)?
                     .as_ref()
                     .map(remote_result_content_hash)
                     .ok_or_else(|| {
@@ -297,15 +379,15 @@ impl EmbeddedStore {
             .transpose()?;
         let result_projection_hash = result_key
             .map(|key| {
-                let result = self.result_read_unlocked(key)?.ok_or_else(|| {
+                let result = self.result_read(key)?.ok_or_else(|| {
                     StorageError::IncompatibleStore(format!(
                         "retained result {key} is missing; cursor was not written"
                     ))
                 })?;
-                self.remote_result_projection_hash_unlocked(&result)
+                self.remote_result_projection_hash(&result)
             })
             .transpose()?;
-        self.origin_json_write_unlocked(
+        self.origin_json_write(
             OriginKind::RemoteCursor,
             subscription.as_bytes(),
             &serde_json::json!({
@@ -320,11 +402,11 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn origin_device_document_write_unlocked(
+    pub(super) fn origin_device_document_write(
         &self,
         write: &DocWrite,
     ) -> Result<(), StorageError> {
-        self.origin_json_write_unlocked(
+        self.origin_json_write(
             OriginKind::DeviceDocument,
             &origin_key(&[write.table.as_bytes(), write.id.as_bytes()]),
             &serde_json::json!({
@@ -339,14 +421,14 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn origin_local_field_write_unlocked(
+    pub(super) fn origin_local_field_write(
         &self,
         table: &str,
         id: &str,
         field: &str,
         value: &serde_json::Value,
     ) -> Result<(), StorageError> {
-        self.origin_json_write_unlocked(
+        self.origin_json_write(
             OriginKind::LocalField,
             &origin_key(&[table.as_bytes(), id.as_bytes(), field.as_bytes()]),
             &serde_json::json!({
@@ -358,11 +440,8 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn origin_id_mapping_write_unlocked(
-        &self,
-        mapping: &IdMapping,
-    ) -> Result<(), StorageError> {
-        self.origin_json_write_unlocked(
+    pub(super) fn origin_id_mapping_write(&self, mapping: &IdMapping) -> Result<(), StorageError> {
+        self.origin_json_write(
             OriginKind::IdMapping,
             &origin_key(&[mapping.table.as_bytes(), mapping.local_id.as_bytes()]),
             &serde_json::json!({
@@ -376,11 +455,8 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn origin_schedule_write_unlocked(
-        &self,
-        job: &ScheduledJob,
-    ) -> Result<(), StorageError> {
-        self.origin_json_write_unlocked(
+    pub(super) fn origin_schedule_write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
+        self.origin_json_write(
             OriginKind::Schedule,
             job.job_id.as_bytes(),
             &serde_json::json!({
@@ -397,11 +473,8 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn origin_upload_write_unlocked(
-        &self,
-        upload: &PendingUpload,
-    ) -> Result<(), StorageError> {
-        self.origin_json_write_unlocked(
+    pub(super) fn origin_upload_write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
+        self.origin_json_write(
             OriginKind::Upload,
             upload.local_storage_id.as_bytes(),
             &serde_json::json!({
@@ -418,13 +491,10 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn origin_revision_write_unlocked(
-        &self,
-        state: &RevState,
-    ) -> Result<(), StorageError> {
-        let snapshot_hash = self.origin_payload_write_unlocked(&state.snapshot)?;
+    pub(super) fn origin_revision_write(&self, state: &RevState) -> Result<(), StorageError> {
+        let snapshot_hash = self.origin_payload_write(&state.snapshot)?;
         let archived = state.lifecycle.archived();
-        self.origin_json_write_unlocked(
+        self.origin_json_write(
             OriginKind::Revision,
             &origin_key(&[
                 state.key.row.table.as_bytes(),
@@ -449,9 +519,9 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn origin_blob_write_unlocked(&self, input: &FileStore) -> Result<(), StorageError> {
-        let bytes_hash = self.origin_payload_write_unlocked(&input.bytes)?;
-        self.origin_json_write_unlocked(
+    pub(super) fn origin_blob_write(&self, input: &FileStore) -> Result<(), StorageError> {
+        let bytes_hash = self.origin_payload_write(&input.bytes)?;
+        self.origin_json_write(
             OriginKind::Blob,
             input.metadata.storage_id.as_bytes(),
             &serde_json::json!({
@@ -467,7 +537,7 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn origin_mutation_write_unlocked(
+    pub(super) fn origin_mutation_write(
         &self,
         call: &MutationCall,
         status: MutationStatus,
@@ -475,7 +545,7 @@ impl EmbeddedStore {
         error: Option<&str>,
         commit_seq: Option<i64>,
     ) -> Result<(), StorageError> {
-        self.origin_json_write_unlocked(
+        self.origin_json_write(
             OriginKind::Mutation,
             call.mutation_id.as_bytes(),
             &serde_json::json!({
@@ -490,7 +560,7 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn origin_committed_mutation_write_unlocked(
+    pub(super) fn origin_committed_mutation_write(
         &self,
         options: &CommitOptions,
         result: &CommitResult,
@@ -498,10 +568,10 @@ impl EmbeddedStore {
         let Some(mutation_id) = options.mutation_id() else {
             return Ok(());
         };
-        let call = self.mutation_call_unlocked(mutation_id)?.ok_or_else(|| {
+        let call = self.mutation_call(mutation_id)?.ok_or_else(|| {
             StorageError::Unsatisfiable("committed mutation call missing".to_owned())
         })?;
-        self.origin_mutation_write_unlocked(
+        self.origin_mutation_write(
             &call,
             MutationStatus::Committed,
             options.mutation_result(),
@@ -510,100 +580,12 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn origin_payload_write_unlocked(
-        &self,
-        bytes: &[u8],
-    ) -> Result<Vec<u8>, StorageError> {
+    pub(super) fn origin_payload_write(&self, bytes: &[u8]) -> Result<Vec<u8>, StorageError> {
         let hash = Sha256::digest(bytes).to_vec();
         self.driver.execute(
             sql::bootstrap::WRITE_ORIGIN_PAYLOAD,
             vec![Value::Blob(hash.clone()), Value::Blob(bytes.to_vec())],
         )?;
         Ok(hash)
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn origin_payload_count_debug_read(&self) -> Result<i64, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        Ok(self
-            .driver
-            .run_row(
-                "SELECT COUNT(*) FROM __embedded_origin_payload",
-                Vec::new(),
-                |row| int_at(row, 0),
-            )?
-            .unwrap_or(0))
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn origin_payload_references_debug_validate(&self) -> Result<usize, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let generation = self.driver.generation();
-        let mut cursor = OriginCursor::default();
-        let mut references = FxHashSet::default();
-        loop {
-            let page = self.origin_page_read_unlocked(generation, &cursor, 512)?;
-            if page.is_empty() {
-                break;
-            }
-            for record in &page {
-                for hash in origin_payload_references(record.kind, record.flags, &record.payload)? {
-                    self.origin_payload_read_unlocked(&hash)?.ok_or_else(|| {
-                        StorageError::IncompatibleStore(
-                            "originated payload reference is missing".to_owned(),
-                        )
-                    })?;
-                    references.insert(hash);
-                }
-            }
-            cursor = page
-                .last()
-                .map_or_else(OriginCursor::default, |record| OriginCursor {
-                    identity_key: record.identity_key.clone(),
-                    kind: record.kind,
-                    record_key: record.record_key.clone(),
-                });
-        }
-        Ok(references.len())
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn origin_payload_corrupt_debug_write(&self) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.driver.execute(
-            "UPDATE __embedded_origin_payload SET bytes = X'00' \
-             WHERE rowid = (SELECT rowid FROM __embedded_origin_payload LIMIT 1)",
-            Vec::new(),
-        )
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn origin_payload_debug_write(
-        &self,
-        generation: i64,
-        identity_key: &str,
-        kind: i64,
-        record_key: &[u8],
-        payload: &[u8],
-    ) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let record = self
-            .origin_record_read_unlocked(generation, identity_key, kind, record_key)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("originated record is missing".to_owned())
-            })?;
-        let payload_hash = origin_hash(identity_key, kind, record_key, record.flags, payload);
-        self.driver.execute(
-            "UPDATE __embedded_origin SET payload = ?, payload_hash = ? \
-             WHERE generation = ? AND identity_key = ? AND kind = ? AND record_key = ?",
-            vec![
-                Value::Blob(payload.to_vec()),
-                Value::Blob(payload_hash),
-                Value::from_i64(generation),
-                text_value(identity_key),
-                Value::from_i64(kind),
-                Value::Blob(record_key.to_vec()),
-            ],
-        )
     }
 }

@@ -1,19 +1,196 @@
 use super::{
-    lock, optional_int_at, row_to_scheduled_job, schedule_lease_params, sql, text_value,
-    EmbeddedStore, IdMapping, IdMappingContent, ScheduledJob, ScheduledState, StorageError, Value,
+    optional_int_at, row_to_scheduled_job, schedule_lease_params, sql, text_value, EmbeddedStore,
+    IdMapping, IdMappingContent, ScheduledJob, ScheduledState, StorageError, Txn, Value,
     SCHEDULE_LEASE_MS,
 };
 
 impl EmbeddedStore {
     pub fn schedule_write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            self.schedule_write_unlocked(job)?;
-            self.origin_schedule_write_unlocked(job)
+        let txn = self.lock();
+        txn.atomic(|| {
+            txn.schedule_write(job)?;
+            txn.origin_schedule_write(job)
         })
     }
 
-    pub(super) fn schedule_write_unlocked(&self, job: &ScheduledJob) -> Result<(), StorageError> {
+    #[cfg(any(test, feature = "testkit"))]
+    pub fn schedule_lease_read(&self, now_ms: i64) -> Result<Vec<ScheduledJob>, StorageError> {
+        let mut out = Vec::new();
+        let txn = self.lock();
+        txn.driver.run_rows(
+            sql::schedules::schedule_lease_read(),
+            schedule_lease_params(&txn.identity_key.read(), now_ms),
+            |row| {
+                out.push(row_to_scheduled_job(row)?);
+                Ok(())
+            },
+        )?;
+        Ok(out)
+    }
+
+    pub fn schedule_wake_read(&self) -> Result<Option<i64>, StorageError> {
+        let txn = self.lock();
+        let pending = txn.schedule_next_bound(
+            sql::schedules::schedule_next_state_due(),
+            ScheduledState::PENDING,
+        )?;
+        let running = txn
+            .schedule_next_bound(
+                sql::schedules::schedule_next_state_lease(),
+                ScheduledState::RUNNING,
+            )?
+            .map(|lease| lease.saturating_add(1));
+        Ok(match (pending, running) {
+            (Some(pending), Some(running)) => Some(pending.min(running)),
+            (pending, running) => pending.or(running),
+        })
+    }
+
+    pub fn schedule_read(&self) -> Result<Vec<ScheduledJob>, StorageError> {
+        let mut out = Vec::new();
+        let txn = self.lock();
+        txn.driver.run_rows(
+            sql::schedules::read_schedules(),
+            vec![text_value(&txn.identity_key)],
+            |row| {
+                out.push(row_to_scheduled_job(row)?);
+                Ok(())
+            },
+        )?;
+        Ok(out)
+    }
+
+    pub fn schedule_lease_write(&self, now_ms: i64) -> Result<Option<ScheduledJob>, StorageError> {
+        let txn = self.lock();
+        txn.atomic(|| {
+            let mut candidates = Vec::new();
+            txn.driver.run_rows(
+                sql::schedules::schedule_lease_read(),
+                schedule_lease_params(&txn.identity_key.read(), now_ms),
+                |row| {
+                    candidates.push(row_to_scheduled_job(row)?);
+                    Ok(())
+                },
+            )?;
+            let lease_until = now_ms.saturating_add(SCHEDULE_LEASE_MS);
+            for candidate in candidates {
+                txn.driver.execute(
+                    sql::schedules::write_schedule_lease(),
+                    vec![
+                        text_value(ScheduledState::RUNNING.to_owned()),
+                        Value::from_i64(now_ms),
+                        Value::from_i64(lease_until),
+                        text_value(&txn.identity_key),
+                        text_value(&candidate.job_id),
+                        text_value(ScheduledState::PENDING.to_owned()),
+                        Value::from_i64(now_ms),
+                        text_value(ScheduledState::RUNNING.to_owned()),
+                        Value::from_i64(now_ms),
+                    ],
+                )?;
+                if txn.driver.changes() > 0 {
+                    let updated = ScheduledJob {
+                        state: ScheduledState::Running { lease_until },
+                        updated_time: now_ms,
+                        ..candidate
+                    };
+                    txn.origin_schedule_write(&updated)?;
+                    return Ok(Some(updated));
+                }
+            }
+            Ok(None)
+        })
+    }
+
+    pub fn schedule_complete(
+        &self,
+        job_id: &str,
+        now_ms: i64,
+    ) -> Result<Option<ScheduledJob>, StorageError> {
+        if let Some(job) = self.lock().schedule_transition(
+            job_id,
+            ScheduledState::RUNNING,
+            ScheduledState::Complete,
+            now_ms,
+        )? {
+            return Ok(Some(job));
+        }
+        self.lock().schedule_transition(
+            job_id,
+            ScheduledState::PENDING,
+            ScheduledState::Complete,
+            now_ms,
+        )
+    }
+
+    pub fn schedule_fail(
+        &self,
+        job_id: &str,
+        now_ms: i64,
+    ) -> Result<Option<ScheduledJob>, StorageError> {
+        if let Some(job) = self.lock().schedule_transition(
+            job_id,
+            ScheduledState::RUNNING,
+            ScheduledState::Failed,
+            now_ms,
+        )? {
+            return Ok(Some(job));
+        }
+        self.lock().schedule_transition(
+            job_id,
+            ScheduledState::PENDING,
+            ScheduledState::Failed,
+            now_ms,
+        )
+    }
+
+    pub fn schedule_cancel(
+        &self,
+        job_id: &str,
+        now_ms: i64,
+    ) -> Result<Option<ScheduledJob>, StorageError> {
+        if let Some(job) = self.lock().schedule_transition(
+            job_id,
+            ScheduledState::PENDING,
+            ScheduledState::Canceled,
+            now_ms,
+        )? {
+            return Ok(Some(job));
+        }
+        if self
+            .id_read("_scheduled_functions", job_id)?
+            .and_then(|mapping| mapping.convex_id().map(str::to_owned))
+            .is_some()
+        {
+            return self.lock().schedule_transition(
+                job_id,
+                ScheduledState::COMPLETE,
+                ScheduledState::Canceled,
+                now_ms,
+            );
+        }
+        Ok(None)
+    }
+}
+
+impl Txn<'_> {
+    fn schedule_transition(
+        &self,
+        job_id: &str,
+        expected: &str,
+        state: ScheduledState,
+        now_ms: i64,
+    ) -> Result<Option<ScheduledJob>, StorageError> {
+        self.atomic(|| {
+            let updated = self.schedule_state(job_id, expected, state, now_ms)?;
+            if let Some(updated) = &updated {
+                self.origin_schedule_write(updated)?;
+            }
+            Ok(updated)
+        })
+    }
+
+    pub(super) fn schedule_write(&self, job: &ScheduledJob) -> Result<(), StorageError> {
         self.driver.execute(
             sql::schedules::write_schedule(),
             vec![
@@ -31,40 +208,7 @@ impl EmbeddedStore {
         )
     }
 
-    #[cfg(any(test, feature = "testkit"))]
-    pub fn schedule_lease_read(&self, now_ms: i64) -> Result<Vec<ScheduledJob>, StorageError> {
-        let mut out = Vec::new();
-        let _guard = lock(&self.operation_lock);
-        self.driver.run_rows(
-            sql::schedules::schedule_lease_read(),
-            schedule_lease_params(&self.identity_key.read(), now_ms),
-            |row| {
-                out.push(row_to_scheduled_job(row)?);
-                Ok(())
-            },
-        )?;
-        Ok(out)
-    }
-
-    pub fn schedule_wake_read(&self) -> Result<Option<i64>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let pending = self.schedule_next_bound_unlocked(
-            sql::schedules::schedule_next_state_due(),
-            ScheduledState::PENDING,
-        )?;
-        let running = self
-            .schedule_next_bound_unlocked(
-                sql::schedules::schedule_next_state_lease(),
-                ScheduledState::RUNNING,
-            )?
-            .map(|lease| lease.saturating_add(1));
-        Ok(match (pending, running) {
-            (Some(pending), Some(running)) => Some(pending.min(running)),
-            (pending, running) => pending.or(running),
-        })
-    }
-
-    pub(super) fn schedule_next_bound_unlocked(
+    pub(super) fn schedule_next_bound(
         &self,
         statement: &str,
         state: &str,
@@ -78,84 +222,7 @@ impl EmbeddedStore {
             .map(Option::flatten)
     }
 
-    pub fn schedule_read(&self) -> Result<Vec<ScheduledJob>, StorageError> {
-        let mut out = Vec::new();
-        let _guard = lock(&self.operation_lock);
-        self.driver.run_rows(
-            sql::schedules::read_schedules(),
-            vec![text_value(&self.identity_key)],
-            |row| {
-                out.push(row_to_scheduled_job(row)?);
-                Ok(())
-            },
-        )?;
-        Ok(out)
-    }
-
-    pub fn schedule_lease_write(&self, now_ms: i64) -> Result<Option<ScheduledJob>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            let mut candidates = Vec::new();
-            self.driver.run_rows(
-                sql::schedules::schedule_lease_read(),
-                schedule_lease_params(&self.identity_key.read(), now_ms),
-                |row| {
-                    candidates.push(row_to_scheduled_job(row)?);
-                    Ok(())
-                },
-            )?;
-            let lease_until = now_ms.saturating_add(SCHEDULE_LEASE_MS);
-            for candidate in candidates {
-                self.driver.execute(
-                    sql::schedules::write_schedule_lease(),
-                    vec![
-                        text_value(ScheduledState::RUNNING.to_owned()),
-                        Value::from_i64(now_ms),
-                        Value::from_i64(lease_until),
-                        text_value(&self.identity_key),
-                        text_value(&candidate.job_id),
-                        text_value(ScheduledState::PENDING.to_owned()),
-                        Value::from_i64(now_ms),
-                        text_value(ScheduledState::RUNNING.to_owned()),
-                        Value::from_i64(now_ms),
-                    ],
-                )?;
-                if self.driver.changes() > 0 {
-                    let updated = ScheduledJob {
-                        state: ScheduledState::Running { lease_until },
-                        updated_time: now_ms,
-                        ..candidate
-                    };
-                    self.origin_schedule_write_unlocked(&updated)?;
-                    return Ok(Some(updated));
-                }
-            }
-            Ok(None)
-        })
-    }
-
-    pub fn schedule_complete(
-        &self,
-        job_id: &str,
-        now_ms: i64,
-    ) -> Result<Option<ScheduledJob>, StorageError> {
-        if let Some(job) = self.schedule_state(
-            job_id,
-            ScheduledState::RUNNING,
-            ScheduledState::Complete,
-            now_ms,
-        )? {
-            return Ok(Some(job));
-        }
-        self.schedule_state(
-            job_id,
-            ScheduledState::PENDING,
-            ScheduledState::Complete,
-            now_ms,
-        )
-    }
-
-    pub(super) fn schedule_remote_complete_unlocked(
+    pub(super) fn schedule_remote_complete(
         &self,
         mappings: &[crate::types::RemoteScheduleMapping],
         now_ms: i64,
@@ -165,7 +232,7 @@ impl EmbeddedStore {
         for mapping in mappings {
             let job_id = &mapping.local_id;
             let convex_id = &mapping.server_id;
-            let existing_mapping = self.id_read_unlocked(table, job_id)?;
+            let existing_mapping = self.id_read(table, job_id)?;
             if let Some(mapping) = &existing_mapping {
                 if mapping.convex_id() != Some(convex_id) {
                     return Err(StorageError::Unsatisfiable(
@@ -223,8 +290,8 @@ impl EmbeddedStore {
                     created_time: now_ms,
                     updated_time: now_ms,
                 };
-                self.id_write_unlocked(&mapping)?;
-                self.origin_id_mapping_write_unlocked(&mapping)?;
+                self.id_write(&mapping)?;
+                self.origin_id_mapping_write(&mapping)?;
             }
             let job = self
                 .driver
@@ -236,13 +303,13 @@ impl EmbeddedStore {
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable("completed remote schedule disappeared".to_owned())
                 })?;
-            self.origin_schedule_write_unlocked(&job)?;
+            self.origin_schedule_write(&job)?;
             completed.push(job);
         }
         Ok(completed)
     }
 
-    pub fn schedule_fail(
+    pub(super) fn schedule_fail(
         &self,
         job_id: &str,
         now_ms: i64,
@@ -253,88 +320,22 @@ impl EmbeddedStore {
             ScheduledState::Failed,
             now_ms,
         )? {
+            self.origin_schedule_write(&job)?;
             return Ok(Some(job));
         }
-        self.schedule_state(
-            job_id,
-            ScheduledState::PENDING,
-            ScheduledState::Failed,
-            now_ms,
-        )
-    }
-
-    pub(super) fn schedule_fail_unlocked(
-        &self,
-        job_id: &str,
-        now_ms: i64,
-    ) -> Result<Option<ScheduledJob>, StorageError> {
-        if let Some(job) = self.schedule_state_unlocked(
-            job_id,
-            ScheduledState::RUNNING,
-            ScheduledState::Failed,
-            now_ms,
-        )? {
-            self.origin_schedule_write_unlocked(&job)?;
-            return Ok(Some(job));
-        }
-        let job = self.schedule_state_unlocked(
+        let job = self.schedule_state(
             job_id,
             ScheduledState::PENDING,
             ScheduledState::Failed,
             now_ms,
         )?;
         if let Some(job) = &job {
-            self.origin_schedule_write_unlocked(job)?;
+            self.origin_schedule_write(job)?;
         }
         Ok(job)
     }
 
-    pub fn schedule_cancel(
-        &self,
-        job_id: &str,
-        now_ms: i64,
-    ) -> Result<Option<ScheduledJob>, StorageError> {
-        if let Some(job) = self.schedule_state(
-            job_id,
-            ScheduledState::PENDING,
-            ScheduledState::Canceled,
-            now_ms,
-        )? {
-            return Ok(Some(job));
-        }
-        if self
-            .id_read("_scheduled_functions", job_id)?
-            .and_then(|mapping| mapping.convex_id().map(str::to_owned))
-            .is_some()
-        {
-            return self.schedule_state(
-                job_id,
-                ScheduledState::COMPLETE,
-                ScheduledState::Canceled,
-                now_ms,
-            );
-        }
-        Ok(None)
-    }
-
     fn schedule_state(
-        &self,
-        job_id: &str,
-        expected: &str,
-        state: ScheduledState,
-        now_ms: i64,
-    ) -> Result<Option<ScheduledJob>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            let updated = self.schedule_state_unlocked(job_id, expected, state, now_ms)?;
-            if let Some(updated) = &updated {
-                self.origin_schedule_write_unlocked(updated)?;
-            }
-            Ok(updated)
-        })
-    }
-
-    fn schedule_state_unlocked(
         &self,
         job_id: &str,
         expected: &str,

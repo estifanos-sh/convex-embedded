@@ -1,27 +1,27 @@
 use super::{
-    blob_at, int_at, lock, origin_key, rev_lifecycle_at, row_to_rev_state, sql, text_at,
-    text_value, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult, CommitSource,
-    EmbeddedStore, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey, StorageError,
-    Value, WriteBatch,
+    blob_at, int_at, origin_key, rev_lifecycle_at, row_to_rev_state, sql, text_at, text_value,
+    ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult, CommitSource, EmbeddedStore,
+    FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey, StorageError, Txn, Value,
+    WriteBatch,
 };
 
 impl EmbeddedStore {
     pub fn rev_write(&self, state: &RevState) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            self.rev_checkpoint_write_unlocked(state, state.updated_time)?;
-            self.origin_revision_write_unlocked(state)
+        let txn = self.lock();
+        txn.atomic(|| {
+            txn.rev_checkpoint_write(state, state.updated_time)?;
+            txn.origin_revision_write(state)
         })
     }
 
     pub fn rev_read(&self, row: &RowKey) -> Result<Vec<RevState>, StorageError> {
         let mut out = Vec::new();
-        let _guard = lock(&self.operation_lock);
-        self.materialize_dirty_heads_unlocked()?;
-        self.driver.run_rows(
+        let txn = self.lock();
+        txn.materialize_dirty_heads()?;
+        txn.driver.run_rows(
             sql::revisions::read_document_revs(),
             vec![
-                text_value(&self.identity_key),
+                text_value(&txn.identity_key),
                 text_value(&row.table),
                 text_value(&row.document_id),
             ],
@@ -40,7 +40,7 @@ impl EmbeddedStore {
             },
         )?;
         if !out.iter().any(|state| state.key.rev_id == "main") {
-            if let Some(current) = self.read_rev_unlocked(&RevKey {
+            if let Some(current) = txn.read_rev(&RevKey {
                 rev_id: "main".to_owned(),
                 row: row.clone(),
             })? {
@@ -49,8 +49,10 @@ impl EmbeddedStore {
         }
         Ok(out)
     }
+}
 
-    pub(super) fn rev_checkpoint_write_unlocked(
+impl Txn<'_> {
+    pub(super) fn rev_checkpoint_write(
         &self,
         state: &RevState,
         now_ms: i64,
@@ -89,7 +91,7 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    pub(super) fn archive_current_rev_unlocked(
+    pub(super) fn archive_current_rev(
         &self,
         table: &str,
         local_id: &str,
@@ -103,11 +105,11 @@ impl EmbeddedStore {
                 document_id: local_id.to_owned(),
             },
         };
-        let Some(current) = self.read_rev_unlocked(&current_key)? else {
+        let Some(current) = self.read_rev(&current_key)? else {
             return Ok(None);
         };
         let archive_id = crate::field::archive_rev_id(&current.frontier);
-        self.rev_checkpoint_write_unlocked(
+        self.rev_checkpoint_write(
             &RevState {
                 key: RevKey {
                     rev_id: archive_id.clone(),
@@ -126,18 +128,18 @@ impl EmbeddedStore {
         Ok(Some(archive_id))
     }
 
-    pub(super) fn detach_stale_projection_document_unlocked(
+    pub(super) fn detach_stale_projection_document(
         &self,
         record: &AuthoritativeRow,
         stale_id: &str,
         reroots: &mut Vec<crate::types::RetainedRevision>,
     ) -> Result<(), StorageError> {
         if self
-            .read_pending_local_edit_unlocked(&record.table, stale_id)?
+            .read_pending_local_edit(&record.table, stale_id)?
             .is_some()
         {
-            self.materialize_dirty_head_for_row_unlocked(&record.table, stale_id)?;
-            if let Some(archived_rev_id) = self.archive_current_rev_unlocked(
+            self.materialize_dirty_head_for_row(&record.table, stale_id)?;
+            if let Some(archived_rev_id) = self.archive_current_rev(
                 &record.table,
                 stale_id,
                 ArchivedRev::default(),
@@ -151,14 +153,14 @@ impl EmbeddedStore {
                 });
             }
         }
-        self.rev_delete_current_unlocked(&record.table, stale_id)?;
-        self.origin_delete_unlocked(
+        self.rev_delete_current(&record.table, stale_id)?;
+        self.origin_delete(
             OriginKind::RemoteProjection,
             &origin_key(&[record.table.as_bytes(), stale_id.as_bytes()]),
         )
     }
 
-    pub(super) fn delete_stale_projection_rows_unlocked(
+    pub(super) fn delete_stale_projection_rows(
         &self,
         table: &str,
         stale_document_ids: &FxHashSet<String>,
@@ -169,7 +171,7 @@ impl EmbeddedStore {
         let runtime = self.runtime(table)?;
         let mut deletes = Vec::new();
         for stale_id in stale_document_ids {
-            if self.row_has_pending_edit_unlocked(table, stale_id)? {
+            if self.row_has_pending_edit(table, stale_id)? {
                 continue;
             }
             let exists = self.driver.run_row(
@@ -188,7 +190,7 @@ impl EmbeddedStore {
             return Ok(None);
         }
         deletes.sort_by(|a, b| a.id.cmp(&b.id));
-        let commit = self.commit_unlocked(
+        let commit = self.commit(
             &WriteBatch {
                 deletes,
                 ..WriteBatch::default()
@@ -201,7 +203,7 @@ impl EmbeddedStore {
         Ok(Some(commit))
     }
 
-    pub(super) fn row_has_pending_edit_unlocked(
+    pub(super) fn row_has_pending_edit(
         &self,
         table: &str,
         document_id: &str,
@@ -218,12 +220,12 @@ impl EmbeddedStore {
         Ok(dirty.is_some())
     }
 
-    pub(super) fn read_pending_local_edit_unlocked(
+    pub(super) fn read_pending_local_edit(
         &self,
         table: &str,
         document_id: &str,
     ) -> Result<Option<LocalEditBase>, StorageError> {
-        let head = self.read_dirty_head_unlocked(table, document_id)?;
+        let head = self.read_dirty_head(table, document_id)?;
         Ok(head.map(|head| LocalEditBase {
             root_id: head.base_root_id,
             node_id: head.base_node_id,
@@ -231,13 +233,13 @@ impl EmbeddedStore {
         }))
     }
 
-    pub(super) fn rev_delete_current_unlocked(
+    pub(super) fn rev_delete_current(
         &self,
         table: &str,
         document_id: &str,
     ) -> Result<(), StorageError> {
-        self.clear_current_rev_unlocked(table, document_id)?;
-        self.clear_pending_row_unlocked(table, document_id)?;
+        self.clear_current_rev(table, document_id)?;
+        self.clear_pending_row(table, document_id)?;
         let params = || {
             vec![
                 text_value(&self.identity_key),
@@ -247,11 +249,11 @@ impl EmbeddedStore {
         };
         self.driver
             .execute(sql::projections::delete_projection_row(), params())?;
-        self.remote_subscription_state_cache_clear_unlocked();
+        self.remote_subscription_state_cache_clear();
         Ok(())
     }
 
-    pub(super) fn clear_current_rev_unlocked(
+    pub(super) fn clear_current_rev(
         &self,
         table: &str,
         document_id: &str,
@@ -267,7 +269,7 @@ impl EmbeddedStore {
         self.driver.execute(sql::revisions::delete_rev(), params())
     }
 
-    pub(super) fn read_rev_unlocked(&self, key: &RevKey) -> Result<Option<RevState>, StorageError> {
+    pub(super) fn read_rev(&self, key: &RevKey) -> Result<Option<RevState>, StorageError> {
         let stored = self.driver.run_row(
             sql::revisions::read_rev(),
             vec![
@@ -284,15 +286,13 @@ impl EmbeddedStore {
         if key.rev_id != "main" {
             return Ok(None);
         }
-        let Some(projection) =
-            self.remote_doc_read_unlocked(&key.row.table, &key.row.document_id)?
-        else {
+        let Some(projection) = self.remote_doc_read(&key.row.table, &key.row.document_id)? else {
             return Ok(None);
         };
         if projection.current_rev_id != key.rev_id {
             return Ok(None);
         }
-        let row = self.materialized_doc_row_unlocked(&key.row)?;
+        let row = self.materialized_doc_row(&key.row)?;
         let table = self.def(&key.row.table)?;
         Ok(Some(crate::field::projection_to_state(
             &key.row,

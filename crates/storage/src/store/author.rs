@@ -4,7 +4,7 @@ use super::{
     merge_root_kind, merge_wire_op, parse_json_row, read_json_path,
     validate_merge_repository_intent, validate_merge_repository_key, Digest, EmbeddedStore,
     FxHashMap, FxHashSet, InitialMergeValue, MergeAuthorField, MergeDraftAuthority, MergeField,
-    MergeGroupDraft, MergeOperation, MergeWriterReservation, Sha256, StorageError, WriteBatch,
+    MergeGroupDraft, MergeOperation, MergeWriterReservation, Sha256, StorageError, Txn, WriteBatch,
 };
 #[cfg(any(test, feature = "testkit"))]
 use super::{MergeGroupPublication, MergeGroupRequest, MergePublishedGroup};
@@ -19,13 +19,10 @@ impl EmbeddedStore {
         op: &MergeOperation,
         now_ms: i64,
     ) -> Result<Vec<u8>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let replica_id = self.ensure_replica_id_unlocked()?;
-        let seed = if self
-            .merge_manifest_read_unlocked(table, id, field)?
-            .is_none()
-        {
-            self.read_plain_field_value_unlocked(table, id, field)?
+        let txn = self.lock();
+        let replica_id = txn.ensure_replica_id()?;
+        let seed = if txn.merge_manifest_read(table, id, field)?.is_none() {
+            txn.read_plain_field_value(table, id, field)?
         } else {
             None
         };
@@ -50,13 +47,12 @@ impl EmbeddedStore {
             created_time: now_ms,
         };
         let reservation = merge_intent_needs_writer(&request.intent)
-            .then(|| self.merge_writer_reserve_unlocked(&request))
+            .then(|| txn.merge_writer_reserve(&request))
             .transpose()?;
-        Self::merge_publish_fault_inject_unlocked();
-        let (effect, manifest, doc, bytes) = self.transaction_unlocked(|| {
-            self.merge_repository_intent_apply_unlocked(&request, reservation.as_ref())
-        })?;
-        lock(&self.hydrated_field_cache).insert(merge_hydrated_field_key(&manifest), doc, bytes);
+        Txn::merge_publish_fault_inject();
+        let (effect, manifest, doc, bytes) =
+            txn.atomic(|| txn.merge_repository_intent_apply(&request, reservation.as_ref()))?;
+        lock(&txn.hydrated_field_cache).insert(merge_hydrated_field_key(&manifest), doc, bytes);
         let effect = effect.ok_or_else(|| {
             StorageError::Unsatisfiable(
                 "merge repository intent produced an empty update".to_owned(),
@@ -65,232 +61,14 @@ impl EmbeddedStore {
         Ok(effect.payload)
     }
 
-    pub(super) fn pre_capture_merge_seeds_unlocked(
-        &self,
-        batch: &WriteBatch,
-    ) -> Result<FxHashMap<(String, String, String), serde_json::Value>, StorageError> {
-        let mut seeds = FxHashMap::default();
-        for op in &batch.merge_ops {
-            let key = (
-                op.row.table.clone(),
-                op.row.document_id.clone(),
-                op.field.clone(),
-            );
-            if seeds.contains_key(&key) {
-                continue;
-            }
-            if self
-                .merge_manifest_read_unlocked(&op.row.table, &op.row.document_id, &op.field)?
-                .is_some()
-            {
-                continue;
-            }
-            if let Some(seed) = &op.seed {
-                seeds.insert(key, seed.clone());
-                continue;
-            }
-            if let Some(value) =
-                self.read_plain_field_value_unlocked(&op.row.table, &op.row.document_id, &op.field)?
-            {
-                seeds.insert(key, value);
-                continue;
-            }
-            if let Some(write) = batch
-                .doc_writes
-                .iter()
-                .find(|write| write.table == op.row.table && write.id == op.row.document_id)
-            {
-                let row =
-                    serde_json::from_str::<serde_json::Value>(&write.data).map_err(|error| {
-                        StorageError::Decode {
-                            expected: "merge seed document JSON",
-                            index: 0,
-                            got: error.to_string(),
-                        }
-                    })?;
-                if let Some(value) = read_json_path(&row, &op.field) {
-                    seeds.insert(key, value.clone());
-                }
-            }
-        }
-        Ok(seeds)
-    }
-
-    pub(super) fn initial_merge_values_unlocked(
-        &self,
-        batch: &WriteBatch,
-    ) -> Result<Vec<InitialMergeValue>, StorageError> {
-        let mut values = Vec::new();
-        for write in &batch.doc_writes {
-            if !is_fresh_id(&batch.fresh_ids, &write.table, &write.id) {
-                continue;
-            }
-            let row = serde_json::from_str::<serde_json::Value>(&write.data).map_err(|error| {
-                StorageError::Decode {
-                    expected: "fresh document JSON",
-                    index: 0,
-                    got: error.to_string(),
-                }
-            })?;
-            for field in &self.def(&write.table)?.merge_fields {
-                if batch.merge_ops.iter().any(|op| {
-                    op.row.table == write.table
-                        && op.row.document_id == write.id
-                        && op.field == field.field
-                }) {
-                    continue;
-                }
-                let Some(value) = read_json_path(&row, &field.field) else {
-                    continue;
-                };
-                values.push(InitialMergeValue {
-                    table: write.table.clone(),
-                    row_id: write.id.clone(),
-                    field: field.field.clone(),
-                    kind: field.kind,
-                    value: value.clone(),
-                });
-            }
-        }
-        Ok(values)
-    }
-
-    pub(super) fn capture_initial_merge_wire_ops_unlocked(
-        &self,
-        values: &[InitialMergeValue],
-        commit_seq: i64,
-    ) -> Result<Vec<crate::types::MergeWireOp>, StorageError> {
-        let mut out = Vec::with_capacity(values.len());
-        for (ordinal, value) in values.iter().enumerate() {
-            let intent = crate::types::MergeRepositoryIntentKind::Initializer {
-                value: value.value.clone(),
-            };
-            let effect = self
-                .merge_repository_intent_apply_unlocked(
-                    &crate::types::MergeRepositoryIntent {
-                        effect_id: merge_effect_id_for_intent(
-                            commit_seq,
-                            ordinal,
-                            &value.table,
-                            &value.row_id,
-                            &value.field,
-                            &intent,
-                        )?,
-                        actor_id: crate::field::SEED_ACTOR_ID.to_owned(),
-                        table: value.table.clone(),
-                        row_id: value.row_id.clone(),
-                        field: value.field.clone(),
-                        kind: value.kind,
-                        intent,
-                        created_time: commit_seq,
-                    },
-                    None,
-                )?
-                .0;
-            if let Some(effect) = effect {
-                out.push(merge_wire_op(effect)?);
-            }
-        }
-        Ok(out)
-    }
-
-    pub(super) fn read_plain_field_value_unlocked(
-        &self,
-        table: &str,
-        id: &str,
-        field: &str,
-    ) -> Result<Option<serde_json::Value>, StorageError> {
-        let Some(row_json) = self.doc_read_unlocked(table, id)? else {
-            return Ok(None);
-        };
-        let value = parse_json_row(&row_json)?;
-        Ok(read_json_path(&value, field).cloned())
-    }
-
-    pub(super) fn merge_kind_unlocked(
-        &self,
-        table: &str,
-        field: &str,
-    ) -> Result<Option<crate::types::MergeFieldKind>, StorageError> {
-        Ok(self
-            .def(table)?
-            .merge_fields
-            .iter()
-            .find(|declared| declared.field == field)
-            .map(|declared| declared.kind))
-    }
-
-    pub(super) fn capture_merge_wire_ops_unlocked(
-        &self,
-        batch: &WriteBatch,
-        replica_id: [u8; 16],
-        commit_seq: i64,
-        seeds: &FxHashMap<(String, String, String), serde_json::Value>,
-        ordinal_offset: usize,
-    ) -> Result<Vec<crate::types::MergeWireOp>, StorageError> {
-        let mut out = Vec::with_capacity(batch.merge_ops.len());
-        let mut consumed_seeds = FxHashSet::default();
-        for (ordinal, op) in batch.merge_ops.iter().enumerate() {
-            let table = &op.row.table;
-            let id = &op.row.document_id;
-            let Some(kind) = self.merge_kind_unlocked(table, &op.field)? else {
-                return Err(StorageError::Unsatisfiable(format!(
-                    "merge op targets undeclared field {table}.{}",
-                    op.field
-                )));
-            };
-            let key = (table.clone(), id.clone(), op.field.clone());
-            let seed = (kind != crate::types::MergeFieldKind::Doc && consumed_seeds.insert(key))
-                .then(|| seeds.get(&(table.clone(), id.clone(), op.field.clone())))
-                .flatten();
-            let intent = seed.map_or_else(
-                || crate::types::MergeRepositoryIntentKind::Operation(op.operation.clone()),
-                |seed| crate::types::MergeRepositoryIntentKind::SeededOperation {
-                    operation: op.operation.clone(),
-                    seed: seed.clone(),
-                },
-            );
-            let (effect, manifest, doc, bytes) = self.merge_repository_intent_apply_unlocked(
-                &crate::types::MergeRepositoryIntent {
-                    effect_id: merge_effect_id_for_intent(
-                        commit_seq,
-                        ordinal_offset + ordinal,
-                        table,
-                        id,
-                        &op.field,
-                        &intent,
-                    )?,
-                    actor_id: hex(&replica_id),
-                    table: table.clone(),
-                    row_id: id.clone(),
-                    field: op.field.clone(),
-                    kind,
-                    intent,
-                    created_time: commit_seq,
-                },
-                None,
-            )?;
-            // The apply took the field out of the cache to extend it; hand it back at the version
-            // it now holds, or the next read, page, or settlement hydrates the whole history.
-            self.hydrated_field_stage_unlocked(&manifest, doc, bytes);
-            let effect = effect.ok_or_else(|| {
-                StorageError::Unsatisfiable(
-                    "merge repository intent produced an empty update".to_owned(),
-                )
-            })?;
-            out.push(merge_wire_op(effect)?);
-        }
-        Ok(out)
-    }
-
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn merge_group_begin(
         &self,
         request: MergeGroupRequest,
     ) -> Result<MergeGroupDraft, StorageError> {
         self.validate_merge_group_request(&request)?;
-        let _guard = lock(&self.operation_lock);
-        self.merge_group_begin_unlocked(request)
+        let txn = self.lock();
+        txn.merge_group_begin(request)
     }
 
     #[cfg(any(test, feature = "testkit"))]
@@ -323,109 +101,6 @@ impl EmbeddedStore {
     }
 
     #[cfg(any(test, feature = "testkit"))]
-    pub(super) fn merge_group_begin_unlocked(
-        &self,
-        request: MergeGroupRequest,
-    ) -> Result<MergeGroupDraft, StorageError> {
-        let field = MergeAuthorField {
-            table: request.table,
-            row_id: request.row_id,
-            field: request.field,
-            kind: request.kind,
-        };
-        let publication = MergeGroupPublication {
-            effect_id: request.effect_id,
-            actor_id: request.actor_id,
-            created_time: request.created_time,
-        };
-        let mut draft = self.merge_field_author_open_unlocked(field)?;
-        let authority = draft.authority.as_mut().ok_or_else(|| {
-            StorageError::Unsatisfiable("merge draft capsule has no store authority".to_owned())
-        })?;
-        authority.publication = Some(publication);
-        Ok(draft)
-    }
-
-    pub(super) fn merge_field_author_open_unlocked(
-        &self,
-        field: MergeAuthorField,
-    ) -> Result<MergeGroupDraft, StorageError> {
-        let reservation = self.merge_writer_reserve_field_unlocked(
-            &field.table,
-            &field.row_id,
-            &field.field,
-            field.kind,
-        )?;
-        self.merge_field_author_open_reserved_unlocked(field, &reservation, true)
-    }
-
-    pub(super) fn merge_field_author_open_reserved_unlocked(
-        &self,
-        field: MergeAuthorField,
-        reservation: &MergeWriterReservation,
-        retain_capsule: bool,
-    ) -> Result<MergeGroupDraft, StorageError> {
-        let manifest = self
-            .merge_manifest_read_unlocked(&field.table, &field.row_id, &field.field)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("merge group reservation has no manifest".to_owned())
-            })?;
-        require_held(&manifest)?;
-        if manifest.epoch != reservation.epoch {
-            return Err(StorageError::Unsatisfiable(
-                "merge writer reservation epoch changed before authoring".to_owned(),
-            ));
-        }
-        let reservation_epoch = u64::try_from(reservation.epoch).map_err(|_| {
-            StorageError::Unsatisfiable("CRDT manifest epoch is invalid".to_owned())
-        })?;
-        // The execution path reads the cached field in place: a capsule needs the field rendered
-        // whole, an execution only what the plan touches, container by container.
-        let (view, epoch, (context_root, context)) =
-            self.merge_field_current_read_unlocked(&manifest, |doc| {
-                let view = if retain_capsule {
-                    merge::GroupAuthorView::from_observation(
-                        merge_root_kind(field.kind),
-                        &doc.author_observation(field.kind)?,
-                    )
-                    .map_err(StorageError::from)?
-                } else {
-                    merge::GroupAuthorView::from_source(
-                        merge_root_kind(field.kind),
-                        doc.author_source(),
-                    )
-                };
-                let epoch = doc.authoring_epoch(reservation_epoch)?;
-                Ok((view, epoch, doc.author_context(field.kind, epoch)?))
-            })?;
-        let actor = crate::field::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
-            StorageError::Unsatisfiable("CRDT writer reservation actor is invalid".to_owned())
-        })?;
-        let author = merge::GroupAuthor::new(
-            merge::GroupHeader {
-                actor,
-                counter: reservation.counter,
-                epoch,
-                context_root,
-                context,
-            },
-            view,
-        )
-        .map_err(StorageError::from)?;
-        Ok(MergeGroupDraft {
-            authority: Some(MergeDraftAuthority {
-                field,
-                #[cfg(any(test, feature = "testkit"))]
-                publication: None,
-                epoch: reservation.epoch,
-                store_instance: self.instance,
-                generation: self.driver.generation(),
-            }),
-            author,
-        })
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn merge_group_publish(
         &self,
         draft: MergeGroupDraft,
@@ -450,16 +125,16 @@ impl EmbeddedStore {
         let group_id = authored.group_id;
         #[cfg(any(test, feature = "testkit"))]
         let operation_ids = authored.operation_ids;
-        let _guard = lock(&self.operation_lock);
-        Self::merge_publish_fault_inject_unlocked();
-        let (manifest, doc, bytes) = self.transaction_unlocked(|| {
-            if store_instance != self.instance || generation != self.driver.generation() {
+        let txn = self.lock();
+        Txn::merge_publish_fault_inject();
+        let (manifest, doc, bytes) = txn.atomic(|| {
+            if store_instance != txn.instance || generation != txn.driver.generation() {
                 return Err(StorageError::Unsatisfiable(
                     "merge group draft belongs to another store generation".to_owned(),
                 ));
             }
-            let manifest = self
-                .merge_manifest_read_unlocked(&field.table, &field.row_id, &field.field)?
+            let manifest = txn
+                .merge_manifest_read(&field.table, &field.row_id, &field.field)?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable(
                         "merge group publication has no manifest".to_owned(),
@@ -471,10 +146,10 @@ impl EmbeddedStore {
                 ));
             }
             let cache_key = merge_hydrated_field_key(&manifest);
-            let (mut doc, prior_bytes) = lock(&self.hydrated_field_cache)
+            let (mut doc, prior_bytes) = lock(&txn.hydrated_field_cache)
                 .get_mut_with_bytes(&cache_key)
                 .map_or_else(
-                    || self.merge_repository_hydrate_unlocked(&manifest),
+                    || txn.merge_repository_hydrate(&manifest),
                     |(cached, bytes)| Ok((cached.fork(), bytes)),
                 )?;
             let before = doc.fork();
@@ -494,11 +169,11 @@ impl EmbeddedStore {
                 append_cursor: None,
                 created_time: publication.created_time,
             };
-            self.merge_effect_append_unlocked(&effect)?;
+            txn.merge_effect_append(&effect)?;
             let mut next_manifest = manifest;
             next_manifest.advance()?;
             next_manifest.frontier = doc.frontier();
-            self.merge_manifest_write_unlocked(&next_manifest)?;
+            txn.merge_manifest_write(&next_manifest)?;
             let change = crate::field::MergeChangeVersion::derive(
                 &before,
                 &doc,
@@ -507,7 +182,7 @@ impl EmbeddedStore {
                 next_manifest.version,
                 crate::field::update_change_origin(&frame, merge::change::OriginSource::Authoring)?,
             )?;
-            self.merge_change_version_write_unlocked(
+            txn.merge_change_version_write(
                 &field.table,
                 &field.row_id,
                 &field.field,
@@ -516,7 +191,7 @@ impl EmbeddedStore {
             )?;
             Ok((next_manifest, doc, prior_bytes.saturating_add(frame.len())))
         })?;
-        lock(&self.hydrated_field_cache).insert(merge_hydrated_field_key(&manifest), doc, bytes);
+        lock(&txn.hydrated_field_cache).insert(merge_hydrated_field_key(&manifest), doc, bytes);
         Ok(MergePublishedGroup {
             group_id,
             #[cfg(any(test, feature = "testkit"))]
@@ -529,11 +204,10 @@ impl EmbeddedStore {
         request: crate::field::MergeFieldAuthorRequest,
     ) -> Result<crate::field::MergeFieldDraft, StorageError> {
         let field = self.merge_author_field(request)?;
-        let _guard = lock(&self.operation_lock);
-        let scope = self.transaction_unlocked(|| {
-            self.merge_lineage_ensure_unlocked(&field.table, &field.row_id, &field.field)
-        })?;
-        let inner = self.merge_field_author_open_unlocked(field)?;
+        let txn = self.lock();
+        let scope =
+            txn.atomic(|| txn.merge_lineage_ensure(&field.table, &field.row_id, &field.field))?;
+        let inner = txn.merge_field_author_open(field)?;
         if i64::try_from(scope.epoch).ok()
             != inner.authority.as_ref().map(|authority| authority.epoch)
         {
@@ -550,18 +224,16 @@ impl EmbeddedStore {
         plan: crate::field::MergeAuthorPlan,
     ) -> Result<crate::field::MergeAuthorExecution, StorageError> {
         let field = self.merge_author_field(request)?;
-        let _guard = lock(&self.operation_lock);
-        let (result, encoded) = self.transaction_unlocked(|| {
-            let scope =
-                self.merge_lineage_ensure_unlocked(&field.table, &field.row_id, &field.field)?;
-            let reservation = self.merge_writer_reserve_field_in_transaction_unlocked(
+        let txn = self.lock();
+        let (result, encoded) = txn.atomic(|| {
+            let scope = txn.merge_lineage_ensure(&field.table, &field.row_id, &field.field)?;
+            let reservation = txn.merge_writer_reserve_field_in_transaction(
                 &field.table,
                 &field.row_id,
                 &field.field,
                 field.kind,
             )?;
-            let inner =
-                self.merge_field_author_open_reserved_unlocked(field, &reservation, false)?;
+            let inner = txn.merge_field_author_open_reserved(field, &reservation, false)?;
             if i64::try_from(scope.epoch).ok()
                 != inner.authority.as_ref().map(|authority| authority.epoch)
             {
@@ -584,13 +256,13 @@ impl EmbeddedStore {
             } = authority.ok_or_else(|| {
                 StorageError::Unsatisfiable("merge draft capsule has no store authority".to_owned())
             })?;
-            if store_instance != self.instance || generation != self.driver.generation() {
+            if store_instance != txn.instance || generation != txn.driver.generation() {
                 return Err(StorageError::Unsatisfiable(
                     "merge group draft belongs to another store generation".to_owned(),
                 ));
             }
-            let manifest = self
-                .merge_manifest_read_unlocked(&field.table, &field.row_id, &field.field)?
+            let manifest = txn
+                .merge_manifest_read(&field.table, &field.row_id, &field.field)?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable("merge group encoding has no manifest".to_owned())
                 })?;
@@ -656,14 +328,14 @@ impl EmbeddedStore {
             StorageError::Unsatisfiable("merge draft capsule has no store authority".to_owned())
         })?;
         let authored = author.finish().map_err(StorageError::from)?;
-        let _guard = lock(&self.operation_lock);
-        if store_instance != self.instance || generation != self.driver.generation() {
+        let txn = self.lock();
+        if store_instance != txn.instance || generation != txn.driver.generation() {
             return Err(StorageError::Unsatisfiable(
                 "merge group draft belongs to another store generation".to_owned(),
             ));
         }
-        let manifest = self
-            .merge_manifest_read_unlocked(&field.table, &field.row_id, &field.field)?
+        let manifest = txn
+            .merge_manifest_read(&field.table, &field.row_id, &field.field)?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable("merge group encoding has no manifest".to_owned())
             })?;
@@ -712,14 +384,14 @@ impl EmbeddedStore {
             ));
         }
         let authored = author.validate_frame(&frame).map_err(StorageError::from)?;
-        let _guard = lock(&self.operation_lock);
-        if store_instance != self.instance || generation != self.driver.generation() {
+        let txn = self.lock();
+        if store_instance != txn.instance || generation != txn.driver.generation() {
             return Err(StorageError::Unsatisfiable(
                 "merge group draft belongs to another store generation".to_owned(),
             ));
         }
-        let manifest = self
-            .merge_manifest_read_unlocked(&field.table, &field.row_id, &field.field)?
+        let manifest = txn
+            .merge_manifest_read(&field.table, &field.row_id, &field.field)?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable("merge group validation has no manifest".to_owned())
             })?;
@@ -739,19 +411,367 @@ impl EmbeddedStore {
         request: &crate::types::MergeRepositoryIntent,
     ) -> Result<Option<crate::types::MergeEffectRecord>, StorageError> {
         validate_merge_repository_intent(request)?;
-        let _guard = lock(&self.operation_lock);
+        let txn = self.lock();
         let reservation = merge_intent_needs_writer(&request.intent)
-            .then(|| self.merge_writer_reserve_unlocked(request))
+            .then(|| txn.merge_writer_reserve(request))
             .transpose()?;
-        Self::merge_publish_fault_inject_unlocked();
-        let (effect, manifest, doc, bytes) = self.transaction_unlocked(|| {
-            self.merge_repository_intent_apply_unlocked(request, reservation.as_ref())
-        })?;
-        lock(&self.hydrated_field_cache).insert(merge_hydrated_field_key(&manifest), doc, bytes);
+        Txn::merge_publish_fault_inject();
+        let (effect, manifest, doc, bytes) =
+            txn.atomic(|| txn.merge_repository_intent_apply(request, reservation.as_ref()))?;
+        lock(&txn.hydrated_field_cache).insert(merge_hydrated_field_key(&manifest), doc, bytes);
         Ok(effect)
     }
+}
 
-    pub(super) fn merge_repository_intent_apply_unlocked(
+/// The field before `request` applies, as its change is derived: what an update known ahead
+/// will read of it, or the whole engine when the intent authors its update on the way in.
+fn change_before(
+    doc: &MergeField,
+    request: &crate::types::MergeRepositoryIntent,
+) -> Result<crate::field::ChangeBefore, StorageError> {
+    match &request.intent {
+        crate::types::MergeRepositoryIntentKind::Operation(
+            crate::types::MergeOperation::FieldMerge { update },
+        ) => Ok(crate::field::ChangeBefore::Kept(
+            doc.change_baseline(request.kind, update)?,
+        )),
+        _ => Ok(crate::field::ChangeBefore::Whole(Box::new(
+            doc.engine_snapshot(request.kind)?,
+        ))),
+    }
+}
+
+/// A group is authored against the field's history; a replica that has only a disclosed
+/// manifest would author against the empty field and stand its group on a lineage it has never
+/// seen.
+fn require_held(manifest: &crate::types::MergeFieldManifest) -> Result<(), StorageError> {
+    if manifest.held {
+        return Ok(());
+    }
+    Err(StorageError::Unsatisfiable(
+        "CRDT field history is not held by this replica yet".to_owned(),
+    ))
+}
+
+impl Txn<'_> {
+    pub(super) fn pre_capture_merge_seeds(
+        &self,
+        batch: &WriteBatch,
+    ) -> Result<FxHashMap<(String, String, String), serde_json::Value>, StorageError> {
+        let mut seeds = FxHashMap::default();
+        for op in &batch.merge_ops {
+            let key = (
+                op.row.table.clone(),
+                op.row.document_id.clone(),
+                op.field.clone(),
+            );
+            if seeds.contains_key(&key) {
+                continue;
+            }
+            if self
+                .merge_manifest_read(&op.row.table, &op.row.document_id, &op.field)?
+                .is_some()
+            {
+                continue;
+            }
+            if let Some(seed) = &op.seed {
+                seeds.insert(key, seed.clone());
+                continue;
+            }
+            if let Some(value) =
+                self.read_plain_field_value(&op.row.table, &op.row.document_id, &op.field)?
+            {
+                seeds.insert(key, value);
+                continue;
+            }
+            if let Some(write) = batch
+                .doc_writes
+                .iter()
+                .find(|write| write.table == op.row.table && write.id == op.row.document_id)
+            {
+                let row =
+                    serde_json::from_str::<serde_json::Value>(&write.data).map_err(|error| {
+                        StorageError::Decode {
+                            expected: "merge seed document JSON",
+                            index: 0,
+                            got: error.to_string(),
+                        }
+                    })?;
+                if let Some(value) = read_json_path(&row, &op.field) {
+                    seeds.insert(key, value.clone());
+                }
+            }
+        }
+        Ok(seeds)
+    }
+
+    pub(super) fn initial_merge_values(
+        &self,
+        batch: &WriteBatch,
+    ) -> Result<Vec<InitialMergeValue>, StorageError> {
+        let mut values = Vec::new();
+        for write in &batch.doc_writes {
+            if !is_fresh_id(&batch.fresh_ids, &write.table, &write.id) {
+                continue;
+            }
+            let row = serde_json::from_str::<serde_json::Value>(&write.data).map_err(|error| {
+                StorageError::Decode {
+                    expected: "fresh document JSON",
+                    index: 0,
+                    got: error.to_string(),
+                }
+            })?;
+            for field in &self.def(&write.table)?.merge_fields {
+                if batch.merge_ops.iter().any(|op| {
+                    op.row.table == write.table
+                        && op.row.document_id == write.id
+                        && op.field == field.field
+                }) {
+                    continue;
+                }
+                let Some(value) = read_json_path(&row, &field.field) else {
+                    continue;
+                };
+                values.push(InitialMergeValue {
+                    table: write.table.clone(),
+                    row_id: write.id.clone(),
+                    field: field.field.clone(),
+                    kind: field.kind,
+                    value: value.clone(),
+                });
+            }
+        }
+        Ok(values)
+    }
+
+    pub(super) fn capture_initial_merge_wire_ops(
+        &self,
+        values: &[InitialMergeValue],
+        commit_seq: i64,
+    ) -> Result<Vec<crate::types::MergeWireOp>, StorageError> {
+        let mut out = Vec::with_capacity(values.len());
+        for (ordinal, value) in values.iter().enumerate() {
+            let intent = crate::types::MergeRepositoryIntentKind::Initializer {
+                value: value.value.clone(),
+            };
+            let effect = self
+                .merge_repository_intent_apply(
+                    &crate::types::MergeRepositoryIntent {
+                        effect_id: merge_effect_id_for_intent(
+                            commit_seq,
+                            ordinal,
+                            &value.table,
+                            &value.row_id,
+                            &value.field,
+                            &intent,
+                        )?,
+                        actor_id: crate::field::SEED_ACTOR_ID.to_owned(),
+                        table: value.table.clone(),
+                        row_id: value.row_id.clone(),
+                        field: value.field.clone(),
+                        kind: value.kind,
+                        intent,
+                        created_time: commit_seq,
+                    },
+                    None,
+                )?
+                .0;
+            if let Some(effect) = effect {
+                out.push(merge_wire_op(effect)?);
+            }
+        }
+        Ok(out)
+    }
+
+    pub(super) fn read_plain_field_value(
+        &self,
+        table: &str,
+        id: &str,
+        field: &str,
+    ) -> Result<Option<serde_json::Value>, StorageError> {
+        let Some(row_json) = self.doc_read(table, id)? else {
+            return Ok(None);
+        };
+        let value = parse_json_row(&row_json)?;
+        Ok(read_json_path(&value, field).cloned())
+    }
+
+    pub(super) fn merge_kind(
+        &self,
+        table: &str,
+        field: &str,
+    ) -> Result<Option<crate::types::MergeFieldKind>, StorageError> {
+        Ok(self
+            .def(table)?
+            .merge_fields
+            .iter()
+            .find(|declared| declared.field == field)
+            .map(|declared| declared.kind))
+    }
+
+    pub(super) fn capture_merge_wire_ops(
+        &self,
+        batch: &WriteBatch,
+        replica_id: [u8; 16],
+        commit_seq: i64,
+        seeds: &FxHashMap<(String, String, String), serde_json::Value>,
+        ordinal_offset: usize,
+    ) -> Result<Vec<crate::types::MergeWireOp>, StorageError> {
+        let mut out = Vec::with_capacity(batch.merge_ops.len());
+        let mut consumed_seeds = FxHashSet::default();
+        for (ordinal, op) in batch.merge_ops.iter().enumerate() {
+            let table = &op.row.table;
+            let id = &op.row.document_id;
+            let Some(kind) = self.merge_kind(table, &op.field)? else {
+                return Err(StorageError::Unsatisfiable(format!(
+                    "merge op targets undeclared field {table}.{}",
+                    op.field
+                )));
+            };
+            let key = (table.clone(), id.clone(), op.field.clone());
+            let seed = (kind != crate::types::MergeFieldKind::Doc && consumed_seeds.insert(key))
+                .then(|| seeds.get(&(table.clone(), id.clone(), op.field.clone())))
+                .flatten();
+            let intent = seed.map_or_else(
+                || crate::types::MergeRepositoryIntentKind::Operation(op.operation.clone()),
+                |seed| crate::types::MergeRepositoryIntentKind::SeededOperation {
+                    operation: op.operation.clone(),
+                    seed: seed.clone(),
+                },
+            );
+            let (effect, manifest, doc, bytes) = self.merge_repository_intent_apply(
+                &crate::types::MergeRepositoryIntent {
+                    effect_id: merge_effect_id_for_intent(
+                        commit_seq,
+                        ordinal_offset + ordinal,
+                        table,
+                        id,
+                        &op.field,
+                        &intent,
+                    )?,
+                    actor_id: hex(&replica_id),
+                    table: table.clone(),
+                    row_id: id.clone(),
+                    field: op.field.clone(),
+                    kind,
+                    intent,
+                    created_time: commit_seq,
+                },
+                None,
+            )?;
+            // The apply took the field out of the cache to extend it; hand it back at the version
+            // it now holds, or the next read, page, or settlement hydrates the whole history.
+            self.hydrated_field_stage(&manifest, doc, bytes);
+            let effect = effect.ok_or_else(|| {
+                StorageError::Unsatisfiable(
+                    "merge repository intent produced an empty update".to_owned(),
+                )
+            })?;
+            out.push(merge_wire_op(effect)?);
+        }
+        Ok(out)
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(super) fn merge_group_begin(
+        &self,
+        request: MergeGroupRequest,
+    ) -> Result<MergeGroupDraft, StorageError> {
+        let field = MergeAuthorField {
+            table: request.table,
+            row_id: request.row_id,
+            field: request.field,
+            kind: request.kind,
+        };
+        let publication = MergeGroupPublication {
+            effect_id: request.effect_id,
+            actor_id: request.actor_id,
+            created_time: request.created_time,
+        };
+        let mut draft = self.merge_field_author_open(field)?;
+        let authority = draft.authority.as_mut().ok_or_else(|| {
+            StorageError::Unsatisfiable("merge draft capsule has no store authority".to_owned())
+        })?;
+        authority.publication = Some(publication);
+        Ok(draft)
+    }
+
+    pub(super) fn merge_field_author_open(
+        &self,
+        field: MergeAuthorField,
+    ) -> Result<MergeGroupDraft, StorageError> {
+        let reservation =
+            self.merge_writer_reserve_field(&field.table, &field.row_id, &field.field, field.kind)?;
+        self.merge_field_author_open_reserved(field, &reservation, true)
+    }
+
+    pub(super) fn merge_field_author_open_reserved(
+        &self,
+        field: MergeAuthorField,
+        reservation: &MergeWriterReservation,
+        retain_capsule: bool,
+    ) -> Result<MergeGroupDraft, StorageError> {
+        let manifest = self
+            .merge_manifest_read(&field.table, &field.row_id, &field.field)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("merge group reservation has no manifest".to_owned())
+            })?;
+        require_held(&manifest)?;
+        if manifest.epoch != reservation.epoch {
+            return Err(StorageError::Unsatisfiable(
+                "merge writer reservation epoch changed before authoring".to_owned(),
+            ));
+        }
+        let reservation_epoch = u64::try_from(reservation.epoch).map_err(|_| {
+            StorageError::Unsatisfiable("CRDT manifest epoch is invalid".to_owned())
+        })?;
+        // The execution path reads the cached field in place: a capsule needs the field rendered
+        // whole, an execution only what the plan touches, container by container.
+        let (view, epoch, (context_root, context)) =
+            self.merge_field_current_read(&manifest, |doc| {
+                let view = if retain_capsule {
+                    merge::GroupAuthorView::from_observation(
+                        merge_root_kind(field.kind),
+                        &doc.author_observation(field.kind)?,
+                    )
+                    .map_err(StorageError::from)?
+                } else {
+                    merge::GroupAuthorView::from_source(
+                        merge_root_kind(field.kind),
+                        doc.author_source(),
+                    )
+                };
+                let epoch = doc.authoring_epoch(reservation_epoch)?;
+                Ok((view, epoch, doc.author_context(field.kind, epoch)?))
+            })?;
+        let actor = crate::field::actor_id_bytes(&reservation.actor_id).ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT writer reservation actor is invalid".to_owned())
+        })?;
+        let author = merge::GroupAuthor::new(
+            merge::GroupHeader {
+                actor,
+                counter: reservation.counter,
+                epoch,
+                context_root,
+                context,
+            },
+            view,
+        )
+        .map_err(StorageError::from)?;
+        Ok(MergeGroupDraft {
+            authority: Some(MergeDraftAuthority {
+                field,
+                #[cfg(any(test, feature = "testkit"))]
+                publication: None,
+                epoch: reservation.epoch,
+                store_instance: self.instance,
+                generation: self.driver.generation(),
+            }),
+            author,
+        })
+    }
+
+    pub(super) fn merge_repository_intent_apply(
         &self,
         request: &crate::types::MergeRepositoryIntent,
         reservation: Option<&MergeWriterReservation>,
@@ -765,22 +785,19 @@ impl EmbeddedStore {
         StorageError,
     > {
         validate_merge_repository_intent(request)?;
-        let manifest = self.ensure_merge_manifest_unlocked(request)?;
+        let manifest = self.ensure_merge_manifest(request)?;
         require_held(&manifest)?;
         if reservation.is_some_and(|reservation| reservation.epoch != manifest.epoch) {
             return Err(StorageError::Unsatisfiable(
                 "merge writer reservation epoch changed before publication".to_owned(),
             ));
         }
-        let change_baseline_active = self.merge_change_baseline_active_unlocked(
-            &request.table,
-            &request.row_id,
-            &request.field,
-        )?;
+        let change_baseline_active =
+            self.merge_change_baseline_active(&request.table, &request.row_id, &request.field)?;
         let cache_key = merge_hydrated_field_key(&manifest);
         let (doc, prior_bytes) = lock(&self.hydrated_field_cache)
             .remove(&cache_key)
-            .map_or_else(|| self.merge_repository_hydrate_unlocked(&manifest), Ok)?;
+            .map_or_else(|| self.merge_repository_hydrate(&manifest), Ok)?;
         let before = change_baseline_active
             .then(|| change_before(&doc, request))
             .transpose()?;
@@ -826,11 +843,11 @@ impl EmbeddedStore {
             append_cursor: None,
             created_time: request.created_time,
         };
-        self.merge_effect_append_unlocked(&effect)?;
+        self.merge_effect_append(&effect)?;
         let mut next_manifest = manifest;
         next_manifest.advance()?;
         next_manifest.frontier = doc.frontier();
-        self.merge_manifest_write_unlocked(&next_manifest)?;
+        self.merge_manifest_write(&next_manifest)?;
         let change = before.map_or_else(
             || {
                 crate::field::MergeChangeVersion::deferred(
@@ -853,7 +870,7 @@ impl EmbeddedStore {
                 )
             },
         )?;
-        self.merge_change_version_write_unlocked(
+        self.merge_change_version_write(
             &request.table,
             &request.row_id,
             &request.field,
@@ -863,34 +880,4 @@ impl EmbeddedStore {
         let bytes = prior_bytes.saturating_add(effect.payload.len());
         Ok((Some(effect), next_manifest, doc, bytes))
     }
-}
-
-/// The field before `request` applies, as its change is derived: what an update known ahead
-/// will read of it, or the whole engine when the intent authors its update on the way in.
-fn change_before(
-    doc: &MergeField,
-    request: &crate::types::MergeRepositoryIntent,
-) -> Result<crate::field::ChangeBefore, StorageError> {
-    match &request.intent {
-        crate::types::MergeRepositoryIntentKind::Operation(
-            crate::types::MergeOperation::FieldMerge { update },
-        ) => Ok(crate::field::ChangeBefore::Kept(
-            doc.change_baseline(request.kind, update)?,
-        )),
-        _ => Ok(crate::field::ChangeBefore::Whole(Box::new(
-            doc.engine_snapshot(request.kind)?,
-        ))),
-    }
-}
-
-/// A group is authored against the field's history; a replica that has only a disclosed
-/// manifest would author against the empty field and stand its group on a lineage it has never
-/// seen.
-fn require_held(manifest: &crate::types::MergeFieldManifest) -> Result<(), StorageError> {
-    if manifest.held {
-        return Ok(());
-    }
-    Err(StorageError::Unsatisfiable(
-        "CRDT field history is not held by this replica yet".to_owned(),
-    ))
 }

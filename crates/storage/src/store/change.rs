@@ -1,7 +1,7 @@
 use sha2::{Digest, Sha256};
 use turso_core::Value;
 
-use super::{blob_at, int_at, lock, text_at, text_value, EmbeddedStore};
+use super::{blob_at, int_at, lock, text_at, text_value, Txn};
 use crate::error::StorageError;
 use crate::field::{
     MergeChangePage, MergeChangeVersion, CHANGE_PAGE_ITEM_LIMIT, CHANGE_RETAINED_BYTE_LIMIT,
@@ -46,602 +46,6 @@ fn stored_version(version: u64) -> Result<i64, StorageError> {
     i64::try_from(version).map_err(|_| {
         StorageError::Unsatisfiable("merge change cursor version exceeds storage".to_owned())
     })
-}
-
-impl EmbeddedStore {
-    pub(super) fn merge_tokenized_change_page_read_unlocked(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-        limit: usize,
-        cursor: Option<&str>,
-    ) -> Result<crate::MergeTokenizedChangePage, StorageError> {
-        let scope = self
-            .merge_lineage_scope_unlocked(table, row_id, field)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("merge change list has no durable lineage".to_owned())
-            })?;
-        for bounded_limit in (1..=limit).rev() {
-            let raw =
-                self.merge_change_page_read_unlocked(table, row_id, field, bounded_limit, cursor)?;
-            let page = native_change_page(scope, raw)?;
-            let bytes = tokenized_change_page_bytes(&page)?;
-            if bytes <= CHANGE_VERSION_BYTE_LIMIT {
-                return Ok(page);
-            }
-        }
-        Err(StorageError::Unsatisfiable(
-            "one tokenized merge change item exceeds the page byte bound".to_owned(),
-        ))
-    }
-
-    /// The continuation cursor a reader holds once it has seen everything the field holds now:
-    /// the next version's first item. A reader that wants only what changes from here on starts
-    /// with it instead of paging the baseline the journal would otherwise open with.
-    pub(super) fn merge_change_cursor_read_unlocked(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-    ) -> Result<String, StorageError> {
-        let manifest = self
-            .merge_manifest_read_unlocked(table, row_id, field)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("CRDT change cursor has no field manifest".to_owned())
-            })?;
-        let scope = self
-            .merge_lineage_scope_unlocked(table, row_id, field)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("CRDT change list has no durable lineage".to_owned())
-            })?;
-        if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
-            return Err(StorageError::Unsatisfiable(
-                "CRDT change lineage epoch does not match its manifest".to_owned(),
-            ));
-        }
-        let lineage = merge::bytes::hex(&scope.lineage_key);
-        let identity_hash = Sha256::digest(self.identity_key.read().as_bytes());
-        let mut replica_id = [0; 16];
-        replica_id.copy_from_slice(&identity_hash[..16]);
-        let cursor_key = self.merge_materialized_cursor_key_unlocked()?;
-        let next_version = manifest.version.checked_add(1).ok_or_else(|| {
-            StorageError::Unsatisfiable("CRDT change version overflow".to_owned())
-        })?;
-        merge::change::encode_change_cursor(
-            merge::change::ChangeCursorScope {
-                lineage: &lineage,
-                replica_id,
-                cursor_key,
-            },
-            &merge::change::ChangeCursor {
-                version: u64::try_from(next_version).map_err(|_| {
-                    StorageError::Unsatisfiable("CRDT change version is invalid".to_owned())
-                })?,
-                phase: merge::change::ChangeCursorPhase::Steady { ordinal: 0 },
-            },
-        )
-        .map_err(StorageError::Unsatisfiable)
-    }
-
-    pub(super) fn merge_change_page_read_unlocked(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-        limit: usize,
-        cursor: Option<&str>,
-    ) -> Result<MergeChangePage, StorageError> {
-        if limit == 0 || limit > CHANGE_PAGE_ITEM_LIMIT {
-            return Err(StorageError::Unsatisfiable(format!(
-                "merge change page size {limit} outside 1..={CHANGE_PAGE_ITEM_LIMIT}"
-            )));
-        }
-        let Some(manifest) = self.merge_manifest_read_unlocked(table, row_id, field)? else {
-            return Ok(empty_change_page());
-        };
-        let scope = self
-            .merge_lineage_scope_unlocked(table, row_id, field)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("merge change list has no durable lineage".to_owned())
-            })?;
-        if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
-            return Err(StorageError::Unsatisfiable(
-                "merge change lineage epoch does not match its manifest".to_owned(),
-            ));
-        }
-        let lineage = merge::bytes::hex(&scope.lineage_key);
-        let identity_hash = Sha256::digest(self.identity_key.read().as_bytes());
-        let mut replica_id = [0; 16];
-        replica_id.copy_from_slice(&identity_hash[..16]);
-        let cursor_key = self.merge_materialized_cursor_key_unlocked()?;
-        let cursor_scope = merge::change::ChangeCursorScope {
-            lineage: &lineage,
-            replica_id,
-            cursor_key,
-        };
-        let cursor = cursor
-            .map(|value| merge::change::decode_change_cursor(cursor_scope, value))
-            .transpose()
-            .map_err(StorageError::Unsatisfiable)?;
-        let source = ChangeSource {
-            table,
-            row_id,
-            field,
-            manifest: &manifest,
-            cursor_scope,
-        };
-        match cursor {
-            None => self.merge_change_baseline_page_unlocked(&source, manifest.version, 0, limit),
-            Some(merge::change::ChangeCursor {
-                version,
-                phase: merge::change::ChangeCursorPhase::Baseline { materialized_key },
-            }) => self.merge_change_baseline_page_unlocked(
-                &source,
-                stored_version(version)?,
-                baseline_offset(&materialized_key)?,
-                limit,
-            ),
-            Some(merge::change::ChangeCursor {
-                version,
-                phase: merge::change::ChangeCursorPhase::Steady { ordinal },
-            }) => self.merge_change_steady_page_unlocked(
-                &source,
-                stored_version(version)?,
-                usize::from(ordinal),
-                limit,
-            ),
-        }
-    }
-
-    fn merge_change_baseline_page_unlocked(
-        &self,
-        source: &ChangeSource<'_>,
-        high_water: i64,
-        offset: usize,
-        limit: usize,
-    ) -> Result<MergeChangePage, StorageError> {
-        let ChangeSource {
-            table,
-            row_id,
-            field,
-            manifest,
-            cursor_scope,
-        } = *source;
-        if high_water <= 0 || high_water > manifest.version {
-            return Err(StorageError::Unsatisfiable(
-                "merge change baseline cursor is outside the current field".to_owned(),
-            ));
-        }
-        let baseline =
-            self.merge_change_baseline_items_unlocked(table, row_id, field, manifest, high_water)?;
-        if offset > baseline.len() {
-            return Err(StorageError::Unsatisfiable(
-                "merge change baseline cursor offset is invalid".to_owned(),
-            ));
-        }
-        let (page, next) = take_change_items(&baseline, offset, limit)?;
-        if next < baseline.len() {
-            return change_page_with_cursor(
-                page,
-                cursor_scope,
-                &merge::change::ChangeCursor {
-                    version: u64::try_from(high_water).map_err(|_| {
-                        StorageError::Unsatisfiable("merge change version is invalid".to_owned())
-                    })?,
-                    phase: merge::change::ChangeCursorPhase::Baseline {
-                        materialized_key: baseline_key(next)?,
-                    },
-                },
-            );
-        }
-        let next_version = high_water.checked_add(1).ok_or_else(|| {
-            StorageError::Unsatisfiable("merge change version overflow".to_owned())
-        })?;
-        self.merge_change_steady_page_unlocked(
-            source,
-            next_version,
-            0,
-            limit.saturating_sub(page.len()),
-        )
-        .map(|steady| MergeChangePage {
-            page: page.into_iter().chain(steady.page).collect(),
-            is_done: steady.is_done,
-            continue_cursor: steady.continue_cursor,
-        })
-    }
-
-    fn merge_change_steady_page_unlocked(
-        &self,
-        source: &ChangeSource<'_>,
-        version: i64,
-        ordinal: usize,
-        limit: usize,
-    ) -> Result<MergeChangePage, StorageError> {
-        let ChangeSource {
-            table,
-            row_id,
-            field,
-            manifest,
-            cursor_scope,
-        } = *source;
-        if limit == 0 {
-            return change_page_with_cursor(
-                Vec::new(),
-                cursor_scope,
-                &steady_cursor(version, ordinal)?,
-            );
-        }
-        let rows = self.merge_change_versions_read_unlocked(
-            table,
-            row_id,
-            field,
-            version,
-            CHANGE_RETAINED_VERSION_LIMIT,
-        )?;
-        let mut page = Vec::new();
-        let mut selected = false;
-        for row in rows {
-            if row.version < version || row.epoch != manifest.epoch || row.kind != manifest.kind {
-                continue;
-            }
-            let items = stored_change_items(&row)?;
-            let start = if row.version == version { ordinal } else { 0 };
-            if start > items.len() {
-                return Err(StorageError::Unsatisfiable(
-                    "merge change cursor ordinal is outside its version".to_owned(),
-                ));
-            }
-            selected = true;
-            let (taken, next) = take_change_items(&items, start, limit.saturating_sub(page.len()))?;
-            page.extend(taken);
-            if next < items.len() {
-                return change_page_with_cursor(
-                    page,
-                    cursor_scope,
-                    &steady_cursor(row.version, next)?,
-                );
-            }
-            if page.len() == limit {
-                let next_version = row.version.checked_add(1).ok_or_else(|| {
-                    StorageError::Unsatisfiable("merge change version overflow".to_owned())
-                })?;
-                return change_page_with_cursor(
-                    page,
-                    cursor_scope,
-                    &steady_cursor(next_version, 0)?,
-                );
-            }
-        }
-        if !selected && ordinal != 0 {
-            return Err(StorageError::Unsatisfiable(
-                "merge change cursor version is no longer retained".to_owned(),
-            ));
-        }
-        // Drained, and the cursor says where the next version will land: a reader that keeps it
-        // resumes here when the field moves, instead of starting over from a baseline.
-        let next_version = manifest
-            .version
-            .checked_add(1)
-            .ok_or_else(|| StorageError::Unsatisfiable("CRDT change version overflow".to_owned()))?
-            .max(version);
-        Ok(MergeChangePage {
-            page,
-            is_done: true,
-            continue_cursor: merge::change::encode_change_cursor(
-                cursor_scope,
-                &merge::change::ChangeCursor {
-                    version: u64::try_from(next_version).map_err(|_| {
-                        StorageError::Unsatisfiable("CRDT change version is invalid".to_owned())
-                    })?,
-                    phase: merge::change::ChangeCursorPhase::Steady { ordinal: 0 },
-                },
-            )
-            .map_err(StorageError::Unsatisfiable)?,
-        })
-    }
-
-    fn merge_change_baseline_items_unlocked(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-        manifest: &crate::types::MergeFieldManifest,
-        version: i64,
-    ) -> Result<std::sync::Arc<Vec<merge::change::ChangeItem>>, StorageError> {
-        let key = super::ChangeBaselineKey {
-            table: table.to_owned(),
-            row_id: row_id.to_owned(),
-            field: field.to_owned(),
-            kind: manifest.kind,
-            epoch: manifest.epoch,
-            version,
-        };
-        if let Some((_, items)) = lock(&self.change_baseline_cache)
-            .as_ref()
-            .filter(|(cached, _)| *cached == key)
-        {
-            return Ok(std::sync::Arc::clone(items));
-        }
-        let items = std::sync::Arc::new(
-            self.merge_change_baseline_derive_unlocked(table, row_id, field, manifest, version)?,
-        );
-        *lock(&self.change_baseline_cache) = Some((key, std::sync::Arc::clone(&items)));
-        Ok(items)
-    }
-
-    fn merge_change_baseline_derive_unlocked(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-        manifest: &crate::types::MergeFieldManifest,
-        version: i64,
-    ) -> Result<Vec<merge::change::ChangeItem>, StorageError> {
-        let rows = self.merge_change_versions_read_unlocked(table, row_id, field, version, 1)?;
-        let image = rows
-            .iter()
-            .find(|row| {
-                row.version == version && row.epoch == manifest.epoch && row.kind == manifest.kind
-            })
-            .and_then(|row| row.after_image.as_deref());
-        let after = if let Some(image) = image {
-            let mut after = crate::field::MergeField::default();
-            after.admit_checkpoint(image)?;
-            after
-        } else {
-            if version != manifest.version {
-                return Err(StorageError::Unsatisfiable(
-                    "merge change baseline cursor is no longer retained".to_owned(),
-                ));
-            }
-            let (after, _) = self.merge_repository_hydrate_unlocked(manifest)?;
-            self.driver.execute(
-                sql::merge_state::write_merge_change_after_image(),
-                vec![
-                    Value::Blob(after.checkpoint_bytes()),
-                    text_value(&self.identity_key),
-                    text_value(table),
-                    text_value(row_id),
-                    text_value(field),
-                    Value::from_i64(version),
-                ],
-            )?;
-            after
-        };
-        MergeChangeVersion::derive(
-            &crate::field::MergeField::default(),
-            &after,
-            manifest.kind,
-            manifest.epoch,
-            version,
-            merge::change::ChangeOrigin::Baseline(merge::change::BaselineOrigin {
-                tag: merge::change::BaselineTag::Baseline,
-            }),
-        )
-        .map(|change| change.items)
-    }
-
-    pub(super) fn merge_import_update_changes_unlocked(
-        &self,
-        target: MergeChangeField<'_>,
-        manifest: &mut crate::types::MergeFieldManifest,
-        materialized: &mut crate::field::MergeField,
-        pending: &std::collections::HashSet<String>,
-        update: &[u8],
-    ) -> Result<bool, StorageError> {
-        let mut admitted = false;
-        for frame in crate::field::update_frames(update)? {
-            // A group this replica already holds — its own, echoed back at its server cursor —
-            // changes nothing it materializes, so it moves no version and wakes no reader.
-            if materialized.holds(frame)? {
-                continue;
-            }
-            let before =
-                crate::field::ChangeBefore::Kept(materialized.change_baseline(target.kind, frame)?);
-            materialized.admit(frame)?;
-            manifest.advance()?;
-            manifest.accepted_frontier = materialized.frontier_without(pending);
-            manifest.frontier = materialized.frontier();
-            self.merge_manifest_write_unlocked(manifest)?;
-            let change = MergeChangeVersion::derive_delivery(
-                &before,
-                materialized,
-                frame,
-                target.kind,
-                target.epoch,
-                manifest.version,
-                crate::field::update_change_origin(frame, merge::change::OriginSource::Import)?,
-            )?;
-            if !change.items.is_empty() {
-                self.merge_change_version_write_unlocked(
-                    target.table,
-                    target.row_id,
-                    target.field,
-                    target.kind,
-                    &change,
-                )?;
-            }
-            admitted = true;
-        }
-        Ok(admitted)
-    }
-
-    pub(super) fn merge_change_version_write_unlocked(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-        kind: crate::types::MergeFieldKind,
-        change: &MergeChangeVersion,
-    ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::merge_state::write_merge_change_version(),
-            vec![
-                text_value(&self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
-                text_value(kind.as_wire()),
-                Value::from_i64(change.epoch),
-                Value::from_i64(change.version),
-                Value::Null,
-                Value::Blob(change.items_json.clone()),
-                Value::from_i64(i64::try_from(change.items.len()).map_err(|_| {
-                    StorageError::Unsatisfiable(
-                        "merge change item count exceeds storage".to_owned(),
-                    )
-                })?),
-                Value::from_i64(i64::try_from(change.encoded_item_bytes).map_err(|_| {
-                    StorageError::Unsatisfiable(
-                        "merge change byte count exceeds storage".to_owned(),
-                    )
-                })?),
-                Value::from_i64(i64::from(change.is_reset())),
-            ],
-        )?;
-        // Trimming scans the retained window; a keystroke's version is small, so the window is
-        // let run for a stride and cut back at once. A large version cuts it back immediately.
-        if change.version % CHANGE_TRIM_STRIDE != 0 && change.encoded_item_bytes < CHANGE_TRIM_BYTES
-        {
-            return Ok(());
-        }
-        self.merge_change_versions_trim_unlocked(table, row_id, field, change.version)
-    }
-
-    pub(super) fn merge_change_baseline_active_unlocked(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-    ) -> Result<bool, StorageError> {
-        let mut active = false;
-        self.driver.run_rows(
-            sql::merge_state::read_merge_change_baseline(),
-            vec![
-                text_value(&self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
-            ],
-            |_| {
-                active = true;
-                Ok(())
-            },
-        )?;
-        Ok(active)
-    }
-
-    pub(super) fn merge_change_versions_read_unlocked(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-        from_version: i64,
-        limit: usize,
-    ) -> Result<Vec<StoredMergeChangeVersion>, StorageError> {
-        let mut versions = Vec::with_capacity(limit);
-        self.driver.run_rows(
-            sql::merge_state::read_merge_change_versions(),
-            vec![
-                text_value(&self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
-                Value::from_i64(from_version),
-                Value::from_i64(i64::try_from(limit).map_err(|_| {
-                    StorageError::Unsatisfiable(
-                        "merge change read limit exceeds storage".to_owned(),
-                    )
-                })?),
-            ],
-            |row| {
-                let item_count = usize::try_from(int_at(row, 5)?).map_err(|_| {
-                    StorageError::Unsatisfiable("invalid merge change item count".to_owned())
-                })?;
-                let reset = int_at(row, 6)?;
-                if reset != 0 && reset != 1 {
-                    return Err(StorageError::Unsatisfiable(
-                        "invalid merge change reset flag".to_owned(),
-                    ));
-                }
-                let after_image = match row.get_value(3) {
-                    Value::Null => None,
-                    Value::Blob(value) => Some(value.clone()),
-                    value => {
-                        return Err(StorageError::Decode {
-                            expected: "optional blob",
-                            index: 3,
-                            got: format!("{value:?}"),
-                        });
-                    }
-                };
-                versions.push(StoredMergeChangeVersion {
-                    kind: crate::types::MergeFieldKind::parse_wire(&text_at(row, 0)?).ok_or_else(
-                        || {
-                            StorageError::Unsatisfiable(
-                                "invalid merge change container kind".to_owned(),
-                            )
-                        },
-                    )?,
-                    epoch: int_at(row, 1)?,
-                    version: int_at(row, 2)?,
-                    after_image,
-                    items_json: blob_at(row, 4)?,
-                    item_count,
-                    reset: reset == 1,
-                });
-                Ok(())
-            },
-        )?;
-        Ok(versions)
-    }
-
-    fn merge_change_versions_trim_unlocked(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-        newest_version: i64,
-    ) -> Result<(), StorageError> {
-        let count_floor = newest_version
-            .saturating_sub(i64::try_from(CHANGE_RETAINED_VERSION_LIMIT).unwrap_or(i64::MAX))
-            .saturating_add(1)
-            .max(0);
-        let mut retained = Vec::new();
-        self.driver.run_rows(
-            sql::merge_state::read_merge_change_retention(),
-            vec![
-                text_value(self.identity_key.read()),
-                text_value(table.to_owned()),
-                text_value(row_id.to_owned()),
-                text_value(field.to_owned()),
-                Value::from_i64(count_floor),
-                Value::from_i64(i64::try_from(CHANGE_RETAINED_VERSION_LIMIT).unwrap_or(i64::MAX)),
-            ],
-            |row| {
-                let item_bytes = usize::try_from(int_at(row, 1)?).map_err(|_| {
-                    StorageError::Unsatisfiable("invalid CRDT change byte count".to_owned())
-                })?;
-                retained.push((int_at(row, 0)?, item_bytes));
-                Ok(())
-            },
-        )?;
-        if retained.is_empty() {
-            return Ok(());
-        }
-        let floor = retained_floor(newest_version, &retained);
-        self.driver.execute(
-            sql::merge_state::delete_merge_change_versions_before(),
-            vec![
-                text_value(&self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
-                Value::from_i64(floor),
-            ],
-        )
-    }
 }
 
 /// The oldest version to keep, given `(version, item_bytes)` newest first.
@@ -1282,6 +686,596 @@ fn invalid_native_change(key: &str) -> StorageError {
     StorageError::Unsatisfiable(format!("merge change {key} is invalid"))
 }
 
+impl Txn<'_> {
+    pub(super) fn merge_tokenized_change_page_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        limit: usize,
+        cursor: Option<&str>,
+    ) -> Result<crate::MergeTokenizedChangePage, StorageError> {
+        let scope = self
+            .merge_lineage_scope(table, row_id, field)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("merge change list has no durable lineage".to_owned())
+            })?;
+        for bounded_limit in (1..=limit).rev() {
+            let raw = self.merge_change_page_read(table, row_id, field, bounded_limit, cursor)?;
+            let page = native_change_page(scope, raw)?;
+            let bytes = tokenized_change_page_bytes(&page)?;
+            if bytes <= CHANGE_VERSION_BYTE_LIMIT {
+                return Ok(page);
+            }
+        }
+        Err(StorageError::Unsatisfiable(
+            "one tokenized merge change item exceeds the page byte bound".to_owned(),
+        ))
+    }
+
+    /// The continuation cursor a reader holds once it has seen everything the field holds now:
+    /// the next version's first item. A reader that wants only what changes from here on starts
+    /// with it instead of paging the baseline the journal would otherwise open with.
+    pub(super) fn merge_change_cursor_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+    ) -> Result<String, StorageError> {
+        let manifest = self
+            .merge_manifest_read(table, row_id, field)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT change cursor has no field manifest".to_owned())
+            })?;
+        let scope = self
+            .merge_lineage_scope(table, row_id, field)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("CRDT change list has no durable lineage".to_owned())
+            })?;
+        if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
+            return Err(StorageError::Unsatisfiable(
+                "CRDT change lineage epoch does not match its manifest".to_owned(),
+            ));
+        }
+        let lineage = merge::bytes::hex(&scope.lineage_key);
+        let identity_hash = Sha256::digest(self.identity_key.read().as_bytes());
+        let mut replica_id = [0; 16];
+        replica_id.copy_from_slice(&identity_hash[..16]);
+        let cursor_key = self.merge_materialized_cursor_key()?;
+        let next_version = manifest.version.checked_add(1).ok_or_else(|| {
+            StorageError::Unsatisfiable("CRDT change version overflow".to_owned())
+        })?;
+        merge::change::encode_change_cursor(
+            merge::change::ChangeCursorScope {
+                lineage: &lineage,
+                replica_id,
+                cursor_key,
+            },
+            &merge::change::ChangeCursor {
+                version: u64::try_from(next_version).map_err(|_| {
+                    StorageError::Unsatisfiable("CRDT change version is invalid".to_owned())
+                })?,
+                phase: merge::change::ChangeCursorPhase::Steady { ordinal: 0 },
+            },
+        )
+        .map_err(StorageError::Unsatisfiable)
+    }
+
+    pub(super) fn merge_change_page_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        limit: usize,
+        cursor: Option<&str>,
+    ) -> Result<MergeChangePage, StorageError> {
+        if limit == 0 || limit > CHANGE_PAGE_ITEM_LIMIT {
+            return Err(StorageError::Unsatisfiable(format!(
+                "merge change page size {limit} outside 1..={CHANGE_PAGE_ITEM_LIMIT}"
+            )));
+        }
+        let Some(manifest) = self.merge_manifest_read(table, row_id, field)? else {
+            return Ok(empty_change_page());
+        };
+        let scope = self
+            .merge_lineage_scope(table, row_id, field)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("merge change list has no durable lineage".to_owned())
+            })?;
+        if i64::try_from(scope.epoch).ok() != Some(manifest.epoch) {
+            return Err(StorageError::Unsatisfiable(
+                "merge change lineage epoch does not match its manifest".to_owned(),
+            ));
+        }
+        let lineage = merge::bytes::hex(&scope.lineage_key);
+        let identity_hash = Sha256::digest(self.identity_key.read().as_bytes());
+        let mut replica_id = [0; 16];
+        replica_id.copy_from_slice(&identity_hash[..16]);
+        let cursor_key = self.merge_materialized_cursor_key()?;
+        let cursor_scope = merge::change::ChangeCursorScope {
+            lineage: &lineage,
+            replica_id,
+            cursor_key,
+        };
+        let cursor = cursor
+            .map(|value| merge::change::decode_change_cursor(cursor_scope, value))
+            .transpose()
+            .map_err(StorageError::Unsatisfiable)?;
+        let source = ChangeSource {
+            table,
+            row_id,
+            field,
+            manifest: &manifest,
+            cursor_scope,
+        };
+        match cursor {
+            None => self.merge_change_baseline_page(&source, manifest.version, 0, limit),
+            Some(merge::change::ChangeCursor {
+                version,
+                phase: merge::change::ChangeCursorPhase::Baseline { materialized_key },
+            }) => self.merge_change_baseline_page(
+                &source,
+                stored_version(version)?,
+                baseline_offset(&materialized_key)?,
+                limit,
+            ),
+            Some(merge::change::ChangeCursor {
+                version,
+                phase: merge::change::ChangeCursorPhase::Steady { ordinal },
+            }) => self.merge_change_steady_page(
+                &source,
+                stored_version(version)?,
+                usize::from(ordinal),
+                limit,
+            ),
+        }
+    }
+
+    fn merge_change_baseline_page(
+        &self,
+        source: &ChangeSource<'_>,
+        high_water: i64,
+        offset: usize,
+        limit: usize,
+    ) -> Result<MergeChangePage, StorageError> {
+        let ChangeSource {
+            table,
+            row_id,
+            field,
+            manifest,
+            cursor_scope,
+        } = *source;
+        if high_water <= 0 || high_water > manifest.version {
+            return Err(StorageError::Unsatisfiable(
+                "merge change baseline cursor is outside the current field".to_owned(),
+            ));
+        }
+        let baseline =
+            self.merge_change_baseline_items(table, row_id, field, manifest, high_water)?;
+        if offset > baseline.len() {
+            return Err(StorageError::Unsatisfiable(
+                "merge change baseline cursor offset is invalid".to_owned(),
+            ));
+        }
+        let (page, next) = take_change_items(&baseline, offset, limit)?;
+        if next < baseline.len() {
+            return change_page_with_cursor(
+                page,
+                cursor_scope,
+                &merge::change::ChangeCursor {
+                    version: u64::try_from(high_water).map_err(|_| {
+                        StorageError::Unsatisfiable("merge change version is invalid".to_owned())
+                    })?,
+                    phase: merge::change::ChangeCursorPhase::Baseline {
+                        materialized_key: baseline_key(next)?,
+                    },
+                },
+            );
+        }
+        let next_version = high_water.checked_add(1).ok_or_else(|| {
+            StorageError::Unsatisfiable("merge change version overflow".to_owned())
+        })?;
+        self.merge_change_steady_page(source, next_version, 0, limit.saturating_sub(page.len()))
+            .map(|steady| MergeChangePage {
+                page: page.into_iter().chain(steady.page).collect(),
+                is_done: steady.is_done,
+                continue_cursor: steady.continue_cursor,
+            })
+    }
+
+    fn merge_change_steady_page(
+        &self,
+        source: &ChangeSource<'_>,
+        version: i64,
+        ordinal: usize,
+        limit: usize,
+    ) -> Result<MergeChangePage, StorageError> {
+        let ChangeSource {
+            table,
+            row_id,
+            field,
+            manifest,
+            cursor_scope,
+        } = *source;
+        if limit == 0 {
+            return change_page_with_cursor(
+                Vec::new(),
+                cursor_scope,
+                &steady_cursor(version, ordinal)?,
+            );
+        }
+        let rows = self.merge_change_versions_read(
+            table,
+            row_id,
+            field,
+            version,
+            CHANGE_RETAINED_VERSION_LIMIT,
+        )?;
+        let mut page = Vec::new();
+        let mut selected = false;
+        for row in rows {
+            if row.version < version || row.epoch != manifest.epoch || row.kind != manifest.kind {
+                continue;
+            }
+            let items = stored_change_items(&row)?;
+            let start = if row.version == version { ordinal } else { 0 };
+            if start > items.len() {
+                return Err(StorageError::Unsatisfiable(
+                    "merge change cursor ordinal is outside its version".to_owned(),
+                ));
+            }
+            selected = true;
+            let (taken, next) = take_change_items(&items, start, limit.saturating_sub(page.len()))?;
+            page.extend(taken);
+            if next < items.len() {
+                return change_page_with_cursor(
+                    page,
+                    cursor_scope,
+                    &steady_cursor(row.version, next)?,
+                );
+            }
+            if page.len() == limit {
+                let next_version = row.version.checked_add(1).ok_or_else(|| {
+                    StorageError::Unsatisfiable("merge change version overflow".to_owned())
+                })?;
+                return change_page_with_cursor(
+                    page,
+                    cursor_scope,
+                    &steady_cursor(next_version, 0)?,
+                );
+            }
+        }
+        if !selected && ordinal != 0 {
+            return Err(StorageError::Unsatisfiable(
+                "merge change cursor version is no longer retained".to_owned(),
+            ));
+        }
+        // Drained, and the cursor says where the next version will land: a reader that keeps it
+        // resumes here when the field moves, instead of starting over from a baseline.
+        let next_version = manifest
+            .version
+            .checked_add(1)
+            .ok_or_else(|| StorageError::Unsatisfiable("CRDT change version overflow".to_owned()))?
+            .max(version);
+        Ok(MergeChangePage {
+            page,
+            is_done: true,
+            continue_cursor: merge::change::encode_change_cursor(
+                cursor_scope,
+                &merge::change::ChangeCursor {
+                    version: u64::try_from(next_version).map_err(|_| {
+                        StorageError::Unsatisfiable("CRDT change version is invalid".to_owned())
+                    })?,
+                    phase: merge::change::ChangeCursorPhase::Steady { ordinal: 0 },
+                },
+            )
+            .map_err(StorageError::Unsatisfiable)?,
+        })
+    }
+
+    fn merge_change_baseline_items(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        manifest: &crate::types::MergeFieldManifest,
+        version: i64,
+    ) -> Result<std::sync::Arc<Vec<merge::change::ChangeItem>>, StorageError> {
+        let key = super::ChangeBaselineKey {
+            table: table.to_owned(),
+            row_id: row_id.to_owned(),
+            field: field.to_owned(),
+            kind: manifest.kind,
+            epoch: manifest.epoch,
+            version,
+        };
+        if let Some((_, items)) = lock(&self.change_baseline_cache)
+            .as_ref()
+            .filter(|(cached, _)| *cached == key)
+        {
+            return Ok(std::sync::Arc::clone(items));
+        }
+        let items = std::sync::Arc::new(
+            self.merge_change_baseline_derive(table, row_id, field, manifest, version)?,
+        );
+        *lock(&self.change_baseline_cache) = Some((key, std::sync::Arc::clone(&items)));
+        Ok(items)
+    }
+
+    fn merge_change_baseline_derive(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        manifest: &crate::types::MergeFieldManifest,
+        version: i64,
+    ) -> Result<Vec<merge::change::ChangeItem>, StorageError> {
+        let rows = self.merge_change_versions_read(table, row_id, field, version, 1)?;
+        let image = rows
+            .iter()
+            .find(|row| {
+                row.version == version && row.epoch == manifest.epoch && row.kind == manifest.kind
+            })
+            .and_then(|row| row.after_image.as_deref());
+        let after = if let Some(image) = image {
+            let mut after = crate::field::MergeField::default();
+            after.admit_checkpoint(image)?;
+            after
+        } else {
+            if version != manifest.version {
+                return Err(StorageError::Unsatisfiable(
+                    "merge change baseline cursor is no longer retained".to_owned(),
+                ));
+            }
+            let (after, _) = self.merge_repository_hydrate(manifest)?;
+            self.driver.execute(
+                sql::merge_state::write_merge_change_after_image(),
+                vec![
+                    Value::Blob(after.checkpoint_bytes()),
+                    text_value(&self.identity_key),
+                    text_value(table),
+                    text_value(row_id),
+                    text_value(field),
+                    Value::from_i64(version),
+                ],
+            )?;
+            after
+        };
+        MergeChangeVersion::derive(
+            &crate::field::MergeField::default(),
+            &after,
+            manifest.kind,
+            manifest.epoch,
+            version,
+            merge::change::ChangeOrigin::Baseline(merge::change::BaselineOrigin {
+                tag: merge::change::BaselineTag::Baseline,
+            }),
+        )
+        .map(|change| change.items)
+    }
+
+    pub(super) fn merge_import_update_changes(
+        &self,
+        target: MergeChangeField<'_>,
+        manifest: &mut crate::types::MergeFieldManifest,
+        materialized: &mut crate::field::MergeField,
+        pending: &std::collections::HashSet<String>,
+        update: &[u8],
+    ) -> Result<bool, StorageError> {
+        let mut admitted = false;
+        for frame in crate::field::update_frames(update)? {
+            // A group this replica already holds — its own, echoed back at its server cursor —
+            // changes nothing it materializes, so it moves no version and wakes no reader.
+            if materialized.holds(frame)? {
+                continue;
+            }
+            let before =
+                crate::field::ChangeBefore::Kept(materialized.change_baseline(target.kind, frame)?);
+            materialized.admit(frame)?;
+            manifest.advance()?;
+            manifest.accepted_frontier = materialized.frontier_without(pending);
+            manifest.frontier = materialized.frontier();
+            self.merge_manifest_write(manifest)?;
+            let change = MergeChangeVersion::derive_delivery(
+                &before,
+                materialized,
+                frame,
+                target.kind,
+                target.epoch,
+                manifest.version,
+                crate::field::update_change_origin(frame, merge::change::OriginSource::Import)?,
+            )?;
+            if !change.items.is_empty() {
+                self.merge_change_version_write(
+                    target.table,
+                    target.row_id,
+                    target.field,
+                    target.kind,
+                    &change,
+                )?;
+            }
+            admitted = true;
+        }
+        Ok(admitted)
+    }
+
+    pub(super) fn merge_change_version_write(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        kind: crate::types::MergeFieldKind,
+        change: &MergeChangeVersion,
+    ) -> Result<(), StorageError> {
+        self.driver.execute(
+            sql::merge_state::write_merge_change_version(),
+            vec![
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
+                text_value(kind.as_wire()),
+                Value::from_i64(change.epoch),
+                Value::from_i64(change.version),
+                Value::Null,
+                Value::Blob(change.items_json.clone()),
+                Value::from_i64(i64::try_from(change.items.len()).map_err(|_| {
+                    StorageError::Unsatisfiable(
+                        "merge change item count exceeds storage".to_owned(),
+                    )
+                })?),
+                Value::from_i64(i64::try_from(change.encoded_item_bytes).map_err(|_| {
+                    StorageError::Unsatisfiable(
+                        "merge change byte count exceeds storage".to_owned(),
+                    )
+                })?),
+                Value::from_i64(i64::from(change.is_reset())),
+            ],
+        )?;
+        // Trimming scans the retained window; a keystroke's version is small, so the window is
+        // let run for a stride and cut back at once. A large version cuts it back immediately.
+        if change.version % CHANGE_TRIM_STRIDE != 0 && change.encoded_item_bytes < CHANGE_TRIM_BYTES
+        {
+            return Ok(());
+        }
+        self.merge_change_versions_trim(table, row_id, field, change.version)
+    }
+
+    pub(super) fn merge_change_baseline_active(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+    ) -> Result<bool, StorageError> {
+        let mut active = false;
+        self.driver.run_rows(
+            sql::merge_state::read_merge_change_baseline(),
+            vec![
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
+            ],
+            |_| {
+                active = true;
+                Ok(())
+            },
+        )?;
+        Ok(active)
+    }
+
+    pub(super) fn merge_change_versions_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        from_version: i64,
+        limit: usize,
+    ) -> Result<Vec<StoredMergeChangeVersion>, StorageError> {
+        let mut versions = Vec::with_capacity(limit);
+        self.driver.run_rows(
+            sql::merge_state::read_merge_change_versions(),
+            vec![
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
+                Value::from_i64(from_version),
+                Value::from_i64(i64::try_from(limit).map_err(|_| {
+                    StorageError::Unsatisfiable(
+                        "merge change read limit exceeds storage".to_owned(),
+                    )
+                })?),
+            ],
+            |row| {
+                let item_count = usize::try_from(int_at(row, 5)?).map_err(|_| {
+                    StorageError::Unsatisfiable("invalid merge change item count".to_owned())
+                })?;
+                let reset = int_at(row, 6)?;
+                if reset != 0 && reset != 1 {
+                    return Err(StorageError::Unsatisfiable(
+                        "invalid merge change reset flag".to_owned(),
+                    ));
+                }
+                let after_image = match row.get_value(3) {
+                    Value::Null => None,
+                    Value::Blob(value) => Some(value.clone()),
+                    value => {
+                        return Err(StorageError::Decode {
+                            expected: "optional blob",
+                            index: 3,
+                            got: format!("{value:?}"),
+                        });
+                    }
+                };
+                versions.push(StoredMergeChangeVersion {
+                    kind: crate::types::MergeFieldKind::parse_wire(&text_at(row, 0)?).ok_or_else(
+                        || {
+                            StorageError::Unsatisfiable(
+                                "invalid merge change container kind".to_owned(),
+                            )
+                        },
+                    )?,
+                    epoch: int_at(row, 1)?,
+                    version: int_at(row, 2)?,
+                    after_image,
+                    items_json: blob_at(row, 4)?,
+                    item_count,
+                    reset: reset == 1,
+                });
+                Ok(())
+            },
+        )?;
+        Ok(versions)
+    }
+
+    fn merge_change_versions_trim(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        newest_version: i64,
+    ) -> Result<(), StorageError> {
+        let count_floor = newest_version
+            .saturating_sub(i64::try_from(CHANGE_RETAINED_VERSION_LIMIT).unwrap_or(i64::MAX))
+            .saturating_add(1)
+            .max(0);
+        let mut retained = Vec::new();
+        self.driver.run_rows(
+            sql::merge_state::read_merge_change_retention(),
+            vec![
+                text_value(self.identity_key.read()),
+                text_value(table.to_owned()),
+                text_value(row_id.to_owned()),
+                text_value(field.to_owned()),
+                Value::from_i64(count_floor),
+                Value::from_i64(i64::try_from(CHANGE_RETAINED_VERSION_LIMIT).unwrap_or(i64::MAX)),
+            ],
+            |row| {
+                let item_bytes = usize::try_from(int_at(row, 1)?).map_err(|_| {
+                    StorageError::Unsatisfiable("invalid CRDT change byte count".to_owned())
+                })?;
+                retained.push((int_at(row, 0)?, item_bytes));
+                Ok(())
+            },
+        )?;
+        if retained.is_empty() {
+            return Ok(());
+        }
+        let floor = retained_floor(newest_version, &retained);
+        self.driver.execute(
+            sql::merge_state::delete_merge_change_versions_before(),
+            vec![
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
+                Value::from_i64(floor),
+            ],
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1292,6 +1286,7 @@ mod tests {
 
     use super::*;
     use crate::field::MergeField;
+    use crate::store::EmbeddedStore;
     use crate::types::{
         MergeFieldDef, MergeFieldKind, MergeRepositoryIntent, MergeRepositoryIntentKind,
         StoreSchema, TableDef, TablePlacement,
@@ -1404,16 +1399,18 @@ mod tests {
         let store = store();
         let change = version(7);
         store
-            .merge_change_version_write_unlocked(
-                "issues",
-                "one",
-                "body",
-                MergeFieldKind::Doc,
-                &change,
-            )
+            .read(|txn| {
+                txn.merge_change_version_write(
+                    "issues",
+                    "one",
+                    "body",
+                    MergeFieldKind::Doc,
+                    &change,
+                )
+            })
             .expect("write journal version");
         let rows = store
-            .merge_change_versions_read_unlocked("issues", "one", "body", 0, 64)
+            .read(|txn| txn.merge_change_versions_read("issues", "one", "body", 0, 64))
             .expect("read journal versions");
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].kind, MergeFieldKind::Doc);
@@ -1510,7 +1507,7 @@ mod tests {
             held: true,
         };
         store
-            .merge_manifest_write_unlocked(&manifest)
+            .merge_manifest_write(&manifest)
             .expect("write manifest");
         let mut materialized = MergeField::default();
         let pending = std::collections::HashSet::new();
@@ -1519,23 +1516,25 @@ mod tests {
         let first = map_frame(first_actor, "first");
         let winner = map_frame(winner_actor, "winner");
         store
-            .merge_import_update_changes_unlocked(
-                MergeChangeField {
-                    table: "issues",
-                    row_id: "one",
-                    field: "body",
-                    kind: MergeFieldKind::Doc,
-                    epoch: 0,
-                },
-                &mut manifest,
-                &mut materialized,
-                &pending,
-                &update(&[first, winner]),
-            )
+            .read(|txn| {
+                txn.merge_import_update_changes(
+                    MergeChangeField {
+                        table: "issues",
+                        row_id: "one",
+                        field: "body",
+                        kind: MergeFieldKind::Doc,
+                        epoch: 0,
+                    },
+                    &mut manifest,
+                    &mut materialized,
+                    &pending,
+                    &update(&[first, winner]),
+                )
+            })
             .expect("import two groups");
         assert_eq!(manifest.version, 3);
         let rows = store
-            .merge_change_versions_read_unlocked("issues", "one", "body", 0, 64)
+            .read(|txn| txn.merge_change_versions_read("issues", "one", "body", 0, 64))
             .expect("read imported changes");
         assert_eq!(
             rows.iter().map(|row| row.version).collect::<Vec<_>>(),
@@ -1569,24 +1568,26 @@ mod tests {
 
         let losing = map_frame([0x11; 16], "losing");
         store
-            .merge_import_update_changes_unlocked(
-                MergeChangeField {
-                    table: "issues",
-                    row_id: "one",
-                    field: "body",
-                    kind: MergeFieldKind::Doc,
-                    epoch: 0,
-                },
-                &mut manifest,
-                &mut materialized,
-                &pending,
-                &losing,
-            )
+            .read(|txn| {
+                txn.merge_import_update_changes(
+                    MergeChangeField {
+                        table: "issues",
+                        row_id: "one",
+                        field: "body",
+                        kind: MergeFieldKind::Doc,
+                        epoch: 0,
+                    },
+                    &mut manifest,
+                    &mut materialized,
+                    &pending,
+                    &losing,
+                )
+            })
             .expect("import losing group");
         assert_eq!(manifest.version, 4);
         assert_eq!(
             store
-                .merge_change_versions_read_unlocked("issues", "one", "body", 0, 64)
+                .read(|txn| txn.merge_change_versions_read("issues", "one", "body", 0, 64))
                 .expect("read changes after loser")
                 .len(),
             2
@@ -1717,22 +1718,26 @@ mod tests {
             MergeChangeVersion::derive(&first, &second, MergeFieldKind::Doc, 0, 2, origin(1))
                 .expect("derive second change");
         store
-            .merge_change_version_write_unlocked(
-                "issues",
-                "one",
-                "body",
-                MergeFieldKind::Doc,
-                &first_change,
-            )
+            .read(|txn| {
+                txn.merge_change_version_write(
+                    "issues",
+                    "one",
+                    "body",
+                    MergeFieldKind::Doc,
+                    &first_change,
+                )
+            })
             .expect("write first change");
         store
-            .merge_change_version_write_unlocked(
-                "issues",
-                "one",
-                "body",
-                MergeFieldKind::Doc,
-                &second_change,
-            )
+            .read(|txn| {
+                txn.merge_change_version_write(
+                    "issues",
+                    "one",
+                    "body",
+                    MergeFieldKind::Doc,
+                    &second_change,
+                )
+            })
             .expect("write second change");
         let manifest = crate::types::MergeFieldManifest {
             table: "issues".to_owned(),
@@ -1748,7 +1753,7 @@ mod tests {
             held: true,
         };
         store
-            .merge_manifest_write_unlocked(&manifest)
+            .merge_manifest_write(&manifest)
             .expect("write manifest");
         store
             .install_merge_insert_provenance_for_testkit(
@@ -1772,7 +1777,8 @@ mod tests {
                 lineage: &lineage,
                 replica_id,
                 cursor_key: store
-                    .merge_materialized_cursor_key_unlocked()
+                    .lock()
+                    .merge_materialized_cursor_key()
                     .expect("cursor key"),
             },
             &merge::change::ChangeCursor {

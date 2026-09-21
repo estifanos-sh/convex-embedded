@@ -31,15 +31,15 @@ impl EmbeddedStore {
         reason: &str,
         discard: bool,
     ) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.ensure_candidate_unlocked(generation)?;
+        let txn = self.lock();
+        txn.ensure_candidate(generation)?;
         let disposition = Disposition {
             migration_id,
             reason,
             discard,
         };
-        self.transaction_unlocked(|| {
-            self.migration_record_disposition_write_unlocked(
+        txn.atomic(|| {
+            txn.migration_record_disposition_write(
                 generation,
                 identity_key,
                 kind,
@@ -49,70 +49,13 @@ impl EmbeddedStore {
         })
     }
 
-    fn migration_record_disposition_write_unlocked(
-        &self,
-        generation: i64,
-        identity_key: &str,
-        kind: i64,
-        record_key: &[u8],
-        disposition: Disposition<'_>,
-    ) -> Result<(), StorageError> {
-        let Disposition {
-            migration_id,
-            reason,
-            discard,
-        } = disposition;
-        let record = self
-            .origin_record_read_unlocked(generation, identity_key, kind, record_key)?
-            .ok_or_else(|| {
-                StorageError::Unsatisfiable("originated record is missing".to_owned())
-            })?;
-        if record.flags != ORIGIN_FLAGS_NONE {
-            return Err(StorageError::Unsatisfiable(
-                "originated record already has a disposition".to_owned(),
-            ));
-        }
-        let flags = if discard {
-            ORIGIN_FLAG_DISCARDED
-        } else {
-            ORIGIN_FLAG_QUARANTINED
-        };
-        OriginKind::try_from(kind).map_err(|unknown| {
-            StorageError::IncompatibleStore(format!("unknown originated record kind {unknown}"))
-        })?;
-        let payload = serde_json::to_vec(&serde_json::json!({
-            "migrationId": migration_id,
-            "reason": reason,
-            "priorPayload": if discard {
-                serde_json::Value::Null
-            } else {
-                serde_json::Value::String(base64::encode(&record.payload))
-            },
-            "priorPayloadHash": base64::encode(&record.payload_hash),
-        }))
-        .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        let payload_hash = origin_hash(identity_key, kind, record_key, flags, &payload);
-        self.driver.execute(
-            sql::bootstrap::WRITE_ORIGIN,
-            vec![
-                Value::from_i64(generation),
-                text_value(identity_key),
-                Value::from_i64(kind),
-                Value::Blob(record_key.to_vec()),
-                Value::from_i64(flags),
-                Value::Blob(payload),
-                Value::Blob(payload_hash),
-            ],
-        )
-    }
-
     pub fn migration_queue_policy_write(
         &self,
         generation: i64,
         policy_json: &str,
     ) -> Result<bool, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.ensure_candidate_unlocked(generation)?;
+        let txn = self.lock();
+        txn.ensure_candidate(generation)?;
         if policy_json.len() > QUEUE_POLICY_MAX_REQUEST_BYTES {
             return Err(StorageError::Unsatisfiable(
                 "candidate queue policy request exceeds the bounded input size".to_owned(),
@@ -157,25 +100,25 @@ impl EmbeddedStore {
                 })
             })
             .transpose()?;
-        let state = self
-            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
+        let state = txn
+            .bootstrap_read(sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
             .and_then(|value| String::from_utf8(value).ok())
             .unwrap_or_else(|| "collecting".to_owned());
         if state == "complete" {
             return Ok(true);
         }
         if state == "collecting" {
-            return self.transaction_unlocked(|| {
+            return txn.atomic(|| {
                 for (identity, commit_seq) in &thresholds {
-                    self.queue_policy_threshold_write_unlocked(generation, identity, *commit_seq)?;
+                    txn.queue_policy_threshold_write(generation, identity, *commit_seq)?;
                 }
                 if let Some(cursor) = &collection_cursor {
-                    self.queue_policy_cursor_write_unlocked(cursor, None)?;
+                    txn.queue_policy_cursor_write(cursor, None)?;
                 }
                 if !collect_complete {
                     return Ok(false);
                 }
-                let has_threshold = self.driver.run_row(
+                let has_threshold = txn.driver.run_row(
                     sql::bootstrap::HAS_ORIGIN_KIND,
                     vec![
                         Value::from_i64(generation),
@@ -184,7 +127,7 @@ impl EmbeddedStore {
                     |_| Ok(()),
                 )?;
                 let complete = has_threshold.is_none();
-                self.write_bootstrap_unlocked(
+                txn.write_bootstrap(
                     sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
                     if complete { b"complete" } else { b"associate" },
                 )?;
@@ -199,9 +142,9 @@ impl EmbeddedStore {
         }
 
         match state.as_str() {
-            "associate" => self.queue_policy_association_page_unlocked(generation),
-            "apply" => self.queue_policy_apply_page_unlocked(generation),
-            "cleanup" => self.queue_policy_cleanup_page_unlocked(generation),
+            "associate" => txn.queue_policy_association_page(generation),
+            "apply" => txn.queue_policy_apply_page(generation),
+            "cleanup" => txn.queue_policy_cleanup_page(generation),
             other => Err(StorageError::IncompatibleStore(format!(
                 "candidate queue policy phase is invalid: {other}"
             ))),
@@ -212,13 +155,13 @@ impl EmbeddedStore {
         &self,
         generation: i64,
     ) -> Result<String, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.ensure_candidate_unlocked(generation)?;
-        let state = self
-            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
+        let txn = self.lock();
+        txn.ensure_candidate(generation)?;
+        let state = txn
+            .bootstrap_read(sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY)?
             .and_then(|value| String::from_utf8(value).ok())
             .unwrap_or_else(|| "collecting".to_owned());
-        let cursor = self.queue_policy_cursor_read_unlocked()?;
+        let cursor = txn.queue_policy_cursor_read()?;
         serde_json::to_string(&serde_json::json!({
             "done": state == "complete",
             "state": state,
@@ -227,8 +170,67 @@ impl EmbeddedStore {
         }))
         .map_err(|error| StorageError::Unsatisfiable(error.to_string()))
     }
+}
 
-    fn queue_policy_threshold_write_unlocked(
+impl Txn<'_> {
+    fn migration_record_disposition_write(
+        &self,
+        generation: i64,
+        identity_key: &str,
+        kind: i64,
+        record_key: &[u8],
+        disposition: Disposition<'_>,
+    ) -> Result<(), StorageError> {
+        let Disposition {
+            migration_id,
+            reason,
+            discard,
+        } = disposition;
+        let record = self
+            .origin_record_read(generation, identity_key, kind, record_key)?
+            .ok_or_else(|| {
+                StorageError::Unsatisfiable("originated record is missing".to_owned())
+            })?;
+        if record.flags != ORIGIN_FLAGS_NONE {
+            return Err(StorageError::Unsatisfiable(
+                "originated record already has a disposition".to_owned(),
+            ));
+        }
+        let flags = if discard {
+            ORIGIN_FLAG_DISCARDED
+        } else {
+            ORIGIN_FLAG_QUARANTINED
+        };
+        OriginKind::try_from(kind).map_err(|unknown| {
+            StorageError::IncompatibleStore(format!("unknown originated record kind {unknown}"))
+        })?;
+        let payload = serde_json::to_vec(&serde_json::json!({
+            "migrationId": migration_id,
+            "reason": reason,
+            "priorPayload": if discard {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::String(base64::encode(&record.payload))
+            },
+            "priorPayloadHash": base64::encode(&record.payload_hash),
+        }))
+        .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        let payload_hash = origin_hash(identity_key, kind, record_key, flags, &payload);
+        self.driver.execute(
+            sql::bootstrap::WRITE_ORIGIN,
+            vec![
+                Value::from_i64(generation),
+                text_value(identity_key),
+                Value::from_i64(kind),
+                Value::Blob(record_key.to_vec()),
+                Value::from_i64(flags),
+                Value::Blob(payload),
+                Value::Blob(payload_hash),
+            ],
+        )
+    }
+
+    fn queue_policy_threshold_write(
         &self,
         generation: i64,
         identity: &str,
@@ -236,7 +238,7 @@ impl EmbeddedStore {
     ) -> Result<(), StorageError> {
         let key = origin_key(&[b"threshold"]);
         let previous = self
-            .origin_record_read_unlocked(
+            .origin_record_read(
                 generation,
                 identity,
                 OriginKind::CandidatePolicy as i64,
@@ -251,7 +253,7 @@ impl EmbeddedStore {
         let commit_seq = previous.map_or(commit_seq, |previous| previous.min(commit_seq));
         let payload = serde_json::to_vec(&serde_json::json!({ "commitSeq": commit_seq }))
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.origin_write_for_generation_identity_unlocked(
+        self.origin_write_for_generation_identity(
             generation,
             identity,
             OriginKind::CandidatePolicy,
@@ -260,12 +262,12 @@ impl EmbeddedStore {
         )
     }
 
-    fn queue_policy_threshold_read_unlocked(
+    fn queue_policy_threshold_read(
         &self,
         generation: i64,
         identity: &str,
     ) -> Result<Option<i64>, StorageError> {
-        self.origin_record_read_unlocked(
+        self.origin_record_read(
             generation,
             identity,
             OriginKind::CandidatePolicy as i64,
@@ -279,13 +281,13 @@ impl EmbeddedStore {
         .transpose()
     }
 
-    fn queue_policy_marker_write_unlocked(
+    fn queue_policy_marker_write(
         &self,
         generation: i64,
         identity: &str,
         parts: &[&[u8]],
     ) -> Result<(), StorageError> {
-        self.origin_write_for_generation_identity_unlocked(
+        self.origin_write_for_generation_identity(
             generation,
             identity,
             OriginKind::CandidatePolicy,
@@ -294,14 +296,14 @@ impl EmbeddedStore {
         )
     }
 
-    fn queue_policy_marker_has_unlocked(
+    fn queue_policy_marker_has(
         &self,
         generation: i64,
         identity: &str,
         parts: &[&[u8]],
     ) -> Result<bool, StorageError> {
         Ok(self
-            .origin_record_read_unlocked(
+            .origin_record_read(
                 generation,
                 identity,
                 OriginKind::CandidatePolicy as i64,
@@ -310,8 +312,8 @@ impl EmbeddedStore {
             .is_some())
     }
 
-    fn queue_policy_cursor_read_unlocked(&self) -> Result<QueuePolicyCursor, StorageError> {
-        self.bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)?
+    fn queue_policy_cursor_read(&self) -> Result<QueuePolicyCursor, StorageError> {
+        self.bootstrap_read(sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY)?
             .map(|bytes| {
                 let value: serde_json::Value = serde_json::from_slice(&bytes)
                     .map_err(|error| json_decode(&error.to_string()))?;
@@ -337,7 +339,7 @@ impl EmbeddedStore {
             .map(Option::unwrap_or_default)
     }
 
-    fn queue_policy_cursor_write_unlocked(
+    fn queue_policy_cursor_write(
         &self,
         cursor: &OriginCursor,
         association_offset: Option<usize>,
@@ -348,12 +350,12 @@ impl EmbeddedStore {
         }
         let encoded = serde_json::to_vec(&value)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY, &encoded)
+        self.write_bootstrap(sql::bootstrap::CANDIDATE_QUEUE_POLICY_CURSOR_KEY, &encoded)
     }
 
-    fn queue_policy_phase_write_unlocked(&self, phase: &str) -> Result<(), StorageError> {
-        self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(
+    fn queue_policy_phase_write(&self, phase: &str) -> Result<(), StorageError> {
+        self.atomic(|| {
+            self.write_bootstrap(
                 sql::bootstrap::CANDIDATE_QUEUE_POLICY_STATE_KEY,
                 phase.as_bytes(),
             )?;
@@ -366,14 +368,11 @@ impl EmbeddedStore {
         })
     }
 
-    fn queue_policy_association_page_unlocked(
-        &self,
-        generation: i64,
-    ) -> Result<bool, StorageError> {
-        let cursor = self.queue_policy_cursor_read_unlocked()?;
+    fn queue_policy_association_page(&self, generation: i64) -> Result<bool, StorageError> {
+        let cursor = self.queue_policy_cursor_read()?;
         if let Some(offset) = cursor.association_offset {
             let record = self
-                .origin_record_read_unlocked(
+                .origin_record_read(
                     generation,
                     &cursor.origin.identity_key,
                     cursor.origin.kind,
@@ -384,38 +383,36 @@ impl EmbeddedStore {
                         "candidate queue association record disappeared".to_owned(),
                     )
                 })?;
-            return self
-                .queue_policy_association_record_write_unlocked(generation, &record, offset);
+            return self.queue_policy_association_record_write(generation, &record, offset);
         }
-        let page =
-            self.origin_page_read_unlocked(generation, &cursor.origin, QUEUE_POLICY_PAGE_SIZE)?;
+        let page = self.origin_page_read(generation, &cursor.origin, QUEUE_POLICY_PAGE_SIZE)?;
         let Some(next) = page.last().map(|record| OriginCursor {
             identity_key: record.identity_key.clone(),
             kind: record.kind,
             record_key: record.record_key.clone(),
         }) else {
-            self.queue_policy_phase_write_unlocked("apply")?;
+            self.queue_policy_phase_write("apply")?;
             return Ok(false);
         };
         for record in page.iter().filter(|record| {
             record.flags == ORIGIN_FLAGS_NONE && record.kind == OriginKind::PushEnvelope as i64
         }) {
             let Some(threshold) =
-                self.queue_policy_threshold_read_unlocked(generation, &record.identity_key)?
+                self.queue_policy_threshold_read(generation, &record.identity_key)?
             else {
                 continue;
             };
             let value: serde_json::Value = serde_json::from_slice(&record.payload)
                 .map_err(|error| json_decode(&error.to_string()))?;
             if json_i64(&value, "commitSeq")? >= threshold {
-                return self.queue_policy_association_record_write_unlocked(generation, record, 0);
+                return self.queue_policy_association_record_write(generation, record, 0);
             }
         }
-        self.transaction_unlocked(|| self.queue_policy_cursor_write_unlocked(&next, None))?;
+        self.atomic(|| self.queue_policy_cursor_write(&next, None))?;
         Ok(false)
     }
 
-    fn queue_policy_association_record_write_unlocked(
+    fn queue_policy_association_record_write(
         &self,
         generation: i64,
         record: &OriginRecord,
@@ -428,16 +425,12 @@ impl EmbeddedStore {
             kind: record.kind,
             record_key: record.record_key.clone(),
         };
-        self.transaction_unlocked(|| {
+        self.atomic(|| {
             let mut ordinal = 0_usize;
             let mut written = 0_usize;
             let mut write = |parts: &[&[u8]]| -> Result<(), StorageError> {
                 if ordinal >= offset && written < QUEUE_POLICY_PAGE_SIZE {
-                    self.queue_policy_marker_write_unlocked(
-                        generation,
-                        &record.identity_key,
-                        parts,
-                    )?;
+                    self.queue_policy_marker_write(generation, &record.identity_key, parts)?;
                     written += 1;
                 }
                 ordinal = ordinal.saturating_add(1);
@@ -472,30 +465,29 @@ impl EmbeddedStore {
                 ));
             }
             let next = offset.saturating_add(written);
-            self.queue_policy_cursor_write_unlocked(&origin, (next < ordinal).then_some(next))
+            self.queue_policy_cursor_write(&origin, (next < ordinal).then_some(next))
         })?;
         Ok(false)
     }
 
-    fn queue_policy_apply_page_unlocked(&self, generation: i64) -> Result<bool, StorageError> {
-        let cursor = self.queue_policy_cursor_read_unlocked()?;
-        let page =
-            self.origin_page_read_unlocked(generation, &cursor.origin, QUEUE_POLICY_PAGE_SIZE)?;
+    fn queue_policy_apply_page(&self, generation: i64) -> Result<bool, StorageError> {
+        let cursor = self.queue_policy_cursor_read()?;
+        let page = self.origin_page_read(generation, &cursor.origin, QUEUE_POLICY_PAGE_SIZE)?;
         let Some(next) = page.last().map(|record| OriginCursor {
             identity_key: record.identity_key.clone(),
             kind: record.kind,
             record_key: record.record_key.clone(),
         }) else {
-            self.queue_policy_phase_write_unlocked("cleanup")?;
+            self.queue_policy_phase_write("cleanup")?;
             return Ok(false);
         };
-        self.transaction_unlocked(|| {
+        self.atomic(|| {
             for record in page
                 .iter()
                 .filter(|record| record.flags == ORIGIN_FLAGS_NONE)
             {
                 let Some(threshold) =
-                    self.queue_policy_threshold_read_unlocked(generation, &record.identity_key)?
+                    self.queue_policy_threshold_read(generation, &record.identity_key)?
                 else {
                     continue;
                 };
@@ -514,7 +506,7 @@ impl EmbeddedStore {
                     }
                     OriginKind::Schedule => {
                         let value = value()?;
-                        self.queue_policy_marker_has_unlocked(
+                        self.queue_policy_marker_has(
                             generation,
                             &record.identity_key,
                             &[b"schedule", json_str(&value, "jobId")?.as_bytes()],
@@ -527,7 +519,7 @@ impl EmbeddedStore {
                         } else {
                             "id"
                         };
-                        self.queue_policy_marker_has_unlocked(
+                        self.queue_policy_marker_has(
                             generation,
                             &record.identity_key,
                             &[b"local", json_str(&value, field)?.as_bytes()],
@@ -535,7 +527,7 @@ impl EmbeddedStore {
                     }
                     OriginKind::Revision => {
                         let value = value()?;
-                        self.queue_policy_marker_has_unlocked(
+                        self.queue_policy_marker_has(
                             generation,
                             &record.identity_key,
                             &[
@@ -548,7 +540,7 @@ impl EmbeddedStore {
                     _ => false,
                 };
                 if selected {
-                    self.migration_record_disposition_write_unlocked(
+                    self.migration_record_disposition_write(
                         generation,
                         &record.identity_key,
                         record.kind,
@@ -562,13 +554,13 @@ impl EmbeddedStore {
                     )?;
                 }
             }
-            self.queue_policy_cursor_write_unlocked(&next, None)
+            self.queue_policy_cursor_write(&next, None)
         })?;
         Ok(false)
     }
 
-    fn queue_policy_cleanup_page_unlocked(&self, generation: i64) -> Result<bool, StorageError> {
-        let deleted = self.transaction_unlocked(|| {
+    fn queue_policy_cleanup_page(&self, generation: i64) -> Result<bool, StorageError> {
+        let deleted = self.atomic(|| {
             self.driver.execute(
                 sql::bootstrap::DELETE_ORIGIN_KIND_PAGE,
                 vec![
@@ -581,20 +573,20 @@ impl EmbeddedStore {
         if deleted != 0 {
             return Ok(false);
         }
-        self.queue_policy_phase_write_unlocked("complete")?;
+        self.queue_policy_phase_write("complete")?;
         Ok(true)
     }
 
-    pub(super) fn ensure_candidate_unlocked(&self, generation: i64) -> Result<(), StorageError> {
+    pub(super) fn ensure_candidate(&self, generation: i64) -> Result<(), StorageError> {
         let active_generation = self
-            .bootstrap_i64_read_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY)?
+            .bootstrap_i64_read(sql::bootstrap::ACTIVE_GENERATION_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "bootstrap has no active generation; the store was preserved".to_owned(),
                 )
             })?;
         if self
-            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_DELETE_STATE_KEY)?
+            .bootstrap_read(sql::bootstrap::CANDIDATE_DELETE_STATE_KEY)?
             .as_deref()
             == Some(b"authorized")
         {
@@ -602,9 +594,8 @@ impl EmbeddedStore {
                 "candidate generation is authorized only for deletion".to_owned(),
             ));
         }
-        if self.bootstrap_i64_read_unlocked(sql::bootstrap::CANDIDATE_GENERATION_KEY)?
-            == Some(generation)
-            && self.bootstrap_i64_read_unlocked(sql::bootstrap::CANDIDATE_SOURCE_KEY)?
+        if self.bootstrap_i64_read(sql::bootstrap::CANDIDATE_GENERATION_KEY)? == Some(generation)
+            && self.bootstrap_i64_read(sql::bootstrap::CANDIDATE_SOURCE_KEY)?
                 == Some(active_generation)
         {
             return Ok(());
@@ -614,7 +605,7 @@ impl EmbeddedStore {
         ))
     }
 
-    pub(in crate::store) fn origin_record_read_unlocked(
+    pub(in crate::store) fn origin_record_read(
         &self,
         generation: i64,
         identity_key: &str,

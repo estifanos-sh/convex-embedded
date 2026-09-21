@@ -1,39 +1,41 @@
 use super::{
-    lock, require_terminal_mutation_call, sql, text_value, CommitOptions, CommitResult,
-    CommitSource, DeleteResult, EmbeddedStore, MutationStatus, RowChange, StorageError, Value,
+    require_terminal_mutation_call, sql, text_value, CommitOptions, CommitResult, CommitSource,
+    DeleteResult, EmbeddedStore, MutationStatus, RowChange, StorageError, Txn, Value,
 };
 
 impl EmbeddedStore {
     pub fn ledger_delete(&self, up_to_seq: i64) -> Result<DeleteResult, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let max_seq = self.max_commit_seq_unlocked()?;
+        let txn = self.lock();
+        let max_seq = txn.max_commit_seq()?;
         let bound = up_to_seq.min(max_seq - 1);
         if bound < 1 {
             return Ok(DeleteResult::default());
         }
-        self.driver.execute(
+        txn.driver.execute(
             sql::ledger::delete_commits(),
-            vec![text_value(&self.identity_key), Value::from_i64(bound)],
+            vec![text_value(&txn.identity_key), Value::from_i64(bound)],
         )?;
-        let commits_deleted = self.driver.changes();
-        self.driver.execute(
+        let commits_deleted = txn.driver.changes();
+        txn.driver.execute(
             sql::ledger::delete_mutations(),
-            vec![text_value(&self.identity_key), Value::from_i64(bound)],
+            vec![text_value(&txn.identity_key), Value::from_i64(bound)],
         )?;
-        let mutations_deleted = self.driver.changes();
+        let mutations_deleted = txn.driver.changes();
         Ok(DeleteResult {
             commits_deleted,
             mutations_deleted,
         })
     }
+}
 
-    pub(super) fn write_commit_unlocked(
+impl Txn<'_> {
+    pub(super) fn write_commit(
         &self,
         changed_tables: Vec<String>,
         changes: Vec<RowChange>,
         options: &CommitOptions,
     ) -> Result<CommitResult, StorageError> {
-        let commit_seq = self.reserve_commit_seq_unlocked()?;
+        let commit_seq = self.reserve_commit_seq()?;
         let mut commit_existing_mutation = false;
         let mut terminal_mutation_call = None;
         if let Some(mutation_id) = options.mutation_id() {
@@ -43,7 +45,7 @@ impl EmbeddedStore {
                 terminal_mutation_call =
                     Some(require_terminal_mutation_call(options, mutation_id)?);
             } else {
-                match self.mutation_record_unlocked(mutation_id)? {
+                match self.mutation_record(mutation_id)? {
                     Some(record) if record.status == MutationStatus::Accepted => {
                         commit_existing_mutation = true;
                     }
@@ -128,7 +130,7 @@ impl EmbeddedStore {
         })
     }
 
-    pub(super) fn commit_has_unlocked(&self, commit_seq: i64) -> Result<bool, StorageError> {
+    pub(super) fn commit_has(&self, commit_seq: i64) -> Result<bool, StorageError> {
         let found = self.driver.run_row(
             sql::ledger::commit_has(),
             vec![text_value(&self.identity_key), Value::from_i64(commit_seq)],

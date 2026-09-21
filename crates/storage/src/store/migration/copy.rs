@@ -91,38 +91,34 @@ fn candidate_merge_effect_cursor(effect: &crate::types::MergeEffectRecord) -> Ca
     }
 }
 
-impl EmbeddedStore {
-    pub(super) fn candidate_origin_copy_step_unlocked(
+impl Txn<'_> {
+    pub(super) fn candidate_origin_copy_step(
         &self,
         source_generation: i64,
         candidate_generation: i64,
     ) -> Result<MigrationStep, StorageError> {
         if self
-            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
+            .bootstrap_read(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
             .as_deref()
             != Some(b"origins")
             && self
-                .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
+                .bootstrap_read(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
                 .as_deref()
                 != Some(b"complete")
         {
-            return self
-                .candidate_merge_copy_step_unlocked(source_generation, candidate_generation);
+            return self.candidate_merge_copy_step(source_generation, candidate_generation);
         }
-        if self.candidate_origin_copy_complete_unlocked()? {
+        if self.candidate_origin_copy_complete()? {
             return Ok(MigrationStep {
                 done: true,
                 records: 0,
             });
         }
-        let cursor = self.candidate_origin_copy_cursor_read_unlocked()?;
-        let mut page = self.candidate_origin_copy_page_read_unlocked(source_generation, cursor)?;
+        let cursor = self.candidate_origin_copy_cursor_read()?;
+        let mut page = self.candidate_origin_copy_page_read(source_generation, cursor)?;
         if page.is_empty() {
-            self.transaction_unlocked(|| {
-                self.write_bootstrap_unlocked(
-                    sql::bootstrap::CANDIDATE_COPY_STATE_KEY,
-                    b"complete",
-                )?;
+            self.atomic(|| {
+                self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"complete")?;
                 self.driver.execute(
                     sql::bootstrap::DELETE_BOOTSTRAP,
                     vec![text_value(
@@ -152,7 +148,7 @@ impl EmbeddedStore {
         let encoded = serde_json::to_vec(&origin_cursor_json(&next))
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
         let records = page.len();
-        self.transaction_unlocked(|| {
+        self.atomic(|| {
             for record in page {
                 self.driver.execute(
                     sql::bootstrap::WRITE_ORIGIN,
@@ -167,7 +163,7 @@ impl EmbeddedStore {
                     ],
                 )?;
             }
-            self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &encoded)
+            self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &encoded)
         })?;
         Ok(MigrationStep {
             done: false,
@@ -175,13 +171,13 @@ impl EmbeddedStore {
         })
     }
 
-    fn candidate_merge_copy_step_unlocked(
+    fn candidate_merge_copy_step(
         &self,
         source_generation: i64,
         candidate_generation: i64,
     ) -> Result<MigrationStep, StorageError> {
-        let phase = self.candidate_merge_copy_phase_read_unlocked()?;
-        let cursor = self.candidate_merge_copy_cursor_read_unlocked()?;
+        let phase = self.candidate_merge_copy_phase_read()?;
+        let cursor = self.candidate_merge_copy_cursor_read()?;
         let source = self.driver.generation();
         if source != source_generation {
             return Err(StorageError::Unsatisfiable(
@@ -190,17 +186,17 @@ impl EmbeddedStore {
         }
         match phase.as_str() {
             "checkpoints" => {
-                let page = self.candidate_merge_checkpoints_read_unlocked(&cursor)?;
+                let page = self.candidate_merge_checkpoints_read(&cursor)?;
                 let Some(last) = page.last() else {
-                    return self.candidate_merge_copy_phase_advance_unlocked("manifests");
+                    return self.candidate_merge_copy_phase_advance("manifests");
                 };
                 let next = candidate_merge_checkpoint_cursor(last);
                 self.driver.generation_write(candidate_generation);
-                let written = self.transaction_unlocked(|| {
+                let written = self.atomic(|| {
                     for checkpoint in &page {
-                        self.merge_checkpoint_write_unlocked(checkpoint)?;
+                        self.merge_checkpoint_write(checkpoint)?;
                     }
-                    self.candidate_merge_copy_cursor_write_unlocked(&next, "checkpoints")
+                    self.candidate_merge_copy_cursor_write(&next, "checkpoints")
                 });
                 self.driver.generation_write(source_generation);
                 written?;
@@ -210,25 +206,25 @@ impl EmbeddedStore {
                 })
             }
             "manifests" => {
-                let page = self.candidate_merge_manifests_read_unlocked(&cursor)?;
+                let page = self.candidate_merge_manifests_read(&cursor)?;
                 let Some(last) = page.last() else {
-                    return self.candidate_merge_copy_phase_advance_unlocked("effects");
+                    return self.candidate_merge_copy_phase_advance("effects");
                 };
                 let next = candidate_merge_manifest_cursor(last);
                 self.driver.generation_write(candidate_generation);
                 let written = (|| {
-                    let target = self.stored_schema_manifest_unlocked()?.ok_or_else(|| {
+                    let target = self.stored_schema_manifest()?.ok_or_else(|| {
                         StorageError::IncompatibleStore(
                             "the candidate generation has no stored schema manifest; the active store was preserved"
                                 .to_owned(),
                         )
                     })?;
-                    self.transaction_unlocked(|| {
+                    self.atomic(|| {
                         for manifest in &page {
                             candidate_merge_kind_assert(&target, manifest, candidate_generation)?;
-                            self.merge_manifest_write_unlocked(manifest)?;
+                            self.merge_manifest_write(manifest)?;
                         }
-                        self.candidate_merge_copy_cursor_write_unlocked(&next, "manifests")
+                        self.candidate_merge_copy_cursor_write(&next, "manifests")
                     })
                 })();
                 self.driver.generation_write(source_generation);
@@ -239,17 +235,17 @@ impl EmbeddedStore {
                 })
             }
             "effects" => {
-                let page = self.candidate_merge_effects_read_unlocked(&cursor)?;
+                let page = self.candidate_merge_effects_read(&cursor)?;
                 let Some(last) = page.last() else {
-                    return self.candidate_merge_copy_phase_advance_unlocked("replicas");
+                    return self.candidate_merge_copy_phase_advance("replicas");
                 };
                 let next = candidate_merge_effect_cursor(last);
                 self.driver.generation_write(candidate_generation);
-                let written = self.transaction_unlocked(|| {
+                let written = self.atomic(|| {
                     for effect in &page {
-                        self.merge_effect_copy_unlocked(effect)?;
+                        self.merge_effect_copy(effect)?;
                     }
-                    self.candidate_merge_copy_cursor_write_unlocked(&next, "effects")
+                    self.candidate_merge_copy_cursor_write(&next, "effects")
                 });
                 self.driver.generation_write(source_generation);
                 written?;
@@ -258,24 +254,19 @@ impl EmbeddedStore {
                     records: page.len(),
                 })
             }
-            "replicas" => self.candidate_replicas_copy_step_unlocked(
-                source_generation,
-                candidate_generation,
-                &cursor,
-            ),
+            "replicas" => {
+                self.candidate_replicas_copy_step(source_generation, candidate_generation, &cursor)
+            }
             _ => unreachable!("candidate merge copy phase was validated"),
         }
     }
 
-    fn candidate_merge_copy_phase_advance_unlocked(
+    fn candidate_merge_copy_phase_advance(
         &self,
         phase: &str,
     ) -> Result<MigrationStep, StorageError> {
-        self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(
-                sql::bootstrap::CANDIDATE_COPY_STATE_KEY,
-                phase.as_bytes(),
-            )?;
+        self.atomic(|| {
+            self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, phase.as_bytes())?;
             self.driver.execute(
                 sql::bootstrap::DELETE_BOOTSTRAP,
                 vec![text_value(
@@ -289,9 +280,9 @@ impl EmbeddedStore {
         })
     }
 
-    fn candidate_merge_copy_phase_read_unlocked(&self) -> Result<String, StorageError> {
+    fn candidate_merge_copy_phase_read(&self) -> Result<String, StorageError> {
         let bytes = self
-            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
+            .bootstrap_read(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
             .unwrap_or_else(|| b"pending".to_vec());
         let phase = std::str::from_utf8(&bytes).map_err(|error| {
             StorageError::IncompatibleStore(format!(
@@ -307,29 +298,26 @@ impl EmbeddedStore {
         }
     }
 
-    fn candidate_replicas_copy_step_unlocked(
+    fn candidate_replicas_copy_step(
         &self,
         source_generation: i64,
         candidate_generation: i64,
         cursor: &CandidateMergeCursor,
     ) -> Result<MigrationStep, StorageError> {
-        let page = self.candidate_replicas_read_unlocked(&cursor.identity_key)?;
+        let page = self.candidate_replicas_read(&cursor.identity_key)?;
         let Some(last) = page.last() else {
-            return self.candidate_merge_copy_phase_advance_unlocked("origins");
+            return self.candidate_merge_copy_phase_advance("origins");
         };
         let next = CandidateMergeCursor {
             identity_key: last.identity_key.clone(),
             ..CandidateMergeCursor::default()
         };
         self.driver.generation_write(candidate_generation);
-        let written = self.transaction_unlocked(|| {
+        let written = self.atomic(|| {
             for replica in &page {
-                self.write_replica_for_identity_unlocked(
-                    &replica.identity_key,
-                    replica.replica_id,
-                )?;
+                self.write_replica_for_identity(&replica.identity_key, replica.replica_id)?;
             }
-            self.candidate_merge_copy_cursor_write_unlocked(&next, "replicas")
+            self.candidate_merge_copy_cursor_write(&next, "replicas")
         });
         self.driver.generation_write(source_generation);
         written?;
@@ -339,10 +327,8 @@ impl EmbeddedStore {
         })
     }
 
-    fn candidate_merge_copy_cursor_read_unlocked(
-        &self,
-    ) -> Result<CandidateMergeCursor, StorageError> {
-        self.bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
+    fn candidate_merge_copy_cursor_read(&self) -> Result<CandidateMergeCursor, StorageError> {
+        self.bootstrap_read(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
             .map(|bytes| {
                 serde_json::from_slice(&bytes).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
@@ -354,18 +340,18 @@ impl EmbeddedStore {
             .map(Option::unwrap_or_default)
     }
 
-    fn candidate_merge_copy_cursor_write_unlocked(
+    fn candidate_merge_copy_cursor_write(
         &self,
         cursor: &CandidateMergeCursor,
         phase: &str,
     ) -> Result<(), StorageError> {
         let bytes = serde_json::to_vec(cursor)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, phase.as_bytes())?;
-        self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &bytes)
+        self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, phase.as_bytes())?;
+        self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY, &bytes)
     }
 
-    fn candidate_merge_checkpoints_read_unlocked(
+    fn candidate_merge_checkpoints_read(
         &self,
         cursor: &CandidateMergeCursor,
     ) -> Result<Vec<crate::types::MergeCheckpoint>, StorageError> {
@@ -403,7 +389,7 @@ impl EmbeddedStore {
         Ok(page)
     }
 
-    fn candidate_merge_manifests_read_unlocked(
+    fn candidate_merge_manifests_read(
         &self,
         cursor: &CandidateMergeCursor,
     ) -> Result<Vec<crate::types::MergeFieldManifest>, StorageError> {
@@ -451,7 +437,7 @@ impl EmbeddedStore {
         Ok(page)
     }
 
-    fn candidate_merge_effects_read_unlocked(
+    fn candidate_merge_effects_read(
         &self,
         cursor: &CandidateMergeCursor,
     ) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
@@ -504,7 +490,7 @@ impl EmbeddedStore {
         Ok(page)
     }
 
-    fn candidate_replicas_read_unlocked(
+    fn candidate_replicas_read(
         &self,
         identity_key: &str,
     ) -> Result<Vec<CandidateReplica>, StorageError> {
@@ -524,16 +510,16 @@ impl EmbeddedStore {
         Ok(page)
     }
 
-    fn candidate_origin_copy_complete_unlocked(&self) -> Result<bool, StorageError> {
+    fn candidate_origin_copy_complete(&self) -> Result<bool, StorageError> {
         Ok(self
-            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
+            .bootstrap_read(sql::bootstrap::CANDIDATE_COPY_STATE_KEY)?
             .as_deref()
             == Some(b"complete"))
     }
 
-    fn candidate_origin_copy_cursor_read_unlocked(&self) -> Result<OriginCursor, StorageError> {
+    fn candidate_origin_copy_cursor_read(&self) -> Result<OriginCursor, StorageError> {
         Ok(self
-            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
+            .bootstrap_read(sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY)?
             .map(|bytes| -> Result<OriginCursor, StorageError> {
                 let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
@@ -550,7 +536,7 @@ impl EmbeddedStore {
             .unwrap_or_default())
     }
 
-    fn candidate_origin_copy_page_read_unlocked(
+    fn candidate_origin_copy_page_read(
         &self,
         source_generation: i64,
         cursor: OriginCursor,

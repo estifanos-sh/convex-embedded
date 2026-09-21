@@ -2,13 +2,13 @@ use std::collections::BTreeSet;
 
 use turso_core::Value;
 
-use super::{text_value, EmbeddedStore};
+use super::{text_value, Txn};
 use crate::StorageError;
 
-impl EmbeddedStore {
+impl Txn<'_> {
     // A rejected root takes every pending group that causally depends on it out of
     // materialization with it; an accepted descendant of a rejected group cannot exist.
-    pub(super) fn merge_reject_descendants_unlocked(
+    pub(super) fn merge_reject_descendants(
         &self,
         table: &str,
         row_id: &str,
@@ -16,10 +16,10 @@ impl EmbeddedStore {
         root_effect_id: &str,
     ) -> Result<(), StorageError> {
         let manifest = self
-            .merge_manifest_read_unlocked(table, row_id, field)?
+            .merge_manifest_read(table, row_id, field)?
             .ok_or_else(|| StorageError::Unsatisfiable("rejected merge field is missing".into()))?;
         let scope = self
-            .merge_lineage_scope_unlocked(table, row_id, field)?
+            .merge_lineage_scope(table, row_id, field)?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable("rejected merge lineage is missing".into())
             })?;
@@ -28,10 +28,9 @@ impl EmbeddedStore {
                 "rejected merge scope does not match its manifest".into(),
             ));
         }
-        let (field_state, _) =
-            self.merge_repository_hydrate_filtered_unlocked(&manifest, true, true)?;
+        let (field_state, _) = self.merge_repository_hydrate_filtered(&manifest, true, true)?;
         let root = self
-            .merge_effect_read_unlocked(table, row_id, field, root_effect_id)?
+            .merge_effect_read(table, row_id, field, root_effect_id)?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable("rejected merge effect is missing".into())
             })?;
@@ -48,7 +47,7 @@ impl EmbeddedStore {
                 "rejected merge group is not materialized".into(),
             ));
         }
-        for effect in self.merge_effects_for_manifest_unlocked(&manifest)? {
+        for effect in self.merge_effects_for_manifest(&manifest)? {
             if effect.status != crate::types::MergeEffectStatus::Pending {
                 continue;
             }

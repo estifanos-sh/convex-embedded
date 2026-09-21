@@ -1,29 +1,29 @@
 use super::{
     lock, row_to_mutation_record, sql, text_at, text_value, CommitOptions, EmbeddedStore,
-    MutationCall, MutationRecord, MutationStatus, OriginKind, StorageError, Value,
+    MutationCall, MutationRecord, MutationStatus, OriginKind, StorageError, Txn, Value,
 };
 
 impl EmbeddedStore {
     pub fn mutation_write(&self, call: &MutationCall) -> Result<MutationRecord, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        if let Some(record) = self.mutation_record_unlocked(&call.mutation_id)? {
-            self.clear_absent_mutation(&call.mutation_id);
-            self.ensure_mutation_call_matches_unlocked(call)?;
+        let txn = self.lock();
+        if let Some(record) = txn.mutation_record(&call.mutation_id)? {
+            txn.clear_absent_mutation(&call.mutation_id);
+            txn.ensure_mutation_call_matches(call)?;
             return Ok(record);
         }
-        self.clear_absent_mutation(&call.mutation_id);
-        self.transaction_unlocked(|| {
-            self.driver.execute(
+        txn.clear_absent_mutation(&call.mutation_id);
+        txn.atomic(|| {
+            txn.driver.execute(
                 sql::ledger::write_mutation(),
                 vec![
-                    text_value(&self.identity_key),
+                    text_value(&txn.identity_key),
                     text_value(&call.mutation_id),
                     text_value(&call.name),
                     text_value(&call.args),
                     text_value(MutationStatus::Accepted.as_str().to_owned()),
                 ],
             )?;
-            self.origin_mutation_write_unlocked(call, MutationStatus::Accepted, None, None, None)?;
+            txn.origin_mutation_write(call, MutationStatus::Accepted, None, None, None)?;
             Ok(MutationRecord {
                 commit_seq: None,
                 error: None,
@@ -35,13 +35,13 @@ impl EmbeddedStore {
     }
 
     pub fn mutation_cache_read(&self, call: &MutationCall) -> Result<MutationRecord, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        if let Some(record) = self.mutation_record_unlocked(&call.mutation_id)? {
-            self.clear_absent_mutation(&call.mutation_id);
-            self.ensure_mutation_call_matches_unlocked(call)?;
+        let txn = self.lock();
+        if let Some(record) = txn.mutation_record(&call.mutation_id)? {
+            txn.clear_absent_mutation(&call.mutation_id);
+            txn.ensure_mutation_call_matches(call)?;
             return Ok(record);
         }
-        self.remember_absent_mutation(call)?;
+        txn.remember_absent_mutation(call)?;
         Ok(MutationRecord {
             commit_seq: None,
             error: None,
@@ -55,8 +55,8 @@ impl EmbeddedStore {
         &self,
         call: &MutationCall,
     ) -> Result<MutationRecord, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.remember_absent_mutation(call)?;
+        let txn = self.lock();
+        txn.remember_absent_mutation(call)?;
         Ok(MutationRecord {
             commit_seq: None,
             error: None,
@@ -67,13 +67,13 @@ impl EmbeddedStore {
     }
 
     pub fn mutation_fail(&self, mutation_id: &str, error: &str) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        if let Some((name, args)) = self.take_absent_mutation_call_for_fail(mutation_id) {
-            return self.transaction_unlocked(|| {
-                self.driver.execute(
+        let txn = self.lock();
+        if let Some((name, args)) = txn.take_absent_mutation_call_for_fail(mutation_id) {
+            return txn.atomic(|| {
+                txn.driver.execute(
                     sql::ledger::write_failed_mutation(),
                     vec![
-                        text_value(&self.identity_key),
+                        text_value(&txn.identity_key),
                         text_value(mutation_id),
                         text_value(name),
                         text_value(args),
@@ -83,51 +83,23 @@ impl EmbeddedStore {
                         Value::Null,
                     ],
                 )?;
-                self.origin_delete_unlocked(OriginKind::Mutation, mutation_id.as_bytes())
+                txn.origin_delete(OriginKind::Mutation, mutation_id.as_bytes())
             });
         }
-        self.clear_absent_mutation(mutation_id);
-        self.transaction_unlocked(|| {
-            self.driver.execute(
+        txn.clear_absent_mutation(mutation_id);
+        txn.atomic(|| {
+            txn.driver.execute(
                 sql::ledger::fail_mutation(),
                 vec![
                     text_value(MutationStatus::Failed.as_str().to_owned()),
                     text_value(error),
-                    text_value(&self.identity_key),
+                    text_value(&txn.identity_key),
                     text_value(mutation_id),
                     text_value(MutationStatus::Committed.as_str().to_owned()),
                 ],
             )?;
-            self.origin_delete_unlocked(OriginKind::Mutation, mutation_id.as_bytes())
+            txn.origin_delete(OriginKind::Mutation, mutation_id.as_bytes())
         })
-    }
-
-    pub(super) fn mutation_record_unlocked(
-        &self,
-        mutation_id: &str,
-    ) -> Result<Option<MutationRecord>, StorageError> {
-        self.driver.run_row(
-            sql::ledger::read_mutation(),
-            vec![text_value(&self.identity_key), text_value(mutation_id)],
-            row_to_mutation_record,
-        )
-    }
-
-    pub(super) fn mutation_call_unlocked(
-        &self,
-        mutation_id: &str,
-    ) -> Result<Option<MutationCall>, StorageError> {
-        self.driver.run_row(
-            sql::ledger::read_mutation_call(),
-            vec![text_value(&self.identity_key), text_value(mutation_id)],
-            |row| {
-                Ok(MutationCall {
-                    mutation_id: mutation_id.to_owned(),
-                    name: text_at(row, 0)?,
-                    args: text_at(row, 1)?,
-                })
-            },
-        )
     }
 
     pub(super) fn remember_absent_mutation(&self, call: &MutationCall) -> Result<(), StorageError> {
@@ -172,8 +144,38 @@ impl EmbeddedStore {
         let call = absent.remove(mutation_id)?;
         Some((call.name, call.args))
     }
+}
 
-    pub(super) fn ensure_mutation_call_matches_unlocked(
+impl Txn<'_> {
+    pub(super) fn mutation_record(
+        &self,
+        mutation_id: &str,
+    ) -> Result<Option<MutationRecord>, StorageError> {
+        self.driver.run_row(
+            sql::ledger::read_mutation(),
+            vec![text_value(&self.identity_key), text_value(mutation_id)],
+            row_to_mutation_record,
+        )
+    }
+
+    pub(super) fn mutation_call(
+        &self,
+        mutation_id: &str,
+    ) -> Result<Option<MutationCall>, StorageError> {
+        self.driver.run_row(
+            sql::ledger::read_mutation_call(),
+            vec![text_value(&self.identity_key), text_value(mutation_id)],
+            |row| {
+                Ok(MutationCall {
+                    mutation_id: mutation_id.to_owned(),
+                    name: text_at(row, 0)?,
+                    args: text_at(row, 1)?,
+                })
+            },
+        )
+    }
+
+    pub(super) fn ensure_mutation_call_matches(
         &self,
         call: &MutationCall,
     ) -> Result<(), StorageError> {

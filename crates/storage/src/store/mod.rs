@@ -50,8 +50,11 @@ mod repository;
 mod result;
 mod revision;
 mod schedule;
+mod txn;
 mod upload;
 mod writer;
+
+pub use txn::Txn;
 
 use change::MergeChangeField;
 #[cfg(not(target_arch = "wasm32"))]

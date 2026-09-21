@@ -4,9 +4,9 @@ use rustc_hash::FxHashSet;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use super::{hex, origin_key, EmbeddedStore, IDENTITY_STATE_META};
 #[cfg(any(test, feature = "testkit"))]
-use super::{lock, validate_merge_repository_key};
+use super::validate_merge_repository_key;
+use super::{hex, origin_key, EmbeddedStore, Txn, IDENTITY_STATE_META};
 use crate::{CommitOptions, StorageError, WriteBatch};
 
 const LINEAGE_ALIAS_DEPTH_LIMIT: usize = 256;
@@ -54,6 +54,101 @@ impl LineageRecord {
 }
 
 impl EmbeddedStore {
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn merge_lineage_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+    ) -> Result<Option<CausalScope>, StorageError> {
+        validate_merge_repository_key(table, row_id, field)?;
+        let txn = self.lock();
+        txn.atomic(|| txn.merge_lineage_scope(table, row_id, field))
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn merge_lineage_rekey_for_testkit(
+        &self,
+        table: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<(), StorageError> {
+        let txn = self.lock();
+        txn.atomic(|| txn.merge_lineage_rekey(table, from, to))
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn merge_lineage_ensure(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+    ) -> Result<CausalScope, StorageError> {
+        validate_merge_repository_key(table, row_id, field)?;
+        let txn = self.lock();
+        if !txn
+            .def(table)?
+            .merge_fields
+            .iter()
+            .any(|entry| entry.field == field)
+        {
+            return Err(StorageError::Unsatisfiable(
+                "merge lineage targets undeclared field".into(),
+            ));
+        }
+        txn.atomic(|| txn.merge_lineage_ensure(table, row_id, field))
+    }
+
+    fn lineage_key(&self, prefix: &str, table: &str, row_id: &str, field: &str) -> String {
+        let identity = self.identity_key.read();
+        let key = origin_key(&[
+            identity.as_bytes(),
+            table.as_bytes(),
+            row_id.as_bytes(),
+            field.as_bytes(),
+        ]);
+        format!("{prefix}{}", hex(&Sha256::digest(key)))
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(crate) fn install_merge_insert_provenance_for_testkit(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        identity_key: &[u8; 32],
+        mutation_id: &str,
+        insert_ordinal: u32,
+    ) -> Result<(), StorageError> {
+        validate_merge_repository_key(table, row_id, field)?;
+        let txn = self.lock();
+        txn.atomic(|| {
+            txn.merge_insert_provenance_write(
+                table,
+                row_id,
+                field,
+                &InsertProvenance {
+                    identity_key: *identity_key,
+                    mutation_id: mutation_id.to_owned(),
+                    insert_ordinal,
+                },
+            )
+        })
+    }
+}
+
+impl Txn<'_> {
+    fn lineage_resolved_key(
+        &self,
+        prefix: &str,
+        table: &str,
+        row_id: &str,
+        field: &str,
+    ) -> Result<String, StorageError> {
+        let row = self.lineage_resolved_row(table, row_id, field)?;
+        Ok(self.lineage_key(prefix, table, &row, field))
+    }
+
     fn lineage_resolved_row(
         &self,
         table: &str,
@@ -69,15 +164,11 @@ impl EmbeddedStore {
                     "cyclic merge lineage alias".into(),
                 ));
             }
-            let Some(bytes) = self.bootstrap_read_unlocked(&self.lineage_key(
-                "merge_alias:",
-                table,
-                &row,
-                field,
-            ))?
+            let Some(bytes) =
+                self.bootstrap_read(&self.lineage_key("merge_alias:", table, &row, field))?
             else {
                 for alias in path {
-                    self.write_bootstrap_unlocked(
+                    self.write_bootstrap(
                         &self.lineage_key("merge_alias:", table, &alias, field),
                         row.as_bytes(),
                     )?;
@@ -96,18 +187,7 @@ impl EmbeddedStore {
         }
     }
 
-    fn lineage_resolved_key(
-        &self,
-        prefix: &str,
-        table: &str,
-        row_id: &str,
-        field: &str,
-    ) -> Result<String, StorageError> {
-        let row = self.lineage_resolved_row(table, row_id, field)?;
-        Ok(self.lineage_key(prefix, table, &row, field))
-    }
-
-    pub(super) fn merge_lineage_rekey_unlocked(
+    pub(super) fn merge_lineage_rekey(
         &self,
         table: &str,
         from: &str,
@@ -123,21 +203,21 @@ impl EmbeddedStore {
                 if source == target {
                     continue;
                 }
-                if let Some(bytes) = self.bootstrap_read_unlocked(&source)? {
-                    if let Some(existing) = self.bootstrap_read_unlocked(&target)? {
+                if let Some(bytes) = self.bootstrap_read(&source)? {
+                    if let Some(existing) = self.bootstrap_read(&target)? {
                         if existing != bytes {
                             return Err(StorageError::Unsatisfiable(
                                 "merge lineage reconciliation conflicts with existing field".into(),
                             ));
                         }
                     } else {
-                        self.write_bootstrap_unlocked(&target, &bytes)?;
+                        self.write_bootstrap(&target, &bytes)?;
                     }
                 }
             }
             let target = self.lineage_resolved_row(table, to, &field.field)?;
             if from != target {
-                self.write_bootstrap_unlocked(
+                self.write_bootstrap(
                     &self.lineage_key("merge_alias:", table, from, &field.field),
                     target.as_bytes(),
                 )?;
@@ -145,52 +225,7 @@ impl EmbeddedStore {
         }
         Ok(())
     }
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn merge_lineage_read(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-    ) -> Result<Option<CausalScope>, StorageError> {
-        validate_merge_repository_key(table, row_id, field)?;
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| self.merge_lineage_scope_unlocked(table, row_id, field))
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn merge_lineage_rekey_for_testkit(
-        &self,
-        table: &str,
-        from: &str,
-        to: &str,
-    ) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| self.merge_lineage_rekey_unlocked(table, from, to))
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn merge_lineage_ensure(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-    ) -> Result<CausalScope, StorageError> {
-        validate_merge_repository_key(table, row_id, field)?;
-        let _guard = lock(&self.operation_lock);
-        if !self
-            .def(table)?
-            .merge_fields
-            .iter()
-            .any(|entry| entry.field == field)
-        {
-            return Err(StorageError::Unsatisfiable(
-                "merge lineage targets undeclared field".into(),
-            ));
-        }
-        self.transaction_unlocked(|| self.merge_lineage_ensure_unlocked(table, row_id, field))
-    }
-
-    pub(super) fn merge_capture_insert_provenance_unlocked(
+    pub(super) fn merge_capture_insert_provenance(
         &self,
         batch: &WriteBatch,
         options: &CommitOptions,
@@ -212,7 +247,7 @@ impl EmbeddedStore {
             return Ok(());
         }
         let state = self
-            .read_meta_for_identity_unlocked(&self.selector_key, IDENTITY_STATE_META)?
+            .read_meta_for_identity(&self.selector_key, IDENTITY_STATE_META)?
             .map(|state| serde_json::from_str::<(String, Option<String>)>(&state))
             .transpose()
             .map_err(|error| {
@@ -255,25 +290,25 @@ impl EmbeddedStore {
                     mutation_id: mutation_id.to_owned(),
                     insert_ordinal,
                 };
-                self.merge_insert_provenance_write_unlocked(
+                self.merge_insert_provenance_write(
                     &row.table,
                     &row.document_id,
                     &field.field,
                     &provenance,
                 )?;
-                self.merge_lineage_ensure_unlocked(&row.table, &row.document_id, &field.field)?;
+                self.merge_lineage_ensure(&row.table, &row.document_id, &field.field)?;
             }
         }
         Ok(())
     }
 
-    pub(super) fn merge_lineage_epoch_unlocked(
+    pub(super) fn merge_lineage_epoch(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
     ) -> Result<Option<i64>, StorageError> {
-        self.lineage_record_read_unlocked(table, row_id, field)?
+        self.lineage_record_read(table, row_id, field)?
             .map(|record| {
                 i64::try_from(record.scope.epoch).map_err(|_| {
                     StorageError::Unsatisfiable("merge lineage epoch exceeds storage range".into())
@@ -282,73 +317,57 @@ impl EmbeddedStore {
             .transpose()
     }
 
-    fn lineage_key(&self, prefix: &str, table: &str, row_id: &str, field: &str) -> String {
-        let identity = self.identity_key.read();
-        let key = origin_key(&[
-            identity.as_bytes(),
-            table.as_bytes(),
-            row_id.as_bytes(),
-            field.as_bytes(),
-        ]);
-        format!("{prefix}{}", hex(&Sha256::digest(key)))
-    }
-
-    fn lineage_record_read_unlocked(
+    fn lineage_record_read(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
     ) -> Result<Option<LineageRecord>, StorageError> {
-        self.bootstrap_read_unlocked(&self.lineage_resolved_key(
-            "merge_lineage:",
-            table,
-            row_id,
-            field,
-        )?)?
-        .map(|bytes| LineageRecord::decode(&bytes))
-        .transpose()
+        self.bootstrap_read(&self.lineage_resolved_key("merge_lineage:", table, row_id, field)?)?
+            .map(|bytes| LineageRecord::decode(&bytes))
+            .transpose()
     }
 
-    fn lineage_record_write_unlocked(
+    fn lineage_record_write(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
         record: &LineageRecord,
     ) -> Result<(), StorageError> {
-        self.write_bootstrap_unlocked(
+        self.write_bootstrap(
             &self.lineage_resolved_key("merge_lineage:", table, row_id, field)?,
             &record.encode(),
         )
     }
 
-    pub(super) fn merge_lineage_scope_unlocked(
+    pub(super) fn merge_lineage_scope(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
     ) -> Result<Option<CausalScope>, StorageError> {
         Ok(self
-            .lineage_record_read_unlocked(table, row_id, field)?
+            .lineage_record_read(table, row_id, field)?
             .filter(|record| !record.cleared)
             .map(|record| record.scope))
     }
 
-    pub(super) fn merge_lineage_ensure_unlocked(
+    pub(super) fn merge_lineage_ensure(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
     ) -> Result<CausalScope, StorageError> {
-        if let Some(mut record) = self.lineage_record_read_unlocked(table, row_id, field)? {
+        if let Some(mut record) = self.lineage_record_read(table, row_id, field)? {
             if record.cleared {
                 record.cleared = false;
-                self.lineage_record_write_unlocked(table, row_id, field, &record)?;
+                self.lineage_record_write(table, row_id, field, &record)?;
             }
             return Ok(record.scope);
         }
         let lineage = if let Some(bytes) =
-            self.bootstrap_read_unlocked(&self.lineage_key("merge_insert:", table, row_id, field))?
+            self.bootstrap_read(&self.lineage_key("merge_insert:", table, row_id, field))?
         {
             let provenance: InsertProvenance = serde_json::from_slice(&bytes).map_err(|error| {
                 StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
@@ -364,7 +383,7 @@ impl EmbeddedStore {
                 StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
             })?
         } else {
-            let mapping = self.id_read_unlocked(table, row_id)?.ok_or_else(|| {
+            let mapping = self.id_read(table, row_id)?.ok_or_else(|| {
                 StorageError::Unsatisfiable("merge lineage requires durable row provenance".into())
             })?;
             let hosted_row_id = mapping.convex_id().ok_or_else(|| {
@@ -379,7 +398,7 @@ impl EmbeddedStore {
             }
         };
         let epoch = self
-            .merge_manifest_read_unlocked(table, row_id, field)?
+            .merge_manifest_read(table, row_id, field)?
             .map_or(Ok(0), |manifest| {
                 u64::try_from(manifest.epoch)
                     .map_err(|_| StorageError::Unsatisfiable("invalid merge lineage epoch".into()))
@@ -388,11 +407,11 @@ impl EmbeddedStore {
             scope: CausalScope::new(&lineage, epoch),
             cleared: false,
         };
-        self.lineage_record_write_unlocked(table, row_id, field, &record)?;
+        self.lineage_record_write(table, row_id, field, &record)?;
         Ok(record.scope)
     }
 
-    pub(super) fn merge_lineage_transition_unlocked(
+    pub(super) fn merge_lineage_transition(
         &self,
         table: &str,
         row_id: &str,
@@ -405,7 +424,7 @@ impl EmbeddedStore {
         let epoch = u64::try_from(epoch)
             .map_err(|_| StorageError::Unsatisfiable("invalid merge lineage epoch".into()))?;
         let mut record = self
-            .lineage_record_read_unlocked(table, row_id, field)?
+            .lineage_record_read(table, row_id, field)?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(
                     "remote merge epoch change requires durable lineage".into(),
@@ -418,21 +437,21 @@ impl EmbeddedStore {
         }
         record.scope.epoch = epoch;
         record.cleared = false;
-        self.lineage_record_write_unlocked(table, row_id, field, &record)?;
+        self.lineage_record_write(table, row_id, field, &record)?;
         Ok(record.scope)
     }
 
-    pub(super) fn merge_lineage_advance_unlocked(
+    pub(super) fn merge_lineage_advance(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
         cleared: bool,
     ) -> Result<Option<CausalScope>, StorageError> {
-        let mut record = match self.lineage_record_read_unlocked(table, row_id, field)? {
+        let mut record = match self.lineage_record_read(table, row_id, field)? {
             Some(record) => record,
             None => LineageRecord {
-                scope: self.merge_lineage_ensure_unlocked(table, row_id, field)?,
+                scope: self.merge_lineage_ensure(table, row_id, field)?,
                 cleared: false,
             },
         };
@@ -441,11 +460,11 @@ impl EmbeddedStore {
                 StorageError::Unsatisfiable("merge lineage epoch exhausted".into())
             })?;
         record.cleared = cleared;
-        self.lineage_record_write_unlocked(table, row_id, field, &record)?;
+        self.lineage_record_write(table, row_id, field, &record)?;
         Ok(Some(record.scope))
     }
 
-    fn merge_insert_provenance_write_unlocked(
+    fn merge_insert_provenance_write(
         &self,
         table: &str,
         row_id: &str,
@@ -456,7 +475,7 @@ impl EmbeddedStore {
         let bytes = serde_json::to_vec(provenance).map_err(|error| {
             StorageError::Unsatisfiable(format!("invalid merge insert provenance: {error}"))
         })?;
-        if let Some(existing) = self.bootstrap_read_unlocked(&key)? {
+        if let Some(existing) = self.bootstrap_read(&key)? {
             if existing != bytes {
                 return Err(StorageError::Unsatisfiable(
                     "merge insert provenance cannot change".into(),
@@ -464,32 +483,6 @@ impl EmbeddedStore {
             }
             return Ok(());
         }
-        self.write_bootstrap_unlocked(&key, &bytes)
-    }
-
-    #[cfg(any(test, feature = "testkit"))]
-    pub(crate) fn install_merge_insert_provenance_for_testkit(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-        identity_key: &[u8; 32],
-        mutation_id: &str,
-        insert_ordinal: u32,
-    ) -> Result<(), StorageError> {
-        validate_merge_repository_key(table, row_id, field)?;
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            self.merge_insert_provenance_write_unlocked(
-                table,
-                row_id,
-                field,
-                &InsertProvenance {
-                    identity_key: *identity_key,
-                    mutation_id: mutation_id.to_owned(),
-                    insert_ordinal,
-                },
-            )
-        })
+        self.write_bootstrap(&key, &bytes)
     }
 }

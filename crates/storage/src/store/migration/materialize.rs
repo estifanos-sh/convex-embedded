@@ -2,13 +2,13 @@
 
 use crate::store::*;
 
-impl EmbeddedStore {
-    pub(super) fn materialize_candidate_step_unlocked(
+impl Txn<'_> {
+    pub(super) fn materialize_candidate_step(
         &self,
         generation: i64,
     ) -> Result<MigrationStep, StorageError> {
         let materialized = self
-            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY)?
+            .bootstrap_read(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY)?
             .as_deref()
             == Some(b"complete");
         if materialized {
@@ -18,7 +18,7 @@ impl EmbeddedStore {
             });
         }
         let cursor = self
-            .bootstrap_read_unlocked(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
+            .bootstrap_read(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY)?
             .map(|bytes| -> Result<OriginCursor, StorageError> {
                 let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
@@ -33,13 +33,10 @@ impl EmbeddedStore {
             })
             .transpose()?
             .unwrap_or_default();
-        let page = self.origin_page_read_unlocked(generation, &cursor, 512)?;
+        let page = self.origin_page_read(generation, &cursor, 512)?;
         if page.is_empty() {
-            self.transaction_unlocked(|| {
-                self.write_bootstrap_unlocked(
-                    sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
-                    b"complete",
-                )?;
+            self.atomic(|| {
+                self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"complete")?;
                 self.driver.execute(
                     sql::bootstrap::DELETE_BOOTSTRAP,
                     vec![text_value(
@@ -65,19 +62,13 @@ impl EmbeddedStore {
         };
         let encoded = serde_json::to_vec(&origin_cursor_json(&next))
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        *lock(&self.candidate_seed_source) = self.candidate_source_schema_unlocked(generation)?;
-        let written = self.transaction_unlocked(|| {
+        *lock(&self.candidate_seed_source) = self.candidate_source_schema(generation)?;
+        let written = self.atomic(|| {
             for record in &page {
-                self.materialize_checked_origin_record_unlocked(record)?;
+                self.materialize_checked_origin_record(record)?;
             }
-            self.write_bootstrap_unlocked(
-                sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY,
-                b"running",
-            )?;
-            self.write_bootstrap_unlocked(
-                sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY,
-                &encoded,
-            )
+            self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"running")?;
+            self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY, &encoded)
         });
         *lock(&self.candidate_seed_source) = None;
         written?;
@@ -87,25 +78,23 @@ impl EmbeddedStore {
         })
     }
 
-    fn candidate_source_schema_unlocked(
+    fn candidate_source_schema(
         &self,
         generation: i64,
     ) -> Result<Option<Arc<StoreSchema>>, StorageError> {
-        let Some(source) =
-            self.bootstrap_i64_read_unlocked(sql::bootstrap::CANDIDATE_SOURCE_KEY)?
-        else {
+        let Some(source) = self.bootstrap_i64_read(sql::bootstrap::CANDIDATE_SOURCE_KEY)? else {
             return Ok(None);
         };
         if source == generation {
             return Ok(None);
         }
         self.driver.generation_write(source);
-        let schema = self.stored_schema_manifest_unlocked();
+        let schema = self.stored_schema_manifest();
         self.driver.generation_write(generation);
         Ok(schema?.map(Arc::new))
     }
 
-    pub(in crate::store) fn candidate_seed_keep_unlocked(
+    pub(in crate::store) fn candidate_seed_keep(
         &self,
         table: &TableDef,
         row_id: &str,
@@ -131,7 +120,7 @@ impl EmbeddedStore {
                     .any(|def| def.field == field.field);
             if declared_plain
                 && self
-                    .merge_manifest_read_unlocked(&table.name, row_id, &field.field)?
+                    .merge_manifest_read(&table.name, row_id, &field.field)?
                     .is_none()
             {
                 keep.push(field.field.clone());
@@ -140,7 +129,7 @@ impl EmbeddedStore {
         Ok(keep)
     }
 
-    pub(in crate::store) fn origin_page_read_unlocked(
+    pub(in crate::store) fn origin_page_read(
         &self,
         generation: i64,
         after: &OriginCursor,
@@ -174,10 +163,7 @@ impl EmbeddedStore {
         Ok(records)
     }
 
-    fn materialize_checked_origin_record_unlocked(
-        &self,
-        record: &OriginRecord,
-    ) -> Result<(), StorageError> {
+    fn materialize_checked_origin_record(&self, record: &OriginRecord) -> Result<(), StorageError> {
         let expected = origin_hash(
             &record.identity_key,
             record.kind,
@@ -197,49 +183,47 @@ impl EmbeddedStore {
         let (kind, value) = origin_decode(record.kind, &record.payload)?;
         let previous_identity = self.identity_key.read();
         self.identity_key.write(record.identity_key.clone());
-        let materialized = self.materialize_origin_record_unlocked(kind, record, &value);
+        let materialized = self.materialize_origin_record(kind, record, &value);
         self.identity_key.write(previous_identity);
         materialized
     }
 
-    fn materialize_origin_record_unlocked(
+    fn materialize_origin_record(
         &self,
         kind: OriginKind,
         record: &OriginRecord,
         value: &serde_json::Value,
     ) -> Result<(), StorageError> {
         match kind {
-            OriginKind::Identity => self.materialize_identity_unlocked(record),
-            OriginKind::DeviceDocument => self.materialize_device_document_unlocked(value),
-            OriginKind::LocalField => self.materialize_local_field_unlocked(record, value),
-            OriginKind::Mutation => self.materialize_mutation_unlocked(record, value),
-            OriginKind::PushEnvelope => self.materialize_push_envelope_unlocked(record, value),
-            OriginKind::Schedule => self.materialize_schedule_unlocked(value),
-            OriginKind::Upload => self.materialize_upload_unlocked(value),
-            OriginKind::Blob => self.materialize_blob_unlocked(record, value),
-            OriginKind::Revision => self.materialize_revision_unlocked(record, value),
+            OriginKind::Identity => self.materialize_identity(record),
+            OriginKind::DeviceDocument => self.materialize_device_document(value),
+            OriginKind::LocalField => self.materialize_local_field(record, value),
+            OriginKind::Mutation => self.materialize_mutation(record, value),
+            OriginKind::PushEnvelope => self.materialize_push_envelope(record, value),
+            OriginKind::Schedule => self.materialize_schedule(value),
+            OriginKind::Upload => self.materialize_upload(value),
+            OriginKind::Blob => self.materialize_blob(record, value),
+            OriginKind::Revision => self.materialize_revision(record, value),
             OriginKind::MergeEffect => Ok(()),
-            OriginKind::IdMapping => self.materialize_id_mapping_unlocked(value),
-            OriginKind::RemoteProjection => self.materialize_remote_projection_unlocked(value),
-            OriginKind::RemoteMembership => {
-                self.materialize_remote_membership_unlocked(record, value)
-            }
-            OriginKind::RemoteResult => self.materialize_remote_result_unlocked(value),
-            OriginKind::RemoteCursor => self.materialize_remote_cursor_unlocked(record, value),
+            OriginKind::IdMapping => self.materialize_id_mapping(value),
+            OriginKind::RemoteProjection => self.materialize_remote_projection(value),
+            OriginKind::RemoteMembership => self.materialize_remote_membership(record, value),
+            OriginKind::RemoteResult => self.materialize_remote_result(value),
+            OriginKind::RemoteCursor => self.materialize_remote_cursor(record, value),
             OriginKind::CandidatePolicy => Err(StorageError::IncompatibleStore(
                 "candidate queue policy metadata reached materialization".to_owned(),
             )),
         }
     }
 
-    fn materialize_identity_unlocked(&self, record: &OriginRecord) -> Result<(), StorageError> {
+    fn materialize_identity(&self, record: &OriginRecord) -> Result<(), StorageError> {
         let selector =
             std::str::from_utf8(&record.record_key).map_err(|error| StorageError::Decode {
                 expected: "identity selector key",
                 index: 0,
                 got: error.to_string(),
             })?;
-        self.write_meta_for_identity_unlocked(
+        self.write_meta_for_identity(
             selector,
             IDENTITY_STATE_META,
             std::str::from_utf8(&record.payload).map_err(|error| StorageError::Decode {
@@ -250,10 +234,7 @@ impl EmbeddedStore {
         )
     }
 
-    fn materialize_device_document_unlocked(
-        &self,
-        value: &serde_json::Value,
-    ) -> Result<(), StorageError> {
+    fn materialize_device_document(&self, value: &serde_json::Value) -> Result<(), StorageError> {
         let table_name = json_str(value, "table")?;
         let table = self.runtime(table_name)?;
         if table.def.placement != TablePlacement::Device {
@@ -265,7 +246,7 @@ impl EmbeddedStore {
         let object = serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(data)
             .map_err(|error| json_decode(&error.to_string()))?;
         let columns = crate::field::extract_cols(&table.def, &object)?;
-        self.doc_write_unlocked(
+        self.doc_write(
             &DocWrite {
                 table: table_name.to_owned(),
                 id: json_str(value, "id")?.to_owned(),
@@ -278,7 +259,7 @@ impl EmbeddedStore {
         )
     }
 
-    fn materialize_local_field_unlocked(
+    fn materialize_local_field(
         &self,
         record: &OriginRecord,
         value: &serde_json::Value,
@@ -314,13 +295,13 @@ impl EmbeddedStore {
         )
     }
 
-    fn materialize_push_envelope_unlocked(
+    fn materialize_push_envelope(
         &self,
         record: &OriginRecord,
         value: &serde_json::Value,
     ) -> Result<(), StorageError> {
         let commit_seq = json_i64(value, "commitSeq")?;
-        self.commit_seq_note_unlocked(commit_seq);
+        self.commit_seq_note(commit_seq);
         let mutation_id = json_str(value, "mutationId")?;
         let mutation_time = value
             .get("mutationTime")
@@ -368,7 +349,7 @@ impl EmbeddedStore {
                             .and_then(serde_json::Value::as_f64)
                             .unwrap_or(0.0),
                     };
-                    self.doc_write_unlocked(&doc_write, &table, false)?;
+                    self.doc_write(&doc_write, &table, false)?;
                     RowChangeOp::Write
                 }
                 "deleted" => RowChangeOp::Delete,
@@ -380,7 +361,7 @@ impl EmbeddedStore {
                     });
                 }
             };
-            self.write_dirty_head_unlocked(
+            self.write_dirty_head(
                 &RowKey {
                     table: table_name.to_owned(),
                     document_id: document_id.to_owned(),
@@ -408,7 +389,7 @@ impl EmbeddedStore {
         )
     }
 
-    fn materialize_schedule_unlocked(&self, value: &serde_json::Value) -> Result<(), StorageError> {
+    fn materialize_schedule(&self, value: &serde_json::Value) -> Result<(), StorageError> {
         let job = ScheduledJob {
             job_id: json_str(value, "jobId")?.to_owned(),
             kind: crate::types::ScheduledFunctionKind::parse(json_str(value, "kind")?)
@@ -424,17 +405,17 @@ impl EmbeddedStore {
             created_time: json_i64(value, "createdTime")?,
             updated_time: json_i64(value, "updatedTime")?,
         };
-        self.schedule_write_unlocked(&job)
+        self.schedule_write(&job)
     }
 
-    fn materialize_upload_unlocked(&self, value: &serde_json::Value) -> Result<(), StorageError> {
+    fn materialize_upload(&self, value: &serde_json::Value) -> Result<(), StorageError> {
         let lease = UploadLease::decode(
             json_str(value, "lease")?,
             json_optional_str(value, "owner")?.map(str::to_owned),
             json_optional_i64(value, "leaseUntil")?,
         )
         .ok_or_else(|| json_decode("upload lease"))?;
-        self.upload_write_unlocked(&PendingUpload {
+        self.upload_write(&PendingUpload {
             local_storage_id: json_str(value, "localStorageId")?.to_owned(),
             sha256: json_str(value, "sha256")?.to_owned(),
             size: json_i64(value, "size")?,
@@ -445,14 +426,11 @@ impl EmbeddedStore {
         })
     }
 
-    fn materialize_id_mapping_unlocked(
-        &self,
-        value: &serde_json::Value,
-    ) -> Result<(), StorageError> {
+    fn materialize_id_mapping(&self, value: &serde_json::Value) -> Result<(), StorageError> {
         let convex_id = json_optional_str(value, "convexId")?.map(str::to_owned);
         let mapping = IdMappingContent::decode(json_str(value, "state")?, convex_id)
             .ok_or_else(|| json_decode("id mapping state"))?;
-        self.id_write_unlocked(&IdMapping {
+        self.id_write(&IdMapping {
             table: json_str(value, "table")?.to_owned(),
             local_id: json_str(value, "localId")?.to_owned(),
             mapping,
@@ -461,10 +439,7 @@ impl EmbeddedStore {
         })
     }
 
-    fn materialize_remote_projection_unlocked(
-        &self,
-        value: &serde_json::Value,
-    ) -> Result<(), StorageError> {
+    fn materialize_remote_projection(&self, value: &serde_json::Value) -> Result<(), StorageError> {
         let table_name = json_str(value, "table")?;
         let local_id = json_str(value, "localDocumentId")?;
         let server_id = json_str(value, "serverDocumentId")?;
@@ -483,19 +458,16 @@ impl EmbeddedStore {
             logical_clock: json_f64(value, "logicalClock")?,
             updated_time: json_i64(value, "updatedTime")?,
         };
-        if self
-            .read_dirty_head_unlocked(table_name, local_id)?
-            .is_none()
-        {
+        if self.read_dirty_head(table_name, local_id)?.is_none() {
             if let Some(row) = head.server_row.as_deref() {
                 let write = remote_doc_encode(&definition, local_id, row, head.updated_time)?;
-                self.doc_write_unlocked(&write, &table, false)?;
+                self.doc_write(&write, &table, false)?;
             }
         }
-        self.remote_doc_write_unlocked(&head)
+        self.remote_doc_write(&head)
     }
 
-    fn materialize_remote_membership_unlocked(
+    fn materialize_remote_membership(
         &self,
         record: &OriginRecord,
         value: &serde_json::Value,
@@ -503,10 +475,7 @@ impl EmbeddedStore {
         let table_name = json_str(value, "table")?;
         let server_id = json_str(value, "serverDocumentId")?;
         self.replicated_def(table_name)?;
-        if self
-            .remote_doc_id_read_unlocked(table_name, server_id)?
-            .is_none()
-        {
+        if self.remote_doc_id_read(table_name, server_id)?.is_none() {
             return Err(StorageError::IncompatibleStore(format!(
                 "remote membership {table_name}:{server_id} has no carried projection"
             )));
@@ -523,15 +492,12 @@ impl EmbeddedStore {
                 json_optional_str(value, "rangeOrder")?.map_or(Value::Null, text_value),
             ],
         )?;
-        self.remote_subscription_state_cache_invalidate_unlocked(json_str(value, "subscription")?);
+        self.remote_subscription_state_cache_invalidate(json_str(value, "subscription")?);
         Ok(())
     }
 
-    fn materialize_remote_result_unlocked(
-        &self,
-        value: &serde_json::Value,
-    ) -> Result<(), StorageError> {
-        self.result_write_unlocked(&ResultEntry {
+    fn materialize_remote_result(&self, value: &serde_json::Value) -> Result<(), StorageError> {
+        self.result_write(&ResultEntry {
             key: json_str(value, "key")?.to_owned(),
             function: json_str(value, "function")?.to_owned(),
             args: json_str(value, "args")?.to_owned(),
@@ -545,14 +511,14 @@ impl EmbeddedStore {
         .map(|_| ())
     }
 
-    fn materialize_remote_cursor_unlocked(
+    fn materialize_remote_cursor(
         &self,
         record: &OriginRecord,
         value: &serde_json::Value,
     ) -> Result<(), StorageError> {
         let subscription = json_str(value, "subscription")?;
         let expected = decode_base64_field(value, "stateHash")?;
-        let actual = self.remote_subscription_state_hash_unlocked(subscription)?;
+        let actual = self.remote_subscription_state_hash(subscription)?;
         if expected != actual {
             return Err(StorageError::IncompatibleStore(format!(
                 "carried pull cursor for {subscription} does not match its projections and membership"
@@ -571,7 +537,7 @@ impl EmbeddedStore {
         if let (Some(result_key), Some(expected), Some(expected_projection)) =
             (result_key, result_hash, result_projection_hash)
         {
-            let result = self.result_read_unlocked(result_key)?.ok_or_else(|| {
+            let result = self.result_read(result_key)?.ok_or_else(|| {
                 StorageError::IncompatibleStore(format!(
                     "carried pull cursor for {subscription} is missing retained result {result_key}"
                 ))
@@ -592,7 +558,7 @@ impl EmbeddedStore {
                         "carried pull cursor for {subscription} has an invalid result projection hash: {error}"
                     ))
                 })?;
-            if expected_projection != self.remote_result_projection_hash_unlocked(&result)? {
+            if expected_projection != self.remote_result_projection_hash(&result)? {
                 return Err(StorageError::IncompatibleStore(format!(
                     "carried pull cursor for {subscription} does not match the retained result projections"
                 )));
@@ -610,7 +576,7 @@ impl EmbeddedStore {
         )
     }
 
-    pub(in crate::store) fn origin_payload_read_unlocked(
+    pub(in crate::store) fn origin_payload_read(
         &self,
         hash: &[u8],
     ) -> Result<Option<Vec<u8>>, StorageError> {
@@ -630,7 +596,7 @@ impl EmbeddedStore {
         Ok(bytes)
     }
 
-    fn materialize_mutation_unlocked(
+    fn materialize_mutation(
         &self,
         record: &OriginRecord,
         value: &serde_json::Value,
@@ -652,7 +618,7 @@ impl EmbeddedStore {
             ),
             "committed" => {
                 let commit_seq = json_i64(value, "commitSeq")?;
-                self.commit_seq_note_unlocked(commit_seq);
+                self.commit_seq_note(commit_seq);
                 self.driver.execute(
                     sql::ledger::write_committed_mutation_ok(),
                     vec![
@@ -683,7 +649,7 @@ impl EmbeddedStore {
         }
     }
 
-    fn materialize_blob_unlocked(
+    fn materialize_blob(
         &self,
         record: &OriginRecord,
         value: &serde_json::Value,
@@ -691,7 +657,7 @@ impl EmbeddedStore {
         let storage_id = json_str(value, "storageId")?;
         let bytes_hash = decode_base64_field(value, "bytesHash")?;
         let bytes = self
-            .origin_payload_read_unlocked(&bytes_hash)?
+            .origin_payload_read(&bytes_hash)?
             .ok_or_else(|| json_decode("blob payload"))?;
         self.driver.execute(
             sql::ledger::write_blob(),
@@ -701,7 +667,7 @@ impl EmbeddedStore {
                 Value::Blob(bytes),
             ],
         )?;
-        self.file_meta_write_unlocked(&FileMetadata {
+        self.file_meta_write(&FileMetadata {
             storage_id: storage_id.to_owned(),
             sha256: json_str(value, "sha256")?.to_owned(),
             size: json_i64(value, "size")?,
@@ -712,14 +678,14 @@ impl EmbeddedStore {
         })
     }
 
-    fn materialize_revision_unlocked(
+    fn materialize_revision(
         &self,
         _record: &OriginRecord,
         value: &serde_json::Value,
     ) -> Result<(), StorageError> {
         let snapshot_hash = decode_base64_field(value, "snapshotHash")?;
         let snapshot = self
-            .origin_payload_read_unlocked(&snapshot_hash)?
+            .origin_payload_read(&snapshot_hash)?
             .ok_or_else(|| json_decode("revision snapshot payload"))?;
         let lifecycle = crate::types::RevLifecycle::decode(
             json_str(value, "lifecycle")?,
@@ -731,7 +697,7 @@ impl EmbeddedStore {
             json_optional_str(value, "baseNodeId")?.map(str::to_owned),
         )
         .ok_or_else(|| json_decode("revision lifecycle"))?;
-        self.rev_checkpoint_write_unlocked(
+        self.rev_checkpoint_write(
             &RevState {
                 key: RevKey {
                     row: RowKey {

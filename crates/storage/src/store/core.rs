@@ -8,7 +8,7 @@ use super::{
     require_doc_base_columns, sql, text_at, text_ref_at, text_value, validate_store_schema,
     wall_ms, Arc, Clock, CommitResult, EmbeddedStore, FxHashMap, FxHashSet, Mutex, Ordering,
     OriginKind, ReadPlan, StorageError, StoreContract, StoreSchema, TableDef, TablePlacement,
-    TursoDriver, Value, COMMIT_SEQ_CACHE, IDENTITY_STATE_META, NEXT_STORE_INSTANCE,
+    TursoDriver, Txn, Value, COMMIT_SEQ_CACHE, IDENTITY_STATE_META, NEXT_STORE_INSTANCE,
     SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
 };
 
@@ -147,7 +147,7 @@ impl EmbeddedStore {
             sql::bootstrap::generation_identifier(sql::ledger::META, store.driver.generation());
         if tables.iter().any(|table| table == &meta_table) {
             if let Some(state) =
-                store.read_meta_for_identity_unlocked(selector_key, IDENTITY_STATE_META)?
+                store.read(|txn| txn.read_meta_for_identity(selector_key, IDENTITY_STATE_META))?
             {
                 let (identity_key, identity_json): (String, Option<String>) =
                     serde_json::from_str(&state).map_err(|error| {
@@ -162,10 +162,10 @@ impl EmbeddedStore {
     }
 
     pub fn identity_read(&self) -> Result<(String, Option<String>), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let identity_key = self.identity_key.read();
-        let state = self
-            .read_meta_for_identity_unlocked(&self.selector_key, IDENTITY_STATE_META)?
+        let txn = self.lock();
+        let identity_key = txn.identity_key.read();
+        let state = txn
+            .read_meta_for_identity(&txn.selector_key, IDENTITY_STATE_META)?
             .map(|state| {
                 serde_json::from_str::<(String, Option<String>)>(&state).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
@@ -191,43 +191,41 @@ impl EmbeddedStore {
         identity_key: &str,
         identity_json: Option<&str>,
     ) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
+        let txn = self.lock();
         let state = serde_json::to_string(&(identity_key, identity_json))
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        let has_origin = self
+        let has_origin = txn
             .read_tables()?
             .iter()
             .any(|table| table == sql::bootstrap::ORIGIN);
-        let replica_id = self.transaction_unlocked(|| {
-            self.write_meta_for_identity_unlocked(&self.selector_key, IDENTITY_STATE_META, &state)?;
+        let replica_id = txn.atomic(|| {
+            txn.write_meta_for_identity(&txn.selector_key, IDENTITY_STATE_META, &state)?;
             if has_origin {
-                self.origin_write_for_identity_unlocked(
+                txn.origin_write_for_identity(
                     identity_key,
                     OriginKind::Identity,
-                    self.selector_key.as_bytes(),
+                    txn.selector_key.as_bytes(),
                     state.as_bytes(),
                 )?;
-                return self
-                    .ensure_replica_for_identity_unlocked(identity_key)
-                    .map(Some);
+                return txn.ensure_replica_for_identity(identity_key).map(Some);
             }
             Ok(None)
         })?;
-        if self.identity_key.read() == identity_key {
+        if txn.identity_key.read() == identity_key {
             if let Some(replica_id) = replica_id {
-                *lock(&self.replica_id) = Some(replica_id);
+                *lock(&txn.replica_id) = Some(replica_id);
             }
             return Ok(());
         }
-        self.identity_key.write(identity_key.to_owned());
-        self.commit_seq_key
-            .write(commit_seq_key(&self.path_key, identity_key));
-        *lock(&self.replica_id) = replica_id;
-        lock(&self.absent_mutations).clear();
-        *lock(&self.clock) = Clock::new();
-        self.reset_commit_seq_cache(self.commit_seq_high_unlocked()?);
-        let high = self.creation_time_high_unlocked()?;
-        lock(&self.clock).observe(high);
+        txn.identity_key.write(identity_key.to_owned());
+        txn.commit_seq_key
+            .write(commit_seq_key(&txn.path_key, identity_key));
+        *lock(&txn.replica_id) = replica_id;
+        lock(&txn.absent_mutations).clear();
+        *lock(&txn.clock) = Clock::new();
+        txn.reset_commit_seq_cache(txn.commit_seq_high()?);
+        let high = txn.creation_time_high()?;
+        lock(&txn.clock).observe(high);
         Ok(())
     }
 
@@ -240,13 +238,13 @@ impl EmbeddedStore {
         let current_signature = schema.hash.clone();
         let schema_manifest = serde_json::to_string(schema)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        let _guard = lock(&self.operation_lock);
-        let existing_tables = self.read_tables()?;
+        let txn = self.lock();
+        let existing_tables = txn.read_tables()?;
         let has_bootstrap = existing_tables
             .iter()
             .any(|table| table == sql::bootstrap::BOOTSTRAP);
         if has_bootstrap {
-            let generation = self
+            let generation = txn
                 .driver
                 .run_row(
                     sql::bootstrap::READ_BOOTSTRAP,
@@ -270,17 +268,17 @@ impl EmbeddedStore {
                         "bootstrap has no active generation; the store was preserved".to_owned(),
                     )
                 })?;
-            self.driver.generation_write(generation);
+            txn.driver.generation_write(generation);
         }
         if existing_tables.is_empty() {
-            self.replace_store_unlocked(
+            txn.replace_store(
                 schema,
                 &current_signature,
                 &schema_manifest,
                 &existing_tables,
             )?;
-            self.activate_schema_unlocked(schema)?;
-            self.ensure_replica_id_unlocked()?;
+            txn.activate_schema(schema)?;
+            txn.ensure_replica_id()?;
             return Ok(());
         }
         if !has_bootstrap {
@@ -289,8 +287,8 @@ impl EmbeddedStore {
                     .to_owned(),
             ));
         }
-        let active = self
-            .bootstrap_contract_read_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
+        let active = txn
+            .bootstrap_contract_read(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "bootstrap has no active contract; the existing store was preserved".to_owned(),
@@ -303,8 +301,8 @@ impl EmbeddedStore {
             ));
         }
         let requested = StoreContract::for_schema(schema);
-        self.leader_fence_validate_for_contract_unlocked(&active)?;
-        let active_setup = self.setup_hash_read_unlocked(sql::bootstrap::ACTIVE_SETUP_HASH_KEY)?;
+        txn.leader_fence_validate_for_contract(&active)?;
+        let active_setup = txn.setup_hash_read(sql::bootstrap::ACTIVE_SETUP_HASH_KEY)?;
         let requested_setup = Self::target_setup_hash(&active_setup, schema);
         if !active.has_same_candidate_identity(&requested) || requested_setup != active_setup {
             return Err(StorageError::IncompatibleStore(
@@ -312,192 +310,10 @@ impl EmbeddedStore {
                     .to_owned(),
             ));
         }
-        self.validate_physical_schema_unlocked(schema)?;
-        self.activate_schema_unlocked(schema)?;
-        self.ensure_replica_id_unlocked()?;
+        txn.validate_physical_schema(schema)?;
+        txn.activate_schema(schema)?;
+        txn.ensure_replica_id()?;
         Ok(())
-    }
-
-    pub(super) fn stored_schema_manifest_unlocked(
-        &self,
-    ) -> Result<Option<StoreSchema>, StorageError> {
-        self.read_meta_unlocked(SCHEMA_MANIFEST_KEY)?
-            .map(|manifest| {
-                serde_json::from_str(&manifest).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "the stored schema manifest is corrupt: {error}; the existing store was preserved"
-                    ))
-                })
-            })
-            .transpose()
-    }
-
-    pub(super) fn replace_store_unlocked(
-        &self,
-        schema: &StoreSchema,
-        schema_signature: &str,
-        schema_manifest: &str,
-        existing_tables: &[String],
-    ) -> Result<(), StorageError> {
-        let previous_generation = self.driver.generation();
-        self.transaction_begin_unlocked()?;
-        let written = (|| {
-            for table in existing_tables {
-                self.driver
-                    .execute(&sql::core::drop_table(table), Vec::new())?;
-            }
-            self.driver
-                .execute(sql::bootstrap::CREATE_BOOTSTRAP, Vec::new())?;
-            self.driver
-                .execute(sql::bootstrap::CREATE_ORIGIN, Vec::new())?;
-            self.driver
-                .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD, Vec::new())?;
-            self.write_bootstrap_unlocked(sql::bootstrap::NEXT_GENERATION_KEY, b"2")?;
-            self.driver.generation_write(1);
-            self.create_system_schema_unlocked()?;
-            self.create_doc_schema_unlocked(schema)?;
-            self.write_meta_unlocked(SCHEMA_SIGNATURE_KEY, schema_signature)?;
-            self.write_meta_unlocked(SCHEMA_MANIFEST_KEY, schema_manifest)?;
-            self.write_bootstrap_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY, b"1")?;
-            self.write_bootstrap_unlocked(
-                sql::bootstrap::ACTIVE_SETUP_HASH_KEY,
-                schema.setup_hash.as_bytes(),
-            )?;
-            self.write_bootstrap_unlocked(sql::bootstrap::LEADER_FENCE_KEY, b"0")?;
-            let contract = serde_json::to_vec(&StoreContract::for_schema(schema))
-                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-            self.write_bootstrap_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY, &contract)?;
-            Ok(())
-        })();
-        match written {
-            Ok(()) => self.commit_transaction_unlocked()?,
-            Err(error) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.driver.generation_write(previous_generation);
-                return Err(combine_rollback(error, rolled));
-            }
-        }
-        *lock(&self.replica_id) = None;
-        self.reset_commit_seq_cache(0);
-        self.driver.clear_statements();
-        Ok(())
-    }
-
-    pub(super) fn write_bootstrap_unlocked(
-        &self,
-        key: &str,
-        value: &[u8],
-    ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::bootstrap::WRITE_BOOTSTRAP,
-            vec![text_value(key), Value::Blob(value.to_vec())],
-        )
-    }
-
-    pub(super) fn leader_fence_read_unlocked(&self) -> Result<i64, StorageError> {
-        let bytes = self
-            .bootstrap_read_unlocked(sql::bootstrap::LEADER_FENCE_KEY)?
-            .ok_or_else(|| {
-                StorageError::IncompatibleStore(
-                    "leader fence is missing; the store was preserved".to_owned(),
-                )
-            })?;
-        let value = std::str::from_utf8(&bytes).map_err(|error| {
-            StorageError::IncompatibleStore(format!(
-                "leader fence is not UTF-8: {error}; the store was preserved"
-            ))
-        })?;
-        let canonical = value == "0"
-            || value
-                .as_bytes()
-                .first()
-                .is_some_and(|first| first.is_ascii_digit() && *first != b'0')
-                && value.as_bytes()[1..].iter().all(u8::is_ascii_digit);
-        if !canonical {
-            return Err(StorageError::IncompatibleStore(
-                "leader fence is not a canonical nonnegative integer; the store was preserved"
-                    .to_owned(),
-            ));
-        }
-        value.parse::<i64>().map_err(|error| {
-            StorageError::IncompatibleStore(format!(
-                "leader fence is outside the signed integer range: {error}; the store was preserved"
-            ))
-        })
-    }
-
-    pub(super) fn leader_fence_validate_for_contract_unlocked(
-        &self,
-        contract: &StoreContract,
-    ) -> Result<(), StorageError> {
-        if !contract.has_exact_current_layout() {
-            return Err(StorageError::IncompatibleStore(
-                "active contract does not match the current exact physical layout; the store was preserved"
-                    .to_owned(),
-            ));
-        }
-        self.leader_fence_read_unlocked().map(|_| ())
-    }
-
-    pub(super) fn bootstrap_read_unlocked(
-        &self,
-        key: &str,
-    ) -> Result<Option<Vec<u8>>, StorageError> {
-        self.driver.run_row(
-            sql::bootstrap::READ_BOOTSTRAP,
-            vec![text_value(key)],
-            |row| blob_at(row, 0),
-        )
-    }
-
-    pub(super) fn bootstrap_i64_read_unlocked(
-        &self,
-        key: &str,
-    ) -> Result<Option<i64>, StorageError> {
-        self.bootstrap_read_unlocked(key)?
-            .map(|bytes| {
-                std::str::from_utf8(&bytes)
-                    .map_err(|error| {
-                        StorageError::IncompatibleStore(format!(
-                            "bootstrap {key} is not UTF-8: {error}"
-                        ))
-                    })?
-                    .parse::<i64>()
-                    .map_err(|error| {
-                        StorageError::IncompatibleStore(format!(
-                            "bootstrap {key} is not an integer: {error}"
-                        ))
-                    })
-            })
-            .transpose()
-    }
-
-    pub(super) fn bootstrap_contract_read_unlocked(
-        &self,
-        key: &str,
-    ) -> Result<Option<StoreContract>, StorageError> {
-        self.bootstrap_read_unlocked(key)?
-            .map(|bytes| {
-                serde_json::from_slice(&bytes).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "bootstrap {key} contract is corrupt: {error}"
-                    ))
-                })
-            })
-            .transpose()
-    }
-
-    pub(super) fn setup_hash_read_unlocked(&self, key: &str) -> Result<String, StorageError> {
-        if let Some(bytes) = self.bootstrap_read_unlocked(key)? {
-            return String::from_utf8(bytes).map_err(|error| {
-                StorageError::IncompatibleStore(format!(
-                    "bootstrap {key} setup identity is not UTF-8: {error}"
-                ))
-            });
-        }
-        Err(StorageError::IncompatibleStore(format!(
-            "bootstrap {key} setup identity is missing; the store was preserved"
-        )))
     }
 
     pub(super) fn target_setup_hash(active_setup_hash: &str, schema: &StoreSchema) -> String {
@@ -508,175 +324,15 @@ impl EmbeddedStore {
         }
     }
 
-    pub(super) fn commit_transaction_unlocked(&self) -> Result<(), StorageError> {
-        match self.transaction_commit_unlocked() {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.rolled_back_unlocked();
-                Err(combine_rollback(error, rolled))
-            }
-        }
-    }
-
-    pub(super) fn transaction_unlocked<T>(
-        &self,
-        write: impl FnOnce() -> Result<T, StorageError>,
-    ) -> Result<T, StorageError> {
-        self.transaction_begin_unlocked()?;
-        match write() {
-            Ok(value) => match self.transaction_commit_unlocked() {
-                Ok(()) => Ok(value),
-                Err(error) => {
-                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                    self.rolled_back_unlocked();
-                    Err(combine_rollback(error, rolled))
-                }
-            },
-            Err(error) => {
-                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
-                self.rolled_back_unlocked();
-                Err(combine_rollback(error, rolled))
-            }
-        }
-    }
-
-    /// Drop what a rolled-back transaction primed: the subscription state cache, and the fields
-    /// it cached at versions that never became durable.
-    pub(super) fn rolled_back_unlocked(&self) {
-        self.remote_subscription_state_cache_clear_unlocked();
-        let staged = std::mem::take(&mut *lock(&self.hydrated_field_staged));
-        let mut cache = lock(&self.hydrated_field_cache);
-        for key in staged {
-            cache.remove(&key);
-        }
-        let writers = std::mem::take(&mut *lock(&self.merge_writer_staged));
-        let mut reserved = lock(&self.merge_writer_reserved);
-        for (key, previous) in writers.into_iter().rev() {
-            match previous {
-                Some(state) => {
-                    reserved.insert(key, state);
-                }
-                None => {
-                    reserved.remove(&key);
-                }
-            }
-        }
-    }
-
-    pub(super) fn create_system_schema_unlocked(&self) -> Result<(), StorageError> {
-        for statement in sql::bootstrap::generation_layout_manifest() {
-            self.driver.execute(statement, Vec::new())?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn create_doc_schema_unlocked(
-        &self,
-        schema: &StoreSchema,
-    ) -> Result<(), StorageError> {
-        for table in &schema.tables {
-            self.create_doc_table_unlocked(table)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn reset_candidate_projection_unlocked(
-        &self,
-        schema: &StoreSchema,
-        generation: i64,
-    ) -> Result<(), StorageError> {
-        let prefix = format!("g{generation}__");
-        let repository = sql::bootstrap::merge_repository_tables(generation);
-        let replicas = sql::bootstrap::replica_table(generation);
-        for table in self.read_tables()? {
-            if table.starts_with(&prefix) && !repository.contains(&table) && table != replicas {
-                self.driver
-                    .execute(&sql::core::drop_table(&table), Vec::new())?;
-            }
-        }
-        self.create_system_schema_unlocked()?;
-        self.create_doc_schema_unlocked(schema)?;
-        let manifest = serde_json::to_string(schema)
-            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.write_meta_unlocked(SCHEMA_SIGNATURE_KEY, &schema.hash)?;
-        self.write_meta_unlocked(SCHEMA_MANIFEST_KEY, &manifest)?;
-        self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"pending")?;
-        self.driver.execute(
-            sql::bootstrap::DELETE_BOOTSTRAP,
-            vec![text_value(
-                sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY.to_owned(),
-            )],
-        )?;
-        self.write_bootstrap_unlocked(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"pending")?;
-        self.driver.execute(
-            sql::bootstrap::DELETE_BOOTSTRAP,
-            vec![text_value(
-                sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned(),
-            )],
-        )
-    }
-
-    pub(super) fn create_doc_table_unlocked(&self, table: &TableDef) -> Result<(), StorageError> {
-        self.driver
-            .execute(&sql::documents::create_doc_table(table), Vec::new())?;
-        self.write_doc_indexes_unlocked(table)
-    }
-
-    pub(super) fn write_doc_indexes_unlocked(&self, table: &TableDef) -> Result<(), StorageError> {
-        self.driver.execute(
-            &sql::documents::create_doc_index(&table.name, "by_id", &["id".to_owned()])?,
-            Vec::new(),
-        )?;
-        for index in &table.indexes {
-            let columns = index.columns.as_ref().unwrap_or(&index.fields);
-            if is_built_in_index(&index.name, columns) {
-                continue;
-            }
-            self.driver.execute(
-                &sql::documents::create_doc_index(
-                    &table.name,
-                    &index.name,
-                    &physical_index_columns(columns),
-                )?,
-                Vec::new(),
-            )?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn activate_schema_unlocked(
-        &self,
-        schema: &StoreSchema,
-    ) -> Result<(), StorageError> {
-        self.reset_commit_seq_cache(self.commit_seq_high_unlocked()?);
-
-        let tables = schema
-            .tables
-            .iter()
-            .map(|table| {
-                (
-                    table.name.clone(),
-                    Arc::new(TableRuntime::new(table.clone())),
-                )
-            })
-            .collect();
-        *lock(&self.tables) = tables;
-        lock(&self.plans).clear();
-        let high = self.creation_time_high_unlocked()?;
-        lock(&self.clock).observe(high);
-        Ok(())
-    }
-
     pub fn clock_read(&self) -> Result<f64, StorageError> {
         let wall = wall_ms()?;
         Ok(lock(&self.clock).now(wall))
     }
 
     pub fn leader_fence_write(&self) -> Result<String, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let active = self
-            .bootstrap_contract_read_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
+        let txn = self.lock();
+        let active = txn
+            .bootstrap_contract_read(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore(
                     "active contract is missing; the store was preserved".to_owned(),
@@ -688,23 +344,20 @@ impl EmbeddedStore {
                     .to_owned(),
             ));
         }
-        self.leader_fence_validate_for_contract_unlocked(&active)?;
-        self.driver
+        txn.leader_fence_validate_for_contract(&active)?;
+        txn.driver
             .execute("PRAGMA synchronous = FULL", Vec::new())?;
-        let advanced = self.transaction_unlocked(|| {
-            let next = self
-                .leader_fence_read_unlocked()?
-                .checked_add(1)
-                .ok_or_else(|| {
-                    StorageError::IncompatibleStore(
-                        "leader fence overflow; the store was preserved".to_owned(),
-                    )
-                })?;
+        let advanced = txn.atomic(|| {
+            let next = txn.leader_fence_read()?.checked_add(1).ok_or_else(|| {
+                StorageError::IncompatibleStore(
+                    "leader fence overflow; the store was preserved".to_owned(),
+                )
+            })?;
             let encoded = next.to_string();
-            self.write_bootstrap_unlocked(sql::bootstrap::LEADER_FENCE_KEY, encoded.as_bytes())?;
+            txn.write_bootstrap(sql::bootstrap::LEADER_FENCE_KEY, encoded.as_bytes())?;
             Ok(encoded)
         });
-        let restored = self
+        let restored = txn
             .driver
             .execute("PRAGMA synchronous = NORMAL", Vec::new());
         match advanced {
@@ -729,115 +382,6 @@ impl EmbeddedStore {
         Ok(names)
     }
 
-    pub(super) fn validate_physical_schema_unlocked(
-        &self,
-        schema: &StoreSchema,
-    ) -> Result<(), StorageError> {
-        for table in &schema.tables {
-            let columns = self.read_doc_columns_unlocked(&table.name)?;
-            require_doc_base_columns(&table.name, &columns)?;
-            let mut expected = ["id", "identity_key", "creation_time_ms", "data"]
-                .into_iter()
-                .collect::<FxHashSet<_>>();
-            expected.extend(table.columns.iter().map(|column| column.name.as_str()));
-            if columns.iter().map(String::as_str).collect::<FxHashSet<_>>() != expected {
-                return Err(StorageError::IncompatibleStore(format!(
-                    "the physical columns for {} do not match the active contract; the store was preserved",
-                    table.name
-                )));
-            }
-            if self.read_doc_indexes_unlocked(table)? != expected_doc_indexes(table) {
-                return Err(StorageError::IncompatibleStore(format!(
-                    "the physical indexes for {} do not match the active contract; the store was preserved",
-                    table.name
-                )));
-            }
-        }
-        Ok(())
-    }
-
-    fn read_doc_columns_unlocked(&self, table: &str) -> Result<FxHashSet<String>, StorageError> {
-        let mut columns = FxHashSet::default();
-        self.driver.run_rows(
-            &sql::documents::read_doc_columns(table)?,
-            Vec::new(),
-            |row| {
-                columns.insert(text_at(row, 1)?);
-                Ok(())
-            },
-        )?;
-        Ok(columns)
-    }
-
-    fn read_doc_indexes_unlocked(
-        &self,
-        table: &TableDef,
-    ) -> Result<FxHashMap<String, Vec<String>>, StorageError> {
-        let prefix = sql::bootstrap::generation_identifier(
-            &format!("ix__{}__", table.name),
-            self.driver.generation(),
-        )
-        .to_ascii_lowercase();
-        let mut names = Vec::new();
-        self.driver.run_rows(
-            &sql::documents::read_doc_indexes(&table.name)?,
-            Vec::new(),
-            |row| {
-                let name = text_at(row, 1)?.to_ascii_lowercase();
-                if let Some(index) = name.strip_prefix(&prefix) {
-                    names.push(index.to_owned());
-                }
-                Ok(())
-            },
-        )?;
-        let mut indexes = FxHashMap::default();
-        for name in names {
-            let mut columns = Vec::new();
-            self.driver.run_rows(
-                &sql::documents::read_doc_index_columns(&table.name, &name)?,
-                Vec::new(),
-                |row| {
-                    columns.push(text_at(row, 2)?);
-                    Ok(())
-                },
-            )?;
-            indexes.insert(name, columns);
-        }
-        Ok(indexes)
-    }
-
-    pub(super) fn read_meta_unlocked(&self, key: &str) -> Result<Option<String>, StorageError> {
-        self.read_meta_for_identity_unlocked(STORE_META_IDENTITY, key)
-    }
-
-    pub(super) fn read_meta_for_identity_unlocked(
-        &self,
-        identity_key: &str,
-        key: &str,
-    ) -> Result<Option<String>, StorageError> {
-        self.driver.run_row(
-            sql::ledger::read_meta(),
-            vec![text_value(identity_key), text_value(key)],
-            |row| text_at(row, 0),
-        )
-    }
-
-    pub(super) fn write_meta_unlocked(&self, key: &str, value: &str) -> Result<(), StorageError> {
-        self.write_meta_for_identity_unlocked(STORE_META_IDENTITY, key, value)
-    }
-
-    pub(super) fn write_meta_for_identity_unlocked(
-        &self,
-        identity_key: &str,
-        key: &str,
-        value: &str,
-    ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::ledger::write_meta(),
-            vec![text_value(identity_key), text_value(key), text_value(value)],
-        )
-    }
-
     #[cfg(any(test, feature = "testkit"))]
     #[doc(hidden)]
     pub fn execute_sql_for_test(&self, sql: &str) -> Result<(), StorageError> {
@@ -849,18 +393,16 @@ impl EmbeddedStore {
     #[cfg(any(test, feature = "testkit"))]
     #[doc(hidden)]
     pub fn leader_fence_debug_write(&self, value: &[u8]) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(sql::bootstrap::LEADER_FENCE_KEY, value)
-        })
+        let txn = self.lock();
+        txn.atomic(|| txn.write_bootstrap(sql::bootstrap::LEADER_FENCE_KEY, value))
     }
 
     #[cfg(any(test, feature = "testkit"))]
     #[doc(hidden)]
     pub fn leader_fence_debug_delete(&self) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            self.driver.execute(
+        let txn = self.lock();
+        txn.atomic(|| {
+            txn.driver.execute(
                 sql::bootstrap::DELETE_BOOTSTRAP,
                 vec![text_value(sql::bootstrap::LEADER_FENCE_KEY.to_owned())],
             )
@@ -875,67 +417,6 @@ impl EmbeddedStore {
         )
     }
 
-    fn creation_time_floor_read_unlocked(&self) -> Result<Option<f64>, StorageError> {
-        let key = self.creation_time_floor_key();
-        self.bootstrap_read_unlocked(&key)?
-            .map(|bytes| {
-                let text = std::str::from_utf8(&bytes).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "bootstrap {key} is not UTF-8: {error}"
-                    ))
-                })?;
-                let value = text.parse::<f64>().map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "bootstrap {key} is not a creation time: {error}"
-                    ))
-                })?;
-                if value.is_finite() {
-                    Ok(value)
-                } else {
-                    Err(StorageError::IncompatibleStore(format!(
-                        "bootstrap {key} is not a finite creation time: {text}"
-                    )))
-                }
-            })
-            .transpose()
-    }
-
-    pub(super) fn creation_time_floor_raise_unlocked(
-        &self,
-        value: f64,
-    ) -> Result<(), StorageError> {
-        if !value.is_finite() || value <= 0.0 {
-            return Ok(());
-        }
-        let stored = self.creation_time_floor_read_unlocked()?.unwrap_or(0.0);
-        if value <= stored {
-            return Ok(());
-        }
-        self.write_bootstrap_unlocked(
-            &self.creation_time_floor_key(),
-            value.to_string().as_bytes(),
-        )
-    }
-
-    pub(super) fn creation_time_note_unlocked(&self, value: f64) {
-        if !value.is_finite() {
-            return;
-        }
-        let mut pending = lock(&self.creation_time_pending);
-        if value > *pending {
-            *pending = value;
-        }
-    }
-
-    pub(super) fn creation_time_high_unlocked(&self) -> Result<f64, StorageError> {
-        if let Some(floor) = self.creation_time_floor_read_unlocked()? {
-            return Ok(floor);
-        }
-        let scanned = self.max_creation_time_unlocked()?;
-        self.creation_time_floor_raise_unlocked(scanned)?;
-        Ok(scanned)
-    }
-
     fn commit_seq_high_key(&self) -> String {
         format!(
             "{}{}",
@@ -944,134 +425,26 @@ impl EmbeddedStore {
         )
     }
 
-    fn commit_seq_high_read_unlocked(&self) -> Result<Option<i64>, StorageError> {
-        let key = self.commit_seq_high_key();
-        self.bootstrap_read_unlocked(&key)?
-            .map(|bytes| {
-                let text = std::str::from_utf8(&bytes).map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "bootstrap {key} is not UTF-8: {error}"
-                    ))
-                })?;
-                text.parse::<i64>().map_err(|error| {
-                    StorageError::IncompatibleStore(format!(
-                        "bootstrap {key} is not a commit sequence: {error}"
-                    ))
-                })
-            })
-            .transpose()
-    }
-
-    pub(super) fn commit_seq_high_raise_unlocked(&self, value: i64) -> Result<(), StorageError> {
-        if value <= 0 {
-            return Ok(());
-        }
-        if value <= self.commit_seq_high_read_unlocked()?.unwrap_or(0) {
-            return Ok(());
-        }
-        self.write_bootstrap_unlocked(&self.commit_seq_high_key(), value.to_string().as_bytes())
-    }
-
-    pub(super) fn commit_seq_note_unlocked(&self, value: i64) {
-        let mut pending = lock(&self.commit_seq_pending);
-        if value > *pending {
-            *pending = value;
-        }
-    }
-
-    pub(super) fn commit_seq_high_unlocked(&self) -> Result<i64, StorageError> {
-        if let Some(high) = self.commit_seq_high_read_unlocked()? {
-            return Ok(high);
-        }
-        let scanned = self.max_commit_seq_unlocked()?;
-        self.commit_seq_high_raise_unlocked(scanned)?;
-        Ok(scanned)
-    }
-
-    pub(super) fn max_commit_seq_unlocked(&self) -> Result<i64, StorageError> {
-        Ok(self
-            .driver
-            .run_row(
-                sql::ledger::max_commit_seq(),
-                max_commit_seq_params(&self.identity_key.read()),
-                |row| int_at(row, 0),
-            )?
-            .unwrap_or(0))
-    }
-
-    pub(super) fn transaction_begin_unlocked(&self) -> Result<(), StorageError> {
-        *lock(&self.creation_time_pending) = 0.0;
-        *lock(&self.commit_seq_pending) = 0;
-        self.driver
-            .execute(sql::bootstrap::BEGIN_TRANSACTION, Vec::new())
-    }
-
-    pub(super) fn transaction_commit_unlocked(&self) -> Result<(), StorageError> {
-        let creation_time = *lock(&self.creation_time_pending);
-        self.creation_time_floor_raise_unlocked(creation_time)?;
-        let commit_seq = *lock(&self.commit_seq_pending);
-        self.commit_seq_high_raise_unlocked(commit_seq)?;
-        self.driver.execute(sql::bootstrap::COMMIT, Vec::new())?;
-        lock(&self.hydrated_field_staged).clear();
-        lock(&self.merge_writer_staged).clear();
-        Ok(())
-    }
-
-    /// Cache a field the transaction in flight extended, at the version it is writing. The rest
-    /// of the transaction reads it from the cache; a rollback removes it again.
-    pub(super) fn hydrated_field_stage_unlocked(
-        &self,
-        manifest: &crate::types::MergeFieldManifest,
-        doc: crate::field::MergeField,
-        bytes: usize,
-    ) {
-        let key = super::merge_hydrated_field_key(manifest);
-        lock(&self.hydrated_field_staged).push(key.clone());
-        lock(&self.hydrated_field_cache).insert(key, doc, bytes);
-    }
-
-    pub(super) fn max_creation_time_unlocked(&self) -> Result<f64, StorageError> {
-        let names: Vec<String> = lock(&self.tables).keys().cloned().collect();
-        let mut max = 0.0_f64;
-        for name in names {
-            debug_assert!(is_valid_ident(&name));
-            let sql = sql::documents::doc_watermark(&name);
-            let params = vec![text_value(&self.identity_key)];
-            let m = self
-                .driver
-                .run_row(&sql, params, |row| match row.get_value(0) {
-                    Value::Null => Ok(None),
-                    _ => real_at(row, 0).map(Some),
-                })?;
-            if let Some(Some(m)) = m {
-                if m > max {
-                    max = m;
-                }
-            }
-        }
-        Ok(max)
-    }
-
     pub fn clear(&self) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let identity_key = self.identity_key.read();
-        if self.bootstrap_i64_read_unlocked(sql::bootstrap::ACTIVE_GENERATION_KEY)?
-            != Some(self.driver.generation())
+        let txn = self.lock();
+        let identity_key = txn.identity_key.read();
+        if txn.bootstrap_i64_read(sql::bootstrap::ACTIVE_GENERATION_KEY)?
+            != Some(txn.driver.generation())
         {
             return Err(StorageError::Unsatisfiable(
                 "cannot clear while a candidate generation is bound".to_owned(),
             ));
         }
         let replica_id = create_replica_id()?;
-        self.driver
+        txn.driver
             .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
-        self.transaction_unlocked(|| {
-            let names: Vec<String> = lock(&self.tables).keys().cloned().collect();
+        txn.atomic(|| {
+            let names: Vec<String> = lock(&txn.tables).keys().cloned().collect();
             for name in names {
                 debug_assert!(is_valid_ident(&name));
-                self.driver.execute(
+                txn.driver.execute(
                     &sql::documents::clear_docs(&name),
-                    vec![text_value(&self.identity_key)],
+                    vec![text_value(&txn.identity_key)],
                 )?;
             }
             for sql in [
@@ -1096,33 +469,33 @@ impl EmbeddedStore {
                 sql::replication::clear_remote(),
                 sql::schedules::clear_schedules(),
             ] {
-                self.driver
-                    .execute(sql, vec![text_value(&self.identity_key)])?;
+                txn.driver
+                    .execute(sql, vec![text_value(&txn.identity_key)])?;
             }
-            self.origin_payload_orphan_delete_unlocked()?;
-            self.driver.execute(
+            txn.origin_payload_orphan_delete()?;
+            txn.driver.execute(
                 sql::bootstrap::DELETE_BOOTSTRAP,
-                vec![text_value(self.commit_seq_high_key())],
+                vec![text_value(txn.commit_seq_high_key())],
             )?;
-            self.write_replica_for_identity_unlocked(&identity_key, replica_id)?;
+            txn.write_replica_for_identity(&identity_key, replica_id)?;
             Ok(())
         })?;
-        *lock(&self.replica_id) = Some(replica_id);
-        self.reset_commit_seq_cache(0);
+        *lock(&txn.replica_id) = Some(replica_id);
+        txn.reset_commit_seq_cache(0);
         Ok(())
     }
 
     pub fn wal_write(&self) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.driver.wal_write()?;
-        self.wal_checkpoint_due.store(false, Ordering::Release);
+        let txn = self.lock();
+        txn.driver.wal_write()?;
+        txn.wal_checkpoint_due.store(false, Ordering::Release);
         Ok(())
     }
 
     /// Frames appended to the WAL since its last reset.
     pub fn wal_frames(&self) -> Result<u64, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.driver.wal_frames()
+        let txn = self.lock();
+        txn.driver.wal_frames()
     }
 
     /// Whether the last commit left the WAL past [`crate::WAL_CHECKPOINT_FRAMES`]. Lock-free, so a
@@ -1131,16 +504,10 @@ impl EmbeddedStore {
         self.wal_checkpoint_due.load(Ordering::Acquire)
     }
 
-    pub(super) fn wal_checkpoint_due_unlocked(&self) -> Result<bool, StorageError> {
-        let due = self.driver.wal_frames()? >= crate::WAL_CHECKPOINT_FRAMES;
-        self.wal_checkpoint_due.store(due, Ordering::Release);
-        Ok(due)
-    }
-
     #[cfg(any(test, feature = "testkit"))]
     pub fn pragma_read(&self, sql: &str) -> Result<Option<i64>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.driver
+        let txn = self.lock();
+        txn.driver
             .run_row(sql, Vec::new(), |row| match row.get_value(0) {
                 turso_core::Value::Numeric(turso_core::Numeric::Integer(value)) => Ok(*value),
                 _ => Ok(0),
@@ -1149,39 +516,37 @@ impl EmbeddedStore {
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn active_contract_debug_read(&self) -> Result<StoreContract, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.bootstrap_contract_read_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
+        let txn = self.lock();
+        txn.bootstrap_contract_read(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| StorageError::IncompatibleStore("active contract is missing".to_owned()))
     }
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn active_setup_hash_debug_read(&self) -> Result<String, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.bootstrap_contract_read_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
+        let txn = self.lock();
+        txn.bootstrap_contract_read(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| {
                 StorageError::IncompatibleStore("active contract is missing".to_owned())
             })?;
-        self.setup_hash_read_unlocked(sql::bootstrap::ACTIVE_SETUP_HASH_KEY)
+        txn.setup_hash_read(sql::bootstrap::ACTIVE_SETUP_HASH_KEY)
     }
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn contract_layout_hash_debug_write(&self, hash: &str) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let mut contract = self
-            .bootstrap_contract_read_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
+        let txn = self.lock();
+        let mut contract = txn
+            .bootstrap_contract_read(sql::bootstrap::ACTIVE_CONTRACT_KEY)?
             .ok_or_else(|| StorageError::Unsatisfiable("active contract is missing".to_owned()))?;
         hash.clone_into(&mut contract.bootstrap_layout_hash);
         let encoded = serde_json::to_vec(&contract)
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        self.transaction_unlocked(|| {
-            self.write_bootstrap_unlocked(sql::bootstrap::ACTIVE_CONTRACT_KEY, &encoded)
-        })
+        txn.atomic(|| txn.write_bootstrap(sql::bootstrap::ACTIVE_CONTRACT_KEY, &encoded))
     }
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn active_contract_debug_delete(&self) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.driver.execute(
+        let txn = self.lock();
+        txn.driver.execute(
             sql::bootstrap::DELETE_BOOTSTRAP,
             vec![text_value(sql::bootstrap::ACTIVE_CONTRACT_KEY.to_owned())],
         )
@@ -1189,63 +554,49 @@ impl EmbeddedStore {
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn creation_time_floor_debug_delete(&self) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.driver.execute(
+        let txn = self.lock();
+        txn.driver.execute(
             sql::bootstrap::DELETE_BOOTSTRAP,
-            vec![text_value(self.creation_time_floor_key())],
+            vec![text_value(txn.creation_time_floor_key())],
         )
     }
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn creation_time_floor_debug_read(&self) -> Result<Option<f64>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.creation_time_floor_read_unlocked()
+        let txn = self.lock();
+        txn.creation_time_floor_read()
     }
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn max_creation_time_debug_scan(&self) -> Result<f64, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.max_creation_time_unlocked()
+        let txn = self.lock();
+        txn.max_creation_time()
     }
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn commit_seq_high_debug_delete(&self) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.driver.execute(
+        let txn = self.lock();
+        txn.driver.execute(
             sql::bootstrap::DELETE_BOOTSTRAP,
-            vec![text_value(self.commit_seq_high_key())],
+            vec![text_value(txn.commit_seq_high_key())],
         )
     }
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn commit_seq_high_debug_read(&self) -> Result<Option<i64>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.commit_seq_high_read_unlocked()
+        let txn = self.lock();
+        txn.commit_seq_high_read()
     }
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn max_commit_seq_debug_scan(&self) -> Result<i64, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.max_commit_seq_unlocked()
+        let txn = self.lock();
+        txn.max_commit_seq()
     }
 
     #[cfg(any(test, feature = "testkit"))]
     pub fn statement_sql_debug(&self) -> Vec<String> {
         self.driver.statement_sql_debug()
-    }
-
-    pub(super) fn reserve_commit_seq_unlocked(&self) -> Result<i64, StorageError> {
-        let key = self.commit_seq_key.read();
-        let next = if let Some(max_seq) = lock(&COMMIT_SEQ_CACHE).get_mut(&key) {
-            *max_seq += 1;
-            *max_seq
-        } else {
-            let next = self.commit_seq_high_unlocked()? + 1;
-            lock(&COMMIT_SEQ_CACHE).insert(key, next);
-            next
-        };
-        self.commit_seq_note_unlocked(next);
-        Ok(next)
     }
 
     pub(super) fn observe_commit_seq(&self, commit_seq: i64) {
@@ -1298,5 +649,626 @@ impl EmbeddedStore {
         let plan = Arc::new(build()?);
         lock(&self.plans).insert(key, plan.clone());
         Ok(plan)
+    }
+}
+
+impl Txn<'_> {
+    pub(super) fn stored_schema_manifest(&self) -> Result<Option<StoreSchema>, StorageError> {
+        self.read_meta(SCHEMA_MANIFEST_KEY)?
+            .map(|manifest| {
+                serde_json::from_str(&manifest).map_err(|error| {
+                    StorageError::IncompatibleStore(format!(
+                        "the stored schema manifest is corrupt: {error}; the existing store was preserved"
+                    ))
+                })
+            })
+            .transpose()
+    }
+
+    pub(super) fn replace_store(
+        &self,
+        schema: &StoreSchema,
+        schema_signature: &str,
+        schema_manifest: &str,
+        existing_tables: &[String],
+    ) -> Result<(), StorageError> {
+        let previous_generation = self.driver.generation();
+        self.transaction_begin()?;
+        let written = (|| {
+            for table in existing_tables {
+                self.driver
+                    .execute(&sql::core::drop_table(table), Vec::new())?;
+            }
+            self.driver
+                .execute(sql::bootstrap::CREATE_BOOTSTRAP, Vec::new())?;
+            self.driver
+                .execute(sql::bootstrap::CREATE_ORIGIN, Vec::new())?;
+            self.driver
+                .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD, Vec::new())?;
+            self.write_bootstrap(sql::bootstrap::NEXT_GENERATION_KEY, b"2")?;
+            self.driver.generation_write(1);
+            self.create_system_schema()?;
+            self.create_doc_schema(schema)?;
+            self.write_meta(SCHEMA_SIGNATURE_KEY, schema_signature)?;
+            self.write_meta(SCHEMA_MANIFEST_KEY, schema_manifest)?;
+            self.write_bootstrap(sql::bootstrap::ACTIVE_GENERATION_KEY, b"1")?;
+            self.write_bootstrap(
+                sql::bootstrap::ACTIVE_SETUP_HASH_KEY,
+                schema.setup_hash.as_bytes(),
+            )?;
+            self.write_bootstrap(sql::bootstrap::LEADER_FENCE_KEY, b"0")?;
+            let contract = serde_json::to_vec(&StoreContract::for_schema(schema))
+                .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+            self.write_bootstrap(sql::bootstrap::ACTIVE_CONTRACT_KEY, &contract)?;
+            Ok(())
+        })();
+        match written {
+            Ok(()) => self.commit_transaction()?,
+            Err(error) => {
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
+                self.driver.generation_write(previous_generation);
+                return Err(combine_rollback(error, rolled));
+            }
+        }
+        *lock(&self.replica_id) = None;
+        self.reset_commit_seq_cache(0);
+        self.driver.clear_statements();
+        Ok(())
+    }
+
+    pub(super) fn write_bootstrap(&self, key: &str, value: &[u8]) -> Result<(), StorageError> {
+        self.driver.execute(
+            sql::bootstrap::WRITE_BOOTSTRAP,
+            vec![text_value(key), Value::Blob(value.to_vec())],
+        )
+    }
+
+    pub(super) fn leader_fence_read(&self) -> Result<i64, StorageError> {
+        let bytes = self
+            .bootstrap_read(sql::bootstrap::LEADER_FENCE_KEY)?
+            .ok_or_else(|| {
+                StorageError::IncompatibleStore(
+                    "leader fence is missing; the store was preserved".to_owned(),
+                )
+            })?;
+        let value = std::str::from_utf8(&bytes).map_err(|error| {
+            StorageError::IncompatibleStore(format!(
+                "leader fence is not UTF-8: {error}; the store was preserved"
+            ))
+        })?;
+        let canonical = value == "0"
+            || value
+                .as_bytes()
+                .first()
+                .is_some_and(|first| first.is_ascii_digit() && *first != b'0')
+                && value.as_bytes()[1..].iter().all(u8::is_ascii_digit);
+        if !canonical {
+            return Err(StorageError::IncompatibleStore(
+                "leader fence is not a canonical nonnegative integer; the store was preserved"
+                    .to_owned(),
+            ));
+        }
+        value.parse::<i64>().map_err(|error| {
+            StorageError::IncompatibleStore(format!(
+                "leader fence is outside the signed integer range: {error}; the store was preserved"
+            ))
+        })
+    }
+
+    pub(super) fn leader_fence_validate_for_contract(
+        &self,
+        contract: &StoreContract,
+    ) -> Result<(), StorageError> {
+        if !contract.has_exact_current_layout() {
+            return Err(StorageError::IncompatibleStore(
+                "active contract does not match the current exact physical layout; the store was preserved"
+                    .to_owned(),
+            ));
+        }
+        self.leader_fence_read().map(|_| ())
+    }
+
+    pub(super) fn bootstrap_read(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        self.driver.run_row(
+            sql::bootstrap::READ_BOOTSTRAP,
+            vec![text_value(key)],
+            |row| blob_at(row, 0),
+        )
+    }
+
+    pub(super) fn bootstrap_i64_read(&self, key: &str) -> Result<Option<i64>, StorageError> {
+        self.bootstrap_read(key)?
+            .map(|bytes| {
+                std::str::from_utf8(&bytes)
+                    .map_err(|error| {
+                        StorageError::IncompatibleStore(format!(
+                            "bootstrap {key} is not UTF-8: {error}"
+                        ))
+                    })?
+                    .parse::<i64>()
+                    .map_err(|error| {
+                        StorageError::IncompatibleStore(format!(
+                            "bootstrap {key} is not an integer: {error}"
+                        ))
+                    })
+            })
+            .transpose()
+    }
+
+    pub(super) fn bootstrap_contract_read(
+        &self,
+        key: &str,
+    ) -> Result<Option<StoreContract>, StorageError> {
+        self.bootstrap_read(key)?
+            .map(|bytes| {
+                serde_json::from_slice(&bytes).map_err(|error| {
+                    StorageError::IncompatibleStore(format!(
+                        "bootstrap {key} contract is corrupt: {error}"
+                    ))
+                })
+            })
+            .transpose()
+    }
+
+    pub(super) fn setup_hash_read(&self, key: &str) -> Result<String, StorageError> {
+        if let Some(bytes) = self.bootstrap_read(key)? {
+            return String::from_utf8(bytes).map_err(|error| {
+                StorageError::IncompatibleStore(format!(
+                    "bootstrap {key} setup identity is not UTF-8: {error}"
+                ))
+            });
+        }
+        Err(StorageError::IncompatibleStore(format!(
+            "bootstrap {key} setup identity is missing; the store was preserved"
+        )))
+    }
+
+    pub(super) fn commit_transaction(&self) -> Result<(), StorageError> {
+        match self.transaction_commit() {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
+                self.rolled_back();
+                Err(combine_rollback(error, rolled))
+            }
+        }
+    }
+
+    pub(super) fn atomic<T>(
+        &self,
+        write: impl FnOnce() -> Result<T, StorageError>,
+    ) -> Result<T, StorageError> {
+        self.transaction_begin()?;
+        match write() {
+            Ok(value) => match self.transaction_commit() {
+                Ok(()) => Ok(value),
+                Err(error) => {
+                    let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
+                    self.rolled_back();
+                    Err(combine_rollback(error, rolled))
+                }
+            },
+            Err(error) => {
+                let rolled = self.driver.execute(sql::bootstrap::ROLLBACK, Vec::new());
+                self.rolled_back();
+                Err(combine_rollback(error, rolled))
+            }
+        }
+    }
+
+    /// Drop what a rolled-back transaction primed: the subscription state cache, and the fields
+    /// it cached at versions that never became durable.
+    pub(super) fn rolled_back(&self) {
+        self.remote_subscription_state_cache_clear();
+        let staged = std::mem::take(&mut *lock(&self.hydrated_field_staged));
+        let mut cache = lock(&self.hydrated_field_cache);
+        for key in staged {
+            cache.remove(&key);
+        }
+        let writers = std::mem::take(&mut *lock(&self.merge_writer_staged));
+        let mut reserved = lock(&self.merge_writer_reserved);
+        for (key, previous) in writers.into_iter().rev() {
+            match previous {
+                Some(state) => {
+                    reserved.insert(key, state);
+                }
+                None => {
+                    reserved.remove(&key);
+                }
+            }
+        }
+    }
+
+    pub(super) fn create_system_schema(&self) -> Result<(), StorageError> {
+        for statement in sql::bootstrap::generation_layout_manifest() {
+            self.driver.execute(statement, Vec::new())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn create_doc_schema(&self, schema: &StoreSchema) -> Result<(), StorageError> {
+        for table in &schema.tables {
+            self.create_doc_table(table)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn reset_candidate_projection(
+        &self,
+        schema: &StoreSchema,
+        generation: i64,
+    ) -> Result<(), StorageError> {
+        let prefix = format!("g{generation}__");
+        let repository = sql::bootstrap::merge_repository_tables(generation);
+        let replicas = sql::bootstrap::replica_table(generation);
+        for table in self.read_tables()? {
+            if table.starts_with(&prefix) && !repository.contains(&table) && table != replicas {
+                self.driver
+                    .execute(&sql::core::drop_table(&table), Vec::new())?;
+            }
+        }
+        self.create_system_schema()?;
+        self.create_doc_schema(schema)?;
+        let manifest = serde_json::to_string(schema)
+            .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
+        self.write_meta(SCHEMA_SIGNATURE_KEY, &schema.hash)?;
+        self.write_meta(SCHEMA_MANIFEST_KEY, &manifest)?;
+        self.write_bootstrap(sql::bootstrap::CANDIDATE_COPY_STATE_KEY, b"pending")?;
+        self.driver.execute(
+            sql::bootstrap::DELETE_BOOTSTRAP,
+            vec![text_value(
+                sql::bootstrap::CANDIDATE_COPY_CURSOR_KEY.to_owned(),
+            )],
+        )?;
+        self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"pending")?;
+        self.driver.execute(
+            sql::bootstrap::DELETE_BOOTSTRAP,
+            vec![text_value(
+                sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY.to_owned(),
+            )],
+        )
+    }
+
+    pub(super) fn create_doc_table(&self, table: &TableDef) -> Result<(), StorageError> {
+        self.driver
+            .execute(&sql::documents::create_doc_table(table), Vec::new())?;
+        self.write_doc_indexes(table)
+    }
+
+    pub(super) fn write_doc_indexes(&self, table: &TableDef) -> Result<(), StorageError> {
+        self.driver.execute(
+            &sql::documents::create_doc_index(&table.name, "by_id", &["id".to_owned()])?,
+            Vec::new(),
+        )?;
+        for index in &table.indexes {
+            let columns = index.columns.as_ref().unwrap_or(&index.fields);
+            if is_built_in_index(&index.name, columns) {
+                continue;
+            }
+            self.driver.execute(
+                &sql::documents::create_doc_index(
+                    &table.name,
+                    &index.name,
+                    &physical_index_columns(columns),
+                )?,
+                Vec::new(),
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn activate_schema(&self, schema: &StoreSchema) -> Result<(), StorageError> {
+        self.reset_commit_seq_cache(self.commit_seq_high()?);
+
+        let tables = schema
+            .tables
+            .iter()
+            .map(|table| {
+                (
+                    table.name.clone(),
+                    Arc::new(TableRuntime::new(table.clone())),
+                )
+            })
+            .collect();
+        *lock(&self.tables) = tables;
+        lock(&self.plans).clear();
+        let high = self.creation_time_high()?;
+        lock(&self.clock).observe(high);
+        Ok(())
+    }
+
+    pub(super) fn validate_physical_schema(
+        &self,
+        schema: &StoreSchema,
+    ) -> Result<(), StorageError> {
+        for table in &schema.tables {
+            let columns = self.read_doc_columns(&table.name)?;
+            require_doc_base_columns(&table.name, &columns)?;
+            let mut expected = ["id", "identity_key", "creation_time_ms", "data"]
+                .into_iter()
+                .collect::<FxHashSet<_>>();
+            expected.extend(table.columns.iter().map(|column| column.name.as_str()));
+            if columns.iter().map(String::as_str).collect::<FxHashSet<_>>() != expected {
+                return Err(StorageError::IncompatibleStore(format!(
+                    "the physical columns for {} do not match the active contract; the store was preserved",
+                    table.name
+                )));
+            }
+            if self.read_doc_indexes(table)? != expected_doc_indexes(table) {
+                return Err(StorageError::IncompatibleStore(format!(
+                    "the physical indexes for {} do not match the active contract; the store was preserved",
+                    table.name
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn read_doc_columns(&self, table: &str) -> Result<FxHashSet<String>, StorageError> {
+        let mut columns = FxHashSet::default();
+        self.driver.run_rows(
+            &sql::documents::read_doc_columns(table)?,
+            Vec::new(),
+            |row| {
+                columns.insert(text_at(row, 1)?);
+                Ok(())
+            },
+        )?;
+        Ok(columns)
+    }
+
+    fn read_doc_indexes(
+        &self,
+        table: &TableDef,
+    ) -> Result<FxHashMap<String, Vec<String>>, StorageError> {
+        let prefix = sql::bootstrap::generation_identifier(
+            &format!("ix__{}__", table.name),
+            self.driver.generation(),
+        )
+        .to_ascii_lowercase();
+        let mut names = Vec::new();
+        self.driver.run_rows(
+            &sql::documents::read_doc_indexes(&table.name)?,
+            Vec::new(),
+            |row| {
+                let name = text_at(row, 1)?.to_ascii_lowercase();
+                if let Some(index) = name.strip_prefix(&prefix) {
+                    names.push(index.to_owned());
+                }
+                Ok(())
+            },
+        )?;
+        let mut indexes = FxHashMap::default();
+        for name in names {
+            let mut columns = Vec::new();
+            self.driver.run_rows(
+                &sql::documents::read_doc_index_columns(&table.name, &name)?,
+                Vec::new(),
+                |row| {
+                    columns.push(text_at(row, 2)?);
+                    Ok(())
+                },
+            )?;
+            indexes.insert(name, columns);
+        }
+        Ok(indexes)
+    }
+
+    pub(super) fn read_meta(&self, key: &str) -> Result<Option<String>, StorageError> {
+        self.read_meta_for_identity(STORE_META_IDENTITY, key)
+    }
+
+    pub(super) fn read_meta_for_identity(
+        &self,
+        identity_key: &str,
+        key: &str,
+    ) -> Result<Option<String>, StorageError> {
+        self.driver.run_row(
+            sql::ledger::read_meta(),
+            vec![text_value(identity_key), text_value(key)],
+            |row| text_at(row, 0),
+        )
+    }
+
+    pub(super) fn write_meta(&self, key: &str, value: &str) -> Result<(), StorageError> {
+        self.write_meta_for_identity(STORE_META_IDENTITY, key, value)
+    }
+
+    pub(super) fn write_meta_for_identity(
+        &self,
+        identity_key: &str,
+        key: &str,
+        value: &str,
+    ) -> Result<(), StorageError> {
+        self.driver.execute(
+            sql::ledger::write_meta(),
+            vec![text_value(identity_key), text_value(key), text_value(value)],
+        )
+    }
+
+    fn creation_time_floor_read(&self) -> Result<Option<f64>, StorageError> {
+        let key = self.creation_time_floor_key();
+        self.bootstrap_read(&key)?
+            .map(|bytes| {
+                let text = std::str::from_utf8(&bytes).map_err(|error| {
+                    StorageError::IncompatibleStore(format!(
+                        "bootstrap {key} is not UTF-8: {error}"
+                    ))
+                })?;
+                let value = text.parse::<f64>().map_err(|error| {
+                    StorageError::IncompatibleStore(format!(
+                        "bootstrap {key} is not a creation time: {error}"
+                    ))
+                })?;
+                if value.is_finite() {
+                    Ok(value)
+                } else {
+                    Err(StorageError::IncompatibleStore(format!(
+                        "bootstrap {key} is not a finite creation time: {text}"
+                    )))
+                }
+            })
+            .transpose()
+    }
+
+    pub(super) fn creation_time_floor_raise(&self, value: f64) -> Result<(), StorageError> {
+        if !value.is_finite() || value <= 0.0 {
+            return Ok(());
+        }
+        let stored = self.creation_time_floor_read()?.unwrap_or(0.0);
+        if value <= stored {
+            return Ok(());
+        }
+        self.write_bootstrap(
+            &self.creation_time_floor_key(),
+            value.to_string().as_bytes(),
+        )
+    }
+
+    pub(super) fn creation_time_note(&self, value: f64) {
+        if !value.is_finite() {
+            return;
+        }
+        let mut pending = lock(&self.creation_time_pending);
+        if value > *pending {
+            *pending = value;
+        }
+    }
+
+    pub(super) fn creation_time_high(&self) -> Result<f64, StorageError> {
+        if let Some(floor) = self.creation_time_floor_read()? {
+            return Ok(floor);
+        }
+        let scanned = self.max_creation_time()?;
+        self.creation_time_floor_raise(scanned)?;
+        Ok(scanned)
+    }
+
+    fn commit_seq_high_read(&self) -> Result<Option<i64>, StorageError> {
+        let key = self.commit_seq_high_key();
+        self.bootstrap_read(&key)?
+            .map(|bytes| {
+                let text = std::str::from_utf8(&bytes).map_err(|error| {
+                    StorageError::IncompatibleStore(format!(
+                        "bootstrap {key} is not UTF-8: {error}"
+                    ))
+                })?;
+                text.parse::<i64>().map_err(|error| {
+                    StorageError::IncompatibleStore(format!(
+                        "bootstrap {key} is not a commit sequence: {error}"
+                    ))
+                })
+            })
+            .transpose()
+    }
+
+    pub(super) fn commit_seq_high_raise(&self, value: i64) -> Result<(), StorageError> {
+        if value <= 0 {
+            return Ok(());
+        }
+        if value <= self.commit_seq_high_read()?.unwrap_or(0) {
+            return Ok(());
+        }
+        self.write_bootstrap(&self.commit_seq_high_key(), value.to_string().as_bytes())
+    }
+
+    pub(super) fn commit_seq_note(&self, value: i64) {
+        let mut pending = lock(&self.commit_seq_pending);
+        if value > *pending {
+            *pending = value;
+        }
+    }
+
+    pub(super) fn commit_seq_high(&self) -> Result<i64, StorageError> {
+        if let Some(high) = self.commit_seq_high_read()? {
+            return Ok(high);
+        }
+        let scanned = self.max_commit_seq()?;
+        self.commit_seq_high_raise(scanned)?;
+        Ok(scanned)
+    }
+
+    pub(super) fn max_commit_seq(&self) -> Result<i64, StorageError> {
+        Ok(self
+            .driver
+            .run_row(
+                sql::ledger::max_commit_seq(),
+                max_commit_seq_params(&self.identity_key.read()),
+                |row| int_at(row, 0),
+            )?
+            .unwrap_or(0))
+    }
+
+    pub(super) fn transaction_begin(&self) -> Result<(), StorageError> {
+        *lock(&self.creation_time_pending) = 0.0;
+        *lock(&self.commit_seq_pending) = 0;
+        self.driver
+            .execute(sql::bootstrap::BEGIN_TRANSACTION, Vec::new())
+    }
+
+    pub(super) fn transaction_commit(&self) -> Result<(), StorageError> {
+        let creation_time = *lock(&self.creation_time_pending);
+        self.creation_time_floor_raise(creation_time)?;
+        let commit_seq = *lock(&self.commit_seq_pending);
+        self.commit_seq_high_raise(commit_seq)?;
+        self.driver.execute(sql::bootstrap::COMMIT, Vec::new())?;
+        lock(&self.hydrated_field_staged).clear();
+        lock(&self.merge_writer_staged).clear();
+        Ok(())
+    }
+
+    /// Cache a field the transaction in flight extended, at the version it is writing. The rest
+    /// of the transaction reads it from the cache; a rollback removes it again.
+    pub(super) fn hydrated_field_stage(
+        &self,
+        manifest: &crate::types::MergeFieldManifest,
+        doc: crate::field::MergeField,
+        bytes: usize,
+    ) {
+        let key = super::merge_hydrated_field_key(manifest);
+        lock(&self.hydrated_field_staged).push(key.clone());
+        lock(&self.hydrated_field_cache).insert(key, doc, bytes);
+    }
+
+    pub(super) fn max_creation_time(&self) -> Result<f64, StorageError> {
+        let names: Vec<String> = lock(&self.tables).keys().cloned().collect();
+        let mut max = 0.0_f64;
+        for name in names {
+            debug_assert!(is_valid_ident(&name));
+            let sql = sql::documents::doc_watermark(&name);
+            let params = vec![text_value(&self.identity_key)];
+            let m = self
+                .driver
+                .run_row(&sql, params, |row| match row.get_value(0) {
+                    Value::Null => Ok(None),
+                    _ => real_at(row, 0).map(Some),
+                })?;
+            if let Some(Some(m)) = m {
+                if m > max {
+                    max = m;
+                }
+            }
+        }
+        Ok(max)
+    }
+
+    pub(super) fn wal_checkpoint_due(&self) -> Result<bool, StorageError> {
+        let due = self.driver.wal_frames()? >= crate::WAL_CHECKPOINT_FRAMES;
+        self.wal_checkpoint_due.store(due, Ordering::Release);
+        Ok(due)
+    }
+
+    pub(super) fn reserve_commit_seq(&self) -> Result<i64, StorageError> {
+        let key = self.commit_seq_key.read();
+        let next = if let Some(max_seq) = lock(&COMMIT_SEQ_CACHE).get_mut(&key) {
+            *max_seq += 1;
+            *max_seq
+        } else {
+            let next = self.commit_seq_high()? + 1;
+            lock(&COMMIT_SEQ_CACHE).insert(key, next);
+            next
+        };
+        self.commit_seq_note(next);
+        Ok(next)
     }
 }

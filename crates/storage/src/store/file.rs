@@ -1,53 +1,31 @@
 use super::{
-    lock, millis, row_to_file_metadata, row_to_id_mapping, sql, text_value, wall_ms, EmbeddedStore,
+    millis, row_to_file_metadata, row_to_id_mapping, sql, text_value, wall_ms, EmbeddedStore,
     FileMetadata, FileStore, IdMapping, IdMappingContent, OriginKind, PendingUpload, StorageError,
-    UploadLease, Value,
+    Txn, UploadLease, Value,
 };
 
 impl EmbeddedStore {
     pub fn file_meta_write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.file_meta_write_unlocked(metadata)
-    }
-
-    pub(super) fn file_meta_write_unlocked(
-        &self,
-        metadata: &FileMetadata,
-    ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::assets::write_file(),
-            vec![
-                text_value(&self.identity_key),
-                text_value(&metadata.storage_id),
-                text_value(&metadata.sha256),
-                Value::from_i64(metadata.size),
-                metadata
-                    .content_type
-                    .clone()
-                    .map_or(Value::Null, text_value),
-                metadata.source.clone().map_or(Value::Null, text_value),
-                Value::from_i64(metadata.created_time),
-                Value::from_i64(metadata.updated_time),
-            ],
-        )
+        let txn = self.lock();
+        txn.file_meta_write(metadata)
     }
 
     pub fn file_read(&self, storage_id: &str) -> Result<Option<FileMetadata>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.driver.run_row(
+        let txn = self.lock();
+        txn.driver.run_row(
             sql::assets::read_file(),
-            vec![text_value(&self.identity_key), text_value(storage_id)],
+            vec![text_value(&txn.identity_key), text_value(storage_id)],
             row_to_file_metadata,
         )
     }
 
     pub fn file_delete(&self, storage_id: &str) -> Result<(), StorageError> {
         let now = millis(wall_ms()?);
-        let _guard = lock(&self.operation_lock);
-        let existing = self.driver.run_row(
+        let txn = self.lock();
+        let existing = txn.driver.run_row(
             sql::replication::read_id_mapping(),
             vec![
-                text_value(&self.identity_key),
+                text_value(&txn.identity_key),
                 text_value("_storage"),
                 text_value(storage_id),
             ],
@@ -66,23 +44,23 @@ impl EmbeddedStore {
                 .map_or(now, |mapping| mapping.created_time),
             updated_time: now,
         };
-        self.transaction_unlocked(|| {
-            self.driver.execute(
+        txn.atomic(|| {
+            txn.driver.execute(
                 sql::ledger::delete_blob(),
-                vec![text_value(&self.identity_key), text_value(storage_id)],
+                vec![text_value(&txn.identity_key), text_value(storage_id)],
             )?;
-            self.driver.execute(
+            txn.driver.execute(
                 sql::assets::delete_file(),
-                vec![text_value(&self.identity_key), text_value(storage_id)],
+                vec![text_value(&txn.identity_key), text_value(storage_id)],
             )?;
-            self.driver.execute(
+            txn.driver.execute(
                 sql::assets::delete_upload(),
-                vec![text_value(&self.identity_key), text_value(storage_id)],
+                vec![text_value(&txn.identity_key), text_value(storage_id)],
             )?;
-            self.id_write_unlocked(&deleted)?;
-            self.origin_delete_unlocked(OriginKind::Blob, storage_id.as_bytes())?;
-            self.origin_delete_unlocked(OriginKind::Upload, storage_id.as_bytes())?;
-            self.origin_id_mapping_write_unlocked(&deleted)
+            txn.id_write(&deleted)?;
+            txn.origin_delete(OriginKind::Blob, storage_id.as_bytes())?;
+            txn.origin_delete(OriginKind::Upload, storage_id.as_bytes())?;
+            txn.origin_id_mapping_write(&deleted)
         })
     }
 
@@ -105,22 +83,43 @@ impl EmbeddedStore {
             updated_time: now,
         };
 
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            self.driver.execute(
+        let txn = self.lock();
+        txn.atomic(|| {
+            txn.driver.execute(
                 sql::ledger::write_blob(),
                 vec![
-                    text_value(&self.identity_key),
+                    text_value(&txn.identity_key),
                     text_value(&input.metadata.storage_id),
                     Value::Blob(input.bytes.clone()),
                 ],
             )?;
-            self.file_meta_write_unlocked(&input.metadata)?;
-            self.id_write_unlocked(&mapping)?;
-            self.upload_write_unlocked(&upload)?;
-            self.origin_blob_write_unlocked(input)?;
-            self.origin_id_mapping_write_unlocked(&mapping)?;
-            self.origin_upload_write_unlocked(&upload)
+            txn.file_meta_write(&input.metadata)?;
+            txn.id_write(&mapping)?;
+            txn.upload_write(&upload)?;
+            txn.origin_blob_write(input)?;
+            txn.origin_id_mapping_write(&mapping)?;
+            txn.origin_upload_write(&upload)
         })
+    }
+}
+
+impl Txn<'_> {
+    pub(super) fn file_meta_write(&self, metadata: &FileMetadata) -> Result<(), StorageError> {
+        self.driver.execute(
+            sql::assets::write_file(),
+            vec![
+                text_value(&self.identity_key),
+                text_value(&metadata.storage_id),
+                text_value(&metadata.sha256),
+                Value::from_i64(metadata.size),
+                metadata
+                    .content_type
+                    .clone()
+                    .map_or(Value::Null, text_value),
+                metadata.source.clone().map_or(Value::Null, text_value),
+                Value::from_i64(metadata.created_time),
+                Value::from_i64(metadata.updated_time),
+            ],
+        )
     }
 }

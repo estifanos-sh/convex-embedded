@@ -6,7 +6,8 @@ use super::{
     optional_text_at, parse_json_row, read_json_path, sql, text_at, text_value,
     validate_merge_checkpoint, validate_merge_effect, validate_merge_manifest,
     validate_merge_repository_key, wall_ms, Digest, EmbeddedStore, MergeField, MergeOp, Sha256,
-    StorageError, Value, MERGE_MATERIALIZED_CURSOR_KEY, READ_CAP, REPOSITORY_HYDRATE_MAX_BYTES,
+    StorageError, Txn, Value, MERGE_MATERIALIZED_CURSOR_KEY, READ_CAP,
+    REPOSITORY_HYDRATE_MAX_BYTES,
 };
 use turso_core::Row;
 
@@ -18,8 +19,8 @@ impl EmbeddedStore {
         field: &str,
         kind: crate::types::MergeFieldKind,
     ) -> Result<Option<crate::types::MergeProjectedValue>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.merge_repository_value_unlocked(table, id, field, kind)
+        let txn = self.lock();
+        txn.merge_repository_value(table, id, field, kind)
             .map(|value| value.map(crate::types::MergeProjectedValue::from_json))
     }
 
@@ -27,9 +28,9 @@ impl EmbeddedStore {
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        if self.transaction_unlocked(|| self.merge_manifest_write_unlocked(manifest))? {
-            lock(&self.hydrated_field_cache).remove_field(
+        let txn = self.lock();
+        if txn.atomic(|| txn.merge_manifest_write(manifest))? {
+            lock(&txn.hydrated_field_cache).remove_field(
                 &manifest.table,
                 &manifest.row_id,
                 &manifest.field,
@@ -38,249 +39,29 @@ impl EmbeddedStore {
         Ok(())
     }
 
-    pub(super) fn merge_manifest_write_unlocked(
-        &self,
-        manifest: &crate::types::MergeFieldManifest,
-    ) -> Result<bool, StorageError> {
-        validate_merge_manifest(manifest)?;
-        if let Some(existing) =
-            self.merge_manifest_read_unlocked(&manifest.table, &manifest.row_id, &manifest.field)?
-        {
-            if existing == *manifest {
-                return Ok(false);
-            }
-            if manifest.version <= existing.version {
-                return Err(StorageError::Unsatisfiable(
-                    "merge manifest version must advance when its contents change".to_owned(),
-                ));
-            }
-        }
-        if let Some(reference) = &manifest.checkpoint {
-            let checkpoint = self
-                .merge_checkpoint_read_unlocked(
-                    &manifest.table,
-                    &manifest.row_id,
-                    &manifest.field,
-                    manifest.epoch,
-                )?
-                .ok_or_else(|| {
-                    StorageError::Unsatisfiable(
-                        "merge manifest references a missing checkpoint".to_owned(),
-                    )
-                })?;
-            if checkpoint.kind != manifest.kind
-                || checkpoint.hash != reference.hash
-                || checkpoint.through_cursor != reference.through_cursor
-            {
-                return Err(StorageError::Unsatisfiable(
-                    "merge manifest checkpoint reference does not match its epoch and kind"
-                        .to_owned(),
-                ));
-            }
-        }
-        self.driver.execute(
-            sql::merge_state::write_merge_manifest(),
-            vec![
-                text_value(&self.identity_key),
-                text_value(&manifest.table),
-                text_value(&manifest.row_id),
-                text_value(&manifest.field),
-                text_value(manifest.kind.as_wire()),
-                Value::from_i64(manifest.epoch),
-                Value::from_i64(manifest.version),
-                Value::Blob(manifest.frontier.clone()),
-                Value::Blob(manifest.accepted_frontier.clone()),
-                manifest
-                    .accepted_cursor
-                    .as_ref()
-                    .map_or(Value::Null, text_value),
-                manifest
-                    .checkpoint
-                    .as_ref()
-                    .map_or(Value::Null, |reference| text_value(&reference.hash)),
-                manifest
-                    .checkpoint
-                    .as_ref()
-                    .map_or(Value::Null, |reference| {
-                        reference
-                            .through_cursor
-                            .as_ref()
-                            .map_or(Value::Null, text_value)
-                    }),
-                Value::from_i64(millis(wall_ms()?)),
-                Value::from_i64(i64::from(manifest.held)),
-            ],
-        )?;
-        Ok(true)
-    }
-
     pub fn merge_manifest_read(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
     ) -> Result<Option<crate::types::MergeFieldManifest>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.merge_manifest_read_unlocked(table, row_id, field)
-    }
-
-    pub(super) fn merge_manifest_read_unlocked(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-    ) -> Result<Option<crate::types::MergeFieldManifest>, StorageError> {
-        self.driver.run_row(
-            sql::merge_state::read_merge_manifest(),
-            vec![
-                text_value(&self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
-            ],
-            |row| merge_manifest_from_row(table, row_id, field, 0, row),
-        )
-    }
-
-    /// Every manifest for one table's requested rows in one statement, keyed by row then field.
-    /// Materializing a page consults this instead of reading a manifest per row and field. Manifests
-    /// for fields outside `fields` are skipped before decoding, so a disclosed read never pays for
-    /// the fields it will not materialise.
-    pub(super) fn merge_manifests_page_read_unlocked(
-        &self,
-        table: &str,
-        row_ids: &[String],
-        fields: &[crate::types::MergeFieldDef],
-    ) -> Result<super::MergeManifestIndex, StorageError> {
-        let selected: super::FxHashSet<&str> =
-            fields.iter().map(|field| field.field.as_str()).collect();
-        let mut manifests = super::MergeManifestIndex::default();
-        for chunk in row_ids.chunks(super::PAGE_READ_BATCH_IDS) {
-            let mut params = vec![text_value(&self.identity_key), text_value(table)];
-            params.extend(chunk.iter().map(text_value));
-            self.driver.run_rows(
-                &sql::merge_state::read_page_merge_manifests(chunk.len()),
-                params,
-                |row| {
-                    let row_id = text_at(row, 0)?;
-                    let field = text_at(row, 1)?;
-                    if !selected.contains(field.as_str()) {
-                        return Ok(());
-                    }
-                    let manifest = merge_manifest_from_row(table, &row_id, &field, 2, row)?;
-                    manifests.entry(row_id).or_default().insert(field, manifest);
-                    Ok(())
-                },
-            )?;
-        }
-        Ok(manifests)
-    }
-
-    pub(super) fn merge_manifest_delete_unlocked(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-    ) -> Result<(), StorageError> {
-        self.driver.execute(
-            sql::merge_state::delete_merge_manifest(),
-            vec![
-                text_value(&self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
-            ],
-        )
+        let txn = self.lock();
+        txn.merge_manifest_read(table, row_id, field)
     }
 
     pub fn merge_checkpoint_write(
         &self,
         checkpoint: &crate::types::MergeCheckpoint,
     ) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        if self.transaction_unlocked(|| self.merge_checkpoint_write_unlocked(checkpoint))? {
-            lock(&self.hydrated_field_cache).remove_field(
+        let txn = self.lock();
+        if txn.atomic(|| txn.merge_checkpoint_write(checkpoint))? {
+            lock(&txn.hydrated_field_cache).remove_field(
                 &checkpoint.table,
                 &checkpoint.row_id,
                 &checkpoint.field,
             );
         }
         Ok(())
-    }
-
-    pub(super) fn merge_checkpoint_write_unlocked(
-        &self,
-        checkpoint: &crate::types::MergeCheckpoint,
-    ) -> Result<bool, StorageError> {
-        validate_merge_checkpoint(checkpoint)?;
-        if let Some(existing) = self.merge_checkpoint_read_unlocked(
-            &checkpoint.table,
-            &checkpoint.row_id,
-            &checkpoint.field,
-            checkpoint.epoch,
-        )? {
-            if merge_checkpoint_content_matches(&existing, checkpoint) {
-                return Ok(false);
-            }
-            if existing.kind != checkpoint.kind {
-                return Err(StorageError::Unsatisfiable(
-                    "merge checkpoint kind is immutable within one epoch".to_owned(),
-                ));
-            }
-            if !merge_checkpoint_fold_advances(
-                existing.through_cursor.as_deref(),
-                checkpoint.through_cursor.as_deref(),
-            ) {
-                return Err(StorageError::Unsatisfiable(
-                    "merge checkpoint epoch is immutable unless its fold advances".to_owned(),
-                ));
-            }
-        }
-        if let Some(manifest) = self.merge_manifest_read_unlocked(
-            &checkpoint.table,
-            &checkpoint.row_id,
-            &checkpoint.field,
-        )? {
-            if manifest.epoch == checkpoint.epoch {
-                if manifest.kind != checkpoint.kind {
-                    return Err(StorageError::Unsatisfiable(
-                        "merge checkpoint kind does not match its manifest epoch".to_owned(),
-                    ));
-                }
-                if let Some(reference) = manifest.checkpoint {
-                    if (reference.hash != checkpoint.hash
-                        || reference.through_cursor != checkpoint.through_cursor)
-                        && !merge_checkpoint_fold_advances(
-                            reference.through_cursor.as_deref(),
-                            checkpoint.through_cursor.as_deref(),
-                        )
-                    {
-                        return Err(StorageError::Unsatisfiable(
-                            "merge checkpoint would invalidate its manifest reference".to_owned(),
-                        ));
-                    }
-                }
-            }
-        }
-        self.driver.execute(
-            sql::merge_state::write_merge_checkpoint(),
-            vec![
-                text_value(&self.identity_key),
-                text_value(&checkpoint.table),
-                text_value(&checkpoint.row_id),
-                text_value(&checkpoint.field),
-                Value::from_i64(checkpoint.epoch),
-                text_value(checkpoint.kind.as_wire()),
-                text_value(&checkpoint.hash),
-                checkpoint
-                    .through_cursor
-                    .as_ref()
-                    .map_or(Value::Null, text_value),
-                Value::Blob(checkpoint.bytes.clone()),
-                Value::from_i64(checkpoint.created_time),
-            ],
-        )?;
-        Ok(true)
     }
 
     pub fn merge_checkpoint_read(
@@ -290,48 +71,8 @@ impl EmbeddedStore {
         field: &str,
         epoch: i64,
     ) -> Result<Option<crate::types::MergeCheckpoint>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.merge_checkpoint_read_unlocked(table, row_id, field, epoch)
-    }
-
-    pub(super) fn merge_checkpoint_read_unlocked(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &str,
-        epoch: i64,
-    ) -> Result<Option<crate::types::MergeCheckpoint>, StorageError> {
-        if epoch < 0 {
-            return Err(StorageError::Unsatisfiable(
-                "merge checkpoint epoch cannot be negative".to_owned(),
-            ));
-        }
-        self.driver.run_row(
-            sql::merge_state::read_merge_checkpoint(),
-            vec![
-                text_value(&self.identity_key),
-                text_value(table),
-                text_value(row_id),
-                text_value(field),
-                Value::from_i64(epoch),
-            ],
-            |row| {
-                let checkpoint = crate::types::MergeCheckpoint {
-                    table: table.to_owned(),
-                    row_id: row_id.to_owned(),
-                    field: field.to_owned(),
-                    kind: crate::types::MergeFieldKind::parse_wire(&text_at(row, 0)?)
-                        .ok_or_else(|| json_decode("merge checkpoint kind"))?,
-                    epoch,
-                    hash: text_at(row, 1)?,
-                    through_cursor: optional_text_at(row, 2)?,
-                    bytes: blob_at(row, 3)?,
-                    created_time: int_at(row, 4)?,
-                };
-                validate_merge_checkpoint(&checkpoint)?;
-                Ok(checkpoint)
-            },
-        )
+        let txn = self.lock();
+        txn.merge_checkpoint_read(table, row_id, field, epoch)
     }
 
     pub fn merge_materialize_read(
@@ -340,14 +81,12 @@ impl EmbeddedStore {
         row_id: &str,
         ops: &[MergeOp],
     ) -> Result<Vec<crate::types::MergeMaterialization>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let definition = self.def(table)?;
-        let replica_id = self.merge_fork_replica_unlocked()?;
+        let txn = self.lock();
+        let definition = txn.def(table)?;
+        let replica_id = txn.merge_fork_replica()?;
         let mut values = Vec::with_capacity(definition.merge_fields.len());
         for field in &definition.merge_fields {
-            let Some(doc) =
-                self.merge_forked_field_unlocked(table, row_id, field, ops, &replica_id)?
-            else {
+            let Some(doc) = txn.merge_forked_field(table, row_id, field, ops, &replica_id)? else {
                 continue;
             };
             let bytes = doc.checkpoint_bytes();
@@ -368,8 +107,8 @@ impl EmbeddedStore {
         field: &str,
         ops: &[MergeOp],
     ) -> Result<Option<crate::types::MergeProjectedValue>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let definition = self.def(table)?;
+        let txn = self.lock();
+        let definition = txn.def(table)?;
         let Some(definition) = definition
             .merge_fields
             .iter()
@@ -379,8 +118,8 @@ impl EmbeddedStore {
                 "{table}.{field} is not a merge field"
             )));
         };
-        let replica_id = self.merge_fork_replica_unlocked()?;
-        self.merge_forked_field_unlocked(table, row_id, definition, ops, &replica_id)?
+        let replica_id = txn.merge_fork_replica()?;
+        txn.merge_forked_field(table, row_id, definition, ops, &replica_id)?
             .map(|doc| {
                 crate::field::merge_doc_value(&doc, definition.kind)
                     .map(crate::types::MergeProjectedValue::from_json)
@@ -394,8 +133,8 @@ impl EmbeddedStore {
         row_id: &str,
         field: &str,
     ) -> Result<Option<crate::types::MergeObservation>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let definition = self.def(table)?;
+        let txn = self.lock();
+        let definition = txn.def(table)?;
         let Some(definition) = definition
             .merge_fields
             .iter()
@@ -405,9 +144,9 @@ impl EmbeddedStore {
                 "{table}.{field} is not a merge field"
             )));
         };
-        let manifest = self.merge_manifest_read_unlocked(table, row_id, field)?;
-        let replica_id = self.merge_fork_replica_unlocked()?;
-        self.merge_forked_field_unlocked(table, row_id, definition, &[], &replica_id)?
+        let manifest = txn.merge_manifest_read(table, row_id, field)?;
+        let replica_id = txn.merge_fork_replica()?;
+        txn.merge_forked_field(table, row_id, definition, &[], &replica_id)?
             .map(|doc| {
                 Ok(crate::types::MergeObservation {
                     kind: definition.kind,
@@ -428,10 +167,8 @@ impl EmbeddedStore {
         cursor: Option<&str>,
     ) -> Result<crate::field::MergeChangePage, StorageError> {
         validate_merge_repository_key(table, row_id, field)?;
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            self.merge_change_page_read_unlocked(table, row_id, field, limit, cursor)
-        })
+        let txn = self.lock();
+        txn.atomic(|| txn.merge_change_page_read(table, row_id, field, limit, cursor))
     }
 
     pub fn merge_change_cursor_read(
@@ -441,8 +178,8 @@ impl EmbeddedStore {
         field: &str,
     ) -> Result<String, StorageError> {
         validate_merge_repository_key(table, row_id, field)?;
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| self.merge_change_cursor_read_unlocked(table, row_id, field))
+        let txn = self.lock();
+        txn.atomic(|| txn.merge_change_cursor_read(table, row_id, field))
     }
 
     pub fn merge_tokenized_change_page_read(
@@ -454,10 +191,8 @@ impl EmbeddedStore {
         cursor: Option<&str>,
     ) -> Result<crate::MergeTokenizedChangePage, StorageError> {
         validate_merge_repository_key(table, row_id, field)?;
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            self.merge_tokenized_change_page_read_unlocked(table, row_id, field, limit, cursor)
-        })
+        let txn = self.lock();
+        txn.atomic(|| txn.merge_tokenized_change_page_read(table, row_id, field, limit, cursor))
     }
 
     pub fn merge_materialized_read(
@@ -468,9 +203,9 @@ impl EmbeddedStore {
         request: crate::MergeMaterializedReadRequest,
     ) -> Result<Option<crate::MergeMaterializedReadResult>, StorageError> {
         validate_merge_repository_key(table, row_id, field)?;
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            let definition = self.def(table)?;
+        let txn = self.lock();
+        txn.atomic(|| {
+            let definition = txn.def(table)?;
             let definition = definition
                 .merge_fields
                 .iter()
@@ -478,30 +213,29 @@ impl EmbeddedStore {
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable(format!("{table}.{field} is not a merge field"))
                 })?;
-            let manifest =
-                if let Some(manifest) = self.merge_manifest_read_unlocked(table, row_id, field)? {
-                    manifest
-                } else {
-                    if definition.optional {
-                        return Ok(None);
-                    }
-                    let Some(stored) = self.doc_data_read_unlocked(table, row_id)? else {
-                        return Ok(None);
-                    };
-                    let row = parse_json_row(&stored)?;
-                    if read_json_path(&row, field).is_some() {
-                        return Ok(None);
-                    }
-                    self.merge_lineage_ensure_unlocked(table, row_id, field)?;
-                    self.ensure_merge_manifest_for_unlocked(table, row_id, field, definition.kind)?
+            let manifest = if let Some(manifest) = txn.merge_manifest_read(table, row_id, field)? {
+                manifest
+            } else {
+                if definition.optional {
+                    return Ok(None);
+                }
+                let Some(stored) = txn.doc_data_read(table, row_id)? else {
+                    return Ok(None);
                 };
+                let row = parse_json_row(&stored)?;
+                if read_json_path(&row, field).is_some() {
+                    return Ok(None);
+                }
+                txn.merge_lineage_ensure(table, row_id, field)?;
+                txn.ensure_merge_manifest_for(table, row_id, field, definition.kind)?
+            };
             if manifest.kind != definition.kind {
                 return Err(StorageError::Unsatisfiable(
                     "merge field kind does not match its manifest".to_owned(),
                 ));
             }
-            let scope = self
-                .merge_lineage_scope_unlocked(table, row_id, field)?
+            let scope = txn
+                .merge_lineage_scope(table, row_id, field)?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable(
                         "merge materialized read has no durable lineage".to_owned(),
@@ -512,10 +246,10 @@ impl EmbeddedStore {
                     "merge lineage epoch does not match its manifest".to_owned(),
                 ));
             }
-            let cursor_key = self.merge_materialized_cursor_key_unlocked()?;
+            let cursor_key = txn.merge_materialized_cursor_key()?;
             let cache_key = merge_hydrated_field_key(&manifest);
             if let Some(result) =
-                lock(&self.hydrated_field_cache)
+                lock(&txn.hydrated_field_cache)
                     .get_mut(&cache_key)
                     .map(|cached| {
                         crate::field::MergeMaterializedReader::new(
@@ -530,8 +264,8 @@ impl EmbeddedStore {
             {
                 return result.map(Some);
             }
-            let (doc, bytes) = self.merge_repository_hydrate_unlocked(&manifest)?;
-            lock(&self.hydrated_field_cache).insert(cache_key, doc.fork(), bytes);
+            let (doc, bytes) = txn.merge_repository_hydrate(&manifest)?;
+            lock(&txn.hydrated_field_cache).insert(cache_key, doc.fork(), bytes);
             crate::field::MergeMaterializedReader::new(
                 &doc,
                 definition.kind,
@@ -542,89 +276,6 @@ impl EmbeddedStore {
             .execute(request)
             .map(Some)
         })
-    }
-
-    pub(super) fn merge_materialized_cursor_key_unlocked(&self) -> Result<[u8; 32], StorageError> {
-        if let Some(bytes) = self.bootstrap_read_unlocked(MERGE_MATERIALIZED_CURSOR_KEY)? {
-            return bytes.try_into().map_err(|_| {
-                StorageError::IncompatibleStore(
-                    "materialized merge cursor key has invalid width".to_owned(),
-                )
-            });
-        }
-        let mut key = [0; 32];
-        key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
-        self.write_bootstrap_unlocked(MERGE_MATERIALIZED_CURSOR_KEY, &key)?;
-        Ok(key)
-    }
-
-    pub(super) fn merge_forked_field_unlocked(
-        &self,
-        table: &str,
-        row_id: &str,
-        field: &crate::types::MergeFieldDef,
-        ops: &[MergeOp],
-        replica_id: &str,
-    ) -> Result<Option<MergeField>, StorageError> {
-        let field_ops = ops.iter().filter(|op| {
-            op.row.table == table && op.row.document_id == row_id && op.field == field.field
-        });
-        let manifest = self.merge_manifest_read_unlocked(table, row_id, &field.field)?;
-        if manifest
-            .as_ref()
-            .is_some_and(|manifest| manifest.kind != field.kind)
-        {
-            return Err(StorageError::Unsatisfiable(
-                "merge field kind does not match its manifest".to_owned(),
-            ));
-        }
-        let doc = match manifest.as_ref() {
-            Some(manifest) => {
-                let cache_key = merge_hydrated_field_key(manifest);
-                lock(&self.hydrated_field_cache)
-                    .get_mut(&cache_key)
-                    .map_or_else(
-                        || {
-                            self.merge_repository_hydrate_unlocked(manifest)
-                                .map(|(doc, _)| doc)
-                        },
-                        |cached| Ok(cached.fork()),
-                    )?
-            }
-            None => MergeField::default(),
-        };
-        let mut doc = doc;
-        let mut wrote = manifest.is_some();
-        for op in field_ops {
-            let intent = if !wrote && field.kind != crate::types::MergeFieldKind::Doc {
-                let seed = match &op.seed {
-                    Some(seed) => Some(seed.clone()),
-                    None => self.read_plain_field_value_unlocked(table, row_id, &field.field)?,
-                };
-                seed.map_or_else(
-                    || crate::types::MergeRepositoryIntentKind::Operation(op.operation.clone()),
-                    |seed| crate::types::MergeRepositoryIntentKind::SeededOperation {
-                        operation: op.operation.clone(),
-                        seed,
-                    },
-                )
-            } else {
-                crate::types::MergeRepositoryIntentKind::Operation(op.operation.clone())
-            };
-            let _ = crate::field::apply_repository_intent(
-                &mut doc,
-                field.kind,
-                replica_id,
-                u64::try_from(manifest.as_ref().map_or(0, |value| value.epoch)).map_err(|_| {
-                    StorageError::Unsatisfiable("merge manifest epoch is negative".to_owned())
-                })?,
-                None,
-                &intent,
-            )?;
-            wrote = true;
-        }
-        Ok(wrote.then_some(doc))
     }
 
     #[cfg(any(test, feature = "testkit"))]
@@ -644,16 +295,16 @@ impl EmbeddedStore {
 
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn merge_read_transaction_for_testkit(&self) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| Ok(()))
+        let txn = self.lock();
+        txn.atomic(|| Ok(()))
     }
 
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn merge_read_metadata_for_testkit(&self) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            self.merge_fork_replica_unlocked()?;
-            self.merge_materialized_cursor_key_unlocked()?;
+        let txn = self.lock();
+        txn.atomic(|| {
+            txn.merge_fork_replica()?;
+            txn.merge_materialized_cursor_key()?;
             Ok(())
         })
     }
@@ -665,9 +316,9 @@ impl EmbeddedStore {
         row_id: &str,
         field: &str,
     ) -> Result<Option<MergeField>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| {
-            let definition = self.def(table)?;
+        let txn = self.lock();
+        txn.atomic(|| {
+            let definition = txn.def(table)?;
             let definition = definition
                 .merge_fields
                 .iter()
@@ -675,8 +326,8 @@ impl EmbeddedStore {
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable(format!("{table}.{field} is not a merge field"))
                 })?;
-            let replica_id = self.merge_fork_replica_unlocked()?;
-            self.merge_forked_field_unlocked(table, row_id, definition, &[], &replica_id)
+            let replica_id = txn.merge_fork_replica()?;
+            txn.merge_forked_field(table, row_id, definition, &[], &replica_id)
         })
     }
 
@@ -758,26 +409,17 @@ impl EmbeddedStore {
         Ok(Some(doc))
     }
 
-    #[cfg(any(test, feature = "testkit"))]
-    pub(super) fn merge_publish_fault_inject_unlocked() {
-        if FAIL_NEXT_MERGE_PUBLISH.replace(false) {
-            crate::driver::fail_next_commit();
-        }
-    }
-
-    #[cfg(not(any(test, feature = "testkit")))]
-    pub(super) fn merge_publish_fault_inject_unlocked() {}
-
     pub fn merge_field_has_pending(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
     ) -> Result<bool, StorageError> {
-        let Some(manifest) = self.merge_manifest_read(table, row_id, field)? else {
+        let txn = self.lock();
+        let Some(manifest) = txn.merge_manifest_read(table, row_id, field)? else {
             return Ok(false);
         };
-        self.merge_repository_has_pending_unlocked(&manifest)
+        txn.merge_repository_has_pending(&manifest)
     }
 
     pub fn merge_field_visibility_encode(
@@ -787,18 +429,13 @@ impl EmbeddedStore {
         visible: bool,
     ) -> Result<crate::field::MergeVisibilityGroup, StorageError> {
         let field = self.merge_author_field(request)?;
-        let _guard = lock(&self.operation_lock);
-        let scope = self.transaction_unlocked(|| {
-            self.merge_lineage_ensure_unlocked(&field.table, &field.row_id, &field.field)
-        })?;
-        let reservation = self.merge_writer_reserve_field_unlocked(
-            &field.table,
-            &field.row_id,
-            &field.field,
-            field.kind,
-        )?;
-        let manifest = self
-            .merge_manifest_read_unlocked(&field.table, &field.row_id, &field.field)?
+        let txn = self.lock();
+        let scope =
+            txn.atomic(|| txn.merge_lineage_ensure(&field.table, &field.row_id, &field.field))?;
+        let reservation =
+            txn.merge_writer_reserve_field(&field.table, &field.row_id, &field.field, field.kind)?;
+        let manifest = txn
+            .merge_manifest_read(&field.table, &field.row_id, &field.field)?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(
                     "merge visibility reservation has no manifest".to_owned(),
@@ -824,7 +461,7 @@ impl EmbeddedStore {
             ));
         }
         let target = decoded.group_id().map_err(StorageError::Unsatisfiable)?;
-        let (doc, _) = self.merge_repository_hydrate_unlocked(&manifest)?;
+        let (doc, _) = txn.merge_repository_hydrate(&manifest)?;
         doc.with_materialized_engine(field.kind, |engine| {
             if engine.contains_ordinary_group(&target) {
                 Ok(())
@@ -861,12 +498,408 @@ impl EmbeddedStore {
             authored.frame().to_vec(),
         ))
     }
+}
 
-    pub(super) fn ensure_merge_manifest_unlocked(
+/// Decodes one manifest row. `base` is the offset of the manifest's `kind` column, so the shared
+/// shape serves both the single-row read and the page read that prefixes `document_id` and `field`.
+fn merge_manifest_from_row(
+    table: &str,
+    row_id: &str,
+    field: &str,
+    base: usize,
+    row: &Row,
+) -> Result<crate::types::MergeFieldManifest, StorageError> {
+    let kind = crate::types::MergeFieldKind::parse_wire(&text_at(row, base)?)
+        .ok_or_else(|| json_decode("merge manifest kind"))?;
+    let epoch = int_at(row, base + 1)?;
+    let version = int_at(row, base + 2)?;
+    let checkpoint_hash = optional_text_at(row, base + 6)?;
+    let checkpoint_cursor = optional_text_at(row, base + 7)?;
+    let checkpoint = match (checkpoint_hash, checkpoint_cursor) {
+        (None, None) => None,
+        (Some(hash), cursor) => Some(crate::types::MergeCheckpointRef {
+            hash,
+            through_cursor: cursor,
+        }),
+        (None, Some(_)) => {
+            return Err(StorageError::Decode {
+                expected: "merge manifest checkpoint hash",
+                index: base + 7,
+                got: "cursor without hash".to_owned(),
+            });
+        }
+    };
+    let manifest = crate::types::MergeFieldManifest {
+        table: table.to_owned(),
+        row_id: row_id.to_owned(),
+        field: field.to_owned(),
+        kind,
+        epoch,
+        version,
+        frontier: blob_at(row, base + 3)?,
+        accepted_frontier: blob_at(row, base + 4)?,
+        accepted_cursor: optional_text_at(row, base + 5)?,
+        checkpoint,
+        held: int_at(row, base + 8)? != 0,
+    };
+    validate_merge_manifest(&manifest)?;
+    Ok(manifest)
+}
+
+impl Txn<'_> {
+    pub(super) fn merge_manifest_write(
+        &self,
+        manifest: &crate::types::MergeFieldManifest,
+    ) -> Result<bool, StorageError> {
+        validate_merge_manifest(manifest)?;
+        if let Some(existing) =
+            self.merge_manifest_read(&manifest.table, &manifest.row_id, &manifest.field)?
+        {
+            if existing == *manifest {
+                return Ok(false);
+            }
+            if manifest.version <= existing.version {
+                return Err(StorageError::Unsatisfiable(
+                    "merge manifest version must advance when its contents change".to_owned(),
+                ));
+            }
+        }
+        if let Some(reference) = &manifest.checkpoint {
+            let checkpoint = self
+                .merge_checkpoint_read(
+                    &manifest.table,
+                    &manifest.row_id,
+                    &manifest.field,
+                    manifest.epoch,
+                )?
+                .ok_or_else(|| {
+                    StorageError::Unsatisfiable(
+                        "merge manifest references a missing checkpoint".to_owned(),
+                    )
+                })?;
+            if checkpoint.kind != manifest.kind
+                || checkpoint.hash != reference.hash
+                || checkpoint.through_cursor != reference.through_cursor
+            {
+                return Err(StorageError::Unsatisfiable(
+                    "merge manifest checkpoint reference does not match its epoch and kind"
+                        .to_owned(),
+                ));
+            }
+        }
+        self.driver.execute(
+            sql::merge_state::write_merge_manifest(),
+            vec![
+                text_value(&self.identity_key),
+                text_value(&manifest.table),
+                text_value(&manifest.row_id),
+                text_value(&manifest.field),
+                text_value(manifest.kind.as_wire()),
+                Value::from_i64(manifest.epoch),
+                Value::from_i64(manifest.version),
+                Value::Blob(manifest.frontier.clone()),
+                Value::Blob(manifest.accepted_frontier.clone()),
+                manifest
+                    .accepted_cursor
+                    .as_ref()
+                    .map_or(Value::Null, text_value),
+                manifest
+                    .checkpoint
+                    .as_ref()
+                    .map_or(Value::Null, |reference| text_value(&reference.hash)),
+                manifest
+                    .checkpoint
+                    .as_ref()
+                    .map_or(Value::Null, |reference| {
+                        reference
+                            .through_cursor
+                            .as_ref()
+                            .map_or(Value::Null, text_value)
+                    }),
+                Value::from_i64(millis(wall_ms()?)),
+                Value::from_i64(i64::from(manifest.held)),
+            ],
+        )?;
+        Ok(true)
+    }
+
+    pub(super) fn merge_manifest_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+    ) -> Result<Option<crate::types::MergeFieldManifest>, StorageError> {
+        self.driver.run_row(
+            sql::merge_state::read_merge_manifest(),
+            vec![
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
+            ],
+            |row| merge_manifest_from_row(table, row_id, field, 0, row),
+        )
+    }
+
+    /// Every manifest for one table's requested rows in one statement, keyed by row then field.
+    /// Materializing a page consults this instead of reading a manifest per row and field. Manifests
+    /// for fields outside `fields` are skipped before decoding, so a disclosed read never pays for
+    /// the fields it will not materialise.
+    pub(super) fn merge_manifests_page_read(
+        &self,
+        table: &str,
+        row_ids: &[String],
+        fields: &[crate::types::MergeFieldDef],
+    ) -> Result<super::MergeManifestIndex, StorageError> {
+        let selected: super::FxHashSet<&str> =
+            fields.iter().map(|field| field.field.as_str()).collect();
+        let mut manifests = super::MergeManifestIndex::default();
+        for chunk in row_ids.chunks(super::PAGE_READ_BATCH_IDS) {
+            let mut params = vec![text_value(&self.identity_key), text_value(table)];
+            params.extend(chunk.iter().map(text_value));
+            self.driver.run_rows(
+                &sql::merge_state::read_page_merge_manifests(chunk.len()),
+                params,
+                |row| {
+                    let row_id = text_at(row, 0)?;
+                    let field = text_at(row, 1)?;
+                    if !selected.contains(field.as_str()) {
+                        return Ok(());
+                    }
+                    let manifest = merge_manifest_from_row(table, &row_id, &field, 2, row)?;
+                    manifests.entry(row_id).or_default().insert(field, manifest);
+                    Ok(())
+                },
+            )?;
+        }
+        Ok(manifests)
+    }
+
+    pub(super) fn merge_manifest_delete(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+    ) -> Result<(), StorageError> {
+        self.driver.execute(
+            sql::merge_state::delete_merge_manifest(),
+            vec![
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
+            ],
+        )
+    }
+
+    pub(super) fn merge_checkpoint_write(
+        &self,
+        checkpoint: &crate::types::MergeCheckpoint,
+    ) -> Result<bool, StorageError> {
+        validate_merge_checkpoint(checkpoint)?;
+        if let Some(existing) = self.merge_checkpoint_read(
+            &checkpoint.table,
+            &checkpoint.row_id,
+            &checkpoint.field,
+            checkpoint.epoch,
+        )? {
+            if merge_checkpoint_content_matches(&existing, checkpoint) {
+                return Ok(false);
+            }
+            if existing.kind != checkpoint.kind {
+                return Err(StorageError::Unsatisfiable(
+                    "merge checkpoint kind is immutable within one epoch".to_owned(),
+                ));
+            }
+            if !merge_checkpoint_fold_advances(
+                existing.through_cursor.as_deref(),
+                checkpoint.through_cursor.as_deref(),
+            ) {
+                return Err(StorageError::Unsatisfiable(
+                    "merge checkpoint epoch is immutable unless its fold advances".to_owned(),
+                ));
+            }
+        }
+        if let Some(manifest) =
+            self.merge_manifest_read(&checkpoint.table, &checkpoint.row_id, &checkpoint.field)?
+        {
+            if manifest.epoch == checkpoint.epoch {
+                if manifest.kind != checkpoint.kind {
+                    return Err(StorageError::Unsatisfiable(
+                        "merge checkpoint kind does not match its manifest epoch".to_owned(),
+                    ));
+                }
+                if let Some(reference) = manifest.checkpoint {
+                    if (reference.hash != checkpoint.hash
+                        || reference.through_cursor != checkpoint.through_cursor)
+                        && !merge_checkpoint_fold_advances(
+                            reference.through_cursor.as_deref(),
+                            checkpoint.through_cursor.as_deref(),
+                        )
+                    {
+                        return Err(StorageError::Unsatisfiable(
+                            "merge checkpoint would invalidate its manifest reference".to_owned(),
+                        ));
+                    }
+                }
+            }
+        }
+        self.driver.execute(
+            sql::merge_state::write_merge_checkpoint(),
+            vec![
+                text_value(&self.identity_key),
+                text_value(&checkpoint.table),
+                text_value(&checkpoint.row_id),
+                text_value(&checkpoint.field),
+                Value::from_i64(checkpoint.epoch),
+                text_value(checkpoint.kind.as_wire()),
+                text_value(&checkpoint.hash),
+                checkpoint
+                    .through_cursor
+                    .as_ref()
+                    .map_or(Value::Null, text_value),
+                Value::Blob(checkpoint.bytes.clone()),
+                Value::from_i64(checkpoint.created_time),
+            ],
+        )?;
+        Ok(true)
+    }
+
+    pub(super) fn merge_checkpoint_read(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &str,
+        epoch: i64,
+    ) -> Result<Option<crate::types::MergeCheckpoint>, StorageError> {
+        if epoch < 0 {
+            return Err(StorageError::Unsatisfiable(
+                "merge checkpoint epoch cannot be negative".to_owned(),
+            ));
+        }
+        self.driver.run_row(
+            sql::merge_state::read_merge_checkpoint(),
+            vec![
+                text_value(&self.identity_key),
+                text_value(table),
+                text_value(row_id),
+                text_value(field),
+                Value::from_i64(epoch),
+            ],
+            |row| {
+                let checkpoint = crate::types::MergeCheckpoint {
+                    table: table.to_owned(),
+                    row_id: row_id.to_owned(),
+                    field: field.to_owned(),
+                    kind: crate::types::MergeFieldKind::parse_wire(&text_at(row, 0)?)
+                        .ok_or_else(|| json_decode("merge checkpoint kind"))?,
+                    epoch,
+                    hash: text_at(row, 1)?,
+                    through_cursor: optional_text_at(row, 2)?,
+                    bytes: blob_at(row, 3)?,
+                    created_time: int_at(row, 4)?,
+                };
+                validate_merge_checkpoint(&checkpoint)?;
+                Ok(checkpoint)
+            },
+        )
+    }
+
+    pub(super) fn merge_materialized_cursor_key(&self) -> Result<[u8; 32], StorageError> {
+        if let Some(bytes) = self.bootstrap_read(MERGE_MATERIALIZED_CURSOR_KEY)? {
+            return bytes.try_into().map_err(|_| {
+                StorageError::IncompatibleStore(
+                    "materialized merge cursor key has invalid width".to_owned(),
+                )
+            });
+        }
+        let mut key = [0; 32];
+        key[..16].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        key[16..].copy_from_slice(uuid::Uuid::new_v4().as_bytes());
+        self.write_bootstrap(MERGE_MATERIALIZED_CURSOR_KEY, &key)?;
+        Ok(key)
+    }
+
+    pub(super) fn merge_forked_field(
+        &self,
+        table: &str,
+        row_id: &str,
+        field: &crate::types::MergeFieldDef,
+        ops: &[MergeOp],
+        replica_id: &str,
+    ) -> Result<Option<MergeField>, StorageError> {
+        let field_ops = ops.iter().filter(|op| {
+            op.row.table == table && op.row.document_id == row_id && op.field == field.field
+        });
+        let manifest = self.merge_manifest_read(table, row_id, &field.field)?;
+        if manifest
+            .as_ref()
+            .is_some_and(|manifest| manifest.kind != field.kind)
+        {
+            return Err(StorageError::Unsatisfiable(
+                "merge field kind does not match its manifest".to_owned(),
+            ));
+        }
+        let doc = match manifest.as_ref() {
+            Some(manifest) => {
+                let cache_key = merge_hydrated_field_key(manifest);
+                lock(&self.hydrated_field_cache)
+                    .get_mut(&cache_key)
+                    .map_or_else(
+                        || self.merge_repository_hydrate(manifest).map(|(doc, _)| doc),
+                        |cached| Ok(cached.fork()),
+                    )?
+            }
+            None => MergeField::default(),
+        };
+        let mut doc = doc;
+        let mut wrote = manifest.is_some();
+        for op in field_ops {
+            let intent = if !wrote && field.kind != crate::types::MergeFieldKind::Doc {
+                let seed = match &op.seed {
+                    Some(seed) => Some(seed.clone()),
+                    None => self.read_plain_field_value(table, row_id, &field.field)?,
+                };
+                seed.map_or_else(
+                    || crate::types::MergeRepositoryIntentKind::Operation(op.operation.clone()),
+                    |seed| crate::types::MergeRepositoryIntentKind::SeededOperation {
+                        operation: op.operation.clone(),
+                        seed,
+                    },
+                )
+            } else {
+                crate::types::MergeRepositoryIntentKind::Operation(op.operation.clone())
+            };
+            let _ = crate::field::apply_repository_intent(
+                &mut doc,
+                field.kind,
+                replica_id,
+                u64::try_from(manifest.as_ref().map_or(0, |value| value.epoch)).map_err(|_| {
+                    StorageError::Unsatisfiable("merge manifest epoch is negative".to_owned())
+                })?,
+                None,
+                &intent,
+            )?;
+            wrote = true;
+        }
+        Ok(wrote.then_some(doc))
+    }
+
+    #[cfg(any(test, feature = "testkit"))]
+    pub(super) fn merge_publish_fault_inject() {
+        if FAIL_NEXT_MERGE_PUBLISH.replace(false) {
+            crate::driver::fail_next_commit();
+        }
+    }
+
+    #[cfg(not(any(test, feature = "testkit")))]
+    pub(super) fn merge_publish_fault_inject() {}
+
+    pub(super) fn ensure_merge_manifest(
         &self,
         request: &crate::types::MergeRepositoryIntent,
     ) -> Result<crate::types::MergeFieldManifest, StorageError> {
-        self.ensure_merge_manifest_for_unlocked(
+        self.ensure_merge_manifest_for(
             &request.table,
             &request.row_id,
             &request.field,
@@ -874,14 +907,14 @@ impl EmbeddedStore {
         )
     }
 
-    pub(super) fn ensure_merge_manifest_for_unlocked(
+    pub(super) fn ensure_merge_manifest_for(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
         kind: crate::types::MergeFieldKind,
     ) -> Result<crate::types::MergeFieldManifest, StorageError> {
-        if let Some(manifest) = self.merge_manifest_read_unlocked(table, row_id, field)? {
+        if let Some(manifest) = self.merge_manifest_read(table, row_id, field)? {
             if manifest.kind != kind {
                 return Err(StorageError::Unsatisfiable(
                     "merge repository request kind does not match its manifest".to_owned(),
@@ -894,9 +927,7 @@ impl EmbeddedStore {
                 row_id: row_id.to_owned(),
                 field: field.to_owned(),
                 kind,
-                epoch: self
-                    .merge_lineage_epoch_unlocked(table, row_id, field)?
-                    .unwrap_or(0),
+                epoch: self.merge_lineage_epoch(table, row_id, field)?.unwrap_or(0),
                 version: 1,
                 frontier: Vec::new(),
                 accepted_frontier: Vec::new(),
@@ -904,12 +935,12 @@ impl EmbeddedStore {
                 checkpoint: None,
                 held: true,
             };
-            self.merge_manifest_write_unlocked(&manifest)?;
+            self.merge_manifest_write(&manifest)?;
             Ok(manifest)
         }
     }
 
-    pub(super) fn merge_effects_for_manifest_unlocked(
+    pub(super) fn merge_effects_for_manifest(
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<Vec<crate::types::MergeEffectRecord>, StorageError> {
@@ -968,11 +999,11 @@ impl EmbeddedStore {
         Ok(effects)
     }
 
-    pub(super) fn merge_repository_hydrate_unlocked(
+    pub(super) fn merge_repository_hydrate(
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<(MergeField, usize), StorageError> {
-        self.merge_repository_hydrate_filtered_unlocked(manifest, true, false)
+        self.merge_repository_hydrate_filtered(manifest, true, false)
     }
 
     /// The field as this store holds it at `manifest`'s version, pending effects included: the
@@ -986,7 +1017,7 @@ impl EmbeddedStore {
     /// extends the engine rather than rebuilding it.
     /// Read the cached field in place, hydrating and caching it first when it is not held. A
     /// fork of a field copies its whole history, so a reader that only looks takes none.
-    pub(super) fn merge_field_current_read_unlocked<T>(
+    pub(super) fn merge_field_current_read<T>(
         &self,
         manifest: &crate::types::MergeFieldManifest,
         read: impl FnOnce(&MergeField) -> Result<T, StorageError>,
@@ -998,7 +1029,7 @@ impl EmbeddedStore {
             return read(doc);
         }
         drop(cache);
-        let (doc, bytes) = self.merge_repository_hydrate_unlocked(manifest)?;
+        let (doc, bytes) = self.merge_repository_hydrate(manifest)?;
         doc.materialize(manifest.kind)?;
         let value = read(&doc)?;
         lock(&self.hydrated_field_cache).insert(key, doc, bytes);
@@ -1008,21 +1039,21 @@ impl EmbeddedStore {
     /// The field at `manifest`, taken out of the cache: the caller moves the manifest on and
     /// stages the field back under the new version, so the entry at this one is not copied and
     /// not kept. A caller that fails in between leaves the next reader to hydrate.
-    pub(super) fn merge_field_current_unlocked(
+    pub(super) fn merge_field_current(
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<(MergeField, usize), StorageError> {
         let key = merge_hydrated_field_key(manifest);
         let (doc, bytes) = lock(&self.hydrated_field_cache)
             .remove(&key)
-            .map_or_else(|| self.merge_repository_hydrate_unlocked(manifest), Ok)?;
+            .map_or_else(|| self.merge_repository_hydrate(manifest), Ok)?;
         doc.materialize(manifest.kind)?;
         Ok((doc, bytes))
     }
 
     /// The groups this replica authored that the deployment has not accepted yet. Excluding them
     /// from the held groups' frontier gives the accepted frontier without a second hydration.
-    pub(super) fn merge_pending_group_ids_unlocked(
+    pub(super) fn merge_pending_group_ids(
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<std::collections::HashSet<String>, StorageError> {
@@ -1050,14 +1081,14 @@ impl EmbeddedStore {
         Ok(ids)
     }
 
-    pub(super) fn merge_repository_hydrate_accepted_unlocked(
+    pub(super) fn merge_repository_hydrate_accepted(
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<(MergeField, usize), StorageError> {
-        self.merge_repository_hydrate_filtered_unlocked(manifest, false, false)
+        self.merge_repository_hydrate_filtered(manifest, false, false)
     }
 
-    pub(super) fn merge_repository_hydrate_filtered_unlocked(
+    pub(super) fn merge_repository_hydrate_filtered(
         &self,
         manifest: &crate::types::MergeFieldManifest,
         include_pending: bool,
@@ -1068,7 +1099,7 @@ impl EmbeddedStore {
         let checkpoint = match &manifest.checkpoint {
             Some(reference) => {
                 let checkpoint = self
-                    .merge_checkpoint_read_unlocked(
+                    .merge_checkpoint_read(
                         &manifest.table,
                         &manifest.row_id,
                         &manifest.field,
@@ -1091,7 +1122,7 @@ impl EmbeddedStore {
             }
             None => None,
         };
-        let mut effects = self.merge_effects_for_manifest_unlocked(manifest)?;
+        let mut effects = self.merge_effects_for_manifest(manifest)?;
         if !include_pending {
             effects.retain(|effect| {
                 matches!(
@@ -1123,7 +1154,7 @@ impl EmbeddedStore {
         Ok((doc, bytes))
     }
 
-    pub(super) fn merge_repository_has_pending_unlocked(
+    pub(super) fn merge_repository_has_pending(
         &self,
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<bool, StorageError> {
@@ -1142,20 +1173,20 @@ impl EmbeddedStore {
             .map(|pending| pending.unwrap_or(false))
     }
 
-    pub(super) fn merge_repository_value_unlocked(
+    pub(super) fn merge_repository_value(
         &self,
         table: &str,
         row_id: &str,
         field: &str,
         kind: crate::types::MergeFieldKind,
     ) -> Result<Option<serde_json::Value>, StorageError> {
-        let Some(manifest) = self.merge_manifest_read_unlocked(table, row_id, field)? else {
+        let Some(manifest) = self.merge_manifest_read(table, row_id, field)? else {
             return Ok(None);
         };
-        self.merge_repository_value_for_manifest_unlocked(&manifest, kind)
+        self.merge_repository_value_for_manifest(&manifest, kind)
     }
 
-    pub(super) fn merge_repository_value_for_manifest_unlocked(
+    pub(super) fn merge_repository_value_for_manifest(
         &self,
         manifest: &crate::types::MergeFieldManifest,
         kind: crate::types::MergeFieldKind,
@@ -1169,55 +1200,9 @@ impl EmbeddedStore {
         if let Some(doc) = lock(&self.hydrated_field_cache).get_mut(&key) {
             return crate::field::merge_doc_value(doc, kind).map(Some);
         }
-        let (doc, bytes) = self.merge_repository_hydrate_unlocked(manifest)?;
+        let (doc, bytes) = self.merge_repository_hydrate(manifest)?;
         let value = crate::field::merge_doc_value(&doc, kind)?;
         lock(&self.hydrated_field_cache).insert(key, doc, bytes);
         Ok(Some(value))
     }
-}
-
-/// Decodes one manifest row. `base` is the offset of the manifest's `kind` column, so the shared
-/// shape serves both the single-row read and the page read that prefixes `document_id` and `field`.
-fn merge_manifest_from_row(
-    table: &str,
-    row_id: &str,
-    field: &str,
-    base: usize,
-    row: &Row,
-) -> Result<crate::types::MergeFieldManifest, StorageError> {
-    let kind = crate::types::MergeFieldKind::parse_wire(&text_at(row, base)?)
-        .ok_or_else(|| json_decode("merge manifest kind"))?;
-    let epoch = int_at(row, base + 1)?;
-    let version = int_at(row, base + 2)?;
-    let checkpoint_hash = optional_text_at(row, base + 6)?;
-    let checkpoint_cursor = optional_text_at(row, base + 7)?;
-    let checkpoint = match (checkpoint_hash, checkpoint_cursor) {
-        (None, None) => None,
-        (Some(hash), cursor) => Some(crate::types::MergeCheckpointRef {
-            hash,
-            through_cursor: cursor,
-        }),
-        (None, Some(_)) => {
-            return Err(StorageError::Decode {
-                expected: "merge manifest checkpoint hash",
-                index: base + 7,
-                got: "cursor without hash".to_owned(),
-            });
-        }
-    };
-    let manifest = crate::types::MergeFieldManifest {
-        table: table.to_owned(),
-        row_id: row_id.to_owned(),
-        field: field.to_owned(),
-        kind,
-        epoch,
-        version,
-        frontier: blob_at(row, base + 3)?,
-        accepted_frontier: blob_at(row, base + 4)?,
-        accepted_cursor: optional_text_at(row, base + 5)?,
-        checkpoint,
-        held: int_at(row, base + 8)? != 0,
-    };
-    validate_merge_manifest(&manifest)?;
-    Ok(manifest)
 }

@@ -1,4 +1,4 @@
-use super::{blob_at, lock, real_at, sql, text_at, text_value, EmbeddedStore, OriginKind, Value};
+use super::{blob_at, real_at, sql, text_at, text_value, EmbeddedStore, OriginKind, Txn, Value};
 
 use rustc_hash::FxHashSet;
 
@@ -109,19 +109,61 @@ impl EmbeddedStore {
     #[cfg(any(test, feature = "testkit"))]
     #[doc(hidden)]
     pub fn result_write_in_page_for_test(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| self.result_write_unlocked(entry))
+        let txn = self.lock();
+        txn.atomic(|| txn.result_write(entry))
     }
 
     pub fn result_read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.result_read_unlocked(key)
+        let txn = self.lock();
+        txn.result_read(key)
     }
 
-    pub(super) fn result_read_unlocked(
+    pub fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
+        let txn = self.lock();
+        txn.atomic(|| txn.result_write(entry))
+    }
+
+    pub fn result_delete(&self, key: &str) -> Result<(), StorageError> {
+        let txn = self.lock();
+        txn.atomic(|| txn.result_delete(key))
+    }
+
+    pub fn result_stale_delete(
         &self,
-        key: &str,
-    ) -> Result<Option<ResultEntry>, StorageError> {
+        keep: &FxHashSet<String>,
+        schema_hash: &str,
+        module_hash: &str,
+    ) -> Result<usize, StorageError> {
+        let txn = self.lock();
+        let mut stale = Vec::new();
+        txn.driver.run_rows(
+            sql::projections::result_stale_read(),
+            vec![text_value(&txn.identity_key)],
+            |row| {
+                let key = text_at(row, 0)?;
+                let entry_schema = text_at(row, 1)?;
+                let entry_module = text_at(row, 2)?;
+                if !keep.contains(&key)
+                    || entry_schema != schema_hash
+                    || entry_module != module_hash
+                {
+                    stale.push(key);
+                }
+                Ok(())
+            },
+        )?;
+        txn.atomic(|| {
+            for key in &stale {
+                txn.result_delete(key)?;
+            }
+            Ok(())
+        })?;
+        Ok(stale.len())
+    }
+}
+
+impl Txn<'_> {
+    pub(super) fn result_read(&self, key: &str) -> Result<Option<ResultEntry>, StorageError> {
         self.driver.run_row(
             sql::projections::read_result(),
             vec![text_value(key)],
@@ -141,12 +183,7 @@ impl EmbeddedStore {
         )
     }
 
-    pub fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| self.result_write_unlocked(entry))
-    }
-
-    pub(crate) fn result_write_unlocked(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
+    pub(crate) fn result_write(&self, entry: &ResultEntry) -> Result<bool, StorageError> {
         let stored = self.driver.run_row(
             sql::projections::read_result_write_gate(),
             vec![text_value(&entry.key)],
@@ -156,13 +193,13 @@ impl EmbeddedStore {
             .as_ref()
             .map(|(hash, paths)| (hash.as_str(), paths.as_slice()));
         if stored_gate == Some((entry.skeleton_hash.as_str(), entry.paths.as_slice())) {
-            let stored = self.result_read_unlocked(&entry.key)?.ok_or_else(|| {
+            let stored = self.result_read(&entry.key)?.ok_or_else(|| {
                 StorageError::IncompatibleStore(format!(
                     "retained result {} vanished during its no-op write",
                     entry.key
                 ))
             })?;
-            self.origin_remote_result_write_unlocked(&stored)?;
+            self.origin_remote_result_write(&stored)?;
             return Ok(false);
         }
         self.driver.execute(
@@ -180,55 +217,17 @@ impl EmbeddedStore {
                 Value::from_f64(entry.clock),
             ],
         )?;
-        self.origin_remote_result_write_unlocked(entry)?;
+        self.origin_remote_result_write(entry)?;
         Ok(true)
     }
 
-    pub fn result_delete(&self, key: &str) -> Result<(), StorageError> {
-        let _guard = lock(&self.operation_lock);
-        self.transaction_unlocked(|| self.result_delete_unlocked(key))
-    }
-
-    pub(crate) fn result_delete_unlocked(&self, key: &str) -> Result<(), StorageError> {
+    pub(crate) fn result_delete(&self, key: &str) -> Result<(), StorageError> {
         self.driver
             .execute(sql::projections::delete_result(), vec![text_value(key)])?;
-        self.origin_delete_unlocked(OriginKind::RemoteResult, key.as_bytes())
+        self.origin_delete(OriginKind::RemoteResult, key.as_bytes())
     }
 
-    pub fn result_stale_delete(
-        &self,
-        keep: &FxHashSet<String>,
-        schema_hash: &str,
-        module_hash: &str,
-    ) -> Result<usize, StorageError> {
-        let _guard = lock(&self.operation_lock);
-        let mut stale = Vec::new();
-        self.driver.run_rows(
-            sql::projections::result_stale_read(),
-            vec![text_value(&self.identity_key)],
-            |row| {
-                let key = text_at(row, 0)?;
-                let entry_schema = text_at(row, 1)?;
-                let entry_module = text_at(row, 2)?;
-                if !keep.contains(&key)
-                    || entry_schema != schema_hash
-                    || entry_module != module_hash
-                {
-                    stale.push(key);
-                }
-                Ok(())
-            },
-        )?;
-        self.transaction_unlocked(|| {
-            for key in &stale {
-                self.result_delete_unlocked(key)?;
-            }
-            Ok(())
-        })?;
-        Ok(stale.len())
-    }
-
-    pub(super) fn result_edges_read_unlocked(
+    pub(super) fn result_edges_read(
         &self,
         replacing_result_key: Option<&str>,
     ) -> Result<FxHashSet<RemoteMember>, StorageError> {
