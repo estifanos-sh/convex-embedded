@@ -41,6 +41,7 @@ where
                 break;
             }
             let received = self
+                .session()
                 .receive_once_with_timeout(Duration::from_millis(0))
                 .await?;
             let should_drain_more = remote_tick_should_drain_more(&received);
@@ -51,7 +52,7 @@ where
                 break;
             }
         }
-        tick.sent += self.flush_outbound().await?;
+        tick.sent += self.session().flush_outbound().await?;
         Ok(tick)
     }
 
@@ -148,7 +149,7 @@ where
                 }
                 ActorEvent::RemoteWrite(applied) => {
                     self.turn_begin();
-                    let written = self.complete_remote_write(applied).await?;
+                    let written = self.subscriptions().complete_write(applied).await?;
                     let tick = if deferred_commands.is_empty() {
                         self.complete_actor_turn(written).await?
                     } else {
@@ -161,7 +162,7 @@ where
                 ActorEvent::Transport(received) => {
                     self.turn_begin();
                     let started = self.clock.monotonic_ms();
-                    let mut received = self.receive_event(received).await?;
+                    let mut received = self.session().receive_event(received).await?;
                     received.receive_ms += self.clock.monotonic_ms().saturating_sub(started);
                     let tick = self.complete_actor_turn(received).await?;
                     if self.should_observe(&tick) {
@@ -174,7 +175,8 @@ where
 
     /// One reconnect attempt from a host wake: the tick to observe, if any.
     async fn reconnect_turn(&mut self) -> RemoteResult<Option<RemoteTick>> {
-        if !self.reconnect(self.last_close_reason.clone()).await? {
+        let reason = self.last_close_reason.clone();
+        if !self.session().reconnect(reason).await? {
             return Ok(Some(RemoteTick {
                 connected: Some(false),
                 ..RemoteTick::default()
@@ -244,7 +246,7 @@ where
     /// Otherwise the round awaits the store write it started, racing socket ingress alongside it,
     /// and so cannot spin.
     async fn advance_deferred_pull_work(&mut self) -> RemoteResult<Option<RemoteTick>> {
-        let mut tick = self.start_next_remote_write(WriteAdmission::Next);
+        let mut tick = self.subscriptions().start_next_write(WriteAdmission::Next);
         if self.remote_write_active.is_none() {
             return Ok(None);
         }
@@ -256,7 +258,8 @@ where
         tick.merge(self.complete_actor_io(RemoteTick::default()).await?);
         let started = self.clock.monotonic_ms();
         tick.merge(
-            self.queue_changed_subscription_results(WriteAdmission::Next)
+            self.subscriptions()
+                .queue_changed_results(WriteAdmission::Next)
                 .await?,
         );
         tick.plan_ms += self.clock.monotonic_ms().saturating_sub(started);
@@ -265,19 +268,19 @@ where
     }
 
     async fn complete_actor_io(&mut self, mut tick: RemoteTick) -> RemoteResult<RemoteTick> {
-        tick.sent += self.flush_outbound().await?;
+        tick.sent += self.session().flush_outbound().await?;
         self.settle_and_dispatch(&mut tick).await?;
-        tick.sent += self.flush_outbound().await?;
+        tick.sent += self.session().flush_outbound().await?;
         Ok(tick)
     }
 
     /// Settle what the socket delivered and let the push lane extend its window, timed on the tick.
     async fn settle_and_dispatch(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
         let started = self.clock.monotonic_ms();
-        tick.merge(self.remote_settlement_write()?);
+        tick.merge(self.pushes().settle()?);
         let settled = self.clock.monotonic_ms();
         tick.settle_ms += settled.saturating_sub(started);
-        tick.merge(self.dispatch_ready_remote_pushes().await?);
+        tick.merge(self.pushes().dispatch_ready().await?);
         tick.dispatch_ms += self.clock.monotonic_ms().saturating_sub(settled);
         Ok(())
     }
@@ -291,7 +294,11 @@ where
     ) -> RemoteResult<()> {
         self.settle_and_dispatch(tick).await?;
         let started = self.clock.monotonic_ms();
-        tick.merge(self.queue_changed_subscription_results(admission).await?);
+        tick.merge(
+            self.subscriptions()
+                .queue_changed_results(admission)
+                .await?,
+        );
         tick.plan_ms += self.clock.monotonic_ms().saturating_sub(started);
         Ok(())
     }
@@ -323,14 +330,14 @@ where
                 response.send(result).ok();
             }
             RemoteCommand::DocPush { response } => {
-                let result = self.doc_push().await;
+                let result = self.pushes().doc_push().await;
                 response.send(result).ok();
             }
             RemoteCommand::ScopeWrite { scope, response } => {
                 response.send(self.scope_write(scope)).ok();
             }
             RemoteCommand::Identity { response } => {
-                response.send(self.identity().await).ok();
+                response.send(self.session().identity().await).ok();
             }
             RemoteCommand::Close { response } => {
                 response.send(self.close().await).ok();
@@ -341,9 +348,9 @@ where
     }
 
     async fn subscription_ready_write(&mut self) -> RemoteResult<RemoteTick> {
-        let mut tick = self.ensure_live_subscription().await?;
+        let mut tick = self.subscriptions().ensure_live().await?;
         tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
-        tick.sent += self.flush_outbound().await?;
+        tick.sent += self.session().flush_outbound().await?;
         Ok(tick)
     }
 
@@ -362,9 +369,9 @@ where
             match self.wait_for_actor_event(None).await {
                 ActorEvent::Transport(received) => {
                     let started = self.clock.monotonic_ms();
-                    let received = self.receive_event(received).await?;
+                    let received = self.session().receive_event(received).await?;
                     tick.merge(received);
-                    tick.sent += self.flush_outbound().await?;
+                    tick.sent += self.session().flush_outbound().await?;
                     tick.receive_ms += self.clock.monotonic_ms().saturating_sub(started);
                     self.settle_dispatch_plan(&mut tick, admission).await?;
                 }
@@ -373,9 +380,13 @@ where
                         .clock
                         .monotonic_ms()
                         .saturating_sub(self.remote_write_started_at);
-                    tick.merge(self.complete_remote_write(applied).await?);
-                    tick.merge(self.queue_changed_subscription_results(admission).await?);
-                    tick.sent += self.flush_outbound().await?;
+                    tick.merge(self.subscriptions().complete_write(applied).await?);
+                    tick.merge(
+                        self.subscriptions()
+                            .queue_changed_results(admission)
+                            .await?,
+                    );
+                    tick.sent += self.session().flush_outbound().await?;
                 }
                 ActorEvent::Command(_) => unreachable!(),
             }

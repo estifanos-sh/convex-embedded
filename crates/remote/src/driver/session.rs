@@ -83,7 +83,12 @@ pub(crate) fn parse_identity_response(
     })
 }
 
-impl<T, S, C, U> RemoteDriver<T, S, C, U>
+/// The hosted session: transport, auth, identity, and the receive loop.
+pub(super) struct Session<'a, T: RemoteTransport, S, C, U> {
+    pub(super) driver: &'a mut RemoteDriver<T, S, C, U>,
+}
+
+impl<T, S, C, U> Session<'_, T, S, C, U>
 where
     T: RemoteTransport,
     S: RemoteStore,
@@ -95,27 +100,29 @@ where
         path: RemoteFunction,
         args: ConvexArgs,
     ) -> RemoteResult<(FunctionResult, RemoteTick)> {
-        let store_jobs_before = self.store.jobs().count;
+        let store_jobs_before = self.driver.store.jobs().count;
         let mut tick = RemoteTick::default();
         tick.sent += self.ensure_connected().await?;
         let udf_path = path.into_udf_path();
-        let subscriber_id = self.base.subscribe(udf_path, args);
+        let subscriber_id = self.driver.base.subscribe(udf_path, args);
         match self.flush_outbound().await {
             Ok(sent) => tick.sent += sent,
             Err(e) => {
-                self.base.unsubscribe(subscriber_id);
+                self.driver.base.unsubscribe(subscriber_id);
                 self.flush_outbound().await.ok();
                 return Err(e);
             }
         }
-        let deadline = self.deadline_after(self.config.timing.operation_timeout);
+        let deadline = self
+            .driver
+            .deadline_after(self.driver.config.timing.operation_timeout);
         let result = self.wait_for_query_result(subscriber_id, deadline).await;
-        self.base.unsubscribe(subscriber_id);
+        self.driver.base.unsubscribe(subscriber_id);
         let flushed = self.flush_outbound().await;
         match result {
             Ok(result) => {
                 tick.sent += flushed?;
-                self.record_store_jobs(&mut tick, store_jobs_before);
+                self.driver.record_store_jobs(&mut tick, store_jobs_before);
                 Ok((result, tick))
             }
             Err(e) => {
@@ -138,8 +145,9 @@ where
         };
         let accepted =
             parse_identity_response(&serde_json::Value::from(value), &[CURRENT_WIRE_CONTRACT_ID])?;
-        self.config.runtime.contract_id = accepted.contract_id;
-        self.store
+        self.driver.config.runtime.contract_id = accepted.contract_id;
+        self.driver
+            .store
             .identity()
             .write(&accepted.identity_key, accepted.identity_json.as_deref())?;
         Ok(accepted.json)
@@ -150,40 +158,44 @@ where
         path: RemoteFunction,
         args: ConvexArgs,
     ) -> RemoteResult<(FunctionResult, RemoteTick)> {
-        let store_jobs_before = self.store.jobs().count;
+        let store_jobs_before = self.driver.store.jobs().count;
         let mut tick = RemoteTick::default();
         tick.sent += self.ensure_connected().await?;
-        let mut result = self.base.mutation(path.into_udf_path(), args);
+        let mut result = self.driver.base.mutation(path.into_udf_path(), args);
         tick.sent += self.flush_outbound().await?;
-        let deadline = self.deadline_after(self.config.timing.operation_timeout);
+        let deadline = self
+            .driver
+            .deadline_after(self.driver.config.timing.operation_timeout);
         loop {
             match result.try_recv() {
                 Ok(result) => {
-                    self.record_store_jobs(&mut tick, store_jobs_before);
+                    self.driver.record_store_jobs(&mut tick, store_jobs_before);
                     return Ok((result, tick));
                 }
                 Err(oneshot::error::TryRecvError::Empty) => {}
-                Err(oneshot::error::TryRecvError::Closed) if self.replay_lane.is_discarding() => {
+                Err(oneshot::error::TryRecvError::Closed)
+                    if self.driver.replay_lane.is_discarding() =>
+                {
                     continue;
                 }
                 Err(oneshot::error::TryRecvError::Closed) => {
-                    self.record_store_jobs(&mut tick, store_jobs_before);
-                    self.carry_tick(tick);
+                    self.driver.record_store_jobs(&mut tick, store_jobs_before);
+                    self.driver.carry_tick(tick);
                     return Err(RemoteError::Protocol(
                         "mutation response channel closed".to_owned(),
                     ));
                 }
             }
-            if let Err(error) = self.ensure_before(deadline, "mutation") {
-                self.record_store_jobs(&mut tick, store_jobs_before);
-                self.carry_tick(tick);
+            if let Err(error) = self.driver.ensure_before(deadline, "mutation") {
+                self.driver.record_store_jobs(&mut tick, store_jobs_before);
+                self.driver.carry_tick(tick);
                 return Err(error);
             }
             match self.receive_once_before(deadline, "mutation").await {
                 Ok(received) => tick.merge(received),
                 Err(error) => {
-                    self.record_store_jobs(&mut tick, store_jobs_before);
-                    self.carry_tick(tick);
+                    self.driver.record_store_jobs(&mut tick, store_jobs_before);
+                    self.driver.carry_tick(tick);
                     return Err(error);
                 }
             }
@@ -191,11 +203,11 @@ where
     }
 
     pub(super) async fn ensure_connected(&mut self) -> RemoteResult<usize> {
-        if !self.auth_configured {
+        if !self.driver.auth_configured {
             self.refresh_auth().await?;
         }
         let mut sent = 0;
-        if !self.connected {
+        if !self.driver.connected {
             self.connect_transport().await?;
             sent += 1;
         }
@@ -205,40 +217,41 @@ where
 
     async fn connect_transport(&mut self) -> RemoteResult<()> {
         let request = ConnectRequest {
-            sync_url: self.config.deployment_url.sync_url(),
-            convex_client_header: self.config.convex_client_header.clone(),
+            sync_url: self.driver.config.deployment_url.sync_url(),
+            convex_client_header: self.driver.config.convex_client_header.clone(),
             session_id: SessionId::new(Uuid::new_v4()),
-            connection_count: self.connection_count,
-            last_close_reason: self.last_close_reason.clone(),
-            max_observed_timestamp: self.base.max_observed_timestamp(),
+            connection_count: self.driver.connection_count,
+            last_close_reason: self.driver.last_close_reason.clone(),
+            max_observed_timestamp: self.driver.base.max_observed_timestamp(),
             client_ts: Some(0),
         };
-        self.transport.connect(request).await?;
-        self.connected = true;
+        self.driver.transport.connect(request).await?;
+        self.driver.connected = true;
         Ok(())
     }
 
     async fn refresh_auth(&mut self) -> RemoteResult<()> {
-        match &self.config.auth {
+        match &self.driver.config.auth {
             RemoteAuth::None => {}
             RemoteAuth::Fetcher(fetcher) => {
                 let token = match (fetcher.as_ref())(false).await {
                     Ok(token) => token,
                     Err(e) => return Err(RemoteError::Auth(e.to_string())),
                 };
-                self.base
+                self.driver
+                    .base
                     .set_auth_fetcher(Some(cached_first_token_fetcher(token, Arc::clone(fetcher))))
                     .await;
             }
         }
-        self.auth_configured = true;
+        self.driver.auth_configured = true;
         Ok(())
     }
 
     pub(super) async fn flush_outbound(&mut self) -> RemoteResult<usize> {
         let mut sent = 0;
-        while let Some(message) = self.base.pop_next_message() {
-            if let Err(e) = self.transport.send(message).await {
+        while let Some(message) = self.driver.base.pop_next_message() {
+            if let Err(e) = self.driver.transport.send(message).await {
                 self.reconnect(format!("TransportSendError: {e}")).await?;
                 continue;
             }
@@ -252,7 +265,7 @@ where
         deadline: u64,
         operation: &'static str,
     ) -> RemoteResult<RemoteTick> {
-        let timeout = self.receive_timeout_before(deadline, operation)?;
+        let timeout = self.driver.receive_timeout_before(deadline, operation)?;
         self.receive_once_with_timeout(timeout).await
     }
 
@@ -260,10 +273,10 @@ where
         &mut self,
         timeout: Duration,
     ) -> RemoteResult<RemoteTick> {
-        let event = self.transport.receive(timeout).await;
+        let event = self.driver.transport.receive(timeout).await;
         let mut tick = self.receive_event(event).await?;
         tick.sent += self.flush_outbound().await?;
-        tick.merge(self.remote_settlement_write()?);
+        tick.merge(self.driver.pushes().settle()?);
         Ok(tick)
     }
 
@@ -285,14 +298,16 @@ where
                 tick.received = 1;
                 match &message {
                     convex_sync_types::ServerMessage::Transition { end_version, .. } => {
-                        self.results_ts = Some(server_ts_ms(end_version.ts));
+                        self.driver.results_ts = Some(server_ts_ms(end_version.ts));
                     }
                     convex_sync_types::ServerMessage::MutationResponse {
                         request_id,
                         ts: Some(ts),
                         ..
                     } => {
-                        self.mutation_ts.insert(*request_id, server_ts_ms(*ts));
+                        self.driver
+                            .mutation_ts
+                            .insert(*request_id, server_ts_ms(*ts));
                     }
                     _ => {}
                 }
@@ -304,10 +319,11 @@ where
                     convex_sync_types::ServerMessage::Transition { .. } => "transition",
                     _ => "ingress",
                 };
-                match self.base.receive_message(message) {
+                match self.driver.base.receive_message(message) {
                     Ok(Some(_) | None) => {
                         #[cfg(test)]
-                        self.actor_trace
+                        self.driver
+                            .actor_trace
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .push(trace_step);
@@ -316,7 +332,7 @@ where
                 }
             }
             TransportEvent::Timeout => {}
-            TransportEvent::Wake => self.reconnect_wake_armed = false,
+            TransportEvent::Wake => self.driver.reconnect_wake_armed = false,
             TransportEvent::Closed(reason) => self.reconnect_into(&mut tick, reason).await?,
         }
         Ok(tick)
@@ -333,26 +349,27 @@ where
     }
 
     pub(super) async fn reconnect(&mut self, reason: String) -> RemoteResult<bool> {
-        self.connected = false;
-        self.connection_count = self.connection_count.saturating_add(1);
-        self.last_close_reason = reason;
+        self.driver.connected = false;
+        self.driver.connection_count = self.driver.connection_count.saturating_add(1);
+        self.driver.last_close_reason = reason;
         if let Err(error) = self.connect_transport().await {
             if error.is_transient() {
                 return Ok(false);
             }
             return Err(error);
         }
-        if let RemoteAuth::Fetcher(fetcher) = &self.config.auth {
+        if let RemoteAuth::Fetcher(fetcher) = &self.driver.config.auth {
             let fetcher = Arc::clone(fetcher);
             let Ok(token) = (fetcher.as_ref())(true).await else {
-                self.connected = false;
+                self.driver.connected = false;
                 return Ok(false);
             };
-            self.base
+            self.driver
+                .base
                 .set_auth_fetcher(Some(reconnect_token_fetcher(token, fetcher)))
                 .await;
         }
-        self.base.resend_ongoing_queries_mutations().await;
+        self.driver.base.resend_ongoing_queries_mutations().await;
         Ok(true)
     }
 
@@ -364,7 +381,7 @@ where
         let (result, tick) = self
             .wait_for_query_result_with_tick(subscriber_id, deadline)
             .await?;
-        self.carry_tick(tick);
+        self.driver.carry_tick(tick);
         Ok(result)
     }
 
@@ -375,13 +392,13 @@ where
     ) -> RemoteResult<(FunctionResult, RemoteTick)> {
         let mut tick = RemoteTick::default();
         loop {
-            if let Some(result) = self.base.latest_results().get(&subscriber_id) {
+            if let Some(result) = self.driver.base.latest_results().get(&subscriber_id) {
                 return Ok((result.clone(), tick));
             }
             match self.wait_once_for_query(deadline).await {
                 Ok(received) => tick.merge(received),
                 Err(error) => {
-                    self.carry_tick(tick);
+                    self.driver.carry_tick(tick);
                     return Err(error);
                 }
             }
@@ -389,7 +406,7 @@ where
     }
 
     pub(super) async fn wait_once_for_query(&mut self, deadline: u64) -> RemoteResult<RemoteTick> {
-        self.ensure_before(deadline, "query")?;
+        self.driver.ensure_before(deadline, "query")?;
         self.receive_once_before(deadline, "query").await
     }
 }

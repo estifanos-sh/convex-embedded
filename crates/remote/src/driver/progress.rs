@@ -4,7 +4,7 @@ use convex::{base_client::FunctionResult, Value};
 use storage::WIRE_ENDPOINT_PUSH;
 use tokio::sync::oneshot;
 
-use super::{session::function_result_error, InflightProgress, RemoteDriver, PROGRESS_IDLE_MS};
+use super::{dispatch::Pushes, session::function_result_error, InflightProgress, PROGRESS_IDLE_MS};
 use crate::{
     protocol,
     store::{RemoteClock, RemoteStore},
@@ -13,7 +13,7 @@ use crate::{
     RemoteError, RemoteResult,
 };
 
-impl<T, S, C, U> RemoteDriver<T, S, C, U>
+impl<T, S, C, U> Pushes<'_, T, S, C, U>
 where
     T: RemoteTransport,
     S: RemoteStore,
@@ -25,31 +25,34 @@ where
     /// Pushes carry the sequence themselves, so this is only needed once the push lane is idle,
     /// and it goes out the way a push does: written to the socket here and settled by whichever
     /// later receive brings its response. An actor turn never waits on the deployment for it.
-    pub(super) fn dispatch_consumed_progress(&mut self, idle_only: bool) -> RemoteResult<()> {
-        if self.inflight_progress.is_some() {
+    pub(super) fn dispatch_progress(&mut self, idle_only: bool) -> RemoteResult<()> {
+        if self.driver.inflight_progress.is_some() {
             return Ok(());
         }
-        let consumed_seq = self.store.remote().consumed_seq()?;
+        let consumed_seq = self.driver.store.remote().consumed_seq()?;
         if self
+            .driver
             .last_reported_consumed_seq
             .is_some_and(|reported| reported >= consumed_seq)
         {
             return Ok(());
         }
         if idle_only
-            && self.last_push_settled_at.is_some_and(|settled_at| {
-                self.clock.monotonic_ms().saturating_sub(settled_at) < PROGRESS_IDLE_MS
+            && self.driver.last_push_settled_at.is_some_and(|settled_at| {
+                self.driver.clock.monotonic_ms().saturating_sub(settled_at) < PROGRESS_IDLE_MS
             })
         {
             return Ok(());
         }
         let args = self
+            .driver
             .replica()?
-            .progress(consumed_seq, &self.config.runtime)?;
+            .progress(consumed_seq, &self.driver.config.runtime)?;
         let (request_id, result) = self
+            .driver
             .base
             .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
-        self.inflight_progress = Some(InflightProgress {
+        self.driver.inflight_progress = Some(InflightProgress {
             consumed_seq,
             request_id,
             result,
@@ -57,18 +60,18 @@ where
         Ok(())
     }
 
-    pub(super) fn progress_settlement_write(&mut self) -> RemoteResult<()> {
-        let Some(mut inflight) = self.inflight_progress.take() else {
+    pub(super) fn settle_progress(&mut self) -> RemoteResult<()> {
+        let Some(mut inflight) = self.driver.inflight_progress.take() else {
             return Ok(());
         };
         let result = match inflight.result.try_recv() {
             Ok(result) => result,
             Err(oneshot::error::TryRecvError::Empty) => {
-                self.inflight_progress = Some(inflight);
+                self.driver.inflight_progress = Some(inflight);
                 return Ok(());
             }
             Err(oneshot::error::TryRecvError::Closed) => {
-                if self.replay_lane.is_discarding() {
+                if self.driver.replay_lane.is_discarding() {
                     return Ok(());
                 }
                 return Err(RemoteError::Protocol(
@@ -76,26 +79,32 @@ where
                 ));
             }
         };
-        self.mutation_ts.remove(&inflight.request_id);
+        self.driver.mutation_ts.remove(&inflight.request_id);
         if !matches!(result, FunctionResult::Value(Value::Null)) {
             return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result));
         }
-        self.last_reported_consumed_seq = Some(inflight.consumed_seq);
+        self.driver.last_reported_consumed_seq = Some(inflight.consumed_seq);
         Ok(())
     }
 
     /// Report the consumed sequence and wait for the deployment to take it. Only `close` affords
     /// this wait; a resident actor turn dispatches and moves on.
-    pub(super) async fn settle_consumed_progress(&mut self) -> RemoteResult<()> {
-        self.ensure_connected().await?;
-        self.dispatch_consumed_progress(false)?;
-        self.flush_outbound().await?;
-        let deadline = self.deadline_after(self.config.timing.operation_timeout);
-        while self.inflight_progress.is_some() {
-            self.ensure_before(deadline, "progress")?;
-            let received = self.receive_once_before(deadline, "progress").await?;
-            self.carry_tick(received);
-            self.progress_settlement_write()?;
+    pub(super) async fn await_progress(&mut self) -> RemoteResult<()> {
+        self.driver.session().ensure_connected().await?;
+        self.dispatch_progress(false)?;
+        self.driver.session().flush_outbound().await?;
+        let deadline = self
+            .driver
+            .deadline_after(self.driver.config.timing.operation_timeout);
+        while self.driver.inflight_progress.is_some() {
+            self.driver.ensure_before(deadline, "progress")?;
+            let received = self
+                .driver
+                .session()
+                .receive_once_before(deadline, "progress")
+                .await?;
+            self.driver.carry_tick(received);
+            self.settle_progress()?;
         }
         Ok(())
     }

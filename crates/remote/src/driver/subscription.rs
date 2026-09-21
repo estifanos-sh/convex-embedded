@@ -35,18 +35,23 @@ enum CursorResolution {
     Missing,
 }
 
-impl<T, S, C, U> RemoteDriver<T, S, C, U>
+/// The pull lane: the published scope as live subscriptions, their results as queued page writes.
+pub(super) struct Subscriptions<'a, T: RemoteTransport, S, C, U> {
+    pub(super) driver: &'a mut RemoteDriver<T, S, C, U>,
+}
+
+impl<T, S, C, U> Subscriptions<'_, T, S, C, U>
 where
     T: RemoteTransport,
     S: RemoteStore,
     C: RemoteClock,
     U: RemoteUploader,
 {
-    pub(super) async fn queue_changed_subscription_results(
+    pub(super) async fn queue_changed_results(
         &mut self,
         admission: WriteAdmission,
     ) -> RemoteResult<RemoteTick> {
-        if self.remote_write_active.is_some() {
+        if self.driver.remote_write_active.is_some() {
             return Ok(RemoteTick::default());
         }
         let pending = self.pull_changed_results(&BTreeSet::new());
@@ -55,21 +60,25 @@ where
             tick.pull_attempted += 1;
             tick.merge(self.enqueue_pull_result(result, &key).await?);
         }
-        tick.merge(self.start_next_remote_write(admission));
+        tick.merge(self.start_next_write(admission));
         Ok(tick)
     }
 
-    pub(super) async fn ensure_live_subscription(&mut self) -> RemoteResult<RemoteTick> {
+    pub(super) async fn ensure_live(&mut self) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
         let (added, subscribed) = self.subscribe_missing().await?;
         tick.merge(subscribed);
-        tick.merge(self.remove_retired_subscriptions()?);
-        tick.sent += self.flush_outbound().await?;
+        tick.merge(self.remove_retired()?);
+        tick.sent += self.driver.session().flush_outbound().await?;
 
         let mut pending = Vec::new();
         for (key, subscriber_id) in added {
-            let deadline = self.deadline_after(self.config.timing.operation_timeout);
+            let deadline = self
+                .driver
+                .deadline_after(self.driver.config.timing.operation_timeout);
             let (result, query_tick) = self
+                .driver
+                .session()
                 .wait_for_query_result_with_tick(subscriber_id, deadline)
                 .await?;
             tick.merge(query_tick);
@@ -84,8 +93,8 @@ where
             tick.pull_attempted += 1;
             tick.merge(self.enqueue_pull_result(result, &key).await?);
         }
-        tick.merge(self.start_next_remote_write(WriteAdmission::Next));
-        tick.sent += self.flush_outbound().await?;
+        tick.merge(self.start_next_write(WriteAdmission::Next));
+        tick.sent += self.driver.session().flush_outbound().await?;
         Ok(tick)
     }
 
@@ -94,13 +103,14 @@ where
     ) -> RemoteResult<(Vec<(String, convex::base_client::SubscriberId)>, RemoteTick)> {
         let mut added = Vec::new();
         let mut tick = RemoteTick::default();
-        for subscription in self.scope.subscriptions.clone() {
+        for subscription in self.driver.scope.subscriptions.clone() {
             let key = remote_subscription_key(&subscription)?;
             if self
+                .driver
                 .pull_subscriptions
                 .iter()
                 .any(|active| active.key == key)
-                || self.cursor_boundary_missing.contains(&key)
+                || self.driver.cursor_boundary_missing.contains(&key)
             {
                 continue;
             }
@@ -111,7 +121,7 @@ where
                 continue;
             };
             added.push((key, active.subscriber_id));
-            self.pull_subscriptions.push(active);
+            self.driver.pull_subscriptions.push(active);
         }
         Ok((added, tick))
     }
@@ -128,7 +138,7 @@ where
         let error = RemoteError::Protocol(format!(
             "hosted cursor boundary was not found for subscription {key}"
         ));
-        self.cursor_boundary_missing.insert(key);
+        self.driver.cursor_boundary_missing.insert(key);
         RemoteTick {
             pull_attempted: 1,
             pull_diagnostics: 1,
@@ -137,43 +147,50 @@ where
         }
     }
 
-    pub(super) fn remove_retired_subscriptions(&mut self) -> RemoteResult<RemoteTick> {
+    pub(super) fn remove_retired(&mut self) -> RemoteResult<RemoteTick> {
         let desired = self
+            .driver
             .scope
             .subscriptions
             .iter()
             .map(remote_subscription_key)
             .collect::<RemoteResult<BTreeSet<_>>>()?;
-        self.scope_pending_removals
+        self.driver
+            .scope_pending_removals
             .retain(|key| !desired.contains(key));
-        self.cursor_boundary_missing
+        self.driver
+            .cursor_boundary_missing
             .retain(|key| desired.contains(key));
         let tick = RemoteTick::default();
-        for key in std::mem::take(&mut self.scope_pending_removals) {
+        for key in std::mem::take(&mut self.driver.scope_pending_removals) {
             if self
+                .driver
                 .remote_write_active
                 .as_ref()
                 .is_some_and(|active| active.subscription == key)
             {
-                self.scope_pending_removals.insert(key);
+                self.driver.scope_pending_removals.insert(key);
                 continue;
             }
             if let Some(index) = self
+                .driver
                 .pull_subscriptions
                 .iter()
                 .position(|subscription| subscription.key == key)
             {
-                let active = self.pull_subscriptions.remove(index);
-                self.base.unsubscribe(active.subscriber_id);
+                let active = self.driver.pull_subscriptions.remove(index);
+                self.driver.base.unsubscribe(active.subscriber_id);
             }
-            self.remote_write_pending.remove(&key);
-            self.remote_write_order.retain(|queued| queued != &key);
-            self.stage_remote_write(PendingRemoteWrite {
+            self.driver.remote_write_pending.remove(&key);
+            self.driver
+                .remote_write_order
+                .retain(|queued| queued != &key);
+            self.stage_write(PendingRemoteWrite {
                 pull_changes: 0,
                 result: None,
                 subscription: key,
                 write: RemoteWrite::SubscriptionDelete {
-                    now_ms: self.clock.now_ms()?,
+                    now_ms: self.driver.clock.now_ms()?,
                 },
             });
         }
@@ -191,15 +208,15 @@ where
         let CursorResolution::Resolved { pull_args, cursor } = resolution else {
             return Ok((None, tick));
         };
-        let args = pull::args(&self.config.runtime, &pull_args)?;
-        tick.sent += self.ensure_connected().await?;
+        let args = pull::args(&self.driver.config.runtime, &pull_args)?;
+        tick.sent += self.driver.session().ensure_connected().await?;
         let path = RemoteFunction::parse(&subscription.pull_fn)?.into_udf_path();
-        let subscriber_id = self.base.subscribe(path, args);
-        match self.flush_outbound().await {
+        let subscriber_id = self.driver.base.subscribe(path, args);
+        match self.driver.session().flush_outbound().await {
             Ok(sent) => tick.sent += sent,
             Err(e) => {
-                self.base.unsubscribe(subscriber_id);
-                self.flush_outbound().await.ok();
+                self.driver.base.unsubscribe(subscriber_id);
+                self.driver.session().flush_outbound().await.ok();
                 return Err(e);
             }
         }
@@ -230,14 +247,14 @@ where
             ));
         };
         let mut tick = RemoteTick::default();
-        let hosted = if let Some(cursor) = self.store.remote().cursor().read(key)? {
+        let hosted = if let Some(cursor) = self.driver.store.remote().cursor().read(key)? {
             cursor
         } else {
             let mut cursor = None;
             let mut resolved = None;
             for _ in 0..1_024 {
                 let args = pull::cursor_args(
-                    &self.config.runtime,
+                    &self.driver.config.runtime,
                     &subscription.pull_fn,
                     &subscription.pull_args,
                     &request.path,
@@ -245,6 +262,8 @@ where
                     cursor.as_deref(),
                 )?;
                 let (result, queried) = self
+                    .driver
+                    .session()
                     .query_with_tick(protocol::pull_function()?, args)
                     .await?;
                 tick.merge(queried);
@@ -285,15 +304,17 @@ where
         &self,
         pending_keys: &BTreeSet<String>,
     ) -> Vec<(String, FunctionResult)> {
-        self.pull_subscriptions
+        self.driver
+            .pull_subscriptions
             .iter()
             .filter(|subscription| !pending_keys.contains(&subscription.key))
             .filter_map(|subscription| {
-                self.base
+                self.driver
+                    .base
                     .latest_results()
                     .get(&subscription.subscriber_id)
                     .filter(|result| {
-                        self.observed_remote_result(&subscription.key) != Some(*result)
+                        self.driver.observed_result(&subscription.key) != Some(*result)
                     })
                     .cloned()
                     .map(|result| (subscription.key.clone(), result))
@@ -301,10 +322,10 @@ where
             .collect()
     }
 
-    pub(super) fn pull_subscriptions_clear(&mut self) {
-        self.retire_prefetch_window();
-        for subscription in self.pull_subscriptions.drain(..) {
-            self.base.unsubscribe(subscription.subscriber_id);
+    pub(super) fn clear(&mut self) {
+        self.driver.history().retire_window();
+        for subscription in self.driver.pull_subscriptions.drain(..) {
+            self.driver.base.unsubscribe(subscription.subscriber_id);
         }
     }
 
@@ -314,7 +335,8 @@ where
         subscription: &str,
     ) -> RemoteResult<RemoteTick> {
         if self
-            .observed_remote_result(subscription)
+            .driver
+            .observed_result(subscription)
             .is_some_and(|observed| observed == &result)
         {
             return Ok(RemoteTick::default());
@@ -354,26 +376,29 @@ where
         let (page, merge, result) = self
             .prepare_pull_result(result, subscription, descriptor)
             .await?;
-        let prepared = self.prepare_remote_write(&page, merge, result, subscription)?;
-        self.stage_remote_write(prepared);
+        let prepared = self.prepare_write(&page, merge, result, subscription)?;
+        self.stage_write(prepared);
         Ok(())
     }
 
     fn active(&self, key: &str) -> Option<&PullSubscription> {
-        self.pull_subscriptions
+        self.driver
+            .pull_subscriptions
             .iter()
             .find(|active| active.key == key)
     }
 
     fn active_mut(&mut self, key: &str) -> Option<&mut PullSubscription> {
-        self.pull_subscriptions
+        self.driver
+            .pull_subscriptions
             .iter_mut()
             .find(|active| active.key == key)
     }
 
     /// The scope entry a subscription key was published from.
     fn descriptor(&self, key: &str) -> Option<&RemoteSubscription> {
-        self.scope
+        self.driver
+            .scope
             .subscriptions
             .iter()
             .find(|candidate| remote_subscription_key(candidate).is_ok_and(|found| found == key))
@@ -382,7 +407,7 @@ where
     /// The newest hosted result the sync session holds for a subscription.
     fn latest_result(&self, key: &str) -> Option<FunctionResult> {
         self.active(key)
-            .and_then(|active| self.base.latest_results().get(&active.subscriber_id))
+            .and_then(|active| self.driver.base.latest_results().get(&active.subscriber_id))
             .cloned()
     }
 
@@ -413,15 +438,18 @@ where
         }
     }
 
-    pub(super) fn stage_remote_write(&mut self, pending: PendingRemoteWrite) {
+    pub(super) fn stage_write(&mut self, pending: PendingRemoteWrite) {
         if !self
+            .driver
             .remote_write_pending
             .contains_key(&pending.subscription)
         {
-            self.remote_write_order
+            self.driver
+                .remote_write_order
                 .push_back(pending.subscription.clone());
         }
-        self.remote_write_pending
+        self.driver
+            .remote_write_pending
             .insert(pending.subscription.clone(), pending);
     }
 
@@ -439,7 +467,9 @@ where
             };
             let page = pull::decode(value)?;
             let prepared_merge = match self
-                .prepare_page_merge(descriptor, &page.merge, &mut carried)
+                .driver
+                .history()
+                .prepare_page(descriptor, &page.merge, &mut carried)
                 .await
             {
                 Ok(prepared) => prepared,
@@ -497,17 +527,19 @@ where
             return Ok(latest);
         }
         let args = pull::live_args(
-            &self.config.runtime,
+            &self.driver.config.runtime,
             &descriptor.pull_fn,
             &descriptor.pull_args,
         )?;
         let (result, _) = self
+            .driver
+            .session()
             .query_with_tick(protocol::pull_function()?, args)
             .await?;
         Ok(result)
     }
 
-    pub(super) fn prepare_remote_write(
+    pub(super) fn prepare_write(
         &mut self,
         page: &pull::PullPage,
         merge: Vec<PreparedMerge>,
@@ -520,10 +552,10 @@ where
             .cloned()
             .map(remote_member)
             .collect::<Vec<_>>();
-        let pulled_at = self.clock.now_ms()?;
+        let pulled_at = self.driver.clock.now_ms()?;
         // Every row in this result is authoritative as of the transition that last moved the
         // results; a settlement that committed later carries a later clock and wins in the store.
-        let authoritative_at = self.results_ts;
+        let authoritative_at = self.driver.results_ts;
         let mut projections = Vec::new();
         for change in &page.changes {
             let pull::PullChangeBody::Row(row) = &change.body;
@@ -632,8 +664,8 @@ where
             key,
             function: descriptor.pull_fn.clone(),
             args: args_key,
-            schema_hash: self.config.runtime.schema_hash.clone(),
-            module_hash: self.config.runtime.module_graph_hash.clone(),
+            schema_hash: self.driver.config.runtime.schema_hash.clone(),
+            module_hash: self.driver.config.runtime.module_graph_hash.clone(),
             skeleton,
             paths,
             skeleton_hash,
@@ -653,7 +685,13 @@ where
         change: &pull::PullChange,
         row: &storage::RowChange,
     ) -> RemoteResult<bool> {
-        let Some(projection) = self.store.remote().projection().read(&row.table, &row.id)? else {
+        let Some(projection) = self
+            .driver
+            .store
+            .remote()
+            .projection()
+            .read(&row.table, &row.id)?
+        else {
             return Ok(false);
         };
         if projection.server_base.as_deref() != Some(change.plain_hash.as_str())
@@ -667,50 +705,36 @@ where
         // A membership exit retains the projection metadata but drops the materialized document, so
         // an equal hash alone does not mean the row is readable. Re-entry must rematerialize it.
         Ok(self
+            .driver
             .store
             .doc()
             .read(&row.table, &projection.local_document_id)?
             .is_some())
     }
 
-    pub(super) fn observed_remote_result(&self, subscription: &str) -> Option<&FunctionResult> {
-        self.remote_write_pending
-            .get(subscription)
-            .and_then(|pending| pending.result.as_ref())
-            .or_else(|| {
-                self.remote_write_active
-                    .as_ref()
-                    .filter(|active| active.subscription == subscription)
-                    .and_then(|active| active.result.as_ref())
-            })
-            .or_else(|| {
-                self.active(subscription)
-                    .and_then(|active| active.last_result.as_ref())
-            })
-    }
-
-    pub(super) fn start_next_remote_write(&mut self, admission: WriteAdmission) -> RemoteTick {
+    pub(super) fn start_next_write(&mut self, admission: WriteAdmission) -> RemoteTick {
         let tick = RemoteTick::default();
-        if admission == WriteAdmission::ActiveOnly || !self.inflight_remote_push.is_empty() {
+        if admission == WriteAdmission::ActiveOnly || !self.driver.inflight_remote_push.is_empty() {
             return tick;
         }
-        while self.remote_write_active.is_none() {
-            let Some(subscription) = self.remote_write_order.pop_front() else {
+        while self.driver.remote_write_active.is_none() {
+            let Some(subscription) = self.driver.remote_write_order.pop_front() else {
                 break;
             };
-            let Some(pending) = self.remote_write_pending.remove(&subscription) else {
+            let Some(pending) = self.driver.remote_write_pending.remove(&subscription) else {
                 continue;
             };
             let future = match pending.write {
-                RemoteWrite::Page(page) => self.store.remote().page().write(page),
+                RemoteWrite::Page(page) => self.driver.store.remote().page().write(page),
                 RemoteWrite::SubscriptionDelete { now_ms } => self
+                    .driver
                     .store
                     .remote()
                     .subscription()
                     .delete(subscription, now_ms),
             };
-            self.remote_write_started_at = self.clock.monotonic_ms();
-            self.remote_write_active = Some(ActiveRemoteWrite {
+            self.driver.remote_write_started_at = self.driver.clock.monotonic_ms();
+            self.driver.remote_write_active = Some(ActiveRemoteWrite {
                 future,
                 pull_changes: pending.pull_changes,
                 result: pending.result,
@@ -720,25 +744,26 @@ where
         tick
     }
 
-    pub(super) async fn finish_active_remote_write_before_replay(
-        &mut self,
-    ) -> RemoteResult<RemoteTick> {
-        if self.remote_write_active.is_none() {
+    pub(super) async fn finish_active_write_before_replay(&mut self) -> RemoteResult<RemoteTick> {
+        if self.driver.remote_write_active.is_none() {
             return Ok(RemoteTick::default());
         }
-        self.drive_remote_write(WriteAdmission::ActiveOnly).await
+        self.driver
+            .drive_remote_write(WriteAdmission::ActiveOnly)
+            .await
     }
 
-    pub(super) async fn complete_remote_write(
+    pub(super) async fn complete_write(
         &mut self,
         apply: Result<storage::RemotePageWriteResult, storage::StorageError>,
     ) -> RemoteResult<RemoteTick> {
         #[cfg(test)]
-        self.actor_trace
+        self.driver
+            .actor_trace
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .push("remote_write");
-        let active = self.remote_write_active.take().ok_or_else(|| {
+        let active = self.driver.remote_write_active.take().ok_or_else(|| {
             RemoteError::Protocol("remote write completed without active work".to_owned())
         })?;
         let apply = match apply {
@@ -756,7 +781,7 @@ where
                 let error = RemoteError::from(error);
                 if let Some(result) = active.result {
                     self.record_pull_failure(&active.subscription, result);
-                    self.replay_lane = self.replay_lane.release_remote_write_wait();
+                    self.driver.replay_lane = self.driver.replay_lane.release_remote_write_wait();
                 }
                 return Ok(RemoteTick {
                     pull_diagnostics: 1,
@@ -766,7 +791,7 @@ where
             }
             Err(error) => return Err(error.into()),
         };
-        self.desync_reprocessing.remove(&active.subscription);
+        self.driver.desync_reprocessing.remove(&active.subscription);
         let mut tick = RemoteTick::default();
         tick.pull_snapshots += 1;
         let merge_rows = apply.merge.clone();
@@ -794,9 +819,9 @@ where
         if let Some(result) = active.result {
             self.commit_remote_result(&active.subscription, result);
         }
-        tick.merge(self.remove_retired_subscriptions()?);
+        tick.merge(self.remove_retired()?);
         if page_committed {
-            self.replay_lane = self.replay_lane.release_remote_write_wait();
+            self.driver.replay_lane = self.driver.replay_lane.release_remote_write_wait();
         }
         Ok(tick)
     }
@@ -819,7 +844,7 @@ where
         let (Some(result), Some(descriptor)) = (result, descriptor) else {
             return Err(error.into());
         };
-        if self.desync_reprocessing.insert(subscription.clone()) {
+        if self.driver.desync_reprocessing.insert(subscription.clone()) {
             if let Some(active) = self.active_mut(&subscription) {
                 active.last_result = None;
                 active.last_failed_result = None;
@@ -833,7 +858,7 @@ where
                 Err(_) => {}
             }
         }
-        self.desync_reprocessing.remove(&subscription);
+        self.driver.desync_reprocessing.remove(&subscription);
         self.record_pull_failure(&subscription, result);
         Ok(RemoteTick {
             pull_diagnostics: 1,

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use convex::base_client::FunctionResult;
 use storage::{AuthoritativeRow, PushEnvelope, PushOutcome};
 
-use super::{dispatch::mutation_push_response, RemoteDriver};
+use super::dispatch::{mutation_push_response, Pushes};
 use crate::codec;
 use crate::{
     store::{RemoteClock, RemoteStore},
@@ -23,7 +23,7 @@ pub(super) enum AuthoritativeLocalAddress {
     AdoptHosted,
 }
 
-impl<T, S, C, U> RemoteDriver<T, S, C, U>
+impl<T, S, C, U> Pushes<'_, T, S, C, U>
 where
     T: RemoteTransport,
     S: RemoteStore,
@@ -34,7 +34,7 @@ where
     /// count conflicts, and drain the settled envelope from the durable queue by `op_id`. LWW is
     /// demoted to pull-adoption order (e1 §8) — the server verdict is authoritative here, and the
     /// pull response delivers the authoritative rows the client converges on.
-    pub(super) fn complete_remote_push(
+    pub(super) fn complete(
         &mut self,
         envelope: &PushEnvelope,
         result: &FunctionResult,
@@ -62,7 +62,7 @@ where
         let Some(settled_outcome) = RemoteMutationOutcome::settled(response.verdict) else {
             return self.rebase_remote_push(envelope, result_tick, hosted_ms);
         };
-        self.replay_rebase_retried = None;
+        self.driver.replay_rebase_retried = None;
         let response_outcome = response.outcome();
         let cause = response.reason.as_deref().map(|reason| {
             let code = match response.verdict {
@@ -75,7 +75,7 @@ where
             push_error: cause.as_ref().map(RemoteMutationCause::describe),
             ..RemoteTick::default()
         };
-        let now = self.clock.now_ms()?;
+        let now = self.driver.clock.now_ms()?;
         let projections =
             self.authoritative_projections(&queued, envelope, &response, now, committed_at)?;
         let outcome = match response_outcome {
@@ -95,16 +95,17 @@ where
             }
             PushOutcome::Rebase => unreachable!("a rebase verdict never settles"),
         };
-        let settled = self
-            .store
-            .remote()
-            .settlement()
-            .write(storage::RemoteSettlementWrite {
-                mutation_id: envelope.mutation_id.clone(),
-                expected_commit_seq: envelope.commit_seq,
-                now_ms: now,
-                outcome,
-            })?;
+        let settled =
+            self.driver
+                .store
+                .remote()
+                .settlement()
+                .write(storage::RemoteSettlementWrite {
+                    mutation_id: envelope.mutation_id.clone(),
+                    expected_commit_seq: envelope.commit_seq,
+                    now_ms: now,
+                    outcome,
+                })?;
         match response_outcome {
             PushOutcome::Applied => {
                 tick.push_accepted += 1;
@@ -140,17 +141,17 @@ where
             ..RemoteTick::default()
         };
         let key = (envelope.mutation_id.clone(), envelope.commit_seq);
-        if self.replay_rebase_retried.as_ref() == Some(&key) {
-            self.replay_rebase_retried = None;
+        if self.driver.replay_rebase_retried.as_ref() == Some(&key) {
+            self.driver.replay_rebase_retried = None;
             let cause = RemoteMutationCause::new(
                 None,
                 "Replay was rebased twice against a merge witness that kept moving, so it was retired without applying. Its local after-image is retained as a revision.",
             );
-            tick.merge(self.reject_remote_push(envelope, Some(&cause), result_tick, hosted_ms)?);
+            tick.merge(self.reject(envelope, Some(&cause), result_tick, hosted_ms)?);
             return Ok((tick, PushOutcome::Rejected));
         }
-        self.replay_rebase_retried = Some(key);
-        self.replay_lane = self.replay_lane.wait_for_remote_write();
+        self.driver.replay_rebase_retried = Some(key);
+        self.driver.replay_lane = self.driver.replay_lane.wait_for_remote_write();
         tick.merge(result_tick);
         Ok((tick, PushOutcome::Rebase))
     }
@@ -164,7 +165,7 @@ where
     /// shape, which stays closed to `code` alone. It rides only on this tick, bounded by
     /// [`RemoteMutationCause`], because `EMBEDDED_REJECTED` alone cannot distinguish the several
     /// conditions that reach here.
-    pub(super) fn reject_remote_push(
+    pub(super) fn reject(
         &mut self,
         envelope: &PushEnvelope,
         cause: Option<&RemoteMutationCause>,
@@ -172,31 +173,32 @@ where
         hosted_ms: u64,
     ) -> RemoteResult<RemoteTick> {
         let queued = self.queued_front(envelope, "rejection")?;
-        let settled = self
-            .store
-            .remote()
-            .settlement()
-            .write(storage::RemoteSettlementWrite {
-                mutation_id: envelope.mutation_id.clone(),
-                expected_commit_seq: envelope.commit_seq,
-                now_ms: self.clock.now_ms()?,
-                outcome: storage::RemoteSettlementOutcome::Rejected {
-                    schedules: queued.local_schedule_ids.clone(),
-                    targets: rejected_write_targets(&queued)
-                        .into_iter()
-                        .map(|(table, local_document_id)| storage::RemoteRowTarget {
-                            table,
-                            local_document_id,
-                            server_rev_id: None,
-                            // A target that could not invoke its function has no authoritative
-                            // replacement. Preserve every local after-image rather than silently
-                            // restoring an old projection.
-                            retain: true,
-                        })
-                        .collect(),
-                    projections: Vec::new(),
-                },
-            })?;
+        let settled =
+            self.driver
+                .store
+                .remote()
+                .settlement()
+                .write(storage::RemoteSettlementWrite {
+                    mutation_id: envelope.mutation_id.clone(),
+                    expected_commit_seq: envelope.commit_seq,
+                    now_ms: self.driver.clock.now_ms()?,
+                    outcome: storage::RemoteSettlementOutcome::Rejected {
+                        schedules: queued.local_schedule_ids.clone(),
+                        targets: rejected_write_targets(&queued)
+                            .into_iter()
+                            .map(|(table, local_document_id)| storage::RemoteRowTarget {
+                                table,
+                                local_document_id,
+                                server_rev_id: None,
+                                // A target that could not invoke its function has no authoritative
+                                // replacement. Preserve every local after-image rather than silently
+                                // restoring an old projection.
+                                retain: true,
+                            })
+                            .collect(),
+                        projections: Vec::new(),
+                    },
+                })?;
         let mut tick = result_tick;
         let retained = absorb_settlement(&mut tick, settled);
         tick.push_failed += 1;
@@ -216,7 +218,7 @@ where
 
     /// The durable queue front, which a verdict for `envelope` must still be.
     fn queued_front(&self, envelope: &PushEnvelope, what: &str) -> RemoteResult<PushEnvelope> {
-        let queued = self.read_queued_envelope()?.ok_or_else(|| {
+        let queued = self.queued_envelope()?.ok_or_else(|| {
             RemoteError::Protocol(format!("remote push {what} lost its queued envelope"))
         })?;
         if queued.mutation_id != envelope.mutation_id || queued.commit_seq != envelope.commit_seq {

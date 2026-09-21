@@ -9,6 +9,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     config::RemoteConfig,
+    push::ReplicaId,
     store::{RemoteClock, RemoteStore, RemoteStoreFuture},
     transport::RemoteTransport,
     upload,
@@ -26,6 +27,12 @@ pub(crate) mod session;
 mod subscription;
 mod uploads;
 mod verdict;
+
+use dispatch::Pushes;
+use history::History;
+use session::Session;
+use subscription::Subscriptions;
+use uploads::Uploads;
 
 const RECEIVE_DRAIN_LIMIT: usize = 4;
 const REPLAY_INFLIGHT_LIMIT: usize = RECEIVE_DRAIN_LIMIT;
@@ -250,7 +257,7 @@ pub struct RemoteDriver<T: RemoteTransport, S, C, U> {
     desync_reprocessing: BTreeSet<String>,
     replay_lane: ReplayLane,
     /// The envelope that already consumed one rebase catch-up. Its merge witnesses are re-read from
-    /// the local manifest at dispatch (see [`RemoteDriver::refresh_merge_witnesses`]), so the retry
+    /// the local manifest at dispatch (see [`Pushes::refresh_merge_witnesses`]), so the retry
     /// after the releasing page write carries everything that write integrated. A second rebase
     /// verdict on the same envelope means the field keeps moving under it; that verdict rejects
     /// the envelope instead of arming the wait again. This outlives the wait it armed: an
@@ -521,6 +528,26 @@ where
         }
     }
 
+    fn pushes(&mut self) -> Pushes<'_, T, S, C, U> {
+        Pushes { driver: self }
+    }
+
+    fn subscriptions(&mut self) -> Subscriptions<'_, T, S, C, U> {
+        Subscriptions { driver: self }
+    }
+
+    fn history(&mut self) -> History<'_, T, S, C, U> {
+        History { driver: self }
+    }
+
+    fn uploads(&mut self) -> Uploads<'_, T, S, C, U> {
+        Uploads { driver: self }
+    }
+
+    fn session(&mut self) -> Session<'_, T, S, C, U> {
+        Session { driver: self }
+    }
+
     pub(crate) async fn pull_interruptible<F>(
         &mut self,
         mut should_yield: F,
@@ -558,26 +585,27 @@ where
     {
         let store_jobs_before = self.store.jobs().count;
         let mut tick = RemoteTick::default();
-        tick.sent += self.ensure_connected().await?;
+        tick.sent += self.session().ensure_connected().await?;
 
         if local_progress && !should_yield() {
             let started = self.clock.monotonic_ms();
-            tick.merge(self.drain_uploads().await?);
+            tick.merge(self.uploads().drain().await?);
             tick.hosted_wait_ms += self.clock.monotonic_ms().saturating_sub(started);
         }
         if !should_yield() {
             let started = self.clock.monotonic_ms();
-            tick.merge(self.ensure_live_subscription().await?);
+            tick.merge(self.subscriptions().ensure_live().await?);
             tick.hosted_wait_ms += self.clock.monotonic_ms().saturating_sub(started);
         }
         if should_yield() {
-            tick.sent += self.flush_outbound().await?;
+            tick.sent += self.session().flush_outbound().await?;
             return self.released(tick, store_jobs_before);
         }
 
         for _ in 0..RECEIVE_DRAIN_LIMIT {
             let started = self.clock.monotonic_ms();
             let received = self
+                .session()
                 .receive_once_with_timeout(Duration::from_millis(0))
                 .await?;
             let received_message = remote_tick_should_drain_more(&received);
@@ -600,17 +628,17 @@ where
         // wait here as well, then resume the retained envelope in the same turn: otherwise a wait
         // whose witness can no longer move leaves `pending.mutations` climbing with no settlement.
         if self.replay_lane.is_waiting_for_remote_write() {
-            self.release_unsatisfiable_rebase_wait();
+            self.pushes().release_unsatisfiable_rebase_wait();
             if !should_yield() && !self.replay_lane.is_waiting_for_remote_write() {
-                tick.merge(self.dispatch_ready_remote_pushes().await?);
+                tick.merge(self.pushes().dispatch_ready().await?);
             }
         }
 
-        if !self.has_pending_push()? {
-            self.dispatch_consumed_progress(true)?;
+        if !self.pushes().has_pending()? {
+            self.pushes().dispatch_progress(true)?;
         }
 
-        tick.sent += self.flush_outbound().await?;
+        tick.sent += self.session().flush_outbound().await?;
         self.released(tick, store_jobs_before)
     }
 
@@ -623,18 +651,19 @@ where
     {
         let store_jobs_before = self.store.jobs().count;
         let mut tick = RemoteTick::default();
-        tick.sent += self.ensure_connected().await?;
+        tick.sent += self.session().ensure_connected().await?;
         if !should_yield() {
-            tick.merge(self.drain_uploads().await?);
+            tick.merge(self.uploads().drain().await?);
         }
         if !should_yield() {
             tick.merge(
-                self.push_after_remote_write_interruptible(should_yield)
+                self.pushes()
+                    .after_remote_write_interruptible(should_yield)
                     .await?,
             );
         }
         if !should_yield() {
-            tick.merge(self.ensure_live_subscription().await?);
+            tick.merge(self.subscriptions().ensure_live().await?);
         }
         if should_yield() {
             return self.released(tick, store_jobs_before);
@@ -733,9 +762,9 @@ where
     /// a [`RemoteHandle`]; a host-target search for callers will not find that call site.
     pub async fn close(&mut self) -> RemoteResult<()> {
         "ClientClose".clone_into(&mut self.last_close_reason);
-        self.settle_consumed_progress().await.ok();
-        self.pull_subscriptions_clear();
-        self.flush_outbound().await?;
+        self.pushes().await_progress().await.ok();
+        self.subscriptions().clear();
+        self.session().flush_outbound().await?;
         self.connected = false;
         self.transport.close().await
     }
@@ -781,6 +810,29 @@ where
         self.scope_pending_removals.extend(removed);
         self.scope = scope;
         Ok(())
+    }
+
+    pub(super) fn observed_result(&self, subscription: &str) -> Option<&FunctionResult> {
+        self.remote_write_pending
+            .get(subscription)
+            .and_then(|pending| pending.result.as_ref())
+            .or_else(|| {
+                self.remote_write_active
+                    .as_ref()
+                    .filter(|active| active.subscription == subscription)
+                    .and_then(|active| active.result.as_ref())
+            })
+            .or_else(|| {
+                self.pull_subscriptions
+                    .iter()
+                    .find(|active| active.key == subscription)
+                    .and_then(|active| active.last_result.as_ref())
+            })
+    }
+
+    fn replica(&self) -> RemoteResult<ReplicaId> {
+        ReplicaId::decode(self.store.replica().id()?)
+            .ok_or_else(|| RemoteError::Protocol("the store has no replica identity".to_owned()))
     }
 
     fn ensure_before(&self, deadline: u64, operation: &'static str) -> RemoteResult<()> {

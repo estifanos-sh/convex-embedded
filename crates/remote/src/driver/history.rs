@@ -43,7 +43,12 @@ pub(super) struct MergeFetch {
     pub(super) effects: Vec<storage::RemoteMergeEffect>,
 }
 
-impl<T, S, C, U> RemoteDriver<T, S, C, U>
+/// Merge history for a page: the prefetch window of hosted history requests.
+pub(super) struct History<'a, T: RemoteTransport, S, C, U> {
+    pub(super) driver: &'a mut RemoteDriver<T, S, C, U>,
+}
+
+impl<T, S, C, U> History<'_, T, S, C, U>
 where
     T: RemoteTransport,
     S: RemoteStore,
@@ -55,7 +60,7 @@ where
     ///
     /// History `carried` over from an earlier result of the same page is moved into the fields it
     /// still covers; on failure it is put back so a restart can carry it again.
-    pub(super) async fn prepare_page_merge(
+    pub(super) async fn prepare_page(
         &mut self,
         descriptor: &RemoteSubscription,
         merges: &[pull::PullMerge],
@@ -74,7 +79,7 @@ where
                 reused.push((index, carry));
                 continue;
             }
-            match self.plan_merge(merge)? {
+            match self.plan(merge)? {
                 MergePlan::Converged => prepared[index] = Some(PreparedMerge { change: None }),
                 MergePlan::Inline(inline) => prepared[index] = Some(inline),
                 MergePlan::Fetch(fetch) => {
@@ -86,8 +91,8 @@ where
             let driven = self
                 .drive_merge_window(descriptor, merges, &mut fetches, &mut prepared)
                 .await;
-            self.retire_prefetch_window();
-            let flushed = self.flush_outbound().await;
+            self.retire_window();
+            let flushed = self.driver.session().flush_outbound().await;
             if let Err(error) = driven.and(flushed) {
                 for (index, carry) in reused {
                     carried[carry].1 = prepared[index].take();
@@ -107,18 +112,23 @@ where
 
     /// The durable manifest read that settles convergence. It performs no I/O, so a field the local
     /// manifest has already accepted costs no hosted round trip.
-    pub(super) fn plan_merge(&self, merge: &pull::PullMerge) -> RemoteResult<MergePlan> {
+    pub(super) fn plan(&self, merge: &pull::PullMerge) -> RemoteResult<MergePlan> {
         let local = self
+            .driver
             .store
             .id()
             .local()
             .read(&merge.table, &merge.id)?
             .map(|local_id| {
-                self.store.merge().manifest().read(&storage::FieldAt::new(
-                    &merge.table,
-                    &local_id,
-                    &merge.field,
-                ))
+                self.driver
+                    .store
+                    .merge()
+                    .manifest()
+                    .read(&storage::FieldAt::new(
+                        &merge.table,
+                        &local_id,
+                        &merge.field,
+                    ))
             })
             .transpose()?
             .flatten();
@@ -230,7 +240,7 @@ where
         let mut queue = fetches.keys().copied().collect::<VecDeque<_>>();
         let mut window = BTreeMap::new();
         loop {
-            self.ensure_connected().await?;
+            self.driver.session().ensure_connected().await?;
             let mut deferred = Vec::new();
             while window.len() < MAX_CONCURRENT_HISTORY_REQUESTS {
                 let Some(index) = queue.pop_front() else {
@@ -243,31 +253,47 @@ where
                 // The window is the only guard against two identical requests being outstanding at
                 // once. `base.subscribe` folds identical arguments onto one query id, so a shared
                 // result would be harvested and unsubscribed under two subscriber ids.
-                if self.prefetch_inflight.values().any(|held| held == &key) {
+                if self
+                    .driver
+                    .prefetch_inflight
+                    .values()
+                    .any(|held| held == &key)
+                {
                     deferred.push(index);
                     continue;
                 }
                 let args = self.merge_history_args(descriptor, &merges[index], fetch)?;
                 let subscriber_id = self
+                    .driver
                     .base
                     .subscribe(protocol::pull_function()?.into_udf_path(), args);
-                self.prefetch_inflight.insert(subscriber_id, key);
-                let deadline = self.deadline_after(self.config.timing.operation_timeout);
+                self.driver.prefetch_inflight.insert(subscriber_id, key);
+                let deadline = self
+                    .driver
+                    .deadline_after(self.driver.config.timing.operation_timeout);
                 window.insert(subscriber_id, (index, deadline));
             }
             for index in deferred.into_iter().rev() {
                 queue.push_front(index);
             }
-            self.flush_outbound().await?;
+            self.driver.session().flush_outbound().await?;
             #[cfg(test)]
-            self.prefetch_window_trace.push((window.len(), queue.len()));
+            self.driver
+                .prefetch_window_trace
+                .push((window.len(), queue.len()));
             if window.is_empty() {
                 return Ok(());
             }
             let ready = window
                 .keys()
                 .copied()
-                .filter(|subscriber_id| self.base.latest_results().get(subscriber_id).is_some())
+                .filter(|subscriber_id| {
+                    self.driver
+                        .base
+                        .latest_results()
+                        .get(subscriber_id)
+                        .is_some()
+                })
                 .collect::<Vec<_>>();
             if ready.is_empty() {
                 let deadline = window
@@ -275,19 +301,25 @@ where
                     .map(|(_, deadline)| *deadline)
                     .min()
                     .expect("a non-empty window holds at least one deadline");
-                let received = self.wait_once_for_query(deadline).await?;
-                self.carry_tick(received);
+                let received = self.driver.session().wait_once_for_query(deadline).await?;
+                self.driver.carry_tick(received);
                 continue;
             }
             for subscriber_id in ready {
-                let Some(result) = self.base.latest_results().get(&subscriber_id).cloned() else {
+                let Some(result) = self
+                    .driver
+                    .base
+                    .latest_results()
+                    .get(&subscriber_id)
+                    .cloned()
+                else {
                     continue;
                 };
                 let (index, _) = window
                     .remove(&subscriber_id)
                     .expect("harvested ids come from the window");
-                self.prefetch_inflight.remove(&subscriber_id);
-                self.base.unsubscribe(subscriber_id);
+                self.driver.prefetch_inflight.remove(&subscriber_id);
+                self.driver.base.unsubscribe(subscriber_id);
                 let fetch = fetches.get_mut(&index).ok_or_else(|| {
                     RemoteError::Protocol("merge prefetch harvested a settled field".to_owned())
                 })?;
@@ -303,9 +335,9 @@ where
         }
     }
 
-    pub(super) fn retire_prefetch_window(&mut self) {
-        for subscriber_id in std::mem::take(&mut self.prefetch_inflight).into_keys() {
-            self.base.unsubscribe(subscriber_id);
+    pub(super) fn retire_window(&mut self) {
+        for subscriber_id in std::mem::take(&mut self.driver.prefetch_inflight).into_keys() {
+            self.driver.base.unsubscribe(subscriber_id);
         }
     }
 
@@ -317,7 +349,7 @@ where
     ) -> RemoteResult<ConvexArgs> {
         match &fetch.checkpoint {
             Some(checkpoint) => pull::checkpoint_args(
-                &self.config.runtime,
+                &self.driver.config.runtime,
                 &descriptor.pull_fn,
                 &descriptor.pull_args,
                 &merge.table,
@@ -328,7 +360,7 @@ where
                 fetch.cursor.as_deref(),
             ),
             None => pull::causal_args(
-                &self.config.runtime,
+                &self.driver.config.runtime,
                 &descriptor.pull_fn,
                 &descriptor.pull_args,
                 &merge.table,
