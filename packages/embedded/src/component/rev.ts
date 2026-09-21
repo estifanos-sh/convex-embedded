@@ -21,7 +21,7 @@ import {
   revisionPageValidator,
   revisionStatusValidator,
   revisionValidator,
-} from "../schema/revision";
+} from "../contract/revision";
 import { inlineBlobInsert } from "./blob";
 import { clockEncode, FieldEngine } from "./merge/engine";
 import { fieldStateFold } from "./merge/field";

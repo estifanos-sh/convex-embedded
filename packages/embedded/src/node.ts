@@ -44,4 +44,4 @@ export type {
   OpenTelemetry,
   Watch,
 } from "./node/client";
-export type { EmbeddedRevision } from "./schema/revision";
+export type { EmbeddedRevision } from "./contract/revision";

@@ -50,4 +50,4 @@ export type {
   PlanTextAnchor,
   PlanToken,
 } from "./merge/plan";
-export type { EmbeddedRevision } from "./schema/revision";
+export type { EmbeddedRevision } from "./contract/revision";

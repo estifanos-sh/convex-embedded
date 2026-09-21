@@ -16,4 +16,4 @@ export {
   revisionStatusValidator,
   revisionValidator,
   type EmbeddedRevision,
-} from "./schema/revision";
+} from "./contract/revision";

@@ -39,4 +39,4 @@ export type {
   OpenTelemetry,
   Watch,
 } from "./expo/client";
-export type { EmbeddedRevision } from "./schema/revision";
+export type { EmbeddedRevision } from "./contract/revision";
