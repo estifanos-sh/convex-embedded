@@ -75,7 +75,7 @@ const EMPTY_PENDING: RemotePending = {
 
 const OWED_PENDING: RemotePending = { ...EMPTY_PENDING, scope: 1 };
 
-/** A worker state carrying only what the remote loop and the actor observer read. */
+/** A worker carrying only what the remote loop and the actor observer read. */
 function workerState(
   overrides: {
     frames?: ConnectionFrame[];
@@ -1397,7 +1397,7 @@ const RESTART_REMOTE = {
   url: "https://example.convex.cloud",
 };
 
-/** A worker state the real start path can run against, so each incarnation opens its own transport. */
+/** A worker the real start path can run against, so each incarnation opens its own transport. */
 function restartableState(ingress: RecordingIngress, starts: RemoteStartOptions[] = []): Worker {
   return withRemote({
     runner: {

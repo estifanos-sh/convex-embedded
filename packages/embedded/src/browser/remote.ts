@@ -77,7 +77,6 @@ export class WorkerRemote {
   wake?: (immediate?: boolean) => void;
   tick?: (tick: RemoteTick) => void;
   ready?: Promise<void>;
-  key?: string;
   transport?: Transport;
   socket: RemoteSocketState = { kind: "idle" };
   eventGeneration = 0;
@@ -91,6 +90,7 @@ export class WorkerRemote {
   pullDiagnostic?: string;
   storeChanged?: boolean;
   private attached?: RemoteAttach;
+  private key?: string;
   /** The transport the actor still holds after a close; a wake it arms later is cancelled here. */
   private last?: Transport;
   private startWake?: () => void;
