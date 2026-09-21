@@ -176,7 +176,7 @@ export class Mutations {
       };
       options.revisionReplay.nextOrdinal += 1;
       return await this.run(
-        embeddedComponentReference("rev/createReplay"),
+        embeddedComponentReference("rev/record"),
         { ...args, replay, snapshots },
         { ...options, scope: core.scope, allowInternal: true },
       );
@@ -189,7 +189,7 @@ export class Mutations {
       await validateRevisionCreate(root.writer(core.scope).rows, checked);
       const snapshots = await captureRevisionSnapshots(checked);
       return await this.run(
-        embeddedComponentReference("rev/createLocal"),
+        embeddedComponentReference("rev/record"),
         { ...checked, snapshots },
         { ...options, scope: core.scope, allowInternal: true, argsChecked: false },
       );
@@ -197,7 +197,7 @@ export class Mutations {
       const snapshots = await captureRevisionSnapshots(checked);
       checkpoint("retain", checked, snapshots);
       return await this.run(
-        embeddedComponentReference("rev/retainLocal"),
+        embeddedComponentReference("rev/record"),
         { ...checked, snapshots },
         { ...options, scope: core.scope, allowInternal: true, argsChecked: false },
       );

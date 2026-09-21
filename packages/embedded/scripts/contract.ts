@@ -233,7 +233,6 @@ function hostedSurface(): unknown {
     implementation: typescriptImplementations([
       "packages/embedded/src/component/merge/engine.ts",
       "packages/embedded/src/component/merge/field.ts",
-      "packages/embedded/src/component/merge/lineage.ts",
     ]),
   };
 }

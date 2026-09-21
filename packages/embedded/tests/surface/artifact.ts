@@ -19,8 +19,6 @@ const COMPONENT_RUNTIME_MODULES = [
   "merge.js",
   "merge/engine.js",
   "merge/field.js",
-  "merge/lineage.js",
-  "mutation.js",
   "protocol.js",
   "rev.js",
   "schema.js",

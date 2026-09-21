@@ -7,8 +7,8 @@ import {
   type RegisteredMutation,
 } from "convex/server";
 
-import { authoritativeChange, settlementValidator } from "../component/model";
-import { ReplicaId } from "../component/replica";
+import { ReplicaId } from "../component/ledger";
+import { settlementValidator } from "../component/model";
 import { currentRuntime } from "../contract/wire";
 import { hashDocument } from "../lib/hash";
 import type { Embedded } from "./define";
@@ -210,12 +210,10 @@ export class Push {
     const current = await this.changes(ctx, targets);
     return {
       ...settlement,
-      authoritative: current
-        .filter(
-          (change) =>
-            change.op === "del" || originalTargets.has(`${change.table}\u0000${change.rowId}`),
-        )
-        .map(authoritativeChange),
+      authoritative: current.filter(
+        (change) =>
+          change.op === "del" || originalTargets.has(`${change.table}\u0000${change.rowId}`),
+      ),
     };
   }
 }
@@ -272,7 +270,7 @@ async function divergentRevisionCandidates(
     if (
       change?.op !== "put" ||
       (await hashDocument(candidate.value, mergeFields.get(candidate.table)?.keys())) !==
-        change.contentHash
+        change.plainHash
     ) {
       divergent.push(candidate);
     }

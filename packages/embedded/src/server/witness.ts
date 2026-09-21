@@ -7,7 +7,6 @@ import type {
   IndexRangeBuilder,
 } from "convex/server";
 
-import { pointReadWitnessValidator, readBoundValidator } from "../component/model";
 import { hashDocument, hashValue } from "../lib/hash";
 import { projectWireDoc } from "../schema/define";
 import { disclosedFields } from "../schema/disclosure";
@@ -25,8 +24,23 @@ function refused(message: string): ConvexError<{ code: string; message: string }
   return new ConvexError({ code: "EMBEDDED_READ_WITNESS", message });
 }
 
+const readBoundValidator = v.object({
+  field: v.string(),
+  value: v.any(),
+  inclusive: v.boolean(),
+  commitTs: v.optional(v.literal(true)),
+});
+
 export const readWitnessValidator = v.union(
-  pointReadWitnessValidator,
+  v.object({
+    kind: v.literal("point"),
+    table: v.string(),
+    rowId: v.string(),
+    plainHash: v.string(),
+    merge: v.array(
+      v.object({ field: v.string(), epoch: v.number(), cursor: v.optional(v.string()) }),
+    ),
+  }),
   v.object({
     kind: v.literal("range"),
     table: v.string(),

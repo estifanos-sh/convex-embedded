@@ -3,10 +3,9 @@ import type { GenericDataModel, GenericQueryCtx } from "convex/server";
 
 import {
   failureSettlementInputValidator,
-  insertRefValidator,
   mergeEffectValidator,
-  revisionCheckpointValidator,
   settlementValidator,
+  snapshotValidator,
 } from "../component/model";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { canonicalJson, hashValue } from "../lib/hash";
@@ -65,12 +64,20 @@ const replayValidator = v.object({
   resultHash: v.string(),
   mutationTime: v.number(),
   randomSeed: v.string(),
-  inserts: v.array(insertRefValidator),
+  inserts: v.array(v.object({ mutationId: v.string(), ordinal: v.number(), table: v.string() })),
   reads: v.array(readWitnessValidator),
   schedules: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
   uploads: v.array(v.object({ mutationId: v.string(), ordinal: v.number() })),
   merge: v.array(mergeEffectValidator),
-  revisionCheckpoints: v.array(revisionCheckpointValidator),
+  revisionCheckpoints: v.array(
+    v.object({
+      ordinal: v.number(),
+      operation: v.union(v.literal("create"), v.literal("retain")),
+      table: v.string(),
+      rowId: v.string(),
+      snapshots: v.array(snapshotValidator),
+    }),
+  ),
 });
 
 const afterImagesValidator = v.array(

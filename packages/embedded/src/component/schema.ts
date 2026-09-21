@@ -1,13 +1,9 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
 
+import { revisionOriginValidator, revisionStatusValidator } from "../contract/revision";
 import { mergeEffectValidator, mergeKindValidator, settlementValidator } from "./model";
 
-export const storedRuntimeValidator = v.object({
-  schemaHash: v.string(),
-  moduleGraphHash: v.string(),
-  contractId: v.string(),
-});
 export default defineSchema({
   mutations: defineTable({
     replicaId: v.string(),
@@ -30,10 +26,7 @@ export default defineSchema({
     consumedSeq: v.int64(),
   }).index("by_identity_and_replicaid", ["identity", "replicaId"]),
 
-  /**
-   * One row per request a push arrived on, so a retry on the same request that carries a
-   * different mutation is refused rather than applied twice.
-   */
+  /** One row per request a push arrived on, so a retry carrying a different mutation is refused. */
   replays: defineTable({
     tokenHash: v.string(),
     fingerprint: v.string(),
@@ -56,7 +49,6 @@ export default defineSchema({
     .index("by_finalkey", ["finalKey"]),
 
   fields: defineTable({
-    key: v.optional(v.string()),
     table: v.string(),
     rowId: v.string(),
     field: v.string(),
@@ -66,16 +58,12 @@ export default defineSchema({
     createdAt: v.number(),
     updatedAt: v.number(),
   })
-    .index("by_key", ["key"])
-    .index("by_table_and_key", ["table", "key"])
     .index("by_table_and_rowid_and_field", ["table", "rowId", "field"])
     .index("by_detached_and_updatedat", ["detached", "updatedAt"]),
 
   effects: defineTable({
-    replayId: v.optional(v.string()),
-    state: v.union(v.literal("staged"), v.literal("applied")),
-    fieldId: v.optional(v.id("fields")),
-    epoch: v.optional(v.number()),
+    fieldId: v.id("fields"),
+    epoch: v.number(),
     effectId: v.string(),
     table: v.string(),
     rowId: v.string(),
@@ -88,27 +76,22 @@ export default defineSchema({
      * it. Assigned by the deployment at commit, so two pushes appending to one field never read
      * what the other writes; strictly increasing, so a page read past a cursor misses nothing.
      */
-    appendCursor: v.optional(v.commitTs()),
-    /**
-     * The effect's place among the effects one mutation applied to this field, in the order
-     * the replica authored them. Effects of one commit share a cursor; a page never splits them.
-     */
-    ordinal: v.optional(v.number()),
+    appendCursor: v.commitTs(),
+    /** The effect's place among the effects one mutation applied to this field; a page never splits them. */
+    ordinal: v.number(),
     bytes: v.bytes(),
     hash: v.string(),
     createdAt: v.number(),
   })
     .index("by_fieldid_and_epoch_and_effectid", ["fieldId", "epoch", "effectId"])
-    .index("by_fieldid_and_epoch_and_appendcursor", ["fieldId", "epoch", "appendCursor", "ordinal"])
-    .index("by_fieldid_and_epoch", ["fieldId", "epoch"])
-    .index("by_replayid_and_effectid", ["replayId", "effectId"]),
+    .index("by_fieldid_and_epoch_and_appendcursor", [
+      "fieldId",
+      "epoch",
+      "appendCursor",
+      "ordinal",
+    ]),
 
-  /**
-   * The field's causal clock, one row per applied group. A push proves the context it claims by
-   * reading the rows its leaves name — each a group this field applied, at the height the leaf
-   * says — and writes one row for the group it appends. Rows are written once and never
-   * changed, so pushes to one field read and write disjoint rows and never conflict.
-   */
+  /** The field's causal clock, one row per applied group, written once and never changed. */
   groups: defineTable({
     fieldId: v.id("fields"),
     epoch: v.number(),
@@ -120,37 +103,27 @@ export default defineSchema({
   checkpoints: defineTable({
     fieldId: v.id("fields"),
     epoch: v.number(),
-    sourceCheckpointId: v.optional(v.id("checkpoints")),
+    /** Absent on the checkpoint a restore opens an epoch with: it stands before every effect. */
     throughCursor: v.optional(v.int64()),
-    state: v.union(v.literal("requested"), v.literal("ready"), v.literal("failed")),
-    blobId: v.optional(v.id("blobs")),
+    blobId: v.id("blobs"),
     /** The blob's size and digest, carried here so a pull reads the checkpoint row alone. */
-    bytes: v.optional(v.number()),
-    hash: v.optional(v.string()),
-    /**
-     * The causal clock the fold held over this checkpoint's frames, so a verify or read restores
-     * it instead of re-deriving every intermediate root. Deployment-private and derivable: a
-     * checkpoint without one imports by replay.
-     */
-    clock: v.optional(v.bytes()),
-    failure: v.optional(v.string()),
+    bytes: v.number(),
+    hash: v.string(),
+    /** The clock the fold held over these frames, restored instead of re-deriving every root. */
+    clock: v.bytes(),
     createdAt: v.number(),
     updatedAt: v.number(),
   })
     .index("by_fieldid_and_epoch_and_throughcursor", ["fieldId", "epoch", "throughCursor"])
-    .index("by_field_epoch_state_cursor", ["fieldId", "epoch", "state", "throughCursor"])
     .index("by_blobid", ["blobId"]),
 
   blobs: defineTable({
     hash: v.string(),
     bytes: v.number(),
     chunks: v.number(),
-    state: v.union(v.literal("staging"), v.literal("ready")),
     createdAt: v.number(),
     updatedAt: v.number(),
-  })
-    .index("by_hash", ["hash"])
-    .index("by_updatedat", ["updatedAt"]),
+  }).index("by_hash", ["hash"]),
 
   chunks: defineTable({
     blobId: v.id("blobs"),
@@ -160,49 +133,28 @@ export default defineSchema({
   }).index("by_blobid_and_ordinal", ["blobId", "ordinal"]),
 
   revisions: defineTable({
-    key: v.optional(v.string()),
     revId: v.string(),
     groupId: v.string(),
     table: v.string(),
     rowId: v.string(),
-    origin: v.union(
-      v.literal("savepoint"),
-      v.literal("conflict"),
-      v.literal("rejected"),
-      v.literal("displaced"),
-      v.literal("delete"),
-    ),
-    status: v.union(v.literal("active"), v.literal("retained")),
+    origin: revisionOriginValidator,
+    status: revisionStatusValidator,
     parentRevId: v.optional(v.string()),
     value: v.optional(v.any()),
     deleted: v.boolean(),
-    fingerprint: v.optional(v.string()),
+    fingerprint: v.string(),
     createdAt: v.number(),
   })
     .index("by_revid", ["revId"])
-    .index("by_table_and_rowid_and_key", ["table", "rowId", "key"])
     .index("by_table_and_rowid_and_fingerprint", ["table", "rowId", "fingerprint"])
     .index("by_table_and_rowid_and_status", ["table", "rowId", "status"])
-    .index("by_table_and_rowid_and_status_and_key", ["table", "rowId", "status", "key"])
     .index("by_createdat", ["createdAt"])
+    .index("by_table_and_rowid_and_createdat", ["table", "rowId", "createdAt"])
     .index("by_table_and_createdat", ["table", "createdAt"])
-    .index("by_status_and_createdat", ["status", "createdAt"])
-    .index("by_origin_and_createdat", ["origin", "createdAt"])
     .index("by_table_and_status_and_createdat", ["table", "status", "createdAt"])
     .index("by_table_and_origin_and_createdat", ["table", "origin", "createdAt"])
-    .index("by_status_and_origin_and_createdat", ["status", "origin", "createdAt"])
     .index("by_table_and_status_and_origin_and_createdat", [
       "table",
-      "status",
-      "origin",
-      "createdAt",
-    ])
-    .index("by_table_and_rowid_and_createdat", ["table", "rowId", "createdAt"])
-    .index("by_table_and_rowid_and_status_and_createdat", ["table", "rowId", "status", "createdAt"])
-    .index("by_table_and_rowid_and_origin_and_createdat", ["table", "rowId", "origin", "createdAt"])
-    .index("by_table_rowid_status_origin_createdat", [
-      "table",
-      "rowId",
       "status",
       "origin",
       "createdAt",
@@ -212,11 +164,9 @@ export default defineSchema({
     revId: v.string(),
     field: v.string(),
     kind: mergeKindValidator,
-    checkpointId: v.optional(v.id("checkpoints")),
-    blobId: v.optional(v.id("blobs")),
+    blobId: v.id("blobs"),
   })
     .index("by_revid", ["revId"])
-    .index("by_checkpointid", ["checkpointId"])
     .index("by_blobid", ["blobId"]),
 
   files: defineTable({

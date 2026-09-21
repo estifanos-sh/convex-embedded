@@ -442,10 +442,10 @@ export async function wireChange(
   rowId: string,
   row: GenericDocument | null,
 ) {
-  if (row === null) return { op: "del" as const, table, rowId, contentHash: await hashValue(null) };
+  if (row === null) return { op: "del" as const, table, rowId, plainHash: await hashValue(null) };
   const fields = projectWireDoc(placements, table, row);
-  const contentHash = await hashDocument(fields, mergeFields.get(table)?.keys());
-  return { op: "put" as const, table, rowId, fields, contentHash };
+  const plainHash = await hashDocument(fields, mergeFields.get(table)?.keys());
+  return { op: "put" as const, table, rowId, fields, plainHash };
 }
 
 const DELETE_FIELD = Symbol("delete field");

@@ -29,11 +29,9 @@ const main = defineConfig({
     "component/merge": "src/component/merge.ts",
     "component/merge/engine": "src/component/merge/engine.ts",
     "component/merge/field": "src/component/merge/field.ts",
-    "component/merge/lineage": "src/component/merge/lineage.ts",
     "component/convex.config": "src/component/convex.config.ts",
     "component/_generated/component": "src/component/_generated/component.ts",
     "component/file": "src/component/file.ts",
-    "component/mutation": "src/component/mutation.ts",
     "component/protocol": "src/component/protocol.ts",
     "component/rev": "src/component/rev.ts",
     "component/schema": "src/component/schema.ts",
@@ -110,16 +108,7 @@ const main = defineConfig({
         copyFileSync(componentSchema, new URL("./dist/component/schema.js", import.meta.url));
         unlinkSync(componentSchema);
       }
-      const componentModules = [
-        "merge",
-        "merge/engine",
-        "merge/field",
-        "merge/lineage",
-        "file",
-        "mutation",
-        "protocol",
-        "rev",
-      ];
+      const componentModules = ["merge", "merge/engine", "merge/field", "file", "protocol", "rev"];
       for (const file of componentModules) {
         const source = new URL(`./dist/component/${file}.mjs`, import.meta.url);
         if (!existsSync(source)) continue;
@@ -146,9 +135,7 @@ const main = defineConfig({
           "merge",
           "merge/engine",
           "merge/field",
-          "merge/lineage",
           "file",
-          "mutation",
           "protocol",
           "rev",
         ].reduce(

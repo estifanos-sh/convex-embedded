@@ -2,44 +2,39 @@ import { ConvexError, type Infer, type Value } from "convex/values";
 
 import { bytesHash } from "../lib/hash";
 import { internal } from "./_generated/api";
+import { Ledger } from "./ledger";
+import { Effects } from "./merge/effect";
+import { Update } from "./merge/engine";
+import { Fields } from "./merge/field";
+import type { commitRequestValidator, mergeEffectValidator, settlementValidator } from "./model";
+import { Revisions } from "./revision";
 import {
-  MAX_CHANGES,
   MAX_MATERIALIZE_FIELDS,
-  MAX_SOURCE_BYTES,
-  MAX_SOURCE_CHECKPOINT_CHUNKS,
+  MAX_ROWS,
   MAX_SOURCE_EFFECTS,
   SEED_ACTOR,
-} from "./bounds";
-import { Blobs } from "./blob";
-import { Ledger } from "./ledger";
-import { Checkpoints } from "./merge/checkpoint";
-import { Clock } from "./merge/clock";
-import { Effects } from "./merge/effect";
-import { FieldEngine, Update } from "./merge/engine";
-import { Fields } from "./merge/field";
-import { Lineage } from "./merge/lineage";
-import {
-  authoritativeChange,
-  type commitRequestValidator,
-  type mergeEffectValidator,
-  type settlementValidator,
-} from "./model";
-import { Replicas } from "./replica";
-import { Revisions } from "./revision";
-import type { Doc, Id, MutationCtx } from "./server";
+  type Doc,
+  type Id,
+  type MutationCtx,
+} from "./server";
 import { read as readTime } from "./time";
-import { Witness } from "./witness";
 
 type Field = Doc<"fields">;
 type Request = Infer<typeof commitRequestValidator>;
 type Settlement = Infer<typeof settlementValidator>;
 type MergeEffect = Infer<typeof mergeEffectValidator>;
 type Target = { table: string; rowId: string };
+type Witnesses = Extract<
+  Extract<Request, { kind: "apply" }>["verification"],
+  { kind: "ready" }
+>["witnesses"];
 
 /** Every group placed at a multiple of this height asks the deployment to fold the field. */
 const FOLD_EVERY_HEIGHT = 32n;
 const MAX_FILES = 1_024;
 const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
+const MAX_WITNESS_TAIL = 256;
+const MAX_MERGE_WITNESSES = 8192;
 
 /**
  * One replicated mutation's push: its settlement recorded against the replica's ledger, its
@@ -47,21 +42,14 @@ const MAX_MERGE_PAYLOAD_BYTES = 1_048_576;
  * written — or the settlement it already has when the push is a replay.
  */
 export class Commit {
-  #engine: FieldEngine | undefined;
   readonly #fields: Fields<MutationCtx>;
   readonly #effects: Effects<MutationCtx>;
-  readonly #checkpoints: Checkpoints<MutationCtx>;
-  readonly #blobs: Blobs<MutationCtx>;
   readonly #ledger: Ledger<MutationCtx>;
-  readonly #lineage: Lineage;
 
   constructor(private readonly ctx: MutationCtx) {
     this.#fields = new Fields(ctx);
     this.#effects = new Effects(ctx);
-    this.#checkpoints = new Checkpoints(ctx);
-    this.#blobs = new Blobs(ctx);
     this.#ledger = new Ledger(ctx);
-    this.#lineage = new Lineage(ctx);
   }
 
   async apply(request: Request): Promise<Settlement> {
@@ -76,7 +64,7 @@ export class Commit {
       }
     }
     const [, replayPrior, logicalPrior, token] = await Promise.all([
-      new Replicas(this.ctx).progress(
+      this.#ledger.progress(
         request.identity,
         request.replicaId,
         request.commitSeq,
@@ -130,15 +118,14 @@ export class Commit {
         });
       }
       const targets = request.changes.map(({ table, rowId }) => ({ table, rowId }));
-      await new Witness(this.ctx).assert(
+      await this.#witness(
         new Set(request.merge.map((effect) => effect.actorId)),
         request.verification.witnesses,
         targets,
       );
-      await this.#fields.detach(request.changes);
-      const folds = new Map<string, { fieldId: Id<"fields">; epoch: number }>();
+      await this.#fields.detach(request.changes.filter((change) => change.op === "del"));
+      const folds = new Map<Id<"fields">, { fieldId: Id<"fields">; epoch: number }>();
       const ordinals = new Map<string, number>();
-      const created = new Map<string, Field>();
       for (const effect of request.merge) {
         const key = JSON.stringify([effect.table, effect.rowId, effect.field]);
         const ordinal = ordinals.get(key) ?? 0;
@@ -148,9 +135,9 @@ export class Commit {
           ordinal,
           request.settlement,
           targets,
-          created.get(key) ?? (await fields.get(key)) ?? null,
+          (await fields.get(key)) ?? null,
         );
-        created.set(key, written.field);
+        fields.set(key, Promise.resolve(written.field));
         if (written.fold)
           folds.set(written.field._id, { fieldId: written.field._id, epoch: written.field.epoch });
       }
@@ -177,7 +164,7 @@ export class Commit {
               hash,
             }))
           : [],
-      authoritative: request.changes.map(authoritativeChange),
+      authoritative: request.changes,
     };
     if (settlement.outcome === "rebase") return settlement;
     await this.#ledger.write(request, settlement, token);
@@ -185,8 +172,8 @@ export class Commit {
   }
 
   #bounds(request: Request): void {
-    if (request.changes.length > MAX_CHANGES) {
-      throw new Error(`Embedded commit accepts at most ${MAX_CHANGES} row changes.`);
+    if (request.changes.length > MAX_ROWS) {
+      throw new Error(`Embedded commit accepts at most ${MAX_ROWS} row changes.`);
     }
     if (request.kind !== "apply") return;
     if (request.files.length > MAX_FILES) {
@@ -194,6 +181,16 @@ export class Commit {
     }
     if (request.merge.length > MAX_SOURCE_EFFECTS)
       throw new Error("Embedded commit carries too many merge effects.");
+    const targets = new Set<string>();
+    for (const [ordinal, insert] of request.settlement.inserts.entries()) {
+      if (insert.ordinal !== ordinal) {
+        throw new Error("merge settlement insert ordinals must match their array positions.");
+      }
+      const target = JSON.stringify([insert.table, insert.id]);
+      if (targets.has(target))
+        throw new Error("merge settlement inserts must identify unique rows.");
+      targets.add(target);
+    }
     let bytes = 0;
     const ids = new Set<string>();
     const fields = new Set<string>();
@@ -259,6 +256,57 @@ export class Commit {
     });
   }
 
+  /**
+   * Refuse a commit whose witnesses no longer hold: a field advanced past what the replica read
+   * by an author other than the commit's own, or changed epoch, or appeared where the replica
+   * saw none.
+   */
+  async #witness(
+    authors: ReadonlySet<string>,
+    witnesses: Witnesses,
+    targets: readonly Target[],
+  ): Promise<void> {
+    if (witnesses.length > MAX_MERGE_WITNESSES) {
+      throw new Error(
+        `Embedded commit accepts at most ${MAX_MERGE_WITNESSES} merge witnesses; this mutation read ${witnesses.length} collaborative fields, so read fewer per mutation or split it.`,
+      );
+    }
+    const seen = new Set<string>();
+    let stale = false;
+    for (const witness of witnesses) {
+      const key = JSON.stringify([witness.table, witness.rowId, witness.field]);
+      if (seen.has(key)) throw new Error("Embedded commit carries a duplicate merge witness.");
+      seen.add(key);
+      const current = await this.#fields.read(witness);
+      const active = current && !current.detached ? current : null;
+      const holds = active
+        ? active.epoch === witness.epoch && (await this.#holds(active, witness.cursor, authors))
+        : witness.genesis;
+      stale ||= !holds;
+    }
+    if (stale) {
+      throw new ConvexError({
+        code: "EMBEDDED_REBASE",
+        message: "An authoritative merge dependency advanced after the local mutation ran.",
+        targets: targets.map(({ table, rowId }) => ({ table, rowId })),
+      });
+    }
+  }
+
+  async #holds(
+    field: Field,
+    cursor: string | undefined,
+    authors: ReadonlySet<string>,
+  ): Promise<boolean> {
+    const floor = cursor === undefined ? undefined : Effects.decode(cursor);
+    if (cursor !== undefined && floor === undefined) {
+      throw new Error("merge cursor is not a commit timestamp.");
+    }
+    const tail = await this.#effects.tail(field, floor, MAX_WITNESS_TAIL + 1);
+    if (tail.length > MAX_WITNESS_TAIL) return false;
+    return tail.every((effect) => effect.actorId === SEED_ACTOR || authors.has(effect.actorId));
+  }
+
   async #write(
     effect: MergeEffect,
     ordinal: number,
@@ -291,16 +339,12 @@ export class Commit {
     }
     const field =
       found ??
-      (await this.#fields.create(
-        effect,
-        effect.kind,
-        (await this.#lineage.read(effect))?.epoch ?? 0,
-      ));
+      (await this.#fields.create(effect, effect.kind, (await this.#fields.epoch(effect)) ?? 0));
     // The lineage, the prior effect, and the placement are independent reads of one field. A
     // replayed effect is settled from `prior` alone: its placement against a clock that already
     // holds it is not consulted, so that outcome is held, not thrown.
     const [, prior, placement] = await Promise.all([
-      this.#lineage.ensure(effect, field.epoch, settlement),
+      this.#fields.lineage(effect, field.epoch, settlement),
       this.#effects.read(field, effect.effectId),
       this.#place(field, effect, targets).then(
         (groups) => ({ groups }),
@@ -308,19 +352,13 @@ export class Commit {
       ),
     ]);
     if (prior) {
-      if (
-        prior.state !== "applied" ||
-        prior.appendCursor === undefined ||
-        prior.rowId !== effect.rowId ||
-        !Effects.same(prior, effect)
-      ) {
+      if (!Effects.same(prior, effect)) {
         throw new Error("merge effect ID was reused with different causal bytes.");
       }
       return { fold: false, field };
     }
     if (!("groups" in placement)) throw placement.error;
-    await this.#effects.write(field, effect, ordinal);
-    await new Clock(this.ctx, field).append(effect.effectId, placement.groups);
+    await this.#effects.write(field, effect, ordinal, placement.groups);
     return {
       fold: placement.groups.some((group) => group.height % FOLD_EVERY_HEIGHT === 0n),
       field,
@@ -328,31 +366,38 @@ export class Commit {
   }
 
   /**
-   * Place an effect's groups on the field's clock.
-   *
-   * A structural update — one the application authorized by digest — is proven by its context
-   * alone: the frames decode canonically, name the declared actor and epoch, and stand on groups
-   * this field applied, read one row each. The engine is not consulted and no history is read;
-   * whether the operations themselves apply is the merge's deterministic refusal on every replica,
-   * the deployment's fold included. An intent-derived group is re-derived against the field's
-   * state, which is the one path that still imports the causal base.
+   * Place an effect's groups on the field's clock. An intent-derived group is re-derived against
+   * the field's folded state. A structural update — one the application authorized by digest — is
+   * proven by its context alone, one clock row per leaf, and reads no history: whether its
+   * operations apply is the merge's deterministic refusal on every replica, the fold included.
    */
   async #place(
     field: Field,
     effect: MergeEffect,
     targets: readonly Target[],
   ): Promise<Array<{ groupId: string; height: bigint }>> {
+    const mismatch = new Error(
+      "merge causal bytes do not match the application-authorized intent.",
+    );
     if (effect.intent.op !== "merge") {
-      await this.#verify(field, effect, targets);
-      const placed = this.engine.placed();
+      const initialize = effect.intent.op === "initialize";
+      const folded = await this.#fields.fold(field);
+      if (initialize && (folded.checkpoint !== undefined || folded.tail !== 0)) {
+        throw new Error("merge initialization requires an empty causal base.");
+      }
+      const verdict = await folded.engine.verify(
+        { kind: effect.kind, actorId: effect.actorId, intent: effect.intent },
+        effect.payload,
+      );
+      if (verdict === "refused") throw mismatch;
+      if (verdict === "deferred") throw this.#deferred(targets);
+      const placed = folded.engine.placed();
       if (placed === undefined) {
         throw new Error("merge intent-derived group was admitted without a placement.");
       }
       return [placed];
     }
-    if (effect.intent.updateHash !== effect.hash) {
-      throw new Error("merge causal bytes do not match the application-authorized intent.");
-    }
+    if (effect.intent.updateHash !== effect.hash) throw mismatch;
     if (effect.actorId === SEED_ACTOR) {
       throw new Error("merge structural update cannot be authored by the seed actor.");
     }
@@ -360,72 +405,15 @@ export class Commit {
     try {
       frames = Update.frames(Update.decode(new Uint8Array(effect.payload)));
     } catch {
-      throw new Error("merge causal bytes do not match the application-authorized intent.");
+      throw mismatch;
     }
     if (frames.length === 0 || frames.some((frame) => frame.group.actorId !== effect.actorId)) {
-      throw new Error("merge causal bytes do not match the application-authorized intent.");
+      throw mismatch;
     }
-    const placement = await new Clock(this.ctx, field).place(frames);
-    if (placement.kind === "deferred") throw this.#deferred(targets);
-    if (placement.kind === "refused") {
-      throw new Error(`merge causal bytes do not stand on this field: ${placement.reason}.`);
-    }
-    return placement.frames.map(({ groupId, height }) => ({ groupId, height }));
-  }
-
-  /** Re-derive an intent's group against the field's state and admit it, or refuse the push. */
-  async #verify(field: Field, effect: MergeEffect, targets: readonly Target[]): Promise<void> {
-    const sources: ArrayBuffer[] = [];
-    const initialize = effect.intent.op === "initialize";
-    const checkpoint = await this.#checkpoints.read(field);
-    const [chunks, effects] = await Promise.all([
-      checkpoint?.blobId ? this.#blobs.chunks(checkpoint.blobId, MAX_SOURCE_CHECKPOINT_CHUNKS) : [],
-      this.#effects.tail(field, checkpoint?.throughCursor, MAX_SOURCE_EFFECTS + 1),
-    ]);
-    if (chunks === undefined)
-      throw new Error("merge verification checkpoint exceeds its bounded source.");
-    if (chunks.length > 0) sources.push(Blobs.join(chunks));
-    const checkpointBytes = sources.reduce((total, source) => total + source.byteLength, 0);
-    if (effects.length > MAX_SOURCE_EFFECTS) {
-      throw new Error("merge verification history exceeds its bounded source.");
-    }
-    if (initialize && (checkpoint !== undefined || effects.length !== 0)) {
-      throw new Error("merge initialization requires an empty causal base.");
-    }
-    sources.push(...effects.map((entry) => entry.bytes));
-    const bytes = sources.reduce(
-      (total, source) => total + source.byteLength,
-      effect.payload.byteLength,
-    );
-    if (bytes > MAX_SOURCE_BYTES) {
-      throw new Error("merge verification bytes exceed the bounded source.");
-    }
-    const engine = this.engine;
-    engine.reset();
-    sources.forEach((source, index) =>
-      index === 0 && checkpointBytes > 0
-        ? engine.importCheckpoint(source, this.#checkpoints.clock(checkpoint))
-        : engine.import(source),
-    );
-    const intent = new TextEncoder().encode(
-      JSON.stringify({ kind: effect.kind, actorId: effect.actorId, intent: effect.intent }),
-    );
-    switch (await engine.verify(intent.buffer, effect.payload)) {
-      case "admitted":
-        return;
-      case "refused":
-        throw new Error("merge causal bytes do not match the application-authorized intent.");
-      case "deferred":
-        throw this.#deferred(targets);
-    }
-  }
-
-  /**
-   * The engine one push runs against: one instance, reset before each field's causal base, so
-   * a push touching many fields does not pay to stand a new engine up for each.
-   */
-  private get engine(): FieldEngine {
-    return (this.#engine ??= new FieldEngine());
+    const placement = await this.#effects.place(field, frames);
+    if (Array.isArray(placement)) return placement;
+    if ("deferred" in placement) throw this.#deferred(targets);
+    throw new Error(`merge causal bytes do not stand on this field: ${placement.refused}.`);
   }
 
   #deferred(targets: readonly Target[]): ConvexError<Value> {
@@ -448,8 +436,6 @@ export class Commit {
         throw new Error("File changes must contain at most one delta per storage ID.");
       }
       seen.add(file.storageId);
-    }
-    for (const file of files) {
       const current = await this.ctx.db
         .query("files")
         .withIndex("by_storageid", (q) => q.eq("storageId", file.storageId))

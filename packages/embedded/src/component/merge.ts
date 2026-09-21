@@ -9,12 +9,6 @@ import { mutation, query } from "./server";
 
 const MAX_REMOVE = 1_024;
 
-const mergeWhereValidator = v.union(
-  v.object({ table: v.string(), rowId: v.string() }),
-  v.object({ table: v.string() }),
-  v.object({ detached: v.boolean() }),
-);
-
 export const get = query({
   args: { table: v.string(), rowId: v.string(), field: v.string() },
   returns: v.union(mergeValueValidator, v.null()),
@@ -26,7 +20,15 @@ export const get = query({
 });
 
 export const list = query({
-  args: { where: v.optional(mergeWhereValidator), paginationOpts: paginationOptsValidator },
+  args: {
+    where: v.optional(
+      v.union(
+        v.object({ table: v.string(), rowId: v.optional(v.string()) }),
+        v.object({ detached: v.boolean() }),
+      ),
+    ),
+    paginationOpts: paginationOptsValidator,
+  },
   returns: v.object({
     page: v.array(mergeValueValidator),
     isDone: v.boolean(),
@@ -40,11 +42,11 @@ export const list = query({
         ? table
         : "detached" in where
           ? table.withIndex("by_detached_and_updatedat", (q) => q.eq("detached", where.detached))
-          : "rowId" in where
-            ? table.withIndex("by_table_and_rowid_and_field", (q) =>
-                q.eq("table", where.table).eq("rowId", where.rowId),
-              )
-            : table.withIndex("by_table_and_key", (q) => q.eq("table", where.table));
+          : table.withIndex("by_table_and_rowid_and_field", (q) =>
+              where.rowId === undefined
+                ? q.eq("table", where.table)
+                : q.eq("table", where.table).eq("rowId", where.rowId),
+            );
     const fields = new Fields(ctx);
     const rows = await stream.paginate(args.paginationOpts);
     return {

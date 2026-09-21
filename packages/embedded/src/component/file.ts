@@ -1,15 +1,17 @@
+import { paginationOptsValidator } from "convex/server";
 import { v } from "convex/values";
 import { paginator } from "convex-helpers/server/pagination";
 
-import { componentPaginationOptsValidator, pageOptions } from "./pagination";
 import schema from "./schema";
 import { mutation, query } from "./server";
+
+const MAX_PAGE = 1_024;
 
 export const read = query({
   args: {
     state: v.optional(v.union(v.literal("referenced"), v.literal("unreferenced"))),
     updatedBefore: v.optional(v.number()),
-    paginationOpts: componentPaginationOptsValidator,
+    paginationOpts: paginationOptsValidator,
   },
   returns: v.object({
     page: v.array(
@@ -24,7 +26,11 @@ export const read = query({
     continueCursor: v.string(),
   }),
   handler: async (ctx, args) => {
-    const limit = clamp(args.paginationOpts.numItems);
+    const { paginationOpts } = args;
+    if (!Number.isSafeInteger(paginationOpts.numItems) || paginationOpts.numItems < 1) {
+      throw new Error("paginationOpts.numItems must be a positive integer.");
+    }
+    const numItems = Math.min(paginationOpts.numItems, MAX_PAGE);
     const rows = await paginator(ctx.db, schema)
       .query("files")
       .withIndex("by_storageid")
@@ -34,7 +40,12 @@ export const read = query({
             (args.state === "referenced" ? file.references > 0 : file.references === 0)) &&
           (args.updatedBefore === undefined || file.updatedAt < args.updatedBefore),
       )
-      .paginate(pageOptions(args.paginationOpts, limit));
+      // The row cap defaults to the page, so a filtered read cannot scan past it.
+      .paginate({
+        ...paginationOpts,
+        numItems,
+        maximumRowsRead: paginationOpts.maximumRowsRead ?? numItems + 1,
+      });
     return {
       isDone: rows.isDone,
       continueCursor: rows.continueCursor,
@@ -50,12 +61,14 @@ export const read = query({
 
 export const remove = mutation({
   args: { storageId: v.string(), expectedVersion: v.number() },
-  returns: v.union(
-    v.object({ deletion: v.literal("deleted") }),
-    v.object({ deletion: v.literal("missing") }),
-    v.object({ deletion: v.literal("referenced") }),
-    v.object({ deletion: v.literal("changed") }),
-  ),
+  returns: v.object({
+    deletion: v.union(
+      v.literal("deleted"),
+      v.literal("missing"),
+      v.literal("referenced"),
+      v.literal("changed"),
+    ),
+  }),
   handler: async (ctx, args) => {
     const file = await ctx.db
       .query("files")
@@ -68,10 +81,3 @@ export const remove = mutation({
     return { deletion: "deleted" as const };
   },
 });
-
-function clamp(value: number): number {
-  if (!Number.isSafeInteger(value) || value < 1) {
-    throw new Error("paginationOpts.numItems must be a positive integer.");
-  }
-  return Math.min(value, 1_024);
-}

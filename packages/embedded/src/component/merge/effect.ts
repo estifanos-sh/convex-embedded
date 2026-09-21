@@ -1,13 +1,14 @@
 import type { Infer } from "convex/values";
 
+import type { Frame } from "../../merge/frame";
 import type { mergeEffectValidator } from "../model";
 import type { Doc, Id, MutationCtx, QueryCtx } from "../server";
 import { read as readTime } from "../time";
-import { Cursor } from "./cursor";
 
 type Field = Doc<"fields">;
 type Effect = Doc<"effects">;
 type MergeEffect = Infer<typeof mergeEffectValidator>;
+type Placed = { groupId: string; height: bigint };
 
 /**
  * The newest applied effects carried on the pull result. Every subscriber's re-execution reads
@@ -23,20 +24,28 @@ const RECENT_TAIL_BYTES = 16 * 1024;
  */
 const RECENT_TAIL_ACTIVE_MS = 30_000;
 
-export type RecentTail = {
-  after: string | null;
-  effects: Array<{ effectId: string; cursor: string; bytes: ArrayBuffer; hash: string }>;
-};
-
-/** A field's causal log: one row per applied effect, ordered by the commit that appended it. */
+/**
+ * A field's causal log — one row per applied effect, ordered by the commit that appended it — and
+ * the clock over the groups those effects applied, one `groups` row per group, written once. A
+ * frame's context is proven by reading exactly the rows its leaves name, so pushes appending
+ * concurrently to one field touch disjoint rows; a leaf the field has not applied is early, not
+ * wrong, and the frame is deferred rather than refused.
+ */
 export class Effects<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
 
-  /** The cursor of an applied effect; the log holds nothing else past a page's start. */
+  /** A cursor on the wire is the commit timestamp as a fixed-width decimal, so strings order as the timestamps do. */
+  static encode(this: void, cursor: bigint): string {
+    return cursor.toString().padStart(20, "0");
+  }
+
+  static decode(this: void, cursor: string): bigint | undefined {
+    return /^[0-9]{20}$/.test(cursor) ? BigInt(cursor) : undefined;
+  }
+
+  /** The cursor of an applied effect: a read never sees the placeholder the appending write holds. */
   static cursor(this: void, effect: Effect): bigint {
-    // A read never sees the placeholder: it resolves when the appending mutation commits, and a
-    // read runs in another transaction.
-    if (effect.state !== "applied" || typeof effect.appendCursor !== "bigint") {
+    if (typeof effect.appendCursor !== "bigint") {
       throw new Error("merge causal log contains an uncommitted effect.");
     }
     return effect.appendCursor;
@@ -45,7 +54,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
   static wire(this: void, effect: Effect) {
     return {
       effectId: effect.effectId,
-      cursor: Cursor.encode(Effects.cursor(effect)),
+      cursor: Effects.encode(Effects.cursor(effect)),
       bytes: effect.bytes,
       hash: effect.hash,
     };
@@ -79,19 +88,14 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
    * carries the rest of the run too, so the cursor it continues from names a boundary every replica
    * agrees on.
    */
-  async page(
-    field: Field,
-    after: bigint | undefined,
-    limit: number,
-  ): Promise<{ effects: Effect[]; continueCursor: bigint | undefined }> {
-    const page = await this.#log(field, after)
-      .order("asc")
-      .take(limit + 1);
-    if (page.length <= limit) return { effects: page, continueCursor: undefined };
+  async page(field: Field, after: bigint | undefined, limit: number) {
+    const page = await this.#log(field, after).take(limit + 1);
     const effects = page.slice(0, limit);
     const last = effects.at(-1);
     const next = page[limit];
-    if (last === undefined || next === undefined) return { effects, continueCursor: undefined };
+    if (last === undefined || next === undefined) {
+      return { effects: effects.map(Effects.wire), continueCursor: null, isDone: true };
+    }
     const cursor = Effects.cursor(last);
     if (Effects.cursor(next) === cursor) {
       const rest = await this.ctx.db
@@ -101,36 +105,30 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
             .eq("fieldId", field._id)
             .eq("epoch", field.epoch)
             .eq("appendCursor", cursor)
-            .gt("ordinal", last.ordinal ?? 0),
+            .gt("ordinal", last.ordinal),
         )
-        .order("asc")
         .collect();
       effects.push(...rest);
     }
-    return { effects, continueCursor: cursor };
-  }
-
-  /** The cursor of the field's newest effect, or `undefined` for an empty log. */
-  async latest(field: Field): Promise<bigint | undefined> {
-    const latest = await this.#log(field, undefined).order("desc").first();
-    return latest === null ? undefined : Effects.cursor(latest);
+    return {
+      effects: effects.map(Effects.wire),
+      continueCursor: Effects.encode(cursor),
+      isDone: false,
+    };
   }
 
   /**
    * The field's latest cursor and, while the field is active, its newest effects — newest-first
    * from the index, oldest-first on the wire. One more than the window is read so `after` names the
    * cursor the window follows; a window that reaches the first effect follows nothing.
-   *
-   * One read serves both the field's cursor and its window: the newest effect heads the page, and
-   * a quiet field's page costs the same as its head alone.
    */
-  async recent(field: Field): Promise<{ latestCursor?: string; recent?: RecentTail }> {
+  async recent(field: Field) {
     const newest = await this.#log(field, undefined)
       .order("desc")
       .take(RECENT_TAIL_EFFECTS + 1);
     const latest = newest[0];
     if (latest === undefined) return {};
-    const latestCursor = Cursor.encode(Effects.cursor(latest));
+    const latestCursor = Effects.encode(Effects.cursor(latest));
     if (readTime() - latest._creationTime > RECENT_TAIL_ACTIVE_MS) return { latestCursor };
     let window: Effect[] = [];
     let bytes = 0;
@@ -142,7 +140,7 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
         // would cut into that run starts after the whole run instead.
         const boundary = Effects.cursor(effect);
         window = window.filter((held) => Effects.cursor(held) !== boundary);
-        after = Cursor.encode(boundary);
+        after = Effects.encode(boundary);
         break;
       }
       bytes += effect.bytes.byteLength;
@@ -152,14 +150,28 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
     return { latestCursor, recent: { after, effects: window.map(Effects.wire) } };
   }
 
-  /** Append an applied effect at this commit's cursor, `ordinal` among the commit's effects. */
-  write(
+  /** Whether an applied row is the replayed effect: same digest over the bytes, author, row, and intent. */
+  static same(this: void, row: Effect, effect: MergeEffect): boolean {
+    return (
+      row.hash === effect.hash &&
+      row.actorId === effect.actorId &&
+      row.rowId === effect.rowId &&
+      JSON.stringify(row.intent) === JSON.stringify(effect.intent)
+    );
+  }
+
+  /**
+   * Append an applied effect at this commit's cursor, `ordinal` among the commit's effects, and
+   * record the groups it applied at the heights they were placed at.
+   */
+  async write(
     this: Effects<MutationCtx>,
     field: Field,
     effect: MergeEffect,
     ordinal: number,
+    groups: readonly Placed[],
   ): Promise<Id<"effects">> {
-    return this.ctx.db.insert("effects", {
+    const id = await this.ctx.db.insert("effects", {
       effectId: effect.effectId,
       table: effect.table,
       rowId: effect.rowId,
@@ -170,28 +182,76 @@ export class Effects<Ctx extends QueryCtx = QueryCtx> {
       bytes: effect.payload,
       hash: effect.hash,
       createdAt: readTime(),
-      state: "applied",
       fieldId: field._id,
       epoch: field.epoch,
       appendCursor: this.ctx.db.vars.commitTs,
       ordinal,
     });
+    await this.append(field, effect.effectId, groups);
+    return id;
   }
 
-  /** Whether an applied row carries the same causal bytes and intent as a replayed effect. */
-  static same(this: void, row: Effect, effect: MergeEffect): boolean {
-    const left = new Uint8Array(row.bytes);
-    const right = new Uint8Array(effect.payload);
-    return (
-      row.hash === effect.hash &&
-      row.actorId === effect.actorId &&
-      row.table === effect.table &&
-      row.field === effect.field &&
-      row.kind === effect.kind &&
-      JSON.stringify(row.intent) === JSON.stringify(effect.intent) &&
-      left.length === right.length &&
-      left.every((byte, index) => byte === right[index])
-    );
+  async append(
+    this: Effects<MutationCtx>,
+    field: Field,
+    effectId: string,
+    groups: readonly Placed[],
+  ): Promise<void> {
+    for (const { groupId, height } of groups) {
+      await this.ctx.db.insert("groups", {
+        fieldId: field._id,
+        epoch: field.epoch,
+        groupId,
+        effectId,
+        height,
+      });
+    }
+  }
+
+  #group(field: Field, groupId: string) {
+    return this.ctx.db
+      .query("groups")
+      .withIndex("by_fieldid_and_epoch_and_groupid", (q) =>
+        q.eq("fieldId", field._id).eq("epoch", field.epoch).eq("groupId", groupId),
+      )
+      .unique();
+  }
+
+  /**
+   * Place an update's frames on the field's clock by the rows their leaves name; frames later in
+   * the update may stand on frames earlier in it. `deferred` when a leaf names a group the field
+   * has not applied; `refused` says why the update cannot stand on this field.
+   */
+  async place(
+    field: Field,
+    frames: readonly Frame[],
+  ): Promise<Placed[] | { deferred: true } | { refused: string }> {
+    const epoch = BigInt(field.epoch);
+    const heights = new Map<string, bigint>();
+    const placed: Placed[] = [];
+    for (const frame of frames) {
+      if (frame.group.epoch !== epoch.toString()) {
+        return { refused: "group epoch differs from the field's" };
+      }
+      const groupId = frame.group.id;
+      if (heights.has(groupId)) return { refused: "group identity repeats" };
+      const leafIds = frame.context.groupIds.filter((id) => !heights.has(id));
+      const [spent, ...leaves] = await Promise.all([
+        this.#group(field, groupId),
+        ...leafIds.map((id) => this.#group(field, id)),
+      ]);
+      if (spent !== null) return { refused: "group identity already spent" };
+      for (const [index, id] of leafIds.entries()) {
+        const leaf = leaves[index];
+        if (leaf === null || leaf === undefined) return { deferred: true };
+        heights.set(id, leaf.height);
+      }
+      const context = frame.context.resolve(epoch, frame.root, (id) => heights.get(id));
+      if (context === undefined) return { refused: "context does not resolve" };
+      heights.set(groupId, context.height);
+      placed.push({ groupId, height: context.height });
+    }
+    return placed;
   }
 
   /** Delete up to `limit` effects of one epoch; `isDone` once the epoch's log is empty. */

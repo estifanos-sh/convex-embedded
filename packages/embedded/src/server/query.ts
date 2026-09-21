@@ -20,7 +20,7 @@ import {
   type GenericId,
 } from "convex/values";
 
-import { pullChangeValidator, pullMergeValidator, resultRowValidator } from "../component/model";
+import { changeValidator, pullMergeValidator, resultRowValidator } from "../component/model";
 import { canonicalJson, hashDocument } from "../lib/hash";
 import { currentRuntime } from "../contract/wire";
 import { replayRuntimeValidator } from "./replay";
@@ -148,7 +148,7 @@ const transportResultValidator = v.union(
 
 export const liveResultValidator = v.object({
   members: v.array(v.object({ table: v.string(), rowId: v.string() })),
-  changes: v.array(pullChangeValidator),
+  changes: v.array(changeValidator),
   merge: v.array(pullMergeValidator),
   result: v.any(),
   resultRows: v.array(resultRowValidator),

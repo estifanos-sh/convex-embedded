@@ -246,7 +246,7 @@ describe("pagination shape", () => {
     const declared = PAGINATED.filter(
       (operation) => properties(operation.args)?.includes("paginationOpts") === true,
     );
-    expect(declared.length).toBeGreaterThanOrEqual(4);
+    expect(declared.length).toBeGreaterThanOrEqual(3);
     for (const operation of declared) {
       for (const page of continuations(operation)) {
         expect([operation.path, properties(page)?.slice().sort()]).toEqual([

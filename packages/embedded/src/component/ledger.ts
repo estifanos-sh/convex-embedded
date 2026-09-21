@@ -8,25 +8,38 @@ type Settlement = Infer<typeof settlementValidator>;
 type Mutation = Doc<"mutations">;
 type Replay = Doc<"replays">;
 
-export const MAX_SETTLEMENT_PRUNE = 64;
+const MAX_SETTLEMENT_PRUNE = 64;
 const REPLAY_SWEEP_SLICE = 8;
 /** How long a request's ledger row outlives it; a retry of the request after this is a new push. */
 const REPLAY_TTL_MS = 60_000;
 
+/** A replica's delivery identity: a nonzero lowercase 32-hex string. */
+export class ReplicaId {
+  static decode(this: void, input: string): string | undefined {
+    return /^[0-9a-f]{32}$/.test(input) && input !== "00000000000000000000000000000000"
+      ? input
+      : undefined;
+  }
+}
+
 /**
- * The settled mutations of every replica and the requests they arrived on. A settled mutation is
- * held until its replica reports it consumed; a request's row is held for its replay window.
+ * The settled mutations of every replica a server identity has pushed from, how far each replica
+ * has seen and consumed, and the requests the pushes arrived on. A settled mutation is held until
+ * its replica reports it consumed; a request's row is held for its replay window.
  */
 export class Ledger<Ctx extends QueryCtx = QueryCtx> {
   constructor(private readonly ctx: Ctx) {}
 
-  /** Whether a settled mutation's replica has consumed it. */
-  static reclaimable(
-    this: void,
-    mutation: { commitSeq: bigint; replicaId: string },
-    replica: { consumedSeq: bigint; replicaId: string } | null | undefined,
-  ): boolean {
-    return replica?.replicaId === mutation.replicaId && mutation.commitSeq <= replica.consumedSeq;
+  replica(identity: string | undefined, replicaId: string): Promise<Doc<"replicas"> | null> {
+    if (ReplicaId.decode(replicaId) === undefined) {
+      throw new Error("Replica ID must be a nonzero lowercase 32-hex value.");
+    }
+    return this.ctx.db
+      .query("replicas")
+      .withIndex("by_identity_and_replicaid", (q) =>
+        q.eq("identity", identity).eq("replicaId", replicaId),
+      )
+      .unique();
   }
 
   replay(identity: string | undefined, replayId: string): Promise<Mutation | null> {
@@ -90,29 +103,53 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
     });
   }
 
-  /** Delete up to `limit` of the replica's consumed settlements; the count deleted. */
-  async prune(
+  /**
+   * Advance a replica's progress and reclaim what it has consumed. Progress alone (no `seenSeq`)
+   * can only move a replica that already exists, and it cannot consume past what that replica
+   * has seen.
+   */
+  async progress(
     this: Ledger<MutationCtx>,
-    replica: Doc<"replicas">,
-    limit: number = MAX_SETTLEMENT_PRUNE,
-  ): Promise<number> {
-    const candidates = await this.ctx.db
+    identity: string | undefined,
+    replicaId: string,
+    seenSeq: bigint | undefined,
+    consumedSeq: bigint,
+  ): Promise<void> {
+    if (consumedSeq < 0n || (seenSeq !== undefined && seenSeq < 0n)) {
+      throw new Error("Replica progress sequences must be non-negative.");
+    }
+    if (seenSeq !== undefined && consumedSeq >= seenSeq) {
+      throw new Error("Replica consumed sequence cannot include the current mutation.");
+    }
+    const replica = await this.replica(identity, replicaId);
+    if (replica === null && seenSeq === undefined) return;
+    const nextSeen = max(replica?.seenSeq, seenSeq ?? 0n);
+    const nextConsumed = max(replica?.consumedSeq, consumedSeq < nextSeen ? consumedSeq : nextSeen);
+    if (nextSeen - nextConsumed > BigInt(MAX_SETTLEMENT_PRUNE)) {
+      throw new Error("Replica progress exceeds the supported in-flight window.");
+    }
+    if (replica === null) {
+      await this.ctx.db.insert("replicas", {
+        ...(identity === undefined ? {} : { identity }),
+        replicaId,
+        seenSeq: nextSeen,
+        consumedSeq: nextConsumed,
+      });
+    } else if (replica.seenSeq !== nextSeen || replica.consumedSeq !== nextConsumed) {
+      await this.ctx.db.patch("replicas", replica._id, {
+        seenSeq: nextSeen,
+        consumedSeq: nextConsumed,
+      });
+    }
+    if (nextConsumed <= (replica?.consumedSeq ?? 0n)) return;
+    // Reclaim what the replica has consumed, up to one in-flight window of settlements.
+    const consumed = await this.ctx.db
       .query("mutations")
       .withIndex("by_identity_and_replica_and_commitseq", (q) =>
-        q
-          .eq("identity", replica.identity)
-          .eq("replicaId", replica.replicaId)
-          .lte("commitSeq", replica.consumedSeq),
+        q.eq("identity", identity).eq("replicaId", replicaId).lte("commitSeq", nextConsumed),
       )
-      .take(limit);
-    let deleted = 0;
-    for (const candidate of candidates) {
-      if (Ledger.reclaimable(candidate, replica)) {
-        await this.ctx.db.delete("mutations", candidate._id);
-        deleted += 1;
-      }
-    }
-    return deleted;
+      .take(MAX_SETTLEMENT_PRUNE);
+    for (const mutation of consumed) await this.ctx.db.delete("mutations", mutation._id);
   }
 
   /** Retire request rows past their window. Off the push path: a sweep reads the whole expired range. */
@@ -124,3 +161,6 @@ export class Ledger<Ctx extends QueryCtx = QueryCtx> {
     for (const replay of expired) await this.ctx.db.delete("replays", replay._id);
   }
 }
+
+const max = (left: bigint | undefined, right: bigint): bigint =>
+  left === undefined || right > left ? right : left;

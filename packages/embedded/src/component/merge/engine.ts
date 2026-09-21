@@ -1,10 +1,11 @@
+import { WIRE_CHECKPOINT_MAX_BYTES } from "../../contract/generated";
 import { record } from "../../lib/record";
 import { hex, compareBytes, unhex } from "../../merge/identity.js";
 
 /**
- * A field is its frames and the order they arrived in. Nothing is cached across a `reset`, and
- * nothing materialized is stored: the value is derived from the groups every time, so a component
- * that received the same groups in a different order still reads the same field.
+ * A field is its frames and the order they arrived in. Nothing materialized is stored: the value
+ * is derived from the groups every time, so a component that received the same groups in a
+ * different order still reads the same field.
  */
 
 import { Checkpoint, Update } from "../../merge/checkpoint.js";
@@ -25,14 +26,6 @@ export { Update } from "../../merge/checkpoint.js";
 export { ClockSnapshot } from "../../merge/snapshot.js";
 
 export type MergeKind = "text" | "count" | "doc" | "set";
-const MERGE_KINDS: readonly MergeKind[] = ["text", "count", "doc", "set"];
-
-export const MergeKind = {
-  /** The merge kind a value names, or `undefined`. */
-  decode(value: unknown): MergeKind | undefined {
-    return MERGE_KINDS.find((kind) => kind === value);
-  },
-};
 
 /**
  * The reserved actor for the deterministic seed group.
@@ -47,7 +40,6 @@ const MAX_I64 = 9_223_372_036_854_775_807n;
 const MIN_I64 = -9_223_372_036_854_775_808n;
 
 const encoder = new TextEncoder();
-const decoder = new TextDecoder();
 
 const sameBytes = (left: Uint8Array, right: Uint8Array): boolean =>
   left.length === right.length && left.every((byte, index) => byte === right[index]);
@@ -219,6 +211,8 @@ const saturate = (value: number): bigint => {
 };
 
 type Intent = Record<string, unknown> & { readonly op?: unknown };
+/** What a push asks the field to admit: the intent an actor declared for a group of `kind`. */
+export type Request = { kind: MergeKind; actorId: string; intent: Intent };
 
 /**
  * A text splice as the causal edit it has to become.
@@ -287,19 +281,6 @@ export class FieldEngine {
   #clock = new Clock(0n);
   #placed: { groupId: string; height: bigint } | undefined;
 
-  /** The field's causal clock over every group it holds. */
-  get clock(): Clock {
-    return this.#clock;
-  }
-
-  reset(): void {
-    this.#frames = [];
-    this.#groups = [];
-    this.#delivery = new Map();
-    this.#clock = new Clock(0n);
-    this.#placed = undefined;
-  }
-
   import(bytes: ArrayBuffer): void {
     const source = new Uint8Array(bytes);
     if (source.length === 0) throw new Error("merge verification base is empty.");
@@ -366,10 +347,10 @@ export class FieldEngine {
     });
   }
 
-  /** Every group this field holds, as one self-describing byte string. */
-  snapshot(max: number): Uint8Array<ArrayBuffer> | null {
+  /** Every group this field holds, as one self-describing byte string; `null` when empty or past the wire bound. */
+  snapshot(): Uint8Array<ArrayBuffer> | null {
     const bytes = this.#frames.reduce((total, frame) => total + frame.length + 4, 0);
-    if (bytes === 0 || bytes > max) return null;
+    if (bytes === 0 || bytes > WIRE_CHECKPOINT_MAX_BYTES) return null;
     const out = new Uint8Array(bytes);
     const view = new DataView(out.buffer);
     let at = 0;
@@ -381,15 +362,6 @@ export class FieldEngine {
     return out;
   }
 
-  /** The fold over every group this field holds, read as a field of `kind`. */
-  state(kind: MergeKind): State {
-    return new State({
-      epoch: this.#epoch(),
-      containers: [{ id: ROOT, kind: rootKind(kind) }],
-      groups: this.#groups,
-    });
-  }
-
   /**
    * Every active container's observation, not only the root's.
    *
@@ -397,7 +369,11 @@ export class FieldEngine {
    * the whole of it to resolve the references the root's own entries carry.
    */
   materialized(kind: MergeKind): Materialized {
-    return this.state(kind).materialize(this.#groups.map((group) => group.id));
+    return new State({
+      epoch: this.#epoch(),
+      containers: [{ id: ROOT, kind: rootKind(kind) }],
+      groups: this.#groups,
+    }).materialize(this.#groups.map((group) => group.id));
   }
 
   /**
@@ -434,12 +410,12 @@ export class FieldEngine {
    * an intent this component can replay, so it is admitted on its identity and its declared digest
    * instead.
    */
-  async verify(intent: ArrayBuffer, candidate: ArrayBuffer): Promise<Verdict> {
+  async verify(request: Request, candidate: ArrayBuffer): Promise<Verdict> {
     // An intent the derivation cannot author is an intent this group does not carry, so a refusal
     // raised while deriving is the answer rather than a fault: the caller asked whether these bytes
     // are the ones the application authorised, and they are not.
     try {
-      return (await this.#admissible(intent, candidate)) ? "admitted" : "refused";
+      return (await this.#admissible(request, candidate)) ? "admitted" : "refused";
     } catch (error) {
       if (error instanceof Refusal) return "refused";
       if (error instanceof DeferredContext) return "deferred";
@@ -447,20 +423,11 @@ export class FieldEngine {
     }
   }
 
-  async #admissible(intent: ArrayBuffer, candidate: ArrayBuffer): Promise<boolean> {
+  async #admissible(request: Request, candidate: ArrayBuffer): Promise<boolean> {
     const bytes = new Uint8Array(candidate);
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(decoder.decode(new Uint8Array(intent)));
-    } catch {
-      return false;
-    }
-    const request = record(parsed);
-    if (request === undefined) return false;
-    const kind = MergeKind.decode(request.kind);
-    const actor = typeof request.actorId === "string" ? Actor.decode(request.actorId) : undefined;
-    if (kind === undefined || actor === undefined) return false;
-    const declared: Intent = record(request.intent) ?? {};
+    const { kind, intent: declared } = request;
+    const actor = Actor.decode(request.actorId);
+    if (actor === undefined) return false;
 
     if (declared.op === "merge") {
       if (typeof declared["updateHash"] !== "string") return false;

@@ -9,7 +9,7 @@ import type {
   RegisteredMutation,
 } from "convex/server";
 
-import { ReplicaId } from "../component/replica";
+import { ReplicaId } from "../component/ledger";
 import { settlementValidator } from "../component/model";
 import { canonicalResult } from "../contract/result";
 import { currentRuntime } from "../contract/wire";

@@ -1,5 +1,7 @@
 import { type Infer, v } from "convex/values";
 
+import { mergeKindValidator } from "../component/model";
+
 /** Why a revision was taken. */
 export const revisionOriginValidator = v.union(
   v.literal("savepoint"),
@@ -27,13 +29,7 @@ export const revisionValidator = v.object({
   createdAt: v.number(),
   deleted: v.boolean(),
   value: v.optional(v.any()),
-  merge: v.array(
-    v.object({
-      field: v.string(),
-      kind: v.union(v.literal("text"), v.literal("count"), v.literal("doc"), v.literal("set")),
-      hash: v.string(),
-    }),
-  ),
+  merge: v.array(v.object({ field: v.string(), kind: mergeKindValidator, hash: v.string() })),
 });
 
 /** One page of revisions, as `rev.list` returns it. */

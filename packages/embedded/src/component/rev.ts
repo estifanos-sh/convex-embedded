@@ -7,71 +7,68 @@ import {
   revisionStatusValidator,
   revisionValidator,
 } from "../contract/revision";
-import { deleteResultValidator, mergeKindValidator } from "./model";
+import { deleteResultValidator, snapshotValidator } from "./model";
 import { Revisions } from "./revision";
 import { internalMutation, internalQuery, mutation, query } from "./server";
 
-const snapshot = v.object({
-  field: v.string(),
-  kind: mergeKindValidator,
-  bytes: v.bytes(),
-  hash: v.string(),
-});
+const at = { table: v.string(), rowId: v.string(), revId: v.string() };
+
 const row = {
   table: v.string(),
   rowId: v.string(),
   value: v.optional(v.any()),
   deleted: v.boolean(),
+  snapshots: v.optional(v.array(snapshotValidator)),
 };
-const retainedOrigin = v.union(
-  v.literal("conflict"),
-  v.literal("rejected"),
-  v.literal("displaced"),
-  v.literal("delete"),
-);
+const replay = v.object({ mutationId: v.string(), ordinal: v.number(), createdAt: v.number() });
 
+/**
+ * Retain a savepoint. One folded from the row's live fields dedups against an equal one; a
+ * savepoint that carries its snapshots or its replay identity is recorded as given.
+ */
 export const create = mutation({
-  args: row,
+  args: { ...row, replay: v.optional(replay) },
   returns: revisionValidator,
   handler: (ctx, args) =>
-    new Revisions(ctx).create({ ...args, origin: "savepoint", idempotent: true }),
+    new Revisions(ctx).create({
+      ...args,
+      origin: "savepoint",
+      idempotent: args.replay === undefined && args.snapshots === undefined,
+    }),
 });
-export const createReplay = mutation({
+
+/** Retain the row a mutation displaced, with why. */
+export const retain = mutation({
+  args: { ...row, origin: revisionOriginValidator },
+  returns: revisionValidator,
+  handler: (ctx, args) => new Revisions(ctx).create(args),
+});
+
+/** A replica's own record of a revision it took, snapshots included; never folded or deduped here. */
+export const record = internalMutation({
   args: {
     ...row,
-    replay: v.object({ mutationId: v.string(), ordinal: v.number(), createdAt: v.number() }),
-    snapshots: v.optional(v.array(snapshot)),
+    origin: v.optional(revisionOriginValidator),
+    replay: v.optional(replay),
+    snapshots: v.array(snapshotValidator),
   },
   returns: revisionValidator,
-  handler: (ctx, args) => new Revisions(ctx).create({ ...args, origin: "savepoint" }),
-});
-export const createLocal = internalMutation({
-  args: { ...row, snapshots: v.array(snapshot) },
-  returns: revisionValidator,
-  handler: (ctx, args) => new Revisions(ctx).create({ ...args, origin: "savepoint" }),
-});
-export const retain = mutation({
-  args: { ...row, origin: retainedOrigin, snapshots: v.optional(v.array(snapshot)) },
-  returns: revisionValidator,
-  handler: (ctx, args) => new Revisions(ctx).create(args),
-});
-export const retainLocal = internalMutation({
-  args: { ...row, origin: retainedOrigin, snapshots: v.array(snapshot) },
-  returns: revisionValidator,
-  handler: (ctx, args) => new Revisions(ctx).create(args),
+  handler: (ctx, args) =>
+    new Revisions(ctx).create({ ...args, origin: args.origin ?? "savepoint" }),
 });
 
 export const restoreRead = internalQuery({
-  args: { table: v.string(), rowId: v.string(), revId: v.string() },
-  returns: v.array(snapshot),
+  args: at,
+  returns: v.array(snapshotValidator),
   handler: (ctx, args) => new Revisions(ctx).snapshots(args.table, args.rowId, args.revId),
 });
 
 export const get = query({
-  args: { table: v.string(), rowId: v.string(), revId: v.string() },
+  args: at,
   returns: v.union(revisionValidator, v.null()),
   handler: (ctx, args) => new Revisions(ctx).get(args.table, args.rowId, args.revId),
 });
+
 export const list = query({
   args: {
     where: v.optional(
@@ -90,13 +87,13 @@ export const list = query({
 });
 
 export const restore = mutation({
-  args: { table: v.string(), rowId: v.string(), revId: v.string() },
+  args: at,
   returns: revisionValidator,
   handler: (ctx, args) => new Revisions(ctx).restore(args.table, args.rowId, args.revId),
 });
 
 export const remove = mutation({
-  args: { table: v.string(), rowId: v.string(), revId: v.string(), numItems: v.number() },
+  args: { ...at, numItems: v.number() },
   returns: deleteResultValidator,
   handler: (ctx, args) =>
     new Revisions(ctx).remove(args.table, args.rowId, args.revId, args.numItems),

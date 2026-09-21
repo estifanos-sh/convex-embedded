@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 
-import { Actor, FieldEngine } from "../../src/component/merge/engine";
+import { Actor, FieldEngine, type Request } from "../../src/component/merge/engine";
 import { Clock } from "../../src/merge/clock";
 import { Frame } from "../../src/merge/frame";
 import { ClockTrie, type ClockEntry } from "../../src/merge/trie";
@@ -83,8 +83,8 @@ const scalarId = (
 const request = (
   kind: "text" | "count" | "set" | "doc",
   actorId: string,
-  intent: unknown,
-): ArrayBuffer => encoder.encode(JSON.stringify({ kind, actorId, intent })).buffer as ArrayBuffer;
+  intent: Record<string, unknown>,
+): Request => ({ kind, actorId, intent });
 
 const buffer = (bytes: Uint8Array): ArrayBuffer =>
   bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
@@ -160,15 +160,6 @@ describe("native merge verification", () => {
         buffer(candidate.slice(0, 40)),
       ),
     ).toBe("refused");
-  });
-
-  test("refuses a request carrying the removed peerId field", async () => {
-    const engine = new FieldEngine();
-    const candidate = await frame(unhex(ACTOR), 0n, [textInsert(null, "hi")]);
-    const legacy = encoder.encode(
-      JSON.stringify({ kind: "text", peerId: ACTOR, intent: splice(0, 0, "hi") }),
-    ).buffer as ArrayBuffer;
-    expect(await engine.verify(legacy, buffer(candidate))).toBe("refused");
   });
 
   test("resolves a splice index against the causal base the field already holds", async () => {
@@ -359,7 +350,7 @@ describe("native merge verification", () => {
     expect(
       await engine.verify(request("doc", ACTOR, { op: "merge", updateHash }), buffer(candidate)),
     ).toBe("refused");
-    expect(engine.snapshot(1024)).toBeNull();
+    expect(engine.snapshot()).toBeNull();
   });
 
   test("refuses a forged structural container collision without changing the field", async () => {
@@ -377,7 +368,7 @@ describe("native merge verification", () => {
     expect(
       await engine.verify(request("doc", ACTOR, { op: "merge", updateHash }), buffer(forged)),
     ).toBe("refused");
-    expect(engine.snapshot(1024)).toBeNull();
+    expect(engine.snapshot()).toBeNull();
 
     const replay = checkpoint(first, first);
     const replayHash = await bytesHash(buffer(replay));
@@ -387,7 +378,7 @@ describe("native merge verification", () => {
         buffer(replay),
       ),
     ).toBe("admitted");
-    expect(engine.snapshot(1024)).toBeNull();
+    expect(engine.snapshot()).toBeNull();
   });
 
   test("refuses an intent the field's kind cannot author, rather than raising", async () => {
@@ -407,9 +398,6 @@ describe("native merge verification", () => {
       ),
     ).toBe("refused");
     expect(await engine.verify(request("text", ACTOR, splice(0, 0, "")), buffer(candidate))).toBe(
-      "refused",
-    );
-    expect(await engine.verify(encoder.encode("{").buffer as ArrayBuffer, buffer(candidate))).toBe(
       "refused",
     );
   });
@@ -576,7 +564,7 @@ describe("native merge checkpoints", () => {
     const engine = new FieldEngine();
     engine.import(buffer(await frame(actor, 0n, [textInsert(null, "hi")])));
     engine.import(buffer(await frame(actor, 1n, [textInsert(scalarId(actor, 0n, 0, 1), "!")])));
-    const snapshot = engine.snapshot(1024);
+    const snapshot = engine.snapshot();
     expect(snapshot).not.toBeNull();
 
     const reopened = new FieldEngine();
@@ -584,14 +572,14 @@ describe("native merge checkpoints", () => {
     expect(await reopened.materialize("text")).toBe("hi!");
     // A checkpoint of the reopened field is the same bytes: it is the groups it folds, not a
     // second encoding that could disagree with them.
-    expect(reopened.snapshot(1024)).toEqual(snapshot);
+    expect(reopened.snapshot()).toEqual(snapshot);
   });
 
-  test("declines a checkpoint that would not fit its budget, and an empty field's", async () => {
+  test("declines an empty field's checkpoint", async () => {
     const engine = new FieldEngine();
-    expect(engine.snapshot(1024)).toBeNull();
+    expect(engine.snapshot()).toBeNull();
     engine.import(buffer(await frame(actor, 0n, [textInsert(null, "hi")])));
-    expect(engine.snapshot(4)).toBeNull();
+    expect(engine.snapshot()).not.toBeNull();
   });
 
   test("refuses a checkpoint whose framing runs past its end", () => {
@@ -612,10 +600,10 @@ describe("native merge checkpoints", () => {
       1n,
     );
     engine.import(buffer(base));
-    const before = engine.snapshot(1024);
+    const before = engine.snapshot();
 
     expect(() => engine.import(buffer(checkpoint(next, foreign)))).toThrow(/epoch/);
-    expect(engine.snapshot(1024)).toEqual(before);
+    expect(engine.snapshot()).toEqual(before);
     expect(engine.materialize("count")).toBe(1);
   });
 
@@ -625,10 +613,10 @@ describe("native merge checkpoints", () => {
     const next = await frame(actor, 1n, [{ type: "countAdd", address: null, delta: 2n }]);
     const collision = await frame(actor, 1n, [{ type: "countAdd", address: null, delta: 4n }]);
     engine.import(buffer(base));
-    const before = engine.snapshot(1024);
+    const before = engine.snapshot();
 
     expect(() => engine.import(buffer(checkpoint(next, collision)))).toThrow(/different bytes/);
-    expect(engine.snapshot(1024)).toEqual(before);
+    expect(engine.snapshot()).toEqual(before);
     expect(engine.materialize("count")).toBe(1);
   });
 
@@ -638,7 +626,7 @@ describe("native merge checkpoints", () => {
 
     engine.import(buffer(checkpoint(group, group)));
     expect(engine.materialize("count")).toBe(4);
-    expect(engine.snapshot(1024)).toEqual(checkpoint(group));
+    expect(engine.snapshot()).toEqual(checkpoint(group));
   });
 });
 

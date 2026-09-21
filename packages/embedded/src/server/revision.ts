@@ -104,7 +104,7 @@ export class RevisionCapture {
         : undefined;
       this.nextOrdinal += 1;
       const snapshots = this.captured("create", requested);
-      const result = await this.invoked(replay ? this.component.rev.createReplay : ref, {
+      const result = await this.invoked(replay ? this.component.rev.create : ref, {
         ...revisionArgs(args, requested),
         ...(replay ? { replay } : {}),
         ...(snapshots === undefined ? {} : { snapshots }),
