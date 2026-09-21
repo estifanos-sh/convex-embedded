@@ -1,6 +1,7 @@
 import type { OptionalProperty, Validator } from "convex/values";
 
-import { validateValue } from "./validate";
+import { validatorJson } from "../schema/meta";
+import { validateJson } from "./validate";
 import type { RuntimeStorage, StoredDoc } from "../storage/types";
 
 export type LedgerDoc<Value extends object> = Readonly<
@@ -71,6 +72,6 @@ function decodeLedgerDoc<Value extends object>(
   request: LedgerRead<Value>,
 ): LedgerDoc<Value> {
   const { _creationTime, _id, ...value } = doc;
-  validateValue(value, request.validator, `ledger ${request.table}:${_id}`);
+  validateJson(value, validatorJson(request.validator), `ledger ${request.table}:${_id}`);
   return { ...value, _creationTime, _id } as LedgerDoc<Value>;
 }

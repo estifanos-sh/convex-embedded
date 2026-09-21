@@ -1,5 +1,5 @@
 import { record } from "../lib/record";
-import { readPointer } from "../lib/pointer";
+import { Pointer } from "../lib/pointer";
 const CARRIES_IDS = ["array", "id", "object", "record", "union"] as const;
 
 const TERMINAL = [
@@ -155,6 +155,6 @@ export function pointerPart(value: string): string {
 }
 
 function pointerRead(value: unknown, path: string): string | undefined {
-  const current = readPointer(value, path);
+  const current = Pointer.read(value, path);
   return typeof current === "string" ? current : undefined;
 }

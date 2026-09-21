@@ -2,12 +2,13 @@ import { Value, commitTsPlaceholder } from "../../src/runtime/value";
 import { convexToJson, jsonToConvex, v } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import { validateValue } from "../../src/runtime/validate";
+import { validatorJson } from "../../src/schema/meta";
+import { validateJson } from "../../src/runtime/validate";
 
 describe("pending commit timestamps", () => {
   test("uses Convex's single placeholder, validates it, and resolves only marked values", () => {
     expect(jsonToConvex({ $commitTs: null })).toBe(commitTsPlaceholder);
-    validateValue(commitTsPlaceholder, v.commitTs(), "timestamp");
+    validateJson(commitTsPlaceholder, validatorJson(v.commitTs()), "timestamp");
 
     const normalized = Value.check({ nested: [commitTsPlaceholder] });
     expect(Value.pending(normalized)).toBe(true);

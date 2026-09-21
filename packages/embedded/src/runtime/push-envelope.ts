@@ -1,6 +1,6 @@
 import { Value } from "./value";
 import { record } from "../lib/record";
-import { readPointer } from "../lib/pointer";
+import { Pointer } from "../lib/pointer";
 import { hashValue } from "../lib/hash";
 import { canonicalResult } from "../contract/result";
 import { validatorIdReferences, validatorIdValues, type ValidatorIdReference } from "../schema/id";
@@ -92,7 +92,7 @@ export async function resultHash(
 }
 
 function pointerRead(value: unknown, reference: ValidatorIdReference): string | undefined {
-  const current = readPointer(value, reference.path);
+  const current = Pointer.read(value, reference.path);
   return typeof current === "string" ? current : undefined;
 }
 

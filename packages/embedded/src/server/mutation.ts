@@ -34,7 +34,8 @@ import {
   withCarriedEffectRows,
   type ReplayRequest,
 } from "./replay";
-import type { EmbeddedMutationCtx, MergeIntentWriter } from "./replicated";
+import type { MergeIntentWriter } from "../schema/field";
+import type { EmbeddedMutationCtx } from "./replicated";
 import { RevisionCapture } from "./revision";
 import { Allocations } from "./allocation";
 import { inspectWitnesses } from "./witness";

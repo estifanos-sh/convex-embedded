@@ -48,9 +48,6 @@
   "packages/embedded/src/runtime/service.ts": {
     "as": 1
   },
-  "packages/embedded/src/runtime/validate.ts": {
-    "any": 1
-  },
   "packages/embedded/src/runtime/value.ts": {
     "as": 1
   },
@@ -546,7 +543,7 @@
     "as": 1
   },
   "packages/embedded/tests/unit/validation.ts": {
-    "asNever": 5,
+    "asNever": 4,
     "as": 4
   },
   "packages/embedded/tests/unit/value.ts": {

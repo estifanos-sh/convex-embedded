@@ -19,30 +19,10 @@ import {
 import { v, type GenericId, type GenericValidator, type PropertyValidators } from "convex/values";
 
 import { docField, type DocFieldCapability } from "../schema/document";
+import type { MergeIntentWriter } from "../schema/field";
 import type { Embedded } from "./define";
 import { replicatedMutation } from "./mutation";
 import { replicatedQuery, type QueryMergeDisclosure } from "./query";
-
-export type MergeIntentWriter = {
-  field: {
-    merge(table: string, id: string, field: string, change: { update: ArrayBuffer }): Promise<void>;
-  };
-  text: {
-    splice(
-      table: string,
-      id: string,
-      field: string,
-      change: { index: number; delete: number; insert: string; base?: string },
-    ): Promise<void>;
-  };
-  count: {
-    add(table: string, id: string, field: string, value: number): Promise<void>;
-  };
-  set: {
-    add(table: string, id: string, field: string, value: unknown): Promise<void>;
-    delete(table: string, id: string, field: string, value: unknown): Promise<void>;
-  };
-};
 
 export type EmbeddedMutationCtx<DataModel extends GenericDataModel> = Omit<
   GenericMutationCtx<DataModel>,

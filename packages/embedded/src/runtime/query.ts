@@ -7,6 +7,8 @@ import type {
   IndexRangeBuilder as ConvexIndexRangeBuilder,
   NamedIndex,
   NamedTableInfo,
+  PaginationOptions,
+  PaginationResult,
   Query as ConvexQuery,
   TableNamesInDataModel,
 } from "convex/server";
@@ -108,12 +110,6 @@ type FilterPredicate<DM extends GenericDataModel, T extends TableNamesInDataMode
   ConvexQuery<NamedTableInfo<DM, T>>["filter"]
 >[0];
 
-export type IndexRange<
-  DM extends GenericDataModel,
-  T extends TableNamesInDataModel<DM>,
-  I extends IndexNames<NamedTableInfo<DM, T>>,
-> = ConvexIndexRangeBuilder<Doc<DM, T>, NamedIndex<NamedTableInfo<DM, T>, I>>;
-
 export interface OrderedQuery<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>> {
   filter(predicate: FilterPredicate<DM, T>): OrderedQuery<DM, T>;
   limit(n: number): OrderedQuery<DM, T>;
@@ -192,20 +188,6 @@ interface QueryPlan {
   predicates?: readonly ((doc: StoredDoc) => boolean)[];
 }
 
-interface PaginationOptions {
-  cursor: string | null;
-  endCursor?: string | null;
-  numItems: number;
-}
-
-interface PaginationResult<T> {
-  continueCursor: string;
-  isDone: boolean;
-  page: T[];
-  pageStatus?: "SplitRecommended" | "SplitRequired" | null;
-  splitCursor?: string | null;
-}
-
 type KeyTuple = readonly unknown[];
 
 const FIRST_PAGE = 64;
@@ -252,7 +234,9 @@ export class Query<
 
   withIndex<I extends IndexNames<NamedTableInfo<DM, T>>>(
     index: I,
-    range?: (q: IndexRange<DM, T, I>) => ConvexIndexRange,
+    range?: (
+      q: ConvexIndexRangeBuilder<Doc<DM, T>, NamedIndex<NamedTableInfo<DM, T>, I>>,
+    ) => ConvexIndexRange,
   ): Query<DM, T> {
     if (!this.initializer) {
       throw new Error("withIndex can only be called on a table query initializer.");
@@ -263,7 +247,12 @@ export class Query<
     let bounds: readonly RangeExpression[] | undefined;
     if (range) {
       // The callback is typed by Convex's own index-range builder; `Range` answers the same calls.
-      const builder = range(new Range() as unknown as IndexRange<DM, T, I>);
+      const builder = range(
+        new Range() as unknown as ConvexIndexRangeBuilder<
+          Doc<DM, T>,
+          NamedIndex<NamedTableInfo<DM, T>, I>
+        >,
+      );
       if (!(builder instanceof Range)) {
         throw new Error("Index range callback must return a range builder.");
       }

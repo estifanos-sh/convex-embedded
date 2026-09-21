@@ -4,7 +4,8 @@ import type { Value } from "convex/values";
 import { describe, expect, test } from "vitest";
 
 import type { ResultEntry, StoredDoc } from "../../../src/storage/types";
-import { Retained, splicePointer, UnattributableIdError } from "../../../src/runtime/cache";
+import { Pointer } from "../../../src/lib/pointer";
+import { Retained, UnattributableIdError } from "../../../src/runtime/cache";
 import { hostedId, localIdForIndex } from "../../testkit/id";
 
 function skeletonBytes(value: unknown): Uint8Array {
@@ -25,6 +26,10 @@ function entry(
   rows: Array<{ path: string; table: string; rowId: string }> = [],
   members: Member[] = [],
 ): ResultEntry {
+  return stored(skeleton, pathsBytes(rows, members));
+}
+
+function stored(skeleton: unknown, paths: Uint8Array): ResultEntry {
   return {
     key: "k",
     function: "f",
@@ -32,10 +37,14 @@ function entry(
     schemaHash: "local",
     moduleHash: "local",
     skeleton: skeletonBytes(skeleton),
-    paths: pathsBytes(rows, members),
+    paths,
     skeletonHash: "h",
     clock: 1,
   };
+}
+
+function paths(bytes: Uint8Array): Array<{ path: string; table: string; rowId: string }> {
+  return new Retained(stored(null, bytes), reader(new Map(), new Map(), [])).rows;
 }
 
 describe("retained-result skeleton codec", () => {
@@ -67,8 +76,8 @@ describe("retained-result skeleton codec", () => {
 
   test("decodePaths recovers the resultRows array", () => {
     const rows = [{ path: "/latest", table: "documents", rowId: "j57" }];
-    expect(Retained.paths(pathsBytes(rows))).toEqual(rows);
-    expect(Retained.paths(pathsBytes([]))).toEqual([]);
+    expect(paths(pathsBytes(rows))).toEqual(rows);
+    expect(paths(pathsBytes([]))).toEqual([]);
   });
 
   test("decodePaths splices only the addressed rows, never the entry's ownership edges", () => {
@@ -76,41 +85,39 @@ describe("retained-result skeleton codec", () => {
     const stored = new TextEncoder().encode(
       JSON.stringify({ rows, members: [{ table: "documents", rowId: "j99" }] }),
     );
-    expect(Retained.paths(stored)).toEqual(rows);
+    expect(paths(stored)).toEqual(rows);
   });
 
   test("decodePaths rejects a result path payload outside the current object shape", () => {
     const bytes = new TextEncoder().encode(JSON.stringify([]));
-    expect(() => Retained.paths(bytes)).toThrow("retained result paths must be an object");
+    expect(() => paths(bytes)).toThrow("retained result paths must be an object");
   });
 
   test("decodePaths rejects malformed result row fields", () => {
     const bytes = new TextEncoder().encode(
       JSON.stringify({ rows: [{ path: "/latest", table: "documents", rowId: 1 }], members: [] }),
     );
-    expect(() => Retained.paths(bytes)).toThrow(
-      "retained result paths.rows entry.rowId must be a string",
-    );
+    expect(() => paths(bytes)).toThrow("retained result paths.rows entry.rowId must be a string");
   });
 
   test("decodePaths rejects malformed member fields", () => {
     const bytes = new TextEncoder().encode(
       JSON.stringify({ rows: [], members: [{ table: "documents", rowId: 1 }] }),
     );
-    expect(() => Retained.paths(bytes)).toThrow(
+    expect(() => paths(bytes)).toThrow(
       "retained result paths.members entry.rowId must be a string",
     );
   });
 
   test("splicePointer follows RFC-6901 escapes and array indices", () => {
-    expect(splicePointer({ latest: null }, "/latest", { title: "x" })).toEqual({
+    expect(Pointer.write({ latest: null }, "/latest", { title: "x" })).toEqual({
       latest: { title: "x" },
     });
-    expect(splicePointer([null, null], "/1", "z")).toEqual([null, "z"]);
-    expect(splicePointer({ "a/b": { "c~d": null } }, "/a~1b/c~0d", 5)).toEqual({
+    expect(Pointer.write([null, null], "/1", "z")).toEqual([null, "z"]);
+    expect(Pointer.write({ "a/b": { "c~d": null } }, "/a~1b/c~0d", 5)).toEqual({
       "a/b": { "c~d": 5 },
     });
-    expect(splicePointer({ any: 1 }, "", "whole")).toBe("whole");
+    expect(Pointer.write({ any: 1 }, "", "whole")).toBe("whole");
   });
 });
 

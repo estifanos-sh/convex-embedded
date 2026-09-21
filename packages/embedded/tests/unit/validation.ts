@@ -1,7 +1,7 @@
 import { Value } from "../../src/runtime/value";
 import { describe, expect, test } from "vitest";
 
-import { validateJson, validateValue } from "../../src/runtime/validate";
+import { validateJson } from "../../src/runtime/validate";
 
 describe("convex value limits", () => {
   test("rejects reserved and empty field names", () => {
@@ -63,7 +63,7 @@ describe("validator failure messages", () => {
   });
 
   test("the runtime validator form reports absence the same way", () => {
-    expect(() => validateValue(undefined, { kind: "string" } as never, "args.channel")).toThrow(
+    expect(() => validateJson(undefined, { type: "string" }, "args.channel")).toThrow(
       "args.channel is required but absent",
     );
   });

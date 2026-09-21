@@ -30,6 +30,7 @@ import {
   type DisclosureMap,
 } from "../schema/disclosure";
 import {
+  type MergeIntentWriter,
   assertIntentField,
   assertTextBase,
   emptyMergeValue,
@@ -73,24 +74,10 @@ export interface DatabaseReader<DM extends GenericDataModel> {
   };
 }
 
-export interface DatabaseWriter<DM extends GenericDataModel> extends DatabaseReader<DM> {
+/** `ctx.db` inside a mutation: Convex's writer with the merge intents the hosted side accepts. */
+export interface DatabaseWriter<DM extends GenericDataModel>
+  extends DatabaseReader<DM>, MergeIntentWriter {
   vars: { readonly commitTs: CommitTsPlaceholder };
-  count: {
-    add<T extends TableNamesInDataModel<DM>>(
-      table: T,
-      id: Id<T>,
-      field: string,
-      delta: number,
-    ): Promise<void>;
-  };
-  field: {
-    merge<T extends TableNamesInDataModel<DM>>(
-      table: T,
-      id: Id<T>,
-      field: string,
-      change: { update: ArrayBuffer },
-    ): Promise<void>;
-  };
   insert<T extends TableNamesInDataModel<DM>>(
     table: T,
     value: WithoutSystemFields<Doc<DM, T>>,
@@ -113,28 +100,6 @@ export interface DatabaseWriter<DM extends GenericDataModel> extends DatabaseRea
     id: Id<T>,
     value: WithoutSystemFields<Doc<DM, T>>,
   ): Promise<void>;
-  set: {
-    add<T extends TableNamesInDataModel<DM>>(
-      table: T,
-      id: Id<T>,
-      field: string,
-      value: unknown,
-    ): Promise<void>;
-    delete<T extends TableNamesInDataModel<DM>>(
-      table: T,
-      id: Id<T>,
-      field: string,
-      value: unknown,
-    ): Promise<void>;
-  };
-  text: {
-    splice<T extends TableNamesInDataModel<DM>>(
-      table: T,
-      id: Id<T>,
-      field: string,
-      change: { delete: number; index: number; insert: string; base?: string },
-    ): Promise<void>;
-  };
   delete(id: Id<TableNamesInDataModel<DM>>): Promise<void>;
   delete<T extends TableNamesInDataModel<DM>>(table: T, id: Id<T>): Promise<void>;
   table<T extends TableNamesInDataModel<DM>>(

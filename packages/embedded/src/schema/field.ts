@@ -2,6 +2,28 @@ import { record } from "../lib/record";
 import { hashValue } from "../lib/hash";
 import type { EmbeddedMergeKind } from "./meta";
 
+/** The merge intents `ctx.db` accepts inside a mutation, hosted and embedded alike. */
+export type MergeIntentWriter = {
+  field: {
+    merge(table: string, id: string, field: string, change: { update: ArrayBuffer }): Promise<void>;
+  };
+  text: {
+    splice(
+      table: string,
+      id: string,
+      field: string,
+      change: { index: number; delete: number; insert: string; base?: string },
+    ): Promise<void>;
+  };
+  count: {
+    add(table: string, id: string, field: string, value: number): Promise<void>;
+  };
+  set: {
+    add(table: string, id: string, field: string, value: unknown): Promise<void>;
+    delete(table: string, id: string, field: string, value: unknown): Promise<void>;
+  };
+};
+
 const STALE_TEXT_BASE_ERROR_NAME = "ConvexEmbeddedStaleTextBaseError";
 
 export function fieldValue(document: unknown, field: string): unknown {

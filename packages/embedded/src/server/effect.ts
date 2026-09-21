@@ -17,7 +17,7 @@ import type { WriteCapture } from "./capture";
 import { row } from "./hosted";
 import type { MergeFields } from "./define";
 import type { EmbeddedMergeKind } from "../schema/meta";
-import type { MergeIntentWriter } from "./replicated";
+import type { MergeIntentWriter } from "../schema/field";
 
 const SEED_ACTOR = "73656564000000000000000000000001";
 

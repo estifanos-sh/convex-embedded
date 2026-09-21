@@ -5,7 +5,7 @@ import { canonicalJson, resultCacheKey } from "../lib/hash";
 import { errorMessage } from "../lib/error";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import type { RemoteScope, RemoteSubscription, StoredDoc } from "../storage/types";
-import { gateDesyncReport, ReadAuthority, Retained, UnattributableIdError } from "./cache";
+import { ReadAuthority, Retained, UnattributableIdError } from "./cache";
 import { callSafely } from "./call";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { Core, InvalidationKey, Stop } from "./core";
@@ -406,7 +406,7 @@ export class Watch {
     watcher.coveredMemo =
       disclosure.members.size > 0 && disclosure.covered ? entry.skeletonHash : undefined;
     const outputIds = visibleDocIds(value);
-    const defer = foreign || !(await disclosure.stands(outputIds, store, core.mergeFields));
+    const defer = foreign || !(await retained.stands(disclosure, outputIds, core.mergeFields));
     if (!defer) return { value, cache: false };
     try {
       const resolved = core.registry.address(watcher.ref, core.scope);
@@ -419,7 +419,7 @@ export class Watch {
       return { value: reconstructed, cache: true };
     } catch (error) {
       if (error instanceof UnattributableIdError) return { value, cache: false };
-      if (!gateDesyncReport(watcher, entry)) return { value, cache: false };
+      if (!retained.reportable(watcher)) return { value, cache: false };
       core.trace.close(
         core.trace.open("cache.serve", {}),
         `EMBEDDED_DESYNC: ${errorMessage(error)}`,
