@@ -2,13 +2,20 @@ import { describe, expect, test } from "vitest";
 import { v } from "convex/values";
 
 import { validatorIdReferences } from "../../src/schema/id";
+import { validatorJson } from "../../src/schema/meta";
 import { canonicalResult } from "../../src/contract/result";
 
 describe("mutation result normalization", () => {
   test("discovers only validator-proven ID paths with their tables", () => {
     expect(
       validatorIdReferences(
-        v.object({ id: v.id("documents"), title: v.string(), children: v.array(v.id("comments")) }),
+        validatorJson(
+          v.object({
+            id: v.id("documents"),
+            title: v.string(),
+            children: v.array(v.id("comments")),
+          }),
+        ),
         { id: "d1", title: "d1", children: ["c1", "c2"] },
       ),
     ).toEqual([

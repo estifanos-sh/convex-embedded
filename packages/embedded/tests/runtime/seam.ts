@@ -21,6 +21,7 @@ import { consumeRemoteTick } from "../../src/runtime/rev";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { canonicalResult } from "../../src/contract/result";
 import { pointerPart, validatorIdKinds, validatorIdReferences } from "../../src/schema/id";
+import { validatorJson } from "../../src/schema/meta";
 import { hostedId, isHostedIdShape, localIdForIndex, localIdForKey } from "../testkit/id";
 import { at, fields, first, text } from "../testkit/value";
 import { embedded } from "../testkit/schema";
@@ -209,8 +210,6 @@ const terminalBuilders: Record<string, () => GenericValidator> = {
   boolean: () => v.boolean(),
   bytes: () => v.bytes(),
   commitTs: () => v.commitTs(),
-  float64: () => v.float64(),
-  int64: () => v.int64(),
   literal: () => v.literal("literal"),
   null: () => v.null(),
   number: () => v.number(),
@@ -360,11 +359,13 @@ describe("id currency across the replication boundary", () => {
       store,
     ).reconstruct({
       tables: ["messages"],
-      returns: v.object({
-        latest: v.any(),
-        rows: v.array(v.object({ _id: v.id("messages"), title: v.string() })),
-        pinned: v.id("messages"),
-      }),
+      returns: validatorJson(
+        v.object({
+          latest: v.any(),
+          rows: v.array(v.object({ _id: v.id("messages"), title: v.string() })),
+          pinned: v.id("messages"),
+        }),
+      ),
     });
 
     expect(strings(value).filter(isHostedIdShape)).toEqual([]);
@@ -400,32 +401,30 @@ describe("id currency across the replication boundary", () => {
 describe("the three translation seams", () => {
   test("a v.id under a v.record is a seam position exactly as one under a v.object", () => {
     const hosted = hostedId();
-    expect(validatorIdReferences(v.record(v.string(), v.id("messages")), { ref: hosted })).toEqual(
-      validatorIdReferences(v.object({ ref: v.id("messages") }), { ref: hosted }),
+    expect(
+      validatorIdReferences(validatorJson(v.record(v.string(), v.id("messages"))), { ref: hosted }),
+    ).toEqual(
+      validatorIdReferences(validatorJson(v.object({ ref: v.id("messages") })), { ref: hosted }),
     );
   });
 
   test("the walk classifies every validator kind convex/values can produce", () => {
     expect(Object.keys(builders).sort()).toEqual(Object.keys(v).sort());
     const produced = new Set<string>();
-    for (const build of Object.values(builders)) {
-      const validator = build();
-      produced.add(validator.kind);
-      produced.add(exportedKind(validator));
-    }
+    for (const build of Object.values(builders)) produced.add(exportedKind(build()));
     expect([...produced].sort()).toEqual(
       [...validatorIdKinds.carriesIds, ...validatorIdKinds.terminal].sort(),
     );
   });
 
   test("a kind the walk does not classify is a fault, not an empty result", () => {
-    expect(() => validatorIdReferences({ kind: "tuple", members: [] }, ["x"])).toThrow(/id seam/);
+    expect(() => validatorIdReferences({ type: "tuple", value: [] }, ["x"])).toThrow(/id seam/);
     expect(() => validatorIdReferences({ type: "set", value: {} }, { a: "x" })).toThrow(/id seam/);
   });
 
   test("a v.id validator naming no table mints no reference to one", () => {
-    expect(() => validatorIdReferences({ kind: "id" }, hostedId())).toThrow(/naming no table/);
-    expect(validatorIdReferences(v.id("messages"), hostedId())).toEqual([
+    expect(() => validatorIdReferences({ type: "id" }, hostedId())).toThrow(/naming no table/);
+    expect(validatorIdReferences(validatorJson(v.id("messages")), hostedId())).toEqual([
       { path: "", table: "messages" },
     ]);
   });
@@ -433,16 +432,19 @@ describe("the three translation seams", () => {
   test("a v.record whose keys are v.id is refused rather than walked past", () => {
     const key = hostedId();
     expect(() =>
-      validatorIdReferences(v.record(v.id("messages"), v.string()), { [key]: "title" }),
+      validatorIdReferences(validatorJson(v.record(v.id("messages"), v.string())), {
+        [key]: "title",
+      }),
     ).toThrow(/keys are v\.id/);
   });
 
   test("a v.id nested under a v.record under a v.object under a v.array is found", () => {
     const hosted = hostedId();
     expect(
-      validatorIdReferences(v.array(v.object({ refs: v.record(v.string(), v.id("messages")) })), [
-        { refs: { "a/b": hosted } },
-      ]),
+      validatorIdReferences(
+        validatorJson(v.array(v.object({ refs: v.record(v.string(), v.id("messages")) }))),
+        [{ refs: { "a/b": hosted } }],
+      ),
     ).toEqual([{ path: "/0/refs/a~1b", table: "messages" }]);
   });
 });
@@ -476,7 +478,7 @@ describe("the read seam", () => {
         store,
       ).reconstruct({
         tables: ["messages"],
-        returns: v.array(v.object({ refs: v.record(v.string(), v.id("messages")) })),
+        returns: validatorJson(v.array(v.object({ refs: v.record(v.string(), v.id("messages")) }))),
       }),
     ).toEqual([{ refs: { "a/b": id } }]);
   });
@@ -614,9 +616,17 @@ describe("the result seam", () => {
     const hosted = hostedId();
     const value = [{ refs: { "a/b": hosted } }];
     const normalize = (validator: GenericValidator): unknown =>
-      canonicalResult(value, "mutation-1", [], [], [], validatorIdReferences(validator, value), {
-        "/0/refs/a~1b": hosted,
-      });
+      canonicalResult(
+        value,
+        "mutation-1",
+        [],
+        [],
+        [],
+        validatorIdReferences(validatorJson(validator), value),
+        {
+          "/0/refs/a~1b": hosted,
+        },
+      );
     expect(normalize(v.array(v.object({ refs: v.record(v.string(), v.id("messages")) })))).toEqual(
       normalize(v.array(v.object({ refs: v.object({ "a/b": v.id("messages") }) }))),
     );
@@ -663,7 +673,7 @@ describe("the walk over generated validator trees", () => {
       const seed = GENERATOR_SEED + index;
       await seeded(seed, () => {
         const { validator, value, planted } = generated(seed);
-        expect(validatorIdReferences(validator, value)).toEqual(
+        expect(validatorIdReferences(validatorJson(validator), value)).toEqual(
           planted
             .map(({ path, table }) => ({ path, table }))
             .sort((left, right) => left.path.localeCompare(right.path)),
@@ -682,7 +692,7 @@ describe("the walk over generated validator trees", () => {
           localId: twin(at),
           convexId: position.id,
         }));
-        const scope = { tables: ["messages"], returns: validator };
+        const scope = { tables: ["messages"], returns: validatorJson(validator) };
 
         const shipped = planted.map((position) => member(position.id));
         const translated = await new Retained(

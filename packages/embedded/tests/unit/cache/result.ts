@@ -1,3 +1,4 @@
+import { validatorJson } from "../../../src/schema/meta";
 import { resultReader as reader } from "../../testkit/result";
 import { convexToJson, v } from "convex/values";
 import type { Value } from "convex/values";
@@ -195,7 +196,7 @@ describe("retained-result reconstruction", () => {
     expect(
       await new Retained(entry({ pinned: hosted5 }), store).reconstruct({
         tables: ["messages"],
-        returns: v.object({ pinned: v.id("messages") }),
+        returns: validatorJson(v.object({ pinned: v.id("messages") })),
       }),
     ).toEqual({ pinned: localId("5") });
     expect(localId("5")).toBeLocalId("messages");
@@ -213,7 +214,7 @@ describe("retained-result reconstruction", () => {
         store,
       ).reconstruct({
         tables: ["messages"],
-        returns: v.array(v.object({ _id: v.id("messages"), title: v.string() })),
+        returns: validatorJson(v.array(v.object({ _id: v.id("messages"), title: v.string() }))),
       }),
     ).rejects.toThrow(
       `retained result references unmapped id messages/${hosted6} at /0/_id: storage invariant`,
@@ -248,7 +249,7 @@ describe("retained-result reconstruction", () => {
     expect(
       await new Retained(entry({ name: "shot.png", storageId: hosted7 }), store).reconstruct({
         tables: ["messages"],
-        returns: v.object({ name: v.string(), storageId: v.id("_storage") }),
+        returns: validatorJson(v.object({ name: v.string(), storageId: v.id("_storage") })),
       }),
     ).toEqual({ name: "shot.png", storageId: hosted7 });
   });
@@ -258,7 +259,7 @@ describe("retained-result reconstruction", () => {
     await expect(
       new Retained(entry({ pinned: hosted8 }), store).reconstruct({
         tables: ["messages"],
-        returns: v.object({ pinned: v.id("messages") }),
+        returns: validatorJson(v.object({ pinned: v.id("messages") })),
       }),
     ).rejects.toThrow(UnattributableIdError);
   });

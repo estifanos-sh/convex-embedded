@@ -2,27 +2,14 @@ import type { FunctionReference, GenericDataModel, GenericMutationCtx } from "co
 
 import { canonicalJson } from "../lib/hash";
 import { record } from "../lib/record";
-import { projectWireDoc, type EmbeddedSchemaPlacements } from "../schema/define";
+import { projectWireDoc } from "../schema/define";
 import type { Capture } from "./capture";
 import { componentPath } from "./hosted";
 import type { Embedded } from "./define";
-import type { EmbeddedMergeKind } from "../schema/meta";
 import { assertReplicated, mutationCall, projectRevision } from "./query";
 import type { ReplayRequest } from "./replay";
 
-export type RevisionCheckpoint = {
-  ordinal: number;
-  operation: "create" | "retain";
-  table: string;
-  rowId: string;
-  snapshots: Array<{
-    field: string;
-    kind: EmbeddedMergeKind;
-    bytes: ArrayBuffer;
-    hash: string;
-  }>;
-};
-
+type Checkpoint = ReplayRequest["revisionCheckpoints"][number];
 type MutationRef = FunctionReference<
   "mutation",
   "public" | "internal",
@@ -32,6 +19,7 @@ type MutationRef = FunctionReference<
 >;
 type Ctx = Pick<GenericMutationCtx<GenericDataModel>, "runMutation" | "runQuery">;
 
+/** One row as a revision holds it: its projected plain value, or its absence. */
 export type RevisionExpectation = {
   table: string;
   rowId: string;
@@ -39,26 +27,23 @@ export type RevisionExpectation = {
   value?: Record<string, unknown>;
 };
 
+/**
+ * The revision calls a replicated mutation makes through `ctx.runMutation`: a create or retain
+ * carries the replay's merge snapshots for that ordinal, and a restore is followed by the plain
+ * write it grants.
+ */
 export class RevisionCapture {
   private readonly expectations: RevisionExpectation[] = [];
-  private readonly checkpoints = new Map<number, RevisionCheckpoint>();
+  private readonly checkpoints = new Map<number, Checkpoint>();
   private nextCheckpointOrdinal = 0;
   private nextOrdinal = 0;
-  private readonly component: Embedded["component"];
-  private readonly tableNames: string[];
-  private readonly placements: EmbeddedSchemaPlacements;
-  private readonly manifest: Embedded["manifest"];
 
   constructor(
     private readonly capture: Capture,
     private readonly ctx: Ctx,
-    { component, tableNames, placements, manifest }: Embedded,
+    private readonly installation: Embedded,
     private readonly replay: ReplayRequest | null,
   ) {
-    this.component = component;
-    this.tableNames = tableNames;
-    this.placements = placements;
-    this.manifest = manifest;
     for (const checkpoint of replay?.revisionCheckpoints ?? []) {
       if (this.checkpoints.has(checkpoint.ordinal)) {
         throw new Error(`Duplicate revision checkpoint ordinal ${checkpoint.ordinal}.`);
@@ -83,88 +68,62 @@ export class RevisionCapture {
   };
 
   readonly runMutation = mutationCall<GenericDataModel>(async (ref, args) => {
-    const operation = this.operation(ref);
-    if (operation === "create") {
-      const current = await this.current(args);
-      const requested = projectRevisionExpectation(
-        this.placements,
-        this.tableNames,
-        revisionExpectation(args),
+    const path = componentPath(ref);
+    if (path === undefined) {
+      assertReplicated(this.installation.manifest, ref, "mutation");
+      throw new Error(
+        "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
       );
-      if (!sameRevisionValue(current, requested)) {
+    }
+    const operation = /\/rev\/(\w+)$/.exec(path)?.[1];
+    if (operation === "create" || operation === "retain") {
+      const requested = this.projected(this.expectation(args));
+      if (operation === "create" && !same(await this.current(args), requested)) {
         throw new Error("rev.create must match the document visible in the current transaction.");
       }
-      const ordinal = this.nextOrdinal;
-      const replay = this.replay
-        ? {
-            createdAt: this.replay.mutationTime,
-            mutationId: this.replay.mutationId,
-            ordinal,
-          }
-        : undefined;
-      this.nextOrdinal += 1;
-      const snapshots = this.captured("create", requested);
-      const result = await this.invoked(replay ? this.component.rev.create : ref, {
-        ...revisionArgs(args, requested),
-        ...(replay ? { replay } : {}),
-        ...(snapshots === undefined ? {} : { snapshots }),
-      });
-      return this.projectResult(result);
-    }
-    if (operation === "retain") {
-      const requested = projectRevisionExpectation(
-        this.placements,
-        this.tableNames,
-        revisionExpectation(args),
-      );
-      const snapshots = this.captured("retain", requested);
-      return this.projectResult(
-        await this.invoked(ref, {
-          ...revisionArgs(args, requested),
+      const ordinal = this.nextOrdinal++;
+      const replay =
+        this.replay && operation === "create"
+          ? { createdAt: this.replay.mutationTime, mutationId: this.replay.mutationId, ordinal }
+          : undefined;
+      const snapshots = this.captured(operation, requested);
+      const { value: _value, ...rest } = args;
+      return this.project(
+        await this.invoked(replay ? this.installation.component.rev.create : ref, {
+          ...rest,
+          ...requested,
+          ...(replay ? { replay } : {}),
           ...(snapshots === undefined ? {} : { snapshots }),
         }),
       );
     }
-    if (operation === undefined) {
-      if (componentPath(ref) === undefined) {
-        assertReplicated(this.manifest, ref, "mutation");
-        throw new Error(
-          "Embedded replicated mutations cannot call nested app mutations until their writes can join the parent replay capture.",
-        );
-      }
-      return await this.invoked(ref, args);
-    }
     if (operation !== "restore") return await this.invoked(ref, args);
-
     const displaced = await this.current(args);
-    const selected = record(this.projectResult(await this.inspect(this.component.rev.get, args)));
+    const selected = record(
+      this.project(await this.inspect(this.installation.component.rev.get, args)),
+    );
     if (selected === undefined) throw new Error("Revision not found.");
-    const target = revisionExpectation(selected);
-    if (!sameRevisionValue(displaced, target)) {
+    const target = this.expectation(selected);
+    if (!same(displaced, target)) {
       const snapshots = this.captured("retain", displaced);
-      await this.invoked(this.component.rev.retain, {
+      await this.invoked(this.installation.component.rev.retain, {
         ...displaced,
         origin: "displaced",
         ...(snapshots === undefined ? {} : { snapshots }),
       });
     }
-    const result = this.projectResult(await this.invoked(ref, args));
+    const result = this.project(await this.invoked(ref, args));
     this.capture.revisionRestore(target);
     this.expectations.push(target);
     return result;
   });
-
-  private projectResult(result: unknown): unknown {
-    return projectRevision(this.placements, this.tableNames, result);
-  }
 
   async finish(): Promise<void> {
     if (this.checkpoints.size > 0) {
       throw new Error("Mutation carried unconsumed revision checkpoints.");
     }
     for (const expectation of this.expectations) {
-      const current = await this.current(expectation);
-      if (!sameRevisionValue(current, expectation)) {
+      if (!same(await this.current(expectation), expectation)) {
         throw new Error(
           expectation.deleted
             ? "rev.restore must be followed by the matching document delete."
@@ -180,42 +139,59 @@ export class RevisionCapture {
     );
   }
 
-  private operation(ref: MutationRef): string | undefined {
-    return /\/rev\/(\w+)$/.exec(componentPath(ref) ?? "")?.[1];
+  private project(result: unknown): unknown {
+    return projectRevision(this.installation.placements, this.installation.tableNames, result);
   }
 
+  private expectation(args: Record<string, unknown>): RevisionExpectation {
+    const deleted = args.deleted === true;
+    return {
+      table: String(args.table),
+      rowId: String(args.rowId),
+      deleted,
+      ...(deleted ? {} : { value: record(args.value) }),
+    };
+  }
+
+  private projected(revision: RevisionExpectation): RevisionExpectation {
+    if (revision.deleted) return revision;
+    if (!this.installation.tableNames.includes(revision.table)) {
+      throw new Error(
+        `Replicated functions cannot access revisions for non-replicated table ${revision.table}.`,
+      );
+    }
+    const value = projectWireDoc(
+      this.installation.placements,
+      revision.table,
+      revision.value ?? {},
+    );
+    return { ...revision, value };
+  }
+
+  /** The row as this transaction sees it, in the shape a revision of it would hold. */
   private async current(args: Record<string, unknown>): Promise<RevisionExpectation> {
     const table = String(args.table);
     const rowId = String(args.rowId);
     const current = await this.capture.visible(table, rowId);
-    return current === null
-      ? { table, rowId, deleted: true }
-      : projectRevisionExpectation(this.placements, this.tableNames, {
-          table,
-          rowId,
-          deleted: false,
-          value: withoutSystemFields(current),
-        });
+    if (current === null) return { table, rowId, deleted: true };
+    const { _id, _creationTime, ...value } = current;
+    return this.projected({ table, rowId, deleted: false, value });
   }
 
   /** The merge snapshots the replay carried for its next revision checkpoint, in order. */
   private captured(
-    operation: RevisionCheckpoint["operation"],
+    operation: Checkpoint["operation"],
     revision: RevisionExpectation,
-  ): RevisionCheckpoint["snapshots"] | undefined {
+  ): Checkpoint["snapshots"] | undefined {
     if (!this.replay) return undefined;
-    const ordinal = this.nextCheckpointOrdinal;
-    this.nextCheckpointOrdinal += 1;
+    const ordinal = this.nextCheckpointOrdinal++;
     const checkpoint = this.checkpoints.get(ordinal);
     if (!checkpoint) throw new Error(`Missing revision checkpoint ordinal ${ordinal}.`);
     this.checkpoints.delete(ordinal);
     if (checkpoint.operation !== operation) {
       throw new Error(`Revision checkpoint ${ordinal} has the wrong operation.`);
     }
-    if (checkpoint.table !== revision.table) {
-      throw new Error(`Revision checkpoint ${ordinal} targets the wrong table.`);
-    }
-    if (checkpoint.rowId !== revision.rowId) {
+    if (checkpoint.table !== revision.table || checkpoint.rowId !== revision.rowId) {
       throw new Error(`Revision checkpoint ${ordinal} targets the wrong row.`);
     }
     if (revision.deleted && checkpoint.snapshots.length > 0) {
@@ -235,51 +211,11 @@ export class RevisionCapture {
   }
 }
 
-export function revisionExpectation(args: Record<string, unknown>): RevisionExpectation {
-  return {
-    table: String(args.table),
-    rowId: String(args.rowId),
-    deleted: args.deleted === true,
-    ...(args.deleted === true ? {} : { value: record(args.value) }),
-  };
-}
-
-export function revisionArgs(
-  args: Record<string, unknown>,
-  revision: RevisionExpectation,
-): Record<string, unknown> {
-  const { value: _value, ...rest } = args;
-  const { table, rowId } = revision;
-  return { ...rest, table, rowId, ...(revision.deleted ? {} : { value: revision.value }) };
-}
-
-function withoutSystemFields(document: Record<string, unknown>): Record<string, unknown> {
-  const { _id, _creationTime, ...value } = document;
-  return value;
-}
-
-function sameRevisionValue(left: RevisionExpectation, right: RevisionExpectation): boolean {
+function same(left: RevisionExpectation, right: RevisionExpectation): boolean {
   return (
     left.table === right.table &&
     left.rowId === right.rowId &&
     left.deleted === right.deleted &&
     (left.deleted || canonicalJson(left.value) === canonicalJson(right.value))
   );
-}
-
-export function projectRevisionExpectation(
-  placements: EmbeddedSchemaPlacements,
-  tableNames: string[],
-  revision: RevisionExpectation,
-): RevisionExpectation {
-  if (revision.deleted) return revision;
-  if (!tableNames.includes(revision.table)) {
-    throw new Error(
-      `Replicated functions cannot access revisions for non-replicated table ${revision.table}.`,
-    );
-  }
-  return {
-    ...revision,
-    value: projectWireDoc(placements, revision.table, revision.value ?? {}),
-  };
 }

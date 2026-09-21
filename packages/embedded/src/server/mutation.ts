@@ -16,6 +16,7 @@ import { withEntropy } from "../lib/entropy";
 import { hashValue } from "../lib/hash";
 import { checkedDisclosure } from "../schema/disclosure";
 import { validatorIdReferences, validatorIdValues } from "../schema/id";
+import { validatorJson } from "../schema/meta";
 import { Capture } from "./capture";
 import { EffectCursor } from "./effect";
 import type { Embedded } from "./define";
@@ -68,6 +69,10 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
   if (args.kind !== "object") {
     throw new Error("Embedded mutation arguments must be an object validator.");
   }
+  const returnsJson =
+    definition.returns === undefined
+      ? undefined
+      : validatorJson(asObjectValidator(definition.returns));
   const disclosure = checkedDisclosure(definition.merge, mergeFields);
   if (Object.hasOwn(args.fields, REPLAY_FIELD)) {
     throw new Error(`Embedded mutation argument ${REPLAY_FIELD} is reserved.`);
@@ -197,10 +202,10 @@ export function replicatedMutation<Visibility extends FunctionVisibility, Ctx>(
           capture.inserts(),
           schedules.list(),
           uploads.list(),
-          validatorIdReferences(definition.returns, result),
+          validatorIdReferences(returnsJson, result),
           {},
           new Map(Array.from(mergeFields, ([table, fields]) => [table, new Set(fields.keys())])),
-          validatorIdValues(definition.args, authoredArgs),
+          validatorIdValues(validatorJson(args), authoredArgs),
         );
         const authoritativeResultHash = await hashValue(canonical);
         if (authoritativeResultHash !== replay.resultHash) {

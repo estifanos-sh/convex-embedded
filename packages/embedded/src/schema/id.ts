@@ -1,21 +1,20 @@
 import { record } from "../lib/record";
 import { Pointer } from "../lib/pointer";
-const CARRIES_IDS = ["array", "id", "object", "record", "union"] as const;
 
+const CARRIES_IDS = ["array", "id", "object", "record", "union"] as const;
 const TERMINAL = [
   "any",
   "bigint",
   "boolean",
   "bytes",
   "commitTs",
-  "float64",
-  "int64",
   "literal",
   "null",
   "number",
   "string",
 ] as const;
 
+/** The closed enumeration of exported validator kinds the walk dispatches on. */
 export const validatorIdKinds: {
   readonly carriesIds: readonly string[];
   readonly terminal: readonly string[];
@@ -26,6 +25,7 @@ const terminalKinds = new Set<string>(validatorIdKinds.terminal);
 export type ValidatorIdReference = { path: string; table: string };
 export type ValidatorIdValue = ValidatorIdReference & { id: string };
 
+/** Every position in `value` that `validator`, in Convex's exported JSON form, declares a `v.id`. */
 export function validatorIdReferences(validator: unknown, value: unknown): ValidatorIdReference[] {
   const references = new Map<string, ValidatorIdReference>();
   collect(validator, value, "", references);
@@ -34,22 +34,9 @@ export function validatorIdReferences(validator: unknown, value: unknown): Valid
 
 export function validatorIdValues(validator: unknown, value: unknown): ValidatorIdValue[] {
   return validatorIdReferences(validator, value).flatMap((reference) => {
-    const id = pointerRead(value, reference.path);
-    return id === undefined ? [] : [{ ...reference, id }];
+    const id = Pointer.read(value, reference.path);
+    return typeof id === "string" ? [{ ...reference, id }] : [];
   });
-}
-
-interface ValidatorShape {
-  kind?: string;
-  type?: string;
-  fields?: Record<string, unknown>;
-  element?: unknown;
-  members?: unknown[];
-  key?: unknown;
-  keys?: unknown;
-  values?: unknown;
-  value?: unknown;
-  tableName?: string;
 }
 
 function collect(
@@ -58,20 +45,10 @@ function collect(
   path: string,
   references: Map<string, ValidatorIdReference>,
 ): void {
-  if (validator === null || validator === undefined) return;
-  const shape = validator as ValidatorShape;
-  const kind = shape.kind ?? shape.type;
-  if (kind === undefined) {
-    const fields = record(validator);
-    if (fields === undefined) throw fault("a validator naming no kind", path);
-    const object = record(value);
-    if (object !== undefined) {
-      for (const [field, child] of Object.entries(fields)) {
-        collect(child, object[field], `${path}/${pointerPart(field)}`, references);
-      }
-    }
-    return;
-  }
+  const shape = record(validator);
+  if (shape === undefined) return;
+  const kind = shape.type;
+  if (typeof kind !== "string") throw fault("a validator naming no kind", path);
   switch (kind) {
     case "id": {
       const table = shape.tableName;
@@ -84,32 +61,35 @@ function collect(
     case "object": {
       const object = record(value);
       if (object === undefined) return;
-      for (const [field, child] of Object.entries(shape.fields ?? jsonFields(shape.value))) {
-        collect(child, object[field], `${path}/${pointerPart(field)}`, references);
+      for (const [field, child] of Object.entries(record(shape.value) ?? {})) {
+        collect(
+          record(child)?.fieldType,
+          object[field],
+          `${path}/${pointerPart(field)}`,
+          references,
+        );
       }
       return;
     }
     case "array": {
       if (!Array.isArray(value)) return;
-      const element = shape.element ?? shape.value;
-      value.forEach((child, index) => collect(element, child, `${path}/${index}`, references));
+      value.forEach((child, index) => collect(shape.value, child, `${path}/${index}`, references));
       return;
     }
     case "record": {
-      if (declaresId(shape.key ?? shape.keys, path)) {
+      if (declaresId(shape.keys, path)) {
         throw fault("a v.record whose keys are v.id, which no seam can translate", path);
       }
-      const object = record(value);
-      if (object === undefined) return;
-      const element = fieldType(shape.value ?? shape.values);
-      for (const [key, child] of Object.entries(object)) {
+      const element = record(shape.values)?.fieldType;
+      for (const [key, child] of Object.entries(record(value) ?? {})) {
         collect(element, child, `${path}/${pointerPart(key)}`, references);
       }
       return;
     }
     case "union": {
-      const members = shape.members ?? (Array.isArray(shape.value) ? shape.value : []);
-      for (const member of members) collect(member, value, path, references);
+      for (const member of Array.isArray(shape.value) ? shape.value : []) {
+        collect(member, value, path, references);
+      }
       return;
     }
     default: {
@@ -120,15 +100,15 @@ function collect(
 }
 
 function declaresId(validator: unknown, path: string): boolean {
-  if (validator === null || validator === undefined) return false;
-  const shape = validator as ValidatorShape;
-  const kind = shape.kind ?? shape.type;
+  const shape = record(validator);
+  const kind = shape?.type;
   if (kind === "id") return true;
-  if (kind === "union") {
-    const members = shape.members ?? (Array.isArray(shape.value) ? shape.value : []);
-    return members.some((member) => declaresId(member, path));
+  if (shape !== undefined && kind === "union") {
+    return (Array.isArray(shape.value) ? shape.value : []).some((member) =>
+      declaresId(member, path),
+    );
   }
-  if (kind !== undefined && terminalKinds.has(kind)) return false;
+  if (typeof kind === "string" && terminalKinds.has(kind)) return false;
   throw fault(`a v.record key validator of kind ${JSON.stringify(kind)}`, path);
 }
 
@@ -136,25 +116,6 @@ function fault(what: string, path: string): Error {
   return new Error(`id seam: ${what} at ${path === "" ? "/" : path}`);
 }
 
-function fieldType(descriptor: unknown): unknown {
-  const object = record(descriptor);
-  return object !== undefined && "fieldType" in object ? object.fieldType : descriptor;
-}
-
-function jsonFields(value: unknown): Record<string, unknown> {
-  return Object.fromEntries(
-    Object.entries(record(value) ?? {}).map(([field, descriptor]) => [
-      field,
-      fieldType(descriptor),
-    ]),
-  );
-}
-
 export function pointerPart(value: string): string {
   return value.replaceAll("~", "~0").replaceAll("/", "~1");
-}
-
-function pointerRead(value: unknown, path: string): string | undefined {
-  const current = Pointer.read(value, path);
-  return typeof current === "string" ? current : undefined;
 }
