@@ -123,8 +123,7 @@ pub struct RemoteMutationSettlement {
     pub hosted_ms: u64,
 }
 
-/// Captures the validated response plus envelope identity before the store commits. Calling
-/// [`Self::complete`] is deliberately deferred until that commit succeeds.
+/// What one driver turn did, reported to the host once the turn's durable work has committed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RemoteTick {
     /// Transport connectivity transition observed by the native actor.

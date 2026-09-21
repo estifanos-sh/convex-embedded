@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use serde::Deserialize;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
@@ -52,7 +53,6 @@ const RECONNECT_RETRY_DELAY: Duration = Duration::from_millis(250);
 pub enum RemoteDocPushState {
     Blocked,
     Settled,
-    Stale,
 }
 
 #[derive(Debug, Clone)]
@@ -64,27 +64,37 @@ pub struct RemoteDocPush {
 /// The pull subscription a client publishes (§11 D3): the query `fn(args)` the server re-runs to
 /// authorize, scope, and pull initial state. The server, not the client, computes each read-set, so the
 /// client publishes exact query descriptors rather than a client-computed range.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RemoteSubscription {
     /// The `FunctionReference` path of the app query the server re-runs for this subscription.
+    #[serde(rename = "fn")]
     pub pull_fn: String,
     /// The query's args after validator-derived local ids have been translated to hosted ids.
+    #[serde(rename = "args")]
     pub pull_args: serde_json::Value,
-    /// TS-authoritative retained-result cache key (Cut 7 §1/§14), stored verbatim by the pull apply;
-    /// `None` when the publishing caller carries no retained-result key.
-    pub result_cache_key: Option<String>,
+    /// TS-authoritative retained-result cache key (Cut 7 §1/§14), stored verbatim by the pull apply.
+    pub result_cache_key: String,
     pub cursor: Option<RemoteCursor>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 pub struct RemoteCursor {
     pub path: String,
     pub boundary: serde_json::Value,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+/// The exact set of hosted query subscriptions a host publishes.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 pub struct RemoteScope {
     pub subscriptions: Vec<RemoteSubscription>,
+}
+
+impl RemoteScope {
+    pub fn decode(json: &str) -> RemoteResult<Self> {
+        serde_json::from_str(json)
+            .map_err(|error| RemoteError::Command(format!("scope was not a scope: {error}")))
+    }
 }
 
 fn remote_subscription_key(subscription: &RemoteSubscription) -> RemoteResult<String> {

@@ -934,7 +934,7 @@ async fn authored_watch_change_adds_before_remove_and_rebase_retains_subscriptio
     let old = RemoteSubscription {
         pull_fn: "issues:old".to_owned(),
         pull_args: serde_json::json!({}),
-        result_cache_key: None,
+        result_cache_key: String::new(),
         cursor: None,
     };
     let old_key = super::remote_subscription_key(&old).unwrap();
@@ -964,7 +964,7 @@ async fn authored_watch_change_adds_before_remove_and_rebase_retains_subscriptio
     let new = RemoteSubscription {
         pull_fn: "issues:new".to_owned(),
         pull_args: serde_json::json!({}),
-        result_cache_key: None,
+        result_cache_key: String::new(),
         cursor: None,
     };
     let new_key = super::remote_subscription_key(&new).unwrap();
@@ -1229,7 +1229,7 @@ async fn a_ready_pull_reports_no_scope_after_the_initial_page_write() {
             subscriptions: vec![RemoteSubscription {
                 pull_fn: "documents:read".to_owned(),
                 pull_args: serde_json::json!({}),
-                result_cache_key: None,
+                result_cache_key: String::new(),
                 cursor: None,
             }],
         })
@@ -1276,13 +1276,13 @@ async fn a_vanished_cursor_boundary_settles_only_its_own_subscription() {
     let neighbour = RemoteSubscription {
         pull_fn: "documents:list".to_owned(),
         pull_args: serde_json::json!({}),
-        result_cache_key: None,
+        result_cache_key: String::new(),
         cursor: None,
     };
     let evicted = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({ "after": null }),
-        result_cache_key: None,
+        result_cache_key: String::new(),
         cursor: Some(super::RemoteCursor {
             path: "/after".to_owned(),
             boundary: serde_json::json!("documents|deadbeef"),
@@ -1426,7 +1426,7 @@ async fn a_resident_actor_serves_commands_through_its_handle_until_it_is_closed(
             subscriptions: vec![RemoteSubscription {
                 pull_fn: "documents:read".to_owned(),
                 pull_args: serde_json::json!({}),
-                result_cache_key: None,
+                result_cache_key: String::new(),
                 cursor: None,
             }],
         })
@@ -1906,7 +1906,7 @@ async fn foreground_replay_applies_a_changed_subscription_before_retrying_a_reba
             subscriptions: vec![RemoteSubscription {
                 pull_fn: "documents:read".to_owned(),
                 pull_args: serde_json::json!({}),
-                result_cache_key: None,
+                result_cache_key: String::new(),
                 cursor: None,
             }],
         })
@@ -4560,7 +4560,7 @@ async fn a_stale_checkpoint_restarts_from_the_live_checkpoint() {
     let descriptor = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({}),
-        result_cache_key: None,
+        result_cache_key: String::new(),
         cursor: None,
     };
     let key = super::remote_subscription_key(&descriptor).unwrap();
@@ -4655,7 +4655,7 @@ async fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() 
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({}),
-        result_cache_key: None,
+        result_cache_key: String::new(),
         cursor: None,
     };
     let key = super::remote_subscription_key(&subscription).unwrap();
@@ -4751,7 +4751,7 @@ async fn a_throwing_subscription_is_held_until_it_returns_a_value() {
     let subscription = RemoteSubscription {
         pull_fn: "documents:body".to_owned(),
         pull_args: serde_json::json!({ "id": "srv1" }),
-        result_cache_key: None,
+        result_cache_key: String::new(),
         cursor: None,
     };
     let key = super::remote_subscription_key(&subscription).unwrap();
@@ -4911,7 +4911,7 @@ async fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
     let descriptor = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({}),
-        result_cache_key: None,
+        result_cache_key: String::new(),
         cursor: None,
     };
     let key = super::remote_subscription_key(&descriptor).unwrap();
@@ -5016,7 +5016,7 @@ fn prefetch_descriptor() -> RemoteSubscription {
     RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({}),
-        result_cache_key: None,
+        result_cache_key: String::new(),
         cursor: None,
     }
 }
@@ -5289,7 +5289,7 @@ fn result_driver(name: &str) -> TraceDriver {
         subscriptions: vec![RemoteSubscription {
             pull_fn: "stats:list".to_owned(),
             pull_args: serde_json::json!({ "owner": "a" }),
-            result_cache_key: Some("ts-authoritative-stats-key".to_owned()),
+            result_cache_key: "ts-authoritative-stats-key".to_owned(),
             cursor: None,
         }],
     };
@@ -5468,8 +5468,7 @@ async fn a_plain_only_pull_writes_no_results_row() {
 
     let key = driver.subscriptions.scope.subscriptions[0]
         .result_cache_key
-        .clone()
-        .unwrap();
+        .clone();
     driver.db().remote().page().write(&pull).unwrap();
     assert_eq!(driver.db().result().read(&key).unwrap(), None);
 }
@@ -5525,7 +5524,7 @@ async fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({ "id": "srv1" }),
-        result_cache_key: Some("documents:read:srv1".to_owned()),
+        result_cache_key: "documents:read:srv1".to_owned(),
         cursor: None,
     };
     let key = super::remote_subscription_key(&subscription).unwrap();
@@ -5610,7 +5609,7 @@ async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_ac
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({ "id": "srv1" }),
-        result_cache_key: Some("documents:read:srv1".to_owned()),
+        result_cache_key: "documents:read:srv1".to_owned(),
         cursor: None,
     };
     let key = super::remote_subscription_key(&subscription).unwrap();
@@ -5689,7 +5688,7 @@ fn undisclosed_member_driver(name: &str) -> (TraceDriver, String) {
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({ "id": "srv1" }),
-        result_cache_key: Some("documents:read:srv1".to_owned()),
+        result_cache_key: "documents:read:srv1".to_owned(),
         cursor: None,
     };
     let key = super::remote_subscription_key(&subscription).unwrap();
@@ -5915,7 +5914,7 @@ async fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skel
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({ "id": "srv1" }),
-        result_cache_key: Some("documents:read:srv1".to_owned()),
+        result_cache_key: "documents:read:srv1".to_owned(),
         cursor: None,
     };
     driver.subscriptions.scope = RemoteScope {
@@ -5969,7 +5968,7 @@ async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({ "id": "srv1" }),
-        result_cache_key: None,
+        result_cache_key: String::new(),
         cursor: None,
     };
     let key = super::remote_subscription_key(&subscription).unwrap();
@@ -6080,7 +6079,7 @@ fn pull_lane_driver(
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({ "id": "srv1" }),
-        result_cache_key: Some("documents:read:srv1".to_owned()),
+        result_cache_key: "documents:read:srv1".to_owned(),
         cursor: None,
     };
     let key = super::remote_subscription_key(&subscription).unwrap();

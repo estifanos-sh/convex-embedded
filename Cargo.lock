@@ -2042,6 +2042,7 @@ dependencies = [
  "convex_sync_types",
  "futures-util",
  "reqwest",
+ "serde",
  "serde_json",
  "sha2",
  "storage",

@@ -89,7 +89,7 @@
     "clone": 2
   },
   "crates/node/src/remote.rs": {
-    "clone": 8,
+    "clone": 5,
     "waiver": 1
   },
   "crates/node/src/remote/browser.rs": {

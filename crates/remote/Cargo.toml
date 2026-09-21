@@ -14,6 +14,7 @@ doctest = false
 anyhow = "1"
 convex_sync_types = "=0.10.4"
 futures-util = "0.3"
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 storage = { path = "../storage" }

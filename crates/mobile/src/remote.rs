@@ -10,8 +10,8 @@ use std::{
 use convex::AuthenticationToken;
 use remote::driver::{RemoteDocPush, RemoteDocPushState};
 use remote::{
-    ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteClient, RemoteConfig, RemoteCursor,
-    RemoteScope, RemoteStore, RemoteSubscription, RemoteTick, RemoteTiming, StoreJob, StoreJobs,
+    ConvexClientHeader, DeploymentUrl, RemoteAuth, RemoteClient, RemoteConfig, RemoteScope,
+    RemoteStore, RemoteTick, RemoteTiming, StoreJob, StoreJobs,
 };
 use serde::Deserialize;
 use storage::StorageError;
@@ -31,29 +31,6 @@ pub(crate) struct StartOptions {
     contract_id: String,
     receive_timeout_ms: Option<u64>,
     schema_hash: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ScopeInput {
-    subscriptions: Vec<SubscriptionInput>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SubscriptionInput {
-    #[serde(rename = "fn")]
-    pull_fn: String,
-    args: serde_json::Value,
-    result_cache_key: String,
-    cursor: Option<CursorInput>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct CursorInput {
-    path: String,
-    boundary: serde_json::Value,
 }
 
 #[derive(Clone)]
@@ -269,22 +246,7 @@ impl RemoteHost {
     }
 
     pub(crate) fn scope_write(&self, json: &str) -> BridgeResult<()> {
-        let input: ScopeInput = serde_json::from_str(json)?;
-        let scope = RemoteScope {
-            subscriptions: input
-                .subscriptions
-                .into_iter()
-                .map(|subscription| RemoteSubscription {
-                    pull_fn: subscription.pull_fn,
-                    pull_args: subscription.args,
-                    result_cache_key: Some(subscription.result_cache_key),
-                    cursor: subscription.cursor.map(|cursor| RemoteCursor {
-                        path: cursor.path,
-                        boundary: cursor.boundary,
-                    }),
-                })
-                .collect(),
-        };
+        let scope = RemoteScope::decode(json).map_err(remote_error)?;
         block_on(self.client.scope_write(scope))
     }
 
@@ -437,7 +399,6 @@ fn doc_push_value(pushed: RemoteDocPush) -> serde_json::Value {
         "state": match pushed.state {
             RemoteDocPushState::Blocked => "blocked",
             RemoteDocPushState::Settled => "settled",
-            RemoteDocPushState::Stale => "stale",
         },
         "tick": tick_value(pushed.tick),
     })

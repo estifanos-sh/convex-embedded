@@ -668,11 +668,6 @@ impl PullLane {
             .map_err(|error| {
                 RemoteError::Protocol(format!("result args encode failed: {error}"))
             })?;
-        let key = descriptor.result_cache_key.clone().ok_or_else(|| {
-            RemoteError::Protocol(
-                "retained result subscription is missing its TS-authoritative cache key".to_owned(),
-            )
-        })?;
         let skeleton = serde_json::to_vec(&codec::canonical_json(&serde_json::Value::from(
             payload.skeleton.clone(),
         )))
@@ -707,7 +702,7 @@ impl PullLane {
             })
             .unwrap_or(codec::Number::encode(pulled_at));
         Ok(storage::ResultEntry {
-            key,
+            key: descriptor.result_cache_key.clone(),
             function: descriptor.pull_fn.clone(),
             args: args_key,
             schema_hash: session.config.runtime.schema_hash.clone(),

@@ -17,8 +17,8 @@ use napi_derive::napi;
 #[cfg(not(target_arch = "wasm32"))]
 use remote::RemoteClient;
 use remote::{
-    DeploymentUrl, RemoteAuth, RemoteConfig, RemoteCursor, RemoteError, RemoteResult, RemoteScope,
-    RemoteSubscription, RemoteTick, RemoteTiming,
+    DeploymentUrl, RemoteAuth, RemoteConfig, RemoteError, RemoteResult, RemoteScope, RemoteTick,
+    RemoteTiming,
 };
 #[cfg(target_arch = "wasm32")]
 use remote::{HostIngress, RemoteCommands, RemoteDriver, RemoteHandle};
@@ -274,7 +274,7 @@ impl Remote {
         execute_boxed_future(
             env,
             async move {
-                let scope = remote_scope(&scope_json)?;
+                let scope = RemoteScope::decode(&scope_json).map_err(remote_error)?;
                 remote.scope_write(scope).await.map_err(remote_error)
             }
             .boxed(),
@@ -669,7 +669,6 @@ impl JsRemoteDocPush {
             state: match pushed.state {
                 remote::driver::RemoteDocPushState::Blocked => "blocked",
                 remote::driver::RemoteDocPushState::Settled => "settled",
-                remote::driver::RemoteDocPushState::Stale => "stale",
             }
             .to_owned(),
             tick: JsRemoteTick::encode(pushed.tick),
@@ -698,77 +697,4 @@ pub(crate) fn integral_ms(value: f64) -> napi::Result<i64> {
 )]
 pub(crate) fn remote_error(e: RemoteError) -> napi::Error {
     napi::Error::from_reason(e.to_string())
-}
-
-/// Decode the exact set of hosted query subscriptions published by the JS runtime.
-fn remote_scope(scope_json: &str) -> napi::Result<RemoteScope> {
-    let parsed: serde_json::Value = serde_json::from_str(scope_json)
-        .map_err(|error| napi::Error::from_reason(format!("scope was not JSON: {error}")))?;
-    let serde_json::Value::Object(fields) = parsed else {
-        return Err(napi::Error::from_reason("scope must be a JSON object"));
-    };
-    let Some(serde_json::Value::Array(values)) = fields.get("subscriptions") else {
-        return Err(napi::Error::from_reason(
-            "scope subscriptions must be an array",
-        ));
-    };
-    let subscriptions = values
-        .iter()
-        .map(|value| {
-            let serde_json::Value::Object(subscription) = value else {
-                return Err(napi::Error::from_reason(
-                    "scope subscription must be an object",
-                ));
-            };
-            let Some(pull_fn) = subscription.get("fn").and_then(serde_json::Value::as_str) else {
-                return Err(napi::Error::from_reason(
-                    "scope subscription fn must be a string",
-                ));
-            };
-            let Some(pull_args) = subscription.get("args") else {
-                return Err(napi::Error::from_reason(
-                    "scope subscription args are required",
-                ));
-            };
-            let cursor = match subscription.get("cursor") {
-                None => None,
-                Some(serde_json::Value::Object(cursor)) => {
-                    let Some(path) = cursor.get("path").and_then(serde_json::Value::as_str) else {
-                        return Err(napi::Error::from_reason(
-                            "scope subscription cursor path must be a string",
-                        ));
-                    };
-                    let Some(boundary) = cursor.get("boundary") else {
-                        return Err(napi::Error::from_reason(
-                            "scope subscription cursor boundary is required",
-                        ));
-                    };
-                    Some(RemoteCursor {
-                        path: path.to_owned(),
-                        boundary: boundary.clone(),
-                    })
-                }
-                Some(_) => {
-                    return Err(napi::Error::from_reason(
-                        "scope subscription cursor must be an object",
-                    ));
-                }
-            };
-            let result_cache_key = match subscription.get("resultCacheKey") {
-                Some(serde_json::Value::String(key)) => Some(key.clone()),
-                _ => {
-                    return Err(napi::Error::from_reason(
-                        "scope subscription resultCacheKey must be a string",
-                    ));
-                }
-            };
-            Ok(RemoteSubscription {
-                pull_fn: pull_fn.to_owned(),
-                pull_args: pull_args.clone(),
-                result_cache_key,
-                cursor,
-            })
-        })
-        .collect::<napi::Result<Vec<_>>>()?;
-    Ok(RemoteScope { subscriptions })
 }
