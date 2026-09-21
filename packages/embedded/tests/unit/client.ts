@@ -716,8 +716,7 @@ describe("connection invariants", () => {
 
   test("a watch refuses a listener after the client closes and delivers nothing to one before", async () => {
     let deliver: ((value: unknown) => void) | undefined;
-    const runner = {
-      ...createFrameRunner().runner,
+    const runner = Object.assign(new FrameRunner(), {
       route: async () => ({ execution: "local", placement: "local" }) as const,
       watch: (_ref: unknown, _args: unknown, callback: (value: unknown) => void) => {
         deliver = callback;
@@ -725,7 +724,7 @@ describe("connection invariants", () => {
           deliver = undefined;
         };
       },
-    };
+    });
     const client = prebuiltClient(runner);
     await client.open();
     const watch = client.watch(makeFunctionReference<"query">("documents:list"), {});
