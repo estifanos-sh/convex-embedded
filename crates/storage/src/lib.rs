@@ -18,12 +18,14 @@ pub mod contract;
 mod driver;
 pub mod error;
 pub mod field;
+mod guarded;
 /// The structural oracle: used by the in-flight `debug_assert` (debug builds) and by `testkit`
 /// (whole-store checks). Excluded from release builds with the feature off, so it never ships.
 #[cfg(any(test, feature = "testkit", debug_assertions))]
 mod invariant;
 #[cfg(target_arch = "wasm32")]
 pub mod opfs;
+mod row;
 mod sql;
 pub mod store;
 pub mod types;

@@ -1,11 +1,10 @@
 use super::{
-    lock, row_to_mutation_record, sql, text_at, text_value, CommitOptions, EmbeddedStore,
-    MutationCall, MutationRecord, StorageError, Txn,
+    sql, text_value, CommitOptions, EmbeddedStore, MutationCall, MutationRecord, StorageError, Txn,
 };
 
 impl EmbeddedStore {
     pub(super) fn remember_absent_mutation(&self, call: &MutationCall) -> Result<(), StorageError> {
-        let mut absent = lock(&self.absent_mutations);
+        let mut absent = self.absent_mutations.lock();
         if let Some(existing) = absent.get(&call.mutation_id) {
             if existing.name != call.name || existing.args != call.args {
                 return Err(StorageError::Unsatisfiable(format!(
@@ -20,7 +19,7 @@ impl EmbeddedStore {
     }
 
     pub(super) fn clear_absent_mutation(&self, mutation_id: &str) {
-        lock(&self.absent_mutations).remove(mutation_id);
+        self.absent_mutations.lock().remove(mutation_id);
     }
 
     pub(super) fn take_absent_mutation_call(
@@ -28,7 +27,7 @@ impl EmbeddedStore {
         mutation_id: &str,
         options: &CommitOptions,
     ) -> Option<(String, String)> {
-        let mut absent = lock(&self.absent_mutations);
+        let mut absent = self.absent_mutations.lock();
         let absent_call = absent.get(mutation_id)?;
         let terminal_call = options.terminal_call()?;
         if absent_call.name != terminal_call.name || absent_call.args != terminal_call.args {
@@ -42,7 +41,7 @@ impl EmbeddedStore {
         &self,
         mutation_id: &str,
     ) -> Option<(String, String)> {
-        let mut absent = lock(&self.absent_mutations);
+        let mut absent = self.absent_mutations.lock();
         let call = absent.remove(mutation_id)?;
         Some((call.name, call.args))
     }
@@ -56,7 +55,7 @@ impl Txn<'_> {
         self.driver.run_row(
             sql::ledger::read_mutation(),
             vec![text_value(self.identity_key), text_value(mutation_id)],
-            row_to_mutation_record,
+            crate::types::MutationRecord::decode,
         )
     }
 
@@ -70,8 +69,8 @@ impl Txn<'_> {
             |row| {
                 Ok(MutationCall {
                     mutation_id: mutation_id.to_owned(),
-                    name: text_at(row, 0)?,
-                    args: text_at(row, 1)?,
+                    name: row.text(0)?,
+                    args: row.text(1)?,
                 })
             },
         )
@@ -84,7 +83,7 @@ impl Txn<'_> {
         let existing = self.driver.run_row(
             sql::ledger::read_mutation_call(),
             vec![text_value(self.identity_key), text_value(&call.mutation_id)],
-            |row| Ok((text_at(row, 0)?, text_at(row, 1)?)),
+            |row| Ok((row.text(0)?, row.text(1)?)),
         )?;
         let Some((existing_name, existing_args)) = existing else {
             return Err(StorageError::Decode {

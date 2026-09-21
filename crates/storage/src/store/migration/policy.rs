@@ -472,12 +472,12 @@ impl Txn<'_> {
             ],
             |row| {
                 Ok(OriginRecord {
-                    identity_key: text_at(row, 0)?,
-                    kind: int_at(row, 1)?,
-                    record_key: blob_at(row, 2)?,
-                    flags: int_at(row, 3)?,
-                    payload: blob_at(row, 4)?,
-                    payload_hash: blob_at(row, 5)?,
+                    identity_key: row.text(0)?,
+                    kind: row.int(1)?,
+                    record_key: row.blob(2)?.to_vec(),
+                    flags: row.int(3)?,
+                    payload: row.blob(4)?.to_vec(),
+                    payload_hash: row.blob(5)?.to_vec(),
                 })
             },
         )

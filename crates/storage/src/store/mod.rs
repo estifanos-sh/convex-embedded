@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Weak};
 
 use crate::field::MergeField;
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -12,6 +12,8 @@ use turso_core::Value;
 use crate::clock::{millis, wall_ms, wall_ns, Clock};
 use crate::driver::TursoDriver;
 use crate::error::StorageError;
+use crate::guarded::Guarded;
+use crate::row::Row;
 use crate::sql;
 use crate::sql::documents::{
     compile_count, compile_page_read, decode_cursor, encode_cursor, read_count_key,
@@ -63,10 +65,10 @@ use change::MergeChangeField;
 use lease::owner_lease;
 use result::{result_disclosed_rows, result_disclosed_rows_from_paths, result_paths_encode};
 
-static PATH_LOCKS: LazyLock<Mutex<FxHashMap<String, Weak<Mutex<()>>>>> =
-    LazyLock::new(|| Mutex::new(FxHashMap::default()));
-static COMMIT_SEQ_CACHE: LazyLock<Mutex<FxHashMap<String, i64>>> =
-    LazyLock::new(|| Mutex::new(FxHashMap::default()));
+static PATH_LOCKS: LazyLock<Guarded<FxHashMap<String, Weak<Guarded<()>>>>> =
+    LazyLock::new(|| Guarded::new(FxHashMap::default()));
+static COMMIT_SEQ_CACHE: LazyLock<Guarded<FxHashMap<String, i64>>> =
+    LazyLock::new(|| Guarded::new(FxHashMap::default()));
 static NEXT_STORE_INSTANCE: AtomicU64 = AtomicU64::new(1);
 const SCHEMA_SIGNATURE_KEY: &str = "schema_signature";
 const SCHEMA_MANIFEST_KEY: &str = "schema_manifest";
@@ -634,6 +636,40 @@ struct DirtyHead {
     logical_clock: f64,
 }
 
+impl DirtyHead {
+    pub(super) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
+        let op_text = row.text(2)?;
+        let Some(op) = RowChangeOp::parse(&op_text) else {
+            return Err(StorageError::Decode {
+                expected: "dirty head operation",
+                index: 2,
+                got: op_text,
+            });
+        };
+        Ok(Self {
+            row: RowKey {
+                table: row.text(0)?,
+                document_id: row.text(1)?,
+            },
+            change: RowChange {
+                op,
+                table: row.text(0)?,
+                id: row.text(1)?,
+                row: None,
+            },
+            first_commit_seq: row.int(3)?,
+            updated_commit_seq: row.int(4)?,
+            created_time: row.int(5)?,
+            updated_time: row.int(6)?,
+            server_document_id: row.optional_text(7)?,
+            base_projection_hash: row.optional_text(8)?,
+            base_root_id: row.optional_text(9)?,
+            base_node_id: row.optional_text(10)?,
+            logical_clock: row.real(11)?,
+        })
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct SubscriptionStateDigest {
     xor: [u8; 32],
@@ -676,37 +712,38 @@ pub struct EmbeddedStore {
     selector_key: String,
     commit_seq_key: core::MutableKey,
     path_key: String,
-    operation_lock: Arc<Mutex<()>>,
+    operation_lock: Arc<Guarded<()>>,
     #[cfg(not(target_arch = "wasm32"))]
     _owner_lease: Option<Arc<lease::OwnerLease>>,
-    tables: Mutex<FxHashMap<String, Arc<documents::TableRuntime>>>,
-    plans: Mutex<FxHashMap<String, Arc<ReadPlan>>>,
-    clock: Mutex<Clock>,
-    creation_time_pending: Mutex<f64>,
-    commit_seq_pending: Mutex<i64>,
-    replica_id: Mutex<Option<[u8; 16]>>,
-    absent_mutations: Mutex<FxHashMap<String, MutationCall>>,
-    remote_state_cache: Mutex<FxHashMap<(i64, String, String), SubscriptionStateDigest>>,
-    hydrated_field_cache: Mutex<crate::field::HydratedFieldCache<MergeField>>,
+    tables: Guarded<FxHashMap<String, Arc<documents::TableRuntime>>>,
+    plans: Guarded<FxHashMap<String, Arc<ReadPlan>>>,
+    clock: Guarded<Clock>,
+    creation_time_pending: Guarded<f64>,
+    commit_seq_pending: Guarded<i64>,
+    replica_id: Guarded<Option<[u8; 16]>>,
+    absent_mutations: Guarded<FxHashMap<String, MutationCall>>,
+    remote_state_cache: Guarded<FxHashMap<(i64, String, String), SubscriptionStateDigest>>,
+    hydrated_field_cache: Guarded<crate::field::HydratedFieldCache<MergeField>>,
     /// Writer states reserved ahead of the durable record, by writer key. Authoring a group
     /// advances a field's actor counter here and writes nothing; the counter becomes durable in
     /// the transaction that appends the first effect carrying it. A counter reserved for a group
     /// that never commits is reused, which is safe because no persisted effect names it.
-    merge_writer_reserved: Mutex<FxHashMap<String, MergeWriterState>>,
+    merge_writer_reserved: Guarded<FxHashMap<String, MergeWriterState>>,
     /// Reserved writer states the transaction in flight replaced, with what they replaced, so a
     /// rollback returns the counter a failed group took.
-    merge_writer_staged: Mutex<Vec<(String, Option<MergeWriterState>)>>,
+    merge_writer_staged: Guarded<Vec<(String, Option<MergeWriterState>)>>,
     /// Cache entries the transaction in flight inserted for versions it is writing. They are
     /// visible to the rest of the transaction and stay if it commits; a rollback removes exactly
     /// them, so the cache only ever describes durable versions.
-    hydrated_field_staged: Mutex<Vec<crate::field::HydratedFieldKey>>,
+    hydrated_field_staged: Guarded<Vec<crate::field::HydratedFieldKey>>,
     /// The last change baseline derived, by field and version: a reader pages through one
     /// baseline in several reads, and deriving it once per page would cost the whole field each
     /// time.
-    change_baseline_cache: Mutex<Option<(ChangeBaselineKey, Arc<Vec<merge::change::ChangeItem>>)>>,
+    change_baseline_cache:
+        Guarded<Option<(ChangeBaselineKey, Arc<Vec<merge::change::ChangeItem>>)>>,
     /// Full hydrations performed, so a test can prove a path served from the cache.
     hydrations: std::sync::atomic::AtomicUsize,
-    candidate_seed_source: Mutex<Option<Arc<StoreSchema>>>,
+    candidate_seed_source: Guarded<Option<Arc<StoreSchema>>>,
     wal_checkpoint_due: AtomicBool,
 }
 
@@ -830,17 +867,14 @@ use codec::{
 };
 
 #[cfg(any(debug_assertions, test, feature = "testkit"))]
-use helpers::row_to_rev_frontier;
 pub(crate) use helpers::Ident;
+pub(crate) use helpers::{append_f64, append_json_string};
 use helpers::{
-    append_doc, append_f64, append_json_string, blob_at, changed_tables, cols_are_in_table_order,
-    combine_rollback, commit_seq_key, count, create_replica_id, hex, int_at, key_positions, lock,
-    lock_key, materialized_row, max_commit_seq_params, optional_int_at, optional_text_at,
-    order_col_value_at, path_lock, projection_logical_clock, real_at, record_order,
-    remote_doc_encode, remote_doc_id_encode, replica_id_from_bytes, require_terminal_mutation_call,
-    rev_lifecycle_at, row_changes, row_to_dirty_head, row_to_file_metadata, row_to_id_mapping,
-    row_to_mutation_record, row_to_pending_upload, row_to_rev_state, row_to_scheduled_job,
-    schedule_lease_params, text_at, text_ref_at, text_value, RecordOrder,
+    changed_tables, cols_are_in_table_order, combine_rollback, commit_seq_key, count,
+    create_replica_id, hex, key_positions, lock_key, materialized_row, max_commit_seq_params,
+    path_lock, projection_logical_clock, record_order, remote_doc_encode, remote_doc_id_encode,
+    replica_id_from_bytes, require_terminal_mutation_call, row_changes, schedule_lease_params,
+    text_value, RecordOrder,
 };
 
 fn bootstrap_i64_read(driver: &TursoDriver, key: &str) -> Result<Option<i64>, StorageError> {
@@ -848,8 +882,8 @@ fn bootstrap_i64_read(driver: &TursoDriver, key: &str) -> Result<Option<i64>, St
         sql::bootstrap::READ_BOOTSTRAP,
         vec![text_value(key)],
         |row| {
-            let bytes = blob_at(row, 0)?;
-            let text = std::str::from_utf8(&bytes).map_err(|error| {
+            let bytes = row.blob(0)?;
+            let text = std::str::from_utf8(bytes).map_err(|error| {
                 StorageError::IncompatibleStore(format!(
                     "bootstrap value {key} is not UTF-8: {error}"
                 ))

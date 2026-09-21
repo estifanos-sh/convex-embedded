@@ -1,7 +1,7 @@
 use sha2::{Digest, Sha256};
 use turso_core::Value;
 
-use super::{blob_at, int_at, lock, text_at, text_value, FieldAt, Txn};
+use super::{text_value, FieldAt, Txn};
 use crate::error::StorageError;
 use crate::field::{
     MergeChangePage, MergeChangeVersion, CHANGE_PAGE_ITEM_LIMIT, CHANGE_RETAINED_BYTE_LIMIT,
@@ -977,14 +977,17 @@ impl Txn<'_> {
             epoch: manifest.epoch,
             version,
         };
-        if let Some((_, items)) = lock(&self.store().change_baseline_cache)
+        if let Some((_, items)) = self
+            .store()
+            .change_baseline_cache
+            .lock()
             .as_ref()
             .filter(|(cached, _)| *cached == key)
         {
             return Ok(std::sync::Arc::clone(items));
         }
         let items = std::sync::Arc::new(self.merge_change_baseline_derive(at, manifest, version)?);
-        *lock(&self.store().change_baseline_cache) = Some((key, std::sync::Arc::clone(&items)));
+        *self.store().change_baseline_cache.lock() = Some((key, std::sync::Arc::clone(&items)));
         Ok(items)
     }
 
@@ -1160,16 +1163,16 @@ impl Txn<'_> {
                 })?),
             ],
             |row| {
-                let item_count = usize::try_from(int_at(row, 5)?).map_err(|_| {
+                let item_count = usize::try_from(row.int(5)?).map_err(|_| {
                     StorageError::Unsatisfiable("invalid merge change item count".to_owned())
                 })?;
-                let reset = int_at(row, 6)?;
+                let reset = row.int(6)?;
                 if reset != 0 && reset != 1 {
                     return Err(StorageError::Unsatisfiable(
                         "invalid merge change reset flag".to_owned(),
                     ));
                 }
-                let after_image = match row.get_value(3) {
+                let after_image = match row.value(3) {
                     Value::Null => None,
                     Value::Blob(value) => Some(value.clone()),
                     value => {
@@ -1181,17 +1184,17 @@ impl Txn<'_> {
                     }
                 };
                 versions.push(StoredMergeChangeVersion {
-                    kind: crate::types::MergeFieldKind::parse_wire(&text_at(row, 0)?).ok_or_else(
+                    kind: crate::types::MergeFieldKind::parse_wire(&row.text(0)?).ok_or_else(
                         || {
                             StorageError::Unsatisfiable(
                                 "invalid merge change container kind".to_owned(),
                             )
                         },
                     )?,
-                    epoch: int_at(row, 1)?,
-                    version: int_at(row, 2)?,
+                    epoch: row.int(1)?,
+                    version: row.int(2)?,
                     after_image,
-                    items_json: blob_at(row, 4)?,
+                    items_json: row.blob(4)?.to_vec(),
                     item_count,
                     reset: reset == 1,
                 });
@@ -1222,10 +1225,10 @@ impl Txn<'_> {
                 Value::from_i64(i64::try_from(CHANGE_RETAINED_VERSION_LIMIT).unwrap_or(i64::MAX)),
             ],
             |row| {
-                let item_bytes = usize::try_from(int_at(row, 1)?).map_err(|_| {
+                let item_bytes = usize::try_from(row.int(1)?).map_err(|_| {
                     StorageError::Unsatisfiable("invalid CRDT change byte count".to_owned())
                 })?;
-                retained.push((int_at(row, 0)?, item_bytes));
+                retained.push((row.int(0)?, item_bytes));
                 Ok(())
             },
         )?;

@@ -1,6 +1,4 @@
-use super::{
-    row_to_pending_upload, sql, text_value, PendingUpload, StorageError, Txn, UploadLease, Value,
-};
+use super::{sql, text_value, PendingUpload, StorageError, Txn, UploadLease, Value};
 
 impl Txn<'_> {
     pub(super) fn upload_write(&self, upload: &PendingUpload) -> Result<(), StorageError> {
@@ -38,7 +36,7 @@ impl Txn<'_> {
                 Value::from_i64(now_ms),
                 Value::from_i64(1),
             ],
-            row_to_pending_upload,
+            crate::types::PendingUpload::decode,
         )?;
         let Some(candidate) = candidate else {
             return Ok(None);
@@ -87,7 +85,7 @@ impl Txn<'_> {
         if let Some(updated) = self.driver.run_row(
             sql::assets::read_upload(),
             vec![text_value(self.identity_key), text_value(local_storage_id)],
-            row_to_pending_upload,
+            crate::types::PendingUpload::decode,
         )? {
             self.origin_upload_write(&updated)?;
         }
@@ -104,7 +102,7 @@ impl Txn<'_> {
         let row = self.driver.run_row(
             sql::assets::read_upload(),
             vec![text_value(self.identity_key), text_value(local_storage_id)],
-            row_to_pending_upload,
+            crate::types::PendingUpload::decode,
         )?;
         self.driver.execute(
             sql::assets::upload_lease_claimed_write(),

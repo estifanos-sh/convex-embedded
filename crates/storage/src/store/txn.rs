@@ -2,7 +2,7 @@ use std::cell::Cell;
 use std::sync::MutexGuard;
 
 use super::core::MutableKey;
-use super::{lock, EmbeddedStore, StorageError, TursoDriver};
+use super::{EmbeddedStore, StorageError, TursoDriver};
 
 /// The store's operation lock, held. Everything that reads or writes the driver is a method on
 /// this guard, so a caller without the lock cannot reach it. The guard exposes only what the
@@ -28,7 +28,7 @@ impl EmbeddedStore {
             store: self,
             driver: &self.driver,
             identity_key: &self.identity_key,
-            _guard: lock(&self.operation_lock),
+            _guard: self.operation_lock.lock(),
             depth: Cell::new(0),
         }
     }

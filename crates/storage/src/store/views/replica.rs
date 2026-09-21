@@ -2,7 +2,6 @@ use super::Scope;
 use crate::store::{StorageError, Txn};
 
 #[cfg(any(test, feature = "testkit"))]
-use crate::store::lock;
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::sql;
 #[cfg(any(test, feature = "testkit"))]
@@ -36,7 +35,7 @@ impl Replica<'_> {
                     vec![text_value(identity_key), Value::Blob(bytes.to_vec())],
                 )
             })?;
-            *lock(&txn.store().replica_id) = None;
+            *txn.store().replica_id.lock() = None;
             Ok(())
         })
     }
@@ -51,7 +50,7 @@ impl Replica<'_> {
                     vec![text_value(identity_key)],
                 )
             })?;
-            *lock(&txn.store().replica_id) = None;
+            *txn.store().replica_id.lock() = None;
             Ok(())
         })
     }

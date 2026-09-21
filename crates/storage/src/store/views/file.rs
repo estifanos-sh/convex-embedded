@@ -1,8 +1,7 @@
 use super::Scope;
 use crate::store::{
-    millis, row_to_file_metadata, row_to_id_mapping, sql, text_value, wall_ms, FileMetadata,
-    FileStore, IdMapping, IdMappingContent, OriginKind, PendingUpload, StorageError, UploadLease,
-    Value,
+    millis, sql, text_value, wall_ms, FileMetadata, FileStore, IdMapping, IdMappingContent,
+    OriginKind, PendingUpload, StorageError, UploadLease, Value,
 };
 
 #[derive(Clone, Copy)]
@@ -21,7 +20,7 @@ impl<'a> File<'a> {
             txn.driver.run_row(
                 sql::assets::read_file(),
                 vec![text_value(txn.identity_key), text_value(storage_id)],
-                row_to_file_metadata,
+                crate::types::FileMetadata::decode,
             )
         })
     }
@@ -36,7 +35,7 @@ impl<'a> File<'a> {
                     text_value("_storage"),
                     text_value(storage_id),
                 ],
-                row_to_id_mapping,
+                crate::types::IdMapping::decode,
             )?;
             let deleted = IdMapping {
                 table: "_storage".to_owned(),

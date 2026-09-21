@@ -1,3 +1,4 @@
+use crate::row::Row;
 use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
@@ -965,6 +966,24 @@ pub struct MutationRecord {
     pub mutation_id: String,
     pub result: Option<String>,
     pub status: MutationStatus,
+}
+
+impl MutationRecord {
+    pub(crate) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
+        let status_text = row.text(1)?;
+        let status = MutationStatus::parse(&status_text).ok_or(StorageError::Decode {
+            expected: "mutation status",
+            index: 1,
+            got: status_text,
+        })?;
+        Ok(Self {
+            mutation_id: row.text(0)?,
+            status,
+            result: row.optional_text(2)?,
+            error: row.optional_text(3)?,
+            commit_seq: row.optional_int(4)?,
+        })
+    }
 }
 
 /// Durable mutation lifecycle status.

@@ -252,10 +252,10 @@ impl Txn<'_> {
                 vec![Value::from_i64(cursor.0)],
                 |row| {
                     records.push(OriginPayloadReference {
-                        row_id: int_at(row, 0)?,
-                        kind: int_at(row, 1)?,
-                        flags: int_at(row, 2)?,
-                        payload: blob_at(row, 3)?,
+                        row_id: row.int(0)?,
+                        kind: row.int(1)?,
+                        flags: row.int(2)?,
+                        payload: row.blob(3)?.to_vec(),
                     });
                     Ok(())
                 },
@@ -265,10 +265,10 @@ impl Txn<'_> {
             vec![Value::from_i64(cursor.0)],
             |row| {
                 Ok(OriginPayloadReference {
-                    row_id: int_at(row, 0)?,
-                    kind: int_at(row, 1)?,
-                    flags: int_at(row, 2)?,
-                    payload: blob_at(row, 3)?,
+                    row_id: row.int(0)?,
+                    kind: row.int(1)?,
+                    flags: row.int(2)?,
+                    payload: row.blob(3)?.to_vec(),
                 })
             },
         )? {

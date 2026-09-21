@@ -1,7 +1,4 @@
-use super::{
-    blob_at, int_at, json_decode, json_map_str, optional_text_at, sql, text_at, text_value,
-    FieldAt, StorageError, Txn, Value,
-};
+use super::{json_decode, json_map_str, sql, text_value, FieldAt, StorageError, Txn, Value};
 
 impl Txn<'_> {
     pub(super) fn merge_effect_payload_read(
@@ -144,20 +141,21 @@ impl Txn<'_> {
                 text_value(effect_id),
             ],
             |row| {
-                let kind = crate::types::MergeFieldKind::parse_wire(&text_at(row, 2)?)
+                let kind = crate::types::MergeFieldKind::parse_wire(&row.text(2)?)
                     .ok_or_else(|| json_decode("merge effect kind"))?;
-                let status = crate::types::MergeEffectStatus::parse_wire(&text_at(row, 5)?)
+                let status = crate::types::MergeEffectStatus::parse_wire(&row.text(5)?)
                     .ok_or_else(|| json_decode("merge effect status"))?;
                 let effect = crate::types::MergeEffectRecord {
-                    effect_id: text_at(row, 0)?,
-                    actor_id: optional_text_at(row, 1)?,
+                    effect_id: row.text(0)?,
+                    actor_id: row.optional_text(1)?,
                     table: at.table.to_owned(),
                     row_id: at.row_id.to_owned(),
                     field: at.field.to_owned(),
                     kind,
                     epoch,
-                    hash: text_at(row, 3)?,
-                    intent: optional_text_at(row, 4)?
+                    hash: row.text(3)?,
+                    intent: row
+                        .optional_text(4)?
                         .map(|intent| {
                             serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
                                 expected: "merge effect intent JSON",
@@ -167,9 +165,9 @@ impl Txn<'_> {
                         })
                         .transpose()?,
                     status,
-                    append_cursor: optional_text_at(row, 6)?,
-                    payload: blob_at(row, 7)?,
-                    created_time: int_at(row, 8)?,
+                    append_cursor: row.optional_text(6)?,
+                    payload: row.blob(7)?.to_vec(),
+                    created_time: row.int(8)?,
                 };
                 crate::types::MergeEffectRecord::decode(&effect)?;
                 Ok(effect)

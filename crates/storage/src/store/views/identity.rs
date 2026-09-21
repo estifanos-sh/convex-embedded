@@ -1,7 +1,5 @@
 use super::Scope;
-use crate::store::{
-    commit_seq_key, lock, sql, Clock, OriginKind, StorageError, IDENTITY_STATE_META,
-};
+use crate::store::{commit_seq_key, sql, Clock, OriginKind, StorageError, IDENTITY_STATE_META};
 
 #[derive(Clone, Copy)]
 pub struct Identity<'a> {
@@ -67,7 +65,7 @@ impl Identity<'_> {
             })?;
             if txn.identity_key.read() == identity_key {
                 if let Some(replica_id) = replica_id {
-                    *lock(&txn.store().replica_id) = Some(replica_id);
+                    *txn.store().replica_id.lock() = Some(replica_id);
                 }
                 return Ok(());
             }
@@ -75,12 +73,12 @@ impl Identity<'_> {
             txn.store()
                 .commit_seq_key
                 .write(commit_seq_key(&txn.store().path_key, identity_key));
-            *lock(&txn.store().replica_id) = replica_id;
-            lock(&txn.store().absent_mutations).clear();
-            *lock(&txn.store().clock) = Clock::new();
+            *txn.store().replica_id.lock() = replica_id;
+            txn.store().absent_mutations.lock().clear();
+            *txn.store().clock.lock() = Clock::new();
             txn.store().reset_commit_seq_cache(txn.commit_seq_high()?);
             let high = txn.creation_time_high()?;
-            lock(&txn.store().clock).observe(high);
+            txn.store().clock.lock().observe(high);
             Ok(())
         })
     }

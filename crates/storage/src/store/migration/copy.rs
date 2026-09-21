@@ -371,16 +371,16 @@ impl Txn<'_> {
             ],
             |row| {
                 page.push(crate::types::MergeCheckpoint {
-                    table: text_at(row, 0)?,
-                    row_id: text_at(row, 1)?,
-                    field: text_at(row, 2)?,
-                    epoch: int_at(row, 3)?,
-                    kind: crate::types::MergeFieldKind::parse_wire(&text_at(row, 4)?)
+                    table: row.text(0)?,
+                    row_id: row.text(1)?,
+                    field: row.text(2)?,
+                    epoch: row.int(3)?,
+                    kind: crate::types::MergeFieldKind::parse_wire(&row.text(4)?)
                         .ok_or_else(|| json_decode("merge checkpoint kind"))?,
-                    hash: text_at(row, 5)?,
-                    through_cursor: optional_text_at(row, 6)?,
-                    bytes: blob_at(row, 7)?,
-                    created_time: int_at(row, 8)?,
+                    hash: row.text(5)?,
+                    through_cursor: row.optional_text(6)?,
+                    bytes: row.blob(7)?.to_vec(),
+                    created_time: row.int(8)?,
                 });
                 Ok(())
             },
@@ -408,8 +408,8 @@ impl Txn<'_> {
                 Value::from_i64(256),
             ],
             |row| {
-                let hash = optional_text_at(row, 9)?;
-                let through_cursor = optional_text_at(row, 10)?;
+                let hash = row.optional_text(9)?;
+                let through_cursor = row.optional_text(10)?;
                 let checkpoint = match (hash, through_cursor) {
                     (Some(hash), through_cursor) => Some(crate::types::MergeCheckpointRef {
                         hash,
@@ -419,18 +419,18 @@ impl Txn<'_> {
                     (None, Some(_)) => return Err(json_decode("merge manifest checkpoint hash")),
                 };
                 page.push(crate::types::MergeFieldManifest {
-                    table: text_at(row, 0)?,
-                    row_id: text_at(row, 1)?,
-                    field: text_at(row, 2)?,
-                    kind: crate::types::MergeFieldKind::parse_wire(&text_at(row, 3)?)
+                    table: row.text(0)?,
+                    row_id: row.text(1)?,
+                    field: row.text(2)?,
+                    kind: crate::types::MergeFieldKind::parse_wire(&row.text(3)?)
                         .ok_or_else(|| json_decode("merge manifest kind"))?,
-                    epoch: int_at(row, 4)?,
-                    version: int_at(row, 5)?,
-                    frontier: blob_at(row, 6)?,
-                    accepted_frontier: blob_at(row, 7)?,
-                    accepted_cursor: optional_text_at(row, 8)?,
+                    epoch: row.int(4)?,
+                    version: row.int(5)?,
+                    frontier: row.blob(6)?.to_vec(),
+                    accepted_frontier: row.blob(7)?.to_vec(),
+                    accepted_cursor: row.optional_text(8)?,
                     checkpoint,
-                    held: int_at(row, 11)? != 0,
+                    held: row.int(11)? != 0,
                 });
                 Ok(())
             },
@@ -463,16 +463,17 @@ impl Txn<'_> {
             ],
             |row| {
                 page.push(crate::types::MergeEffectRecord {
-                    table: text_at(row, 0)?,
-                    row_id: text_at(row, 1)?,
-                    field: text_at(row, 2)?,
-                    epoch: int_at(row, 3)?,
-                    effect_id: text_at(row, 4)?,
-                    actor_id: optional_text_at(row, 5)?,
-                    kind: crate::types::MergeFieldKind::parse_wire(&text_at(row, 6)?)
+                    table: row.text(0)?,
+                    row_id: row.text(1)?,
+                    field: row.text(2)?,
+                    epoch: row.int(3)?,
+                    effect_id: row.text(4)?,
+                    actor_id: row.optional_text(5)?,
+                    kind: crate::types::MergeFieldKind::parse_wire(&row.text(6)?)
                         .ok_or_else(|| json_decode("merge effect kind"))?,
-                    hash: text_at(row, 7)?,
-                    intent: optional_text_at(row, 8)?
+                    hash: row.text(7)?,
+                    intent: row
+                        .optional_text(8)?
                         .map(|intent| {
                             serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
                                 expected: "merge effect intent JSON",
@@ -481,11 +482,11 @@ impl Txn<'_> {
                             })
                         })
                         .transpose()?,
-                    status: crate::types::MergeEffectStatus::parse_wire(&text_at(row, 9)?)
+                    status: crate::types::MergeEffectStatus::parse_wire(&row.text(9)?)
                         .ok_or_else(|| json_decode("merge effect status"))?,
-                    append_cursor: optional_text_at(row, 10)?,
-                    payload: blob_at(row, 11)?,
-                    created_time: int_at(row, 12)?,
+                    append_cursor: row.optional_text(10)?,
+                    payload: row.blob(11)?.to_vec(),
+                    created_time: row.int(12)?,
                 });
                 Ok(())
             },
@@ -505,9 +506,9 @@ impl Txn<'_> {
             sql::replication::read_replicas_after(),
             vec![text_value(identity_key), Value::from_i64(256)],
             |row| {
-                let replica_id = replica_id_from_bytes(&blob_at(row, 1)?)?;
+                let replica_id = replica_id_from_bytes(row.blob(1)?)?;
                 page.push(CandidateReplica {
-                    identity_key: text_at(row, 0)?,
+                    identity_key: row.text(0)?,
                     replica_id,
                 });
                 Ok(())
@@ -562,12 +563,12 @@ impl Txn<'_> {
             ],
             |row| {
                 page.push(OriginRecord {
-                    identity_key: text_at(row, 0)?,
-                    kind: int_at(row, 1)?,
-                    record_key: blob_at(row, 2)?,
-                    flags: int_at(row, 3)?,
-                    payload: blob_at(row, 4)?,
-                    payload_hash: blob_at(row, 5)?,
+                    identity_key: row.text(0)?,
+                    kind: row.int(1)?,
+                    record_key: row.blob(2)?.to_vec(),
+                    flags: row.int(3)?,
+                    payload: row.blob(4)?.to_vec(),
+                    payload_hash: row.blob(5)?.to_vec(),
                 });
                 Ok(())
             },

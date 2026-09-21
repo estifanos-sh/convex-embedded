@@ -1,7 +1,7 @@
 use super::Scope;
 use crate::store::{
-    row_to_scheduled_job, schedule_lease_params, sql, text_value, ScheduledJob, ScheduledState,
-    StorageError, Value, SCHEDULE_LEASE_MS,
+    schedule_lease_params, sql, text_value, ScheduledJob, ScheduledState, StorageError, Value,
+    SCHEDULE_LEASE_MS,
 };
 
 #[derive(Clone, Copy)]
@@ -50,7 +50,7 @@ impl<'a> Schedule<'a> {
                 sql::schedules::read_schedules(),
                 vec![text_value(txn.identity_key)],
                 |row| {
-                    out.push(row_to_scheduled_job(row)?);
+                    out.push(crate::types::ScheduledJob::decode(row)?);
                     Ok(())
                 },
             )?;
@@ -141,7 +141,7 @@ impl Lease<'_> {
                 sql::schedules::schedule_lease_read(),
                 schedule_lease_params(&txn.identity_key.read(), now_ms),
                 |row| {
-                    out.push(row_to_scheduled_job(row)?);
+                    out.push(crate::types::ScheduledJob::decode(row)?);
                     Ok(())
                 },
             )?;
@@ -157,7 +157,7 @@ impl Lease<'_> {
                     sql::schedules::schedule_lease_read(),
                     schedule_lease_params(&txn.identity_key.read(), now_ms),
                     |row| {
-                        candidates.push(row_to_scheduled_job(row)?);
+                        candidates.push(crate::types::ScheduledJob::decode(row)?);
                         Ok(())
                     },
                 )?;

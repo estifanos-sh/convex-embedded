@@ -2,27 +2,27 @@ use super::documents::TableRuntime;
 #[cfg(not(target_arch = "wasm32"))]
 use super::owner_lease;
 use super::{
-    blob_at, bootstrap_i64_read, combine_rollback, commit_seq_key, contract_matches_current_layout,
-    create_replica_id, int_at, lock, lock_key, max_commit_seq_params, path_lock, real_at, sql,
-    text_at, text_ref_at, text_value, Arc, Clock, CommitResult, EmbeddedStore, FxHashMap,
-    FxHashSet, Ident, Mutex, Ordering, ReadPlan, StorageError, StoreContract, StoreSchema,
-    TableDef, TablePlacement, TursoDriver, Txn, Value, COMMIT_SEQ_CACHE, IDENTITY_STATE_META,
-    NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY, SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
+    bootstrap_i64_read, combine_rollback, commit_seq_key, contract_matches_current_layout,
+    create_replica_id, lock_key, max_commit_seq_params, path_lock, sql, text_value, Arc, Clock,
+    CommitResult, EmbeddedStore, FxHashMap, FxHashSet, Guarded, Ident, Ordering, ReadPlan,
+    StorageError, StoreContract, StoreSchema, TableDef, TablePlacement, TursoDriver, Txn, Value,
+    COMMIT_SEQ_CACHE, IDENTITY_STATE_META, NEXT_STORE_INSTANCE, SCHEMA_MANIFEST_KEY,
+    SCHEMA_SIGNATURE_KEY, STORE_META_IDENTITY,
 };
 
-pub(super) struct MutableKey(Mutex<String>);
+pub(super) struct MutableKey(Guarded<String>);
 
 impl MutableKey {
     pub(super) fn new(value: String) -> Self {
-        Self(Mutex::new(value))
+        Self(Guarded::new(value))
     }
 
     pub(super) fn read(&self) -> String {
-        lock(&self.0).clone()
+        self.0.lock().clone()
     }
 
     pub(super) fn write(&self, value: String) {
-        *lock(&self.0) = value;
+        *self.0.lock() = value;
     }
 }
 
@@ -39,7 +39,7 @@ fn validate_layout(driver: &TursoDriver) -> Result<(), StorageError> {
     let mut has_bootstrap = false;
     driver.run_rows(sql::bootstrap::LIST_TABLES, Vec::new(), |row| {
         has_tables = true;
-        if text_ref_at(row, 0)? == sql::bootstrap::BOOTSTRAP {
+        if row.text_ref(0)? == sql::bootstrap::BOOTSTRAP {
             has_bootstrap = true;
         }
         Ok(())
@@ -57,8 +57,8 @@ fn validate_layout(driver: &TursoDriver) -> Result<(), StorageError> {
             sql::bootstrap::READ_BOOTSTRAP,
             vec![text_value(sql::bootstrap::ACTIVE_CONTRACT_KEY)],
             |row| {
-                let bytes = blob_at(row, 0)?;
-                serde_json::from_slice::<StoreContract>(&bytes).map_err(|error| {
+                let bytes = row.blob(0)?;
+                serde_json::from_slice::<StoreContract>(bytes).map_err(|error| {
                     StorageError::IncompatibleStore(format!(
                         "bootstrap active contract is corrupt: {error}; the store was preserved"
                     ))
@@ -97,7 +97,7 @@ impl EmbeddedStore {
         #[cfg(not(target_arch = "wasm32"))]
         let owner_lease = owner_lease(path, &path_key)?;
         let driver = {
-            let _guard = lock(&operation_lock);
+            let _guard = operation_lock.lock();
             TursoDriver::open(path)?
         };
         validate_layout(&driver)?;
@@ -111,24 +111,24 @@ impl EmbeddedStore {
             operation_lock,
             #[cfg(not(target_arch = "wasm32"))]
             _owner_lease: owner_lease,
-            tables: Mutex::new(FxHashMap::default()),
-            plans: Mutex::new(FxHashMap::default()),
-            clock: Mutex::new(Clock::new()),
-            creation_time_pending: Mutex::new(0.0),
-            commit_seq_pending: Mutex::new(0),
-            replica_id: Mutex::new(None),
-            absent_mutations: Mutex::new(FxHashMap::default()),
-            remote_state_cache: Mutex::new(FxHashMap::default()),
-            hydrated_field_cache: Mutex::new(crate::field::HydratedFieldCache::new(
+            tables: Guarded::new(FxHashMap::default()),
+            plans: Guarded::new(FxHashMap::default()),
+            clock: Guarded::new(Clock::new()),
+            creation_time_pending: Guarded::new(0.0),
+            commit_seq_pending: Guarded::new(0),
+            replica_id: Guarded::new(None),
+            absent_mutations: Guarded::new(FxHashMap::default()),
+            remote_state_cache: Guarded::new(FxHashMap::default()),
+            hydrated_field_cache: Guarded::new(crate::field::HydratedFieldCache::new(
                 128,
                 8 * 1024 * 1024,
             )),
-            merge_writer_reserved: Mutex::new(FxHashMap::default()),
-            merge_writer_staged: Mutex::new(Vec::new()),
-            hydrated_field_staged: Mutex::new(Vec::new()),
-            change_baseline_cache: Mutex::new(None),
+            merge_writer_reserved: Guarded::new(FxHashMap::default()),
+            merge_writer_staged: Guarded::new(Vec::new()),
+            hydrated_field_staged: Guarded::new(Vec::new()),
+            change_baseline_cache: Guarded::new(None),
             hydrations: std::sync::atomic::AtomicUsize::new(0),
-            candidate_seed_source: Mutex::new(None),
+            candidate_seed_source: Guarded::new(None),
             wal_checkpoint_due: super::AtomicBool::new(false),
         })
     }
@@ -182,8 +182,8 @@ impl EmbeddedStore {
                     sql::bootstrap::READ_BOOTSTRAP,
                     vec![text_value(sql::bootstrap::ACTIVE_GENERATION_KEY.to_owned())],
                     |row| {
-                        let bytes = blob_at(row, 0)?;
-                        let text = std::str::from_utf8(&bytes).map_err(|error| {
+                        let bytes = row.blob(0)?;
+                        let text = std::str::from_utf8(bytes).map_err(|error| {
                             StorageError::IncompatibleStore(format!(
                                 "active generation is not UTF-8: {error}"
                             ))
@@ -260,7 +260,7 @@ impl EmbeddedStore {
         let mut names = Vec::new();
         self.driver
             .run_rows(sql::bootstrap::LIST_TABLES, Vec::new(), |row| {
-                names.push(text_at(row, 0)?);
+                names.push(row.text(0)?);
                 Ok(())
             })?;
         Ok(names)
@@ -296,7 +296,7 @@ impl EmbeddedStore {
         txn.driver
             .execute(sql::bootstrap::CREATE_ORIGIN_PAYLOAD_REACHABLE, Vec::new())?;
         txn.atomic(|| {
-            let names: Vec<String> = lock(&txn.store().tables).keys().cloned().collect();
+            let names: Vec<String> = txn.store().tables.lock().keys().cloned().collect();
             for name in names {
                 debug_assert!(Ident::decode(&name).is_ok());
                 txn.driver.execute(
@@ -337,13 +337,13 @@ impl EmbeddedStore {
             txn.write_replica_for_identity(&identity_key, replica_id)?;
             Ok(())
         })?;
-        *lock(&txn.store().replica_id) = Some(replica_id);
+        *txn.store().replica_id.lock() = Some(replica_id);
         txn.store().reset_commit_seq_cache(0);
         Ok(())
     }
 
     pub(super) fn observe_commit_seq(&self, commit_seq: i64) {
-        let mut cache = lock(&COMMIT_SEQ_CACHE);
+        let mut cache = COMMIT_SEQ_CACHE.lock();
         let entry = cache.entry(self.commit_seq_key.read()).or_insert(0);
         if commit_seq > *entry {
             *entry = commit_seq;
@@ -357,7 +357,9 @@ impl EmbeddedStore {
     }
 
     pub(super) fn reset_commit_seq_cache(&self, max_seq: i64) {
-        lock(&COMMIT_SEQ_CACHE).insert(self.commit_seq_key.read(), max_seq);
+        COMMIT_SEQ_CACHE
+            .lock()
+            .insert(self.commit_seq_key.read(), max_seq);
     }
 
     pub(super) fn def(&self, table: &str) -> Result<Arc<TableDef>, StorageError> {
@@ -375,7 +377,8 @@ impl EmbeddedStore {
     }
 
     pub(super) fn runtime(&self, table: &str) -> Result<Arc<TableRuntime>, StorageError> {
-        lock(&self.tables)
+        self.tables
+            .lock()
             .get(table)
             .cloned()
             .ok_or_else(|| StorageError::InvalidIdent(table.to_owned()))
@@ -386,11 +389,11 @@ impl EmbeddedStore {
         key: String,
         build: impl FnOnce() -> Result<ReadPlan, StorageError>,
     ) -> Result<Arc<ReadPlan>, StorageError> {
-        if let Some(plan) = lock(&self.plans).get(&key) {
+        if let Some(plan) = self.plans.lock().get(&key) {
             return Ok(plan.clone());
         }
         let plan = Arc::new(build()?);
-        lock(&self.plans).insert(key, plan.clone());
+        self.plans.lock().insert(key, plan.clone());
         Ok(plan)
     }
 }
@@ -453,7 +456,7 @@ impl Txn<'_> {
                 return Err(combine_rollback(error, rolled));
             }
         }
-        *lock(&self.store().replica_id) = None;
+        *self.store().replica_id.lock() = None;
         self.store().reset_commit_seq_cache(0);
         self.driver.clear_statements();
         Ok(())
@@ -515,7 +518,7 @@ impl Txn<'_> {
         self.driver.run_row(
             sql::bootstrap::READ_BOOTSTRAP,
             vec![text_value(key)],
-            |row| blob_at(row, 0),
+            |row| Ok(row.blob(0)?.to_vec()),
         )
     }
 
@@ -611,13 +614,13 @@ impl Txn<'_> {
     /// it cached at versions that never became durable.
     pub(super) fn rolled_back(&self) {
         self.remote_subscription_state_cache_clear();
-        let staged = std::mem::take(&mut *lock(&self.store().hydrated_field_staged));
-        let mut cache = lock(&self.store().hydrated_field_cache);
+        let staged = std::mem::take(&mut *self.store().hydrated_field_staged.lock());
+        let mut cache = self.store().hydrated_field_cache.lock();
         for key in staged {
             cache.remove(&key);
         }
-        let writers = std::mem::take(&mut *lock(&self.store().merge_writer_staged));
-        let mut reserved = lock(&self.store().merge_writer_reserved);
+        let writers = std::mem::take(&mut *self.store().merge_writer_staged.lock());
+        let mut reserved = self.store().merge_writer_reserved.lock();
         for (key, previous) in writers.into_iter().rev() {
             match previous {
                 Some(state) => {
@@ -716,10 +719,10 @@ impl Txn<'_> {
                 )
             })
             .collect();
-        *lock(&self.store().tables) = tables;
-        lock(&self.store().plans).clear();
+        *self.store().tables.lock() = tables;
+        self.store().plans.lock().clear();
         let high = self.creation_time_high()?;
-        lock(&self.store().clock).observe(high);
+        self.store().clock.lock().observe(high);
         Ok(())
     }
 
@@ -763,7 +766,7 @@ impl Txn<'_> {
             &sql::documents::read_doc_columns(table)?,
             Vec::new(),
             |row| {
-                columns.insert(text_at(row, 1)?);
+                columns.insert(row.text(1)?);
                 Ok(())
             },
         )?;
@@ -784,7 +787,7 @@ impl Txn<'_> {
             &sql::documents::read_doc_indexes(&table.name)?,
             Vec::new(),
             |row| {
-                let name = text_at(row, 1)?.to_ascii_lowercase();
+                let name = row.text(1)?.to_ascii_lowercase();
                 if let Some(index) = name.strip_prefix(&prefix) {
                     names.push(index.to_owned());
                 }
@@ -798,7 +801,7 @@ impl Txn<'_> {
                 &sql::documents::read_doc_index_columns(&table.name, &name)?,
                 Vec::new(),
                 |row| {
-                    columns.push(text_at(row, 2)?);
+                    columns.push(row.text(2)?);
                     Ok(())
                 },
             )?;
@@ -819,7 +822,7 @@ impl Txn<'_> {
         self.driver.run_row(
             sql::ledger::read_meta(),
             vec![text_value(identity_key), text_value(key)],
-            |row| text_at(row, 0),
+            |row| row.text(0),
         )
     }
 
@@ -882,7 +885,7 @@ impl Txn<'_> {
         if !value.is_finite() {
             return;
         }
-        let mut pending = lock(&self.store().creation_time_pending);
+        let mut pending = self.store().creation_time_pending.lock();
         if value > *pending {
             *pending = value;
         }
@@ -929,7 +932,7 @@ impl Txn<'_> {
     }
 
     pub(super) fn commit_seq_note(&self, value: i64) {
-        let mut pending = lock(&self.store().commit_seq_pending);
+        let mut pending = self.store().commit_seq_pending.lock();
         if value > *pending {
             *pending = value;
         }
@@ -950,26 +953,26 @@ impl Txn<'_> {
             .run_row(
                 sql::ledger::max_commit_seq(),
                 max_commit_seq_params(&self.identity_key.read()),
-                |row| int_at(row, 0),
+                |row| row.int(0),
             )?
             .unwrap_or(0))
     }
 
     pub(super) fn transaction_begin(&self) -> Result<(), StorageError> {
-        *lock(&self.store().creation_time_pending) = 0.0;
-        *lock(&self.store().commit_seq_pending) = 0;
+        *self.store().creation_time_pending.lock() = 0.0;
+        *self.store().commit_seq_pending.lock() = 0;
         self.driver
             .execute(sql::bootstrap::BEGIN_TRANSACTION, Vec::new())
     }
 
     pub(super) fn transaction_commit(&self) -> Result<(), StorageError> {
-        let creation_time = *lock(&self.store().creation_time_pending);
+        let creation_time = *self.store().creation_time_pending.lock();
         self.creation_time_floor_raise(creation_time)?;
-        let commit_seq = *lock(&self.store().commit_seq_pending);
+        let commit_seq = *self.store().commit_seq_pending.lock();
         self.commit_seq_high_raise(commit_seq)?;
         self.driver.execute(sql::bootstrap::COMMIT, Vec::new())?;
-        lock(&self.store().hydrated_field_staged).clear();
-        lock(&self.store().merge_writer_staged).clear();
+        self.store().hydrated_field_staged.lock().clear();
+        self.store().merge_writer_staged.lock().clear();
         Ok(())
     }
 
@@ -982,12 +985,15 @@ impl Txn<'_> {
         bytes: usize,
     ) {
         let key = super::merge_hydrated_field_key(manifest);
-        lock(&self.store().hydrated_field_staged).push(key.clone());
-        lock(&self.store().hydrated_field_cache).insert(key, doc, bytes);
+        self.store().hydrated_field_staged.lock().push(key.clone());
+        self.store()
+            .hydrated_field_cache
+            .lock()
+            .insert(key, doc, bytes);
     }
 
     pub(super) fn max_creation_time(&self) -> Result<f64, StorageError> {
-        let names: Vec<String> = lock(&self.store().tables).keys().cloned().collect();
+        let names: Vec<String> = self.store().tables.lock().keys().cloned().collect();
         let mut max = 0.0_f64;
         for name in names {
             debug_assert!(Ident::decode(&name).is_ok());
@@ -995,9 +1001,9 @@ impl Txn<'_> {
             let params = vec![text_value(self.identity_key)];
             let m = self
                 .driver
-                .run_row(&sql, params, |row| match row.get_value(0) {
+                .run_row(&sql, params, |row| match row.value(0) {
                     Value::Null => Ok(None),
-                    _ => real_at(row, 0).map(Some),
+                    _ => row.real(0).map(Some),
                 })?;
             if let Some(Some(m)) = m {
                 if m > max {
@@ -1018,12 +1024,12 @@ impl Txn<'_> {
 
     pub(super) fn reserve_commit_seq(&self) -> Result<i64, StorageError> {
         let key = self.store().commit_seq_key.read();
-        let next = if let Some(max_seq) = lock(&COMMIT_SEQ_CACHE).get_mut(&key) {
+        let next = if let Some(max_seq) = COMMIT_SEQ_CACHE.lock().get_mut(&key) {
             *max_seq += 1;
             *max_seq
         } else {
             let next = self.commit_seq_high()? + 1;
-            lock(&COMMIT_SEQ_CACHE).insert(key, next);
+            COMMIT_SEQ_CACHE.lock().insert(key, next);
             next
         };
         self.commit_seq_note(next);

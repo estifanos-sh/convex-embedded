@@ -223,7 +223,7 @@
     "clone": 2
   },
   "crates/storage/src/store/helpers.rs": {
-    "clone": 13,
+    "clone": 10,
     "cast": 2,
     "unwrap": 2
   },

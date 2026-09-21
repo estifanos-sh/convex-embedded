@@ -1,8 +1,5 @@
 use super::Scope;
-use crate::store::{
-    blob_at, int_at, rev_lifecycle_at, sql, text_at, text_value, RevKey, RevState, RowKey,
-    StorageError,
-};
+use crate::store::{sql, text_value, RevKey, RevState, RowKey, StorageError};
 
 #[derive(Clone, Copy)]
 pub struct Rev<'a> {
@@ -33,13 +30,13 @@ impl Rev<'_> {
                 |data| {
                     out.push(RevState {
                         key: RevKey {
-                            rev_id: text_at(data, 0)?,
+                            rev_id: data.text(0)?,
                             row: row.clone(),
                         },
-                        snapshot: blob_at(data, 1)?,
-                        frontier: blob_at(data, 2)?,
-                        lifecycle: rev_lifecycle_at(data, 3)?,
-                        updated_time: int_at(data, 10)?,
+                        snapshot: data.blob(1)?.to_vec(),
+                        frontier: data.blob(2)?.to_vec(),
+                        lifecycle: data.rev_lifecycle(3)?,
+                        updated_time: data.int(10)?,
                     });
                     Ok(())
                 },

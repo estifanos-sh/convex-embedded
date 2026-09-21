@@ -1,5 +1,5 @@
 use super::Scope;
-use crate::store::{row_to_dirty_head, sql, text_value, DirtyHeadDebug, StorageError};
+use crate::store::{sql, text_value, DirtyHead, DirtyHeadDebug, StorageError};
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::{StoreContract, Txn};
 
@@ -23,7 +23,7 @@ impl Probe<'_> {
     pub fn pragma(&self, sql: &str) -> Result<Option<i64>, StorageError> {
         self.scope.run(|txn| {
             txn.driver
-                .run_row(sql, Vec::new(), |row| match row.get_value(0) {
+                .run_row(sql, Vec::new(), |row| match row.value(0) {
                     turso_core::Value::Numeric(turso_core::Numeric::Integer(value)) => Ok(*value),
                     _ => Ok(0),
                 })
@@ -54,7 +54,7 @@ impl Probe<'_> {
                 sql::revisions::read_dirty_heads(),
                 vec![text_value(txn.identity_key)],
                 |row| {
-                    let head = row_to_dirty_head(row)?;
+                    let head = DirtyHead::decode(row)?;
                     heads.push(DirtyHeadDebug {
                         row: head.row,
                         op: head.change.op,

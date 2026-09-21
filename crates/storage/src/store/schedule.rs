@@ -1,6 +1,6 @@
 use super::{
-    optional_int_at, row_to_scheduled_job, sql, text_value, IdMapping, IdMappingContent,
-    ScheduledJob, ScheduledState, StorageError, Txn, Value,
+    sql, text_value, IdMapping, IdMappingContent, ScheduledJob, ScheduledState, StorageError, Txn,
+    Value,
 };
 
 impl Txn<'_> {
@@ -47,7 +47,7 @@ impl Txn<'_> {
             .run_row(
                 statement,
                 vec![text_value(self.identity_key), text_value(state)],
-                |row| optional_int_at(row, 0),
+                |row| row.optional_int(0),
             )
             .map(Option::flatten)
     }
@@ -74,7 +74,7 @@ impl Txn<'_> {
             let current = self.driver.run_row(
                 sql::schedules::read_schedule(),
                 vec![text_value(self.identity_key), text_value(job_id)],
-                row_to_scheduled_job,
+                crate::types::ScheduledJob::decode,
             )?;
             let Some(current) = current else {
                 return Err(StorageError::Unsatisfiable(
@@ -128,7 +128,7 @@ impl Txn<'_> {
                 .run_row(
                     sql::schedules::read_schedule(),
                     vec![text_value(self.identity_key), text_value(job_id)],
-                    row_to_scheduled_job,
+                    crate::types::ScheduledJob::decode,
                 )?
                 .ok_or_else(|| {
                     StorageError::Unsatisfiable("completed remote schedule disappeared".to_owned())
@@ -189,7 +189,7 @@ impl Txn<'_> {
         self.driver.run_row(
             sql::schedules::read_schedule(),
             vec![text_value(self.identity_key), text_value(job_id)],
-            row_to_scheduled_job,
+            crate::types::ScheduledJob::decode,
         )
     }
 }

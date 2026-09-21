@@ -1,12 +1,11 @@
 #[cfg(any(test, feature = "testkit"))]
 use super::FAIL_NEXT_MERGE_PUBLISH;
 use super::{
-    blob_at, int_at, json_decode, lock, merge_hydrated_field_key, merge_hydration_effects, millis,
-    optional_text_at, sql, text_at, text_value, wall_ms, FieldAt, MergeField, MergeOp,
-    StorageError, Txn, Value, MERGE_MATERIALIZED_CURSOR_KEY, READ_CAP,
-    REPOSITORY_HYDRATE_MAX_BYTES,
+    json_decode, merge_hydrated_field_key, merge_hydration_effects, millis, sql, text_value,
+    wall_ms, FieldAt, MergeField, MergeOp, StorageError, Txn, Value, MERGE_MATERIALIZED_CURSOR_KEY,
+    READ_CAP, REPOSITORY_HYDRATE_MAX_BYTES,
 };
-use turso_core::Row;
+use crate::row::Row;
 
 /// Whether a checkpoint folded through `incoming` covers strictly more than one folded through
 /// `existing`; a checkpoint without a cursor never advances.
@@ -23,14 +22,14 @@ fn fold_advances(existing: Option<&str>, incoming: Option<&str>) -> bool {
 fn merge_manifest_from_row(
     at: &FieldAt<'_>,
     base: usize,
-    row: &Row,
+    row: Row<'_>,
 ) -> Result<crate::types::MergeFieldManifest, StorageError> {
-    let kind = crate::types::MergeFieldKind::parse_wire(&text_at(row, base)?)
+    let kind = crate::types::MergeFieldKind::parse_wire(&row.text(base)?)
         .ok_or_else(|| json_decode("merge manifest kind"))?;
-    let epoch = int_at(row, base + 1)?;
-    let version = int_at(row, base + 2)?;
-    let checkpoint_hash = optional_text_at(row, base + 6)?;
-    let checkpoint_cursor = optional_text_at(row, base + 7)?;
+    let epoch = row.int(base + 1)?;
+    let version = row.int(base + 2)?;
+    let checkpoint_hash = row.optional_text(base + 6)?;
+    let checkpoint_cursor = row.optional_text(base + 7)?;
     let checkpoint = match (checkpoint_hash, checkpoint_cursor) {
         (None, None) => None,
         (Some(hash), cursor) => Some(crate::types::MergeCheckpointRef {
@@ -52,11 +51,11 @@ fn merge_manifest_from_row(
         kind,
         epoch,
         version,
-        frontier: blob_at(row, base + 3)?,
-        accepted_frontier: blob_at(row, base + 4)?,
-        accepted_cursor: optional_text_at(row, base + 5)?,
+        frontier: row.blob(base + 3)?.to_vec(),
+        accepted_frontier: row.blob(base + 4)?.to_vec(),
+        accepted_cursor: row.optional_text(base + 5)?,
         checkpoint,
-        held: int_at(row, base + 8)? != 0,
+        held: row.int(base + 8)? != 0,
     };
     crate::types::MergeFieldManifest::decode(&manifest)?;
     Ok(manifest)
@@ -168,8 +167,8 @@ impl Txn<'_> {
                 &sql::merge_state::read_page_merge_manifests(chunk.len()),
                 params,
                 |row| {
-                    let row_id = text_at(row, 0)?;
-                    let field = text_at(row, 1)?;
+                    let row_id = row.text(0)?;
+                    let field = row.text(1)?;
                     if !selected.contains(field.as_str()) {
                         return Ok(());
                     }
@@ -285,13 +284,13 @@ impl Txn<'_> {
                     table: at.table.to_owned(),
                     row_id: at.row_id.to_owned(),
                     field: at.field.to_owned(),
-                    kind: crate::types::MergeFieldKind::parse_wire(&text_at(row, 0)?)
+                    kind: crate::types::MergeFieldKind::parse_wire(&row.text(0)?)
                         .ok_or_else(|| json_decode("merge checkpoint kind"))?,
                     epoch,
-                    hash: text_at(row, 1)?,
-                    through_cursor: optional_text_at(row, 2)?,
-                    bytes: blob_at(row, 3)?,
-                    created_time: int_at(row, 4)?,
+                    hash: row.text(1)?,
+                    through_cursor: row.optional_text(2)?,
+                    bytes: row.blob(3)?.to_vec(),
+                    created_time: row.int(4)?,
                 };
                 crate::types::MergeCheckpoint::decode(&checkpoint)?;
                 Ok(checkpoint)
@@ -337,7 +336,9 @@ impl Txn<'_> {
         let doc = match manifest.as_ref() {
             Some(manifest) => {
                 let cache_key = merge_hydrated_field_key(manifest);
-                lock(&self.store().hydrated_field_cache)
+                self.store()
+                    .hydrated_field_cache
+                    .lock()
                     .get_mut(&cache_key)
                     .map_or_else(
                         || self.merge_repository_hydrate(manifest).map(|(doc, _)| doc),
@@ -451,20 +452,21 @@ impl Txn<'_> {
                         "merge repository hydration exceeds its effect bound".to_owned(),
                     ));
                 }
-                let kind = crate::types::MergeFieldKind::parse_wire(&text_at(row, 2)?)
+                let kind = crate::types::MergeFieldKind::parse_wire(&row.text(2)?)
                     .ok_or_else(|| json_decode("merge effect kind"))?;
-                let status = crate::types::MergeEffectStatus::parse_wire(&text_at(row, 5)?)
+                let status = crate::types::MergeEffectStatus::parse_wire(&row.text(5)?)
                     .ok_or_else(|| json_decode("merge effect status"))?;
                 let effect = crate::types::MergeEffectRecord {
-                    effect_id: text_at(row, 0)?,
-                    actor_id: optional_text_at(row, 1)?,
+                    effect_id: row.text(0)?,
+                    actor_id: row.optional_text(1)?,
                     table: manifest.table.clone(),
                     row_id: manifest.row_id.clone(),
                     field: manifest.field.clone(),
                     kind,
                     epoch: manifest.epoch,
-                    hash: text_at(row, 3)?,
-                    intent: optional_text_at(row, 4)?
+                    hash: row.text(3)?,
+                    intent: row
+                        .optional_text(4)?
                         .map(|intent| {
                             serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
                                 expected: "merge effect intent JSON",
@@ -474,9 +476,9 @@ impl Txn<'_> {
                         })
                         .transpose()?,
                     status,
-                    append_cursor: optional_text_at(row, 6)?,
-                    payload: blob_at(row, 7)?,
-                    created_time: int_at(row, 8)?,
+                    append_cursor: row.optional_text(6)?,
+                    payload: row.blob(7)?.to_vec(),
+                    created_time: row.int(8)?,
                 };
                 crate::types::MergeEffectRecord::decode(&effect)?;
                 effects.push(effect);
@@ -510,7 +512,7 @@ impl Txn<'_> {
         read: impl FnOnce(&MergeField) -> Result<T, StorageError>,
     ) -> Result<T, StorageError> {
         let key = merge_hydrated_field_key(manifest);
-        let mut cache = lock(&self.store().hydrated_field_cache);
+        let mut cache = self.store().hydrated_field_cache.lock();
         if let Some((doc, _)) = cache.get_mut_with_bytes(&key) {
             doc.materialize(manifest.kind)?;
             return read(doc);
@@ -519,7 +521,10 @@ impl Txn<'_> {
         let (doc, bytes) = self.merge_repository_hydrate(manifest)?;
         doc.materialize(manifest.kind)?;
         let value = read(&doc)?;
-        lock(&self.store().hydrated_field_cache).insert(key, doc, bytes);
+        self.store()
+            .hydrated_field_cache
+            .lock()
+            .insert(key, doc, bytes);
         Ok(value)
     }
 
@@ -531,7 +536,10 @@ impl Txn<'_> {
         manifest: &crate::types::MergeFieldManifest,
     ) -> Result<(MergeField, usize), StorageError> {
         let key = merge_hydrated_field_key(manifest);
-        let (doc, bytes) = lock(&self.store().hydrated_field_cache)
+        let (doc, bytes) = self
+            .store()
+            .hydrated_field_cache
+            .lock()
             .remove(&key)
             .map_or_else(|| self.merge_repository_hydrate(manifest), Ok)?;
         doc.materialize(manifest.kind)?;
@@ -555,8 +563,8 @@ impl Txn<'_> {
                 Value::from_i64(manifest.epoch),
             ],
             |row| {
-                let payload = blob_at(row, 0)?;
-                let group = merge::decode_group(&payload).map_err(|error| {
+                let payload = row.blob(0)?;
+                let group = merge::decode_group(payload).map_err(|error| {
                     StorageError::Unsatisfiable(format!(
                         "pending CRDT effect is not a canonical group: {error:?}"
                     ))
@@ -678,12 +686,15 @@ impl Txn<'_> {
             ));
         }
         let key = merge_hydrated_field_key(manifest);
-        if let Some(doc) = lock(&self.store().hydrated_field_cache).get_mut(&key) {
+        if let Some(doc) = self.store().hydrated_field_cache.lock().get_mut(&key) {
             return crate::field::merge_doc_value(doc, kind).map(Some);
         }
         let (doc, bytes) = self.merge_repository_hydrate(manifest)?;
         let value = crate::field::merge_doc_value(&doc, kind)?;
-        lock(&self.store().hydrated_field_cache).insert(key, doc, bytes);
+        self.store()
+            .hydrated_field_cache
+            .lock()
+            .insert(key, doc, bytes);
         Ok(Some(value))
     }
 }

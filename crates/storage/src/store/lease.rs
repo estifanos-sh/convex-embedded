@@ -1,5 +1,7 @@
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::sync::{Arc, LazyLock, Weak};
+
+use crate::guarded::Guarded;
 #[cfg(not(target_arch = "wasm32"))]
 use std::{fs::OpenOptions, path::Path};
 
@@ -7,11 +9,11 @@ use std::{fs::OpenOptions, path::Path};
 use rustc_hash::FxHashMap;
 
 #[cfg(not(target_arch = "wasm32"))]
-use super::{lock, StorageError};
+use super::StorageError;
 
 #[cfg(not(target_arch = "wasm32"))]
-static PATH_OWNERS: LazyLock<Mutex<FxHashMap<String, Weak<OwnerLease>>>> =
-    LazyLock::new(|| Mutex::new(FxHashMap::default()));
+static PATH_OWNERS: LazyLock<Guarded<FxHashMap<String, Weak<OwnerLease>>>> =
+    LazyLock::new(|| Guarded::new(FxHashMap::default()));
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) struct OwnerLease {
@@ -26,7 +28,7 @@ pub(super) fn owner_lease(
     if path == ":memory:" || path.starts_with("file::memory:") {
         return Ok(None);
     }
-    let mut owners = lock(&PATH_OWNERS);
+    let mut owners = PATH_OWNERS.lock();
     if owners.get(path_key).and_then(Weak::upgrade).is_some() {
         return Err(StorageError::Owner(std::io::Error::new(
             std::io::ErrorKind::WouldBlock,

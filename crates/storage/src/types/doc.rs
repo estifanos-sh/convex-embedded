@@ -1,3 +1,4 @@
+use crate::row::Row;
 use rustc_hash::{FxHashMap, FxHashSet};
 use serde::{de, Deserialize, Deserializer, Serialize};
 
@@ -728,6 +729,26 @@ pub struct IdMapping {
     pub mapping: IdMappingContent,
     pub created_time: i64,
     pub updated_time: i64,
+}
+
+impl IdMapping {
+    pub(crate) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
+        let state_text = row.text(3)?;
+        let convex_id = row.optional_text(2)?;
+        let mapping =
+            IdMappingContent::decode(&state_text, convex_id).ok_or(StorageError::Decode {
+                expected: "id mapping state",
+                index: 3,
+                got: state_text,
+            })?;
+        Ok(Self {
+            table: row.text(0)?,
+            local_id: row.text(1)?,
+            mapping,
+            created_time: row.int(4)?,
+            updated_time: row.int(5)?,
+        })
+    }
 }
 
 impl<'de> Deserialize<'de> for IdMapping {

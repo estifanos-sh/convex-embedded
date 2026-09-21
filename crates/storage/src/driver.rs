@@ -7,7 +7,7 @@ use std::{
     ops::ControlFlow,
     sync::{
         atomic::{AtomicI64, Ordering},
-        Arc, Mutex, PoisonError,
+        Arc,
     },
     time::Duration,
 };
@@ -15,14 +15,17 @@ use std::{
 use rustc_hash::FxHashMap;
 
 use crate::error::StorageError;
+use crate::guarded::Guarded;
 #[cfg(target_arch = "wasm32")]
 use crate::opfs::Opfs;
 use crate::sql;
 #[cfg(not(target_arch = "wasm32"))]
 use turso_core::PlatformIO;
 use turso_core::{
-    Connection, Database, DatabaseOpts, MemoryIO, OpenFlags, Row, Statement, StepResult, Value, IO,
+    Connection, Database, DatabaseOpts, MemoryIO, OpenFlags, Statement, StepResult, Value, IO,
 };
+
+use crate::row::Row;
 
 #[cfg(any(test, feature = "testkit"))]
 thread_local! {
@@ -43,7 +46,7 @@ pub(crate) struct TursoDriver {
     /// Prepared statements keyed by SQL text. The key stays resident while the statement is checked
     /// out, avoiding a key allocation on every hot statement execution. Failed statements are left as
     /// empty slots and re-prepared on the next run.
-    stmts: Mutex<FxHashMap<Box<str>, Option<Statement>>>,
+    stmts: Guarded<FxHashMap<Box<str>, Option<Statement>>>,
 }
 
 impl TursoDriver {
@@ -81,7 +84,7 @@ impl TursoDriver {
             _keep_alive: db,
             conn,
             generation: AtomicI64::new(0),
-            stmts: Mutex::new(FxHashMap::default()),
+            stmts: Guarded::new(FxHashMap::default()),
         })
     }
 
@@ -124,7 +127,7 @@ impl TursoDriver {
         &self,
         sql: &str,
         params: I,
-        mut on_row: impl FnMut(&Row) -> Result<(), StorageError>,
+        mut on_row: impl FnMut(Row<'_>) -> Result<(), StorageError>,
     ) -> Result<(), StorageError>
     where
         I: IntoIterator<Item = Value>,
@@ -143,7 +146,7 @@ impl TursoDriver {
         &self,
         sql: &str,
         params: I,
-        mut on_row: impl FnMut(&Row) -> Result<ControlFlow<()>, StorageError>,
+        mut on_row: impl FnMut(Row<'_>) -> Result<ControlFlow<()>, StorageError>,
     ) -> Result<(), StorageError>
     where
         I: IntoIterator<Item = Value>,
@@ -165,7 +168,7 @@ impl TursoDriver {
         &self,
         sql: &str,
         params: I,
-        decode: impl FnOnce(&Row) -> Result<T, StorageError>,
+        decode: impl FnOnce(Row<'_>) -> Result<T, StorageError>,
     ) -> Result<Option<T>, StorageError>
     where
         I: IntoIterator<Item = Value>,
@@ -190,16 +193,16 @@ impl TursoDriver {
     /// assert which statements a code path issued without timing it.
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn statement_sql_debug(&self) -> Vec<String> {
-        lock(&self.stmts).keys().map(ToString::to_string).collect()
+        self.stmts.lock().keys().map(ToString::to_string).collect()
     }
 
     /// Drop all cached prepared statements (called when the schema changes).
     pub(crate) fn clear_statements(&self) {
-        lock(&self.stmts).clear();
+        self.stmts.lock().clear();
     }
 
     fn take_stmt(&self, sql: &str) -> Result<Statement, StorageError> {
-        if let Some(slot) = lock(&self.stmts).get_mut(sql) {
+        if let Some(slot) = self.stmts.lock().get_mut(sql) {
             if let Some(mut stmt) = slot.take() {
                 stmt.clear_bindings();
                 return Ok(stmt);
@@ -209,7 +212,7 @@ impl TursoDriver {
     }
 
     fn put_stmt(&self, sql: &str, stmt: Statement) {
-        let mut stmts = lock(&self.stmts);
+        let mut stmts = self.stmts.lock();
         match stmts.get_mut(sql) {
             Some(slot) => *slot = Some(stmt),
             None => {
@@ -233,11 +236,6 @@ impl TursoDriver {
         self.conn.wal_auto_actions_disable();
         Ok(())
     }
-}
-
-/// The guarded state is coherent at every release point, so a poisoned guard is safe to use.
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[cfg(test)]
@@ -293,7 +291,7 @@ mod tests {
         let mut ids = Vec::new();
         driver
             .run_rows(SCAN, [], |row| {
-                let Value::Numeric(Numeric::Integer(id)) = row.get_value(0) else {
+                let Value::Numeric(Numeric::Integer(id)) = row.value(0) else {
                     panic!("id column is an integer");
                 };
                 ids.push(*id);
@@ -398,7 +396,7 @@ fn step_rows(
     io: &Arc<dyn IO>,
     stmt: &mut Statement,
     sql: &str,
-    on_row: &mut impl FnMut(&Row) -> Result<ControlFlow<()>, StorageError>,
+    on_row: &mut impl FnMut(Row<'_>) -> Result<ControlFlow<()>, StorageError>,
 ) -> Result<(), StorageError> {
     loop {
         match stmt.step()? {
@@ -411,7 +409,7 @@ fn step_rows(
                     )
                     .into());
                 };
-                if on_row(row)?.is_break() {
+                if on_row(Row::new(row))?.is_break() {
                     return Ok(());
                 }
             }

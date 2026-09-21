@@ -1,11 +1,11 @@
 use super::Scope;
 use crate::store::remote::ResultDisclosure;
 use crate::store::{
-    count, int_at, optional_text_at, remote_cursor_key_encode, sql, text_at, text_value,
-    AuthoritativeApplyResult, ControlFlow, Ident, MembershipRange, OriginKind, RemoteMember,
-    RemotePageWrite, RemotePageWriteResult, RemotePending, RemoteSettlementOutcome,
-    RemoteSettlementWrite, RemoteSettlementWriteResult, RowHead, StorageError, Value,
-    REMOTE_CURSOR_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX_END,
+    count, remote_cursor_key_encode, sql, text_value, AuthoritativeApplyResult, ControlFlow, Ident,
+    MembershipRange, OriginKind, RemoteMember, RemotePageWrite, RemotePageWriteResult,
+    RemotePending, RemoteSettlementOutcome, RemoteSettlementWrite, RemoteSettlementWriteResult,
+    RowHead, StorageError, Value, REMOTE_CURSOR_PREFIX, REMOTE_PUSH_ENVELOPE_PREFIX,
+    REMOTE_PUSH_ENVELOPE_PREFIX_END,
 };
 
 #[derive(Clone, Copy)]
@@ -84,7 +84,7 @@ impl<'a> Remote<'a> {
                     text_value(REMOTE_PUSH_ENVELOPE_PREFIX),
                     text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
                 ],
-                |row| txn.hydrate_push_envelope(&text_at(row, 1)?),
+                |row| txn.hydrate_push_envelope(&row.text(1)?),
             )?;
             match first {
                 Some(envelope) => {
@@ -120,7 +120,7 @@ impl Cursor<'_> {
                         text_value(txn.identity_key),
                         text_value(remote_cursor_key_encode(subscription)),
                     ],
-                    |row| optional_text_at(row, 0),
+                    |row| row.optional_text(0),
                 )
                 .map(Option::flatten)
         })
@@ -187,7 +187,7 @@ impl Subscription<'_> {
                 sql::projections::read_subscriptions(),
                 vec![text_value(txn.identity_key)],
                 |row| {
-                    subscriptions.push(text_at(row, 0)?);
+                    subscriptions.push(row.text(0)?);
                     Ok(())
                 },
             )?;
@@ -251,8 +251,8 @@ impl Member<'_> {
                 vec![text_value(txn.identity_key), text_value(subscription)],
                 |row| {
                     members.push(RemoteMember {
-                        table: text_at(row, 0)?,
-                        server_document_id: text_at(row, 1)?,
+                        table: row.text(0)?,
+                        server_document_id: row.text(1)?,
                     });
                     Ok(())
                 },
@@ -285,9 +285,9 @@ impl Membership<'_> {
                 vec![text_value(txn.identity_key), text_value(subscription)],
                 |row| {
                     Ok(MembershipRange {
-                        lower: optional_text_at(row, 0)?,
-                        upper: optional_text_at(row, 1)?,
-                        order: optional_text_at(row, 2)?,
+                        lower: row.optional_text(0)?,
+                        upper: row.optional_text(1)?,
+                        order: row.optional_text(2)?,
                     })
                 },
             )
@@ -346,7 +346,7 @@ impl Envelope<'_> {
                     text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
                 ],
                 |row| {
-                    envelopes.push(txn.hydrate_push_envelope(&text_at(row, 1)?)?);
+                    envelopes.push(txn.hydrate_push_envelope(&row.text(1)?)?);
                     Ok(if envelopes.len() == num_items {
                         ControlFlow::Break(())
                     } else {
@@ -374,7 +374,7 @@ impl Envelope<'_> {
                     text_value(REMOTE_PUSH_ENVELOPE_PREFIX_END),
                 ],
                 |row| {
-                    envelopes.push(text_at(row, 1)?);
+                    envelopes.push(row.text(1)?);
                     Ok(if envelopes.len() == num_items {
                         ControlFlow::Break(())
                     } else {
@@ -413,7 +413,7 @@ impl Replay<'_> {
             .run_row(
                 sql::replication::read_remote_commit_seq(),
                 vec![text_value(txn.identity_key), text_value(&watermark)],
-                |row| int_at(row, 0),
+                |row| row.int(0),
             )?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(format!(
@@ -430,7 +430,7 @@ impl Replay<'_> {
             .run_row(
                 sql::replication::read_remote_cursor(),
                 vec![text_value(txn.identity_key), text_value(&watermark)],
-                |row| optional_text_at(row, 0),
+                |row| row.optional_text(0),
             )?
             .flatten()
             .ok_or_else(|| {
@@ -512,7 +512,7 @@ impl Pending<'_> {
                             text_value(start),
                             text_value(end),
                         ],
-                        |row| int_at(row, 0),
+                        |row| row.int(0),
                     )
                     .map(count)
             };
@@ -522,7 +522,7 @@ impl Pending<'_> {
                 .run_row(
                     sql::assets::read_upload_pending(),
                     vec![text_value(txn.identity_key)],
-                    |row| int_at(row, 0),
+                    |row| row.int(0),
                 )
                 .map(count)?;
             Ok(RemotePending {

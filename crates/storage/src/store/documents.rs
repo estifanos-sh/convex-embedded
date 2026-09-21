@@ -1,19 +1,17 @@
 use std::collections::hash_map::Entry;
 
-#[cfg(debug_assertions)]
-use super::int_at;
 use super::{
-    append_doc, append_f64, append_json_string, changed_tables, cols_are_in_table_order,
-    combine_rollback, compile_page_read, decode_cursor, durable_doc_data, encode_cursor, hex,
-    key_positions, lock, materialized_row, millis, order_col_value_at, origin_key, read_page_key,
-    read_page_params, read_page_shape, real_at, resolve_pending_commit_ts, row_changes, sql,
-    text_at, text_ref_at, text_value, wall_ms, wall_ns, Arc, ColValue, CommitOptions, CommitResult,
-    DeleteIn, Digest, DocWrite, EmbeddedStore, FxHashMap, Ident, MergeField, OriginKind, Page,
-    Projection, ReadSpec, RowChange, RowChangeOp, RowKey, Sha256, StorageError, TableDef,
-    TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
+    append_f64, append_json_string, changed_tables, cols_are_in_table_order, combine_rollback,
+    compile_page_read, decode_cursor, durable_doc_data, encode_cursor, hex, key_positions,
+    materialized_row, millis, origin_key, read_page_key, read_page_params, read_page_shape,
+    resolve_pending_commit_ts, row_changes, sql, text_value, wall_ms, wall_ns, Arc, ColValue,
+    CommitOptions, CommitResult, DeleteIn, Digest, DocWrite, EmbeddedStore, FxHashMap, Ident,
+    MergeField, OriginKind, Page, Projection, ReadSpec, RowChange, RowChangeOp, RowKey, Sha256,
+    StorageError, TableDef, TablePlacement, Txn, Value, WriteBatch, DEFAULT_READ_PAGE, READ_CAP,
 };
 #[cfg(any(debug_assertions, test, feature = "testkit"))]
-use super::{blob_at, rev_lifecycle_at, row_to_rev_frontier, FxHashSet, RevKey, RevState};
+use super::{FxHashSet, RevKey, RevState};
+use crate::row::Row;
 
 pub(super) struct TableRuntime {
     pub(super) column_positions: FxHashMap<String, usize>,
@@ -265,7 +263,7 @@ impl EmbeddedStore {
             sql::revisions::read_rev_frontiers(),
             vec![text_value(&self.identity_key)],
             |row| {
-                let frontier = row_to_rev_frontier(row)?;
+                let frontier = crate::types::RevFrontier::decode(row)?;
                 if seen.insert(frontier.key.row.clone()) {
                     rows.push(frontier.key.row);
                 }
@@ -287,13 +285,13 @@ impl EmbeddedStore {
                 |data| {
                     revs.push(RevState {
                         key: RevKey {
-                            rev_id: text_at(data, 0)?,
+                            rev_id: data.text(0)?,
                             row: row.clone(),
                         },
-                        snapshot: blob_at(data, 1)?,
-                        frontier: blob_at(data, 2)?,
-                        lifecycle: rev_lifecycle_at(data, 3)?,
-                        updated_time: int_at(data, 10)?,
+                        snapshot: data.blob(1)?.to_vec(),
+                        frontier: data.blob(2)?.to_vec(),
+                        lifecycle: data.rev_lifecycle(3)?,
+                        updated_time: data.int(10)?,
                     });
                     Ok(())
                 },
@@ -335,7 +333,7 @@ impl PageScan {
 
     fn row(
         &mut self,
-        row: &turso_core::Row,
+        row: Row<'_>,
         columns: &[String],
         positions: &[usize],
     ) -> Result<(), StorageError> {
@@ -344,16 +342,16 @@ impl PageScan {
                 columns
                     .iter()
                     .zip(positions)
-                    .map(|(col, &i)| order_col_value_at(row, i, col))
+                    .map(|(col, &i)| row.order_col_value(i, col))
                     .collect::<Result<_, _>>()?,
             );
         }
         if self.count < self.page_size {
             match self.projection {
                 Projection::Docs => {
-                    let id = text_ref_at(row, 0)?.to_owned();
+                    let id = row.text_ref(0)?.to_owned();
                     let mut stored = String::new();
-                    append_doc(&mut stored, row)?;
+                    row.append_doc(&mut stored)?;
                     self.docs.push((id, stored));
                 }
                 Projection::Keys => {
@@ -361,8 +359,8 @@ impl PageScan {
                         self.ids.push(',');
                         self.cts.push(',');
                     }
-                    append_json_string(&mut self.ids, text_ref_at(row, 0)?);
-                    append_f64(&mut self.cts, real_at(row, 1)?)?;
+                    append_json_string(&mut self.ids, row.text_ref(0)?);
+                    append_f64(&mut self.cts, row.real(1)?)?;
                 }
             }
         }
@@ -514,9 +512,9 @@ impl Txn<'_> {
                 &sql::merge_state::read_page_local_fields(chunk.len()),
                 params,
                 |row| {
-                    let local_id = text_at(row, 0)?;
-                    let field = text_at(row, 1)?;
-                    let value = serde_json::from_str(&text_at(row, 2)?).map_err(|error| {
+                    let local_id = row.text(0)?;
+                    let field = row.text(1)?;
+                    let value = serde_json::from_str(&row.text(2)?).map_err(|error| {
                         StorageError::Decode {
                             expected: "device field JSON",
                             index: 2,
@@ -545,8 +543,8 @@ impl Txn<'_> {
                 &sql::projections::read_page_versions(chunk.len()),
                 params,
                 |row| {
-                    let local_id = text_at(row, 0)?;
-                    let logical_clock = real_at(row, 1)?;
+                    let local_id = row.text(0)?;
+                    let logical_clock = row.real(1)?;
                     if logical_clock.is_finite() {
                         versions.insert(local_id, millis(logical_clock));
                     }
@@ -566,7 +564,7 @@ impl Txn<'_> {
         self.driver.run_row(
             &table.read_sql,
             vec![text_value(self.identity_key), text_value(id)],
-            |row| text_at(row, 2),
+            |row| row.text(2),
         )
     }
 
@@ -585,7 +583,7 @@ impl Txn<'_> {
         let params = vec![text_value(self.identity_key), text_value(id)];
         let stored = self.driver.run_row(&table.read_sql, params, |row| {
             let mut text = String::new();
-            append_doc(&mut text, row)?;
+            row.append_doc(&mut text)?;
             Ok(text)
         })?;
         let selected = page_merge_fields(&table.def, fields);
@@ -614,14 +612,13 @@ impl Txn<'_> {
                 text_value(id),
             ],
             |row| {
-                let field = text_at(row, 0)?;
-                let value = serde_json::from_str(&text_at(row, 1)?).map_err(|error| {
-                    StorageError::Decode {
+                let field = row.text(0)?;
+                let value =
+                    serde_json::from_str(&row.text(1)?).map_err(|error| StorageError::Decode {
                         expected: "device field JSON",
                         index: 1,
                         got: error.to_string(),
-                    }
-                })?;
+                    })?;
                 fields.insert(field, value);
                 Ok(())
             },
@@ -685,7 +682,7 @@ impl Txn<'_> {
         };
         let result = self.write_commit(vec![table_name.to_owned()], changes, options)?;
         if options.is_local() {
-            let logical_clock = lock(&self.store().clock).now(wall_ms()?);
+            let logical_clock = self.store().clock.lock().now(wall_ms()?);
             self.write_dirty_head(
                 &RowKey {
                     document_id: id.to_owned(),
@@ -758,7 +755,7 @@ impl Txn<'_> {
         let logical_clock = if batch.local_field_writes.is_empty() {
             0.0
         } else {
-            lock(&self.store().clock).now(wall_ms()?)
+            self.store().clock.lock().now(wall_ms()?)
         };
         for write in &batch.local_field_writes {
             let value_json =
@@ -924,7 +921,7 @@ impl Txn<'_> {
         )?;
         self.merge_change_version_write(&restore.at(), restore.kind, &change)?;
         self.merge_writer_rotate(&restore.at(), epoch)?;
-        lock(&self.store().hydrated_field_cache).clear();
+        self.store().hydrated_field_cache.lock().clear();
         Ok(())
     }
 
@@ -962,7 +959,7 @@ impl Txn<'_> {
             self.merge_change_version_write(&restore.at(), restore.kind, &change)?;
         }
         self.merge_manifest_delete(&restore.at())?;
-        lock(&self.store().hydrated_field_cache).clear();
+        self.store().hydrated_field_cache.lock().clear();
         Ok(())
     }
 

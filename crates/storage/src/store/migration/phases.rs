@@ -313,7 +313,7 @@ impl Txn<'_> {
         target_setup: &str,
     ) -> Result<(), StorageError> {
         let previous_generation = self.driver.generation();
-        *lock(&self.store().tables) = schema
+        *self.store().tables.lock() = schema
             .tables
             .iter()
             .map(|table| {
@@ -345,11 +345,11 @@ impl Txn<'_> {
         );
         cutover?;
         self.driver.generation_write(generation);
-        lock(&self.store().plans).clear();
+        self.store().plans.lock().clear();
         self.store()
             .reset_commit_seq_cache(candidate_max_commit_seq);
-        lock(&self.store().clock).observe(candidate_high);
-        *lock(&self.store().replica_id) = None;
+        self.store().clock.lock().observe(candidate_high);
+        *self.store().replica_id.lock() = None;
         self.driver.clear_statements();
         Ok(())
     }

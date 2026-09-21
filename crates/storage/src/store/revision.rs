@@ -1,7 +1,7 @@
 use super::{
-    origin_key, row_to_rev_state, sql, text_value, ArchivedRev, AuthoritativeRow, CommitOptions,
-    CommitResult, CommitSource, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey,
-    StorageError, Txn, Value, WriteBatch,
+    origin_key, sql, text_value, ArchivedRev, AuthoritativeRow, CommitOptions, CommitResult,
+    CommitSource, FxHashSet, LocalEditBase, OriginKind, RevKey, RevState, RowKey, StorageError,
+    Txn, Value, WriteBatch,
 };
 
 impl Txn<'_> {
@@ -231,7 +231,7 @@ impl Txn<'_> {
                 text_value(&key.row.document_id),
                 text_value(&key.rev_id),
             ],
-            row_to_rev_state,
+            crate::types::RevState::decode,
         )?;
         if let Some(state) = stored {
             return Ok(Some(state));

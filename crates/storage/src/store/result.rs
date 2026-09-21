@@ -1,4 +1,4 @@
-use super::{blob_at, real_at, sql, text_at, text_value, OriginKind, Txn, Value};
+use super::{sql, text_value, OriginKind, Txn, Value};
 
 use rustc_hash::FxHashSet;
 
@@ -113,14 +113,14 @@ impl Txn<'_> {
             |row| {
                 Ok(ResultEntry {
                     key: key.to_owned(),
-                    function: text_at(row, 0)?,
-                    args: text_at(row, 1)?,
-                    schema_hash: text_at(row, 2)?,
-                    module_hash: text_at(row, 3)?,
-                    skeleton: blob_at(row, 4)?,
-                    paths: blob_at(row, 5)?,
-                    skeleton_hash: text_at(row, 6)?,
-                    clock: real_at(row, 7)?,
+                    function: row.text(0)?,
+                    args: row.text(1)?,
+                    schema_hash: row.text(2)?,
+                    module_hash: row.text(3)?,
+                    skeleton: row.blob(4)?.to_vec(),
+                    paths: row.blob(5)?.to_vec(),
+                    skeleton_hash: row.text(6)?,
+                    clock: row.real(7)?,
                 })
             },
         )
@@ -130,7 +130,7 @@ impl Txn<'_> {
         let stored = self.driver.run_row(
             sql::projections::read_result_write_gate(),
             vec![text_value(&entry.key)],
-            |row| Ok((text_at(row, 0)?, blob_at(row, 1)?)),
+            |row| Ok((row.text(0)?, row.blob(1)?.to_vec())),
         )?;
         let stored_gate = stored
             .as_ref()
@@ -179,12 +179,12 @@ impl Txn<'_> {
             sql::projections::read_result_paths(),
             vec![text_value(self.identity_key)],
             |row| {
-                let key = text_at(row, 0)?;
+                let key = row.text(0)?;
                 if replacing_result_key == Some(key.as_str()) {
                     return Ok(());
                 }
-                let paths = blob_at(row, 1)?;
-                edges.extend(result_disclosed_rows_from_paths(&paths)?);
+                let paths = row.blob(1)?;
+                edges.extend(result_disclosed_rows_from_paths(paths)?);
                 Ok(())
             },
         )?;

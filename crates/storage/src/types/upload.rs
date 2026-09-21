@@ -1,3 +1,5 @@
+use crate::row::Row;
+use crate::StorageError;
 /// Metadata for a blob stored through the local file storage surface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileMetadata {
@@ -8,6 +10,20 @@ pub struct FileMetadata {
     pub source: Option<String>,
     pub created_time: i64,
     pub updated_time: i64,
+}
+
+impl FileMetadata {
+    pub(crate) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
+        Ok(Self {
+            storage_id: row.text(0)?,
+            sha256: row.text(1)?,
+            size: row.int(2)?,
+            content_type: row.optional_text(3)?,
+            source: row.optional_text(4)?,
+            created_time: row.int(5)?,
+            updated_time: row.int(6)?,
+        })
+    }
 }
 
 /// Atomic local file store input: blob bytes plus every durable row that makes the file visible.
@@ -30,6 +46,29 @@ pub struct PendingUpload {
     pub lease: UploadLease,
     pub created_time: i64,
     pub updated_time: i64,
+}
+
+impl PendingUpload {
+    pub(crate) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
+        let state_text = row.text(4)?;
+        let owner = row.optional_text(5)?;
+        let lease_until = row.optional_int(6)?;
+        let lease =
+            UploadLease::decode(&state_text, owner, lease_until).ok_or(StorageError::Decode {
+                expected: "upload state",
+                index: 4,
+                got: state_text,
+            })?;
+        Ok(Self {
+            local_storage_id: row.text(0)?,
+            sha256: row.text(1)?,
+            size: row.int(2)?,
+            content_type: row.optional_text(3)?,
+            lease,
+            created_time: row.int(7)?,
+            updated_time: row.int(8)?,
+        })
+    }
 }
 
 /// Exact target states for an upload-lease lifecycle write.

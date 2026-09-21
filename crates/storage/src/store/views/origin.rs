@@ -1,7 +1,7 @@
 use super::Scope;
 use crate::store::{
-    blob_at, int_at, origin_hash, sql, text_at, text_value, OriginCursor, OriginPage, OriginRecord,
-    StorageError, Value, READ_CAP,
+    origin_hash, sql, text_value, OriginCursor, OriginPage, OriginRecord, StorageError, Value,
+    READ_CAP,
 };
 
 #[cfg(any(test, feature = "testkit"))]
@@ -60,12 +60,12 @@ impl Pages<'_> {
             txn.driver
                 .run_rows(sql::bootstrap::READ_ORIGIN, params, |row| {
                     records.push(OriginRecord {
-                        identity_key: text_at(row, 0)?,
-                        kind: int_at(row, 1)?,
-                        record_key: blob_at(row, 2)?,
-                        flags: int_at(row, 3)?,
-                        payload: blob_at(row, 4)?,
-                        payload_hash: blob_at(row, 5)?,
+                        identity_key: row.text(0)?,
+                        kind: row.int(1)?,
+                        record_key: row.blob(2)?.to_vec(),
+                        flags: row.int(3)?,
+                        payload: row.blob(4)?.to_vec(),
+                        payload_hash: row.blob(5)?.to_vec(),
                     });
                     Ok(())
                 })?;
@@ -109,7 +109,7 @@ impl Payload<'_> {
                 .run_row(
                     "SELECT COUNT(*) FROM __embedded_origin_payload",
                     Vec::new(),
-                    |row| int_at(row, 0),
+                    |row| row.int(0),
                 )?
                 .unwrap_or(0))
         })

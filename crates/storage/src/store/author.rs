@@ -1,5 +1,5 @@
 use super::{
-    hex, lock, merge_effect_id_for_intent, merge_hydrated_field_key, merge_repository_intent_json,
+    hex, merge_effect_id_for_intent, merge_hydrated_field_key, merge_repository_intent_json,
     merge_root_kind, merge_wire_op, parse_json_row, read_json_path, Digest, EmbeddedStore, FieldAt,
     FxHashMap, FxHashSet, InitialMergeValue, MergeAuthorField, MergeDraftAuthority, MergeField,
     MergeGroupDraft, MergeWriterReservation, Sha256, StorageError, Txn, WriteBatch,
@@ -429,7 +429,10 @@ impl Txn<'_> {
         }
         let change_baseline_active = self.merge_change_baseline_active(&request.at())?;
         let cache_key = merge_hydrated_field_key(&manifest);
-        let (doc, prior_bytes) = lock(&self.store().hydrated_field_cache)
+        let (doc, prior_bytes) = self
+            .store()
+            .hydrated_field_cache
+            .lock()
             .remove(&cache_key)
             .map_or_else(|| self.merge_repository_hydrate(&manifest), Ok)?;
         let before = change_baseline_active

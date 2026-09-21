@@ -1,26 +1,23 @@
 use std::cmp::Ordering;
 use std::fmt::Write as _;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, Weak};
 #[cfg(not(target_arch = "wasm32"))]
 use std::{fs, path::Path};
 
 use rustc_hash::FxHashSet;
 use sha2::{Digest, Sha256};
-use turso_core::{types::Text, Numeric, Row, Value};
+use turso_core::{types::Text, Value};
 
 use crate::error::StorageError;
+use crate::guarded::Guarded;
 use crate::sql::documents::Projection;
-#[cfg(any(debug_assertions, test, feature = "testkit"))]
-use crate::types::RevFrontier;
 use crate::types::{
-    AuthoritativeRow, ColValue, CommitOptions, DocWrite, FileMetadata, IdMapping, IdMappingContent,
-    MutationRecord, MutationStatus, PendingUpload, RevKey, RevState, RowChange, RowChangeOp,
-    RowHead, RowKey, ScheduledFunctionKind, ScheduledJob, ScheduledState, TableDef, UploadLease,
-    WriteBatch,
+    AuthoritativeRow, CommitOptions, DocWrite, RowChange, RowChangeOp, RowHead, ScheduledState,
+    TableDef, WriteBatch,
 };
 pub(crate) use merge::bytes::hex;
 
-use super::{documents::TableRuntime, DirtyHead, PATH_LOCKS};
+use super::{documents::TableRuntime, PATH_LOCKS};
 
 fn finite_clock(clock: f64) -> f64 {
     if clock.is_finite() {
@@ -73,14 +70,14 @@ pub(crate) fn record_order(record: &AuthoritativeRow, existing: Option<&RowHead>
     }
 }
 
-pub(crate) fn path_lock(path: &str) -> Arc<Mutex<()>> {
+pub(crate) fn path_lock(path: &str) -> Arc<Guarded<()>> {
     let key = lock_key(path);
-    let mut locks = lock(&PATH_LOCKS);
+    let mut locks = PATH_LOCKS.lock();
     locks.retain(|_, lock| lock.strong_count() > 0);
     if let Some(existing) = locks.get(&key).and_then(Weak::upgrade) {
         return existing;
     }
-    let new_lock = Arc::new(Mutex::new(()));
+    let new_lock = Arc::new(Guarded::new(()));
     locks.insert(key, Arc::downgrade(&new_lock));
     new_lock
 }
@@ -91,10 +88,6 @@ pub(crate) fn commit_seq_key(path_key: &str, identity_key: &str) -> String {
 /// A `COUNT(*)` row as a count; a missing or negative value counts as nothing.
 pub(crate) fn count(value: Option<i64>) -> usize {
     usize::try_from(value.unwrap_or(0)).unwrap_or(0)
-}
-
-pub(crate) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 pub(crate) fn changed_tables(batch: &WriteBatch) -> Vec<String> {
@@ -347,28 +340,6 @@ pub(crate) fn text_value(value: impl Into<String>) -> Value {
     Value::Text(Text::new(value.into()))
 }
 
-pub(crate) fn append_doc(buf: &mut String, row: &Row) -> Result<(), StorageError> {
-    let id = text_ref_at(row, 0)?;
-    let creation_time = real_at(row, 1)?;
-    let data = text_ref_at(row, 2)?;
-    let body = data.strip_prefix('{').ok_or_else(|| StorageError::Decode {
-        expected: "json object data",
-        index: 2,
-        got: data.chars().take(16).collect(),
-    })?;
-    buf.push_str("{\"_id\":");
-    append_json_string(buf, id);
-    buf.push_str(",\"_creationTime\":");
-    append_f64(buf, creation_time)?;
-    if body == "}" {
-        buf.push('}');
-    } else {
-        buf.push(',');
-        buf.push_str(body);
-    }
-    Ok(())
-}
-
 pub(crate) fn append_json_string(buf: &mut String, value: &str) {
     buf.push('"');
     if value.bytes().any(|b| b == b'"' || b == b'\\' || b < 0x20) {
@@ -400,159 +371,6 @@ pub(crate) fn append_f64(buf: &mut String, value: f64) -> Result<(), StorageErro
     Ok(())
 }
 
-pub(crate) fn row_to_mutation_record(row: &Row) -> Result<MutationRecord, StorageError> {
-    let mutation_id = text_at(row, 0)?;
-    let status_text = text_at(row, 1)?;
-    let status = MutationStatus::parse(&status_text).ok_or(StorageError::Decode {
-        expected: "mutation status",
-        index: 1,
-        got: status_text,
-    })?;
-    Ok(MutationRecord {
-        mutation_id,
-        status,
-        result: optional_text_at(row, 2)?,
-        error: optional_text_at(row, 3)?,
-        commit_seq: optional_int_at(row, 4)?,
-    })
-}
-
-pub(crate) fn row_to_id_mapping(row: &Row) -> Result<IdMapping, StorageError> {
-    let state_text = text_at(row, 3)?;
-    let convex_id = optional_text_at(row, 2)?;
-    let mapping = IdMappingContent::decode(&state_text, convex_id).ok_or(StorageError::Decode {
-        expected: "id mapping state",
-        index: 3,
-        got: state_text,
-    })?;
-    Ok(IdMapping {
-        table: text_at(row, 0)?,
-        local_id: text_at(row, 1)?,
-        mapping,
-        created_time: int_at(row, 4)?,
-        updated_time: int_at(row, 5)?,
-    })
-}
-
-pub(crate) fn row_to_file_metadata(row: &Row) -> Result<FileMetadata, StorageError> {
-    Ok(FileMetadata {
-        storage_id: text_at(row, 0)?,
-        sha256: text_at(row, 1)?,
-        size: int_at(row, 2)?,
-        content_type: optional_text_at(row, 3)?,
-        source: optional_text_at(row, 4)?,
-        created_time: int_at(row, 5)?,
-        updated_time: int_at(row, 6)?,
-    })
-}
-
-pub(crate) fn row_to_pending_upload(row: &Row) -> Result<PendingUpload, StorageError> {
-    let state_text = text_at(row, 4)?;
-    let owner = optional_text_at(row, 5)?;
-    let lease_until = optional_int_at(row, 6)?;
-    let lease =
-        UploadLease::decode(&state_text, owner, lease_until).ok_or(StorageError::Decode {
-            expected: "upload state",
-            index: 4,
-            got: state_text,
-        })?;
-    Ok(PendingUpload {
-        local_storage_id: text_at(row, 0)?,
-        sha256: text_at(row, 1)?,
-        size: int_at(row, 2)?,
-        content_type: optional_text_at(row, 3)?,
-        lease,
-        created_time: int_at(row, 7)?,
-        updated_time: int_at(row, 8)?,
-    })
-}
-
-pub(crate) fn row_to_rev_state(row: &Row) -> Result<RevState, StorageError> {
-    let lifecycle = rev_lifecycle_at(row, 5)?;
-    Ok(RevState {
-        key: RevKey {
-            row: RowKey {
-                table: text_at(row, 0)?,
-                document_id: text_at(row, 1)?,
-            },
-            rev_id: text_at(row, 2)?,
-        },
-        snapshot: blob_at(row, 3)?,
-        frontier: blob_at(row, 4)?,
-        lifecycle,
-        updated_time: int_at(row, 12)?,
-    })
-}
-
-pub(crate) fn rev_lifecycle_at(
-    row: &Row,
-    status_index: usize,
-) -> Result<crate::types::RevLifecycle, StorageError> {
-    let lifecycle_text = text_at(row, status_index)?;
-    crate::types::RevLifecycle::decode(
-        &lifecycle_text,
-        optional_text_at(row, status_index + 1)?,
-        optional_text_at(row, status_index + 2)?,
-        optional_text_at(row, status_index + 3)?,
-        optional_text_at(row, status_index + 4)?,
-        optional_text_at(row, status_index + 5)?,
-        optional_text_at(row, status_index + 6)?,
-    )
-    .ok_or(StorageError::Decode {
-        expected: "revision lifecycle",
-        index: status_index,
-        got: lifecycle_text,
-    })
-}
-
-#[cfg(any(debug_assertions, test, feature = "testkit"))]
-pub(crate) fn row_to_rev_frontier(row: &Row) -> Result<RevFrontier, StorageError> {
-    Ok(RevFrontier {
-        key: RevKey {
-            row: RowKey {
-                table: text_at(row, 0)?,
-                document_id: text_at(row, 1)?,
-            },
-            rev_id: text_at(row, 2)?,
-        },
-        frontier: blob_at(row, 3)?,
-    })
-}
-
-pub(crate) fn row_to_dirty_head(row: &Row) -> Result<DirtyHead, StorageError> {
-    let table = text_at(row, 0)?;
-    let document_id = text_at(row, 1)?;
-    let op_text = text_at(row, 2)?;
-    let Some(op) = RowChangeOp::parse(&op_text) else {
-        return Err(StorageError::Decode {
-            expected: "dirty head operation",
-            index: 2,
-            got: op_text,
-        });
-    };
-    Ok(DirtyHead {
-        row: RowKey {
-            table: table.clone(),
-            document_id: document_id.clone(),
-        },
-        change: RowChange {
-            op,
-            table,
-            id: document_id,
-            row: None,
-        },
-        first_commit_seq: int_at(row, 3)?,
-        updated_commit_seq: int_at(row, 4)?,
-        created_time: int_at(row, 5)?,
-        updated_time: int_at(row, 6)?,
-        server_document_id: optional_text_at(row, 7)?,
-        base_projection_hash: optional_text_at(row, 8)?,
-        base_root_id: optional_text_at(row, 9)?,
-        base_node_id: optional_text_at(row, 10)?,
-        logical_clock: real_at(row, 11)?,
-    })
-}
-
 pub(crate) fn schedule_lease_params(identity_key: &str, now_ms: i64) -> Vec<Value> {
     vec![
         text_value(identity_key),
@@ -572,45 +390,6 @@ pub(crate) fn max_commit_seq_params(identity_key: &str) -> Vec<Value> {
     ]
 }
 
-pub(crate) fn row_to_scheduled_job(row: &Row) -> Result<ScheduledJob, StorageError> {
-    let kind_text = text_at(row, 1)?;
-    let kind = ScheduledFunctionKind::parse(&kind_text).ok_or(StorageError::Decode {
-        expected: "scheduled function kind",
-        index: 1,
-        got: kind_text,
-    })?;
-    let state_text = text_at(row, 5)?;
-    let lease_until = optional_int_at(row, 6)?;
-    let state = ScheduledState::decode(&state_text, lease_until).ok_or(StorageError::Decode {
-        expected: "scheduled job state",
-        index: 5,
-        got: state_text,
-    })?;
-    Ok(ScheduledJob {
-        job_id: text_at(row, 0)?,
-        kind,
-        name: text_at(row, 2)?,
-        args: text_at(row, 3)?,
-        due_time: int_at(row, 4)?,
-        state,
-        created_time: int_at(row, 7)?,
-        updated_time: int_at(row, 8)?,
-    })
-}
-
-pub(crate) fn order_col_value_at(row: &Row, i: usize, col: &str) -> Result<ColValue, StorageError> {
-    if col == "creation_time_ms" || col == "id" {
-        col_value_at(row, i)
-    } else {
-        let bytes = blob_at(row, i)?;
-        ColValue::decode_key(&bytes).ok_or(StorageError::Decode {
-            expected: "order key",
-            index: i,
-            got: "undecodable order key".to_owned(),
-        })
-    }
-}
-
 pub(crate) fn combine_rollback(
     cause: StorageError,
     rollback: Result<(), StorageError>,
@@ -620,99 +399,5 @@ pub(crate) fn combine_rollback(
         Err(rb) => StorageError::Unsatisfiable(format!(
             "operation failed ({cause}) and ROLLBACK failed ({rb}); connection may be mid-transaction"
         )),
-    }
-}
-
-fn col_value_at(row: &Row, i: usize) -> Result<ColValue, StorageError> {
-    match row.get_value(i) {
-        Value::Null => Ok(ColValue::Null),
-        Value::Numeric(Numeric::Integer(n)) => Ok(ColValue::Integer(*n)),
-        Value::Numeric(Numeric::Float(f)) => Ok(ColValue::Real(f64::from(*f))),
-        Value::Text(s) => Ok(ColValue::Text(s.as_str().to_owned())),
-        v => Err(StorageError::Decode {
-            expected: "column value",
-            index: i,
-            got: format!("{v:?}"),
-        }),
-    }
-}
-
-pub(crate) fn text_ref_at(row: &Row, i: usize) -> Result<&str, StorageError> {
-    match row.get_value(i) {
-        Value::Text(s) => Ok(s.as_str()),
-        v => Err(StorageError::Decode {
-            expected: "text",
-            index: i,
-            got: format!("{v:?}"),
-        }),
-    }
-}
-
-pub(crate) fn text_at(row: &Row, i: usize) -> Result<String, StorageError> {
-    match row.get_value(i) {
-        Value::Text(s) => Ok(s.as_str().to_owned()),
-        v => Err(StorageError::Decode {
-            expected: "text",
-            index: i,
-            got: format!("{v:?}"),
-        }),
-    }
-}
-
-pub(crate) fn optional_text_at(row: &Row, i: usize) -> Result<Option<String>, StorageError> {
-    match row.get_value(i) {
-        Value::Null => Ok(None),
-        Value::Text(s) => Ok(Some(s.as_str().to_owned())),
-        v => Err(StorageError::Decode {
-            expected: "optional text",
-            index: i,
-            got: format!("{v:?}"),
-        }),
-    }
-}
-
-pub(crate) fn real_at(row: &Row, i: usize) -> Result<f64, StorageError> {
-    match row.get_value(i) {
-        Value::Numeric(Numeric::Float(n)) => Ok(f64::from(*n)),
-        Value::Numeric(Numeric::Integer(n)) => Ok(crate::clock::float(*n)),
-        v => Err(StorageError::Decode {
-            expected: "real",
-            index: i,
-            got: format!("{v:?}"),
-        }),
-    }
-}
-
-pub(crate) fn optional_int_at(row: &Row, i: usize) -> Result<Option<i64>, StorageError> {
-    match row.get_value(i) {
-        Value::Null => Ok(None),
-        Value::Numeric(Numeric::Integer(n)) => Ok(Some(*n)),
-        v => Err(StorageError::Decode {
-            expected: "optional integer",
-            index: i,
-            got: format!("{v:?}"),
-        }),
-    }
-}
-
-pub(crate) fn int_at(row: &Row, i: usize) -> Result<i64, StorageError> {
-    match row.get_value(i) {
-        Value::Numeric(Numeric::Integer(n)) => Ok(*n),
-        v => Err(StorageError::Decode {
-            expected: "integer",
-            index: i,
-            got: format!("{v:?}"),
-        }),
-    }
-}
-
-pub(crate) fn blob_at(row: &Row, i: usize) -> Result<Vec<u8>, StorageError> {
-    match row.get_value(i) {
-        Value::Blob(bytes) => Ok(bytes.clone()),
-        v => Err(StorageError::Decode {
-            expected: "blob",
-            index: i,
-            got: format!("{v:?}"),
-        }),
     }
 }

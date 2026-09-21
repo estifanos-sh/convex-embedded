@@ -62,7 +62,7 @@ impl Txn<'_> {
         };
         let encoded = serde_json::to_vec(&origin_cursor_json(&next))
             .map_err(|error| StorageError::Unsatisfiable(error.to_string()))?;
-        *lock(&self.store().candidate_seed_source) = self.candidate_source_schema(generation)?;
+        *self.store().candidate_seed_source.lock() = self.candidate_source_schema(generation)?;
         let written = self.atomic(|| {
             for record in &page {
                 self.materialize_checked_origin_record(record)?;
@@ -70,7 +70,7 @@ impl Txn<'_> {
             self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_STATE_KEY, b"running")?;
             self.write_bootstrap(sql::bootstrap::CANDIDATE_MATERIALIZE_CURSOR_KEY, &encoded)
         });
-        *lock(&self.store().candidate_seed_source) = None;
+        *self.store().candidate_seed_source.lock() = None;
         written?;
         Ok(MigrationStep {
             done: false,
@@ -102,7 +102,7 @@ impl Txn<'_> {
         if table.placement != TablePlacement::Replicated || table.merge_fields.is_empty() {
             return Ok(Vec::new());
         }
-        let Some(source) = lock(&self.store().candidate_seed_source).clone() else {
+        let Some(source) = self.store().candidate_seed_source.lock().clone() else {
             return Ok(Vec::new());
         };
         let Some(source_table) = source.tables.iter().find(|def| def.name == table.name) else {
@@ -150,12 +150,12 @@ impl Txn<'_> {
             ],
             |row| {
                 records.push(OriginRecord {
-                    identity_key: text_at(row, 0)?,
-                    kind: int_at(row, 1)?,
-                    record_key: blob_at(row, 2)?,
-                    flags: int_at(row, 3)?,
-                    payload: blob_at(row, 4)?,
-                    payload_hash: blob_at(row, 5)?,
+                    identity_key: row.text(0)?,
+                    kind: row.int(1)?,
+                    record_key: row.blob(2)?.to_vec(),
+                    flags: row.int(3)?,
+                    payload: row.blob(4)?.to_vec(),
+                    payload_hash: row.blob(5)?.to_vec(),
                 });
                 Ok(())
             },
@@ -266,7 +266,7 @@ impl Txn<'_> {
     ) -> Result<(), StorageError> {
         let table_name = json_str(value, "table")?;
         let field = json_str(value, "field")?;
-        let table = lock(&self.store().tables).get(table_name).cloned();
+        let table = self.store().tables.lock().get(table_name).cloned();
         let Some(table) = table else {
             return Ok(());
         };
@@ -322,7 +322,7 @@ impl Txn<'_> {
         {
             let table_name = json_str(after_image, "table")?;
             let document_id = json_str(after_image, "rowId")?;
-            let Some(table) = lock(&self.store().tables).get(table_name).cloned() else {
+            let Some(table) = self.store().tables.lock().get(table_name).cloned() else {
                 continue;
             };
             if table.def.placement != TablePlacement::Replicated {
@@ -583,7 +583,7 @@ impl Txn<'_> {
         let bytes = self.driver.run_row(
             sql::bootstrap::READ_ORIGIN_PAYLOAD,
             vec![Value::Blob(hash.to_vec())],
-            |row| blob_at(row, 0),
+            |row| Ok(row.blob(0)?.to_vec()),
         )?;
         if bytes
             .as_ref()

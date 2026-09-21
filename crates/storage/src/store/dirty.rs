@@ -1,7 +1,7 @@
 use super::{
-    durable_doc_data, lock, map_json_path, millis, parse_json_row, row_to_dirty_head,
-    set_json_path, sql, text_value, wall_ms, ControlFlow, DirtyHead, MergeField, RevKey,
-    RowChangeOp, RowKey, StorageError, TableDef, Txn, Value, WriteBatch,
+    durable_doc_data, map_json_path, millis, parse_json_row, set_json_path, sql, text_value,
+    wall_ms, ControlFlow, DirtyHead, MergeField, RevKey, RowChangeOp, RowKey, StorageError,
+    TableDef, Txn, Value, WriteBatch,
 };
 
 impl Txn<'_> {
@@ -28,7 +28,7 @@ impl Txn<'_> {
                 text_value(table),
                 text_value(document_id),
             ],
-            row_to_dirty_head,
+            DirtyHead::decode,
         )
     }
 
@@ -53,7 +53,7 @@ impl Txn<'_> {
         commit_seq: i64,
         batch: &WriteBatch,
     ) -> Result<(), StorageError> {
-        let logical_clock = lock(&self.store().clock).now(wall_ms()?);
+        let logical_clock = self.store().clock.lock().now(wall_ms()?);
         let now_ms = millis(logical_clock);
         for doc_write in &batch.doc_writes {
             self.write_dirty_head(
@@ -146,7 +146,7 @@ impl Txn<'_> {
             sql::revisions::read_dirty_heads(),
             vec![text_value(self.identity_key)],
             |row| {
-                heads.push(row_to_dirty_head(row)?);
+                heads.push(DirtyHead::decode(row)?);
                 Ok(())
             },
         )?;

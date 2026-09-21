@@ -1,12 +1,12 @@
 use super::{
-    blob_at, create_merge_actor, create_replica_id, decode_merge_writer_record,
-    encode_merge_writer_record, hex, lock, merge_writer_key, replica_id_from_bytes, sql,
-    text_value, FieldAt, MergeWriterReservation, MergeWriterState, StorageError, Txn, Value,
+    create_merge_actor, create_replica_id, decode_merge_writer_record, encode_merge_writer_record,
+    hex, merge_writer_key, replica_id_from_bytes, sql, text_value, FieldAt, MergeWriterReservation,
+    MergeWriterState, StorageError, Txn, Value,
 };
 
 impl Txn<'_> {
     pub(super) fn merge_fork_replica(&self) -> Result<String, StorageError> {
-        if let Some(replica_id) = *lock(&self.store().replica_id) {
+        if let Some(replica_id) = *self.store().replica_id.lock() {
             return Ok(hex(&replica_id));
         }
         let bytes = self.read_replica()?.ok_or_else(|| {
@@ -23,7 +23,7 @@ impl Txn<'_> {
         epoch: i64,
     ) -> Result<Option<MergeWriterState>, StorageError> {
         let key = merge_writer_key(&self.identity_key.read(), at, epoch);
-        if let Some(reserved) = lock(&self.store().merge_writer_reserved).get(&key) {
+        if let Some(reserved) = self.store().merge_writer_reserved.lock().get(&key) {
             return Ok(Some(reserved.clone()));
         }
         self.bootstrap_read(&key)?
@@ -40,7 +40,7 @@ impl Txn<'_> {
         epoch: i64,
     ) -> Result<(), StorageError> {
         let key = merge_writer_key(&self.identity_key.read(), at, epoch);
-        let reserved = lock(&self.store().merge_writer_reserved).get(&key).cloned();
+        let reserved = self.store().merge_writer_reserved.lock().get(&key).cloned();
         let Some(state) = reserved else {
             return Ok(());
         };
@@ -61,8 +61,15 @@ impl Txn<'_> {
 
     /// Replace a field's reserved writer state, remembering what it replaced for a rollback.
     fn merge_writer_state_stage(&self, key: String, state: MergeWriterState) {
-        let previous = lock(&self.store().merge_writer_reserved).insert(key.clone(), state);
-        lock(&self.store().merge_writer_staged).push((key, previous));
+        let previous = self
+            .store()
+            .merge_writer_reserved
+            .lock()
+            .insert(key.clone(), state);
+        self.store()
+            .merge_writer_staged
+            .lock()
+            .push((key, previous));
     }
 
     pub(super) fn merge_writer_rotate(
@@ -131,7 +138,7 @@ impl Txn<'_> {
         self.driver.run_row(
             sql::replication::read_replica(),
             vec![text_value(identity_key)],
-            |row| blob_at(row, 0),
+            |row| Ok(row.blob(0)?.to_vec()),
         )
     }
 
@@ -164,11 +171,11 @@ impl Txn<'_> {
     }
 
     pub(super) fn ensure_replica_id(&self) -> Result<[u8; 16], StorageError> {
-        if let Some(replica_id) = *lock(&self.store().replica_id) {
+        if let Some(replica_id) = *self.store().replica_id.lock() {
             return Ok(replica_id);
         }
         let replica_id = self.ensure_replica_for_identity(&self.identity_key.read())?;
-        *lock(&self.store().replica_id) = Some(replica_id);
+        *self.store().replica_id.lock() = Some(replica_id);
         Ok(replica_id)
     }
 }

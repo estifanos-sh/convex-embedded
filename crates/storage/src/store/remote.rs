@@ -1,10 +1,9 @@
 use super::{
-    blob_at, cols_are_in_table_order, count, durable_doc_data, hex, int_at, json_array_values_mut,
-    json_bytes, json_decode, json_map_str, json_str, lock, merge_effect_reference_encode,
-    merge_hydrated_field_key, optional_text_at, origin_key, projection_logical_clock, real_at,
-    record_order, remote_cursor_key_encode, remote_doc_encode, remote_doc_id_encode,
-    remote_member_projection_hash, result_disclosed_rows, result_disclosed_rows_from_paths,
-    result_paths_encode, revision_checkpoint_blob_keys, row_to_id_mapping, sql, text_at,
+    cols_are_in_table_order, count, durable_doc_data, hex, json_array_values_mut, json_bytes,
+    json_decode, json_map_str, json_str, merge_effect_reference_encode, merge_hydrated_field_key,
+    origin_key, projection_logical_clock, record_order, remote_cursor_key_encode,
+    remote_doc_encode, remote_doc_id_encode, remote_member_projection_hash, result_disclosed_rows,
+    result_disclosed_rows_from_paths, result_paths_encode, revision_checkpoint_blob_keys, sql,
     text_value, ArchivedRev, AuthoritativeApplyResult, AuthoritativeRow, BTreeMap, ColValue,
     CommitOptions, CommitResult, CommitSource, DeleteIn, Digest, EmbeddedStore, FieldAt, FxHashSet,
     IdMapping, IdMappingContent, Ident, LocalEditBase, MergeChangeField, OriginKind,
@@ -158,7 +157,7 @@ impl EmbeddedStore {
     }
 
     pub(super) fn observe_authoritative_clocks(&self, records: &[AuthoritativeRow]) {
-        let mut clock = lock(&self.clock);
+        let mut clock = self.clock.lock();
         for value in records
             .iter()
             .filter_map(|record| record.logical_clock)
@@ -796,7 +795,7 @@ impl Txn<'_> {
             .run_row(
                 sql::ledger::read_blob(),
                 vec![text_value(self.identity_key), text_value(blob_key)],
-                |row| blob_at(row, 0),
+                |row| Ok(row.blob(0)?.to_vec()),
             )?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable("queued revision checkpoint blob is absent".to_owned())
@@ -844,7 +843,7 @@ impl Txn<'_> {
             .run_row(
                 sql::replication::read_remote_commit_seq(),
                 vec![text_value(self.identity_key), text_value(watermark)],
-                |row| int_at(row, 0),
+                |row| row.int(0),
             )?
             .ok_or_else(|| {
                 StorageError::Unsatisfiable(format!(
@@ -957,7 +956,7 @@ impl Txn<'_> {
             .run_row(
                 sql::replication::read_remote_cursor(),
                 vec![text_value(self.identity_key), text_value(&push_watermark)],
-                |row| optional_text_at(row, 0),
+                |row| row.optional_text(0),
             )?
             .flatten()
             .map(|json| revision_checkpoint_blob_keys(&json))
@@ -1126,7 +1125,7 @@ impl Txn<'_> {
                     text_value(self.identity_key),
                     text_value(format!("{REMOTE_PUSH_ENVELOPE_PREFIX}{mutation_id}")),
                 ],
-                |row| optional_text_at(row, 0),
+                |row| row.optional_text(0),
             )?
             .flatten()
             .ok_or_else(|| {
@@ -1199,7 +1198,7 @@ impl Txn<'_> {
             manifest.accepted_frontier = accepted.frontier();
             manifest.frontier = hydrated.frontier();
             self.merge_manifest_write(&manifest)?;
-            lock(&self.store().hydrated_field_cache).insert(
+            self.store().hydrated_field_cache.lock().insert(
                 merge_hydrated_field_key(&manifest),
                 hydrated,
                 bytes,
@@ -1355,7 +1354,7 @@ impl Txn<'_> {
                     text_value(&identity_key),
                     text_value(&identity_key),
                 ],
-                |row| int_at(row, 0),
+                |row| row.int(0),
             )?
             .unwrap_or(0)
             != 0;
@@ -1573,8 +1572,8 @@ impl Txn<'_> {
             vec![text_value(self.identity_key), text_value(subscription)],
             |row| {
                 previous.insert(RemoteMember {
-                    table: text_at(row, 0)?,
-                    server_document_id: text_at(row, 1)?,
+                    table: row.text(0)?,
+                    server_document_id: row.text(1)?,
                 });
                 Ok(())
             },
@@ -1691,7 +1690,10 @@ impl Txn<'_> {
             self.identity_key.read(),
             subscription.to_owned(),
         );
-        if let Some(cached) = lock(&self.store().remote_state_cache)
+        if let Some(cached) = self
+            .store()
+            .remote_state_cache
+            .lock()
             .get(&cache_key)
             .copied()
         {
@@ -1703,8 +1705,8 @@ impl Txn<'_> {
             vec![text_value(self.identity_key), text_value(subscription)],
             |row| {
                 members.push(RemoteMember {
-                    table: text_at(row, 0)?,
-                    server_document_id: text_at(row, 1)?,
+                    table: row.text(0)?,
+                    server_document_id: row.text(1)?,
                 });
                 Ok(())
             },
@@ -1713,14 +1715,17 @@ impl Txn<'_> {
             members,
             &format!("remote subscription {subscription}"),
         )?;
-        lock(&self.store().remote_state_cache).insert(cache_key, digest);
+        self.store()
+            .remote_state_cache
+            .lock()
+            .insert(cache_key, digest);
         Ok(digest.finish())
     }
 
     pub(super) fn remote_subscription_state_cache_invalidate(&self, subscription: &str) {
         let generation = self.driver.generation();
         let identity = self.identity_key.read();
-        lock(&self.store().remote_state_cache).remove(&(
+        self.store().remote_state_cache.lock().remove(&(
             generation,
             identity,
             subscription.to_owned(),
@@ -1728,7 +1733,7 @@ impl Txn<'_> {
     }
 
     pub(super) fn remote_subscription_state_cache_clear(&self) {
-        lock(&self.store().remote_state_cache).clear();
+        self.store().remote_state_cache.lock().clear();
     }
 
     pub(super) fn remote_result_projection_hash(
@@ -1778,7 +1783,7 @@ impl Txn<'_> {
             .run_row(
                 sql::projections::count_table_projections(),
                 vec![text_value(self.identity_key), text_value(table)],
-                |row| int_at(row, 0),
+                |row| row.int(0),
             )
             .map(count)?;
         if !members.is_empty() && members.len().saturating_mul(4) >= total {
@@ -1807,23 +1812,23 @@ impl Txn<'_> {
             sql::projections::read_table_projections(),
             vec![text_value(self.identity_key), text_value(table)],
             |row| {
-                let server_document_id = text_at(row, 1)?;
+                let server_document_id = row.text(1)?;
                 if !requested.contains(server_document_id.as_str()) {
                     return Ok(());
                 }
                 missing.remove(&server_document_id);
                 let projection = RowHead {
-                    table: text_at(row, 0)?,
+                    table: row.text(0)?,
                     server_document_id,
-                    local_document_id: text_at(row, 2)?,
-                    current_rev_id: text_at(row, 3)?,
-                    projection_hash: text_at(row, 4)?,
-                    current_root_id: optional_text_at(row, 5)?,
-                    current_node_id: optional_text_at(row, 6)?,
-                    server_base: optional_text_at(row, 7)?,
-                    server_row: optional_text_at(row, 8)?,
-                    logical_clock: real_at(row, 9)?,
-                    updated_time: int_at(row, 10)?,
+                    local_document_id: row.text(2)?,
+                    current_rev_id: row.text(3)?,
+                    projection_hash: row.text(4)?,
+                    current_root_id: row.optional_text(5)?,
+                    current_node_id: row.optional_text(6)?,
+                    server_base: row.optional_text(7)?,
+                    server_row: row.optional_text(8)?,
+                    logical_clock: row.real(9)?,
+                    updated_time: row.int(10)?,
                 };
                 digest.write(&remote_member_projection_hash(&projection));
                 digest.count += 1;
@@ -1867,22 +1872,22 @@ impl Txn<'_> {
                 &sql::projections::read_result_projections(chunk.len()),
                 params,
                 |row| {
-                    let table = text_at(row, 0)?;
-                    let server_document_id = text_at(row, 1)?;
+                    let table = row.text(0)?;
+                    let server_document_id = row.text(1)?;
                     missing.remove(&server_document_id);
-                    let local_document_id = text_at(row, 2)?;
+                    let local_document_id = row.text(2)?;
                     let projection = RowHead {
                         table,
                         server_document_id,
                         local_document_id,
-                        current_rev_id: text_at(row, 3)?,
-                        projection_hash: text_at(row, 4)?,
-                        current_root_id: optional_text_at(row, 5)?,
-                        current_node_id: optional_text_at(row, 6)?,
-                        server_base: optional_text_at(row, 7)?,
-                        server_row: optional_text_at(row, 8)?,
-                        logical_clock: real_at(row, 9)?,
-                        updated_time: int_at(row, 10)?,
+                        current_rev_id: row.text(3)?,
+                        projection_hash: row.text(4)?,
+                        current_root_id: row.optional_text(5)?,
+                        current_node_id: row.optional_text(6)?,
+                        server_base: row.optional_text(7)?,
+                        server_row: row.optional_text(8)?,
+                        logical_clock: row.real(9)?,
+                        updated_time: row.int(10)?,
                     };
                     digest.write(&remote_member_projection_hash(&projection));
                     digest.count += 1;
@@ -1916,7 +1921,7 @@ impl Txn<'_> {
                 text_value(table),
                 text_value(server_document_id),
             ],
-            |row| text_at(row, 0),
+            |row| row.text(0),
         )
     }
 
@@ -2361,7 +2366,7 @@ impl Txn<'_> {
                 text_value(&state.server_document_id),
             ],
             |row| {
-                subscriptions.push(text_at(row, 0)?);
+                subscriptions.push(row.text(0)?);
                 Ok(())
             },
         )?;
@@ -2399,7 +2404,7 @@ impl Txn<'_> {
             let identity = self.identity_key.read();
             let previous_hash = previous.as_ref().map(remote_member_projection_hash);
             let next_hash = remote_member_projection_hash(state);
-            let mut cache = lock(&self.store().remote_state_cache);
+            let mut cache = self.store().remote_state_cache.lock();
             for subscription in subscriptions {
                 if let Some(digest) = cache.get_mut(&(generation, identity.clone(), subscription)) {
                     if let Some(previous_hash) = previous_hash.as_ref() {
@@ -2427,16 +2432,16 @@ impl Txn<'_> {
             |row| {
                 Ok(RowHead {
                     local_document_id: local_document_id.to_owned(),
-                    current_rev_id: text_at(row, 0)?,
-                    projection_hash: text_at(row, 2)?,
-                    server_document_id: text_at(row, 1)?,
-                    current_root_id: optional_text_at(row, 3)?,
-                    current_node_id: optional_text_at(row, 4)?,
-                    server_base: optional_text_at(row, 5)?,
+                    current_rev_id: row.text(0)?,
+                    projection_hash: row.text(2)?,
+                    server_document_id: row.text(1)?,
+                    current_root_id: row.optional_text(3)?,
+                    current_node_id: row.optional_text(4)?,
+                    server_base: row.optional_text(5)?,
                     table: table.to_owned(),
-                    server_row: optional_text_at(row, 6)?,
-                    updated_time: int_at(row, 7)?,
-                    logical_clock: real_at(row, 8)?,
+                    server_row: row.optional_text(6)?,
+                    updated_time: row.int(7)?,
+                    logical_clock: row.real(8)?,
                 })
             },
         )
@@ -2458,15 +2463,15 @@ impl Txn<'_> {
                 Ok(RowHead {
                     table: table.to_owned(),
                     server_document_id: server_document_id.to_owned(),
-                    local_document_id: text_at(row, 0)?,
-                    current_rev_id: text_at(row, 1)?,
-                    projection_hash: text_at(row, 2)?,
-                    current_root_id: optional_text_at(row, 3)?,
-                    current_node_id: optional_text_at(row, 4)?,
-                    server_base: optional_text_at(row, 5)?,
-                    server_row: optional_text_at(row, 6)?,
-                    updated_time: int_at(row, 7)?,
-                    logical_clock: real_at(row, 8)?,
+                    local_document_id: row.text(0)?,
+                    current_rev_id: row.text(1)?,
+                    projection_hash: row.text(2)?,
+                    current_root_id: row.optional_text(3)?,
+                    current_node_id: row.optional_text(4)?,
+                    server_base: row.optional_text(5)?,
+                    server_row: row.optional_text(6)?,
+                    updated_time: row.int(7)?,
+                    logical_clock: row.real(8)?,
                 })
             },
         )
@@ -2492,7 +2497,7 @@ impl Txn<'_> {
                     ),
                 ],
                 |row| {
-                    let mapping = row_to_id_mapping(row)?;
+                    let mapping = crate::types::IdMapping::decode(row)?;
                     if crate::types::LocalDocumentId::decode(table, &mapping.local_id).is_some()
                         && mapping.local_id != server_document_id
                     {
@@ -2618,7 +2623,7 @@ impl Txn<'_> {
                 text_value(server_document_id),
             ],
             |row| {
-                let mapping = row_to_id_mapping(row)?;
+                let mapping = crate::types::IdMapping::decode(row)?;
                 if crate::types::LocalDocumentId::decode(table, &mapping.local_id).is_some()
                     && mapping.local_id != server_document_id
                     && local_id.is_none()

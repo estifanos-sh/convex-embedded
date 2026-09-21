@@ -1,7 +1,7 @@
 use super::Scope;
 use crate::store::{
-    row_to_id_mapping, row_to_pending_upload, sql, text_value, IdMapping, IdMappingContent,
-    OriginKind, PendingUpload, StorageError, UploadLease, UploadLeaseWrite,
+    sql, text_value, IdMapping, IdMappingContent, OriginKind, PendingUpload, StorageError,
+    UploadLease, UploadLeaseWrite,
 };
 
 #[derive(Clone, Copy)]
@@ -31,7 +31,7 @@ impl<'a> Upload<'a> {
                 sql::assets::read_uploads(),
                 vec![text_value(txn.identity_key)],
                 |row| {
-                    out.push(row_to_pending_upload(row)?);
+                    out.push(crate::types::PendingUpload::decode(row)?);
                     Ok(())
                 },
             )?;
@@ -86,7 +86,7 @@ impl<'a> Upload<'a> {
                         text_value("_storage"),
                         text_value(local_storage_id),
                     ],
-                    row_to_id_mapping,
+                    crate::types::IdMapping::decode,
                 )?;
                 txn.driver.execute(
                     sql::assets::complete_upload(),

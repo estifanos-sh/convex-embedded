@@ -1,7 +1,5 @@
 use super::Scope;
-use crate::store::{
-    origin_key, row_to_id_mapping, sql, text_value, IdMapping, Ident, OriginKind, StorageError,
-};
+use crate::store::{origin_key, sql, text_value, IdMapping, Ident, OriginKind, StorageError};
 
 #[derive(Clone, Copy)]
 pub struct Id<'a> {
@@ -42,7 +40,7 @@ impl<'a> Id<'a> {
                 sql::replication::read_id_mappings(),
                 vec![text_value(txn.identity_key), text_value(table)],
                 |row| {
-                    out.push(row_to_id_mapping(row)?);
+                    out.push(crate::types::IdMapping::decode(row)?);
                     Ok(())
                 },
             )?;

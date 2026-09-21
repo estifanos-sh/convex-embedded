@@ -1,9 +1,8 @@
 use super::{FieldAt, Scope};
 use crate::store::{
-    blob_at, direct_merge_effect_id, hex, int_at, json_decode, lock, merge_hydrated_field_key,
-    merge_intent_needs_writer, optional_text_at, parse_json_row, read_json_path, sql, text_at,
-    text_value, MergeDraftAuthority, MergeGroupDraft, MergeOp, MergeOperation, Sha256,
-    StorageError, Txn, Value, READ_CAP,
+    direct_merge_effect_id, hex, json_decode, merge_hydrated_field_key, merge_intent_needs_writer,
+    parse_json_row, read_json_path, sql, text_value, MergeDraftAuthority, MergeGroupDraft, MergeOp,
+    MergeOperation, Sha256, StorageError, Txn, Value, READ_CAP,
 };
 use sha2::Digest;
 
@@ -153,7 +152,7 @@ impl Manifest<'_> {
     pub fn write(&self, manifest: &crate::types::MergeFieldManifest) -> Result<(), StorageError> {
         self.scope.run(|txn| {
             if txn.atomic(|| txn.merge_manifest_write(manifest))? {
-                lock(&txn.store().hydrated_field_cache).remove_field(
+                txn.store().hydrated_field_cache.lock().remove_field(
                     &manifest.table,
                     &manifest.row_id,
                     &manifest.field,
@@ -181,7 +180,7 @@ impl Checkpoint<'_> {
     pub fn write(&self, checkpoint: &crate::types::MergeCheckpoint) -> Result<(), StorageError> {
         self.scope.run(|txn| {
             if txn.atomic(|| txn.merge_checkpoint_write(checkpoint))? {
-                lock(&txn.store().hydrated_field_cache).remove_field(
+                txn.store().hydrated_field_cache.lock().remove_field(
                     &checkpoint.table,
                     &checkpoint.row_id,
                     &checkpoint.field,
@@ -201,7 +200,7 @@ impl Effect<'_> {
     pub fn push(&self, effect: &crate::types::MergeEffectRecord) -> Result<(), StorageError> {
         self.scope.run(|txn| {
             txn.atomic(|| txn.merge_effect_append(effect))?;
-            lock(&txn.store().hydrated_field_cache).remove_field(
+            txn.store().hydrated_field_cache.lock().remove_field(
                 &effect.table,
                 &effect.row_id,
                 &effect.field,
@@ -273,11 +272,12 @@ impl Effect<'_> {
                     Value::from_i64(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX)),
                 ],
                 |row| {
-                    let kind = crate::types::MergeFieldKind::parse_wire(&text_at(row, 2)?)
+                    let kind = crate::types::MergeFieldKind::parse_wire(&row.text(2)?)
                         .ok_or_else(|| json_decode("merge effect kind"))?;
-                    let status = crate::types::MergeEffectStatus::parse_wire(&text_at(row, 5)?)
+                    let status = crate::types::MergeEffectStatus::parse_wire(&row.text(5)?)
                         .ok_or_else(|| json_decode("merge effect status"))?;
-                    let intent = optional_text_at(row, 4)?
+                    let intent = row
+                        .optional_text(4)?
                         .map(|intent| {
                             serde_json::from_str(&intent).map_err(|error| StorageError::Decode {
                                 expected: "merge effect intent JSON",
@@ -287,19 +287,19 @@ impl Effect<'_> {
                         })
                         .transpose()?;
                     let effect = crate::types::MergeEffectRecord {
-                        effect_id: text_at(row, 0)?,
-                        actor_id: optional_text_at(row, 1)?,
+                        effect_id: row.text(0)?,
+                        actor_id: row.optional_text(1)?,
                         table: at.table.to_owned(),
                         row_id: at.row_id.to_owned(),
                         field: at.field.to_owned(),
                         kind,
                         epoch,
-                        payload: blob_at(row, 7)?,
-                        hash: text_at(row, 3)?,
+                        payload: row.blob(7)?.to_vec(),
+                        hash: row.text(3)?,
                         intent,
                         status,
-                        append_cursor: optional_text_at(row, 6)?,
-                        created_time: int_at(row, 8)?,
+                        append_cursor: row.optional_text(6)?,
+                        created_time: row.int(8)?,
                     };
                     crate::types::MergeEffectRecord::decode(&effect)?;
                     if effect.kind != manifest.kind {
@@ -411,7 +411,7 @@ impl Field<'_> {
                 field: self.at.field.to_owned(),
                 version: manifest.version,
             };
-            if let Some(doc) = lock(&txn.store().hydrated_field_cache).get_mut(&cache_key) {
+            if let Some(doc) = txn.store().hydrated_field_cache.lock().get_mut(&cache_key) {
                 return Ok(Some(doc.fork()));
             }
             let checkpoint = match &manifest.checkpoint {
@@ -459,7 +459,10 @@ impl Field<'_> {
                 max_effects,
                 max_bytes,
             )?;
-            lock(&txn.store().hydrated_field_cache).insert(cache_key, doc.fork(), bytes);
+            txn.store()
+                .hydrated_field_cache
+                .lock()
+                .insert(cache_key, doc.fork(), bytes);
             Ok(Some(doc))
         })
     }
@@ -541,7 +544,7 @@ impl Intent<'_> {
             Txn::merge_publish_fault_inject();
             let (effect, manifest, doc, bytes) =
                 txn.atomic(|| txn.merge_repository_intent_apply(&request, reservation.as_ref()))?;
-            lock(&txn.store().hydrated_field_cache).insert(
+            txn.store().hydrated_field_cache.lock().insert(
                 merge_hydrated_field_key(&manifest),
                 doc,
                 bytes,
@@ -567,7 +570,7 @@ impl Intent<'_> {
             Txn::merge_publish_fault_inject();
             let (effect, manifest, doc, bytes) =
                 txn.atomic(|| txn.merge_repository_intent_apply(request, reservation.as_ref()))?;
-            lock(&txn.store().hydrated_field_cache).insert(
+            txn.store().hydrated_field_cache.lock().insert(
                 merge_hydrated_field_key(&manifest),
                 doc,
                 bytes,
@@ -1006,7 +1009,10 @@ impl Materialized<'_> {
                 }
                 let cursor_key = txn.merge_materialized_cursor_key()?;
                 let cache_key = merge_hydrated_field_key(&manifest);
-                if let Some(result) = lock(&txn.store().hydrated_field_cache)
+                if let Some(result) = txn
+                    .store()
+                    .hydrated_field_cache
+                    .lock()
                     .get_mut(&cache_key)
                     .map(|cached| {
                         crate::field::MergeMaterializedReader::new(
@@ -1022,7 +1028,10 @@ impl Materialized<'_> {
                     return result.map(Some);
                 }
                 let (doc, bytes) = txn.merge_repository_hydrate(&manifest)?;
-                lock(&txn.store().hydrated_field_cache).insert(cache_key, doc.fork(), bytes);
+                txn.store()
+                    .hydrated_field_cache
+                    .lock()
+                    .insert(cache_key, doc.fork(), bytes);
                 crate::field::MergeMaterializedReader::new(
                     &doc,
                     definition.kind,
@@ -1181,7 +1190,7 @@ impl Writer<'_> {
             let key = merge_writer_key(&txn.identity_key.read(), at, epoch);
             // Bytes written under the store stand for what a restart would read; the reserved state
             // yields to them the way it would to a reopen.
-            lock(&txn.store().merge_writer_reserved).remove(&key);
+            txn.store().merge_writer_reserved.lock().remove(&key);
             txn.atomic(|| txn.write_bootstrap(&key, encoded))
         })
     }
@@ -1198,14 +1207,14 @@ impl Cache<'_> {
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn clear(&self) {
         self.scope.run(|txn| {
-            lock(&txn.store().hydrated_field_cache).clear();
+            txn.store().hydrated_field_cache.lock().clear();
         });
     }
 
     #[cfg(any(test, feature = "testkit"))]
     pub(crate) fn len(&self) -> usize {
         self.scope
-            .run(|txn| lock(&txn.store().hydrated_field_cache).len())
+            .run(|txn| txn.store().hydrated_field_cache.lock().len())
     }
 }
 
@@ -1297,7 +1306,10 @@ impl Group<'_> {
                     ));
                 }
                 let cache_key = merge_hydrated_field_key(&manifest);
-                let (mut doc, prior_bytes) = lock(&txn.store().hydrated_field_cache)
+                let (mut doc, prior_bytes) = txn
+                    .store()
+                    .hydrated_field_cache
+                    .lock()
                     .get_mut_with_bytes(&cache_key)
                     .map_or_else(
                         || txn.merge_repository_hydrate(&manifest),
@@ -1339,7 +1351,7 @@ impl Group<'_> {
                 txn.merge_change_version_write(&field.at(), field.kind, &change)?;
                 Ok((next_manifest, doc, prior_bytes.saturating_add(frame.len())))
             })?;
-            lock(&txn.store().hydrated_field_cache).insert(
+            txn.store().hydrated_field_cache.lock().insert(
                 merge_hydrated_field_key(&manifest),
                 doc,
                 bytes,

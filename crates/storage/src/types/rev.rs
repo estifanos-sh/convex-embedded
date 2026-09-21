@@ -3,6 +3,8 @@
 //! `main` is the live local projection. `archive:<hash>` identifies a losing local CAS edit retained
 //! for conflict recovery. Hosted savepoints and their public ids live in the Convex component.
 use super::doc::RowKey;
+use crate::row::Row;
+use crate::StorageError;
 
 /// Local revision identity for one row.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -23,6 +25,24 @@ pub struct RevState {
     pub snapshot: Vec<u8>,
     pub lifecycle: RevLifecycle,
     pub updated_time: i64,
+}
+
+impl RevState {
+    pub(crate) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
+        Ok(Self {
+            key: RevKey {
+                row: RowKey {
+                    table: row.text(0)?,
+                    document_id: row.text(1)?,
+                },
+                rev_id: row.text(2)?,
+            },
+            snapshot: row.blob(3)?.to_vec(),
+            frontier: row.blob(4)?.to_vec(),
+            lifecycle: row.rev_lifecycle(5)?,
+            updated_time: row.int(12)?,
+        })
+    }
 }
 
 /// Lifecycle of a rev within a document's history set.
@@ -100,4 +120,20 @@ impl RevLifecycle {
 pub struct RevFrontier {
     pub key: RevKey,
     pub frontier: Vec<u8>,
+}
+
+#[cfg(any(debug_assertions, test, feature = "testkit"))]
+impl RevFrontier {
+    pub(crate) fn decode(row: Row<'_>) -> Result<Self, StorageError> {
+        Ok(Self {
+            key: RevKey {
+                row: RowKey {
+                    table: row.text(0)?,
+                    document_id: row.text(1)?,
+                },
+                rev_id: row.text(2)?,
+            },
+            frontier: row.blob(3)?.to_vec(),
+        })
+    }
 }

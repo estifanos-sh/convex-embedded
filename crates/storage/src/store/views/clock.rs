@@ -1,5 +1,5 @@
 use super::Scope;
-use crate::store::{lock, wall_ms, StorageError};
+use crate::store::{wall_ms, StorageError};
 
 #[derive(Clone, Copy)]
 pub struct Clock<'a> {
@@ -10,7 +10,7 @@ impl Clock<'_> {
     pub fn read(&self) -> Result<f64, StorageError> {
         self.scope.run(|txn| {
             let wall = wall_ms()?;
-            Ok(lock(&txn.store().clock).now(wall))
+            Ok(txn.store().clock.lock().now(wall))
         })
     }
 }

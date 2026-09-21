@@ -1,5 +1,5 @@
 use super::Scope;
-use crate::store::{blob_at, sql, text_value, StorageError, Value};
+use crate::store::{sql, text_value, StorageError, Value};
 
 #[derive(Clone, Copy)]
 pub struct Blob<'a> {
@@ -12,7 +12,7 @@ impl Blob<'_> {
             txn.driver.run_row(
                 sql::ledger::read_blob(),
                 vec![text_value(txn.identity_key), text_value(key)],
-                |row| blob_at(row, 0),
+                |row| Ok(row.blob(0)?.to_vec()),
             )
         })
     }

@@ -1,5 +1,5 @@
 use super::Scope;
-use crate::store::{sql, text_at, text_value, FxHashSet, ResultEntry, StorageError};
+use crate::store::{sql, text_value, FxHashSet, ResultEntry, StorageError};
 
 #[derive(Clone, Copy)]
 pub struct Results<'a> {
@@ -31,9 +31,9 @@ impl Results<'_> {
                 sql::projections::result_stale_read(),
                 vec![text_value(txn.identity_key)],
                 |row| {
-                    let key = text_at(row, 0)?;
-                    let entry_schema = text_at(row, 1)?;
-                    let entry_module = text_at(row, 2)?;
+                    let key = row.text(0)?;
+                    let entry_schema = row.text(1)?;
+                    let entry_module = row.text(2)?;
                     if !keep.contains(&key)
                         || entry_schema != schema_hash
                         || entry_module != module_hash

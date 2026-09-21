@@ -1,6 +1,4 @@
-use super::{
-    row_to_id_mapping, sql, text_value, EmbeddedStore, IdMapping, StorageError, Txn, Value,
-};
+use super::{sql, text_value, EmbeddedStore, IdMapping, StorageError, Txn, Value};
 
 impl EmbeddedStore {
     pub(super) fn validate_id_mapping_table(&self, table: &str) -> Result<(), StorageError> {
@@ -39,7 +37,7 @@ impl Txn<'_> {
                 text_value(table),
                 text_value(local_id),
             ],
-            row_to_id_mapping,
+            crate::types::IdMapping::decode,
         )
     }
 }
