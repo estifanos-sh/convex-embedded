@@ -132,8 +132,8 @@ const replicatedFromSetup = device.internalAction({
 const replicatedSetupModule = { readCompact: prefs.readCompact, setup: replicatedFromSetup };
 
 const setupModule = { ensureCompact, readCompact: prefs.readCompact, setup };
-stampLocal("local/setup", "setup-graph-prior", setupModule);
-stampLocal("local/setup", "setup-graph-replicated", replicatedSetupModule);
+stampLocal("local/setup", setupModule, "setup-graph-prior");
+stampLocal("local/setup", replicatedSetupModule, "setup-graph-replicated");
 
 const currentSetup = device.internalAction({
   args: {},
@@ -141,7 +141,7 @@ const currentSetup = device.internalAction({
   handler: async () => null,
 });
 const currentSetupModule = { currentSetup };
-stampLocal("local/setup", "setup-graph-current", currentSetupModule);
+stampLocal("local/setup", currentSetupModule, "setup-graph-current");
 
 const writeThenFail = device.internalAction({
   args: {},
@@ -152,7 +152,7 @@ const writeThenFail = device.internalAction({
   },
 });
 const failingSetupModule = { ensureCompact, writeThenFail };
-stampLocal("local/failing", "setup-graph-failing", failingSetupModule);
+stampLocal("local/failing", failingSetupModule, "setup-graph-failing");
 
 const nestedLeaf = device.internalAction({
   args: {},
@@ -168,7 +168,7 @@ const nestedSetup = device.internalAction({
   },
 });
 const nestedSetupModule = { nestedLeaf, nestedSetup };
-stampLocal("local/nested", "setup-graph-nested", nestedSetupModule);
+stampLocal("local/nested", nestedSetupModule, "setup-graph-nested");
 
 const narrowedSchema = defineEmbeddedSchema({
   messages: replicatedTable({
@@ -184,7 +184,7 @@ const narrowedSetup = narrowedDevice.internalAction({
   handler: async () => null,
 });
 const narrowedSetupModule = { narrowedSetup };
-stampLocal("local/narrowed", "setup-graph-narrowed", narrowedSetupModule);
+stampLocal("local/narrowed", narrowedSetupModule, "setup-graph-narrowed");
 
 const legacyPreferencesSchema = defineEmbeddedSchema({
   legacy_preferences: localTable({ compact: v.boolean() }),
@@ -199,7 +199,7 @@ const writeLegacyPreference = legacyPreferences.mutation({
   },
 });
 const legacyPreferencesModule = { writeLegacyPreference };
-stampLocal("local/legacy", "legacy-preferences-prior", legacyPreferencesModule);
+stampLocal("local/legacy", legacyPreferencesModule, "legacy-preferences-prior");
 
 export const writeCurrentPreference = device.internalMutation({
   args: { compact: v.boolean() },
@@ -238,7 +238,7 @@ const droppedPreferencesModule = {
   migrateDroppedPreferences,
   writeCurrentPreference,
 };
-stampLocal("local/upgrade", "dropped-preferences-current", droppedPreferencesModule);
+stampLocal("local/upgrade", droppedPreferencesModule, "dropped-preferences-current");
 
 const mergeSchema = defineEmbeddedSchema({
   documents: replicatedTable({

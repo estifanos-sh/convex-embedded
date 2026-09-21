@@ -1182,7 +1182,7 @@ describe("embedded local modules", () => {
         )})),`,
       );
       expect(source).toContain(
-        `stampLocal(moduleId, ${JSON.stringify(bundle.moduleGraphHash)}, source);`,
+        `stampLocal(moduleId, source, ${JSON.stringify(bundle.moduleGraphHash)});`,
       );
     });
   });

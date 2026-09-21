@@ -474,7 +474,7 @@ describe("browser runtime startup", () => {
       returns: v.null(),
       handler: () => null,
     });
-    stampLocal("local/setup", "stale-modules", { stale });
+    stampLocal("local/setup", { stale }, "stale-modules");
     const touches: string[] = [];
     const storageDescriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
     Object.defineProperty(globalThis, "localStorage", {
@@ -509,7 +509,7 @@ describe("browser runtime startup", () => {
       returns: v.null(),
       handler: () => null,
     });
-    stampLocal("local/setup", "stale-modules", { stale });
+    stampLocal("local/setup", { stale }, "stale-modules");
     let workers = 0;
     const workerDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Worker");
     Object.defineProperty(globalThis, "Worker", {
@@ -539,7 +539,7 @@ describe("browser runtime startup", () => {
       returns: v.null(),
       handler: () => null,
     });
-    stampLocal("local/missing", "modules", { missing });
+    stampLocal("local/missing", { missing }, "modules");
     setBrowserLocalModules({ "local/registered": async () => ({}) });
     let workers = 0;
     const workerDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Worker");

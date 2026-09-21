@@ -53,7 +53,7 @@ const embeddedLocalModule = (moduleId, load) => {
   let loaded = embeddedLocalModules.get(moduleId);
   if (loaded === undefined) {
     loaded = load().then((source) => {
-      stampLocal(moduleId, ${JSON.stringify(this.bundle.moduleGraphHash)}, source);
+      stampLocal(moduleId, source, ${JSON.stringify(this.bundle.moduleGraphHash)});
       return source;
     });
     embeddedLocalModules.set(moduleId, loaded);

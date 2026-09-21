@@ -139,8 +139,7 @@ const ENTRYPOINTS = {
     class: "generated-only",
     signatures: [
       "declare function defineLocal<Schema extends EmbeddedSchema>(schema: Schema): LocalBuilders<DeviceDataModel<Schema>>;",
-      "declare function stampLocal(moduleId: string, exports: Record<string, unknown>): void;",
-      "declare function stampLocal(moduleId: string, graphHash: string, exports: Record<string, unknown>): void;",
+      "declare function stampLocal(moduleId: string, exports: Record<string, unknown>, graphHash?: string): void;",
     ],
   },
   text: {

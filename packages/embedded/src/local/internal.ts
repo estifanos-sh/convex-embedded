@@ -61,20 +61,12 @@ export async function validateLocalSetup(
   }
 }
 
-export function stampLocal(moduleId: string, exports: Record<string, unknown>): void;
+/** Names each local export `moduleId:name`; with a `graphHash`, binds it to that application artifact. */
 export function stampLocal(
   moduleId: string,
-  graphHash: string,
   exports: Record<string, unknown>,
-): void;
-export function stampLocal(
-  moduleId: string,
-  graphHashOrExports: string | Record<string, unknown>,
-  maybeExports?: Record<string, unknown>,
+  graphHash?: string,
 ): void {
-  const graphHash = typeof graphHashOrExports === "string" ? graphHashOrExports : undefined;
-  const exports =
-    typeof graphHashOrExports === "string" ? (maybeExports ?? {}) : graphHashOrExports;
   for (const [name, value] of Object.entries(exports)) {
     if (!localFunction(value)) continue;
     const reference = `${moduleId}:${name}`;
