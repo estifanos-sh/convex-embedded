@@ -265,7 +265,8 @@ describe("package entrypoint contract", () => {
       expect(closure).toContain(
         'readonly ["register", "count", "set", "map", "sequence", "text", "tree"]',
       );
-      expect(closure).toContain("interface DocOptions<");
+      expect(closure).toContain("interface FieldOptions<");
+      expect(closure).toContain("type DocOptions<");
       expect(closure).not.toMatch(
         /CollaborativeDocument|createDocument|onDocument|\bonStatus\b|\bLoro\b/i,
       );
