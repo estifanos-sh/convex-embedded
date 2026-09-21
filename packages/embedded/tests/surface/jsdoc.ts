@@ -161,7 +161,6 @@ const SURFACES = {
   "values.d.mts": ["EmbeddedValue", "e"],
   "text.d.mts": ["TextFieldOptions", "TextField"],
   "devtools/index.d.mts": ["EmbeddedDevtoolsOptions", "EmbeddedDevtools"],
-  "devtools/testing.d.mts": ["DevtoolsSource"],
   "bundler.d.mts": [
     "ProjectInput",
     "Project",
@@ -278,7 +277,6 @@ const ENTRYPOINT_EXPORTS = {
   "values.d.mts": ["EmbeddedValue", "e"],
   "text.d.mts": ["TextFieldOptions", "TextField"],
   "devtools/index.d.mts": ["EmbeddedDevtoolsOptions", "EmbeddedDevtools"],
-  "devtools/testing.d.mts": ["DevtoolsSource"],
   "bundler.d.mts": [
     "ProjectInput",
     "Project",

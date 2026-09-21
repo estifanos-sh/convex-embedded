@@ -252,12 +252,6 @@ export function embeddedComponentReference(path: string): FunctionReference {
   return reference as unknown as FunctionReference;
 }
 
-export const SYSTEM_MODULES: ReadonlySet<string> = new Set([
-  "convex.config",
-  "auth.config",
-  "crons",
-  "http",
-]);
 
 /** One registered function as the runtime runs it: its metadata, and the checks on a call. */
 export class Runnable {

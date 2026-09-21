@@ -1,40 +1,19 @@
 import { declarationClosure } from "../testkit/declarations";
 import { readdirSync, readFileSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { type DataModelFromSchemaDefinition, makeFunctionReference } from "convex/server";
-import { v } from "convex/values";
 import ts from "typescript";
 import { describe, expect, test } from "vitest";
 
-import { DevtoolsSource } from "../../dist/devtools/testing.mjs";
-import { ConvexEmbeddedClient } from "@estifanos-sh/convex-embedded/node";
-import { defineEmbeddedSchema, replicatedTable } from "@estifanos-sh/convex-embedded/schema";
-import { e } from "@estifanos-sh/convex-embedded/values";
-
-import { defineFunctions } from "../testkit/functions";
 import { nativeModule } from "../testkit/native";
 
 const packageRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 
-const devtoolsClosure = declarationClosure("devtools/testing.d.mts");
 const nodeClosure = declarationClosure("node.d.mts");
 
 function text(node: ts.Node): string {
   return node.getSourceFile().text.slice(node.getStart(), node.getEnd());
-}
-
-function alias(closure: ts.SourceFile[], name: string): ts.TypeNode {
-  for (const source of closure) {
-    for (const statement of source.statements) {
-      if (ts.isTypeAliasDeclaration(statement) && statement.name.text === name)
-        return statement.type;
-    }
-  }
-  throw new Error(`no type alias named ${name} on the published surface`);
 }
 
 /** The members a named interface or object type alias declares, so both spell one surface. */
@@ -52,17 +31,6 @@ function memberList(closure: ts.SourceFile[], name: string): readonly ts.TypeEle
     }
   }
   return undefined;
-}
-
-function members(node: ts.TypeNode): ts.TypeNode[] {
-  return ts.isUnionTypeNode(node) ? [...node.types] : [node];
-}
-
-/** The string literals a published union alias admits. */
-function literals(closure: ts.SourceFile[], name: string): string[] {
-  return members(alias(closure, name)).flatMap((member) =>
-    ts.isLiteralTypeNode(member) && ts.isStringLiteral(member.literal) ? [member.literal.text] : [],
-  );
 }
 
 /**
@@ -144,70 +112,6 @@ const EXPO_ADAPTER_SOURCE = readFileSync(join(packageRoot, "src/expo/store.ts"),
 const BROWSER_PROXY_SOURCE = readFileSync(join(packageRoot, "src/browser/proxy.ts"), "utf8");
 const MERGE_FIELD_METHODS = RUNNER_METHODS.filter((path) => path.startsWith("merge.field."));
 
-const DOCUMENTED_TABS = [
-  "activity",
-  "data",
-  "functions",
-  "merge",
-  "replication",
-  "scheduler",
-  "storage",
-];
-
-const schema = defineEmbeddedSchema({
-  notes: replicatedTable({ amount: v.optional(v.int64()), body: e.text(), title: v.string() }),
-});
-type DataModel = DataModelFromSchemaDefinition<typeof schema>;
-const { mutation, query } = defineFunctions<DataModel>().replicated;
-
-const modules = {
-  notes: {
-    add: mutation({
-      args: { body: v.string(), title: v.string() },
-      handler: (ctx, args) => ctx.db.insert("notes", args),
-    }),
-    count: query({
-      args: {},
-      handler: async (ctx) => (await ctx.db.query("notes").collect()).length,
-    }),
-    price: mutation({
-      args: { amount: v.int64(), body: v.string(), title: v.string() },
-      handler: (ctx, args) => ctx.db.insert("notes", args),
-    }),
-    type: mutation({
-      args: { id: v.id("notes"), text: v.string() },
-      handler: (ctx, args) =>
-        ctx.db.text.splice("notes", args.id, "body", {
-          delete: 0,
-          index: 0,
-          insert: args.text,
-        }),
-    }),
-  },
-};
-
-const add = makeFunctionReference<"mutation", { body: string; title: string }, string>("notes:add");
-const typeInto = makeFunctionReference<"mutation", { id: string; text: string }, null>(
-  "notes:type",
-);
-
-/** A deployment-free client: nothing it does can reach a network, so a round trip is attributable. */
-async function withClient(run: (client: ConvexEmbeddedClient) => Promise<void>): Promise<void> {
-  const root = await mkdtemp(join(tmpdir(), "embedded-tools-"));
-  const client = new ConvexEmbeddedClient({
-    modules,
-    path: join(root, "db.sqlite3"),
-    schema,
-  });
-  try {
-    await client.open();
-    await run(client);
-  } finally {
-    await client.close();
-    await rm(root, { force: true, recursive: true });
-  }
-}
-
 /**
  * How a binding method is spelled where the Rust declares it.
  *
@@ -220,69 +124,11 @@ function declaresRustMethod(source: string, snakeName: string): boolean {
   return new RegExp(String.raw`pub (async |\$\(\$asyncness\)\* )?fn ${snakeName}\b`).test(source);
 }
 
-describe("devtools tab identifiers", () => {
-  test("the published view union is exactly the seven documented tabs", () => {
-    expect(literals(devtoolsClosure, "EmbeddedDevtoolsView").slice().sort()).toEqual(
-      DOCUMENTED_TABS,
-    );
-  });
-
-  test("the snapshot carries a section named for every documented tab", () => {
-    const sections = (memberList(devtoolsClosure, "EmbeddedDevtoolsSnapshot") ?? []).map((member) =>
-      text(member.name!),
-    );
-    expect(DOCUMENTED_TABS.filter((tab) => !sections.includes(tab))).toEqual([]);
-  });
-});
-
-describe("the tabs that read the device only", () => {
-  test("neither the merge nor the replication tab issues a network round trip", async () => {
-    await withClient(async (client) => {
-      const id = await client.mutation(add, { body: "", title: "one" });
-      await client.mutation(typeInto, { id, text: "hello" });
-      const source = new DevtoolsSource(client);
-      const installedFetch = globalThis.fetch;
-      const installedSocket = globalThis.WebSocket;
-      let reached = 0;
-      globalThis.fetch = ((): never => {
-        reached += 1;
-        throw new Error("a device-only devtools tab reached the network");
-      }) as typeof fetch;
-      globalThis.WebSocket = class {
-        constructor() {
-          reached += 1;
-          throw new Error("a device-only devtools tab opened a socket");
-        }
-      } as unknown as typeof WebSocket;
-      try {
-        await source.refresh();
-        const merge = source.views.merge.get().merge;
-        const replication = source.views.replication.get().replication;
-        expect(reached).toBe(0);
-        expect(merge.fields.map((field) => `${field.field}:${field.kind}`)).toEqual(["body:text"]);
-        expect(replication.totals.ticks).toBe(0);
-      } finally {
-        globalThis.fetch = installedFetch;
-        globalThis.WebSocket = installedSocket;
-        source.close();
-      }
-    });
-  });
-
-  test("the merge tab names detached and compaction unavailable", async () => {
-    await withClient(async (client) => {
-      const id = await client.mutation(add, { body: "", title: "one" });
-      await client.mutation(typeInto, { id, text: "hello" });
-      const source = new DevtoolsSource(client);
-      try {
-        await source.refresh();
-        const unavailable = source.views.merge.get().merge.unavailable.join(" ");
-        expect(unavailable).toContain("detached");
-        expect(unavailable).toContain("compaction");
-      } finally {
-        source.close();
-      }
-    });
+describe("the storage binding was read", () => {
+  test("the storage methods and the binding are present", () => {
+    expect(STORAGE_METHODS.length).toBeGreaterThanOrEqual(30);
+    expect(BINDING_METHODS).toEqual(expect.arrayContaining(["Doc.read", "Remote.pull"]));
+    expect(declaresRustMethod(BINDING_SOURCE, "manifest_read")).toBe(true);
   });
 });
 

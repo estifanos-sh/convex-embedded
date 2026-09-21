@@ -89,7 +89,6 @@ export const browserCommands = {
         const diagnostic = await page.evaluate(async () => {
           const state = globalThis.__embeddedHostedState;
           return {
-            dirtyHeads: await state.dirtyHeads(),
             errors: state.errors,
             events: state.events.slice(-80),
             idMappings: await state.idMappings(),
@@ -101,14 +100,6 @@ export const browserCommands = {
           `${error instanceof Error ? error.message : String(error)}: ${JSON.stringify(diagnostic)}`,
         );
       }
-      await poll(
-        async () =>
-          await page.evaluate(async () => {
-            const state = globalThis.__embeddedHostedState;
-            return (await state.dirtyHeads()).length === 0;
-          }),
-        "first settlement to become durable",
-      );
 
       const observer = await context.newPage();
       observerPage = observer;
@@ -135,11 +126,9 @@ export const browserCommands = {
           const state = globalThis.__embeddedHostedState;
           return {
             connection: state.connectionState(),
-            dirtyHeads: await state.dirtyHeads(),
             errors: state.errors,
             events: state.events.slice(-150),
             idMappings: await state.idMappings(),
-            projections: await state.projections(),
             remoteTickTotals: state.remoteTickTotals,
             rows: await state.rows(),
           };
@@ -221,11 +210,9 @@ export const browserCommands = {
           const state = globalThis.__embeddedHostedState;
           const rows = await state.rows();
           return {
-            dirtyHeads: await state.dirtyHeads(),
             errors: state.errors,
             events: state.events.slice(-100),
             idMappings: await state.idMappings(),
-            projections: await state.projections(),
             remoteTickTotals: state.remoteTickTotals,
             revisions: rows[0] ? await state.revs(rows[0]._id) : [],
             rows,

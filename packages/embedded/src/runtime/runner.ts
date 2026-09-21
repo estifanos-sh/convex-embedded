@@ -6,13 +6,13 @@ import type {
   RuntimeStorageWriter,
   ScheduledFunctionKind,
   StoreSchema,
+  TableDef,
 } from "../storage/types";
 import type { FieldBackend } from "../merge/binding";
 import { Signal, type Source } from "../lib/signal";
 import { Change, type Commit, type CommitSource } from "./change";
 import type { ConnectionFrame } from "./connection";
 import { Core, type CoreOptions } from "./core";
-import { Devtools, type RunnerDevtools } from "./devtools";
 import { Queries, type RunOptions } from "./execute";
 import { NativeField, type MergeFieldAddress } from "./field";
 import { FileActions, FileWriter, STORAGE_TABLES } from "./file";
@@ -26,6 +26,7 @@ import {
   type ModuleMap,
   type RuntimeScope,
 } from "./registry";
+import { Rows, type RowPage } from "./rows";
 import { Pump, Scheduler } from "./scheduler";
 import type { RuntimeCalls } from "./service";
 import type { Trace } from "./trace";
@@ -53,17 +54,7 @@ export type { RunOptions } from "./execute";
 
 export type RunnerOptions = CoreOptions;
 
-export type {
-  RunnerDevtools,
-  RunnerDevtoolsMergeField,
-  RunnerDevtoolsFunction,
-  RunnerDevtoolsRows,
-  RunnerDevtoolsScheduler,
-  RunnerDevtoolsSchemaTable,
-  RunnerDevtoolsSnapshot,
-  RunnerDevtoolsStorage,
-  RunnerDevtoolsTable,
-} from "./devtools";
+export type { RowPage } from "./rows";
 
 export type RunnerRoute =
   | { execution: "local"; placement: "replicated" | "local" }
@@ -98,7 +89,14 @@ export interface Runner {
     options?: RunOptions,
   ): Promise<unknown>;
   upload(url: string, blob: Blob): Promise<{ storageId: string }>;
-  readonly devtools: RunnerDevtools;
+  /** Devtools' window into the store: the app tables it may page, edit, erase, and wipe. */
+  readonly schema: { read(): Promise<TableDef[]> };
+  readonly rows: {
+    read(table: string, cursor: string | null): Promise<RowPage>;
+    write(table: string, id: string, fields: Record<string, unknown>): Promise<void>;
+    delete(table: string, id: string): Promise<void>;
+    clear(): Promise<void>;
+  };
   close?(): void;
   readonly doc?: {
     read(table: string, id: string, field: string): Promise<ArrayBuffer | undefined>;
@@ -215,7 +213,8 @@ export class LocalRunner implements Runner {
   readonly local: Runner["local"];
   readonly trace: Trace;
   readonly changes: Source<Commit>;
-  readonly devtools: Devtools;
+  readonly rows: Rows;
+  readonly schema: Runner["schema"];
   readonly field: Runner["field"];
   readonly merge: MergeFieldPort | undefined;
   private readonly core: Core;
@@ -239,7 +238,8 @@ export class LocalRunner implements Runner {
     this.queries = new Queries(core);
     this.watches = new Watch(core, this.queries);
     this.changes = this.watches.changes;
-    this.devtools = new Devtools(core, this.watches);
+    this.rows = new Rows(core, this.watches);
+    this.schema = { read: async () => [...core.scope.schema.values()] };
     this.mutations = new Mutations(core, {
       query: this.queries,
       watch: this.watches,
@@ -439,7 +439,7 @@ export class LocalRunner implements Runner {
     const ledger = new Ledger(
       store,
       () => ledgerOpen && core.mode === "setup",
-      (table, id) => this.devtools.deleteDocument(table, id),
+      (table, id) => this.rows.delete(table, id),
       (table) => core.scope.schema.get(table)?.placement === "device",
     );
     try {

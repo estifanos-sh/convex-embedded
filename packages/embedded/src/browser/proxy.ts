@@ -368,13 +368,13 @@ export class WorkerRunner implements EmbeddedRunner {
     return this.invoke("upload", [url, blob]);
   }
 
-  readonly devtools: Runner["devtools"] = {
-    snapshot: () => this.invoke("devtools.snapshot", []),
-    counts: (tables) => this.invoke("devtools.counts", [tables]),
-    rows: (table, cursor, limit) => this.invoke("devtools.rows", [table, cursor, limit]),
-    patch: (table, id, fields) => this.invoke("devtools.patch", [table, id, fields]),
-    remove: (table, id) => this.invoke("devtools.remove", [table, id]),
-    clear: () => this.invoke("devtools.clear", []),
+  readonly schema: Runner["schema"] = { read: () => this.invoke("schema.read", []) };
+
+  readonly rows: Runner["rows"] = {
+    read: (table, cursor) => this.invoke("rows.read", [table, cursor]),
+    write: (table, id, fields) => this.invoke("rows.write", [table, id, fields]),
+    delete: (table, id) => this.invoke("rows.delete", [table, id]),
+    clear: () => this.invoke("rows.clear", []),
   };
 
   /** One trace across worker generations; the worker forwards its spans while anyone listens. */

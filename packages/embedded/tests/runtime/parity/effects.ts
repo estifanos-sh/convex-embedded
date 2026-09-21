@@ -32,7 +32,7 @@ async function marks(
   for (const [name, args] of steps)
     embedded.push(await parity.one("embedded", "mutation", name, args));
   await waitUntil(
-    async () => (await parity.runner.devtools.snapshot()).scheduler.jobs,
+    async () => (await parity.runner.rows.read("_scheduled_jobs", null)).rows,
     (jobs) => jobs.every((job) => job.state !== "pending" && job.state !== "running"),
     "scheduled jobs to settle",
     5_000,

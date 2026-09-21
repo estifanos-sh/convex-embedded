@@ -55,8 +55,6 @@
     "dist/component/schema.js",
     "dist/devtools/index.d.mts",
     "dist/devtools/index.mjs",
-    "dist/devtools/testing.d.mts",
-    "dist/devtools/testing.mjs",
     "dist/expo/index.d.mts",
     "dist/expo/index.mjs",
     "dist/internal/local.d.mts",
@@ -269,7 +267,6 @@
     "tsx": "^4.20.6",
     "typescript": "catalog:",
     "vite": "catalog:",
-    "vite-plugin-solid": "catalog:",
     "vite-plus": "catalog:",
     "vitest": "catalog:",
     "ws": "catalog:"

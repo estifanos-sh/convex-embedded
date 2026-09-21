@@ -10,7 +10,6 @@ import { v } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
 import { EmbeddedClient } from "../../src/runtime/client";
-import { DevtoolsSource } from "../../src/devtools/core/source";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import type { Ledger } from "../../src/runtime/ledger";
 import { Trace, type Span } from "../../src/runtime/trace";
@@ -325,17 +324,14 @@ describe("current embedded client", () => {
       },
     });
     await expect(client.open()).rejects.toThrow("incompatible local store");
-    const source = new DevtoolsSource(client);
     try {
-      await source.refresh();
-      await new Promise<void>((resolve) => queueMicrotask(resolve));
-      expect(source.views.storage.get().runtime.status).toBe("error");
-      await Promise.all([source.resetFailedLocalStore(), source.resetFailedLocalStore()]);
+      expect(client.devtools.resettable).toBe(true);
+      await Promise.all([client.devtools.resetLocalStore(), client.devtools.resetLocalStore()]);
       expect(resets).toBe(1);
       expect(starts).toBe(2);
-      expect(source.views.storage.get().runtime.status).toBe("ready");
+      expect(client.connection.get().local.status).toBe("ready");
+      expect(client.devtools.resettable).toBe(false);
     } finally {
-      source.close();
       await client.close();
     }
   });
@@ -355,23 +351,33 @@ describe("current embedded client", () => {
       },
     });
     await expect(client.open()).rejects.toThrow("incompatible local store 1");
-    const source = new DevtoolsSource(client);
     try {
-      await source.refresh();
-      await expect(source.resetFailedLocalStore()).rejects.toThrow("incompatible local store 2");
-      expect(source.views.storage.get().runtime).toMatchObject({
-        error: "incompatible local store 2",
-        status: "error",
+      await expect(client.devtools.resetLocalStore()).rejects.toThrow("incompatible local store 2");
+      expect(client.connection.get().local).toMatchObject({
+        error: { message: "incompatible local store 2" },
+        status: "failed",
       });
-      expect(source.resettable).toBe(true);
-      await source.resetFailedLocalStore();
+      expect(client.devtools.resettable).toBe(true);
+      await client.devtools.resetLocalStore();
       expect(resets).toBe(2);
       expect(starts).toBe(3);
-      expect(source.views.storage.get().runtime.status).toBe("ready");
+      expect(client.connection.get().local.status).toBe("ready");
     } finally {
-      source.close();
       await client.close();
     }
+  });
+  test("a devtools read issued before client.open() answers once the runtime is ready", async () => {
+    const runner = prebuiltRunner(false);
+    const client = new EmbeddedClient({ runner });
+    const schema = client.devtools.schema();
+    let settled = false;
+    void schema.then(() => (settled = true));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(settled).toBe(false);
+    await client.open();
+    await expect(schema).resolves.toMatchObject([{ name: "messages" }]);
+    await client.close();
+    await expect(client.devtools.rows("messages", null)).rejects.toThrow("closed");
   });
   test("does not acquire the runtime and rejects operations before explicit open", async () => {
     const path = join(tmpdir(), `convex-embedded-not-open-${crypto.randomUUID()}.sqlite3`);
@@ -1285,20 +1291,13 @@ function prebuiltRunner(localConfigured: boolean): Runner {
     changes: { subscribe: () => () => undefined },
     action: async () => undefined,
     upload: async () => ({ storageId: "unused" }),
-    devtools: {
-      snapshot: async () => ({
-        merge: [],
-        data: [],
-        functions: [],
-        runtime: { role: "client", tableCount: 0 },
-        scheduler: { jobs: [] },
-        schema: [],
-        storage: { files: [], idMappings: [], uploads: [] },
-      }),
-      counts: async () => ({}),
-      rows: async (table) => ({ cursor: null, isDone: true, rows: [], table }),
-      patch: async () => undefined,
-      remove: async () => undefined,
+    schema: {
+      read: async () => [{ name: "messages", placement: "replicated", columns: [], indexes: [] }],
+    },
+    rows: {
+      read: async () => ({ cursor: null, rows: [] }),
+      write: async () => undefined,
+      delete: async () => undefined,
       clear: async () => undefined,
     },
     invalidate: () => undefined,

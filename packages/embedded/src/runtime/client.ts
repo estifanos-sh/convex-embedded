@@ -282,8 +282,8 @@ export class EmbeddedClient {
   };
 
   /**
-   * What the devtools panel drives on this client: store inspection and edits go to the runtime;
-   * a function runs through the client's own routing. @internal
+   * `client.devtools`: the store as the panel sees it. Every read and write waits for the local
+   * runtime to be ready, so a panel mounted before `client.open()` settles once it does. @internal
    */
   readonly devtools = {
     resettable: (): boolean =>
@@ -291,21 +291,30 @@ export class EmbeddedClient {
       this.opened &&
       this.state.get().local.status === "failed",
     resetLocalStore: (): Promise<void> => this.reset(),
-    run: (input: { args: Record<string, unknown>; kind: FunctionKind; path: string }) =>
-      input.kind === "query"
-        ? this.query(makeFunctionReference<"query">(input.path), input.args)
-        : input.kind === "mutation"
-          ? this.mutation(makeFunctionReference<"mutation">(input.path), input.args)
-          : this.action(makeFunctionReference<"action">(input.path), input.args),
-    snapshot: async () => (await this.runner()).devtools.snapshot(),
-    counts: async (tables: string[]) => (await this.runner()).devtools.counts(tables),
-    rows: async (table: string, cursor?: string | null, limit?: number) =>
-      (await this.runner()).devtools.rows(table, cursor, limit),
-    patch: async (table: string, id: string, fields: Record<string, unknown>) =>
-      (await this.runner()).devtools.patch(table, id, fields),
-    remove: async (table: string, id: string) => (await this.runner()).devtools.remove(table, id),
-    clear: async () => (await this.runner()).devtools.clear(),
+    schema: () => this.ready((runner) => runner.schema.read()),
+    rows: (table: string, cursor: string | null) =>
+      this.ready((runner) => runner.rows.read(table, cursor)),
+    write: (table: string, id: string, fields: Record<string, unknown>) =>
+      this.ready((runner) => runner.rows.write(table, id, fields)),
+    remove: (table: string, id: string) => this.ready((runner) => runner.rows.delete(table, id)),
+    clear: () => this.ready((runner) => runner.rows.clear()),
   };
+
+  private async ready<T>(call: (runner: Runner) => Promise<T>): Promise<T> {
+    const { connection } = this;
+    let { status } = connection.get().local;
+    if (status !== "ready" && status !== "closed") {
+      status = await new Promise((resolve) => {
+        const stop = connection.subscribe(({ local }) => {
+          if (local.status !== "ready" && local.status !== "closed") return;
+          stop();
+          resolve(local.status);
+        });
+      });
+    }
+    if (status === "closed") throw new EmbeddedClosedError();
+    return call(await this.runner());
+  }
 
   constructor(options: EmbeddedClientOptions) {
     this.options = options;

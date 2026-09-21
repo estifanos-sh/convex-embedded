@@ -11,7 +11,6 @@ import {
 import { fileURLToPath } from "node:url";
 
 import { ModuleKind, ScriptTarget, transpileModule } from "typescript";
-import solid from "vite-plugin-solid";
 import { defineConfig } from "vite-plus/pack";
 
 const { version } = JSON.parse(
@@ -20,7 +19,6 @@ const { version } = JSON.parse(
 
 const main = defineConfig({
   define: { __EMBEDDED_PACKAGE_VERSION__: JSON.stringify(version) },
-  plugins: [solid()],
   entry: {
     bundler: "src/bundler.ts",
     "browser-embedded": "src/browser/embedded.ts",
@@ -36,7 +34,6 @@ const main = defineConfig({
     "component/rev": "src/component/rev.ts",
     "component/schema": "src/component/schema.ts",
     "devtools/index": "src/devtools.ts",
-    "devtools/testing": "src/devtools/testing.ts",
     "expo/index": "src/expo.ts",
     "internal/local": "src/local/generated.ts",
     "internal/storage": "src/storage/binding.ts",

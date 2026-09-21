@@ -2395,33 +2395,6 @@ describe("runtime", () => {
     await store.close();
   });
 
-  test("devtools snapshot exposes only root application tables and functions", async () => {
-    const r = new LocalRunner(
-      {
-        "convex.config": async () => {
-          throw new Error(
-            "Component definition does not have the required componentDefinitionPath property. This code only works in Convex runtime.",
-          );
-        },
-        messages,
-      },
-      new FakeStorage(),
-      runtimeSchema,
-    );
-
-    const snapshot = await r.devtools.snapshot();
-    const paths = pluck(at(snapshot, "functions"), "path");
-
-    expect(paths).toContain("messages:list");
-    expect(paths).not.toContain("convex.config");
-    expect(pluck(at(snapshot, "data"), "name")).toEqual(["messages", "tags", "stamps"]);
-    expect(pluck(at(snapshot, "schema"), "name")).toEqual(["messages", "tags", "stamps"]);
-    expect(at(snapshot, "runtime", "tableCount")).toBe(3);
-    await expect(
-      r.devtools.counts(["messages", "__e_fields", "_storage", "messages"]),
-    ).resolves.toEqual({ messages: 0 });
-  });
-
   test("read-only devtools inspection does not wait behind a mutation", async () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
@@ -2443,17 +2416,17 @@ describe("runtime", () => {
     );
     const held = r.mutation("messages:hold", {});
     await started.promise;
-    let counts: unknown;
-    const inspected = r.devtools.counts(["messages"]).then((value) => {
-      counts = value;
+    let page: unknown;
+    const inspected = r.rows.read("messages", null).then((value) => {
+      page = value;
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const resolvedBeforeRelease = counts !== undefined;
+    const resolvedBeforeRelease = page !== undefined;
     release.resolve();
     await Promise.all([held, inspected]);
 
     expect(resolvedBeforeRelease).toBe(true);
-    expect(counts).toEqual({ messages: 0 });
+    expect(page).toEqual({ cursor: null, rows: [] });
   });
 
   test("replace accepts system fields that match the stored document", async () => {
@@ -2724,7 +2697,7 @@ describe("runtime", () => {
     await r.mutation("messages:send", { body: "clear", channel: "clear" });
     await r.action("messages:storeFile", { text: "abc" });
     await r.mutation("messages:scheduleChild", { channel: "clear" });
-    await r.devtools.clear();
+    await r.rows.clear();
 
     const clear = events.find((span) => {
       const tables = String(span.attributes.tables ?? "");

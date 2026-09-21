@@ -200,11 +200,8 @@ export async function hostedStatus(
     const state = globalThis.__embeddedHostedState;
     const rows = await state.rows();
     const allDevtoolsRows = await state.allDevtoolsRows();
-    const mergeFields = await state.mergeFields();
     const devtoolsRows = await state.devtoolsRows();
-    const dirtyHeads = await state.dirtyHeads();
     const idMappings = await state.idMappings();
-    const projections = await state.projections();
     const revs: HostedDeviceStatus["revs"] = {};
     if (!skipRevList) {
       for (const row of rows) {
@@ -219,13 +216,10 @@ export async function hostedStatus(
     }
     return {
       allDevtoolsRows,
-      mergeFields,
       devtoolsRows,
-      dirtyHeads,
       errors: [...state.errors],
       events: [...state.events],
       idMappings,
-      projections,
       remoteTickTotals: { ...state.remoteTickTotals },
       revs,
       rows,
@@ -445,8 +439,6 @@ export function hostedWaitDetail(title: string, status: HostedDeviceStatus): unk
     allDevtoolsRows: status.allDevtoolsRows
       .slice(0, 12)
       .map((item) => ({ id: item._id, title: item.title })),
-    mergeFields: status.mergeFields,
-    dirtyHeads: status.dirtyHeads,
     events: status.events.slice(-24),
     errors: status.errors,
     remoteTickTotals: status.remoteTickTotals,
@@ -455,7 +447,6 @@ export function hostedWaitDetail(title: string, status: HostedDeviceStatus): unk
     meaningfulRemoteTicks: meaningfulRemoteTicks.slice(-24),
     remoteTicks: remoteTicks.slice(-24),
     idMappings: status.idMappings,
-    projections: status.projections,
     revs: status.revs,
     rows: status.rows.map((item) => ({ id: item._id, title: item.title })),
     storageId: status.storageId,

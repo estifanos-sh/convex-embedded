@@ -1,6 +1,5 @@
 import "./globals";
 import { getTimerTime } from "../../../src/lib/time.js";
-import { devtoolsTestingDistPath } from "../../config/paths.js";
 
 type HostedBodyContainer = { id: unknown; kind: "text" };
 
@@ -112,11 +111,8 @@ export interface HostedDeviceState {
   connectionState(): { local: string; localError?: string; remote: string; remoteError?: string };
   create(title: string): Promise<string>;
   allDevtoolsRows(): Promise<HostedDocument[]>;
-  mergeFields(): Promise<Array<Record<string, unknown>>>;
   devtoolsRows(): Promise<HostedDocument[]>;
-  dirtyHeads(): Promise<Array<Record<string, unknown>>>;
   idMappings(): Promise<Array<Record<string, unknown>>>;
-  projections(): Promise<Array<Record<string, unknown>>>;
   readBody(id: string): Promise<string>;
   reopenBody(id: string): Promise<void>;
   errors: string[];
@@ -137,13 +133,10 @@ export interface HostedDeviceState {
 
 export interface HostedDeviceStatus {
   allDevtoolsRows: HostedDocument[];
-  mergeFields: Array<Record<string, unknown>>;
   devtoolsRows: HostedDocument[];
-  dirtyHeads: Array<Record<string, unknown>>;
   errors: string[];
   events: HostedEventSummary[];
   idMappings: Array<Record<string, unknown>>;
-  projections: Array<Record<string, unknown>>;
   remoteTickTotals: HostedRemoteTickTotals;
   revs: Record<string, HostedRevEntry["rev"][] | { error: string }>;
   rows: HostedDocument[];
@@ -170,21 +163,9 @@ export async function installHostedDevicePage(
 ): Promise<void> {
   await page.goto(`${url}?hosted=${encodeURIComponent(`${options.device}-${getTimerTime()}`)}`);
   await page.evaluate(
-    async ({
-      browserUrl,
-      devtoolsTestUrl,
-      device,
-      initialWatch,
-      queryLimit,
-      remoteUrl,
-      runId,
-      storageId,
-    }) => {
+    async ({ browserUrl, device, initialWatch, queryLimit, remoteUrl, runId, storageId }) => {
       localStorage.setItem("convex-embedded.storageId", storageId);
-      const [{ ConvexEmbeddedClient }, devtoolsTestModule] = await Promise.all([
-        import(browserUrl),
-        import(devtoolsTestUrl),
-      ]);
+      const { ConvexEmbeddedClient } = await import(browserUrl);
       type BrowserClient = {
         close(): Promise<void>;
         trace: { subscribe(listener: (span: unknown) => void): () => void };
@@ -193,6 +174,12 @@ export async function installHostedDevicePage(
             local: { error?: { message: string }; status: string };
             replication: { error?: { message: string }; status: string; sync?: string };
           };
+        };
+        devtools: {
+          rows(
+            table: string,
+            cursor: string | null,
+          ): Promise<{ cursor: string | null; rows: Array<Record<string, unknown>> }>;
         };
         open(): Promise<void>;
         mutation(name: string, args: Record<string, unknown>): Promise<unknown>;
@@ -210,41 +197,7 @@ export async function installHostedDevicePage(
           onUpdate(callback: () => void, onError?: (error: unknown) => void): () => void;
         };
       };
-      type TestDevtoolsSource = {
-        close(): void;
-        refresh(): Promise<void>;
-        views: {
-          merge: {
-            get(): {
-              merge: {
-                fields: Array<Record<string, unknown>>;
-              };
-            };
-          };
-          storage: {
-            get(): {
-              storage: {
-                dirtyHeads?: Array<Record<string, unknown>>;
-                idMappings: Array<Record<string, unknown>>;
-                projections: Array<Record<string, unknown>>;
-              };
-            };
-          };
-        };
-        listTableRows(
-          table: string,
-          options?: { cursor?: string | null; limit?: number },
-        ): Promise<{
-          cursor?: string | null;
-          isDone?: boolean;
-          rows?: HostedDocument[];
-        }>;
-      };
-      const { DevtoolsSource } = devtoolsTestModule as {
-        DevtoolsSource: new (client: BrowserClient) => TestDevtoolsSource;
-      };
       let client: BrowserClient | undefined;
-      let devtools: TestDevtoolsSource | undefined;
       const bodyFields = new Map<string, HostedBodyField>();
       let stopEvents: (() => void) | undefined;
       let stopWatch: (() => void) | undefined;
@@ -439,10 +392,6 @@ export async function installHostedDevicePage(
         } while (cursor !== null);
         return { ...opened, scalarIds, text: texts.join("") };
       };
-      const currentDevtools = () => {
-        if (!devtools) throw new Error(`Hosted device ${device} has no devtools test bridge.`);
-        return devtools;
-      };
       const revisionEntry = async (
         revision: Record<string, unknown> | null,
       ): Promise<HostedRevEntry | null> => {
@@ -491,71 +440,43 @@ export async function installHostedDevicePage(
         })) as HostedDocument[];
         return result.filter((row) => row.title.startsWith(`${runId}:`));
       };
-      const allDevtoolsRows = async () => {
-        const result = await currentDevtools().listTableRows("documents", {
-          limit: 200,
-        });
-        return result?.rows ?? [];
-      };
+      const hostedRows = (rows: Array<Record<string, unknown>>): HostedDocument[] =>
+        rows.flatMap(({ _creationTime, _id, slug, title, updatedAt }) =>
+          typeof _creationTime === "number" &&
+          typeof _id === "string" &&
+          typeof slug === "string" &&
+          typeof title === "string" &&
+          typeof updatedAt === "number"
+            ? [{ _creationTime, _id, slug, title, updatedAt }]
+            : [],
+        );
+      const allDevtoolsRows = async () =>
+        hostedRows((await currentClient().devtools.rows("documents", null)).rows);
       const devtoolsRows = async () => {
         const rows: HostedDocument[] = [];
         let cursor: string | null = null;
         do {
-          const result = await currentDevtools().listTableRows("documents", {
-            cursor,
-            limit: 1024,
-          });
-          rows.push(
-            ...((result?.rows ?? []).filter((row: HostedDocument) =>
-              row.title.startsWith(`${runId}:`),
-            ) as HostedDocument[]),
-          );
-          cursor = result?.cursor ?? null;
+          const page = await currentClient().devtools.rows("documents", cursor);
+          rows.push(...hostedRows(page.rows).filter((row) => row.title.startsWith(`${runId}:`)));
+          cursor = page.cursor;
         } while (cursor !== null);
         return rows;
       };
-      const dirtyHeads = async () => {
-        const source = currentDevtools();
-        await source.refresh();
-        return source.views.storage.get().storage.dirtyHeads ?? [];
-      };
-      const projections = async () => {
-        const source = currentDevtools();
-        await source.refresh();
-        return source.views.storage.get().storage.projections ?? [];
-      };
-      const mergeFields = async () => {
-        const source = currentDevtools();
-        await source.refresh();
-        const currentIds = new Set((await rows()).map((row) => row._id));
-        return source.views.merge.get().merge.fields.filter((field) => {
-          return (
-            field.table === "documents" &&
-            typeof field.rowId === "string" &&
-            currentIds.has(field.rowId)
-          );
-        });
-      };
       const idMappings = async () => {
-        const source = currentDevtools();
-        await source.refresh();
-        const currentRows = await rows();
-        const currentIds = new Set(currentRows.map((row) => row._id));
-        return source.views.storage.get().storage.idMappings.filter((row) => {
-          return (
+        const currentIds = new Set((await rows()).map((row) => row._id));
+        const page = await currentClient().devtools.rows("_id_mappings", null);
+        return page.rows.filter(
+          (row) =>
             row.table === "documents" &&
             typeof row.localId === "string" &&
-            currentIds.has(row.localId)
-          );
-        });
+            currentIds.has(row.localId),
+        );
       };
       const close = async () => {
         stopWatch?.();
         stopWatch = undefined;
         stopEvents?.();
         stopEvents = undefined;
-        devtools?.close();
-        devtools = undefined;
         await Promise.all([...bodyFields.values()].map((field) => field.close()));
         bodyFields.clear();
         const closing = client;
@@ -568,7 +489,6 @@ export async function installHostedDevicePage(
           remoteEnabled ? { url: remoteUrl } : {},
         ) as BrowserClient;
         client = created;
-        devtools = new DevtoolsSource(created);
         stopEvents = created.trace.subscribe((event) => {
           const summary = summarizeEvent(event);
           pushEvent(summary);
@@ -646,9 +566,7 @@ export async function installHostedDevicePage(
           return doc._id;
         },
         allDevtoolsRows,
-        mergeFields,
         devtoolsRows,
-        dirtyHeads,
         errors,
         events,
         getSnapshot: async (id, revId) =>
@@ -665,7 +583,6 @@ export async function installHostedDevicePage(
               `Expected one ${runId} document on ${device}, got ${current.length}: ${JSON.stringify(
                 {
                   allRows: await allDevtoolsRows(),
-                  dirtyHeads: await dirtyHeads(),
                   idMappings: await idMappings(),
                   remoteTickTotals,
                 },
@@ -676,7 +593,6 @@ export async function installHostedDevicePage(
         },
         open,
         idMappings,
-        projections,
         remoteTickTotals,
         restoreSnapshot: async (id, revId) => {
           return await revisionEntry(
@@ -724,7 +640,6 @@ export async function installHostedDevicePage(
     {
       ...options,
       browserUrl,
-      devtoolsTestUrl: `/@fs${devtoolsTestingDistPath}?hosted=${getTimerTime()}`,
     },
   );
 }

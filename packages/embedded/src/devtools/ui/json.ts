@@ -1,17 +1,13 @@
 /// <reference lib="dom" />
 
+import { convexToJson, jsonToConvex } from "convex/values";
 import { record } from "../../lib/record";
+import { Value } from "../../runtime/value";
 import { json as jsonLanguage, jsonParseLinter } from "@codemirror/lang-json";
 import { linter, lintGutter } from "@codemirror/lint";
 import { basicSetup, EditorView } from "codemirror";
 import { owner } from "../../runtime/doc";
 import { button, el } from "./dom";
-
-export interface JsonEditorOptions {
-  minHeight?: number;
-  onChange?: (value: string) => void;
-  value: string;
-}
 
 /** A CodeMirror JSON editor with a diagnostic line under it. */
 export class JsonEditor {
@@ -19,14 +15,11 @@ export class JsonEditor {
   private readonly view: EditorView;
   private readonly diagnostic = el("div", { className: "ce-json-diagnostic" });
 
-  constructor(options: JsonEditorOptions) {
+  constructor(value: string) {
     const editor = el("div", { className: "ce-json-codemirror" });
-    if (options.minHeight !== undefined) {
-      editor.style.setProperty("--ce-json-editor-min-height", `${options.minHeight}px`);
-    }
     this.element = el("div", { className: "ce-json-editor" }, editor, this.diagnostic);
     this.view = new EditorView({
-      doc: options.value,
+      doc: value,
       extensions: [
         basicSetup,
         jsonLanguage(),
@@ -35,23 +28,16 @@ export class JsonEditor {
         EditorView.lineWrapping,
         jsonEditorTheme,
         EditorView.updateListener.of((update) => {
-          if (!update.docChanged) return;
-          const value = update.state.doc.toString();
-          options.onChange?.(value);
-          this.validate(value);
+          if (update.docChanged) this.validate(update.state.doc.toString());
         }),
       ],
       parent: editor,
     });
-    this.validate(options.value);
+    this.validate(value);
   }
 
   get value(): string {
     return this.view.state.doc.toString();
-  }
-
-  set value(value: string) {
-    this.view.dispatch({ changes: { from: 0, to: this.view.state.doc.length, insert: value } });
   }
 
   close(): void {
@@ -60,7 +46,7 @@ export class JsonEditor {
 
   private validate(value: string): void {
     try {
-      JSON.parse(value);
+      parseObject(value);
       this.diagnostic.textContent = "";
       this.diagnostic.dataset.tone = "success";
     } catch (error) {
@@ -76,22 +62,15 @@ const jsonEditorTheme = EditorView.theme(
       backgroundColor: "transparent",
       color: "var(--ce-foreground-primary)",
       fontSize: "12px",
-      minHeight: "var(--ce-json-editor-min-height, 180px)",
+      minHeight: "260px",
     },
-    "&.cm-focused": {
-      outline: "0",
-    },
-    ".cm-activeLine": {
-      backgroundColor: "var(--ce-background-secondary)",
-    },
+    "&.cm-focused": { outline: "0" },
+    ".cm-activeLine": { backgroundColor: "var(--ce-background-secondary)" },
     ".cm-activeLineGutter": {
       backgroundColor: "var(--ce-background-secondary)",
       color: "var(--ce-foreground-muted)",
     },
-    ".cm-content": {
-      caretColor: "var(--ce-foreground-primary)",
-      padding: "10px 0",
-    },
+    ".cm-content": { caretColor: "var(--ce-foreground-primary)", padding: "10px 0" },
     ".cm-diagnostic": {
       backgroundColor: "var(--ce-background-raised)",
       border: "1px solid var(--ce-border-primary)",
@@ -99,17 +78,13 @@ const jsonEditorTheme = EditorView.theme(
       fontFamily: "var(--ce-font-sans)",
       fontSize: "12px",
     },
-    ".cm-diagnostic-error": {
-      borderLeftColor: "var(--ce-border-error)",
-    },
+    ".cm-diagnostic-error": { borderLeftColor: "var(--ce-border-error)" },
     ".cm-gutters": {
       backgroundColor: "transparent",
       borderRight: "1px solid var(--ce-border-secondary)",
       color: "var(--ce-foreground-disabled)",
     },
-    ".cm-line": {
-      padding: "0 12px",
-    },
+    ".cm-line": { padding: "0 12px" },
     ".cm-lintRange-error": {
       backgroundImage:
         "linear-gradient(45deg, transparent 65%, var(--ce-foreground-error) 80%, transparent 90%)",
@@ -117,7 +92,7 @@ const jsonEditorTheme = EditorView.theme(
     ".cm-scroller": {
       fontFamily: "var(--ce-font-mono)",
       lineHeight: "1.5",
-      minHeight: "var(--ce-json-editor-min-height, 180px)",
+      minHeight: "260px",
     },
     ".cm-selectionBackground, &.cm-focused .cm-selectionBackground": {
       backgroundColor: "var(--ce-background-accent-secondary)",
@@ -135,11 +110,11 @@ export function jsonViewer(value: unknown): HTMLElement {
     el(
       "div",
       { className: "ce-json-toolbar" },
-      button("Copy JSON", () => void copy(text)),
+      button("Copy JSON", () => void navigator.clipboard?.writeText(text)),
       ids.length
         ? button(
             ids.length === 1 ? "Copy ID" : `Copy IDs ${ids.length}`,
-            () => void copy(ids.join("\n")),
+            () => void navigator.clipboard?.writeText(ids.join("\n")),
           )
         : null,
     ),
@@ -147,16 +122,20 @@ export function jsonViewer(value: unknown): HTMLElement {
   );
 }
 
-export function stringify(value: unknown): string {
+/**
+ * Convex's own JSON: a bigint is `{"$integer": …}` and bytes are `{"$bytes": …}`, so what the
+ * editor shows parses back to the value the store holds.
+ */
+export function stringify(value: unknown, indent = 2): string {
   try {
-    return JSON.stringify(value, null, 2);
+    return JSON.stringify(convexToJson(Value.check(value)), null, indent);
   } catch {
-    return String(value);
+    return JSON.stringify(value, null, indent) ?? String(value);
   }
 }
 
-export function parseObject(value: string): Record<string, unknown> {
-  const parsed = record(JSON.parse(value));
+export function parseObject(text: string): Record<string, unknown> {
+  const parsed = record(jsonToConvex(JSON.parse(text)));
   if (parsed === undefined) throw new Error("Expected a JSON object.");
   return parsed;
 }
@@ -205,8 +184,4 @@ function extractIds(value: unknown): string[] {
   };
   visit(value);
   return [...ids];
-}
-
-async function copy(value: string): Promise<void> {
-  await navigator.clipboard?.writeText(value);
 }

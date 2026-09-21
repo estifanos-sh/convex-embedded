@@ -1,5 +1,4 @@
 import { getTimerTime } from "../../../src/lib/time.js";
-import { devtoolsTestingDistPath } from "../../config/paths.js";
 import type {
   BrowserLatencyBenchResult,
   BrowserLatencyBenchSample,
@@ -156,13 +155,10 @@ export async function installBrowserBenchPage(
     `${url}?bench=${encodeURIComponent(`${role}-${getTimerTime()}-${Math.random()}`)}`,
   );
   await page.evaluate(
-    async ({ browserUrl, devtoolsTestUrl, queryLimit, role, scenario, storageId }) => {
+    async ({ browserUrl, queryLimit, role, scenario, storageId }) => {
       localStorage.setItem("convex-embedded.storageId", storageId);
       const devtoolsEnabled = scenario.devtoolsOpen && role === "primary";
-      const [{ ConvexEmbeddedClient }, devtoolsTestModule] = await Promise.all([
-        import(browserUrl),
-        devtoolsEnabled ? import(devtoolsTestUrl) : Promise.resolve(undefined),
-      ]);
+      const { ConvexEmbeddedClient } = await import(browserUrl);
       const client = new ConvexEmbeddedClient();
       const operations: Array<{
         at?: number;
@@ -195,12 +191,6 @@ export async function installBrowserBenchPage(
       let mounted: { unmount?: () => void } | undefined;
       if (devtoolsEnabled) {
         try {
-          if (!devtoolsTestModule)
-            throw new Error("The devtools diagnostic scenario did not load its source.");
-          const { DevtoolsSource } = devtoolsTestModule as {
-            DevtoolsSource: new (client: unknown) => { close(): void };
-          };
-          const source = new DevtoolsSource(client);
           const stopEvents = client.trace.subscribe((event: unknown) => {
             const operation = event as {
               at?: number;
@@ -244,12 +234,7 @@ export async function installBrowserBenchPage(
               });
             }
           });
-          mounted = {
-            unmount: () => {
-              stopEvents();
-              source.close();
-            },
-          };
+          mounted = { unmount: stopEvents };
         } catch (error) {
           devtoolsMountError = formatError(error);
         }
@@ -471,7 +456,6 @@ export async function installBrowserBenchPage(
     },
     {
       browserUrl,
-      devtoolsTestUrl: `/@fs${devtoolsTestingDistPath}?bench=${getTimerTime()}`,
       queryLimit,
       role,
       scenario,

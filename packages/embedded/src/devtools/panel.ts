@@ -1,23 +1,26 @@
 /// <reference lib="dom" />
 
 import type { TanStackDevtoolsPlugin, TanStackDevtoolsPluginProps } from "@tanstack/devtools";
-import { closeAll } from "./close";
-import { DevtoolsSource, type DevtoolsClient } from "./core/source";
-import type { Frame } from "./ui/tab";
+import type { EmbeddedClient } from "../runtime/client";
+import { Spans } from "./spans";
+import type { Frame } from "./ui/app";
+
+/** What the panel reads from a client: its trace, its connection cell, and the store window. */
+export type PanelClient = Pick<EmbeddedClient, "trace" | "connection" | "devtools">;
 
 /** Loads the app class lazily, so the shell stays light until the panel is first shown. */
-export type AppLoader = () => Promise<new (source: DevtoolsSource) => Frame>;
+export type AppLoader = () => Promise<new (client: PanelClient, spans: Spans) => Frame>;
 
 interface Shown {
   kind: "shown";
   host: HTMLElement;
-  source: DevtoolsSource;
+  spans: Spans;
   app: Frame | undefined;
 }
 
 type PanelState = { kind: "hidden" } | Shown | { kind: "closed" };
 
-/** The TanStack plugin over one client. The source lives only while the panel is shown. */
+/** The TanStack plugin over one client. Spans are retained only while the panel is shown. */
 export class Panel {
   private state: PanelState = { kind: "hidden" };
   readonly plugin: TanStackDevtoolsPlugin = {
@@ -28,7 +31,7 @@ export class Panel {
   };
 
   constructor(
-    private readonly client: DevtoolsClient,
+    private readonly client: PanelClient,
     private readonly load: AppLoader,
   ) {}
 
@@ -47,17 +50,17 @@ export class Panel {
     this.show(host);
   }
 
-  /** A shown panel moving to a new host keeps its source and remounts only the app. */
+  /** A shown panel moving to a new host keeps its spans and remounts only the app. */
   private show(host: HTMLElement): void {
     const previous = this.state.kind === "shown" ? this.state : undefined;
-    const source = previous?.source ?? new DevtoolsSource(this.client);
+    const spans = previous?.spans ?? new Spans(this.client.trace);
     previous?.app?.close();
-    const shown: Shown = { kind: "shown", host, source, app: undefined };
+    const shown: Shown = { kind: "shown", host, spans, app: undefined };
     this.state = shown;
     void this.load()
       .then((App) => {
         if (this.state !== shown) return;
-        const app = new App(source);
+        const app = new App(this.client, spans);
         this.state = { ...shown, app };
         app.open(host);
       })
@@ -69,6 +72,10 @@ export class Panel {
     if (previous.kind === "closed") return;
     this.state = next;
     if (previous.kind !== "shown") return;
-    closeAll([() => previous.app?.close(), () => previous.source.close()]);
+    try {
+      previous.app?.close();
+    } finally {
+      previous.spans.close();
+    }
   }
 }

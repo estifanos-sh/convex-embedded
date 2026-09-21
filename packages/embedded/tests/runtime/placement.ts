@@ -144,10 +144,10 @@ test("routes a remote function from the trusted manifest without loading a devic
   });
 });
 
-test("the devtools snapshot reads id mappings only for replicated tables", async () => {
+test("the devtools id mapping page reads only replicated tables", async () => {
   const runner = new LocalRunner({ docs }, await deviceStore(), deviceStoreSchema);
 
-  expect(at(await runner.devtools.snapshot(), "storage", "idMappings")).toEqual([]);
+  expect(await runner.rows.read("_id_mappings", null)).toEqual({ cursor: null, rows: [] });
 });
 
 describe("device-only function modules", () => {

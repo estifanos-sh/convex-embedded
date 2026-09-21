@@ -12,8 +12,6 @@
       "@estifanos-sh/convex-embedded/server": ["./src/server.ts"],
       "@estifanos-sh/convex-embedded/values": ["./src/values.ts"]
     },
-    "jsx": "preserve",
-    "jsxImportSource": "solid-js",
     "resolveJsonModule": true,
     "types": ["node"],
     "strict": true,

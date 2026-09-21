@@ -1,7 +1,6 @@
 import type { Signal } from "../../../src/lib/signal";
 import type { Commit } from "../../../src/runtime/change";
 import type { ConnectionFrame } from "../../../src/runtime/connection";
-import type { RunnerDevtools } from "../../../src/runtime/devtools";
 import type { Runner } from "../../../src/runtime/runner";
 import { Trace } from "../../../src/runtime/trace";
 import type { MergeFieldPort } from "../../../src/storage/types";
@@ -42,7 +41,8 @@ export class FakeRunner implements Runner {
   readonly field: Runner["field"];
   readonly doc: Runner["doc"];
   readonly merge: Runner["merge"];
-  readonly devtools: RunnerDevtools;
+  readonly schema: Runner["schema"];
+  readonly rows: Runner["rows"];
   route: Runner["route"];
   query: Runner["query"];
   mutation: Runner["mutation"];
@@ -84,13 +84,12 @@ export class FakeRunner implements Runner {
         ...drawn.merge.change,
       },
     };
-    this.devtools = drawn.devtools ?? {
-      snapshot: undrawn("devtools.snapshot"),
-      counts: undrawn("devtools.counts"),
-      rows: undrawn("devtools.rows"),
-      patch: undrawn("devtools.patch"),
-      remove: undrawn("devtools.remove"),
-      clear: undrawn("devtools.clear"),
+    this.schema = drawn.schema ?? { read: undrawn("schema.read") };
+    this.rows = drawn.rows ?? {
+      read: undrawn("rows.read"),
+      write: undrawn("rows.write"),
+      delete: undrawn("rows.delete"),
+      clear: undrawn("rows.clear"),
     };
     this.route = drawn.route ?? (async () => ({ execution: "local", placement: "local" }));
     this.query = drawn.query ?? (async () => undefined);

@@ -150,7 +150,7 @@
     "as": 1
   },
   "packages/embedded/tests/bench/harness/page.ts": {
-    "as": 12
+    "as": 11
   },
   "packages/embedded/tests/bench/harness/scale.ts": {
     "as": 4
@@ -210,7 +210,7 @@
   "packages/embedded/tests/browser/runtime.ts": {
     "nonNull": 5,
     "asUnknown": 6,
-    "as": 22
+    "as": 17
   },
   "packages/embedded/tests/browser/stress.ts": {
     "nonNull": 10
@@ -326,11 +326,6 @@
     "asUnknown": 2,
     "as": 11
   },
-  "packages/embedded/tests/surface/tools.ts": {
-    "nonNull": 1,
-    "asUnknown": 1,
-    "as": 2
-  },
   "packages/embedded/tests/testkit/browser/context.ts": {
     "as": 2
   },
@@ -339,7 +334,7 @@
   },
   "packages/embedded/tests/testkit/browser/hostedPage.ts": {
     "nonNull": 1,
-    "as": 20
+    "as": 18
   },
   "packages/embedded/tests/testkit/browser/page.ts": {
     "as": 3
@@ -400,10 +395,6 @@
   "packages/embedded/tests/unit/cache/result.ts": {
     "any": 1,
     "as": 5
-  },
-  "packages/embedded/tests/unit/devtools-diagnostics.ts": {
-    "asUnknown": 1,
-    "as": 1
   },
   "packages/embedded/tests/unit/devtools-handle.ts": {
     "nonNull": 3,

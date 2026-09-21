@@ -1,7 +1,6 @@
 /// <reference lib="dom" />
 
 import { TanStackDevtoolsCore } from "@tanstack/devtools";
-import { closeAll } from "./devtools/close";
 import { Panel } from "./devtools/panel";
 import type { EmbeddedClient } from "./runtime/client";
 
@@ -56,17 +55,21 @@ export class EmbeddedDevtools {
   close(): void {
     if (this.closed) return;
     this.closed = true;
-    closeAll([
-      () => this.panel.close(),
-      () => {
-        try {
-          this.shell.unmount();
-        } catch (error) {
-          if (!(error instanceof Error) || error.message !== "Devtools is not mounted") throw error;
-        }
-      },
-      () => this.host.remove(),
-    ]);
+    try {
+      this.panel.close();
+    } finally {
+      this.unmount();
+    }
+  }
+
+  private unmount(): void {
+    try {
+      this.shell.unmount();
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== "Devtools is not mounted") throw error;
+    } finally {
+      this.host.remove();
+    }
   }
 
   async [Symbol.asyncDispose](): Promise<void> {

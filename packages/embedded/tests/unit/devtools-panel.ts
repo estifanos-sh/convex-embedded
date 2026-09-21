@@ -1,25 +1,38 @@
 import type { TanStackDevtoolsPluginProps } from "@tanstack/devtools";
 import { describe, expect, test, vi } from "vitest";
 
-import type { DevtoolsSource } from "../../src/devtools/core/source";
-import { Panel, type AppLoader } from "../../src/devtools/panel";
-import type { Frame } from "../../src/devtools/ui/tab";
-import { devtoolsClient, devtoolsRuntime } from "../testkit/devtools";
+import { Panel, type AppLoader, type PanelClient } from "../../src/devtools/panel";
+import type { Spans } from "../../src/devtools/spans";
+import type { Frame } from "../../src/devtools/ui/app";
+import { Signal } from "../../src/lib/signal";
+import type { EmbeddedConnectionState } from "../../src/runtime/connection";
+import { Trace } from "../../src/runtime/trace";
 
 function props(devtoolsOpen: boolean): TanStackDevtoolsPluginProps {
   return { devtoolsOpen } as TanStackDevtoolsPluginProps;
 }
 
-type AppClass = new (source: DevtoolsSource) => Frame;
+type AppClass = new (client: PanelClient, spans: Spans) => Frame;
 
-/** An app class whose every instance reports where it opened and whether it closed. */
+/** A client whose trace and connection cell the test drives directly. */
+function client() {
+  const connection = new Signal<EmbeddedConnectionState>({
+    local: { status: "idle" },
+    replication: { status: "disabled" },
+  });
+  return { trace: new Trace("test"), connection, devtools: {} as PanelClient["devtools"] };
+}
+
+/** An app class whose every instance reports where it opened, what it was given, and its close. */
 function app(close: () => void = () => undefined) {
   const hosts: HTMLElement[] = [];
   const closes: Array<ReturnType<typeof vi.fn>> = [];
+  const given: Spans[] = [];
   const App: AppClass = class implements Frame {
     private readonly closed = vi.fn(close);
-    constructor(_source: DevtoolsSource) {
+    constructor(_client: PanelClient, spans: Spans) {
       closes.push(this.closed);
+      given.push(spans);
     }
     open(host: HTMLElement): void {
       hosts.push(host);
@@ -28,7 +41,7 @@ function app(close: () => void = () => undefined) {
       this.closed();
     }
   };
-  return { App, closes, hosts };
+  return { App, closes, given, hosts };
 }
 
 function host(): HTMLDivElement {
@@ -36,31 +49,31 @@ function host(): HTMLDivElement {
 }
 
 describe("the devtools panel", () => {
-  test("opens a source only while shown, releases it on hide, and reopens cleanly", async () => {
-    const client = devtoolsClient(devtoolsRuntime());
+  test("retains spans only while shown, releases them on hide, and reopens cleanly", async () => {
+    const fake = client();
     const first = Promise.withResolvers<AppClass>();
     const second = Promise.withResolvers<AppClass>();
     const { App, closes, hosts } = app();
     let loads = 0;
     const load = vi.fn<AppLoader>(() => (loads++ === 0 ? first : second).promise);
-    const panel = new Panel(client, load);
+    const panel = new Panel(fake, load);
     const shell = host();
 
     panel.plugin.render(shell, props(false));
-    expect(client.trace.observed).toBe(false);
+    expect(fake.trace.observed).toBe(false);
 
     panel.plugin.render(shell, props(true));
-    expect(client.trace.observed).toBe(true);
+    expect(fake.trace.observed).toBe(true);
     expect(load).toHaveBeenCalledTimes(1);
 
     panel.plugin.render(shell, props(false));
-    expect(client.trace.observed).toBe(false);
+    expect(fake.trace.observed).toBe(false);
     first.resolve(App);
     await Promise.resolve();
     expect(hosts).toEqual([]);
 
     panel.plugin.render(shell, props(true));
-    expect(client.trace.observed).toBe(true);
+    expect(fake.trace.observed).toBe(true);
     expect(load).toHaveBeenCalledTimes(2);
     second.resolve(App);
     await Promise.resolve();
@@ -68,38 +81,39 @@ describe("the devtools panel", () => {
 
     panel.plugin.render(shell, props(false));
     expect(closes[0]).toHaveBeenCalledTimes(1);
-    expect(client.trace.observed).toBe(false);
+    expect(fake.trace.observed).toBe(false);
     panel.close();
     panel.close();
     expect(closes[0]).toHaveBeenCalledTimes(1);
   });
 
-  test("closes a mounted app before moving it to a new host, keeping the source", async () => {
-    const client = devtoolsClient(devtoolsRuntime());
-    const { App, closes, hosts } = app();
-    const panel = new Panel(client, async () => App);
+  test("closes a mounted app before moving it to a new host, keeping the retained spans", async () => {
+    const fake = client();
+    const { App, closes, given, hosts } = app();
+    const panel = new Panel(fake, async () => App);
     const hostA = host();
     const hostB = host();
 
     panel.plugin.render(hostA, props(true));
     await Promise.resolve();
+    fake.trace.close(fake.trace.open("client.query", { function: "documents:list" }));
     panel.plugin.render(hostB, props(true));
     await Promise.resolve();
 
     expect(hosts).toEqual([hostA, hostB]);
     expect(closes[0]).toHaveBeenCalledTimes(1);
-    expect(client.devtools.snapshot).toHaveBeenCalledTimes(1);
+    expect(given[1]).toBe(given[0]);
+    expect(given[0]?.signal.get().map((span) => span.name)).toEqual(["client.query"]);
     panel.close();
     expect(closes[1]).toHaveBeenCalledTimes(1);
   });
 
   test("does not open a pending app into a host replaced while shown", async () => {
-    const client = devtoolsClient(devtoolsRuntime());
     const first = Promise.withResolvers<AppClass>();
     const second = Promise.withResolvers<AppClass>();
     const { App, hosts } = app();
     let loads = 0;
-    const panel = new Panel(client, () => (loads++ === 0 ? first : second).promise);
+    const panel = new Panel(client(), () => (loads++ === 0 ? first : second).promise);
     const hostA = host();
     const hostB = host();
 
@@ -115,28 +129,27 @@ describe("the devtools panel", () => {
     panel.close();
   });
 
-  test("attempts every owned cleanup when each can throw, surfacing the first failure", async () => {
-    const client = devtoolsClient(devtoolsRuntime());
+  test("releases the trace even when the app's close throws, surfacing the failure", async () => {
+    const fake = client();
     const appError = new Error("app close failed");
     const { App, closes } = app(() => {
       throw appError;
     });
-    const panel = new Panel(client, async () => App);
+    const panel = new Panel(fake, async () => App);
 
     panel.plugin.render(host(), props(true));
     await Promise.resolve();
     expect(() => panel.close()).toThrow(appError);
     expect(closes[0]).toHaveBeenCalledTimes(1);
-    expect(client.trace.observed).toBe(false);
+    expect(fake.trace.observed).toBe(false);
     panel.close();
     expect(closes[0]).toHaveBeenCalledTimes(1);
   });
 
   test("does not open an app that loads after the panel closed", async () => {
-    const client = devtoolsClient(devtoolsRuntime());
     const load = Promise.withResolvers<AppClass>();
     const { App, hosts } = app();
-    const panel = new Panel(client, () => load.promise);
+    const panel = new Panel(client(), () => load.promise);
 
     panel.plugin.render(host(), props(true));
     panel.close();
