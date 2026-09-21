@@ -12,7 +12,7 @@ export interface UploadUrl {
   used: boolean;
 }
 
-const STORAGE_TABLES = ["_storage", "_pending_uploads", "_id_mappings"];
+export const STORAGE_TABLES = ["_storage", "_pending_uploads", "_id_mappings"];
 const NO_FILES = "Convex embedded runtime storage backend does not support local files.";
 
 /** `ctx.storage` as a query sees it. */

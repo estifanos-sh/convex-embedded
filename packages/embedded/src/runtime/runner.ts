@@ -16,7 +16,7 @@ import { Core, type CoreOptions } from "./core";
 import { Devtools, type RunnerDevtools } from "./devtools";
 import { Queries, type RunOptions } from "./execute";
 import { NativeField, type MergeFieldAddress } from "./field";
-import { FileActions, FileWriter } from "./file";
+import { FileActions, FileWriter, STORAGE_TABLES } from "./file";
 import type { FunctionReference } from "./functions";
 import { Ledger } from "./ledger";
 import { Mutations, type RunMutationOptions } from "./mutation";
@@ -249,8 +249,6 @@ export const REPLAY_SAFE: ReadonlySet<RunnerPath> = new Set<RunnerPath>([
   "query",
   "remote.identity.read",
 ]);
-
-const STORAGE_TABLES = ["_storage", "_pending_uploads", "_id_mappings"];
 
 /** The runtime over one store: functions run here, watches rerun here, jobs pump here. */
 export class LocalRunner implements Runner {

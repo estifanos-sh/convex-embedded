@@ -9,9 +9,8 @@ import {
 } from "../../src/browser/identity";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import { getTimerTime } from "../../src/lib/time";
-import type { ConnectionFrame } from "../../src/runtime/connection";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import type { RuntimeIdentity, WorkerResponse } from "../../src/browser/protocol";
+import type { RuntimeIdentity, WorkerFrame, WorkerResponse } from "../../src/browser/protocol";
 import { CoordinatorRuntime } from "../../src/browser/coordinator/runtime";
 import type { CoordinatorEnv } from "../../src/browser/coordinator/env";
 import { Leader } from "../../src/browser/coordinator/leader";
@@ -1326,7 +1325,7 @@ function remoteRuntime(order?: string[]): Worker {
   return state;
 }
 
-type Fenced = ConnectionFrame & { fence: NonNullable<ConnectionFrame["fence"]> };
+type Fenced = WorkerFrame & { fence: NonNullable<WorkerFrame["fence"]> };
 
 function fenced(responses: WorkerResponse[]): Fenced[] {
   return responses.flatMap((response) => {

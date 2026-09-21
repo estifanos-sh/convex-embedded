@@ -4,6 +4,19 @@ import { ConvexError } from "convex/values";
 import { decodeError, encodeError } from "../runtime/codec";
 import { EmbeddedError, embeddedError, type EmbeddedErrorCode } from "../lib/error";
 import type { ConnectionFrame } from "../runtime/connection";
+
+/**
+ * A connection frame the worker produces; `fence` orders the frames of one leader term across
+ * the worker boundary.
+ */
+export interface WorkerFrame extends ConnectionFrame {
+  readonly fence?: {
+    readonly leader: string;
+    readonly incarnation: string;
+    readonly generation: number;
+    readonly sequence: number;
+  };
+}
 import type { RunnerPath } from "../runtime/runner";
 import type { Span } from "../runtime/trace";
 
@@ -93,7 +106,7 @@ export type WorkerResponse =
   | { error: SerializedError; op: "watch.error"; watchId: number }
   | { detail?: unknown; op: "debug"; phase: string }
   | { op: "span"; span: Span }
-  | { frame: ConnectionFrame; op: "connection" }
+  | { frame: WorkerFrame; op: "connection" }
   /** `rejected`: whether any settlement in the tick was refused; a field handle refreshes on it. */
   | { op: "settled"; rejected: boolean }
   | { authRequestId: number; forceRefreshToken: boolean; op: "auth" }

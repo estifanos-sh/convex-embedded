@@ -1,6 +1,5 @@
 import { record } from "../lib/record";
 import { Signal } from "../lib/signal";
-import type { UserIdentity } from "convex/server";
 import { canonicalJson, resultCacheKey } from "../lib/hash";
 import { errorMessage } from "../lib/error";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
@@ -12,7 +11,7 @@ import { checkObject, equals, jsonValue } from "./codec";
 import { invalidationKey } from "./components";
 import type { Core, InvalidationKey, Stop } from "./core";
 import type { RawDoc } from "./doc";
-import type { Queries } from "./execute";
+import type { Queries, RunOptions } from "./execute";
 import type { FunctionReference } from "./functions";
 import type { ReadTracker } from "./query";
 import { idPathsForArgs, type RuntimeScope } from "./registry";
@@ -25,13 +24,6 @@ export interface WatchUpdateInfo {
 }
 export type OnUpdateErrorCallback = (error: unknown) => void;
 export type StopOnUpdate = Stop;
-
-export interface WatchOptions {
-  allowInternal?: boolean;
-  auth?: UserIdentity | null;
-  callerPlacement?: "replicated" | "remote" | "local";
-  remoteScope?: boolean | (() => boolean);
-}
 
 interface Subscriber {
   callback: OnUpdateCallback;
@@ -131,7 +123,7 @@ class Watcher {
     readonly key: string,
     readonly ref: FunctionReference,
     readonly args: Record<string, unknown>,
-    readonly options: WatchOptions,
+    readonly options: RunOptions,
     hosted: boolean,
     subscriber: Subscriber,
   ) {
@@ -181,7 +173,7 @@ export class Watch {
     args: Record<string, unknown>,
     callback: OnUpdateCallback,
     onError?: OnUpdateErrorCallback,
-    options: WatchOptions = {},
+    options: RunOptions = {},
   ): Stop {
     const { watchers } = this;
     const detached = checkObject(args);

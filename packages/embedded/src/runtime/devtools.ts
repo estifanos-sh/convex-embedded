@@ -6,6 +6,7 @@ import { Frame } from "../merge/frame";
 import { hex } from "../merge/identity";
 import { checkObject } from "./codec";
 import { Writer } from "./database";
+import { STORAGE_TABLES } from "./file";
 import { Change } from "./change";
 import type { Core } from "./core";
 import type { Watch } from "./watch";
@@ -164,16 +165,17 @@ export class Devtools implements RunnerDevtools {
           table,
         };
       }
-      const snapshot = await this.read();
       const rows =
-        table === "_storage"
-          ? snapshot.storage.files
-          : table === "_id_mappings"
-            ? snapshot.storage.idMappings
-            : table === "_pending_uploads"
-              ? snapshot.storage.uploads
-              : table === "_scheduled_jobs"
-                ? snapshot.scheduler.jobs.map((job) => checkObject(job))
+        table === "_scheduled_jobs"
+          ? ((await fullStore(this.core.store).schedule?.read()) ?? []).map((job) =>
+              checkObject(job),
+            )
+          : table === "_storage"
+            ? (await this.storage()).files
+            : table === "_id_mappings"
+              ? (await this.storage()).idMappings
+              : table === "_pending_uploads"
+                ? (await this.storage()).uploads
                 : undefined;
       if (!rows) throw new Error(`unknown table: ${table}`);
       return pageRows(table, rows, cursor, pageSize);
@@ -213,7 +215,14 @@ export class Devtools implements RunnerDevtools {
       const clear = service.clear.bind(service);
       await core.trace.span(
         "store.commit",
-        { source: "local", tables: [...core.schema.tables.map((table) => table.name), ...SYSTEM] },
+        {
+          source: "local",
+          tables: [
+            ...core.schema.tables.map((table) => table.name),
+            ...STORAGE_TABLES,
+            "_scheduled_jobs",
+          ],
+        },
         clear,
       );
       watch.invalidate(Change.wholesale(core.tables));
@@ -546,8 +555,6 @@ function pageRows(
   const nextCursor = next < rows.length ? String(next) : null;
   return { cursor: nextCursor, isDone: nextCursor === null, rows: page, table };
 }
-
-const SYSTEM = ["_storage", "_pending_uploads", "_id_mappings", "_scheduled_jobs"];
 
 function formatValidator(validator: ValidatorJSON): string {
   switch (validator.type) {

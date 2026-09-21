@@ -58,21 +58,10 @@ export interface EmbeddedConnectionError {
   readonly message: string;
 }
 
-/**
- * One runtime-produced connection transition. A frame names only the halves that moved; `fence`
- * orders frames that crossed a browser worker boundary and is absent on a local runtime.
- */
+/** One runtime-produced connection transition; a frame names only the halves that moved. */
 export interface ConnectionFrame {
   readonly local?: EmbeddedLocalConnectionState;
   readonly replication?: EmbeddedReplicationConnectionState;
-  readonly fence?: ConnectionFence;
-}
-
-export interface ConnectionFence {
-  readonly leader: string;
-  readonly incarnation: string;
-  readonly generation: number;
-  readonly sequence: number;
 }
 
 /** The frame that reports the local runtime failed with `error`. */

@@ -1,5 +1,5 @@
 import type { EmbeddedReplicationConnectionState } from "../runtime/client";
-import { connectionError, type ConnectionFrame } from "../runtime/connection";
+import { connectionError } from "../runtime/connection";
 import { describe, Replication } from "../runtime/replicate";
 import { Trace } from "../runtime/trace";
 import { errorMessage, remoteDeploymentMismatch } from "../lib/error";
@@ -16,6 +16,7 @@ import { LaneWork, remoteTickChangesStore } from "./recovery";
 import {
   deserializeError,
   type RemoteInit,
+  type WorkerFrame,
   type WorkerRequest,
   type WorkerResponse,
 } from "./protocol";
@@ -83,7 +84,7 @@ export class WorkerRemote {
   eventSequence = 0;
   pending?: RemotePending;
   /** The last replication frame, replayed to a runner that attaches later. */
-  frame?: ConnectionFrame;
+  frame?: WorkerFrame;
   replication: EmbeddedReplicationConnectionState = { status: "starting" };
   networkOnline?: boolean;
   pullWork?: LaneWork;
@@ -451,7 +452,7 @@ export class WorkerRemote {
     const error = detail.error === undefined ? undefined : errorMessage(detail.error);
     const { host } = this;
     this.replication = this.replicationState(reported, error, detail.tick);
-    const frame: ConnectionFrame = {
+    const frame: WorkerFrame = {
       replication: this.replication,
       ...(host.term === undefined ? {} : { fence: { ...host.term, generation, sequence } }),
     };

@@ -7,7 +7,6 @@ import type {
   EmbeddedLocalConnectionState,
   EmbeddedReplicationConnectionState,
 } from "../../runtime/client";
-import type { ConnectionFence, ConnectionFrame } from "../../runtime/connection";
 import { runnerPath } from "../../runtime/runner";
 import type { AttributeValue, Attributes, Span, SpanEvent } from "../../runtime/trace";
 import type {
@@ -15,6 +14,7 @@ import type {
   RuntimeIdentity,
   SerializedError,
   WatchPatch,
+  WorkerFrame,
   WorkerRequest,
   WorkerResponse,
 } from "../protocol";
@@ -585,7 +585,7 @@ function attributeValue(value: unknown): AttributeValue | undefined {
 }
 
 /** The value as a connection frame from the worker, or `undefined`. */
-export function connectionFrame(value: unknown): ConnectionFrame | undefined {
+export function connectionFrame(value: unknown): WorkerFrame | undefined {
   const fields = record(value) ?? {};
   return shaped({
     local: optional(fields.local, localState),
@@ -594,7 +594,7 @@ export function connectionFrame(value: unknown): ConnectionFrame | undefined {
   });
 }
 
-function connectionFence(value: unknown): ConnectionFence | undefined {
+function connectionFence(value: unknown): WorkerFrame["fence"] | undefined {
   const fields = record(value) ?? {};
   return shaped({
     leader: fence(fields.leader),
