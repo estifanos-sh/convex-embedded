@@ -118,11 +118,6 @@ export type IndexRange<
   I extends IndexNames<NamedTableInfo<DM, T>>,
 > = ConvexIndexRangeBuilder<Doc<DM, T>, NamedIndex<NamedTableInfo<DM, T>, I>>;
 
-interface RuntimeExpression<T> {
-  readonly kind: "expression";
-  eval(doc: RawDoc): T;
-}
-
 export interface OrderedQuery<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>> {
   filter(predicate: FilterPredicate<DM, T>): OrderedQuery<DM, T>;
   limit(n: number): OrderedQuery<DM, T>;
@@ -132,20 +127,6 @@ export interface OrderedQuery<DM extends GenericDataModel, T extends TableNamesI
   first(): Promise<Doc<DM, T> | null>;
   unique(): Promise<Doc<DM, T> | null>;
   [Symbol.asyncIterator](): AsyncIterator<Doc<DM, T>>;
-}
-
-export interface Query<
-  DM extends GenericDataModel,
-  T extends TableNamesInDataModel<DM>,
-> extends OrderedQuery<DM, T> {
-  count(): Promise<number>;
-  fullTableScan(): Query<DM, T>;
-  withIndex<I extends IndexNames<NamedTableInfo<DM, T>>>(
-    index: I,
-    range?: (q: IndexRange<DM, T, I>) => ConvexIndexRange,
-  ): Query<DM, T>;
-  order(dir: "asc" | "desc"): OrderedQuery<DM, T>;
-  filter(predicate: FilterPredicate<DM, T>): Query<DM, T>;
 }
 
 interface FieldRange {
@@ -162,28 +143,29 @@ type RangeExpression =
   | { type: "lt"; field: string; value: ColValue }
   | { type: "lte"; field: string; value: ColValue };
 
-class Bounds {
+/** The receiver of a `withIndex` range callback: each bound narrows the next index field. */
+class Range {
   private consumed = false;
 
   constructor(private readonly expressions: readonly RangeExpression[] = []) {}
 
-  eq(field: string, value: ColValue): Bounds {
+  eq(field: string, value: ColValue): Range {
     return this.next({ type: "eq", field, value: column(value, "query bound value") });
   }
 
-  gt(field: string, value: ColValue): Bounds {
+  gt(field: string, value: ColValue): Range {
     return this.next({ type: "gt", field, value: column(value, "query bound value") });
   }
 
-  gte(field: string, value: ColValue): Bounds {
+  gte(field: string, value: ColValue): Range {
     return this.next({ type: "gte", field, value: column(value, "query bound value") });
   }
 
-  lt(field: string, value: ColValue): Bounds {
+  lt(field: string, value: ColValue): Range {
     return this.next({ type: "lt", field, value: column(value, "query bound value") });
   }
 
-  lte(field: string, value: ColValue): Bounds {
+  lte(field: string, value: ColValue): Range {
     return this.next({ type: "lte", field, value: column(value, "query bound value") });
   }
 
@@ -192,9 +174,9 @@ class Bounds {
     return this.expressions;
   }
 
-  private next(expression: RangeExpression): Bounds {
+  private next(expression: RangeExpression): Range {
     this.consume();
-    return new Bounds([...this.expressions, expression]);
+    return new Range([...this.expressions, expression]);
   }
 
   private consume(): void {
@@ -243,10 +225,10 @@ const MAX_COMMIT_TS = (1n << 63n) - 1n;
 
 const MIN_PAGE = 16;
 
-export class QueryBuilder<
+export class Query<
   DM extends GenericDataModel,
   T extends TableNamesInDataModel<DM>,
-> implements Query<DM, T> {
+> implements OrderedQuery<DM, T> {
   private readonly bounds: readonly RangeExpression[] | undefined;
   private consumed = false;
   private readonly indexName: string | undefined;
@@ -301,8 +283,9 @@ export class QueryBuilder<
     }
     let bounds: readonly RangeExpression[] | undefined;
     if (range) {
-      const builder = range(new Bounds() as unknown as IndexRange<DM, T, I>);
-      if (!(builder instanceof Bounds)) {
+      // The callback is typed by Convex's own index-range builder; `Range` answers the same calls.
+      const builder = range(new Range() as unknown as IndexRange<DM, T, I>);
+      if (!(builder instanceof Range)) {
         throw new Error("Index range callback must return a range builder.");
       }
       bounds = builder.export();
@@ -318,9 +301,12 @@ export class QueryBuilder<
 
   filter(predicate: FilterPredicate<DM, T>): Query<DM, T> {
     const query = this.consumeForUse();
-    const expr = predicate(createFilterBuilder<DM, T>());
+    // The callback is typed by Convex's own filter builder; `Filter` answers the same calls.
+    const expression = predicate(
+      new Filter() as unknown as ConvexFilterBuilder<NamedTableInfo<DM, T>>,
+    );
     return query.withPlan({
-      predicates: [...query.predicates, (doc) => asBoolean(evalExpression(expr, doc))],
+      predicates: [...query.predicates, (doc) => asBoolean(Expression.read(expression, doc))],
     });
   }
 
@@ -398,13 +384,13 @@ export class QueryBuilder<
     validatePositiveInteger(options.numItems, "paginate");
     const query = this.consumeForUse();
     const orderFields = query.orderFields();
-    const after = decodePageCursor(options.cursor);
+    const start = PageCursor.read(options.cursor);
     const end =
       options.endCursor === null || options.endCursor === undefined
         ? undefined
-        : decodePageCursor(options.endCursor);
+        : PageCursor.read(options.endCursor);
 
-    if (after === END) {
+    if (start === END) {
       return {
         continueCursor: PAGE_CURSOR_END,
         isDone: true,
@@ -414,13 +400,15 @@ export class QueryBuilder<
       };
     }
 
+    const after = start?.key;
+    const endKey = end === END || end === undefined ? undefined : end.key;
     const page: RawDoc[] = [];
     let lastKey: KeyTuple | undefined;
     let exhausted = true;
     outer: for await (const batch of query.batches(after, options.numItems)) {
       for (const doc of batch) {
         const key = query.key(doc, orderFields);
-        if (end !== undefined && end !== END && query.compareKeys(key, end) > 0) {
+        if (endKey !== undefined && query.compareKeys(key, endKey) > 0) {
           exhausted = false;
           break outer;
         }
@@ -446,7 +434,7 @@ export class QueryBuilder<
       continueCursor:
         exhausted || lastKey === undefined
           ? PAGE_CURSOR_END
-          : encodePageCursor(lastKey, orderFields),
+          : PageCursor.encode(lastKey, orderFields),
       isDone: exhausted,
       page: typed<DM, T>(page),
       pageStatus: null,
@@ -889,8 +877,8 @@ export class QueryBuilder<
     return true;
   }
 
-  private withPlan(plan: QueryPlan): QueryBuilder<DM, T> {
-    return new QueryBuilder(
+  private withPlan(plan: QueryPlan): Query<DM, T> {
+    return new Query(
       this.store,
       this.def,
       this.overlay,
@@ -909,7 +897,7 @@ export class QueryBuilder<
     );
   }
 
-  private consumeForUse(): QueryBuilder<DM, T> {
+  private consumeForUse(): Query<DM, T> {
     if (this.initializer) {
       return this.withPlan({ initializer: false });
     }
@@ -961,75 +949,85 @@ function boundsHavePendingCommitTs(bounds: Bound[] | undefined): boolean {
 const END = Symbol("end-cursor");
 const PAGE_CURSOR_END = base64url(JSON.stringify({ e: true }));
 
-function encodePageCursor(key: KeyTuple, fields: readonly OrderField[]): string {
-  const missing: number[] = [];
-  const values = key.map((value, i) => {
-    if (value === undefined) {
-      missing.push(i);
-      return null;
+/** A page's continuation: the order key of its last row, or the end of the range. */
+class PageCursor {
+  constructor(
+    readonly fields: readonly string[],
+    readonly keys: readonly JSONValue[],
+    readonly missing: ReadonlySet<number>,
+  ) {}
+
+  static encode(key: KeyTuple, fields: readonly OrderField[]): string {
+    const missing: number[] = [];
+    const values = key.map((value, i) => {
+      if (value === undefined) {
+        missing.push(i);
+        return null;
+      }
+      return convexToJson(check(value));
+    });
+    return base64url(
+      JSON.stringify({ f: fields.map((field) => field.field), k: values, u: missing }),
+    );
+  }
+
+  /** The cursor `text` carries; the end marker and anything else decode to `undefined`. */
+  static decode(text: string): PageCursor | undefined {
+    let parsed: JSONValue;
+    try {
+      parsed = json(unbase64url(text));
+    } catch {
+      return undefined;
     }
-    return convexToJson(check(value));
-  });
-  return base64url(
-    JSON.stringify({ f: fields.map((field) => field.field), k: values, u: missing }),
-  );
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
+    const { f: fields, k: keys, u: missing } = parsed;
+    if (
+      !Array.isArray(fields) ||
+      !Array.isArray(keys) ||
+      !Array.isArray(missing) ||
+      fields.length !== keys.length ||
+      !fields.every((field) => typeof field === "string") ||
+      !missing.every((index) => typeof index === "number")
+    ) {
+      return undefined;
+    }
+    return new PageCursor(fields, keys, new Set(missing));
+  }
+
+  /** The cursor a request carries, or the end marker; anything else is refused. */
+  static read(text: string | null): PageCursor | typeof END | undefined {
+    if (text === null) return undefined;
+    if (text === PAGE_CURSOR_END) return END;
+    const cursor = PageCursor.decode(text);
+    if (cursor === undefined) throw new Error(`invalid pagination cursor: ${text}`);
+    return cursor;
+  }
+
+  get key(): KeyTuple {
+    return this.keys.map((value, i) => (this.missing.has(i) ? undefined : jsonToConvex(value)));
+  }
+
+  get boundary(): {
+    rowId: string;
+    values: Array<{ field: string; value?: JSONValue; missing?: true }>;
+  } {
+    const rowId = this.keys.at(-1);
+    if (typeof rowId !== "string" || this.missing.has(this.keys.length - 1)) {
+      throw new Error("pagination cursor has no document boundary");
+    }
+    return {
+      rowId,
+      values: this.fields.map((field, index) =>
+        this.missing.has(index) ? { field, missing: true } : { field, value: this.keys[index] },
+      ),
+    };
+  }
 }
 
+/** The cursor string when it is one this engine issued, else `undefined`. */
 export function pageCursor(value: unknown): string | undefined {
   if (typeof value !== "string") return undefined;
-  try {
-    decodePageCursor(value);
-    return value;
-  } catch {
-    return undefined;
-  }
-}
-
-/** A page cursor's index fields, key values, and the positions whose value was absent. */
-function cursorParts(cursor: string): {
-  fields: string[];
-  keys: JSONValue[];
-  missing: Set<number>;
-} {
-  let parsed: JSONValue;
-  try {
-    parsed = json(unbase64url(cursor));
-  } catch {
-    throw invalidCursor(cursor);
-  }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-    throw invalidCursor(cursor);
-  }
-  const { f: fields, k: keys, u: missing } = parsed;
-  if (
-    !Array.isArray(fields) ||
-    !Array.isArray(keys) ||
-    !Array.isArray(missing) ||
-    fields.length !== keys.length
-  ) {
-    throw invalidCursor(cursor);
-  }
-  return {
-    fields: fields.map((field) => {
-      if (typeof field !== "string") throw invalidCursor(cursor);
-      return field;
-    }),
-    keys,
-    missing: new Set(
-      missing.map((index) => {
-        if (typeof index !== "number") throw invalidCursor(cursor);
-        return index;
-      }),
-    ),
-  };
-}
-const invalidCursor = (cursor: string): Error => new Error(`invalid pagination cursor: ${cursor}`);
-
-function decodePageCursor(cursor: string | null): KeyTuple | typeof END | undefined {
-  if (cursor === null) return undefined;
-  if (cursor === PAGE_CURSOR_END) return END;
-  const { keys, missing } = cursorParts(cursor);
-  return keys.map((value, i) => (missing.has(i) ? undefined : jsonToConvex(value)));
+  return value === PAGE_CURSOR_END || PageCursor.decode(value) !== undefined ? value : undefined;
 }
 
 export function pageCursorBoundary(cursor: string):
@@ -1038,18 +1036,8 @@ export function pageCursorBoundary(cursor: string):
       values: Array<{ field: string; value?: JSONValue; missing?: true }>;
     }
   | undefined {
-  if (cursor === PAGE_CURSOR_END) return undefined;
-  const { fields, keys, missing } = cursorParts(cursor);
-  const rowId = keys.at(-1);
-  if (typeof rowId !== "string" || missing.has(keys.length - 1)) {
-    throw new Error("pagination cursor has no document boundary");
-  }
-  return {
-    rowId,
-    values: fields.map((field, index) =>
-      missing.has(index) ? { field, missing: true } : { field, value: keys[index] },
-    ),
-  };
+  const read = PageCursor.read(cursor);
+  return read === END || read === undefined ? undefined : read.boundary;
 }
 
 function unique<T>(values: T[]): T[] {
@@ -1074,47 +1062,6 @@ function docValue(doc: RawDoc, key: OrderField): unknown {
   return readFieldPath(doc, key.segments);
 }
 
-function createFilterBuilder<
-  DM extends GenericDataModel,
-  T extends TableNamesInDataModel<DM>,
->(): ConvexFilterBuilder<NamedTableInfo<DM, T>> {
-  const builder = {
-    eq: (l: unknown, r: unknown) =>
-      expr((doc) => compare("eq", evalExpression(l, doc), evalExpression(r, doc))),
-    neq: (l: unknown, r: unknown) =>
-      expr((doc) => compare("neq", evalExpression(l, doc), evalExpression(r, doc))),
-    lt: (l: unknown, r: unknown) =>
-      expr((doc) => compare("lt", evalExpression(l, doc), evalExpression(r, doc))),
-    lte: (l: unknown, r: unknown) =>
-      expr((doc) => compare("lte", evalExpression(l, doc), evalExpression(r, doc))),
-    gt: (l: unknown, r: unknown) =>
-      expr((doc) => compare("gt", evalExpression(l, doc), evalExpression(r, doc))),
-    gte: (l: unknown, r: unknown) =>
-      expr((doc) => compare("gte", evalExpression(l, doc), evalExpression(r, doc))),
-    add: (l: unknown, r: unknown) =>
-      expr((doc) => numeric("add", evalExpression(l, doc), evalExpression(r, doc))),
-    sub: (l: unknown, r: unknown) =>
-      expr((doc) => numeric("sub", evalExpression(l, doc), evalExpression(r, doc))),
-    mul: (l: unknown, r: unknown) =>
-      expr((doc) => numeric("mul", evalExpression(l, doc), evalExpression(r, doc))),
-    div: (l: unknown, r: unknown) =>
-      expr((doc) => numeric("div", evalExpression(l, doc), evalExpression(r, doc))),
-    mod: (l: unknown, r: unknown) =>
-      expr((doc) => numeric("mod", evalExpression(l, doc), evalExpression(r, doc))),
-    neg: (x: unknown) => expr((doc) => negate(evalExpression(x, doc))),
-    not: (x: unknown) => expr((doc) => !asBoolean(evalExpression(x, doc))),
-    and: (...exprs: unknown[]) =>
-      expr((doc) => exprs.every((candidate) => asBoolean(evalExpression(candidate, doc)))),
-    or: (...exprs: unknown[]) =>
-      expr((doc) => exprs.some((candidate) => asBoolean(evalExpression(candidate, doc)))),
-    field: (fieldPath: string) => {
-      const segments = compileFieldPath(fieldPath);
-      return expr((doc) => readFieldPath(doc, segments));
-    },
-  };
-  return builder as unknown as ConvexFilterBuilder<NamedTableInfo<DM, T>>;
-}
-
 // The one place a stored row becomes the table's typed document: rows passed schema validation
 // on write, and the schema is what the data model was generated from.
 export function typed<DM extends GenericDataModel, T extends TableNamesInDataModel<DM>>(
@@ -1129,22 +1076,97 @@ export function typedDoc<DM extends GenericDataModel, T extends TableNamesInData
   return typed<DM, T>(doc === null ? [] : [doc])[0] ?? null;
 }
 
-// Expressions are recognized by identity: only `expr` makes one, so a filter value that merely
-// looks like one is a plain value.
-const expressions = new WeakMap<object, RuntimeExpression<unknown>>();
-function expr<T>(evalFn: (doc: RawDoc) => T): RuntimeExpression<T> {
-  const expression: RuntimeExpression<T> = { kind: "expression", eval: evalFn };
-  expressions.set(expression, expression);
-  return expression;
+/** A filter term evaluated against each row; a value that is not one stands for itself. */
+class Expression<T> {
+  constructor(readonly at: (doc: RawDoc) => T) {}
+
+  static read(value: unknown, doc: RawDoc): unknown {
+    return value instanceof Expression ? value.at(doc) : value;
+  }
 }
 
-function expression(value: unknown): RuntimeExpression<unknown> | undefined {
-  return typeof value === "object" && value !== null ? expressions.get(value) : undefined;
-}
+/** The receiver of a `filter` callback, answering Convex's filter-builder calls with expressions. */
+class Filter {
+  eq(l: unknown, r: unknown): Expression<boolean> {
+    return this.compared("eq", l, r);
+  }
 
-function evalExpression(value: unknown, doc: RawDoc): unknown {
-  const found = expression(value);
-  return found === undefined ? value : found.eval(doc);
+  neq(l: unknown, r: unknown): Expression<boolean> {
+    return this.compared("neq", l, r);
+  }
+
+  lt(l: unknown, r: unknown): Expression<boolean> {
+    return this.compared("lt", l, r);
+  }
+
+  lte(l: unknown, r: unknown): Expression<boolean> {
+    return this.compared("lte", l, r);
+  }
+
+  gt(l: unknown, r: unknown): Expression<boolean> {
+    return this.compared("gt", l, r);
+  }
+
+  gte(l: unknown, r: unknown): Expression<boolean> {
+    return this.compared("gte", l, r);
+  }
+
+  add(l: unknown, r: unknown): Expression<unknown> {
+    return this.arithmetic("add", l, r);
+  }
+
+  sub(l: unknown, r: unknown): Expression<unknown> {
+    return this.arithmetic("sub", l, r);
+  }
+
+  mul(l: unknown, r: unknown): Expression<unknown> {
+    return this.arithmetic("mul", l, r);
+  }
+
+  div(l: unknown, r: unknown): Expression<unknown> {
+    return this.arithmetic("div", l, r);
+  }
+
+  mod(l: unknown, r: unknown): Expression<unknown> {
+    return this.arithmetic("mod", l, r);
+  }
+
+  neg(x: unknown): Expression<unknown> {
+    return new Expression((doc) => negate(Expression.read(x, doc)));
+  }
+
+  not(x: unknown): Expression<boolean> {
+    return new Expression((doc) => !asBoolean(Expression.read(x, doc)));
+  }
+
+  and(...terms: unknown[]): Expression<boolean> {
+    return new Expression((doc) => terms.every((term) => asBoolean(Expression.read(term, doc))));
+  }
+
+  or(...terms: unknown[]): Expression<boolean> {
+    return new Expression((doc) => terms.some((term) => asBoolean(Expression.read(term, doc))));
+  }
+
+  field(fieldPath: string): Expression<unknown> {
+    const segments = compileFieldPath(fieldPath);
+    return new Expression((doc) => readFieldPath(doc, segments));
+  }
+
+  private compared(
+    op: "eq" | "neq" | "lt" | "lte" | "gt" | "gte",
+    l: unknown,
+    r: unknown,
+  ): Expression<boolean> {
+    return new Expression((doc) => compare(op, Expression.read(l, doc), Expression.read(r, doc)));
+  }
+
+  private arithmetic(
+    op: "add" | "sub" | "mul" | "div" | "mod",
+    l: unknown,
+    r: unknown,
+  ): Expression<unknown> {
+    return new Expression((doc) => numeric(op, Expression.read(l, doc), Expression.read(r, doc)));
+  }
 }
 
 function compare(op: "eq" | "neq" | "lt" | "lte" | "gt" | "gte", l: unknown, r: unknown): boolean {

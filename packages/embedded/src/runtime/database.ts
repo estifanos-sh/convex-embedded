@@ -41,7 +41,7 @@ import {
   validateTextSplice,
 } from "../schema/field";
 import type { GenericId as Id } from "convex/values";
-import { type Query, QueryBuilder, type QueryOverlay, type ReadTracker, typedDoc } from "./query";
+import { Query, type QueryOverlay, type ReadTracker, typedDoc } from "./query";
 import { validateJson } from "./validate";
 import {
   assertNoSystemFieldConflict,
@@ -438,7 +438,7 @@ export class Reader<DM extends GenericDataModel> implements DatabaseReader<DM> {
     const { store, tracker, view, disclosure } = this;
     const def = tableDef(this.schema, table);
     assertViewTable(def, view);
-    return new QueryBuilder<DM, T>(store, def, undefined, tracker, {}, view, disclosure);
+    return new Query<DM, T>(store, def, undefined, tracker, {}, view, disclosure);
   }
 
   get system(): DatabaseReader<DM> {
@@ -1063,7 +1063,7 @@ export class Writer<DM extends GenericDataModel> {
         const def = tableDef(schema, table);
         assertViewTable(def, view);
         const overlay = () => this.overlay(table);
-        return new QueryBuilder<DM, T>(store, def, overlay, tracker, {}, view, disclosure);
+        return new Query<DM, T>(store, def, overlay, tracker, {}, view, disclosure);
       },
       get system(): DatabaseReader<DM> {
         return systemReader<DM>(store);
