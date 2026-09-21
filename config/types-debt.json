@@ -304,14 +304,8 @@
   "packages/embedded/tests/surface/artifact.ts": {
     "as": 3
   },
-  "packages/embedded/tests/surface/bench-tooling.ts": {
-    "as": 1
-  },
   "packages/embedded/tests/surface/browser-field-author.ts": {
     "as": 1
-  },
-  "packages/embedded/tests/surface/browser-infra-boundary.ts": {
-    "nonNull": 2
   },
   "packages/embedded/tests/surface/contract.ts": {
     "as": 1
