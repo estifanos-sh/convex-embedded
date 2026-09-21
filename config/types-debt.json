@@ -63,9 +63,6 @@
   "packages/embedded/src/schema/field.ts": {
     "as": 3
   },
-  "packages/embedded/src/schema/id.ts": {
-    "as": 2
-  },
   "packages/embedded/src/schema/meta.ts": {
     "as": 3
   },
