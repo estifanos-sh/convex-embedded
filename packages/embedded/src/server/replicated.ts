@@ -77,7 +77,7 @@ type Definition<
 type DocAuthorize<
   DataModel extends GenericDataModel,
   Table extends TableNamesInDataModel<DataModel>,
-> = (ctx: GenericQueryCtx<DataModel>, id: GenericId<Table>) => Promise<unknown> | unknown;
+> = (ctx: GenericQueryCtx<DataModel>, id: GenericId<Table>) => unknown;
 
 type EmbeddedDocFunctions<
   DataModel extends GenericDataModel,
@@ -105,7 +105,14 @@ type EmbeddedDocFunctions<
  * @typeParam DataModel The replicated data model of the application schema.
  */
 export class Replicated<DataModel extends GenericDataModel> {
-  constructor(private readonly installation: Installation) {}
+  // A builder is often passed on detached, as `customQuery(replicated.query, …)` does.
+  constructor(private readonly installation: Installation) {
+    this.query = this.query.bind(this);
+    this.internalQuery = this.internalQuery.bind(this);
+    this.mutation = this.mutation.bind(this);
+    this.internalMutation = this.internalMutation.bind(this);
+    this.doc = this.doc.bind(this);
+  }
 
   query<
     Args extends ArgsValidator,

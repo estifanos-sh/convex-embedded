@@ -11,9 +11,6 @@
   "packages/embedded/src/browser/store.ts": {
     "as": 1
   },
-  "packages/embedded/src/bundler/bundle.ts": {
-    "nonNull": 1
-  },
   "packages/embedded/src/bundler/metro.ts": {
     "as": 1
   },

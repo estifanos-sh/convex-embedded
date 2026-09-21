@@ -8,7 +8,7 @@ import { generateEmbedded } from "../../src/bundler/bundle";
 import { virtualSourceId, VIRTUAL_MODULE_ID } from "../../src/bundler/virtual";
 import { withConvexEmbedded } from "../../src/bundler/metro";
 import { analyzeEmbeddedSchema, defineEmbeddedSchema } from "../../src/schema/define";
-import { writeFixtureFile as file } from "../testkit/files";
+import { writeEmbeddedEntrypoint, writeFixtureFile as file } from "../testkit/files";
 
 const fixtureSchema = defineEmbeddedSchema({});
 
@@ -35,8 +35,7 @@ interface TestResolverContext {
 describe("embedded Metro adapter", () => {
   test("materializes deterministic modules and chains the existing resolver", async () => {
     await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await file(convexDir, "embedded.ts", embeddedEntrypoint());
+      await writeEmbeddedEntrypoint(convexDir);
       await file(convexDir, "helper.ts", "export const helper = true;\n");
       await file(
         convexDir,
@@ -94,8 +93,7 @@ describe("embedded Metro adapter", () => {
 
   test("materializes device-only modules from every root and resolves their sources", async () => {
     await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await file(convexDir, "embedded.ts", embeddedEntrypoint());
+      await writeEmbeddedEntrypoint(convexDir);
       const localDir = path.join(root, "local");
       const deviceDir = path.join(root, "device");
       const drafts = path.join(localDir, "sync/drafts.ts");
@@ -150,8 +148,7 @@ describe("embedded Metro adapter", () => {
 
   test("rejects encoded source paths outside the discovered graph", async () => {
     await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await file(convexDir, "embedded.ts", embeddedEntrypoint());
+      await writeEmbeddedEntrypoint(convexDir);
       await file(root, "secret.ts", "export const secret = true;\n");
       await generateFixture(root);
       const config = await withConvexEmbedded<TestMetroConfig>(
@@ -178,8 +175,7 @@ describe("embedded Metro adapter", () => {
 
   test("forwards a custom generated contract path", async () => {
     await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await file(convexDir, "embedded.ts", embeddedEntrypoint());
+      await writeEmbeddedEntrypoint(convexDir);
       const generatedPath = "generated/device.ts";
 
       await expect(
@@ -193,8 +189,7 @@ describe("embedded Metro adapter", () => {
 
   test("prints a diagnostic for a silent Convex module and adds no config key", async () => {
     await withFixture(async ({ convexDir, root }) => {
-      await file(convexDir, "schema.ts", "export default {};\n");
-      await file(convexDir, "embedded.ts", embeddedEntrypoint());
+      await writeEmbeddedEntrypoint(convexDir);
       await file(convexDir, "messages.ts", canonical("replicated", "query", "list"));
       await file(
         convexDir,
@@ -252,14 +247,6 @@ async function withFixture(
 
 async function generateFixture(root: string): Promise<void> {
   await generateEmbedded({ analysis: analyzeEmbeddedSchema(fixtureSchema), root });
-}
-
-function embeddedEntrypoint(): string {
-  return `export const pull = null;
-export const push = null;
-export const remote = null;
-export const replicated = null;
-`;
 }
 
 function canonical(

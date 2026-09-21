@@ -105,8 +105,7 @@ test("generator atomically creates the contract needed by bundler builds", async
   try {
     const convex = path.join(root, "convex");
     await mkdir(convex, { recursive: true });
-    await writeFile(path.join(convex, "schema.ts"), "export default {};\n", "utf8");
-    await writeFile(path.join(convex, "embedded.ts"), "export const pull = null;\n", "utf8");
+    await writeEmbeddedEntrypoint(convex);
     await writeFile(
       path.join(convex, "documents.ts"),
       'import { replicated } from "./embedded";\nexport const list = replicated.query({});\n',
@@ -130,5 +129,6 @@ test("generator atomically creates the contract needed by bundler builds", async
   }
 });
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { writeEmbeddedEntrypoint } from "../testkit/files";
 import { tmpdir } from "node:os";
 import path from "node:path";
