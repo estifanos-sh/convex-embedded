@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import { Frame } from "../../../src/merge/frame.js";
+import type { AuthoredOperation } from "../../../src/merge/operation.js";
+import type { MergeValue } from "../../../src/merge/value.js";
 import type { Operation, Scenario } from "../../../src/merge/model.js";
 import { validate } from "../../testkit/merge/validate.js";
 import { Refusal } from "../../../src/merge/refusal.js";
@@ -117,4 +119,93 @@ describe("the container owner a frame does not carry", () => {
       }
     });
   }
+});
+
+/**
+ * Every operation arm with every value kind, authored and read back: the bytes are the source
+ * for a decoded frame, so what the decoder reports must be exactly what the author wrote.
+ */
+describe("a frame authored from every operation reads back as itself", () => {
+  const id = (actor: number, counter: number, ordinal: number): Uint8Array => {
+    const out = new Uint8Array(25);
+    out.fill(actor, 0, 16);
+    new DataView(out.buffer).setBigUint64(16, BigInt(counter), false);
+    out[24] = ordinal;
+    return out;
+  };
+  const scalar = (actor: number, counter: number, offset: number): Uint8Array => {
+    const out = new Uint8Array(27);
+    out.set(id(actor, counter, 0));
+    new DataView(out.buffer).setUint16(25, offset, false);
+    return out;
+  };
+  const text = (value: string): Uint8Array => new TextEncoder().encode(value);
+  const value: MergeValue = {
+    kind: "object",
+    entries: [
+      { key: "", value: { kind: "null" } },
+      { key: "a", value: { kind: "boolean", value: true } },
+      { key: "b", value: { kind: "boolean", value: false } },
+      { key: "c", value: { kind: "string", value: "é \u{1F600} \u{10FFFF}" } },
+      { key: "d", value: { kind: "bigint", value: -(1n << 255n) } },
+      { key: "e", value: { kind: "bigint", value: 0n } },
+      { key: "f", value: { kind: "number", bits: 0x8000_0000_0000_0000n } },
+      { key: "g", value: { kind: "number", bits: 0x7ff8_0000_0000_0000n } },
+      { key: "h", value: { kind: "number", bits: 0x7ff0_0000_0000_0000n } },
+      { key: "i", value: { kind: "number", bits: 0x0000_0000_0000_0001n } },
+      { key: "j", value: { kind: "bytes", value: new Uint8Array([0, 255]) } },
+      { key: "k", value: { kind: "bytes", value: new Uint8Array() } },
+      { key: "l", value: { kind: "container", operationId: id(3, 4, 5) } },
+      { key: "m", value: { kind: "array", items: [{ kind: "array", items: [] }] } },
+      { key: "n", value: { kind: "object", entries: [] } },
+    ],
+  };
+  const address = id(1, 2, 0);
+  const operations: AuthoredOperation[] = [
+    { type: "containerCreate", kind: 6 },
+    { type: "groupVisibilityAssign", groupId: id(1, 1, 0).subarray(0, 24), visible: false },
+    { type: "registerAssign", address: null, value },
+    { type: "setAdd", address, value },
+    { type: "setRetract", address, value },
+    { type: "countAdd", address: null, delta: -(1n << 255n) },
+    { type: "mapAssign", address, key: text(""), value },
+    { type: "mapRetract", address, key: text("k\u{1F600}") },
+    { type: "sequenceInsert", address, after: null, value },
+    { type: "sequenceMove", address, elementId: id(1, 2, 1), after: id(1, 2, 2) },
+    { type: "sequenceRetract", address, elementId: id(1, 2, 1) },
+    { type: "textInsert", address: null, after: scalar(1, 2, 65535), text: text("\u{10FFFF}") },
+    { type: "textRetract", address, scalarIds: [scalar(1, 2, 0), scalar(1, 2, 1)] },
+    {
+      type: "textMarkAssign",
+      address,
+      scalarIds: [scalar(1, 2, 0)],
+      key: text("bold"),
+      value,
+      affinity: 3,
+    },
+    { type: "textMarkRetract", address, scalarIds: [scalar(2, 1, 7)], key: text(""), affinity: 0 },
+    { type: "treeInsert", address, parent: null, after: null, value },
+    { type: "treeMove", address, nodeId: id(1, 2, 3), parent: id(1, 2, 4), after: id(1, 2, 5) },
+    { type: "treeRetract", address: null, nodeId: id(1, 2, 3) },
+  ];
+  const header = {
+    groupId: id(1, 9, 0).subarray(0, 24),
+    epoch: (1n << 64n) - 1n,
+    authorContextRoot: new Uint8Array(32).fill(0xab),
+    authorContext: [
+      { actor: new Uint8Array(16).fill(1), counter: 9n, height: 2n },
+      { actor: new Uint8Array(16).fill(2), counter: (1n << 64n) - 1n, height: (1n << 64n) - 1n },
+    ],
+  };
+
+  it("decodes to the header and operations it was authored from", () => {
+    const authored = new Frame(header, operations);
+    const decoded = Frame.decode(authored.bytes);
+    expect(decoded.operations).toEqual(operations);
+    expect(decoded.groupId).toEqual(header.groupId);
+    expect(decoded.epoch).toBe(header.epoch);
+    expect(decoded.context.leaves).toEqual(header.authorContext);
+    expect(decoded.bytes).toEqual(authored.bytes);
+    expect(new Frame(header, decoded.operations).bytes).toEqual(authored.bytes);
+  });
 });

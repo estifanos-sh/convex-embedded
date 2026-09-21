@@ -377,6 +377,96 @@ mod tests {
 }
 
 #[cfg(test)]
+mod round_trip_tests {
+    use serde::de::DeserializeOwned;
+
+    /// The bridge answers a record in the shape it accepts one, so a maximal record — every
+    /// optional present, every arm — must come back as itself after crossing the wire both ways.
+    fn crossed<T: DeserializeOwned>(value: &impl serde::Serialize) -> T {
+        let response = crate::wire::Response::value(value).expect("record serializes");
+        serde_json::from_str(&response.json).expect("record deserializes")
+    }
+
+    #[test]
+    fn every_id_mapping_arm_crosses_the_bridge_whole() {
+        for mapping in [
+            storage::IdMappingContent::Local,
+            storage::IdMappingContent::Mapped {
+                convex_id: "records:server".to_owned(),
+            },
+            storage::IdMappingContent::Deleted { convex_id: None },
+            storage::IdMappingContent::Deleted {
+                convex_id: Some("records:gone".to_owned()),
+            },
+        ] {
+            let value = storage::IdMapping {
+                table: "records".to_owned(),
+                local_id: "records|local".to_owned(),
+                mapping,
+                created_time: 1,
+                updated_time: 2,
+            };
+            let back: storage::IdMapping = crossed(&super::IdMapping::encode(value.clone()));
+            assert_eq!(back, value);
+        }
+    }
+
+    #[test]
+    fn every_upload_lease_and_job_state_crosses_the_bridge_whole() {
+        for lease in [
+            storage::UploadLease::Pending,
+            storage::UploadLease::Claimed {
+                owner: "runner".to_owned(),
+                lease_until: 99,
+            },
+        ] {
+            let value = storage::PendingUpload {
+                local_storage_id: "_storage|local".to_owned(),
+                sha256: "1".repeat(64),
+                size: 1 << 40,
+                content_type: Some("image/png".to_owned()),
+                lease,
+                created_time: 3,
+                updated_time: 4,
+            };
+            let back: super::PendingUpload = crossed(&super::PendingUpload::encode(value.clone()));
+            assert_eq!(back.decode().unwrap(), value);
+        }
+        for state in [
+            storage::ScheduledState::Pending,
+            storage::ScheduledState::Running { lease_until: 7 },
+            storage::ScheduledState::Complete,
+            storage::ScheduledState::Canceled,
+            storage::ScheduledState::Failed,
+        ] {
+            let value = storage::ScheduledJob {
+                job_id: "_scheduled_functions|local".to_owned(),
+                kind: storage::ScheduledFunctionKind::Action,
+                name: "tasks:run".to_owned(),
+                args: "{\"n\":1}".to_owned(),
+                due_time: 100,
+                state,
+                created_time: 5,
+                updated_time: 6,
+            };
+            let back: storage::ScheduledJob = crossed(&super::ScheduledJob::encode(value.clone()));
+            assert_eq!(back, value);
+        }
+        let metadata = storage::FileMetadata {
+            storage_id: "_storage|full".to_owned(),
+            sha256: "f".repeat(64),
+            size: 1 << 40,
+            content_type: Some("text/plain".to_owned()),
+            source: Some("upload".to_owned()),
+            created_time: 9,
+            updated_time: 10,
+        };
+        let back: storage::FileMetadata = crossed(&metadata);
+        assert_eq!(back, metadata);
+    }
+}
+
+#[cfg(test)]
 mod page_tests {
     use super::Page;
     use std::collections::BTreeMap;
