@@ -1,7 +1,7 @@
 import { EmbeddedAuthState, EmbeddedClient, stamp, type LocalSetupAction } from "../runtime/client";
 import { validateLocalSetup } from "../local/internal";
-import { createRuntimeIdentity } from "./identity";
-import { requestStoragePersistence, resetBrowserTursoFiles } from "./opfs";
+import { BundleIdentity } from "./identity";
+import { Opfs } from "./opfs";
 import { BrowserLifecycleRunner } from "./lifecycle";
 import type { RuntimeIdentity } from "./protocol";
 import type { LocalModuleMap } from "../runtime/runner";
@@ -65,7 +65,7 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
     const configure = (setup: LocalSetupAction | undefined): void => {
       if (setup === undefined) return;
       const { reference, graphHash } = stamp(setup);
-      if (graphHash !== createRuntimeIdentity().moduleGraphHash) {
+      if (graphHash !== BundleIdentity.current.moduleGraphHash) {
         throw new Error(
           "Candidate setup does not match the loaded browser module graph. Import it from this application build.",
         );
@@ -84,10 +84,10 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
           await validateLocalSetup(browserSetup, browserLocalModules, "browser");
         }
         dedicatedWorker();
-        requestStoragePersistence();
+        new Opfs().persist();
         const storagePath = browserStoragePath();
         const identity: RuntimeIdentity = {
-          ...createRuntimeIdentity(),
+          ...BundleIdentity.current.runtime(),
           ...(browserSetup === undefined
             ? {}
             : {
@@ -109,7 +109,7 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
         return { close: () => runtime.close(), runner: runtime };
       },
       resetLocalStore: async () => {
-        await resetBrowserTursoFiles(browserStoragePath());
+        await new Opfs().delete(browserStoragePath());
       },
     });
   }

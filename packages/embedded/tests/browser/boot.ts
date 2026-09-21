@@ -16,7 +16,7 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 import { makeFunctionReference } from "convex/server";
 
 import type { Span } from "../../src/runtime/trace";
-import { OpfsDirectory, registerTursoFiles } from "../../src/browser/opfs";
+import { Opfs, type OpfsFile } from "../../src/browser/opfs";
 import { Debug } from "../../src/browser/debug";
 import { StoreInstance } from "../../src/browser/instance";
 import { Worker } from "../../src/browser/runtime";
@@ -94,7 +94,7 @@ interface SeedResult {
   walBytes: number;
 }
 
-let heldOpfs: OpfsDirectory | undefined;
+let heldOpfs: Opfs | undefined;
 
 self.onmessage = (
   event: MessageEvent<
@@ -111,7 +111,7 @@ self.onmessage = (
 ) => {
   const request = event.data;
   if (request.op === "release") {
-    heldOpfs?.closeAll();
+    heldOpfs?.close();
     heldOpfs = undefined;
     self.postMessage({ ok: true, result: { released: true } });
     return;
@@ -142,7 +142,7 @@ self.onmessage = (
  */
 async function order(request: OrderRequest): Promise<Record<string, string[]>> {
   const { wasm } = await loadWorkerFixture();
-  const opfs = new OpfsDirectory();
+  const opfs = new Opfs();
   const opened = await StoreInstance.open(opfs, {
     storagePath: storagePath(request.storageId),
     wasm,
@@ -203,25 +203,25 @@ async function order(request: OrderRequest): Promise<Record<string, string[]>> {
     };
   } finally {
     await opened.store.close().catch(() => undefined);
-    opfs.closeAll();
+    opfs.close();
   }
 }
 
 const damageBytes = new TextEncoder().encode("embedded-corrupt-database");
 
 async function damage(request: DamageRequest): Promise<{ bytes: number[] }> {
-  return await withRegisteredDatabase(request.storageId, "damaged", async (opfs, handle) => {
-    opfs.truncate(handle, 0);
-    opfs.write(handle, damageBytes, 0);
-    opfs.sync(handle);
+  return await withRegisteredDatabase(request.storageId, "damaged", async (file) => {
+    file.truncate(0);
+    file.write(damageBytes, 0);
+    file.flush();
     return { bytes: [...damageBytes] };
   });
 }
 
 async function inspect(request: InspectRequest): Promise<{ bytes: number[] }> {
-  return await withRegisteredDatabase(request.storageId, "inspected", async (opfs, handle) => {
+  return await withRegisteredDatabase(request.storageId, "inspected", async (file) => {
     const bytes = new Uint8Array(damageBytes.length);
-    opfs.read(handle, bytes, 0);
+    file.read(bytes, 0);
     return { bytes: [...bytes] };
   });
 }
@@ -229,30 +229,30 @@ async function inspect(request: InspectRequest): Promise<{ bytes: number[] }> {
 async function withRegisteredDatabase<Result>(
   storageId: string,
   operation: string,
-  run: (opfs: OpfsDirectory, handle: number) => Promise<Result>,
+  run: (file: OpfsFile) => Promise<Result>,
 ): Promise<Result> {
   const path = storagePath(storageId);
   return await withOpfs(async (opfs) => {
-    await registerTursoFiles(opfs, path);
-    const handle = opfs.getFileHandle(path);
-    if (handle === null) throw new Error(`${operation} database handle was not registered`);
-    return await run(opfs, handle);
+    await opfs.directory.database(path);
+    const file = opfs.directory.file(path);
+    if (file === undefined) throw new Error(`${operation} database handle was not registered`);
+    return await run(file);
   });
 }
 
-async function withOpfs<Result>(run: (opfs: OpfsDirectory) => Promise<Result>): Promise<Result> {
-  const opfs = new OpfsDirectory();
+async function withOpfs<Result>(run: (opfs: Opfs) => Promise<Result>): Promise<Result> {
+  const opfs = new Opfs();
   try {
     return await run(opfs);
   } finally {
-    opfs.closeAll();
+    opfs.close();
   }
 }
 
 async function hold(request: HoldRequest): Promise<{ held: true }> {
   const path = storagePath(request.storageId);
-  heldOpfs = new OpfsDirectory();
-  await registerTursoFiles(heldOpfs, path);
+  heldOpfs = new Opfs();
+  await heldOpfs.directory.database(path);
   return { held: true };
 }
 
@@ -283,7 +283,7 @@ async function seed(request: SeedRequest): Promise<SeedResult> {
     walBytes = fileBytes(state.opfs, `${path}-wal`);
   } finally {
     await state.store.close().catch(() => undefined);
-    state.opfs.closeAll();
+    state.opfs.close();
   }
   return { dbBytes, rows, walBytes };
 }
@@ -333,7 +333,7 @@ async function boot(request: BootRequest): Promise<BootResult> {
     rows = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
   } finally {
     await state.store.close().catch(() => undefined);
-    state.opfs.closeAll();
+    state.opfs.close();
   }
   return {
     acquired,
@@ -415,11 +415,6 @@ function seedFields(index: number): {
   };
 }
 
-function fileBytes(
-  opfs: { getFileHandle(path: string): number | null; size(handle: number): number },
-  path: string,
-): number {
-  const handle = opfs.getFileHandle(path);
-  if (handle === null) return 0;
-  return opfs.size(handle);
+function fileBytes(opfs: Opfs, path: string): number {
+  return opfs.directory.file(path)?.size ?? 0;
 }

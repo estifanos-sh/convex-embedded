@@ -244,7 +244,7 @@ async function openWithSchema(
 async function close(state: Worker): Promise<void> {
   await state.store.wal.write();
   await state.store.close();
-  state.opfs.closeAll();
+  state.opfs.close();
 }
 
 async function writeRows(

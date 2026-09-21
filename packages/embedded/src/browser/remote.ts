@@ -262,7 +262,7 @@ export class WorkerRemote {
         "Browser remote replication requires a WASM artifact that exports remoteRun.",
       );
     }
-    this.pullWork = new LaneWork(() => host.recovery, "pull");
+    this.pullWork = new LaneWork(host, "pull");
     this.pullDiagnostic = undefined;
     await host.store.remote.start({
       auth,
@@ -582,7 +582,7 @@ export class WorkerRemote {
         "Browser remote replication requires a WASM artifact that exports remotePull.",
       );
     }
-    this.pullWork ??= new LaneWork(() => host.recovery, "pull");
+    this.pullWork ??= new LaneWork(host, "pull");
     let stopped = false;
     let torndown = false;
     const teardown = (): void => {

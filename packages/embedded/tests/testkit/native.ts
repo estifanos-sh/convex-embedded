@@ -17,7 +17,7 @@ type FieldSketch = Partial<Omit<NativeBinding, "mergeManifestRead">> & {
 let cached: StorageArtifactModule | undefined;
 
 export function nativeModule(): StorageArtifactModule {
-  if (!cached) cached = new NodeArtifact().open();
+  if (!cached) cached = new NodeArtifact().open().module;
   return cached;
 }
 

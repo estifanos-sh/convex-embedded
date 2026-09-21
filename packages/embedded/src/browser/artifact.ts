@@ -4,8 +4,8 @@ import {
   type NapiModule,
   WASI,
 } from "@napi-rs/wasm-runtime";
-import { OpfsDirectory, opfsImports, opfsStubImports } from "./opfs";
-import { validateStorageArtifact, type StorageArtifactModule } from "../storage/artifact";
+import { OpfsDirectory, type OpfsDebug } from "./opfs";
+import { StorageArtifact, type StorageArtifactModule } from "../storage/artifact";
 import { EmbeddedError } from "../lib/error";
 import { number, record, text } from "../lib/record";
 
@@ -17,14 +17,15 @@ type BrowserWorker = {
   terminate?(): void;
 };
 
+/** The worker threads one WASM instance spawned; closing terminates every one still alive. */
 export class PthreadRegistry {
   private readonly workers = new Set<BrowserWorker>();
 
-  register(worker: BrowserWorker): void {
+  add(worker: BrowserWorker): void {
     this.workers.add(worker);
   }
 
-  terminateAll(): void {
+  close(): void {
     for (const worker of this.workers) {
       try {
         worker.terminate?.();
@@ -60,10 +61,9 @@ export type WasmSource =
       worker?: () => BrowserWorker;
     };
 
-export interface LoadWasmOptions {
-  debug?: (phase: string, detail?: unknown) => void;
+export interface WasmOpenOptions {
+  debug?: OpfsDebug;
   opfs?: OpfsDirectory;
-  registry?: PthreadRegistry;
 }
 
 export class EmbeddedInsufficientMemoryError extends EmbeddedError {
@@ -77,37 +77,54 @@ export class EmbeddedInsufficientMemoryError extends EmbeddedError {
   }
 }
 
-export async function loadWasmModule(
-  source: WasmSource | undefined,
-  loadOptions: LoadWasmOptions = {},
-): Promise<StorageArtifactModule> {
-  const options = byteSource(source);
-  if (options === undefined && source !== undefined) {
-    const module: unknown = typeof source === "function" ? await source() : await source;
-    return validateStorageArtifact(module, "browser WASM artifact");
-  }
-  loadOptions.debug?.("worker:wasm:instantiate:start");
-  const napiModule = await instantiateStorageModule(
-    options?.bytes,
-    options?.worker ?? (() => defaultWorker(loadOptions.debug)),
-    loadOptions.opfs,
-    loadOptions.debug,
-    loadOptions.registry,
-  );
-  loadOptions.debug?.("worker:wasm:instantiate:done");
-  return validateStorageArtifact(napiModule.exports, "browser WASM artifact");
-}
-
 const MEMORY_HEADROOM_PAGES = 256;
-
 const MAX_MEMORY_PAGES = 8192;
 
-async function instantiateStorageModule(
+/**
+ * The packaged WASM store instantiated in this worker, or a module the caller already holds.
+ * Its pthreads are the threads that instance spawned; they outlive nothing but the artifact.
+ */
+export class WasmArtifact extends StorageArtifact {
+  constructor(
+    module: StorageArtifactModule,
+    readonly pthreads: PthreadRegistry,
+  ) {
+    super(module);
+  }
+
+  static async open(
+    source: WasmSource | undefined,
+    options: WasmOpenOptions = {},
+  ): Promise<WasmArtifact> {
+    const pthreads = new PthreadRegistry();
+    const bytes = byteSource(source);
+    if (bytes === undefined && source !== undefined) {
+      const module: unknown = typeof source === "function" ? await source() : await source;
+      return new WasmArtifact(
+        StorageArtifact.decode(module, "browser WASM artifact").module,
+        pthreads,
+      );
+    }
+    options.debug?.("worker:wasm:instantiate:start");
+    const napiModule = await instantiate(
+      bytes?.bytes,
+      bytes?.worker ?? (() => defaultWorker(options.debug)),
+      pthreads,
+      options,
+    );
+    options.debug?.("worker:wasm:instantiate:done");
+    return new WasmArtifact(
+      StorageArtifact.decode(napiModule.exports, "browser WASM artifact").module,
+      pthreads,
+    );
+  }
+}
+
+async function instantiate(
   bytes: ArrayBuffer | Uint8Array | undefined,
   worker: () => BrowserWorker,
-  opfs: OpfsDirectory | undefined,
-  debug: ((phase: string, detail?: unknown) => void) | undefined,
-  registry?: PthreadRegistry,
+  pthreads: PthreadRegistry,
+  { debug, opfs }: WasmOpenOptions,
 ): Promise<NapiModule> {
   assertCrossOriginIsolated();
   const context = getDefaultContext();
@@ -119,14 +136,7 @@ async function instantiateStorageModule(
     maximum: MAX_MEMORY_PAGES,
     streamed: program.streamed,
   });
-  const memory = createSharedMemory(initial);
-  const trackedWorker = registry
-    ? () => {
-        const spawned = worker();
-        registry.register(spawned);
-        return spawned;
-      }
-    : worker;
+  const memory = sharedMemory(initial);
   // The compiled-module brand stands in for `WebAssembly.Module`, which this package does not
   // type; the loader accepts bytes or a compiled module either way.
   const { napiModule } = await instantiateNapiModule(
@@ -134,7 +144,11 @@ async function instantiateStorageModule(
     {
       asyncWorkPoolSize: 4,
       context,
-      onCreateWorker: trackedWorker,
+      onCreateWorker: () => {
+        const spawned = worker();
+        pthreads.add(spawned);
+        return spawned;
+      },
       reuseWorker: true,
       wasi,
       beforeInit({ instance }: { instance: WasmInstance }) {
@@ -158,7 +172,7 @@ async function instantiateStorageModule(
           ...importObject.env,
           ...importObject.napi,
           ...importObject.emnapi,
-          ...(opfs ? opfsImports(opfs, memory) : opfsStubImports()),
+          ...(opfs ? opfs.imports(memory) : OpfsDirectory.stub()),
           memory,
         };
         return importObject;
@@ -170,14 +184,14 @@ async function instantiateStorageModule(
 
 async function resolveWasmProgram(
   bytes: ArrayBuffer | Uint8Array | undefined,
-  debug: ((phase: string, detail?: unknown) => void) | undefined,
+  debug: OpfsDebug | undefined,
 ): Promise<{ source: WasmProgram; initialPages: number; streamed: boolean }> {
   if (bytes !== undefined) {
-    return {
-      source: bytes,
-      initialPages: initialMemoryPagesFromDeclared(declaredMemoryPages(bytes)),
-      streamed: false,
-    };
+    const declared = declaredMemoryPages(bytes);
+    if (declared === undefined) {
+      throw new Error("browser WASM artifact memory import could not be parsed");
+    }
+    return { source: bytes, initialPages: declared + MEMORY_HEADROOM_PAGES, streamed: false };
   }
   const url = new URL("./wasm/index.wasm", import.meta.url);
   const initialPages = await fetchPackagedMemoryPages();
@@ -186,11 +200,7 @@ async function resolveWasmProgram(
       debug?.("worker:wasm:fetch:stream:start");
       const source = await WebAssembly.compileStreaming(fetch(url));
       debug?.("worker:wasm:fetch:stream:done");
-      return {
-        source,
-        initialPages,
-        streamed: true,
-      };
+      return { source, initialPages, streamed: true };
     } catch (error) {
       debug?.("worker:wasm:fetch:stream:fallback", {
         message: error instanceof Error ? error.message : String(error),
@@ -200,26 +210,15 @@ async function resolveWasmProgram(
   debug?.("worker:wasm:fetch:buffered:start");
   const buffered = await fetchPackagedWasm(url);
   debug?.("worker:wasm:fetch:buffered:done", { bytes: buffered.byteLength });
-  return {
-    source: buffered,
-    initialPages,
-    streamed: false,
-  };
+  return { source: buffered, initialPages, streamed: false };
 }
 
-function createSharedMemory(initial: number): { buffer: ArrayBufferLike } {
+function sharedMemory(initial: number): { buffer: ArrayBufferLike } {
   try {
     return new WebAssembly.Memory({ initial, maximum: MAX_MEMORY_PAGES, shared: true });
   } catch (error) {
     throw new EmbeddedInsufficientMemoryError(error);
   }
-}
-
-function initialMemoryPagesFromDeclared(declared: number | undefined): number {
-  if (declared === undefined) {
-    throw new Error("browser WASM artifact memory import could not be parsed");
-  }
-  return declared + MEMORY_HEADROOM_PAGES;
 }
 
 const IMPORT_KIND_FUNCTION = 0x00;
@@ -330,7 +329,7 @@ async function fetchPackagedMemoryPages(): Promise<number> {
   return pages + MEMORY_HEADROOM_PAGES;
 }
 
-function defaultWorker(debug?: (phase: string, detail?: unknown) => void): BrowserWorker {
+function defaultWorker(debug?: OpfsDebug): BrowserWorker {
   const url = new URL("./thread/browser-worker.mjs", import.meta.url);
   debug?.("worker:wasm:thread:create", { url: url.toString() });
   const worker = new Worker(url, {

@@ -2,8 +2,8 @@ import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { errorMessage } from "../lib/error";
 import { record, text } from "../lib/record";
 import { Store } from "../storage/store";
-import { loadWasmModule, PthreadRegistry, type WasmSource } from "./artifact";
-import { OpfsDirectory, registerTursoFiles } from "./opfs";
+import { WasmArtifact, type PthreadRegistry, type WasmSource } from "./artifact";
+import type { Opfs } from "./opfs";
 import { Debug } from "./debug";
 import { WasmStore } from "./store";
 
@@ -23,14 +23,13 @@ export class StoreInstance {
     readonly storageBindingId: string,
   ) {}
 
-  static async open(opfs: OpfsDirectory, options: StoreInstanceOptions): Promise<StoreInstance> {
+  static async open(opfs: Opfs, options: StoreInstanceOptions): Promise<StoreInstance> {
     const debug = options.debug ?? new Debug();
-    const pthreads = new PthreadRegistry();
     let storagePath = options.storagePath;
     if (!storagePath.startsWith(":memory:")) {
       debug.write("worker:opfs:register:start");
       try {
-        await registerTursoFiles(opfs, storagePath);
+        await opfs.directory.database(storagePath);
         debug.write("worker:opfs:register:done");
       } catch (error) {
         if (options.temporaryStoragePath === undefined || storageFault(error) !== "unavailable") {
@@ -41,17 +40,16 @@ export class StoreInstance {
       }
     }
     debug.write("worker:wasm:load:start");
-    const wasm = await loadWasmModule(options.wasm, {
+    const wasm = await WasmArtifact.open(options.wasm, {
       debug: (phase, detail) => debug.write(phase, detail),
-      opfs,
-      registry: pthreads,
+      opfs: opfs.directory,
     });
-    const storageBindingId = wasm.bindingContractId();
+    const storageBindingId = wasm.module.bindingContractId();
     debug.write("worker:wasm:load:done");
     debug.write("worker:store:open:start");
     const store = new Store(
       await WasmStore.open(
-        wasm.Store,
+        wasm.module.Store,
         storagePath,
         storagePath,
         EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
@@ -65,7 +63,7 @@ export class StoreInstance {
     } catch (error) {
       debug.error("worker:store:wal-write:error", error);
     }
-    return new StoreInstance(store, pthreads, storagePath, storageBindingId);
+    return new StoreInstance(store, wasm.pthreads, storagePath, storageBindingId);
   }
 }
 

@@ -5,7 +5,7 @@ import { describe, expect, test, vi } from "vitest";
 import {
   assertSameRuntimeIdentity,
   runtimeScope,
-  setEmbeddedIdentity,
+  BundleIdentity,
 } from "../../src/browser/identity";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import { getTimerTime } from "../../src/lib/time";
@@ -149,7 +149,7 @@ describe("browser deployment coordination", () => {
   });
 
   test("opens storage only after the page grants ownership", async () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     let opens = 0;
     const runtime = new CoordinatorRuntime(
@@ -191,7 +191,7 @@ describe("browser deployment coordination", () => {
   });
 
   test("routes native field pending reads through the local coordinator", async () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     const mergeFieldHasPending = vi.fn(async () => false);
     const opened: unknown[] = [];
@@ -230,13 +230,13 @@ describe("browser deployment coordination", () => {
   });
 
   test("cleans an opened runtime when durable fence allocation fails", async () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     const closed: string[] = [];
     const runtime = ownerCoordinatorRuntime(responses, async () =>
       withRemote({
-        opfs: { closeAll: () => closed.push("opfs") },
-        pthreads: { terminateAll: () => closed.push("pthreads") },
+        opfs: { close: () => closed.push("opfs") },
+        pthreads: { close: () => closed.push("pthreads") },
         runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
         store: {
           close: async () => closed.push("store"),
@@ -261,7 +261,7 @@ describe("browser deployment coordination", () => {
   test("unowned runtime teardown cancels wakes armed by remote close", async () => {
     vi.useFakeTimers();
     try {
-      setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+      BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
       const responses: WorkerResponse[] = [];
       const ingress = createRecordingIngress();
       const closed: string[] = [];
@@ -332,7 +332,7 @@ describe("browser deployment coordination", () => {
   });
 
   test("acknowledges close only after the storage runtime has closed", async () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     const closed: string[] = [];
     const closeReady = deferred<void>();
@@ -456,7 +456,7 @@ describe("browser deployment coordination", () => {
   });
 
   test("acknowledges local readiness while remote startup remains pending", async () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     let acceptInit: (() => void) | undefined;
     const initAccepted = new Promise<void>((resolve) => {
@@ -697,7 +697,7 @@ describe("browser deployment coordination", () => {
   });
 
   test("promotes one follower and replays an unresolved request after leader death", async () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const channels = new ChannelBus();
     const locks = new LockQueue();
     const opened: string[] = [];
@@ -776,7 +776,7 @@ describe("browser deployment coordination", () => {
   });
 
   test("releases a terminal leader lease and promotes a follower with its pending request", async () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const channels = new ChannelBus();
     const locks = new LockQueue();
     const opened: string[] = [];
@@ -840,7 +840,7 @@ describe("browser deployment coordination", () => {
   });
 
   test("accepts sequence one from the new leader incarnation after an owner handoff", async () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const channels = new ChannelBus();
     const locks = new LockQueue();
     const handoffOrder: string[] = [];
@@ -927,7 +927,7 @@ describe("browser deployment coordination", () => {
   });
 
   test("does not repeat a hosted action after leader death loses its result", async () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const channels = new ChannelBus();
     const locks = new LockQueue();
     const opened: string[] = [];

@@ -33,7 +33,7 @@ import { localFunction, localGraphHash, localReferenceName } from "../local/inte
 import { remoteDeploymentMismatch } from "../lib/error";
 import { runtimeStoreSchema, type ConvexEmbeddedSchema } from "../schema/define";
 import type { DocFieldCapability } from "../schema/document";
-import { openCandidate } from "../storage/candidate";
+import { Candidate } from "../storage/candidate";
 import type { RemoteStartOptions, RemoteSurface, StoreSchema } from "../storage/types";
 import { getTimerTime } from "../lib/time";
 import {
@@ -742,18 +742,20 @@ export class EmbeddedClient {
     let runner: Runner;
     try {
       opening.event("store-open");
-      const opened = await openCandidate<Runner>(store, {
-        createRunner: ({ schema: runnerSchema, mode, remote }) =>
-          new LocalRunner(options.modules, store, runnerSchema, {
-            trace: this.tracer,
-            localModules: options.localModules,
-            manifest: options.manifest,
-            mode,
-            moduleGraphHash,
-            remote,
-          }),
-        localReady: async (candidateRunner) => {
-          await candidateRunner.local.ready;
+      const opened = await Candidate.open<Runner>(store, {
+        runner: {
+          open: async ({ schema: runnerSchema, mode, remote }) => {
+            const candidateRunner = new LocalRunner(options.modules, store, runnerSchema, {
+              trace: this.tracer,
+              localModules: options.localModules,
+              manifest: options.manifest,
+              mode,
+              moduleGraphHash,
+              remote,
+            });
+            await candidateRunner.local.ready;
+            return candidateRunner;
+          },
         },
         progress: () => opening.event("store-setup"),
         remote: hosted !== undefined,

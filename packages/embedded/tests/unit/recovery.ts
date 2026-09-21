@@ -7,7 +7,6 @@ import {
   Watchdog,
   WATCHDOG_IDLE_MS,
   remoteTickChangesStore,
-  walWriteDue,
   type RecoveryHost,
   type RecoveryTimer,
 } from "../../src/browser/recovery";
@@ -109,7 +108,11 @@ describe("Watchdog", () => {
   test("abandons a lane after the idle deadline with no progress", () => {
     const timer = new FakeTimer();
     const suspects: string[] = [];
-    const watchdog = new Watchdog((lane) => suspects.push(lane), WATCHDOG_IDLE_MS, timer);
+    const watchdog = new Watchdog(
+      { suspect: (lane) => suspects.push(lane) },
+      WATCHDOG_IDLE_MS,
+      timer,
+    );
 
     watchdog.arm("pull");
     timer.advance(WATCHDOG_IDLE_MS - 1);
@@ -117,13 +120,17 @@ describe("Watchdog", () => {
     timer.advance(1);
 
     expect(suspects).toEqual(["pull"]);
-    expect(watchdog.isSuspect).toBe(true);
+    expect(watchdog.suspected).toBe(true);
   });
 
   test("progress resets the deadline for an armed lane", () => {
     const timer = new FakeTimer();
     const suspects: string[] = [];
-    const watchdog = new Watchdog((lane) => suspects.push(lane), WATCHDOG_IDLE_MS, timer);
+    const watchdog = new Watchdog(
+      { suspect: (lane) => suspects.push(lane) },
+      WATCHDOG_IDLE_MS,
+      timer,
+    );
 
     watchdog.arm("push");
     timer.advance(WATCHDOG_IDLE_MS - 1_000);
@@ -138,7 +145,11 @@ describe("Watchdog", () => {
   test("progress in one lane cannot mask another wedged lane", () => {
     const timer = new FakeTimer();
     const suspects: string[] = [];
-    const watchdog = new Watchdog((lane) => suspects.push(lane), WATCHDOG_IDLE_MS, timer);
+    const watchdog = new Watchdog(
+      { suspect: (lane) => suspects.push(lane) },
+      WATCHDOG_IDLE_MS,
+      timer,
+    );
 
     watchdog.arm("pull");
     watchdog.arm("push");
@@ -152,7 +163,11 @@ describe("Watchdog", () => {
   test("a disarmed lane never fires and stops the poller when idle", () => {
     const timer = new FakeTimer();
     const suspects: string[] = [];
-    const watchdog = new Watchdog((lane) => suspects.push(lane), WATCHDOG_IDLE_MS, timer);
+    const watchdog = new Watchdog(
+      { suspect: (lane) => suspects.push(lane) },
+      WATCHDOG_IDLE_MS,
+      timer,
+    );
 
     const disarm = watchdog.arm("wal-write");
     expect(timer.activeIntervals).toBe(1);
@@ -166,7 +181,11 @@ describe("Watchdog", () => {
   test("latches so a single wedge fires once until reset", () => {
     const timer = new FakeTimer();
     const suspects: string[] = [];
-    const watchdog = new Watchdog((lane) => suspects.push(lane), WATCHDOG_IDLE_MS, timer);
+    const watchdog = new Watchdog(
+      { suspect: (lane) => suspects.push(lane) },
+      WATCHDOG_IDLE_MS,
+      timer,
+    );
 
     watchdog.arm("pull");
     timer.advance(WATCHDOG_IDLE_MS);
@@ -175,7 +194,7 @@ describe("Watchdog", () => {
     expect(suspects).toEqual(["pull"]);
 
     watchdog.reset();
-    expect(watchdog.isSuspect).toBe(false);
+    expect(watchdog.suspected).toBe(false);
     watchdog.arm("push");
     timer.advance(WATCHDOG_IDLE_MS);
     expect(suspects).toEqual(["pull", "push"]);
@@ -183,7 +202,7 @@ describe("Watchdog", () => {
 
   test("late disarm after a reset is a harmless no-op", () => {
     const timer = new FakeTimer();
-    const watchdog = new Watchdog(() => undefined, WATCHDOG_IDLE_MS, timer);
+    const watchdog = new Watchdog({ suspect: () => undefined }, WATCHDOG_IDLE_MS, timer);
     const disarm = watchdog.arm("pull");
     watchdog.reset();
     expect(() => disarm()).not.toThrow();
@@ -248,39 +267,14 @@ describe("remoteTickChangesStore", () => {
   });
 });
 
-describe("walWriteDue", () => {
-  const base = { lastActivityAt: 0, lastWalWriteAt: 0, now: 0, remoteBusy: false };
-
-  test("fires after the idle window since drain and last WAL write", () => {
-    expect(walWriteDue({ ...base, now: WAL_WRITE_IDLE_MS })).toBe(true);
-  });
-
-  test("holds while the push queue or a pull is still in flight", () => {
-    expect(walWriteDue({ ...base, now: WAL_WRITE_IDLE_MS, remoteBusy: true })).toBe(false);
-  });
-
-  test("holds until the store has been idle for the whole window", () => {
-    expect(
-      walWriteDue({ ...base, lastActivityAt: WAL_WRITE_IDLE_MS - 1, now: WAL_WRITE_IDLE_MS }),
-    ).toBe(false);
-  });
-
-  test("holds until the window elapses since the last WAL write", () => {
-    expect(
-      walWriteDue({ ...base, lastWalWriteAt: WAL_WRITE_IDLE_MS - 1, now: WAL_WRITE_IDLE_MS }),
-    ).toBe(false);
-  });
-});
-
 /** A recording host that lets a test drive terminal, reconnect, and WAL-write outcomes. */
 function recordingHost(timer: FakeTimer, overrides: Partial<RecoveryHost> = {}) {
   const calls: string[] = [];
   const host: RecoveryHost = {
-    emitDegraded: () => calls.push("degraded"),
-    emitRemoteError: () => calls.push("remote-error"),
-    closeRemoteSocket: () => calls.push("close-socket"),
-    deadInstance: () => calls.push("dead"),
-    walWrite: async () => {
+    degrade: () => calls.push("degraded"),
+    reconnect: () => calls.push("reconnect"),
+    abandon: () => calls.push("dead"),
+    checkpoint: async () => {
       calls.push("wal-write");
     },
     ...overrides,
@@ -295,7 +289,7 @@ describe("StoreRecovery", () => {
     const recovery = new StoreRecovery(host, { timer });
 
     expect(timer.activeIntervals).toBe(0);
-    recovery.dispose();
+    recovery.close();
   });
 
   test("coalesces activity into one WAL interval", () => {
@@ -309,7 +303,7 @@ describe("StoreRecovery", () => {
     recovery.onRemoteSettled();
 
     expect(timer.activeIntervals).toBe(1);
-    recovery.dispose();
+    recovery.close();
   });
 
   test("a commit that reports the WAL past its bound checkpoints as the next job, without a timer", async () => {
@@ -333,7 +327,7 @@ describe("StoreRecovery", () => {
       "wal-write",
       "wal-write",
     ]);
-    recovery.dispose();
+    recovery.close();
   });
 
   test("a successful WAL write disarms until later activity", async () => {
@@ -361,7 +355,7 @@ describe("StoreRecovery", () => {
     await drainMicrotasks();
     expect(calls).toEqual(["wal-write", "wal-write"]);
     expect(timer.activeIntervals).toBe(0);
-    recovery.dispose();
+    recovery.close();
   });
 
   test("remote activity postpones a WAL write without adding a ticker", async () => {
@@ -386,14 +380,14 @@ describe("StoreRecovery", () => {
     await drainMicrotasks();
     expect(calls).toEqual(["wal-write"]);
     expect(timer.activeIntervals).toBe(0);
-    recovery.dispose();
+    recovery.close();
   });
 
   test("an unresolved WAL write is not duplicated across timer periods", async () => {
     const timer = new FakeTimer();
     const write = deferred<void>();
     const { calls, host } = recordingHost(timer, {
-      walWrite: async () => {
+      checkpoint: async () => {
         calls.push("wal-write");
         return write.promise;
       },
@@ -415,14 +409,14 @@ describe("StoreRecovery", () => {
     write.resolve();
     await drainMicrotasks();
     expect(timer.activeIntervalsWithPeriod(10)).toBe(0);
-    recovery.dispose();
+    recovery.close();
   });
 
   test("activity during a WAL write keeps one ticker armed", async () => {
     const timer = new FakeTimer();
     const write = deferred<void>();
     const { host } = recordingHost(timer, {
-      walWrite: async () => write.promise,
+      checkpoint: async () => write.promise,
     });
     const recovery = new StoreRecovery(host, {
       timer,
@@ -435,7 +429,7 @@ describe("StoreRecovery", () => {
     recovery.onStoreChange();
     expect(timer.activeIntervalsWithPeriod(10)).toBe(1);
 
-    recovery.dispose();
+    recovery.close();
     expect(timer.activeIntervalsWithPeriod(10)).toBe(0);
     write.resolve();
     await drainMicrotasks();
@@ -446,7 +440,7 @@ describe("StoreRecovery", () => {
     const timer = new FakeTimer();
     let writes = 0;
     const { calls, host } = recordingHost(timer, {
-      walWrite: async () => {
+      checkpoint: async () => {
         writes += 1;
         calls.push("wal-write");
         if (writes === 1) throw new Error("write failed");
@@ -468,7 +462,7 @@ describe("StoreRecovery", () => {
     await drainMicrotasks();
     expect(calls).toEqual(["wal-write", "wal-write"]);
     expect(timer.activeIntervals).toBe(0);
-    recovery.dispose();
+    recovery.close();
   });
 
   test("dispose clears the WAL interval", () => {
@@ -478,8 +472,8 @@ describe("StoreRecovery", () => {
 
     recovery.onStoreChange();
     expect(timer.activeIntervals).toBe(1);
-    recovery.dispose();
-    recovery.dispose();
+    recovery.close();
+    recovery.close();
     expect(timer.activeIntervals).toBe(0);
   });
 
@@ -495,8 +489,8 @@ describe("StoreRecovery", () => {
     await drainMicrotasks();
 
     expect(calls).toEqual(["degraded", "dead"]);
-    expect(calls).not.toContain("close-socket");
-    recovery.dispose();
+    expect(calls).not.toContain("reconnect");
+    recovery.close();
   });
 
   test("an offline transport-silent lane is still supervised after reconnect interruption", async () => {
@@ -508,8 +502,7 @@ describe("StoreRecovery", () => {
     timer.advance(WATCHDOG_IDLE_MS);
     await drainMicrotasks();
 
-    expect(calls).toContain("remote-error");
-    expect(calls).toContain("close-socket");
+    expect(calls).toContain("reconnect");
     expect(calls).not.toContain("degraded");
     expect(calls).not.toContain("dead");
 
@@ -517,7 +510,7 @@ describe("StoreRecovery", () => {
     await drainMicrotasks();
     expect(calls).toContain("degraded");
     expect(calls).toContain("dead");
-    recovery.dispose();
+    recovery.close();
   });
 
   test("an offline remote-start hang reconnects instead of rebuilding", async () => {
@@ -529,11 +522,10 @@ describe("StoreRecovery", () => {
     timer.advance(WATCHDOG_IDLE_MS);
     await drainMicrotasks();
 
-    expect(calls).toContain("close-socket");
-    expect(calls).toContain("remote-error");
+    expect(calls).toContain("reconnect");
     expect(calls).not.toContain("degraded");
     expect(calls).not.toContain("dead");
-    recovery.dispose();
+    recovery.close();
   });
 
   test("a store-side remote-start hang behind a live transport is terminal", async () => {
@@ -548,8 +540,8 @@ describe("StoreRecovery", () => {
     await drainMicrotasks();
 
     expect(calls).toContain("dead");
-    expect(calls).not.toContain("close-socket");
-    recovery.dispose();
+    expect(calls).not.toContain("reconnect");
+    recovery.close();
   });
 
   test("a stale-generation thread error from a terminated pool is ignored", async () => {
@@ -564,7 +556,7 @@ describe("StoreRecovery", () => {
     recovery.reportThreadError(recovery.remoteGeneration);
     await drainMicrotasks();
     expect(calls).toContain("dead");
-    recovery.dispose();
+    recovery.close();
   });
 
   test("a terminal instance ignores later watchdog activity", async () => {
@@ -580,17 +572,16 @@ describe("StoreRecovery", () => {
     await drainMicrotasks();
 
     expect(calls.filter((call) => call === "dead")).toHaveLength(1);
-    recovery.dispose();
+    recovery.close();
   });
 
   test("a lane armed for outstanding work survives repeated short turns and is still supervised", async () => {
     const { calls, recovery } = await recoveryAfterShortTurns();
 
-    expect(calls).toContain("remote-error");
-    expect(calls).toContain("close-socket");
+    expect(calls).toContain("reconnect");
     expect(calls).not.toContain("degraded");
     expect(calls).not.toContain("dead");
-    recovery.dispose();
+    recovery.close();
   });
 
   test("the same repeated short turns over a live transport are terminal on the second suspect", async () => {
@@ -602,8 +593,8 @@ describe("StoreRecovery", () => {
     timer.advance(1_000);
     await drainMicrotasks();
 
-    expect(calls).toEqual(["remote-error", "close-socket", "degraded", "dead"]);
-    recovery.dispose();
+    expect(calls).toEqual(["reconnect", "degraded", "dead"]);
+    recovery.close();
   });
 
   test("re-arming the lane per turn resets its deadline so it could never expire", async () => {
@@ -619,7 +610,7 @@ describe("StoreRecovery", () => {
     await drainMicrotasks();
 
     expect(calls).toEqual([]);
-    recovery.dispose();
+    recovery.close();
   });
 
   test("a push-only session clears remoteBusy so a WAL write paces", async () => {
@@ -637,7 +628,7 @@ describe("StoreRecovery", () => {
     timer.advance(WAL_WRITE_IDLE_MS);
     await drainMicrotasks();
     expect(calls).toContain("wal-write");
-    recovery.dispose();
+    recovery.close();
   });
 
   test("paces a WAL write once the store has drained and gone idle", async () => {
@@ -650,7 +641,7 @@ describe("StoreRecovery", () => {
     await drainMicrotasks();
 
     expect(calls).toContain("wal-write");
-    recovery.dispose();
+    recovery.close();
   });
 
   test("does not write the WAL while remote work is in flight", async () => {
@@ -664,7 +655,7 @@ describe("StoreRecovery", () => {
     await drainMicrotasks();
 
     expect(calls).not.toContain("wal-write");
-    recovery.dispose();
+    recovery.close();
   });
 });
 

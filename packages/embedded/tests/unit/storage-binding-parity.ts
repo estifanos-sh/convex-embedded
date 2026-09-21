@@ -11,7 +11,7 @@ import type { ColValue, MergeChangePage, MergeToken, StoreSchema } from "../../s
 import { fixture } from "../testkit/fixture";
 import { adapter, native as nativeSurface } from "../testkit/native";
 import { at, fields, first, forged, text } from "../testkit/value";
-import { validateStorageArtifact } from "../../src/storage/artifact";
+import { StorageArtifact } from "../../src/storage/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 
 interface Column {
@@ -89,7 +89,7 @@ describe("storage binding parity corpus", () => {
     expect(corpus.bindingContractId).toBe(CURRENT_STORAGE_BINDING_CONTRACT_ID);
     expect(corpus.wireContractId).toBe(CURRENT_WIRE_CONTRACT_ID);
     expect(() =>
-      validateStorageArtifact(
+      StorageArtifact.decode(
         {
           Store: { open: () => undefined },
           bindingContractId: () => "sha256:stale",

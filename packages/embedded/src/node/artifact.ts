@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 
 import { errorMessage } from "../lib/error";
 import { record } from "../lib/record";
-import { validateStorageArtifact, type StorageArtifactModule } from "../storage/artifact";
+import { StorageArtifact } from "../storage/artifact";
 
 // A static `node:module` import is hoisted into browser entry chunks when this package is packed.
 const require = process.getBuiltinModule("module").createRequire(import.meta.url);
@@ -67,7 +67,7 @@ export class NodeArtifact {
   }
 
   /** The addon from the first candidate that speaks this package's contracts. */
-  open(): StorageArtifactModule {
+  open(): StorageArtifact {
     const explicit = this.explicit;
     const unsupported = this.unsupported;
     if (!explicit && unsupported) throw new Error(unsupported);
@@ -78,7 +78,7 @@ export class NodeArtifact {
       if (!existsSync(explicit)) {
         throw new Error(`CONVEX_EMBEDDED_NATIVE names no artifact at ${explicit}`);
       }
-      const loaded = validateStorageArtifact(require(explicit), explicit);
+      const loaded = StorageArtifact.decode(require(explicit), explicit);
       trace(`Loaded native artifact: ${explicit}`);
       return loaded;
     }
@@ -86,7 +86,7 @@ export class NodeArtifact {
     for (const candidate of candidates) {
       if (!existsSync(candidate)) continue;
       try {
-        const loaded = validateStorageArtifact(require(candidate), candidate);
+        const loaded = StorageArtifact.decode(require(candidate), candidate);
         trace(`Loaded native artifact: ${candidate}`);
         return loaded;
       } catch (error) {

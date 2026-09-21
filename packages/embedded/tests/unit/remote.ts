@@ -168,7 +168,7 @@ function pullRecovery() {
   const disarms: string[] = [];
   const state = workerState({});
   state.recovery = recoveryDouble({ arms, disarms });
-  state.remote.pullWork = new LaneWork(() => state.recovery, "pull");
+  state.remote.pullWork = new LaneWork(state, "pull");
   return { state, arms, disarms };
 }
 

@@ -20,18 +20,34 @@ const defaultTimer: RecoveryTimer = {
   },
 };
 
+/** What a watchdog tells when an armed lane has gone idle past its deadline. */
+export interface WatchdogHost {
+  suspect(lane: WatchdogLane): void;
+}
+
+type WatchdogState =
+  | { kind: "idle" }
+  | { kind: "armed"; stop: () => void }
+  | { kind: "suspect"; stop: () => void }
+  | { kind: "closed" };
+
+interface ArmedLane {
+  armedAt: number;
+  lane: WatchdogLane;
+  lastProgressAt: number;
+}
+
+/**
+ * Supervises armed lanes: one poll while any lane is armed, one suspicion per wedge. A suspect
+ * watchdog stays quiet until the host retries the lane or resets it, so one wedge is told once.
+ */
 export class Watchdog {
+  state: WatchdogState = { kind: "idle" };
   private nextToken = 1;
-  private ticker: (() => void) | undefined;
-  private suspected = false;
-  private disposed = false;
-  private readonly active = new Map<
-    number,
-    { armedAt: number; lane: WatchdogLane; lastProgressAt: number }
-  >();
+  private readonly lanes = new Map<number, ArmedLane>();
 
   constructor(
-    private readonly onSuspect: (lane: WatchdogLane) => void,
+    private readonly host: WatchdogHost,
     private readonly idleMs: number = WATCHDOG_IDLE_MS,
     private readonly timer: RecoveryTimer = defaultTimer,
     private readonly pollMs: number = WATCHDOG_POLL_MS,
@@ -39,103 +55,91 @@ export class Watchdog {
 
   progress(lane?: WatchdogLane): void {
     const at = this.timer.now();
-    for (const entry of this.active.values()) {
+    for (const entry of this.lanes.values()) {
       if (lane === undefined || entry.lane === lane) entry.lastProgressAt = at;
     }
   }
 
   arm(lane: WatchdogLane): () => void {
-    if (this.disposed) return () => undefined;
+    if (this.state.kind === "closed") return () => undefined;
     const token = this.nextToken++;
     const armedAt = this.timer.now();
-    this.active.set(token, { armedAt, lane, lastProgressAt: armedAt });
-    if (this.ticker === undefined) {
-      this.ticker = this.timer.interval(() => this.check(), this.pollMs);
+    this.lanes.set(token, { armedAt, lane, lastProgressAt: armedAt });
+    if (this.state.kind === "idle") {
+      this.state = { kind: "armed", stop: this.timer.interval(() => this.check(), this.pollMs) };
     }
     return () => {
-      this.active.delete(token);
-      this.stopTickingIfIdle();
+      this.lanes.delete(token);
+      this.settle();
     };
   }
 
-  get isSuspect(): boolean {
-    return this.suspected;
+  get suspected(): boolean {
+    return this.state.kind === "suspect";
   }
 
   reset(): void {
-    this.suspected = false;
-    this.active.clear();
-    this.stopTickingIfIdle();
+    if (this.state.kind === "suspect") this.state = { kind: "armed", stop: this.state.stop };
+    this.lanes.clear();
+    this.settle();
   }
 
   retry(lane: WatchdogLane): void {
     const at = this.timer.now();
-    for (const entry of this.active.values()) {
+    for (const entry of this.lanes.values()) {
       if (entry.lane !== lane) continue;
       entry.armedAt = at;
       entry.lastProgressAt = at;
     }
-    this.suspected = false;
+    if (this.state.kind === "suspect") this.state = { kind: "armed", stop: this.state.stop };
   }
 
-  dispose(): void {
-    this.disposed = true;
-    this.suspected = false;
-    this.active.clear();
-    this.stopTickingIfIdle();
+  close(): void {
+    this.lanes.clear();
+    if (this.state.kind === "armed" || this.state.kind === "suspect") this.state.stop();
+    this.state = { kind: "closed" };
   }
 
-  private stopTickingIfIdle(): void {
-    if (this.active.size > 0 || this.ticker === undefined) return;
-    this.ticker();
-    this.ticker = undefined;
+  /** Stops polling once no lane is armed; a suspicion with no lane left has nothing to retry. */
+  private settle(): void {
+    if (this.lanes.size > 0 || this.state.kind === "idle" || this.state.kind === "closed") return;
+    this.state.stop();
+    this.state = { kind: "idle" };
   }
 
   private check(): void {
-    if (this.suspected) return;
+    if (this.state.kind !== "armed") return;
     const cutoff = this.timer.now() - this.idleMs;
-    for (const entry of this.active.values()) {
+    for (const entry of this.lanes.values()) {
       if (Math.max(entry.armedAt, entry.lastProgressAt) <= cutoff) {
-        this.suspected = true;
-        this.onSuspect(entry.lane);
+        this.state = { kind: "suspect", stop: this.state.stop };
+        this.host.suspect(entry.lane);
         return;
       }
     }
   }
 }
 
+/** Keeps one lane armed for exactly as long as work is owed on it. */
 export class LaneWork {
-  private disarm: (() => void) | undefined;
+  state: { kind: "idle" } | { kind: "owed"; disarm: () => void } = { kind: "idle" };
 
   constructor(
-    private readonly recovery: () => StoreRecovery | undefined,
+    private readonly host: { readonly recovery?: StoreRecovery },
     private readonly lane: WatchdogLane,
   ) {}
 
   sync(owed: boolean): void {
     if (owed) {
-      this.disarm ??= this.recovery()?.arm(this.lane);
+      if (this.state.kind === "idle") {
+        const disarm = this.host.recovery?.arm(this.lane);
+        if (disarm !== undefined) this.state = { kind: "owed", disarm };
+      }
       return;
     }
-    this.disarm?.();
-    this.disarm = undefined;
+    if (this.state.kind === "owed") this.state.disarm();
+    this.state = { kind: "idle" };
   }
-}
-
-export interface WalWriteDecision {
-  now: number;
-  lastActivityAt: number;
-  lastWalWriteAt: number;
-  remoteBusy: boolean;
-  idleMs?: number;
-}
-
-export function walWriteDue(decision: WalWriteDecision): boolean {
-  if (decision.remoteBusy) return false;
-  const idleMs = decision.idleMs ?? WAL_WRITE_IDLE_MS;
-  if (decision.now - decision.lastActivityAt < idleMs) return false;
-  if (decision.now - decision.lastWalWriteAt < idleMs) return false;
-  return true;
 }
 
 export function remoteTickChangesStore(tick: RemoteTick): boolean {
@@ -151,12 +155,12 @@ export function remoteTickChangesStore(tick: RemoteTick): boolean {
   );
 }
 
+/** The runtime a recovery drives: what it degrades, reconnects, abandons, and checkpoints. */
 export interface RecoveryHost {
-  emitDegraded(error: string): void;
-  emitRemoteError(error: string): void;
-  closeRemoteSocket?(): void;
-  deadInstance(error: Error): void;
-  walWrite(): Promise<void>;
+  degrade(error: string): void;
+  reconnect(error: string): void;
+  abandon(error: Error): void;
+  checkpoint(): Promise<void>;
 }
 
 export interface StoreRecoveryOptions {
@@ -167,19 +171,23 @@ export interface StoreRecoveryOptions {
   timer?: RecoveryTimer;
 }
 
-export class StoreRecovery {
+/**
+ * One store instance's supervisor. Live, it arms lanes on the watchdog and paces WAL checkpoints
+ * behind local activity; a wedge behind a silent transport reconnects once, any other wedge
+ * abandons the instance, after which the recovery is dead and then closed.
+ */
+export class StoreRecovery implements WatchdogHost {
+  state: "live" | "dead" | "closed" = "live";
   readonly watchdog: Watchdog;
   private readonly timer: RecoveryTimer;
   private readonly walWriteIdleMs: number;
   private readonly walWritePollMs: number;
   private readonly idleMs: number;
-  private walWriteTicker: (() => void) | undefined;
-  private terminating = false;
+  private walTicker: (() => void) | undefined;
+  private walWriteInFlight = false;
   private remoteBusy = false;
-  private disposed = false;
   private generation = 0;
   private activityGeneration = 0;
-  private walWriteInFlight = false;
   private lastActivityAt: number;
   private lastWalWriteAt: number;
   private lastTransportActivityAt: number;
@@ -194,12 +202,7 @@ export class StoreRecovery {
     this.walWritePollMs = options.walWritePollMs ?? this.walWriteIdleMs;
     this.idleMs = options.idleMs ?? WATCHDOG_IDLE_MS;
     this.lastTransportActivityAt = this.timer.now();
-    this.watchdog = new Watchdog(
-      (lane) => this.onSuspect(lane),
-      options.idleMs ?? WATCHDOG_IDLE_MS,
-      this.timer,
-      options.pollMs ?? WATCHDOG_POLL_MS,
-    );
+    this.watchdog = new Watchdog(this, this.idleMs, this.timer, options.pollMs ?? WATCHDOG_POLL_MS);
     this.lastActivityAt = this.timer.now();
     this.lastWalWriteAt = this.timer.now();
   }
@@ -232,7 +235,7 @@ export class StoreRecovery {
 
   reportThreadError(generation?: number): void {
     if (generation !== undefined && generation !== this.generation) return;
-    this.onSuspect("wal-write");
+    this.suspect("wal-write");
   }
 
   onRemoteActive(): void {
@@ -248,89 +251,82 @@ export class StoreRecovery {
    * checkpoint runs as the next store job — no timer, and never inside the commit.
    */
   onStoreChange(walCheckpointDue = false): void {
-    this.markActivity();
-    if (walCheckpointDue) void this.walWrite(true);
+    this.lastActivityAt = this.timer.now();
+    this.activityGeneration += 1;
+    this.armWalTicker();
+    if (walCheckpointDue) void this.checkpoint(true);
   }
 
-  dispose(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    this.watchdog.dispose();
-    this.stopWalWriteTicker();
-  }
-
-  private onSuspect(lane: WatchdogLane): void {
-    if (this.terminating || this.disposed) return;
+  suspect(lane: WatchdogLane): void {
+    if (this.state !== "live") return;
     if ((lane === "push" || lane === "pull" || lane === "remote-start") && this.transportSilent()) {
       const retries = (this.silentRetries.get(lane) ?? 0) + 1;
       this.silentRetries.set(lane, retries);
       if (retries === 1) {
-        this.host.emitRemoteError("embedded remote replication offline; reconnecting");
-        this.host.closeRemoteSocket?.();
+        this.host.reconnect("embedded remote replication offline; reconnecting");
         this.watchdog.retry(lane);
         return;
       }
     }
-    this.terminating = true;
-    this.host.emitDegraded(`embedded store instance wedged on ${lane} lane`);
+    this.state = "dead";
+    this.host.degrade(`embedded store instance wedged on ${lane} lane`);
     this.generation += 1;
     this.silentRetries.clear();
-    this.host.deadInstance(new Error(`embedded store instance wedged on ${lane} lane`));
-    this.dispose();
+    this.host.abandon(new Error(`embedded store instance wedged on ${lane} lane`));
+    this.close();
+  }
+
+  close(): void {
+    if (this.state === "closed") return;
+    this.state = "closed";
+    this.watchdog.close();
+    this.stopWalTicker();
   }
 
   private transportSilent(): boolean {
     return this.timer.now() - this.lastTransportActivityAt >= this.idleMs;
   }
 
-  private async walWrite(forced = false): Promise<void> {
-    if (this.terminating || this.disposed || this.walWriteInFlight) return;
-    if (
-      !forced &&
-      !walWriteDue({
-        idleMs: this.walWriteIdleMs,
-        lastActivityAt: this.lastActivityAt,
-        lastWalWriteAt: this.lastWalWriteAt,
-        now: this.timer.now(),
-        remoteBusy: this.remoteBusy,
-      })
-    ) {
-      return;
-    }
+  private walWriteDue(): boolean {
+    if (this.remoteBusy) return false;
+    const now = this.timer.now();
+    return (
+      now - this.lastActivityAt >= this.walWriteIdleMs &&
+      now - this.lastWalWriteAt >= this.walWriteIdleMs
+    );
+  }
+
+  private async checkpoint(forced = false): Promise<void> {
+    if (this.state !== "live" || this.walWriteInFlight) return;
+    if (!forced && !this.walWriteDue()) return;
     this.walWriteInFlight = true;
     this.lastWalWriteAt = this.timer.now();
     const activityGeneration = this.activityGeneration;
     const disarm = this.watchdog.arm("wal-write");
     let succeeded = false;
     try {
-      await this.host.walWrite();
+      await this.host.checkpoint();
       succeeded = true;
     } catch {
     } finally {
       disarm();
       this.walWriteInFlight = false;
       if (succeeded && activityGeneration === this.activityGeneration) {
-        this.stopWalWriteTicker();
+        this.stopWalTicker();
       } else {
-        this.armWalWriteTicker();
+        this.armWalTicker();
       }
     }
   }
 
-  private markActivity(): void {
-    this.lastActivityAt = this.timer.now();
-    this.activityGeneration += 1;
-    this.armWalWriteTicker();
+  private armWalTicker(): void {
+    if (this.state === "closed" || this.walTicker !== undefined) return;
+    this.walTicker = this.timer.interval(() => void this.checkpoint(), this.walWritePollMs);
   }
 
-  private armWalWriteTicker(): void {
-    if (this.disposed || this.walWriteTicker !== undefined) return;
-    this.walWriteTicker = this.timer.interval(() => void this.walWrite(), this.walWritePollMs);
-  }
-
-  private stopWalWriteTicker(): void {
-    if (this.walWriteTicker === undefined) return;
-    this.walWriteTicker();
-    this.walWriteTicker = undefined;
+  private stopWalTicker(): void {
+    if (this.walTicker === undefined) return;
+    this.walTicker();
+    this.walTicker = undefined;
   }
 }

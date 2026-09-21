@@ -1,5 +1,5 @@
 import type { PthreadRegistry } from "../../src/browser/artifact";
-import type { OpfsDirectory } from "../../src/browser/opfs";
+import type { Opfs } from "../../src/browser/opfs";
 import type { WorkerRunner } from "../../src/browser/proxy";
 import type { StoreRecovery } from "../../src/browser/recovery";
 import type { WasmStore } from "../../src/browser/store";
@@ -27,7 +27,7 @@ export const runner = (sketch: Sketch<Runner>): Runner => drawn(sketch) as Runne
 
 export const recovery = (sketch: Sketch<StoreRecovery>): StoreRecovery => sketch as StoreRecovery;
 
-export const opfs = (sketch: Sketch<OpfsDirectory>): OpfsDirectory => sketch as OpfsDirectory;
+export const opfs = (sketch: Sketch<Opfs>): Opfs => sketch as Opfs;
 
 export const pthreads = (sketch: Sketch<PthreadRegistry>) => sketch as PthreadRegistry;
 

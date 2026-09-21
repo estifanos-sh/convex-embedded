@@ -1,6 +1,6 @@
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
-import { setEmbeddedIdentity } from "./identity";
+import { BundleIdentity } from "./identity";
 import { CoordinatorRuntime } from "./coordinator/runtime";
 
-setEmbeddedIdentity(embeddedIdentity);
+BundleIdentity.stamp(embeddedIdentity);
 CoordinatorRuntime.open();

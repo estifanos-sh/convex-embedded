@@ -1,9 +1,9 @@
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 import { localModules } from "virtual:convex-embedded";
-import { setEmbeddedIdentity } from "./browser/identity";
+import { BundleIdentity } from "./browser/identity";
 import { setBrowserLocalModules } from "./browser/client";
 
-setEmbeddedIdentity(embeddedIdentity);
+BundleIdentity.stamp(embeddedIdentity);
 setBrowserLocalModules(localModules);
 
 export { ConvexEmbeddedClient } from "./browser/client";

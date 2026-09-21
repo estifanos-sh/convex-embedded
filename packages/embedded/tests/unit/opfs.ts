@@ -1,12 +1,8 @@
 import { describe, expect, test } from "vitest";
 
-import {
-  OpfsDirectory,
-  registerTursoFiles,
-  resetBrowserTursoFiles,
-  resetTursoFiles,
-} from "../../src/browser/opfs";
+import { Opfs, type DirectoryHandle } from "../../src/browser/opfs";
 import { storageFault } from "../../src/browser/instance";
+import { forged } from "../testkit/value";
 
 describe("OPFS ownership", () => {
   test("falls back only for unavailable storage, never live-owner contention", () => {
@@ -34,14 +30,13 @@ describe("OPFS ownership", () => {
   });
 
   test("fails closed when sync access handles are unsupported", async () => {
-    const opfs = new OpfsDirectory(undefined, async () => ({
-      getFileHandle: async () => ({}) as never,
-    }));
+    const unsupported: DirectoryHandle = { getFileHandle: async () => forged({}) };
+    const opfs = new Opfs(undefined, async () => unsupported);
 
-    await expect(opfs.registerFile("documents.db")).rejects.toThrow(
+    await expect(opfs.directory.open("documents.db")).rejects.toThrow(
       /requires OPFS createSyncAccessHandle support/,
     );
-    expect(opfs.getFileHandle("documents.db")).toBeNull();
+    expect(opfs.directory.file("documents.db")).toBeUndefined();
   });
 
   test("closes a partially acquired file set when WAL acquisition fails", async () => {
@@ -54,51 +49,46 @@ describe("OPFS ownership", () => {
       },
     });
 
-    await expect(registerTursoFiles(opfs, "documents.db")).rejects.toBe(quota);
+    await expect(opfs.directory.database("documents.db")).rejects.toBe(quota);
     expect(database.closeCalls).toBe(1);
     expect(database.truncateCalls).toBe(0);
-    expect(opfs.getFileHandle("documents.db")).toBeNull();
+    expect(opfs.directory.file("documents.db")).toBeUndefined();
   });
 
-  test("resets only the database, WAL, and shared-memory files after closing prior handles", async () => {
+  test("opens the database, WAL, and shared-memory files once each and closes them together", async () => {
     const paths: string[] = [];
-    const original = [accessHandle(), accessHandle(), accessHandle()];
-    const fresh = [accessHandle(), accessHandle(), accessHandle()];
+    const handles = [accessHandle(), accessHandle(), accessHandle()];
     let opens = 0;
-    const opfs = new OpfsDirectory(undefined, async () => ({
-      getFileHandle: async (path) => {
+    const opfs = new Opfs(undefined, async () => ({
+      getFileHandle: async (path: string) => {
         paths.push(path);
-        const handle = (opens < 3 ? original : fresh)[opens % 3]!;
+        const handle = handles[opens % 3];
+        if (handle === undefined) throw new Error("unreachable");
         opens += 1;
         return { createSyncAccessHandle: async () => handle.handle };
       },
     }));
 
-    await registerTursoFiles(opfs, "documents.db");
-    await resetTursoFiles(opfs, "documents.db");
+    await opfs.directory.database("documents.db");
+    await opfs.directory.database("documents.db");
+    opfs.close();
 
-    expect(paths).toEqual([
-      "documents.db",
-      "documents.db-wal",
-      "documents.db-shm",
-      "documents.db",
-      "documents.db-wal",
-      "documents.db-shm",
-    ]);
-    expect(original.map((entry) => entry.closeCalls)).toEqual([1, 1, 1]);
-    expect(fresh.map((entry) => entry.truncateCalls)).toEqual([1, 1, 1]);
+    expect(paths).toEqual(["documents.db", "documents.db-wal", "documents.db-shm"]);
+    expect(handles.map((entry) => entry.closeCalls)).toEqual([1, 1, 1]);
+    expect(opfs.directory.file("documents.db")).toBeUndefined();
   });
 
-  test("resets browser files without opening sync access handles on the page", async () => {
+  test("deletes browser files without opening sync access handles on the page", async () => {
     const removed: string[] = [];
-    await resetBrowserTursoFiles("documents.db", async () => ({
+    const opfs = new Opfs(undefined, async () => ({
       getFileHandle: async () => {
         throw new Error("page reset must not open a file handle");
       },
-      removeEntry: async (path) => {
+      removeEntry: async (path: string) => {
         removed.push(path);
       },
     }));
+    await opfs.delete("documents.db");
 
     expect(removed).toEqual(["documents.db", "documents.db-wal", "documents.db-shm"]);
   });
@@ -141,11 +131,11 @@ describe("OPFS ownership", () => {
         (phase) => phases.push(phase),
       );
 
-      await opfs.registerFile("documents.db");
+      await opfs.directory.open("documents.db");
 
       expect(attempts).toBe(expectedAttempts);
       expect(phases).toEqual(expectedPhases);
-      opfs.closeAll();
+      opfs.close();
       expect(database.closeCalls).toBe(1);
     },
   );
@@ -160,7 +150,7 @@ describe("OPFS ownership", () => {
       },
     });
 
-    await expect(opfs.registerFile("documents.db")).rejects.toBe(quota);
+    await expect(opfs.directory.open("documents.db")).rejects.toBe(quota);
     // The second call is the compatibility fallback without the readwrite option, not a retry.
     expect(attempts).toBe(2);
   });
@@ -169,9 +159,9 @@ describe("OPFS ownership", () => {
 function directory(
   files: Record<string, () => Promise<ReturnType<typeof accessHandle>["handle"]>>,
   debug?: (phase: string) => void,
-): OpfsDirectory {
-  return new OpfsDirectory(debug, async () => ({
-    getFileHandle: async (path) => ({
+): Opfs {
+  return new Opfs(debug, async () => ({
+    getFileHandle: async (path: string) => ({
       createSyncAccessHandle: files[path] ?? (async () => accessHandle().handle),
     }),
   }));

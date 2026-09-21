@@ -35,7 +35,6 @@ import type {
   DocWrite,
   WriteBatch,
 } from "../../../src/storage/types";
-import { openArtifactStore } from "../../../src/storage/artifact";
 import { nativeModule } from "../../testkit/native";
 import { NativeStore as NativeStoreClass } from "../../../src/storage/native";
 import { Store } from "../../../src/storage/store";
@@ -222,11 +221,22 @@ export async function createRuntimeBenchHarness(
   return seedHarness(store, options);
 }
 
+async function openNativeStore(path: string): Promise<Store<NativeStoreClass>> {
+  return new Store(
+    await NativeStoreClass.open(
+      nativeModule().Store,
+      path,
+      path,
+      EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+    ),
+  );
+}
+
 export async function createNativeRuntimeBenchHarness(
   options: RuntimeBenchHarnessOptions = {},
 ): Promise<RuntimeBenchHarness> {
   const path = temporaryStorePath();
-  const store = await openArtifactStore(nativeModule().Store, path);
+  const store = await openNativeStore(path);
   await store.setup(runtimeBenchStoreSchema);
   const harness = await seedHarness(store, options);
   return {
@@ -242,7 +252,7 @@ export async function createNativeRuntimeBenchHarness(
 }
 
 export async function seedNativeVolume(options: NativeVolumeSeed): Promise<void> {
-  const store = await openArtifactStore(nativeModule().Store, options.path);
+  const store = await openNativeStore(options.path);
   try {
     await store.setup(runtimeBenchClientStoreSchema);
     const batchSize = options.batchSize ?? 10_000;
@@ -287,7 +297,7 @@ export async function createAdapterBenchHarness(
   options: RuntimeBenchHarnessOptions = {},
 ): Promise<AdapterBenchHarness> {
   const path = temporaryStorePath();
-  const store = await openArtifactStore(nativeModule().Store, path);
+  const store = await openNativeStore(path);
   await store.setup(runtimeBenchStoreSchema);
   const channel = options.channel ?? "general";
   const ids = await seedRuntimeStore(store, channel, options.seedRows ?? 1_000);

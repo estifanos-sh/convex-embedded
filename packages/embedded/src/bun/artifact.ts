@@ -1,5 +1,5 @@
 import { errorMessage } from "../lib/error";
-import { validateStorageArtifact, type StorageArtifactModule } from "../storage/artifact";
+import { StorageArtifact } from "../storage/artifact";
 import type { ArtifactHost } from "../node/artifact";
 
 const platformPackagePrefix = "@estifanos-sh/convex-embedded-";
@@ -46,15 +46,15 @@ export class BunArtifact {
   }
 
   /** The addon from the first candidate that speaks this package's contracts. */
-  open(): StorageArtifactModule {
+  open(): StorageArtifact {
     const candidates = this.candidates;
     if (this.explicit !== undefined) {
-      return validateStorageArtifact(require(this.explicit), this.explicit);
+      return StorageArtifact.decode(require(this.explicit), this.explicit);
     }
     const failures: string[] = [];
     for (const candidate of candidates) {
       try {
-        return validateStorageArtifact(require(candidate), candidate);
+        return StorageArtifact.decode(require(candidate), candidate);
       } catch (error) {
         failures.push(`  - ${candidate}: ${errorMessage(error)}`);
       }

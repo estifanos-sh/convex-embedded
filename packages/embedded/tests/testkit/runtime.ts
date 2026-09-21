@@ -9,7 +9,7 @@ import {
 import { Worker } from "../../src/browser/runtime";
 import type { PthreadRegistry } from "../../src/browser/artifact";
 import { Debug } from "../../src/browser/debug";
-import { OpfsDirectory } from "../../src/browser/opfs";
+import { Opfs } from "../../src/browser/opfs";
 import { Page, type WorkerPage } from "../../src/browser/page";
 import type { WorkerRemote } from "../../src/browser/remote";
 import type { StoreRecovery } from "../../src/browser/recovery";
@@ -163,7 +163,7 @@ export async function waitUntil<T>(
 
 /** The members a worker double draws; the runner and store are sketched loosely, like a fake. */
 export interface WorkerSketch {
-  opfs?: Sketch<OpfsDirectory>;
+  opfs?: Sketch<Opfs>;
   page?: WorkerPage;
   pthreads?: Sketch<PthreadRegistry>;
   recovery?: StoreRecovery;
@@ -180,7 +180,7 @@ export function withRemote(sketch: WorkerSketch = {}, remote: Partial<WorkerRemo
     trace,
     page,
     new Debug(),
-    sketch.opfs === undefined ? new OpfsDirectory() : fakeOpfs(sketch.opfs),
+    sketch.opfs === undefined ? new Opfs() : fakeOpfs(sketch.opfs),
     fakeRunner({ ...sketch.runner, trace }),
     fakeStore({ ...sketch.store }),
     sketch.pthreads === undefined ? undefined : fakePthreads(sketch.pthreads),

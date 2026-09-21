@@ -201,10 +201,12 @@ export class Leader {
 
   enableRecovery(hooks: LeaderRecoveryHooks): StoreRecovery {
     const host: RecoveryHost = {
-      emitDegraded: (error) => this.frame(failed(error)),
-      emitRemoteError: (error) => this.runtime.remote.error(error),
-      closeRemoteSocket: () => hooks.closeRemoteSocket(),
-      deadInstance: (error) => {
+      degrade: (error) => this.frame(failed(error)),
+      reconnect: (error) => {
+        this.runtime.remote.error(error);
+        hooks.closeRemoteSocket();
+      },
+      abandon: (error) => {
         this.runtime.abandon();
         this.deadError = error;
         this.frame(failed(error));
@@ -212,7 +214,7 @@ export class Leader {
         this.mutations.clear();
         hooks.onDeadInstance(error);
       },
-      walWrite: () => this.runtime.store.wal.write(),
+      checkpoint: () => this.runtime.store.wal.write(),
     };
     const recovery = new StoreRecovery(host);
     this.runtime.recovery = recovery;

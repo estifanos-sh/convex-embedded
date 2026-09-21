@@ -1,7 +1,7 @@
 import type { ConvexModules } from "../runtime/client";
 import { failed, type ConnectionFrame } from "../runtime/connection";
 import { Trace, type Attributes } from "../runtime/trace";
-import { openCandidate } from "../storage/candidate";
+import { Candidate } from "../storage/candidate";
 import { errorMessage } from "../lib/error";
 import {
   LocalRunner,
@@ -14,7 +14,7 @@ import { getTimerTime } from "../lib/time";
 import { number, record, text } from "../lib/record";
 import type { PthreadRegistry, WasmSource } from "./artifact";
 import type { StoreRecovery } from "./recovery";
-import { OpfsDirectory } from "./opfs";
+import { Opfs } from "./opfs";
 import type { Store } from "../storage/store";
 import type { WasmStore } from "./store";
 import { Debug } from "./debug";
@@ -97,7 +97,7 @@ export class Worker {
     readonly trace: Trace,
     readonly page: Page,
     readonly debug: Debug,
-    readonly opfs: OpfsDirectory,
+    readonly opfs: Opfs,
     readonly runner: Runner,
     readonly store: Store<WasmStore>,
     readonly pthreads?: PthreadRegistry,
@@ -139,7 +139,7 @@ export class Worker {
         attributes: { kind: "slow-open", waited_ms: getTimerTime() - openStartedAt },
       });
     }, options.storageWaitNoticeMs ?? STORAGE_WAIT_NOTICE_MS);
-    const opfs = new OpfsDirectory((name, detail) => phase.write(name, detail));
+    const opfs = new Opfs((name, detail) => phase.write(name, detail));
     let instance: StoreInstance | undefined;
     try {
       instance = await StoreInstance.open(opfs, {
@@ -154,21 +154,23 @@ export class Worker {
       if (setup !== undefined && setup.graphHash !== options.moduleGraphHash) {
         throw new Error("Candidate setup graph identity does not match the worker runtime.");
       }
-      const candidate = await openCandidate<Runner>(store, {
-        createRunner: ({ schema: runnerSchema, mode, remote }) =>
-          new LocalRunner(options.modules, store, runnerSchema, {
-            deferNotify: (run: () => void) => {
-              setTimeout(run, 0);
-            },
-            localModules: options.localModules,
-            moduleGraphHash: options.moduleGraphHash,
-            manifest: options.manifest,
-            mode,
-            remote,
-            trace,
-          }),
-        localReady: async (candidateRunner) => {
-          await candidateRunner.local.ready;
+      const candidate = await Candidate.open<Runner>(store, {
+        runner: {
+          open: async ({ schema: runnerSchema, mode, remote }) => {
+            const candidateRunner = new LocalRunner(options.modules, store, runnerSchema, {
+              deferNotify: (run: () => void) => {
+                setTimeout(run, 0);
+              },
+              localModules: options.localModules,
+              moduleGraphHash: options.moduleGraphHash,
+              manifest: options.manifest,
+              mode,
+              remote,
+              trace,
+            });
+            await candidateRunner.local.ready;
+            return candidateRunner;
+          },
         },
         progress: () => progress({ name: "store-setup" }),
         remote: options.remote === true,
@@ -195,7 +197,7 @@ export class Worker {
       trace.close(opening, error);
       page.frame(failed(error));
       await instance?.store.close().catch(() => undefined);
-      opfs.closeAll();
+      opfs.close();
       throw error;
     }
   }
@@ -216,15 +218,15 @@ export class Worker {
   async close(): Promise<void> {
     const abandoned = this.abandoned;
     this.state = "closed";
-    this.recovery?.dispose();
+    this.recovery?.close();
     await this.remote.close(!abandoned);
     for (const stop of this.stops.values()) stop();
     this.stops.clear();
     try {
       if (!abandoned) await this.store.close();
     } finally {
-      this.pthreads?.terminateAll();
-      this.opfs.closeAll();
+      this.pthreads?.close();
+      this.opfs.close();
     }
   }
 

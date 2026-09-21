@@ -1,6 +1,6 @@
 import { describe, expect, test, vi } from "vitest";
 
-import { applyQueuedMutationPolicyStep, validateStoreSetup } from "../../src/storage/migrations";
+import { Migration, type MigrationStore } from "../../src/storage/migrations";
 import { setupWorkspaceSchema } from "../../src/storage/workspace";
 import { NativeStore, type NativeBinding } from "../../src/storage/native";
 import { forged } from "../testkit/value";
@@ -41,6 +41,17 @@ function collectingQueuePolicy() {
   return vi.fn(async (_generation: number, request: string) => {
     return (JSON.parse(request) as { collectComplete: boolean }).collectComplete;
   });
+}
+
+/** A policy step reads no documents; the store is its binding alone. */
+function policyStore(binding: NativeStore): MigrationStore {
+  return {
+    binding,
+    doc: {
+      read: () => Promise.reject(new Error("policy reads no document")),
+      page: { read: () => Promise.reject(new Error("policy reads no page")) },
+    },
+  };
 }
 
 function queuedMutationBinding(
@@ -122,6 +133,7 @@ describe("candidate setup workspace", () => {
       ],
     };
     const store = {
+      binding: port({}),
       doc: {
         read: async () => undefined,
         page: {
@@ -133,8 +145,8 @@ describe("candidate setup workspace", () => {
       },
     };
 
-    await expect(validateStoreSetup(store, targetSchema)).rejects.toThrow(
-      'The target schema rejected docs row "docs:1": docs.status must be a string; received a number',
+    await expect(new Migration(store, targetSchema, 3).validate()).rejects.toThrow(
+      'Candidate migration generation 3 rejected docs row "docs:1": docs.status must be a string; received a number',
     );
   });
 
@@ -155,6 +167,12 @@ describe("candidate setup workspace", () => {
       ],
     };
     const store = {
+      binding: port({
+        migrationPrepare: async () => "{}",
+        migrationCutover: async () => undefined,
+        migrationRecordDispositionWrite: async () => undefined,
+        originPageRead: async () => JSON.stringify({ cursor: null, records: [] }),
+      }),
       doc: {
         read: async () => undefined,
         page: {
@@ -165,14 +183,8 @@ describe("candidate setup workspace", () => {
         },
       },
     };
-    const binding = port({
-      migrationPrepare: async () => "{}",
-      migrationCutover: async () => undefined,
-      migrationRecordDispositionWrite: async () => undefined,
-      originPageRead: async () => JSON.stringify({ cursor: null, records: [] }),
-    });
 
-    await expect(validateStoreSetup(store, targetSchema, binding, 7)).rejects.toThrow(
+    await expect(new Migration(store, targetSchema, 7).validate()).rejects.toThrow(
       'Candidate migration generation 7 rejected documents row "documents:abc": documents.body is required but absent',
     );
   });
@@ -189,12 +201,6 @@ describe("candidate setup workspace", () => {
           localFields: [{ field: "draft", validator: { type: "string" } as never }],
         },
       ],
-    };
-    const store = {
-      doc: {
-        read: async () => undefined,
-        page: { read: async () => ({ cursor: null, docs: [] }) },
-      },
     };
     const disposition = vi.fn(async () => undefined);
     const binding = port({
@@ -218,7 +224,15 @@ describe("candidate setup workspace", () => {
         }),
     });
 
-    await expect(validateStoreSetup(store, targetSchema, binding, 1)).resolves.toBeUndefined();
+    const store = {
+      binding,
+      doc: {
+        read: async () => undefined,
+        page: { read: async () => ({ cursor: null, docs: [] }) },
+      },
+    };
+
+    await expect(new Migration(store, targetSchema, 1).validate()).resolves.toBeUndefined();
     expect(disposition).toHaveBeenCalledWith(
       1,
       "anonymous",
@@ -278,7 +292,7 @@ describe("candidate setup workspace", () => {
       },
     ]);
 
-    await expect(applyQueuedMutationPolicyStep(binding, targetSchema, 9)).resolves.toEqual({
+    await expect(new Migration(policyStore(binding), targetSchema, 9).policy()).resolves.toEqual({
       done: true,
       records: 3,
     });
@@ -338,7 +352,7 @@ describe("candidate setup workspace", () => {
       },
     ]);
 
-    await expect(applyQueuedMutationPolicyStep(binding, targetSchema, 10)).resolves.toEqual({
+    await expect(new Migration(policyStore(binding), targetSchema, 10).policy()).resolves.toEqual({
       done: true,
       records: 1,
     });

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { openCandidate, type CandidateSurface } from "../../src/storage/candidate";
+import { Candidate, type CandidateSurface } from "../../src/storage/candidate";
 import type { StoreSetupCandidate } from "../../src/storage/migrations";
 import type { StorageBackend } from "../../src/storage/binding";
 import type { StoreSchema } from "../../src/storage/types";
@@ -94,13 +94,13 @@ describe("candidate startup", () => {
       events,
     );
 
-    const opened = await openCandidate(store, {
-      createRunner: ({ schema, mode, remote }) => {
-        events.push(`runner:${schema.hash}:${mode}:${String(remote)}`);
-        return { schema };
-      },
-      localReady: async () => {
-        events.push("ready");
+    const opened = await Candidate.open(store, {
+      runner: {
+        open: async ({ schema, mode, remote }) => {
+          events.push(`runner:${schema.hash}:${mode}:${String(remote)}`);
+          events.push("ready");
+          return { schema };
+        },
       },
       remote: true,
       runnerSchema: target,
@@ -136,13 +136,13 @@ describe("candidate startup", () => {
     const workspace = setupWorkspaceSchema(source, target);
     const store = storeWithCandidate(prepared({ resumed: true, setupComplete: false }), events);
 
-    const opened = await openCandidate(store, {
-      createRunner: ({ schema, mode, remote }) => {
-        events.push(`runner:${schema.hash}:${mode}:${String(remote)}`);
-        return { mode, remote };
-      },
-      localReady: async () => {
-        events.push("ready");
+    const opened = await Candidate.open(store, {
+      runner: {
+        open: async ({ schema, mode, remote }) => {
+          events.push(`runner:${schema.hash}:${mode}:${String(remote)}`);
+          events.push("ready");
+          return { mode, remote };
+        },
       },
       remote: true,
       runnerSchema: target,
@@ -184,9 +184,8 @@ describe("candidate startup", () => {
     const store = storeWithCandidate(prepared({ setupComplete: false }), events);
 
     await expect(
-      openCandidate(store, {
-        createRunner: () => ({}),
-        localReady: async () => undefined,
+      Candidate.open(store, {
+        runner: { open: async () => ({}) },
         remote: false,
         runnerSchema: target,
         setup: {
@@ -215,9 +214,8 @@ describe("candidate startup", () => {
     const store = storeWithCandidate(prepared({ setupComplete: false }), events);
 
     await expect(
-      openCandidate(store, {
-        createRunner: () => ({}),
-        localReady: async () => undefined,
+      Candidate.open(store, {
+        runner: { open: async () => ({}) },
         remote: false,
         runnerSchema: target,
         targetSchema: target,
@@ -231,12 +229,13 @@ describe("candidate startup", () => {
     const events: string[] = [];
     const store = storeWithCandidate(prepared({ setupComplete: false }), events);
 
-    await openCandidate(store, {
-      createRunner: ({ mode, remote }) => {
-        events.push(`runner:${mode}:${String(remote)}`);
-        return { mode };
+    await Candidate.open(store, {
+      runner: {
+        open: async ({ mode, remote }) => {
+          events.push(`runner:${mode}:${String(remote)}`);
+          return { mode };
+        },
       },
-      localReady: async () => undefined,
       remote: true,
       runnerSchema: target,
       setup: {
@@ -257,13 +256,13 @@ describe("candidate startup", () => {
     const events: string[] = [];
     const store = storeWithCandidate(prepared({ required: false }), events);
 
-    await openCandidate(store, {
-      createRunner: () => {
-        events.push("runner");
-        return {};
-      },
-      localReady: async () => {
-        events.push("ready");
+    await Candidate.open(store, {
+      runner: {
+        open: async () => {
+          events.push("runner");
+          events.push("ready");
+          return {};
+        },
       },
       remote: false,
       runnerSchema: target,
@@ -291,33 +290,25 @@ describe("candidate startup", () => {
       return { done: deleteCalls !== 1, records: deleteCalls === 1 ? 512 : 0 };
     };
 
-    const opened = await openCandidate(store, {
-      checkpoint: async (phase) => {
-        events.push(`checkpoint:${phase}`);
-      },
-      createRunner: () => ({}),
-      localReady: async () => undefined,
-      progress: () => {
-        events.push("progress");
+    const opened = await Candidate.open(store, {
+      runner: { open: async () => ({}) },
+      progress: (phase) => {
+        events.push(`progress:${phase}`);
       },
       remote: false,
       runnerSchema: target,
       targetSchema: target,
     });
 
-    expect(events.slice(0, 12)).toEqual([
+    expect(events.slice(0, 8)).toEqual([
       "prepare:target",
-      "progress",
-      "checkpoint:prepare",
+      "progress:prepare",
       "delete:7",
-      "progress",
-      "checkpoint:delete",
+      "progress:delete",
       "delete:7",
-      "progress",
-      "checkpoint:delete",
+      "progress:delete",
       "prepare:target",
-      "progress",
-      "checkpoint:prepare",
+      "progress:prepare",
     ]);
     expect(opened.report.candidateGeneration).toBe(8);
     expect(opened.report.deletedGenerations).toEqual([1]);

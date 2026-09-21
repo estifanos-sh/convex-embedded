@@ -323,7 +323,7 @@
   },
   "packages/embedded/tests/surface/artifact.ts": {
     "asNever": 1,
-    "as": 4
+    "as": 3
   },
   "packages/embedded/tests/surface/bench-tooling.ts": {
     "as": 1
@@ -543,11 +543,6 @@
   "packages/embedded/tests/unit/native.ts": {
     "nonNull": 1,
     "as": 4
-  },
-  "packages/embedded/tests/unit/opfs.ts": {
-    "nonNull": 1,
-    "asNever": 1,
-    "as": 1
   },
   "packages/embedded/tests/unit/pending.ts": {
     "asNever": 1,

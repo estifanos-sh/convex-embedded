@@ -231,7 +231,7 @@ function browserSurface(): unknown {
       { file: "packages/embedded/src/browser/protocol.ts", names: ["RuntimeIdentity"] },
       {
         file: "packages/embedded/src/browser/identity.ts",
-        names: ["setEmbeddedIdentity", "createRuntimeIdentity", "assertSameRuntimeIdentity"],
+        names: ["BundleIdentity", "assertSameRuntimeIdentity"],
       },
     ]),
   };
@@ -520,17 +520,19 @@ function napiSurface(file: string): string[] {
 
 function opfsImportSurface(): string[] {
   const source = sourceText("packages/embedded/src/browser/opfs.ts");
-  const start = source.indexOf("export function opfsImports(");
-  const end = source.indexOf("export function opfsStubImports(", start);
+  const start = source.indexOf(
+    "  imports(memory: { buffer: ArrayBufferLike }): Record<string, unknown> {",
+  );
+  const end = source.indexOf("  static stub(): Record<string, unknown> {", start);
   if (start < 0 || end < 0) throw new Error("OPFS import surface is missing");
   const imports = source.slice(start, end);
-  const methods = [...imports.matchAll(/^\s+(opfs_[A-Za-z0-9_]+)\(([^)]*)\):/gm)].map(
+  const methods = [...imports.matchAll(/^\s+(opfs_[A-Za-z0-9_]+): guarded\(\s*\(([^)]*)\)/gm)].map(
     (match) => `${match[1]}:${arity(match[2]!)}`,
   );
-  const properties = [...imports.matchAll(/^\s+(opfs_[A-Za-z0-9_]+):\s*[^,]+,$/gm)].map(
-    (match) => `${match[1]}:0`,
-  );
-  const stub = source.slice(end).match(/return \{([\s\S]*?)\n  \};/)?.[1] ?? "";
+  const properties = [
+    ...imports.matchAll(/^\s+(opfs_[A-Za-z0-9_]+):(?!\s*guarded\()\s*[^,]+,$/gm),
+  ].map((match) => `${match[1]}:0`);
+  const stub = source.slice(end).match(/return \{([\s\S]*?)\n\s*\};/)?.[1] ?? "";
   const stubKeys = [...stub.matchAll(/^\s+(opfs_[A-Za-z0-9_]+):/gm)].map((match) => match[1]!);
   const keys = [...methods, ...properties];
   if (

@@ -13,7 +13,7 @@ import { afterAll, describe, expect, test } from "bun:test";
 import { ConvexEmbeddedClient } from "../../src/bun";
 import { BunArtifact } from "../../src/bun/artifact";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { validateStorageArtifact } from "../../src/storage/artifact";
+import { StorageArtifact } from "../../src/storage/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 
 const modules = { messages: messageFunctions };
@@ -39,7 +39,7 @@ function databasePath(name: string): string {
 
 describe("Bun native artifact", () => {
   test("loads an addon speaking both compiled-in contracts", () => {
-    const native = new BunArtifact().open();
+    const native = new BunArtifact().open().module;
     expect(native.bindingContractId()).toBe(CURRENT_STORAGE_BINDING_CONTRACT_ID);
     expect(native.contractId()).toBe(CURRENT_WIRE_CONTRACT_ID);
     expect(typeof native.Store.open).toBe("function");
@@ -63,13 +63,13 @@ describe("Bun native artifact", () => {
 
   test("refuses a module that does not speak the storage binding contract", () => {
     expect(() =>
-      validateStorageArtifact(
+      StorageArtifact.decode(
         { Store: { open: () => undefined }, contractId: () => CURRENT_WIRE_CONTRACT_ID },
         "probe",
       ),
     ).toThrow("did not export bindingContractId");
     expect(() =>
-      validateStorageArtifact(
+      StorageArtifact.decode(
         {
           Store: { open: () => undefined },
           bindingContractId: () => "sha256:stale",
@@ -79,7 +79,7 @@ describe("Bun native artifact", () => {
       ),
     ).toThrow("binding contract mismatch");
     expect(() =>
-      validateStorageArtifact(
+      StorageArtifact.decode(
         {
           Store: { open: () => undefined },
           bindingContractId: () => CURRENT_STORAGE_BINDING_CONTRACT_ID,
@@ -89,7 +89,7 @@ describe("Bun native artifact", () => {
       ),
     ).toThrow("wire contract mismatch");
     expect(() =>
-      validateStorageArtifact(
+      StorageArtifact.decode(
         {
           bindingContractId: () => CURRENT_STORAGE_BINDING_CONTRACT_ID,
           contractId: () => CURRENT_WIRE_CONTRACT_ID,
@@ -102,7 +102,7 @@ describe("Bun native artifact", () => {
 
 describe("Bun threadsafe function crossings", () => {
   test("resolves and rejects promises posted from the storage thread", async () => {
-    const native = new BunArtifact().open();
+    const native = new BunArtifact().open().module;
     const store = (await native.Store.open(
       databasePath("tsfn"),
       "selector",

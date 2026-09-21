@@ -4,7 +4,7 @@ import { remoteTickTables } from "../runtime/rev";
 import type { StorageBackend, StoreBinding } from "./binding";
 import { ReadCache, type ReadCacheStats } from "./cache";
 import type { CandidateSurface } from "./candidate";
-import { applyQueuedMutationPolicyStep, validateStoreSetup } from "./migrations";
+import { Migration } from "./migrations";
 import type {
   CommitOptions,
   CommitResult,
@@ -166,9 +166,9 @@ export class Store<B extends StoreBinding = StoreBinding> implements StorageBack
     unbind: () => this.guarded(() => this.binding.migration.unbind()),
     complete: (generation) => this.guarded(() => this.binding.migration.complete(generation)),
     policy: (schema, generation) =>
-      this.guarded(() => applyQueuedMutationPolicyStep(this.binding, schema, generation)),
+      this.guarded(() => new Migration(this, schema, generation).policy()),
     validate: (schema, generation) =>
-      this.guarded(() => validateStoreSetup(this, schema, this.binding, generation)),
+      this.guarded(() => new Migration(this, schema, generation).validate()),
     delete: (generation) => this.guarded(() => this.binding.migration.delete(generation)),
     finalizePrepare: (schema, generation) =>
       this.guarded(() => this.binding.migration.finalize(schema, generation)),

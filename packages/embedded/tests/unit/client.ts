@@ -16,7 +16,7 @@ import type { MergeFieldAddress } from "../../src/runtime/field";
 import type { RuntimeIdentity } from "../../src/browser/protocol";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import type { Runner } from "../../src/runtime/runner";
-import { setEmbeddedIdentity } from "../../src/browser/identity";
+import { BundleIdentity } from "../../src/browser/identity";
 import { defineLocal, stampLocal } from "../../src/local/internal";
 import { locks as pageLocks } from "../testkit/browser/locks";
 import { at, forged, text } from "../testkit/value";
@@ -466,8 +466,8 @@ describe("browser storage ownership", () => {
 });
 
 describe("browser runtime startup", () => {
-  test("constructing a client touches no origin storage until open allocates the id", async () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+  test("constructing a client or refusing a mismatched setup touches no origin storage", async () => {
+    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const local = defineLocal(defineEmbeddedSchema({}));
     const stale = local.internalAction({
       args: {},
@@ -493,7 +493,7 @@ describe("browser runtime startup", () => {
     try {
       expect(touches).toEqual([]);
       await expect(client.open(stale)).rejects.toThrow("loaded browser module graph");
-      expect(touches).toContain("set convex-embedded.storageId=origin");
+      expect(touches).toEqual([]);
     } finally {
       await client.close();
       if (storageDescriptor) Object.defineProperty(globalThis, "localStorage", storageDescriptor);
@@ -502,7 +502,7 @@ describe("browser runtime startup", () => {
   });
 
   test("rejects a setup from another graph before creating a worker", async () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const local = defineLocal(defineEmbeddedSchema({}));
     const stale = local.internalAction({
       args: {},
@@ -532,7 +532,7 @@ describe("browser runtime startup", () => {
   });
 
   test("rejects an unknown same-graph setup reference before creating a worker", async () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const local = defineLocal(defineEmbeddedSchema({}));
     const missing = local.internalAction({
       args: {},
@@ -564,7 +564,7 @@ describe("browser runtime startup", () => {
   });
 
   test("preserves a worker startup failure when page ownership is still pending", async () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const workers: WorkerStub[] = [];
     class WorkerStub {
       private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
@@ -620,7 +620,7 @@ describe("browser runtime startup", () => {
   });
 
   test("starts a new worker after initialization fails", async () => {
-    setEmbeddedIdentity({ moduleGraphHash: "modules", schemaHash: "schema" });
+    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const workers: WorkerStub[] = [];
     class WorkerStub {
       private readonly listeners = new Set<(event: unknown) => void>();

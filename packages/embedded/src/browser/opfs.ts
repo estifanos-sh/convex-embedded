@@ -1,24 +1,23 @@
 import { record } from "../lib/record";
 import { getTimerTime } from "../lib/time";
 
-type SyncAccessHandle = {
+interface SyncAccessHandle {
   close(): void;
   flush(): void;
   getSize(): number;
   read(buffer: Uint8Array, options: { at: number }): number;
   truncate(size: number): void;
   write(buffer: Uint8Array, options: { at: number }): number;
-};
+}
 
-type DirectoryHandle = {
-  getFileHandle(
-    path: string,
-    options: { create: boolean },
-  ): Promise<{
-    createSyncAccessHandle(options?: { mode: "readwrite" }): Promise<SyncAccessHandle>;
-  }>;
+interface FileHandle {
+  createSyncAccessHandle(options?: { mode: "readwrite" }): Promise<SyncAccessHandle>;
+}
+
+export interface DirectoryHandle {
+  getFileHandle(path: string, options: { create: boolean }): Promise<FileHandle>;
   removeEntry?(path: string): Promise<void>;
-};
+}
 
 declare const navigator:
   | undefined
@@ -26,7 +25,6 @@ declare const navigator:
       storage?: {
         getDirectory?: () => Promise<DirectoryHandle>;
         persist?: () => Promise<boolean>;
-        persisted?: () => Promise<boolean>;
       };
     };
 
@@ -35,24 +33,116 @@ declare const self: unknown;
 
 const ACCESS_HANDLE_RETRY_BASE_MS = 10;
 const ACCESS_HANDLE_RETRY_MAX_MS = 250;
-export const OPFS_ACCESS_HANDLE_RETRY_BUDGET_MS = 5_000;
+const ACCESS_HANDLE_RETRY_BUDGET_MS = 5_000;
+const DATABASE_SUFFIXES = ["", "-wal", "-shm"] as const;
 
-type OpfsDebug = (phase: string, detail?: unknown) => void;
-type OpfsRoot = () => Promise<DirectoryHandle>;
+export type OpfsDebug = (phase: string, detail?: unknown) => void;
+export type OpfsRoot = () => Promise<DirectoryHandle>;
 
-export class OpfsDirectory {
-  private nextHandle = 0;
-  private readonly byHandle = new Map<number, SyncAccessHandle>();
-  private readonly byPath = new Map<string, { handle: number; sync: SyncAccessHandle }>();
-  private accessHandleDeadline: number | undefined;
+const RETRYABLE_ACCESS_HANDLE: ReadonlySet<string | undefined> = new Set([
+  "NoModificationAllowedError",
+  "UnknownError",
+]);
+
+/**
+ * The origin-private file system as this package reaches it. The page asks it to persist and to
+ * delete a database's files; the worker opens the same root as `directory`, the one place sync
+ * access handles live.
+ */
+export class Opfs {
+  readonly directory: OpfsDirectory;
 
   constructor(
     private readonly debug?: OpfsDebug,
-    private readonly root: OpfsRoot = opfsRoot,
+    private readonly root: OpfsRoot = navigatorRoot,
+  ) {
+    this.directory = new OpfsDirectory(root, debug);
+  }
+
+  /** Asks the browser to keep this origin's storage; the answer gates nothing. */
+  persist(): void {
+    if (typeof navigator === "undefined" || typeof navigator.storage?.persist !== "function")
+      return;
+    void navigator.storage
+      .persist()
+      .then((granted) => this.debug?.("worker:opfs:persist", { granted }))
+      .catch(() => undefined);
+  }
+
+  /** Removes a database's files without opening them, so a page can reset what a worker owns. */
+  async delete(path: string): Promise<void> {
+    const directory = await this.root();
+    const removeEntry = directory.removeEntry;
+    if (removeEntry === undefined) {
+      throw new Error("ConvexEmbeddedClient browser storage requires OPFS removeEntry support.");
+    }
+    await Promise.all(
+      DATABASE_SUFFIXES.map(async (suffix) => {
+        try {
+          await removeEntry.call(directory, `${path}${suffix}`);
+        } catch (error) {
+          if (errorName(error) !== "NotFoundError") throw error;
+        }
+      }),
+    );
+  }
+
+  close(): void {
+    this.directory.close();
+  }
+}
+
+/** One file held open through an exclusive sync access handle. */
+export class OpfsFile {
+  constructor(
+    readonly handle: number,
+    private readonly sync: SyncAccessHandle,
   ) {}
 
-  async registerFile(path: string): Promise<void> {
-    if (this.byPath.has(path)) return;
+  get size(): number {
+    return this.sync.getSize();
+  }
+
+  read(buffer: Uint8Array, at: number): number {
+    return this.sync.read(buffer, { at: Number(at) });
+  }
+
+  write(buffer: Uint8Array, at: number): number {
+    return this.sync.write(buffer, { at: Number(at) });
+  }
+
+  flush(): void {
+    this.sync.flush();
+  }
+
+  truncate(size: number): void {
+    this.sync.truncate(size);
+  }
+
+  close(): void {
+    this.sync.close();
+  }
+}
+
+/**
+ * The root directory as the worker holds it: every opened file keeps its exclusive sync access
+ * handle here under the numeric handle the WASM imports address it by. Acquisition retries within
+ * one budget per directory, because a predecessor worker releases its handles asynchronously.
+ */
+export class OpfsDirectory {
+  private nextHandle = 0;
+  private readonly byHandle = new Map<number, OpfsFile>();
+  private readonly byPath = new Map<string, OpfsFile>();
+  private deadline: number | undefined;
+
+  constructor(
+    private readonly root: OpfsRoot = navigatorRoot,
+    private readonly debug?: OpfsDebug,
+  ) {}
+
+  async open(path: string): Promise<OpfsFile> {
+    const opened = this.byPath.get(path);
+    if (opened !== undefined) return opened;
     const root = await this.root();
     const file = await root.getFileHandle(path, { create: true });
     if (typeof file.createSyncAccessHandle !== "function") {
@@ -60,92 +150,154 @@ export class OpfsDirectory {
         "ConvexEmbeddedClient browser storage requires OPFS createSyncAccessHandle support.",
       );
     }
-    this.accessHandleDeadline ??= now() + OPFS_ACCESS_HANDLE_RETRY_BUDGET_MS;
-    const sync = await createSyncAccessHandleWithRetry(file, this.accessHandleDeadline, this.debug);
+    this.deadline ??= now() + ACCESS_HANDLE_RETRY_BUDGET_MS;
+    const sync = await this.acquire(file, this.deadline);
     this.nextHandle += 1;
-    this.byPath.set(path, { handle: this.nextHandle, sync });
-    this.byHandle.set(this.nextHandle, sync);
+    const held = new OpfsFile(this.nextHandle, sync);
+    this.byPath.set(path, held);
+    this.byHandle.set(held.handle, held);
+    return held;
   }
 
-  closeFile(handle: number): number {
-    const sync = this.byHandle.get(handle);
-    this.debug?.("worker:opfs:close-file", { handle, registered: sync !== undefined });
-    if (!sync) return 0;
-    this.byHandle.delete(handle);
-    for (const [path, file] of this.byPath) {
-      if (file.handle === handle) {
-        this.byPath.delete(path);
-        break;
-      }
+  /** Opens a database with its write-ahead log and shared memory, or holds none of them. */
+  async database(path: string): Promise<void> {
+    try {
+      for (const suffix of DATABASE_SUFFIXES) await this.open(`${path}${suffix}`);
+    } catch (error) {
+      this.close();
+      throw error;
     }
-    sync.close();
-    return 0;
   }
 
-  removeFile(path: string): number {
-    const file = this.byPath.get(path);
-    this.debug?.("worker:opfs:remove-file", { path, registered: file !== undefined });
-    if (file) {
-      file.sync.truncate(0);
-      file.sync.flush();
-    }
-    return 0;
+  file(path: string): OpfsFile | undefined {
+    return this.byPath.get(path);
   }
 
-  closeAll(): void {
+  close(): void {
     for (const file of this.byPath.values()) {
       try {
-        file.sync.close();
+        file.close();
       } catch {}
     }
     this.byPath.clear();
     this.byHandle.clear();
-    this.accessHandleDeadline = undefined;
+    this.deadline = undefined;
   }
 
-  getFileHandle(path: string): number | null {
-    return this.byPath.get(path)?.handle ?? null;
+  /** The `env` imports the WASM store reaches this directory through; a failed call answers -1. */
+  imports(memory: { buffer: ArrayBufferLike }): Record<string, unknown> {
+    const path = (ptr: number, len: number) => getString(memory, ptr, len);
+    const bytes = (ptr: number, len: number) => getBytes(memory, ptr, len);
+    return {
+      opfs_is_dedicated_worker: dedicatedWorker,
+      opfs_get_file: guarded(
+        (ptr: number, len: number) => this.file(path(ptr, len))?.handle ?? -404,
+      ),
+      opfs_close_file: guarded((handle: number) => this.release(handle)),
+      opfs_read: guarded((handle: number, ptr: number, len: number, offset: number) =>
+        this.held(handle).read(bytes(ptr, len), offset),
+      ),
+      opfs_write: guarded((handle: number, ptr: number, len: number, offset: number) =>
+        this.held(handle).write(bytes(ptr, len), offset),
+      ),
+      opfs_sync: guarded((handle: number) => {
+        this.held(handle).flush();
+        return 0;
+      }),
+      opfs_truncate: guarded((handle: number, len: number) => {
+        this.debug?.("worker:opfs:truncate", { handle, size: len });
+        this.held(handle).truncate(len);
+        return 0;
+      }),
+      opfs_remove_file: guarded((ptr: number, len: number) => this.remove(path(ptr, len))),
+      opfs_size: guarded((handle: number) => this.held(handle).size),
+    };
   }
 
-  read(handle: number, buffer: Uint8Array, offset: number): number {
-    return this.file(handle).read(buffer, { at: Number(offset) });
+  /** The same imports for a thread that owns no files: every call answers failure. */
+  static stub(): Record<string, unknown> {
+    return {
+      opfs_is_dedicated_worker: () => false,
+      opfs_get_file: () => -1,
+      opfs_close_file: () => -1,
+      opfs_read: () => -1,
+      opfs_write: () => -1,
+      opfs_sync: () => -1,
+      opfs_truncate: () => -1,
+      opfs_remove_file: () => -1,
+      opfs_size: () => -1,
+    };
   }
 
-  write(handle: number, buffer: Uint8Array, offset: number): number {
-    return this.file(handle).write(buffer, { at: Number(offset) });
-  }
-
-  sync(handle: number): number {
-    this.file(handle).flush();
-    return 0;
-  }
-
-  truncate(handle: number, size: number): number {
-    this.debug?.("worker:opfs:truncate", { handle, size });
-    this.file(handle).truncate(size);
-    return 0;
-  }
-
-  size(handle: number): number {
-    return this.file(handle).getSize();
-  }
-
-  private file(handle: number): SyncAccessHandle {
+  private release(handle: number): number {
     const file = this.byHandle.get(handle);
-    if (!file) throw new Error(`unknown OPFS file handle: ${handle}`);
+    this.debug?.("worker:opfs:close-file", { handle, registered: file !== undefined });
+    if (file === undefined) return 0;
+    this.byHandle.delete(handle);
+    for (const [path, held] of this.byPath) {
+      if (held === file) {
+        this.byPath.delete(path);
+        break;
+      }
+    }
+    file.close();
+    return 0;
+  }
+
+  private remove(path: string): number {
+    const file = this.byPath.get(path);
+    this.debug?.("worker:opfs:remove-file", { path, registered: file !== undefined });
+    if (file !== undefined) {
+      file.truncate(0);
+      file.flush();
+    }
+    return 0;
+  }
+
+  private held(handle: number): OpfsFile {
+    const file = this.byHandle.get(handle);
+    if (file === undefined) throw new Error(`unknown OPFS file handle: ${handle}`);
     return file;
   }
+
+  private async acquire(file: FileHandle, deadline: number): Promise<SyncAccessHandle> {
+    const startedAt = now();
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        const sync = await exclusive(file);
+        if (attempt > 0) {
+          this.debug?.("worker:opfs:acquire:reclaimed", { attempt, waitedMs: now() - startedAt });
+        }
+        return sync;
+      } catch (error) {
+        if (!RETRYABLE_ACCESS_HANDLE.has(errorName(error))) throw error;
+        const waitedMs = now() - startedAt;
+        if (now() >= deadline) {
+          throw Object.assign(
+            new Error(
+              "ConvexEmbeddedClient browser storage could not acquire OPFS. Close or reload other contexts using this embedded database, then try again.",
+            ),
+            { cause: error },
+          );
+        }
+        const delay = Math.min(
+          Math.max(0, deadline - now()),
+          ACCESS_HANDLE_RETRY_MAX_MS,
+          ACCESS_HANDLE_RETRY_BASE_MS * 2 ** attempt,
+        );
+        this.debug?.("worker:opfs:acquire:retry", {
+          attempt,
+          delayMs: delay,
+          error: errorName(error),
+          waitedMs,
+        });
+        await sleep(delay);
+      }
+    }
+  }
 }
 
-export function requestStoragePersistence(debug?: OpfsDebug): void {
-  if (typeof navigator === "undefined" || typeof navigator.storage?.persist !== "function") return;
-  void navigator.storage
-    .persist()
-    .then((granted) => debug?.("worker:opfs:persist", { granted }))
-    .catch(() => undefined);
-}
-
-async function opfsRoot(): Promise<DirectoryHandle> {
+async function navigatorRoot(): Promise<DirectoryHandle> {
   if (typeof navigator === "undefined" || typeof navigator.storage?.getDirectory !== "function") {
     throw new Error(
       "ConvexEmbeddedClient browser storage requires navigator.storage.getDirectory.",
@@ -164,51 +316,8 @@ async function opfsRoot(): Promise<DirectoryHandle> {
   }
 }
 
-async function createSyncAccessHandleWithRetry(
-  file: {
-    createSyncAccessHandle(options?: { mode: "readwrite" }): Promise<SyncAccessHandle>;
-  },
-  deadline: number,
-  debug?: OpfsDebug,
-): Promise<SyncAccessHandle> {
-  const startedAt = now();
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      const sync = await openExclusiveSyncAccessHandle(file);
-      if (attempt > 0) {
-        debug?.("worker:opfs:acquire:reclaimed", { attempt, waitedMs: now() - startedAt });
-      }
-      return sync;
-    } catch (error) {
-      if (!RETRYABLE_ACCESS_HANDLE.has(errorName(error))) throw error;
-      const waitedMs = now() - startedAt;
-      if (now() >= deadline) {
-        throw Object.assign(
-          new Error(
-            "ConvexEmbeddedClient browser storage could not acquire OPFS. Close or reload other contexts using this embedded database, then try again.",
-          ),
-          { cause: error },
-        );
-      }
-      const delay = Math.min(
-        Math.max(0, deadline - now()),
-        ACCESS_HANDLE_RETRY_MAX_MS,
-        ACCESS_HANDLE_RETRY_BASE_MS * 2 ** attempt,
-      );
-      debug?.("worker:opfs:acquire:retry", {
-        attempt,
-        delayMs: delay,
-        error: errorName(error),
-        waitedMs,
-      });
-      await sleep(delay);
-    }
-  }
-}
-
-async function openExclusiveSyncAccessHandle(file: {
-  createSyncAccessHandle(options?: { mode: "readwrite" }): Promise<SyncAccessHandle>;
-}): Promise<SyncAccessHandle> {
+/** A readwrite handle where the browser offers the mode, else the browser's default. */
+async function exclusive(file: FileHandle): Promise<SyncAccessHandle> {
   try {
     return await file.createSyncAccessHandle({ mode: "readwrite" });
   } catch (error) {
@@ -217,14 +326,19 @@ async function openExclusiveSyncAccessHandle(file: {
   }
 }
 
+function guarded<A extends number[]>(call: (...args: A) => number): (...args: A) => number {
+  return (...args) => {
+    try {
+      return call(...args);
+    } catch {
+      return -1;
+    }
+  };
+}
+
 function now(): number {
   return getTimerTime();
 }
-
-const RETRYABLE_ACCESS_HANDLE: ReadonlySet<string | undefined> = new Set([
-  "NoModificationAllowedError",
-  "UnknownError",
-]);
 
 function errorName(error: unknown): string | undefined {
   const name = record(error)?.name;
@@ -233,126 +347,6 @@ function errorName(error: unknown): string | undefined {
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-export async function registerTursoFiles(opfs: OpfsDirectory, path: string): Promise<void> {
-  try {
-    await opfs.registerFile(path);
-    await opfs.registerFile(`${path}-wal`);
-    await opfs.registerFile(`${path}-shm`);
-  } catch (error) {
-    opfs.closeAll();
-    throw error;
-  }
-}
-
-/** @internal */
-export async function resetTursoFiles(opfs: OpfsDirectory, path: string): Promise<void> {
-  opfs.closeAll();
-  await registerTursoFiles(opfs, path);
-  for (const suffix of ["", "-wal", "-shm"]) {
-    opfs.removeFile(`${path}${suffix}`);
-  }
-}
-
-/** @internal */
-export async function resetBrowserTursoFiles(
-  path: string,
-  root: OpfsRoot = opfsRoot,
-): Promise<void> {
-  const directory = await root();
-  const removeEntry = directory.removeEntry;
-  if (removeEntry === undefined) {
-    throw new Error("ConvexEmbeddedClient browser storage requires OPFS removeEntry support.");
-  }
-  await Promise.all(
-    ["", "-wal", "-shm"].map(async (suffix) => {
-      try {
-        await removeEntry.call(directory, `${path}${suffix}`);
-      } catch (error) {
-        if (errorName(error) !== "NotFoundError") throw error;
-      }
-    }),
-  );
-}
-
-export function opfsImports(
-  opfs: OpfsDirectory,
-  memory: { buffer: ArrayBufferLike },
-): Record<string, unknown> {
-  return {
-    opfs_is_dedicated_worker: dedicatedWorker,
-    opfs_get_file(ptr: number, len: number): number {
-      try {
-        return opfs.getFileHandle(getString(memory, ptr, len)) ?? -404;
-      } catch {
-        return -1;
-      }
-    },
-    opfs_close_file(handle: number): number {
-      try {
-        return opfs.closeFile(handle);
-      } catch {
-        return -1;
-      }
-    },
-    opfs_read(handle: number, ptr: number, len: number, offset: number): number {
-      try {
-        return opfs.read(handle, getBytes(memory, ptr, len), offset);
-      } catch {
-        return -1;
-      }
-    },
-    opfs_write(handle: number, ptr: number, len: number, offset: number): number {
-      try {
-        return opfs.write(handle, getBytes(memory, ptr, len), offset);
-      } catch {
-        return -1;
-      }
-    },
-    opfs_sync(handle: number): number {
-      try {
-        return opfs.sync(handle);
-      } catch {
-        return -1;
-      }
-    },
-    opfs_truncate(handle: number, len: number): number {
-      try {
-        return opfs.truncate(handle, len);
-      } catch {
-        return -1;
-      }
-    },
-    opfs_remove_file(ptr: number, len: number): number {
-      try {
-        return opfs.removeFile(getString(memory, ptr, len));
-      } catch {
-        return -1;
-      }
-    },
-    opfs_size(handle: number): number {
-      try {
-        return opfs.size(handle);
-      } catch {
-        return -1;
-      }
-    },
-  };
-}
-
-export function opfsStubImports(): Record<string, unknown> {
-  return {
-    opfs_is_dedicated_worker: () => false,
-    opfs_get_file: () => -1,
-    opfs_close_file: () => -1,
-    opfs_read: () => -1,
-    opfs_write: () => -1,
-    opfs_sync: () => -1,
-    opfs_truncate: () => -1,
-    opfs_remove_file: () => -1,
-    opfs_size: () => -1,
-  };
 }
 
 function getBytes(memory: { buffer: ArrayBufferLike }, ptr: number, len: number): Uint8Array {

@@ -58,15 +58,15 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
   let dead = false;
   const readyGate = deferred();
   const host: RecoveryHost = {
-    emitDegraded: () => {
+    degrade: () => {
       degraded = true;
     },
-    emitRemoteError: () => undefined,
-    deadInstance: () => {
+    reconnect: () => undefined,
+    abandon: () => {
       dead = true;
       readyGate.resolve();
     },
-    walWrite: () => state.store.wal.write(),
+    checkpoint: () => state.store.wal.write(),
   };
   // Short deadlines keep the harness fast; checkpoint pacing is pushed out of the way.
   const recovery = new StoreRecovery(host, {
@@ -84,7 +84,7 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
 
     recovery.arm("pull");
     const liveness = setInterval(() => recovery.transportActive(), 100);
-    state.pthreads?.terminateAll();
+    state.pthreads?.close();
 
     try {
       await withTimeout(readyGate.promise, 15_000, "store-instance terminal detection");
@@ -114,10 +114,10 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
       rowsBefore,
     };
   } finally {
-    recovery.dispose();
+    recovery.close();
     await state.store.close().catch(() => undefined);
-    state.pthreads?.terminateAll();
-    state.opfs.closeAll();
+    state.pthreads?.close();
+    state.opfs.close();
   }
 }
 

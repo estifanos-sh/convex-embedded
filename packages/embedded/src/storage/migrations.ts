@@ -4,11 +4,16 @@ import type { ValidatorJSON } from "convex/values";
 import { validateJson } from "../runtime/validate";
 import { errorMessage } from "../lib/error";
 import type { StoreBinding } from "./binding";
+import type { CandidateStep } from "./candidate";
 import type { DocSurface, StoreSchema, StoredDoc, TableDef } from "./types";
 
-type SetupReader = { readonly doc: Pick<DocSurface, "page" | "read"> };
-
 type MigrationPort = Pick<StoreBinding, "migration" | "origin">;
+
+/** The store a migration checks: its bound documents and the binding it pages origins from. */
+export interface MigrationStore {
+  readonly doc: Pick<DocSurface, "page" | "read">;
+  readonly binding: MigrationPort;
+}
 
 export interface StoreSetupCandidate {
   readonly activeGeneration: number;
@@ -21,29 +26,146 @@ export interface StoreSetupCandidate {
   readonly deletedGenerations: readonly number[];
 }
 
-export async function validateStoreSetup(
-  store: SetupReader,
-  schema: StoreSchema,
-  binding?: MigrationPort,
-  generation?: number,
-): Promise<void> {
-  for (const table of schema.tables) {
-    let cursor: string | undefined;
-    do {
-      const page = await store.doc.page.read({
-        cursor,
-        order: "asc",
-        pageSize: 512,
-        table: table.name,
-      });
-      for (const doc of page.docs) {
-        validateTargetDoc(table, doc, page.deviceFields?.[doc._id], generation);
-      }
-      cursor = page.cursor ?? undefined;
-    } while (cursor !== undefined);
+/**
+ * One candidate generation's checks against its target schema: every hydrated row and queued
+ * local-field origin must satisfy the target before cutover, and queued mutations the target
+ * cannot accept are cut at the first incompatible one per identity.
+ */
+export class Migration {
+  constructor(
+    private readonly store: MigrationStore,
+    private readonly schema: StoreSchema,
+    private readonly generation: number,
+  ) {}
+
+  async validate(): Promise<void> {
+    for (const table of this.schema.tables) {
+      let cursor: string | undefined;
+      do {
+        const page = await this.store.doc.page.read({
+          cursor,
+          order: "asc",
+          pageSize: 512,
+          table: table.name,
+        });
+        for (const doc of page.docs) {
+          checkTargetDoc(table, doc, page.deviceFields?.[doc._id], this.generation);
+        }
+        cursor = page.cursor ?? undefined;
+      } while (cursor !== undefined);
+    }
+    await this.checkOrigins();
   }
-  if (binding !== undefined && generation !== undefined) {
-    await validateOriginatedLocalFields(store, schema, binding, generation);
+
+  /** One bounded policy step; `done` once every queued mutation has been classified. */
+  async policy(): Promise<CandidateStep> {
+    const { binding } = this.store;
+    const tables = new Map(this.schema.tables.map((table) => [table.name, table]));
+    const state = record(JSON.parse(await binding.migration.policy.read(this.generation)));
+    if (state === undefined) throw new Error("storage queue policy state is not an object");
+    if (state.done === true) return { done: true, records: 0 };
+    if (state.state === "collecting") {
+      const thresholds = new Map<string, number>();
+      const cursor = record(state.cursor);
+      const page = originPage(
+        await binding.origin.page.read(
+          this.generation,
+          cursor === undefined ? undefined : JSON.stringify(cursor),
+          256,
+        ),
+      );
+      for (const entry of page.records) {
+        if (
+          entry.kind !== PUSH_ENVELOPE_ORIGIN ||
+          (entry.flags & ORIGIN_QUARANTINED_OR_DISCARDED) !== 0
+        ) {
+          continue;
+        }
+        const envelope = record(JSON.parse(decodeBase64Text(entry.payload))) ?? {};
+        const commitSeq = envelope.commitSeq;
+        if (typeof commitSeq !== "number" || !Number.isSafeInteger(commitSeq)) {
+          throw new Error("Queued mutation has no valid durable commit sequence.");
+        }
+        if (!compatible(envelope, tables)) {
+          const previous = thresholds.get(entry.identityKey);
+          thresholds.set(
+            entry.identityKey,
+            previous === undefined ? commitSeq : Math.min(previous, commitSeq),
+          );
+        }
+      }
+      const done = await binding.migration.policy.write(
+        this.generation,
+        JSON.stringify({
+          collectComplete: page.cursor === undefined || page.cursor === null,
+          cursor: page.cursor,
+          thresholds: [...thresholds].map(([identityKey, commitSeq]) => ({
+            commitSeq,
+            identityKey,
+          })),
+        }),
+      );
+      return { done, records: page.records.length };
+    }
+    const done = await binding.migration.policy.write(
+      this.generation,
+      JSON.stringify({ collectComplete: true, cursor: null, thresholds: [] }),
+    );
+    return { done, records: 0 };
+  }
+
+  private async checkOrigins(): Promise<void> {
+    const { binding } = this.store;
+    const tables = new Map(this.schema.tables.map((table) => [table.name, table]));
+    let cursor: OriginPageJson["cursor"];
+    do {
+      const page = originPage(
+        await binding.origin.page.read(
+          this.generation,
+          cursor === undefined || cursor === null ? undefined : JSON.stringify(cursor),
+          512,
+        ),
+      );
+      for (const entry of page.records) {
+        if (
+          entry.kind !== LOCAL_FIELD_ORIGIN ||
+          (entry.flags & ORIGIN_QUARANTINED_OR_DISCARDED) !== 0
+        ) {
+          continue;
+        }
+        const origin = localFieldOrigin(entry.payload);
+        const table = tables.get(origin.table);
+        const field = table?.localFields?.find((candidate) => candidate.field === origin.field);
+        const reason = `target contract does not accept ${origin.table}.${origin.field}`;
+        if (table?.placement !== "replicated" || field === undefined) {
+          await this.quarantine(entry, reason);
+          continue;
+        }
+
+        const doc = await this.store.doc.read(origin.table, origin.id);
+        if (doc !== undefined || field.validator === undefined) {
+          continue;
+        }
+        try {
+          validateJson(origin.value, field.validator, `${origin.table}.${origin.field}`);
+        } catch (error) {
+          await this.quarantine(entry, `${reason} without a base document: ${errorMessage(error)}`);
+        }
+      }
+      cursor = page.cursor;
+    } while (cursor !== undefined && cursor !== null);
+  }
+
+  private async quarantine(origin: OriginRecordJson, reason: string): Promise<void> {
+    await this.store.binding.migration.disposition.write(
+      this.generation,
+      origin.identityKey,
+      origin.kind,
+      decodeBase64(origin.recordKey),
+      "__embedded_target_contract__",
+      reason,
+      false,
+    );
   }
 }
 
@@ -119,65 +241,6 @@ function localFieldOrigin(payload: string): {
   };
 }
 
-export async function applyQueuedMutationPolicyStep(
-  binding: MigrationPort,
-  schema: StoreSchema,
-  generation: number,
-): Promise<{ done: boolean; records: number }> {
-  const tables = new Map(schema.tables.map((table) => [table.name, table]));
-  const state = record(JSON.parse(await binding.migration.policy.read(generation)));
-  if (state === undefined) throw new Error("storage queue policy state is not an object");
-  if (state.done === true) return { done: true, records: 0 };
-  if (state.state === "collecting") {
-    const thresholds = new Map<string, number>();
-    const cursor = record(state.cursor);
-    const page = originPage(
-      await binding.origin.page.read(
-        generation,
-        cursor === undefined ? undefined : JSON.stringify(cursor),
-        256,
-      ),
-    );
-    for (const entry of page.records) {
-      if (
-        entry.kind !== PUSH_ENVELOPE_ORIGIN ||
-        (entry.flags & ORIGIN_QUARANTINED_OR_DISCARDED) !== 0
-      ) {
-        continue;
-      }
-      const envelope = record(JSON.parse(decodeBase64Text(entry.payload))) ?? {};
-      const commitSeq = envelope.commitSeq;
-      if (typeof commitSeq !== "number" || !Number.isSafeInteger(commitSeq)) {
-        throw new Error("Queued mutation has no valid durable commit sequence.");
-      }
-      if (!compatible(envelope, tables)) {
-        const previous = thresholds.get(entry.identityKey);
-        thresholds.set(
-          entry.identityKey,
-          previous === undefined ? commitSeq : Math.min(previous, commitSeq),
-        );
-      }
-    }
-    const done = await binding.migration.policy.write(
-      generation,
-      JSON.stringify({
-        collectComplete: page.cursor === undefined || page.cursor === null,
-        cursor: page.cursor,
-        thresholds: [...thresholds].map(([identityKey, commitSeq]) => ({
-          commitSeq,
-          identityKey,
-        })),
-      }),
-    );
-    return { done, records: page.records.length };
-  }
-  const done = await binding.migration.policy.write(
-    generation,
-    JSON.stringify({ collectComplete: true, cursor: null, thresholds: [] }),
-  );
-  return { done, records: 0 };
-}
-
 function compatible(
   envelope: Record<string, unknown>,
   tables: ReadonlyMap<string, TableDef>,
@@ -250,74 +313,6 @@ function arrayObjects(value: unknown): Array<Record<string, unknown>> {
   return value.map((entry) => record(entry) ?? {});
 }
 
-async function validateOriginatedLocalFields(
-  store: SetupReader,
-  schema: StoreSchema,
-  binding: MigrationPort,
-  generation: number,
-): Promise<void> {
-  const tables = new Map(schema.tables.map((table) => [table.name, table]));
-  let cursor: OriginPageJson["cursor"];
-  do {
-    const page = originPage(
-      await binding.origin.page.read(
-        generation,
-        cursor === undefined || cursor === null ? undefined : JSON.stringify(cursor),
-        512,
-      ),
-    );
-    for (const entry of page.records) {
-      if (
-        entry.kind !== LOCAL_FIELD_ORIGIN ||
-        (entry.flags & ORIGIN_QUARANTINED_OR_DISCARDED) !== 0
-      ) {
-        continue;
-      }
-      const origin = localFieldOrigin(entry.payload);
-      const table = tables.get(origin.table);
-      const field = table?.localFields?.find((candidate) => candidate.field === origin.field);
-      const reason = `target contract does not accept ${origin.table}.${origin.field}`;
-      if (table?.placement !== "replicated" || field === undefined) {
-        await quarantineOrigin(binding, generation, entry, reason);
-        continue;
-      }
-
-      const doc = await store.doc.read(origin.table, origin.id);
-      if (doc !== undefined || field.validator === undefined) {
-        continue;
-      }
-      try {
-        validateJson(origin.value, field.validator, `${origin.table}.${origin.field}`);
-      } catch (error) {
-        await quarantineOrigin(
-          binding,
-          generation,
-          entry,
-          `${reason} without a base document: ${errorMessage(error)}`,
-        );
-      }
-    }
-    cursor = page.cursor;
-  } while (cursor !== undefined && cursor !== null);
-}
-
-async function quarantineOrigin(
-  binding: MigrationPort,
-  generation: number,
-  origin: OriginRecordJson,
-  reason: string,
-): Promise<void> {
-  await binding.migration.disposition.write(
-    generation,
-    origin.identityKey,
-    origin.kind,
-    decodeBase64(origin.recordKey),
-    "__embedded_target_contract__",
-    reason,
-    false,
-  );
-}
-
 function decodeBase64Text(value: string): string {
   return new TextDecoder().decode(decodeBase64(value));
 }
@@ -327,11 +322,11 @@ function decodeBase64(value: string): Uint8Array {
   return Uint8Array.from(binary, (character) => character.charCodeAt(0));
 }
 
-function validateTargetDoc(
+function checkTargetDoc(
   table: TableDef,
   doc: StoredDoc,
   localFields: Record<string, unknown> | undefined,
-  generation?: number,
+  generation: number,
 ): void {
   if (table.document !== undefined) {
     const data: Record<string, unknown> = { ...doc };
@@ -367,14 +362,12 @@ function validateTargetDoc(
 function targetDocError(
   table: TableDef,
   id: string,
-  generation: bigint | number | undefined,
+  generation: number,
   detail: string,
   cause?: unknown,
 ): Error {
-  const scope =
-    generation === undefined ? "The target schema" : `Candidate migration generation ${generation}`;
   return new Error(
-    `${scope} rejected ${table.name} row ${JSON.stringify(id)}: ${detail}. ${targetDocRemedy(table, detail)}; the active generation was preserved.`,
+    `Candidate migration generation ${generation} rejected ${table.name} row ${JSON.stringify(id)}: ${detail}. ${targetDocRemedy(table, detail)}; the active generation was preserved.`,
     cause === undefined ? undefined : { cause },
   );
 }

@@ -6,7 +6,10 @@ import {
 } from "./client";
 import { LocalModules } from "./local-modules";
 import type { ConvexEmbeddedSchema } from "../schema/define";
-import { openArtifactStore, type StorageArtifactModule } from "../storage/artifact";
+import type { StorageArtifact } from "../storage/artifact";
+import { NativeStore } from "../storage/native";
+import { Store } from "../storage/store";
+import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 
 /**
  * Shared configuration shape behind the Node and Bun public client options.
@@ -42,7 +45,7 @@ export interface NativeClientOptions {
 
 /** The Node and Bun client: one loaded storage artifact, opened at the durable path. @internal */
 export class NativeEmbeddedClient extends EmbeddedClient {
-  constructor(options: NativeClientOptions, artifact: StorageArtifactModule) {
+  constructor(options: NativeClientOptions, artifact: StorageArtifact) {
     super({
       hosted:
         options.url === undefined
@@ -60,7 +63,12 @@ export class NativeEmbeddedClient extends EmbeddedClient {
           modules: options.modules,
           localModules: local?.modules,
           localSetupIdentities: local?.setupIdentities,
-          store: openArtifactStore(artifact.Store, options.path),
+          store: NativeStore.open(
+            artifact.module.Store,
+            options.path,
+            options.path,
+            EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
+          ).then((binding) => new Store(binding)),
         };
       },
     });

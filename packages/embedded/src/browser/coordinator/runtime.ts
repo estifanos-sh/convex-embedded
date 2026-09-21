@@ -1,7 +1,7 @@
 import { randomId } from "../../lib/random";
 import { deferred, type Deferred } from "../../lib/promise";
 
-import { assertSameBundleIdentity, createRuntimeIdentity, runtimeScope } from "../identity";
+import { BundleIdentity, runtimeScope } from "../identity";
 import {
   serializeError,
   type InitRequest,
@@ -184,8 +184,7 @@ export class CoordinatorRuntime {
     if (!init.identity) {
       throw new Error("ConvexEmbeddedClient did not send runtime identity.");
     }
-    const expected = createRuntimeIdentity(init.identity.storageId);
-    assertSameBundleIdentity(init.identity, expected);
+    BundleIdentity.current.admit(init.identity);
 
     const workerId = env.randomId("worker");
     const scope = runtimeScope(init.identity);

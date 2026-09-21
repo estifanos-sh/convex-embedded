@@ -1,6 +1,6 @@
 import { instantiateNapiModuleSync, MessageHandler, WASI } from "@napi-rs/wasm-runtime";
 
-import { opfsStubImports } from "./opfs";
+import { OpfsDirectory } from "./opfs";
 
 const handler = new MessageHandler({
   onLoad({ wasmMemory, wasmModule }: { wasmMemory: unknown; wasmModule: unknown }) {
@@ -20,7 +20,7 @@ const handler = new MessageHandler({
           ...importObject.env,
           ...importObject.napi,
           ...importObject.emnapi,
-          ...opfsStubImports(),
+          ...OpfsDirectory.stub(),
           memory: wasmMemory,
         };
       },

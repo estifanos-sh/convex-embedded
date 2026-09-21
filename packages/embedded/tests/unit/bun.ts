@@ -2,7 +2,7 @@ import { describe, expect, test } from "vitest";
 
 import { BunArtifact } from "../../src/bun/artifact";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import { validateStorageArtifact } from "../../src/storage/artifact";
+import { StorageArtifact } from "../../src/storage/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 
 const contracts = {
@@ -37,12 +37,12 @@ describe("Bun native artifact targets", () => {
 describe("Bun native artifact validation", () => {
   test("accepts a module speaking both compiled-in contracts", () => {
     const candidate = { ...contracts, Store: { open: () => undefined } };
-    expect(validateStorageArtifact(candidate, "probe")).toBe(candidate);
+    expect(StorageArtifact.decode(candidate, "probe").module).toBe(candidate);
   });
 
   test("refuses a module that declares no binding contract", () => {
     expect(() =>
-      validateStorageArtifact(
+      StorageArtifact.decode(
         { Store: { open: () => undefined }, contractId: contracts.contractId },
         "probe",
       ),
@@ -51,7 +51,7 @@ describe("Bun native artifact validation", () => {
 
   test("refuses a stale binding contract", () => {
     expect(() =>
-      validateStorageArtifact(
+      StorageArtifact.decode(
         { ...contracts, Store: { open: () => undefined }, bindingContractId: () => "sha256:stale" },
         "probe",
       ),
@@ -60,7 +60,7 @@ describe("Bun native artifact validation", () => {
 
   test("refuses a stale wire contract", () => {
     expect(() =>
-      validateStorageArtifact(
+      StorageArtifact.decode(
         { ...contracts, Store: { open: () => undefined }, contractId: () => "sha256:stale" },
         "probe",
       ),
@@ -68,6 +68,6 @@ describe("Bun native artifact validation", () => {
   });
 
   test("refuses a module without a store constructor", () => {
-    expect(() => validateStorageArtifact(contracts, "probe")).toThrow("did not export Store.open");
+    expect(() => StorageArtifact.decode(contracts, "probe")).toThrow("did not export Store.open");
   });
 });

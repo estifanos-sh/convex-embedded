@@ -8,6 +8,7 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
  */
 import { makeFunctionReference } from "convex/server";
 
+import type { Opfs } from "../../src/browser/opfs";
 import { Worker } from "../../src/browser/runtime";
 
 const createDocument = makeFunctionReference<"mutation", Record<string, never>, { _id: string }>(
@@ -50,7 +51,7 @@ async function run(storageId: string): Promise<WalResult> {
     walAfter = walSize(state.opfs, storagePath);
   } finally {
     await state.store.close().catch(() => undefined);
-    state.opfs.closeAll();
+    state.opfs.close();
   }
 
   const reopened = await Worker.open({
@@ -65,17 +66,14 @@ async function run(storageId: string): Promise<WalResult> {
     rowsAfterReopen = (await reopened.store.doc.count.read({ table: "documents" })) ?? 0;
   } finally {
     await reopened.store.close().catch(() => undefined);
-    reopened.opfs.closeAll();
+    reopened.opfs.close();
   }
 
   return { rowsAfterReopen, rowsBefore, walAfter, walBefore };
 }
 
-function walSize(
-  opfs: { getFileHandle(path: string): number | null; size(handle: number): number },
-  storagePath: string,
-): number {
-  const handle = opfs.getFileHandle(`${storagePath}-wal`);
-  if (handle === null) throw new Error("store did not register an OPFS write-ahead log handle");
-  return opfs.size(handle);
+function walSize(opfs: Opfs, storagePath: string): number {
+  const file = opfs.directory.file(`${storagePath}-wal`);
+  if (file === undefined) throw new Error("store did not register an OPFS write-ahead log handle");
+  return file.size;
 }

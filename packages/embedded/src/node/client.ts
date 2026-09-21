@@ -1,5 +1,5 @@
 import { NativeEmbeddedClient, type NativeClientOptions } from "../runtime/native";
-import { validateStorageArtifact } from "../storage/artifact";
+import { StorageArtifact } from "../storage/artifact";
 import { NodeArtifact } from "./artifact";
 
 export type {
@@ -45,7 +45,7 @@ export class ConvexEmbeddedClient extends NativeEmbeddedClient {
       options,
       options.native === undefined
         ? new NodeArtifact().open()
-        : validateStorageArtifact(options.native, "ConvexEmbeddedClientOptions.native"),
+        : StorageArtifact.decode(options.native, "ConvexEmbeddedClientOptions.native"),
     );
   }
 }

@@ -74,6 +74,6 @@ export async function seedBrowserVolume(options: {
     await state.store.wal.write();
   } finally {
     await state.store.close().catch(() => undefined);
-    state.opfs.closeAll();
+    state.opfs.close();
   }
 }

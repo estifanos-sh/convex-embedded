@@ -94,8 +94,8 @@ describe("generated contracts", () => {
     expectSurfaceDrift(
       "storage",
       "packages/embedded/src/browser/opfs.ts",
-      "opfs_read(handle: number, ptr: number, len: number, offset: number): number {",
-      "opfs_read(handle: number, ptr: number, len: number, offset: number, flags: number): number {",
+      "opfs_read: guarded((handle: number, ptr: number, len: number, offset: number) =>",
+      "opfs_read: guarded((handle: number, ptr: number, len: number, offset: number, flags: number) =>",
     );
   }, 20_000);
 

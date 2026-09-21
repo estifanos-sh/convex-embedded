@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, test } from "vitest";
 
-import { loadWasmModule } from "../../src/browser/artifact";
+import { WasmArtifact } from "../../src/browser/artifact";
 import { NodeArtifact } from "../../src/node/artifact";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 
@@ -105,7 +105,7 @@ describe("Node native artifact platforms", () => {
 
   test("rejects a browser module without the binding contract", async () => {
     await expect(
-      loadWasmModule({
+      WasmArtifact.open({
         Store: { open: () => undefined },
         apiVersion: () => 10,
         contractId: () => "sha256:legacy",
@@ -222,7 +222,7 @@ describe("Node native artifact loading", () => {
 
   test("resolves one artifact path across opens in a process", () => {
     expect(new NodeArtifact().candidates).toEqual(new NodeArtifact().candidates);
-    expect(new NodeArtifact().open()).toBe(new NodeArtifact().open());
+    expect(new NodeArtifact().open().module).toBe(new NodeArtifact().open().module);
   });
 
   /**
@@ -241,7 +241,6 @@ describe("Node native artifact loading", () => {
       const packaged = new NodeArtifact().candidates.find((candidate) => existsSync(candidate));
       expect(packaged).toBeTypeOf("string");
       const directory = mkdtempSync(join(tmpdir(), "convex-embedded-mismatch-"));
-      const previous = process.env.CONVEX_EMBEDDED_NATIVE;
       try {
         const mismatched = writeMismatchedArtifact(packaged as string, directory);
         process.env.CONVEX_EMBEDDED_NATIVE = mismatched;
@@ -249,8 +248,6 @@ describe("Node native artifact loading", () => {
           `storage artifact binding contract mismatch at ${mismatched}`,
         );
       } finally {
-        if (previous === undefined) delete process.env.CONVEX_EMBEDDED_NATIVE;
-        else process.env.CONVEX_EMBEDDED_NATIVE = previous;
         rmSync(directory, { force: true, recursive: true });
       }
     },
@@ -266,7 +263,7 @@ describe("Node native artifact loading", () => {
     const previous = process.env.CONVEX_EMBEDDED_NATIVE;
     try {
       process.env.CONVEX_EMBEDDED_NATIVE = packaged;
-      expect(new NodeArtifact().open().bindingContractId()).toBe(
+      expect(new NodeArtifact().open().module.bindingContractId()).toBe(
         CURRENT_STORAGE_BINDING_CONTRACT_ID,
       );
     } finally {
