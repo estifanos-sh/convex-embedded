@@ -1,11 +1,12 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::time::Duration;
-use std::{collections::BTreeMap, future::Future, pin::Pin};
+use std::{future::Future, pin::Pin};
 
 use convex::Value;
-use storage::{PendingUpload, RuntimeWireIdentity};
+use serde::{Deserialize, Serialize};
+use storage::PendingUpload;
 
-use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
+use crate::{codec, push::RuntimeWireIdentity, ConvexArgs, RemoteError, RemoteResult};
 
 pub type RemoteUploadFuture<'a> =
     Pin<Box<dyn Future<Output = RemoteResult<RemoteUploadReceipt>> + Send + 'a>>;
@@ -97,54 +98,46 @@ impl RemoteUploader for HttpRemoteUploader {
     }
 }
 
+/// The `embedded:upload` request: the pending blob's identity and size under the current runtime.
 pub(crate) fn args(
     upload: &PendingUpload,
     runtime: &RuntimeWireIdentity,
 ) -> RemoteResult<ConvexArgs> {
+    #[derive(Serialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Upload<'a> {
+        local_storage_id: &'a str,
+        sha256: &'a str,
+        size: i64,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        content_type: Option<&'a str>,
+        runtime: &'a RuntimeWireIdentity,
+    }
     const MAX_SAFE_INTEGER: i64 = 9_007_199_254_740_991;
     if !(0..=MAX_SAFE_INTEGER).contains(&upload.size) {
         return Err(RemoteError::Protocol(
             "pending upload size must be a nonnegative safe integer".to_owned(),
         ));
     }
-    let mut args = BTreeMap::from([
-        (
-            "localStorageId".to_owned(),
-            Value::String(upload.local_storage_id.clone()),
-        ),
-        ("sha256".to_owned(), Value::String(upload.sha256.clone())),
-        (
-            "size".to_owned(),
-            Value::Float64(codec::Number::encode(upload.size)),
-        ),
-    ]);
-    if let Some(content_type) = &upload.content_type {
-        args.insert(
-            "contentType".to_owned(),
-            Value::String(content_type.clone()),
-        );
-    }
-    args.insert("runtime".to_owned(), codec::runtime(runtime));
-    Ok(args)
+    codec::args(&Upload {
+        local_storage_id: &upload.local_storage_id,
+        sha256: &upload.sha256,
+        size: upload.size,
+        content_type: upload.content_type.as_deref(),
+        runtime,
+    })
 }
 
-pub(crate) fn decode_upload_url(value: Value) -> RemoteResult<String> {
-    let Value::Object(mut object) = value else {
-        return Err(RemoteError::Protocol(
-            "embedded:upload result must be an object".to_owned(),
-        ));
-    };
-    if object.len() != 1 || !object.contains_key("uploadUrl") {
-        return Err(RemoteError::Protocol(
-            "embedded:upload result contains unknown fields".to_owned(),
-        ));
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct UploadUrl {
+    pub(crate) upload_url: String,
+}
+
+impl UploadUrl {
+    pub(crate) fn decode(value: Value) -> RemoteResult<String> {
+        codec::decode(value).map(|url: Self| url.upload_url)
     }
-    let Some(Value::String(upload_url)) = object.remove("uploadUrl") else {
-        return Err(RemoteError::Protocol(
-            "embedded:upload result missing uploadUrl".to_owned(),
-        ));
-    };
-    Ok(upload_url)
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

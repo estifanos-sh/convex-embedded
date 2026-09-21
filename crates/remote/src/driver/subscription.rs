@@ -312,7 +312,7 @@ impl PullLane {
                 let FunctionResult::Value(value) = result else {
                     return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
                 };
-                let page = pull::decode_cursor(value)?;
+                let page = pull::CursorPage::decode(value)?;
                 if page.found {
                     resolved = page.cursor;
                     break;
@@ -507,7 +507,7 @@ impl PullLane {
             let FunctionResult::Value(value) = result.clone() else {
                 return Err(function_result_error(WIRE_ENDPOINT_PULL, &result));
             };
-            let page = pull::decode(value)?;
+            let page = pull::PullPage::decode(value)?;
             let prepared_merge = match self
                 .history
                 .prepare_page(session, pushes, descriptor, &page.merge, &mut carried)
@@ -668,12 +668,10 @@ impl PullLane {
             .map_err(|error| {
                 RemoteError::Protocol(format!("result args encode failed: {error}"))
             })?;
-        let skeleton = serde_json::to_vec(&codec::canonical_json(&serde_json::Value::from(
-            payload.skeleton.clone(),
-        )))
-        .map_err(|error| {
-            RemoteError::Protocol(format!("result skeleton encode failed: {error}"))
-        })?;
+        let skeleton =
+            serde_json::to_vec(&codec::canonical_json(&payload.skeleton)).map_err(|error| {
+                RemoteError::Protocol(format!("result skeleton encode failed: {error}"))
+            })?;
         let rows = serde_json::Value::Array(
             payload
                 .rows

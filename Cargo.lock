@@ -2038,6 +2038,7 @@ name = "remote"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "base64 0.13.1",
  "convex",
  "convex_sync_types",
  "futures-util",

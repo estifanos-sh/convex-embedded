@@ -1,16 +1,9 @@
 use convex::Value;
+use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value as JsonValue;
 use sha2::{Digest, Sha256};
 
-use crate::{RemoteError, RemoteResult};
-
-pub(crate) fn expect_string(value: &Value, field: &'static str) -> RemoteResult<String> {
-    match value {
-        Value::String(text) => Ok(text.clone()),
-        other => Err(RemoteError::Protocol(format!(
-            "{field} must be a string, got {other:?}"
-        ))),
-    }
-}
+use crate::{ConvexArgs, RemoteError, RemoteResult};
 
 /// A wire number: JSON and JavaScript carry every number as a double.
 pub struct Number;
@@ -39,70 +32,178 @@ impl Number {
     }
 }
 
-/// An ordinal or page size on the wire. A length never exceeds `isize::MAX`, so the fallback
-/// only names a bound the conversion cannot reach.
-pub(crate) fn number(value: usize) -> Value {
-    Value::Float64(Number::encode(i64::try_from(value).unwrap_or(i64::MAX)))
+/// A typed response read back from the Convex value the deployment returned.
+pub(crate) fn decode<T: serde::de::DeserializeOwned>(value: Value) -> RemoteResult<T> {
+    serde_json::from_value(JsonValue::from(value))
+        .map_err(|error| RemoteError::Protocol(error.to_string()))
 }
 
-pub(crate) fn expect_integral_number(value: &Value, field: &'static str) -> RemoteResult<i64> {
-    let integer = match value {
-        Value::Int64(value) => Some(*value),
-        Value::Float64(value) => Number::decode(*value),
-        _ => None,
-    };
-    integer.ok_or_else(|| {
-        RemoteError::Protocol(format!("{field} must be an integral number, got {value:?}"))
-    })
+/// A typed request as the Convex arguments it is sent with.
+pub(crate) fn args(request: &impl Serialize) -> RemoteResult<ConvexArgs> {
+    let json = serde_json::to_value(request)
+        .map_err(|error| RemoteError::Protocol(format!("request could not be encoded: {error}")))?;
+    object(json)
 }
 
-/// A nonnegative ordinal on the wire as an index.
-pub(crate) fn expect_index(value: &Value, field: &'static str) -> RemoteResult<usize> {
-    usize::try_from(expect_integral_number(value, field)?)
-        .map_err(|_| RemoteError::Protocol(format!("{field} must be a nonnegative ordinal")))
-}
-
-pub(crate) fn row_json_string(
-    fields: &Value,
-    server_doc_id: String,
-    creation_time: Option<&Value>,
-) -> RemoteResult<String> {
-    let serde_json::Value::Object(mut json) = serde_json::Value::from(fields.clone()) else {
-        return Err(RemoteError::Protocol(format!(
-            "projection fields must be an object, got {fields:?}"
-        )));
-    };
-    json.insert("_id".to_owned(), serde_json::Value::String(server_doc_id));
-    if let Some(value) = creation_time {
-        json.insert(
-            "_creationTime".to_owned(),
-            serde_json::Value::from(value.clone()),
-        );
+pub(crate) fn object(json: JsonValue) -> RemoteResult<ConvexArgs> {
+    match Value::try_from(json) {
+        Ok(Value::Object(fields)) => Ok(fields),
+        Ok(_) => Err(RemoteError::Protocol(
+            "request must be an object".to_owned(),
+        )),
+        Err(error) => Err(RemoteError::Protocol(format!(
+            "not a Convex value: {error}"
+        ))),
     }
-    serde_json::to_string(&json)
-        .map_err(|e| RemoteError::Protocol(format!("invalid projection JSON: {e}")))
 }
 
-pub(crate) fn runtime(runtime: &storage::RuntimeWireIdentity) -> Value {
-    Value::Object(std::collections::BTreeMap::from([
-        (
-            "schemaHash".to_owned(),
-            Value::String(runtime.schema_hash.clone()),
-        ),
-        (
-            "moduleGraphHash".to_owned(),
-            Value::String(runtime.module_graph_hash.clone()),
-        ),
-        (
-            "contractId".to_owned(),
-            Value::String(runtime.contract_id.clone()),
-        ),
-    ]))
+/// Convex bytes as JSON carries them: `{ "$bytes": base64 }`.
+pub(crate) struct Bytes;
+
+impl Bytes {
+    pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Marker {
+            #[serde(rename = "$bytes")]
+            bytes: String,
+        }
+        let Marker { bytes } = Marker::deserialize(deserializer)?;
+        base64::decode(bytes).map_err(D::Error::custom)
+    }
+
+    pub(crate) fn encode<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        JsonValue::from(Value::Bytes(bytes.to_vec())).serialize(serializer)
+    }
 }
 
-pub(crate) fn json_to_convex(value: serde_json::Value) -> RemoteResult<Value> {
-    Value::try_from(value)
-        .map_err(|error| RemoteError::Protocol(format!("not a Convex value: {error}")))
+/// An integral wire number: a double with no fraction, or a Convex `Int64` marker.
+pub(crate) struct Integral;
+
+impl Integral {
+    pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<i64, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Wire {
+            Number(f64),
+            Int64 {
+                #[serde(rename = "$integer")]
+                integer: String,
+            },
+        }
+        match Wire::deserialize(deserializer)? {
+            Wire::Number(value) => Number::decode(value)
+                .ok_or_else(|| D::Error::custom(format!("{value} is not an integer"))),
+            Wire::Int64 { integer } => {
+                match Value::try_from(serde_json::json!({ "$integer": integer })) {
+                    Ok(Value::Int64(value)) => Ok(value),
+                    _ => Err(D::Error::custom("invalid Int64 marker")),
+                }
+            }
+        }
+    }
+}
+
+/// A nonnegative ordinal or byte length on the wire.
+pub(crate) struct Index;
+
+impl Index {
+    pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<usize, D::Error> {
+        usize::try_from(Integral::decode(deserializer)?)
+            .map_err(|_| D::Error::custom("ordinal must be nonnegative"))
+    }
+}
+
+/// A replica sequence, sent as a Convex `Int64` rather than a double.
+pub(crate) struct Seq(pub(crate) i64);
+
+impl Serialize for Seq {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        JsonValue::from(Value::Int64(self.0)).serialize(serializer)
+    }
+}
+
+/// The `commitTs` rebinding flag: present only as `true`.
+pub(crate) struct CommitTs;
+
+impl CommitTs {
+    pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+        if bool::deserialize(deserializer)? {
+            Ok(true)
+        } else {
+            Err(D::Error::custom("commitTs is only ever true"))
+        }
+    }
+}
+
+/// A value the wire may omit but never spell as `null`.
+pub(crate) struct Present;
+
+impl Present {
+    pub(crate) fn decode<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
+    where
+        D: Deserializer<'de>,
+        T: Deserialize<'de>,
+    {
+        T::deserialize(deserializer).map(Some)
+    }
+}
+
+/// A cursor on the wire: absent, `null`, or a nonempty string, never `""`.
+pub(crate) struct Cursor;
+
+impl Cursor {
+    pub(crate) fn decode<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<String>, D::Error> {
+        match Option::<String>::deserialize(deserializer)? {
+            Some(cursor) if cursor.is_empty() => Err(D::Error::custom("cursor is empty")),
+            cursor => Ok(cursor),
+        }
+    }
+}
+
+/// A required wire identity: a string that is not empty.
+pub(crate) struct Text;
+
+impl Text {
+    pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        if value.is_empty() {
+            return Err(D::Error::custom("identity is empty"));
+        }
+        Ok(value)
+    }
+}
+
+/// A field-epoch actor identity: 32 lowercase hex digits, nonzero.
+pub(crate) struct ActorId;
+
+impl ActorId {
+    pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        (value.len() == 32 && lowercase_hex(&value) && value.bytes().any(|byte| byte != b'0'))
+            .then_some(value)
+            .ok_or_else(|| D::Error::custom("actorId must be a nonzero lowercase 32-hex actor"))
+    }
+}
+
+/// A lowercase hex SHA-256 digest as the wire carries it.
+pub(crate) struct Sha256Hex;
+
+impl Sha256Hex {
+    pub(crate) fn decode<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+        let value = String::deserialize(deserializer)?;
+        (value.len() == 64 && lowercase_hex(&value))
+            .then_some(value)
+            .ok_or_else(|| D::Error::custom("hash must be a lowercase hex SHA-256"))
+    }
+}
+
+fn lowercase_hex(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
 }
 
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
@@ -110,25 +211,21 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// The hex SHA-256 of a JSON value with its object keys in sorted order.
-pub(crate) fn sha256_value(value: &serde_json::Value) -> RemoteResult<String> {
+pub(crate) fn sha256_value(value: &JsonValue) -> RemoteResult<String> {
     let bytes = serde_json::to_vec(&canonical_json(value))
         .map_err(|error| RemoteError::Protocol(format!("hash JSON encode failed: {error}")))?;
     Ok(sha256_hex(&bytes))
 }
 
-pub(crate) fn canonical_json(value: &serde_json::Value) -> serde_json::Value {
+pub(crate) fn canonical_json(value: &JsonValue) -> JsonValue {
     match value {
-        serde_json::Value::Array(values) => {
-            serde_json::Value::Array(values.iter().map(canonical_json).collect())
-        }
-        serde_json::Value::Object(fields) => {
-            let mut ordered = serde_json::Map::new();
+        JsonValue::Array(values) => JsonValue::Array(values.iter().map(canonical_json).collect()),
+        JsonValue::Object(fields) => {
             let mut keys = fields.keys().collect::<Vec<_>>();
             keys.sort();
-            for key in keys {
-                ordered.insert(key.clone(), canonical_json(&fields[key]));
-            }
-            serde_json::Value::Object(ordered)
+            keys.into_iter()
+                .map(|key| (key.clone(), canonical_json(&fields[key])))
+                .collect()
         }
         scalar => scalar.clone(),
     }
@@ -151,36 +248,28 @@ mod tests {
     #[test]
     fn an_integral_number_is_exactly_an_exact_integer() {
         assert_eq!(
-            expect_integral_number(&Value::Int64(-7), "epoch").expect("int64 passes through"),
+            Integral::decode(JsonValue::from(Value::Int64(-7))).unwrap(),
             -7
         );
-        assert_eq!(
-            expect_integral_number(&Value::Float64(42.0), "epoch").expect("integral float admits"),
-            42
-        );
-
+        assert_eq!(Integral::decode(serde_json::json!(42.0)).unwrap(), 42);
         for (value, why) in [
             (1.5_f64, "a fractional float is not an integer"),
-            (f64::NAN, "NaN would cast to zero"),
-            (f64::INFINITY, "an infinity has no integer value"),
-            (f64::NEG_INFINITY, "an infinity has no integer value"),
             (1e300, "a magnitude above i64::MAX would saturate"),
             (-1e300, "a magnitude below i64::MIN would saturate"),
         ] {
-            assert!(
-                expect_integral_number(&Value::Float64(value), "epoch").is_err(),
-                "{why}: {value} was admitted"
-            );
+            assert!(Integral::decode(serde_json::json!(value)).is_err(), "{why}");
         }
+        assert!(Integral::decode(JsonValue::String("7".to_owned())).is_err());
     }
 
     #[test]
-    fn a_string_field_refuses_every_other_value() {
+    fn bytes_round_trip_the_convex_marker_and_refuse_bad_base64() {
         assert_eq!(
-            expect_string(&Value::String("id".to_owned()), "table").expect("string passes"),
-            "id"
+            Bytes::decode(serde_json::json!({ "$bytes": "AQID" })).unwrap(),
+            vec![1, 2, 3]
         );
-        assert!(expect_string(&Value::Int64(1), "table").is_err());
+        assert!(Bytes::decode(serde_json::json!({ "$bytes": "not base64!" })).is_err());
+        assert!(Bytes::decode(serde_json::json!([1, 2, 3])).is_err());
     }
 
     #[test]

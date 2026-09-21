@@ -994,7 +994,7 @@ where
 }
 
 /// Scan ordering. Mirrors the TS `"asc" | "desc"`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, Serialize)]
 pub enum Order {
     #[default]
     #[serde(rename = "asc")]

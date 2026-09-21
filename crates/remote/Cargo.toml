@@ -12,6 +12,7 @@ doctest = false
 
 [dependencies]
 anyhow = "1"
+base64 = "0.13"
 convex_sync_types = "=0.10.4"
 futures-util = "0.3"
 serde = { version = "1", features = ["derive"] }

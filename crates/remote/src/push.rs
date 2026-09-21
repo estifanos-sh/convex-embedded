@@ -1,19 +1,13 @@
-#![allow(unreachable_pub)]
-
-use std::collections::BTreeMap;
-
 use convex::Value;
-use storage::{
-    AuthoritativeChange, BaseVersion, InsertRef, MergeEffect, MergeFieldKind, MergeReadWitness,
-    Order, PushEnvelope, PushOutcome, PushResponse, PushVerdict, RangeVersion, ReadBound,
-    ReadEquality, RejectionCode, RevisionCandidate, RevisionCheckpoint,
-    RevisionCheckpointOperation, RevisionContent, RuntimeWireIdentity, ScheduleRef, SettledInsert,
-    SettledSchedule, SettledUpload, UploadRef,
-};
-
 use convex_sync_types::UdfPath;
+use serde::{Deserialize, Serialize};
+use serde_json::Value as JsonValue;
+use storage::{MergeFieldKind, MergeMaterialization, Order};
 
-use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
+use crate::{
+    codec::{self, ActorId, Bytes, CommitTs, Index, Present, Seq, Sha256Hex},
+    ConvexArgs, RemoteError, RemoteResult,
+};
 
 /// A replica's delivery identity as the wire carries it: 32 lowercase hex digits, nonzero.
 pub struct ReplicaId(String);
@@ -39,1174 +33,721 @@ impl ReplicaId {
         consumed_seq: i64,
         runtime: &RuntimeWireIdentity,
     ) -> RemoteResult<ConvexArgs> {
+        #[derive(Serialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Progress<'a> {
+            kind: &'static str,
+            replica_id: &'a str,
+            consumed_seq: Seq,
+            runtime: &'a RuntimeWireIdentity,
+        }
         if consumed_seq < 0 {
             return Err(RemoteError::Protocol(
                 "replica consumed sequence must be non-negative".to_owned(),
             ));
         }
-        let request = BTreeMap::from([
-            text("kind", "progress"),
-            text("replicaId", &self.0),
-            entry("consumedSeq", Value::Int64(consumed_seq)),
-            entry("runtime", codec::runtime(runtime)),
-        ]);
-        Ok(BTreeMap::from([entry("request", Value::Object(request))]))
+        codec::args(&Request {
+            request: Progress {
+                kind: "progress",
+                replica_id: &self.0,
+                consumed_seq: Seq(consumed_seq),
+                runtime,
+            },
+        })
     }
 }
 
-/// The wire forms of a queued push envelope: how it is read back from the store and how it is
-/// sent, either to the push endpoint or straight to the replicated mutation it replays.
-pub trait PushEnvelopeWire: Sized {
-    fn decode(json: &str) -> RemoteResult<Self>;
-    fn args(&self, replica: &ReplicaId, consumed_seq: i64) -> RemoteResult<ConvexArgs>;
-    /// The replay as the replicated mutation itself takes it: the mutation's own arguments with
-    /// the replay request under the reserved argument, addressed to the mutation, not the push.
-    fn direct_args(
-        &self,
-        replica: &ReplicaId,
-        consumed_seq: i64,
-    ) -> RemoteResult<(UdfPath, ConvexArgs)>;
+#[derive(Serialize)]
+struct Request<T> {
+    request: T,
 }
 
-impl PushEnvelopeWire for PushEnvelope {
-    fn decode(json: &str) -> RemoteResult<Self> {
-        decode_envelope(json)
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RuntimeWireIdentity {
+    pub schema_hash: String,
+    pub module_graph_hash: String,
+    pub contract_id: String,
+}
+
+/// One durable local mutation and its deterministic replay envelope, as the store queues it.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PushEnvelope {
+    pub mutation_id: String,
+    /// Durable idempotency key for this prepared replay attempt. The logical mutation id remains
+    /// stable across a safe retry after the server rejects a stale prepared form.
+    #[serde(default)]
+    pub replay_id: String,
+    /// Hash of the durable, unprepared mutation envelope. Unlike the hosted replay fingerprint,
+    /// this does not change when merge bases and projections are prepared again.
+    #[serde(default)]
+    pub logical_fingerprint: String,
+    pub commit_seq: i64,
+    #[serde(rename = "clientRuntime")]
+    pub runtime: RuntimeWireIdentity,
+    #[serde(rename = "functionName")]
+    pub function: String,
+    #[serde(default)]
+    pub args: JsonValue,
+    pub result_hash: String,
+    pub id_paths: Vec<String>,
+    #[serde(rename = "mutationTime")]
+    pub mutation_time_hlc: f64,
+    #[serde(rename = "randomSeed")]
+    pub rng_seed: String,
+    #[serde(rename = "localInserts")]
+    pub id_allocations: Vec<String>,
+    #[serde(rename = "localSchedules")]
+    pub local_schedule_ids: Vec<String>,
+    pub inserts: Vec<InsertRef>,
+    #[serde(rename = "reads")]
+    pub read_set: Vec<BaseVersion>,
+    pub schedules: Vec<ScheduleRef>,
+    pub uploads: Vec<UploadRef>,
+    pub after_images: Vec<RevisionCandidate>,
+    pub merge: Vec<MergeEffect>,
+    pub revision_checkpoints: Vec<RevisionCheckpoint>,
+}
+
+/// The reserved argument a replicated mutation reads its replay from.
+const REPLAY_FIELD: &str = "embeddedReplay";
+
+/// The replay as the push endpoint takes it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Wire<'a> {
+    kind: &'static str,
+    replica_id: &'a str,
+    commit_seq: Seq,
+    consumed_seq: Seq,
+    function_name: &'a str,
+    args: &'a JsonValue,
+    mutation_id: &'a str,
+    replay_id: &'a str,
+    logical_fingerprint: &'a str,
+    runtime: &'a RuntimeWireIdentity,
+    result_hash: &'a str,
+    mutation_time: f64,
+    random_seed: &'a str,
+    inserts: &'a [InsertRef],
+    reads: &'a [BaseVersion],
+    schedules: &'a [ScheduleRef],
+    uploads: &'a [UploadRef],
+    merge: &'a [MergeEffect],
+    revision_checkpoints: &'a [RevisionCheckpoint],
+    after_images: &'a [RevisionCandidate],
+}
+
+impl PushEnvelope {
+    /// The queued envelope as the store holds it. A stored envelope from before replay ids and
+    /// logical fingerprints carries neither; its replay id is its mutation id and its fingerprint
+    /// is the hash of the envelope itself.
+    pub fn decode(json: &str) -> RemoteResult<Self> {
+        let mut envelope: Self = serde_json::from_str(json)
+            .map_err(|error| RemoteError::Protocol(format!("push envelope: {error}")))?;
+        if envelope.replay_id.is_empty() {
+            envelope.replay_id.clone_from(&envelope.mutation_id);
+        }
+        if envelope.logical_fingerprint.is_empty() {
+            let mut logical: JsonValue = serde_json::from_str(json)
+                .map_err(|error| RemoteError::Protocol(format!("push envelope: {error}")))?;
+            if let Some(fields) = logical.as_object_mut() {
+                fields.remove("replayId");
+                fields.remove("logicalFingerprint");
+            }
+            envelope.logical_fingerprint = codec::sha256_hex(&serde_json::to_vec(&logical)?);
+        }
+        if envelope
+            .merge
+            .iter()
+            .any(|effect| codec::sha256_hex(&effect.payload) != effect.hash)
+        {
+            return Err(RemoteError::Protocol(
+                "merge effect payload hash does not match its causal bytes".to_owned(),
+            ));
+        }
+        Ok(envelope)
     }
 
-    fn args(&self, replica: &ReplicaId, consumed_seq: i64) -> RemoteResult<ConvexArgs> {
+    fn request(&self, replica: &ReplicaId, consumed_seq: i64) -> RemoteResult<JsonValue> {
         if self.commit_seq <= 0 || consumed_seq < 0 || consumed_seq >= self.commit_seq {
             return Err(RemoteError::Protocol(
                 "replica progress does not precede the mutation commit sequence".to_owned(),
             ));
         }
-        let args = codec::json_to_convex(self.args.clone())?;
-        if !matches!(args, Value::Object(_)) {
+        if !self.args.is_object() {
             return Err(RemoteError::Protocol(
                 "Embedded mutation arguments must be an object".to_owned(),
             ));
         }
-        let mut request = BTreeMap::from([
-            text("kind", "mutation"),
-            text("replicaId", &replica.0),
-            entry("commitSeq", Value::Int64(self.commit_seq)),
-            entry("consumedSeq", Value::Int64(consumed_seq)),
-            text("functionName", &self.function),
-            entry("args", args),
-            text("mutationId", &self.mutation_id),
-            text("replayId", &self.replay_id),
-            text("logicalFingerprint", &self.logical_fingerprint),
-            entry("runtime", codec::runtime(&self.runtime)),
-            text("resultHash", &self.result_hash),
-            entry("mutationTime", Value::Float64(self.mutation_time_hlc)),
-            text("randomSeed", &self.rng_seed),
-        ]);
-        request.extend(effects(self)?);
-        Ok(BTreeMap::from([entry("request", Value::Object(request))]))
+        Ok(serde_json::to_value(Wire {
+            kind: "mutation",
+            replica_id: &replica.0,
+            commit_seq: Seq(self.commit_seq),
+            consumed_seq: Seq(consumed_seq),
+            function_name: &self.function,
+            args: &self.args,
+            mutation_id: &self.mutation_id,
+            replay_id: &self.replay_id,
+            logical_fingerprint: &self.logical_fingerprint,
+            runtime: &self.runtime,
+            result_hash: &self.result_hash,
+            mutation_time: self.mutation_time_hlc,
+            random_seed: &self.rng_seed,
+            inserts: &self.inserts,
+            reads: &self.read_set,
+            schedules: &self.schedules,
+            uploads: &self.uploads,
+            merge: &self.merge,
+            revision_checkpoints: &self.revision_checkpoints,
+            after_images: &self.after_images,
+        })?)
     }
 
-    fn direct_args(
+    /// The replay as the push endpoint takes it.
+    pub fn args(&self, replica: &ReplicaId, consumed_seq: i64) -> RemoteResult<ConvexArgs> {
+        codec::object(serde_json::json!({ "request": self.request(replica, consumed_seq)? }))
+    }
+
+    /// The replay as the replicated mutation itself takes it: the mutation's own arguments with
+    /// the replay request under the reserved argument, addressed to the mutation, not the push.
+    pub fn direct_args(
         &self,
         replica: &ReplicaId,
         consumed_seq: i64,
     ) -> RemoteResult<(UdfPath, ConvexArgs)> {
-        let mut args = self.args(replica, consumed_seq)?;
-        let Some(Value::Object(mut request)) = args.remove("request") else {
-            unreachable!("args wraps its request in an object")
+        let JsonValue::Object(mut request) = self.request(replica, consumed_seq)? else {
+            unreachable!("a request serializes as an object")
         };
         request.remove("kind");
         request.remove("functionName");
-        let Some(Value::Object(mut authored)) = request.remove("args") else {
-            unreachable!("args checked the arguments are an object")
+        let Some(JsonValue::Object(mut authored)) = request.remove("args") else {
+            unreachable!("request checked the arguments are an object")
         };
         if authored.contains_key(REPLAY_FIELD) {
             return Err(RemoteError::Protocol(format!(
                 "Embedded mutation argument {REPLAY_FIELD} is reserved"
             )));
         }
-        authored.insert(REPLAY_FIELD.to_owned(), Value::Object(request));
+        authored.insert(REPLAY_FIELD.to_owned(), JsonValue::Object(request));
         let path = crate::config::RemoteFunction::parse(&self.function)?.into_udf_path();
-        Ok((path, authored))
+        Ok((path, codec::object(JsonValue::Object(authored))?))
     }
 }
 
-/// The hosted verdict on one push, as the push endpoint and the replicated mutation return it.
-pub trait PushResponseWire: Sized {
-    fn decode(value: &Value) -> RemoteResult<Self>;
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct InsertRef {
+    pub mutation_id: String,
+    pub ordinal: usize,
+    pub table: String,
 }
 
-impl PushResponseWire for PushResponse {
-    fn decode(value: &Value) -> RemoteResult<Self> {
-        decode_push_response(value)
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ScheduleRef {
+    pub mutation_id: String,
+    pub ordinal: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct UploadRef {
+    pub mutation_id: String,
+    pub ordinal: usize,
+}
+
+/// One member of a mutation's read-set: the row or index range the optimistic run read. The
+/// hosted replay raises a conflict when any member changed before it committed.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum BaseVersion {
+    #[serde(rename_all = "camelCase")]
+    Point {
+        table: String,
+        #[serde(rename = "rowId")]
+        id: String,
+        /// The row's `logicalClock` at dispatch; a durable version identity the driver compares
+        /// bit for bit, never sent.
+        #[serde(skip)]
+        version: f64,
+        #[serde(rename = "plainHash")]
+        content_hash: String,
+        /// One entry per declared merge field of the row, empty when the row declares none. The
+        /// hosted replay raises `EMBEDDED_REBASE` when a foreign effect sits past this witness.
+        /// The durable value is what the optimistic run read; the remote driver re-reads it from
+        /// the local manifest at dispatch so a retry after the releasing pull carries what that
+        /// pull integrated.
+        merge: Vec<MergeReadWitness>,
+    },
+    Range(Box<RangeVersion>),
+}
+
+/// What one declared merge field of a point-read row looked like to the optimistic run: the field
+/// epoch it observed and the settled cursor the device had accepted at that moment. `cursor` is
+/// `None` until the device accepts its first settled effect for the field; the wire object omits
+/// the key entirely in that case.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct MergeReadWitness {
+    pub field: String,
+    pub epoch: i64,
+    #[serde(
+        default,
+        deserialize_with = "Present::decode",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub cursor: Option<String>,
+}
+
+/// An index-range read. `members` and `member_hashes` are what the range held; the hosted replay
+/// sees only their digest.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RangeVersion {
+    pub table: String,
+    pub index: String,
+    pub equality: Vec<ReadEquality>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lower: Option<ReadBound>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upper: Option<ReadBound>,
+    pub order: Order,
+    pub members_hash: String,
+    #[serde(skip_serializing)]
+    pub members: Vec<String>,
+    #[serde(skip_serializing)]
+    pub member_hashes: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadEquality {
+    pub field: String,
+    pub value: JsonValue,
+    /// Distinguishes the logical timestamp marker from a literal maximum `i64`.
+    #[serde(
+        default,
+        deserialize_with = "CommitTs::decode",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub commit_ts: bool,
+}
+
+/// A read-set bound: a Convex value plus its inclusivity.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ReadBound {
+    pub field: String,
+    pub value: JsonValue,
+    pub inclusive: bool,
+    /// Rebind the physical value to hosted `db.vars.commitTs` before executing the range.
+    #[serde(
+        default,
+        deserialize_with = "CommitTs::decode",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub commit_ts: bool,
+}
+
+/// One immutable merge effect. Its payload is opaque causal bytes; no materialized value,
+/// sequence-derived base, or projection hash crosses this boundary.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeEffect {
+    pub effect_id: String,
+    #[serde(deserialize_with = "ActorId::decode")]
+    pub actor_id: String,
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub kind: MergeFieldKind,
+    #[serde(deserialize_with = "Bytes::decode", serialize_with = "Bytes::encode")]
+    pub payload: Vec<u8>,
+    #[serde(deserialize_with = "Sha256Hex::decode")]
+    pub hash: String,
+    pub intent: JsonValue,
+}
+
+/// A local after-image offered with the replay. Device runtime records the local creation time
+/// in its durable after-image; it is provenance, not a hosted document field, so it is checked
+/// and never sent.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(
+    tag = "content",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+enum RevisionCandidateWire {
+    Value {
+        table: String,
+        row_id: String,
+        value: JsonValue,
+        #[serde(skip_serializing, deserialize_with = "creation_time")]
+        creation_time: f64,
+    },
+    Deleted {
+        table: String,
+        row_id: String,
+    },
+}
+
+fn creation_time<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
+    let value = f64::deserialize(deserializer)?;
+    if value.is_finite() && value >= 0.0 {
+        Ok(value)
+    } else {
+        Err(serde::de::Error::custom(
+            "creationTime must be a finite nonnegative number",
+        ))
     }
 }
 
-/// Everything the mutation did that the hosted replay must reproduce or verify.
-fn effects(envelope: &PushEnvelope) -> RemoteResult<[(String, Value); 7]> {
-    Ok([
-        entry(
-            "inserts",
-            Value::Array(envelope.inserts.iter().map(encode_insert_ref).collect()),
-        ),
-        entry(
-            "reads",
-            Value::Array(
-                envelope
-                    .read_set
-                    .iter()
-                    .map(encode_read_witness)
-                    .collect::<RemoteResult<Vec<_>>>()?,
-            ),
-        ),
-        entry(
-            "schedules",
-            Value::Array(envelope.schedules.iter().map(encode_schedule_ref).collect()),
-        ),
-        entry(
-            "uploads",
-            Value::Array(envelope.uploads.iter().map(encode_upload_ref).collect()),
-        ),
-        entry(
-            "merge",
-            Value::Array(
-                envelope
-                    .merge
-                    .iter()
-                    .map(encode_merge_effect)
-                    .collect::<RemoteResult<Vec<_>>>()?,
-            ),
-        ),
-        entry(
-            "revisionCheckpoints",
-            Value::Array(
-                envelope
-                    .revision_checkpoints
-                    .iter()
-                    .map(encode_revision_checkpoint)
-                    .collect(),
-            ),
-        ),
-        entry(
-            "afterImages",
-            Value::Array(
-                envelope
-                    .after_images
-                    .iter()
-                    .map(encode_revision_candidate)
-                    .collect::<RemoteResult<Vec<_>>>()?,
-            ),
-        ),
-    ])
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(from = "RevisionCandidateWire", into = "RevisionCandidateWire")]
+pub struct RevisionCandidate {
+    pub table: String,
+    pub row_id: String,
+    pub content: RevisionContent,
 }
 
-fn entry(name: &str, value: Value) -> (String, Value) {
-    (name.to_owned(), value)
+#[derive(Debug, Clone, PartialEq)]
+pub enum RevisionContent {
+    Value(JsonValue),
+    Deleted,
 }
 
-fn text(name: &str, value: &str) -> (String, Value) {
-    entry(name, Value::String(value.to_owned()))
-}
-
-fn merge_kind(kind: MergeFieldKind) -> &'static str {
-    match kind {
-        MergeFieldKind::Text => "text",
-        MergeFieldKind::Count => "count",
-        MergeFieldKind::Doc => "doc",
-        MergeFieldKind::Set => "set",
-    }
-}
-
-/// The reserved argument a replicated mutation reads its replay from.
-const REPLAY_FIELD: &str = "embeddedReplay";
-
-fn encode_revision_candidate(candidate: &RevisionCandidate) -> RemoteResult<Value> {
-    let mut fields = BTreeMap::from([
-        text("table", &candidate.table),
-        text("rowId", &candidate.row_id),
-    ]);
-    match &candidate.content {
-        RevisionContent::Value(value) => {
-            fields.extend([
-                text("content", "value"),
-                entry("value", codec::json_to_convex(value.clone())?),
-            ]);
-        }
-        RevisionContent::Deleted => {
-            fields.extend([text("content", "deleted")]);
-        }
-    }
-    Ok(Value::Object(fields))
-}
-
-fn encode_revision_checkpoint(checkpoint: &RevisionCheckpoint) -> Value {
-    Value::Object(BTreeMap::from([
-        entry("ordinal", codec::number(checkpoint.ordinal)),
-        text(
-            "operation",
-            match checkpoint.operation {
-                RevisionCheckpointOperation::Create => "create",
-                RevisionCheckpointOperation::Retain => "retain",
+impl From<RevisionCandidateWire> for RevisionCandidate {
+    fn from(wire: RevisionCandidateWire) -> Self {
+        match wire {
+            RevisionCandidateWire::Value {
+                table,
+                row_id,
+                value,
+                creation_time: _,
+            } => Self {
+                table,
+                row_id,
+                content: RevisionContent::Value(value),
             },
-        ),
-        text("table", &checkpoint.table),
-        text("rowId", &checkpoint.row_id),
-        entry(
-            "snapshots",
-            Value::Array(
-                checkpoint
-                    .snapshots
-                    .iter()
-                    .map(|snapshot| {
-                        Value::Object(BTreeMap::from([
-                            text("field", &snapshot.field),
-                            text("kind", merge_kind(snapshot.kind)),
-                            entry("bytes", Value::Bytes(snapshot.bytes.clone())),
-                            text("hash", &snapshot.hash),
-                        ]))
-                    })
-                    .collect(),
-            ),
-        ),
-    ]))
-}
-
-fn encode_insert_ref(insert: &InsertRef) -> Value {
-    Value::Object(BTreeMap::from([
-        text("mutationId", &insert.mutation_id),
-        entry("ordinal", codec::number(insert.ordinal)),
-        text("table", &insert.table),
-    ]))
-}
-
-fn encode_schedule_ref(reference: &ScheduleRef) -> Value {
-    Value::Object(BTreeMap::from([
-        text("mutationId", &reference.mutation_id),
-        entry("ordinal", codec::number(reference.ordinal)),
-    ]))
-}
-
-fn encode_upload_ref(reference: &UploadRef) -> Value {
-    Value::Object(BTreeMap::from([
-        text("mutationId", &reference.mutation_id),
-        entry("ordinal", codec::number(reference.ordinal)),
-    ]))
-}
-
-fn encode_read_witness(witness: &BaseVersion) -> RemoteResult<Value> {
-    let fields = match witness {
-        BaseVersion::Point {
-            table,
-            id,
-            version: _,
-            content_hash,
-            merge,
-        } => BTreeMap::from([
-            text("kind", "point"),
-            text("table", table),
-            text("rowId", id),
-            text("plainHash", content_hash),
-            entry(
-                "merge",
-                Value::Array(merge.iter().map(encode_merge_read_witness).collect()),
-            ),
-        ]),
-        BaseVersion::Range(range) => {
-            let mut fields = BTreeMap::from([
-                text("kind", "range"),
-                text("table", &range.table),
-                text("index", &range.index),
-                entry(
-                    "equality",
-                    Value::Array(
-                        range
-                            .equality
-                            .iter()
-                            .map(encode_read_equality)
-                            .collect::<RemoteResult<Vec<_>>>()?,
-                    ),
-                ),
-                text(
-                    "order",
-                    match range.order {
-                        Order::Asc => "asc",
-                        Order::Desc => "desc",
-                    },
-                ),
-                text("membersHash", &range.members_hash),
-            ]);
-            if let Some(lower) = &range.lower {
-                fields.insert("lower".to_owned(), encode_bound(lower)?);
-            }
-            if let Some(upper) = &range.upper {
-                fields.insert("upper".to_owned(), encode_bound(upper)?);
-            }
-            if let Some(limit) = range.limit {
-                fields.insert("limit".to_owned(), codec::number(limit));
-            }
-            fields
-        }
-    };
-    Ok(Value::Object(fields))
-}
-
-/// The hosted point witness validator accepts exactly `{ field, epoch }` or
-/// `{ field, epoch, cursor }`; an explicit null `cursor` is rejected.
-fn encode_merge_read_witness(witness: &MergeReadWitness) -> Value {
-    let mut fields = BTreeMap::from([
-        text("field", &witness.field),
-        entry(
-            "epoch",
-            Value::Float64(codec::Number::encode(witness.epoch)),
-        ),
-    ]);
-    if let Some(cursor) = &witness.cursor {
-        fields.insert("cursor".to_owned(), Value::String(cursor.to_owned()));
-    }
-    Value::Object(fields)
-}
-
-fn encode_read_equality(equality: &ReadEquality) -> RemoteResult<Value> {
-    let mut fields = BTreeMap::from([
-        text("field", &equality.field),
-        entry("value", codec::json_to_convex(equality.value.clone())?),
-    ]);
-    if equality.commit_ts {
-        fields.insert("commitTs".to_owned(), Value::Boolean(true));
-    }
-    Ok(Value::Object(fields))
-}
-
-fn encode_bound(bound: &ReadBound) -> RemoteResult<Value> {
-    let mut fields = BTreeMap::from([
-        entry("value", codec::json_to_convex(bound.value.clone())?),
-        text("field", &bound.field),
-        entry("inclusive", Value::Boolean(bound.inclusive)),
-    ]);
-    if bound.commit_ts {
-        fields.insert("commitTs".to_owned(), Value::Boolean(true));
-    }
-    Ok(Value::Object(fields))
-}
-
-fn encode_merge_effect(effect: &MergeEffect) -> RemoteResult<Value> {
-    let fields = BTreeMap::from([
-        text("effectId", &effect.effect_id),
-        text("actorId", &effect.actor_id),
-        text("table", &effect.table),
-        text("rowId", &effect.row_id),
-        text("field", &effect.field),
-        text("kind", merge_kind(effect.kind)),
-        entry("payload", Value::Bytes(effect.payload.clone())),
-        text("hash", &effect.hash),
-        entry("intent", codec::json_to_convex(effect.intent.clone())?),
-    ]);
-    Ok(Value::Object(fields))
-}
-
-fn decode_envelope(json: &str) -> RemoteResult<PushEnvelope> {
-    let value: serde_json::Value = serde_json::from_str(json)
-        .map_err(|error| RemoteError::Protocol(format!("push envelope was not JSON: {error}")))?;
-    let fields = json_object(&value, "push envelope")?;
-    exact_json_fields(
-        fields,
-        &[
-            "mutationId",
-            "commitSeq",
-            "clientRuntime",
-            "functionName",
-            "resultHash",
-            "idPaths",
-            "mutationTime",
-            "randomSeed",
-            "localInserts",
-            "localSchedules",
-            "inserts",
-            "reads",
-            "schedules",
-            "uploads",
-            "afterImages",
-            "merge",
-            "revisionCheckpoints",
-        ],
-        &["args", "replayId", "logicalFingerprint"],
-        "push envelope",
-    )?;
-    let local_inserts = json_string_array(fields.get("localInserts"), "localInserts")?;
-    let runtime =
-        decode_runtime(fields.get("clientRuntime").ok_or_else(|| {
-            RemoteError::Protocol("push envelope missing clientRuntime".to_owned())
-        })?)?;
-    let mutation_id = json_string(fields, "mutationId")?;
-    let replay_id = fields
-        .get("replayId")
-        .map(|_| json_string(fields, "replayId"))
-        .transpose()?
-        .unwrap_or_else(|| mutation_id.clone());
-    let stored_fingerprint = fields
-        .get("logicalFingerprint")
-        .map(|_| json_string(fields, "logicalFingerprint"))
-        .transpose()?
-        .unwrap_or(logical_envelope_fingerprint(&value)?);
-    Ok(PushEnvelope {
-        mutation_id,
-        replay_id,
-        logical_fingerprint: stored_fingerprint,
-        commit_seq: json_i64(fields, "commitSeq")?,
-        runtime,
-        function: json_string(fields, "functionName")?,
-        args: fields
-            .get("args")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null),
-        result_hash: json_string(fields, "resultHash")?,
-        id_paths: json_string_array(fields.get("idPaths"), "idPaths")?,
-        mutation_time_hlc: json_number(fields, "mutationTime")?,
-        rng_seed: json_string(fields, "randomSeed")?,
-        id_allocations: local_inserts,
-        local_schedule_ids: json_string_array(fields.get("localSchedules"), "localSchedules")?,
-        inserts: json_array(fields, "inserts")?
-            .iter()
-            .map(decode_insert_ref)
-            .collect::<RemoteResult<Vec<_>>>()?,
-        read_set: json_array(fields, "reads")?
-            .iter()
-            .map(decode_read_witness)
-            .collect::<RemoteResult<Vec<_>>>()?,
-        schedules: json_array(fields, "schedules")?
-            .iter()
-            .map(decode_schedule_ref)
-            .collect::<RemoteResult<Vec<_>>>()?,
-        uploads: json_array(fields, "uploads")?
-            .iter()
-            .map(decode_upload_ref)
-            .collect::<RemoteResult<Vec<_>>>()?,
-        after_images: json_array(fields, "afterImages")?
-            .iter()
-            .map(decode_revision_candidate)
-            .collect::<RemoteResult<Vec<_>>>()?,
-        merge: json_array(fields, "merge")?
-            .iter()
-            .map(decode_merge_effect)
-            .collect::<RemoteResult<Vec<_>>>()?,
-        revision_checkpoints: json_array(fields, "revisionCheckpoints")?
-            .iter()
-            .map(decode_revision_checkpoint)
-            .collect::<RemoteResult<Vec<_>>>()?,
-    })
-}
-
-fn logical_envelope_fingerprint(value: &serde_json::Value) -> RemoteResult<String> {
-    let mut logical = value.clone();
-    let fields = logical
-        .as_object_mut()
-        .ok_or_else(|| RemoteError::Protocol("push envelope was not an object".to_owned()))?;
-    fields.remove("replayId");
-    fields.remove("logicalFingerprint");
-    let encoded = serde_json::to_vec(&logical).map_err(|error| {
-        RemoteError::Protocol(format!(
-            "logical push envelope could not be encoded: {error}"
-        ))
-    })?;
-    Ok(codec::sha256_hex(&encoded))
-}
-
-fn decode_revision_checkpoint(value: &serde_json::Value) -> RemoteResult<RevisionCheckpoint> {
-    let fields = json_object(value, "revision checkpoint")?;
-    exact_json_fields(
-        fields,
-        &["ordinal", "operation", "rowId", "table", "snapshots"],
-        &[],
-        "revision checkpoint",
-    )?;
-    Ok(RevisionCheckpoint {
-        ordinal: json_usize(fields, "ordinal")?,
-        operation: match json_string(fields, "operation")?.as_str() {
-            "create" => RevisionCheckpointOperation::Create,
-            "retain" => RevisionCheckpointOperation::Retain,
-            _ => {
-                return Err(RemoteError::Protocol(
-                    "invalid revision checkpoint operation".to_owned(),
-                ));
-            }
-        },
-        row_id: json_string(fields, "rowId")?,
-        table: json_string(fields, "table")?,
-        snapshots: json_array(fields, "snapshots")?
-            .iter()
-            .map(|value| {
-                let snapshot = json_object(value, "revision merge snapshot")?;
-                exact_json_fields(
-                    snapshot,
-                    &["field", "kind", "bytes", "hash"],
-                    &[],
-                    "revision merge snapshot",
-                )?;
-                let kind =
-                    MergeFieldKind::decode(&json_string(snapshot, "kind")?).ok_or_else(|| {
-                        RemoteError::Protocol("invalid revision merge snapshot kind".to_owned())
-                    })?;
-                Ok(storage::MergeMaterialization {
-                    field: json_string(snapshot, "field")?,
-                    kind,
-                    bytes: json_bytes(snapshot.get("bytes"), "bytes")?,
-                    hash: json_string(snapshot, "hash")?,
-                })
-            })
-            .collect::<RemoteResult<Vec<_>>>()?,
-    })
-}
-
-fn decode_runtime(value: &serde_json::Value) -> RemoteResult<RuntimeWireIdentity> {
-    let fields = json_object(value, "runtime identity")?;
-    let schema_hash = json_string(fields, "schemaHash")?;
-    let module_graph_hash = json_string(fields, "moduleGraphHash")?;
-    Ok(RuntimeWireIdentity {
-        schema_hash,
-        module_graph_hash,
-        contract_id: fields
-            .get("contractId")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_owned)
-            .ok_or_else(|| {
-                RemoteError::Protocol("runtime identity contractId must be a string".to_owned())
-            })?,
-    })
-}
-
-fn decode_revision_candidate(value: &serde_json::Value) -> RemoteResult<RevisionCandidate> {
-    let fields = json_object(value, "revision candidate")?;
-    let content = match json_string(fields, "content")?.as_str() {
-        "value" => RevisionContent::Value(fields.get("value").cloned().ok_or_else(|| {
-            RemoteError::Protocol("value revision candidate missing value".to_owned())
-        })?),
-        "deleted" if fields.contains_key("value") => {
-            return Err(RemoteError::Protocol(
-                "deleted revision candidate cannot contain value".to_owned(),
-            ));
-        }
-        "deleted" => RevisionContent::Deleted,
-        other => {
-            return Err(RemoteError::Protocol(format!(
-                "unknown revision candidate content: {other}"
-            )));
-        }
-    };
-    let expected = match &content {
-        // Device runtime has always recorded the local creation time in its durable after-image.
-        // It is provenance, not a hosted document field; validate and deliberately omit it from
-        // the typed request that is sent to the current server contract.
-        RevisionContent::Value(_) => {
-            ["content", "creationTime", "rowId", "table", "value"].as_slice()
-        }
-        RevisionContent::Deleted => ["content", "rowId", "table"].as_slice(),
-    };
-    if fields.len() != expected.len() || fields.keys().any(|key| !expected.contains(&key.as_str()))
-    {
-        return Err(RemoteError::Protocol(
-            "revision candidate contains unknown fields".to_owned(),
-        ));
-    }
-    if matches!(content, RevisionContent::Value(_)) {
-        let creation_time = json_number(fields, "creationTime")?;
-        if !creation_time.is_finite() || creation_time < 0.0 {
-            return Err(RemoteError::Protocol(
-                "revision candidate creationTime must be a finite nonnegative number".to_owned(),
-            ));
+            RevisionCandidateWire::Deleted { table, row_id } => Self {
+                table,
+                row_id,
+                content: RevisionContent::Deleted,
+            },
         }
     }
-    Ok(RevisionCandidate {
-        table: json_string(fields, "table")?,
-        row_id: json_string(fields, "rowId")?,
-        content,
-    })
 }
 
-fn decode_insert_ref(value: &serde_json::Value) -> RemoteResult<InsertRef> {
-    let fields = json_object(value, "insert reference")?;
-    exact_json_fields(
-        fields,
-        &["mutationId", "ordinal", "table"],
-        &[],
-        "insert reference",
-    )?;
-    Ok(InsertRef {
-        mutation_id: json_string(fields, "mutationId")?,
-        ordinal: json_usize(fields, "ordinal")?,
-        table: json_string(fields, "table")?,
-    })
-}
-
-fn decode_schedule_ref(value: &serde_json::Value) -> RemoteResult<ScheduleRef> {
-    let fields = json_object(value, "schedule reference")?;
-    exact_json_fields(
-        fields,
-        &["mutationId", "ordinal"],
-        &[],
-        "schedule reference",
-    )?;
-    Ok(ScheduleRef {
-        mutation_id: json_string(fields, "mutationId")?,
-        ordinal: json_usize(fields, "ordinal")?,
-    })
-}
-
-fn decode_upload_ref(value: &serde_json::Value) -> RemoteResult<UploadRef> {
-    let fields = json_object(value, "upload reference")?;
-    exact_json_fields(fields, &["mutationId", "ordinal"], &[], "upload reference")?;
-    Ok(UploadRef {
-        mutation_id: json_string(fields, "mutationId")?,
-        ordinal: json_usize(fields, "ordinal")?,
-    })
-}
-
-fn decode_read_witness(value: &serde_json::Value) -> RemoteResult<BaseVersion> {
-    let fields = json_object(value, "read witness")?;
-    match json_string(fields, "kind")?.as_str() {
-        "point" => {
-            exact_json_fields(
-                fields,
-                &["kind", "table", "rowId", "plainHash", "merge"],
-                &[],
-                "point read witness",
-            )?;
-            Ok(BaseVersion::Point {
-                table: json_string(fields, "table")?,
-                id: json_string(fields, "rowId")?,
-                version: 0.0,
-                content_hash: json_string(fields, "plainHash")?,
-                merge: json_array(fields, "merge")?
-                    .iter()
-                    .map(decode_merge_read_witness)
-                    .collect::<RemoteResult<Vec<_>>>()?,
-            })
+impl From<RevisionCandidate> for RevisionCandidateWire {
+    fn from(candidate: RevisionCandidate) -> Self {
+        match candidate.content {
+            RevisionContent::Value(value) => Self::Value {
+                table: candidate.table,
+                row_id: candidate.row_id,
+                value,
+                creation_time: 0.0,
+            },
+            RevisionContent::Deleted => Self::Deleted {
+                table: candidate.table,
+                row_id: candidate.row_id,
+            },
         }
-        "range" => {
-            exact_json_fields(
-                fields,
-                &[
-                    "kind",
-                    "table",
-                    "index",
-                    "equality",
-                    "order",
-                    "membersHash",
-                    "members",
-                    "memberHashes",
-                ],
-                &["limit", "lower", "upper"],
-                "range read witness",
-            )?;
-            Ok(BaseVersion::Range(Box::new(RangeVersion {
-                table: json_string(fields, "table")?,
-                index: json_string(fields, "index")?,
-                equality: json_array(fields, "equality")?
-                    .iter()
-                    .map(decode_read_equality)
-                    .collect::<RemoteResult<Vec<_>>>()?,
-                limit: fields
-                    .get("limit")
-                    .map(|_| json_usize(fields, "limit"))
-                    .transpose()?,
-                lower: decode_bound(fields.get("lower"))?,
-                upper: decode_bound(fields.get("upper"))?,
-                order: match json_string(fields, "order")?.as_str() {
-                    "asc" => Order::Asc,
-                    "desc" => Order::Desc,
-                    _ => {
-                        return Err(RemoteError::Protocol(
-                            "invalid range witness order".to_owned(),
-                        ));
-                    }
-                },
-                members_hash: json_string(fields, "membersHash")?,
-                members: required_json_string_array(fields, "members")?,
-                member_hashes: required_json_string_array(fields, "memberHashes")?,
-            })))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct RevisionCheckpoint {
+    pub ordinal: usize,
+    pub operation: RevisionCheckpointOperation,
+    pub table: String,
+    pub row_id: String,
+    pub snapshots: Vec<RevisionSnapshot>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RevisionCheckpointOperation {
+    Create,
+    Retain,
+}
+
+/// One causal field's export carried with a revision checkpoint.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RevisionSnapshot {
+    pub field: String,
+    pub kind: MergeFieldKind,
+    #[serde(deserialize_with = "Bytes::decode", serialize_with = "Bytes::encode")]
+    pub bytes: Vec<u8>,
+    pub hash: String,
+}
+
+impl From<MergeMaterialization> for RevisionSnapshot {
+    fn from(snapshot: MergeMaterialization) -> Self {
+        Self {
+            field: snapshot.field,
+            kind: snapshot.kind,
+            bytes: snapshot.bytes,
+            hash: snapshot.hash,
         }
-        kind => Err(RemoteError::Protocol(format!(
-            "invalid read witness kind {kind}"
-        ))),
     }
 }
 
-fn decode_merge_read_witness(value: &serde_json::Value) -> RemoteResult<MergeReadWitness> {
-    let fields = json_object(value, "merge read witness")?;
-    exact_json_fields(
-        fields,
-        &["field", "epoch"],
-        &["cursor"],
-        "merge read witness",
-    )?;
-    Ok(MergeReadWitness {
-        field: json_string(fields, "field")?,
-        epoch: json_i64(fields, "epoch")?,
-        cursor: fields
-            .get("cursor")
-            .map(|_| json_string(fields, "cursor"))
-            .transpose()?,
-    })
+/// The server re-run verdict for one call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PushOutcome {
+    Applied,
+    Conflict,
+    Rejected,
+    Rebase,
 }
 
-fn decode_read_equality(value: &serde_json::Value) -> RemoteResult<ReadEquality> {
-    let fields = json_object(value, "read equality")?;
-    exact_json_fields(fields, &["field", "value"], &["commitTs"], "read equality")?;
-    Ok(ReadEquality {
-        field: json_string(fields, "field")?,
-        value: fields
-            .get("value")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null),
-        commit_ts: optional_true(fields, "commitTs", "read equality")?,
-    })
-}
-
-fn decode_bound(value: Option<&serde_json::Value>) -> RemoteResult<Option<ReadBound>> {
-    let Some(value) = value else { return Ok(None) };
-    let fields = json_object(value, "read bound")?;
-    exact_json_fields(
-        fields,
-        &["field", "value", "inclusive"],
-        &["commitTs"],
-        "read bound",
-    )?;
-    Ok(Some(ReadBound {
-        field: json_string(fields, "field")?,
-        value: fields
-            .get("value")
-            .cloned()
-            .unwrap_or(serde_json::Value::Null),
-        inclusive: fields
-            .get("inclusive")
-            .and_then(serde_json::Value::as_bool)
-            .ok_or_else(|| RemoteError::Protocol("read bound missing inclusive".to_owned()))?,
-        commit_ts: optional_true(fields, "commitTs", "read bound")?,
-    }))
-}
-
-fn optional_true(
-    fields: &serde_json::Map<String, serde_json::Value>,
-    field: &str,
-    context: &str,
-) -> RemoteResult<bool> {
-    match fields.get(field) {
-        None => Ok(false),
-        Some(serde_json::Value::Bool(true)) => Ok(true),
-        Some(_) => Err(RemoteError::Protocol(format!(
-            "{context} {field} must be a boolean"
-        ))),
-    }
-}
-
-fn decode_merge_effect(value: &serde_json::Value) -> RemoteResult<MergeEffect> {
-    let fields = json_object(value, "merge effect")?;
-    let kind = MergeFieldKind::decode(&json_string(fields, "kind")?)
-        .ok_or_else(|| RemoteError::Protocol("invalid merge effect kind".to_owned()))?;
-    let payload = json_bytes(fields.get("payload"), "payload")?;
-    let hash = json_string(fields, "hash")?;
-    let actual = codec::sha256_hex(&payload);
-    if hash != actual {
-        return Err(RemoteError::Protocol(
-            "merge effect payload hash does not match its causal bytes".to_owned(),
-        ));
-    }
-    Ok(MergeEffect {
-        effect_id: json_string(fields, "effectId")?,
-        actor_id: exact_actor_id(json_string(fields, "actorId")?)?,
-        table: json_string(fields, "table")?,
-        row_id: json_string(fields, "rowId")?,
-        field: json_string(fields, "field")?,
-        kind,
-        payload,
-        hash,
-        intent: fields
-            .get("intent")
-            .cloned()
-            .ok_or_else(|| RemoteError::Protocol("merge effect missing intent".to_owned()))?,
-        base_seq: 0,
-        projection: serde_json::Value::Null,
-        projection_hash: String::new(),
-    })
-}
-
-fn exact_actor_id(value: String) -> RemoteResult<String> {
-    let actor = value.len() == 32
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-        && value.bytes().any(|byte| byte != b'0');
-    if !actor {
-        return Err(RemoteError::Protocol(
-            "merge effect actorId must be a nonzero lowercase 32-hex actor".to_owned(),
-        ));
-    }
-    Ok(value)
-}
-
-fn decode_push_response(value: &Value) -> RemoteResult<PushResponse> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "embedded:push result must be an object".to_owned(),
-        ));
-    };
-    let field = |name: &'static str| {
-        fields
-            .get(name)
-            .ok_or_else(|| RemoteError::Protocol(format!("embedded:push result missing {name}")))
-    };
-    let outcome_raw = codec::expect_string(field("outcome")?, "outcome")?;
-    let outcome = PushOutcome::decode(&outcome_raw).ok_or_else(|| {
-        RemoteError::Protocol(format!(
-            "embedded:push returned invalid outcome {outcome_raw}"
-        ))
-    })?;
-    let (required_payload, forbidden_payload) = match outcome {
-        PushOutcome::Applied => ("result", "error"),
-        PushOutcome::Conflict | PushOutcome::Rejected | PushOutcome::Rebase => ("error", "result"),
-    };
-    if !fields.contains_key(required_payload) || fields.contains_key(forbidden_payload) {
-        return Err(RemoteError::Protocol(format!(
-            "embedded:push {outcome_raw} settlement requires {required_payload} and forbids {forbidden_payload}"
-        )));
-    }
-    let allowed = [
-        "authoritative",
-        "merge",
-        "error",
-        "inserts",
-        "mutationId",
-        "outcome",
-        "result",
-        "revisions",
-        "schedules",
-        "uploads",
-    ];
-    if fields.keys().any(|key| !allowed.contains(&key.as_str())) {
-        return Err(RemoteError::Protocol(
-            "embedded:push settlement contains unknown fields".to_owned(),
-        ));
-    }
-    let inserts = decode_push_array(fields, "inserts", decode_settled_insert)?;
-    let schedules = decode_push_array(fields, "schedules", decode_settled_schedule)?;
-    let uploads = decode_push_array(fields, "uploads", decode_settled_upload)?;
-    let revisions = decode_push_array(fields, "revisions", decode_settled_revision)?;
-    let merge = decode_push_array(fields, "merge", decode_settled_merge)?;
-    let authoritative = decode_push_array(fields, "authoritative", decode_authoritative_change)?;
-    let (verdict, reason) = match outcome {
-        PushOutcome::Applied => (PushVerdict::Applied, None),
-        PushOutcome::Conflict | PushOutcome::Rejected | PushOutcome::Rebase => {
-            decode_push_failure(outcome, field("error")?)?
+impl PushOutcome {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Applied => "applied",
+            Self::Conflict => "conflict",
+            Self::Rejected => "rejected",
+            Self::Rebase => "rebase",
         }
-    };
-    Ok(PushResponse {
-        mutation_id: codec::expect_string(field("mutationId")?, "mutationId")?,
-        verdict,
-        reason,
-        inserts,
-        schedules,
-        uploads,
-        revisions,
-        merge,
-        authoritative,
-    })
+    }
+}
+
+/// The only public code a terminal rejected replay may carry.
+///
+/// Server-provided reasons are deliberately neither accepted nor retained: they are arbitrary
+/// application text and must not cross the durable remote boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub enum RejectionCode {
+    #[serde(rename = "EMBEDDED_REJECTED")]
+    Rejected,
+    #[serde(rename = "EMBEDDED_DIVERGENCE")]
+    Divergence,
+}
+
+impl RejectionCode {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Rejected => "EMBEDDED_REJECTED",
+            Self::Divergence => "EMBEDDED_DIVERGENCE",
+        }
+    }
+}
+
+/// Validated server verdict for one replay.
+///
+/// This is deliberately more specific than [`PushOutcome`]: a caller cannot pair `applied` with
+/// an error code, cannot use an arbitrary conflict code, and cannot attach a rebase code to a
+/// terminal settlement. It is created only by strict push-response decoding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushVerdict {
+    Applied,
+    Conflict,
+    Rejected(RejectionCode),
+    Rebase,
+}
+
+impl PushVerdict {
+    #[must_use]
+    pub fn outcome(self) -> PushOutcome {
+        match self {
+            Self::Applied => PushOutcome::Applied,
+            Self::Conflict => PushOutcome::Conflict,
+            Self::Rejected(_) => PushOutcome::Rejected,
+            Self::Rebase => PushOutcome::Rebase,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettledInsert {
+    #[serde(deserialize_with = "Index::decode")]
+    pub ordinal: usize,
+    pub table: String,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettledSchedule {
+    #[serde(deserialize_with = "Index::decode")]
+    pub ordinal: usize,
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettledUpload {
+    #[serde(deserialize_with = "Index::decode")]
+    pub ordinal: usize,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SettledRevision {
+    pub table: String,
+    pub row_id: String,
+    pub rev_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettledMerge {
+    pub effect_id: String,
+    pub table: String,
+    pub row_id: String,
+    pub field: String,
+    pub kind: MergeFieldKind,
+    pub hash: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase", rename_all_fields = "camelCase")]
+pub enum AuthoritativeChange {
+    Put {
+        table: String,
+        row_id: String,
+        fields: JsonValue,
+        plain_hash: String,
+    },
+    #[serde(rename = "del")]
+    Delete {
+        table: String,
+        row_id: String,
+        plain_hash: String,
+    },
 }
 
 /// Longest rejection reason accepted from the deployment; the rest is dropped on decode.
 const PUSH_REASON_MAX: usize = 512;
 
-/// Decode the closed replay failure shape. The only fields are `code` and, for a rejection, a
-/// bounded `reason`, so arbitrary application text enters the native/public transport only as
-/// that one truncated diagnostic and never as part of the durable disposition.
-fn decode_push_failure(
+/// The closed replay failure shape: `code` and, for a rejection or conflict, a bounded `reason`,
+/// so arbitrary application text enters the native transport only as that one truncated
+/// diagnostic and never as part of the durable disposition.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PushFailure {
+    code: String,
+    #[serde(default, deserialize_with = "Present::decode")]
+    reason: Option<String>,
+}
+
+/// The hosted verdict on one push, as the push endpoint and the replicated mutation return it.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PushResponseWire {
+    mutation_id: String,
     outcome: PushOutcome,
-    value: &Value,
-) -> RemoteResult<(PushVerdict, Option<String>)> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "embedded:push settlement error must be an object".to_owned(),
-        ));
-    };
-    let reason_allowed = matches!(outcome, PushOutcome::Rejected | PushOutcome::Conflict);
-    if fields
-        .keys()
-        .any(|key| key != "code" && !(reason_allowed && key == "reason"))
-    {
-        return Err(RemoteError::Protocol(
-            "embedded:push settlement error contains unknown fields".to_owned(),
-        ));
-    }
-    let code = fields
-        .get("code")
-        .ok_or_else(|| {
-            RemoteError::Protocol("embedded:push settlement error missing code".to_owned())
+    #[serde(default, deserialize_with = "Present::decode")]
+    result: Option<JsonValue>,
+    #[serde(default, deserialize_with = "Present::decode")]
+    error: Option<PushFailure>,
+    inserts: Vec<SettledInsert>,
+    schedules: Vec<SettledSchedule>,
+    uploads: Vec<SettledUpload>,
+    revisions: Vec<SettledRevision>,
+    merge: Vec<SettledMerge>,
+    authoritative: Vec<AuthoritativeChange>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PushResponse {
+    pub mutation_id: String,
+    pub verdict: PushVerdict,
+    /// The deployment's bounded explanation of a rejection. Diagnostic only: it is reported on the
+    /// tick and never persisted, and the durable disposition stays the closed code.
+    pub reason: Option<String>,
+    pub inserts: Vec<SettledInsert>,
+    pub schedules: Vec<SettledSchedule>,
+    pub uploads: Vec<SettledUpload>,
+    pub revisions: Vec<SettledRevision>,
+    pub merge: Vec<SettledMerge>,
+    pub authoritative: Vec<AuthoritativeChange>,
+}
+
+impl PushResponse {
+    pub fn decode(value: &Value) -> RemoteResult<Self> {
+        let wire: PushResponseWire = codec::decode(value.clone())?;
+        let (verdict, reason) = match (wire.outcome, wire.result, wire.error) {
+            (PushOutcome::Applied, Some(_), None) => (PushVerdict::Applied, None),
+            (outcome, None, Some(failure)) => Self::failure(outcome, failure)?,
+            _ => {
+                return Err(RemoteError::Protocol(
+                    "embedded:push settlement carries the wrong payload for its outcome".to_owned(),
+                ))
+            }
+        };
+        Ok(Self {
+            mutation_id: wire.mutation_id,
+            verdict,
+            reason,
+            inserts: wire.inserts,
+            schedules: wire.schedules,
+            uploads: wire.uploads,
+            revisions: wire.revisions,
+            merge: wire.merge,
+            authoritative: wire.authoritative,
         })
-        .and_then(|value| codec::expect_string(value, "error.code"))?;
-    let reason = fields
-        .get("reason")
-        .map(|value| codec::expect_string(value, "error.reason"))
-        .transpose()?
-        .map(|reason| reason.chars().take(PUSH_REASON_MAX).collect::<String>());
-    match outcome {
-        PushOutcome::Conflict if code == "EMBEDDED_CONFLICT" => Ok((PushVerdict::Conflict, reason)),
-        PushOutcome::Rejected => RejectionCode::decode(&code)
-            .map(|code| (PushVerdict::Rejected(code), reason))
-            .ok_or_else(|| {
-                RemoteError::Protocol(
-                    "embedded:push rejected settlement has invalid error code".to_owned(),
-                )
-            }),
-        PushOutcome::Rebase if code == "EMBEDDED_REBASE" => Ok((PushVerdict::Rebase, None)),
-        PushOutcome::Applied => Err(RemoteError::Protocol(
-            "embedded:push applied settlement cannot carry an error".to_owned(),
-        )),
-        PushOutcome::Conflict | PushOutcome::Rebase => Err(RemoteError::Protocol(
-            "embedded:push settlement error code does not match its outcome".to_owned(),
-        )),
     }
-}
 
-fn decode_settled_revision(value: &Value) -> RemoteResult<storage::SettledRevision> {
-    let field = settled_fields(value, "embedded:push revision settlement")?;
-    if let Value::Object(fields) = value {
-        if fields
-            .keys()
-            .any(|key| !["revId", "rowId", "table"].contains(&key.as_str()))
-        {
-            return Err(RemoteError::Protocol(
-                "embedded:push revision settlement contains unknown fields".to_owned(),
-            ));
-        }
+    fn failure(
+        outcome: PushOutcome,
+        failure: PushFailure,
+    ) -> RemoteResult<(PushVerdict, Option<String>)> {
+        let reason = failure
+            .reason
+            .map(|reason| reason.chars().take(PUSH_REASON_MAX).collect::<String>());
+        let verdict = match (outcome, failure.code.as_str(), &reason) {
+            (PushOutcome::Conflict, "EMBEDDED_CONFLICT", _) => PushVerdict::Conflict,
+            (PushOutcome::Rejected, "EMBEDDED_REJECTED", _) => {
+                PushVerdict::Rejected(RejectionCode::Rejected)
+            }
+            (PushOutcome::Rejected, "EMBEDDED_DIVERGENCE", _) => {
+                PushVerdict::Rejected(RejectionCode::Divergence)
+            }
+            (PushOutcome::Rebase, "EMBEDDED_REBASE", None) => PushVerdict::Rebase,
+            _ => {
+                return Err(RemoteError::Protocol(
+                    "embedded:push settlement error does not match its outcome".to_owned(),
+                ))
+            }
+        };
+        Ok((verdict, reason))
     }
-    Ok(storage::SettledRevision {
-        table: codec::expect_string(field("table")?, "table")?,
-        row_id: codec::expect_string(field("rowId")?, "rowId")?,
-        rev_id: codec::expect_string(field("revId")?, "revId")?,
-    })
-}
 
-fn decode_settled_merge(value: &Value) -> RemoteResult<storage::SettledMerge> {
-    let field = settled_fields(value, "embedded:push merge settlement")?;
-    let kind = codec::expect_string(field("kind")?, "kind")?;
-    Ok(storage::SettledMerge {
-        effect_id: codec::expect_string(field("effectId")?, "effectId")?,
-        table: codec::expect_string(field("table")?, "table")?,
-        row_id: codec::expect_string(field("rowId")?, "rowId")?,
-        field: codec::expect_string(field("field")?, "field")?,
-        kind: storage::MergeFieldKind::decode(&kind).ok_or_else(|| {
-            RemoteError::Protocol(format!(
-                "embedded:push merge settlement has invalid kind {kind}"
-            ))
-        })?,
-        hash: codec::expect_string(field("hash")?, "hash")?,
-    })
-}
-
-fn decode_push_array<T>(
-    fields: &std::collections::BTreeMap<String, Value>,
-    name: &str,
-    decode: impl Fn(&Value) -> RemoteResult<T>,
-) -> RemoteResult<Vec<T>> {
-    let Some(Value::Array(values)) = fields.get(name) else {
-        return Err(RemoteError::Protocol(format!(
-            "embedded:push {name} must be an array"
-        )));
-    };
-    values.iter().map(decode).collect()
-}
-
-fn decode_authoritative_change(value: &Value) -> RemoteResult<AuthoritativeChange> {
-    let field = settled_fields(value, "authoritative change")?;
-    let table = codec::expect_string(field("table")?, "table")?;
-    let row_id = codec::expect_string(field("rowId")?, "rowId")?;
-    let plain_hash = codec::expect_string(field("plainHash")?, "plainHash")?;
-    match codec::expect_string(field("op")?, "op")?.as_str() {
-        "put" => Ok(AuthoritativeChange::Put {
-            table,
-            row_id,
-            fields: serde_json::Value::from(field("fields")?.clone()),
-            plain_hash,
-        }),
-        "del" => Ok(AuthoritativeChange::Delete {
-            table,
-            row_id,
-            plain_hash,
-        }),
-        operation => Err(RemoteError::Protocol(format!(
-            "invalid authoritative operation {operation}"
-        ))),
-    }
-}
-
-/// The named fields of a settled entry, each required.
-fn settled_fields<'a>(
-    value: &'a Value,
-    what: &'static str,
-) -> RemoteResult<impl Fn(&'static str) -> RemoteResult<&'a Value>> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(format!("{what} must be an object")));
-    };
-    Ok(move |name: &'static str| {
-        fields
-            .get(name)
-            .ok_or_else(|| RemoteError::Protocol(format!("{what} missing {name}")))
-    })
-}
-
-fn decode_settled_insert(value: &Value) -> RemoteResult<SettledInsert> {
-    let field = settled_fields(value, "settled insert")?;
-    Ok(SettledInsert {
-        ordinal: codec::expect_index(field("ordinal")?, "ordinal")?,
-        table: codec::expect_string(field("table")?, "table")?,
-        id: codec::expect_string(field("id")?, "id")?,
-    })
-}
-
-fn decode_settled_schedule(value: &Value) -> RemoteResult<SettledSchedule> {
-    let field = settled_fields(value, "settled schedule")?;
-    Ok(SettledSchedule {
-        ordinal: codec::expect_index(field("ordinal")?, "ordinal")?,
-        id: codec::expect_string(field("id")?, "id")?,
-    })
-}
-
-fn decode_settled_upload(value: &Value) -> RemoteResult<SettledUpload> {
-    let field = settled_fields(value, "settled upload")?;
-    Ok(SettledUpload {
-        ordinal: codec::expect_index(field("ordinal")?, "ordinal")?,
-        url: codec::expect_string(field("url")?, "url")?,
-    })
-}
-
-fn json_object<'a>(
-    value: &'a serde_json::Value,
-    name: &str,
-) -> RemoteResult<&'a serde_json::Map<String, serde_json::Value>> {
-    value
-        .as_object()
-        .ok_or_else(|| RemoteError::Protocol(format!("{name} must be an object")))
-}
-
-fn exact_json_fields(
-    fields: &serde_json::Map<String, serde_json::Value>,
-    required: &[&str],
-    optional: &[&str],
-    name: &str,
-) -> RemoteResult<()> {
-    if required.iter().any(|field| !fields.contains_key(*field)) {
-        return Err(RemoteError::Protocol(format!(
-            "{name} is missing required fields"
-        )));
-    }
-    if fields
-        .keys()
-        .any(|field| !required.contains(&field.as_str()) && !optional.contains(&field.as_str()))
-    {
-        return Err(RemoteError::Protocol(format!(
-            "{name} contains unknown fields"
-        )));
-    }
-    Ok(())
-}
-
-fn required_json_string_array(
-    fields: &serde_json::Map<String, serde_json::Value>,
-    name: &str,
-) -> RemoteResult<Vec<String>> {
-    json_strings(json_array(fields, name)?, name)
-}
-
-fn json_array<'a>(
-    fields: &'a serde_json::Map<String, serde_json::Value>,
-    name: &str,
-) -> RemoteResult<&'a Vec<serde_json::Value>> {
-    fields
-        .get(name)
-        .and_then(serde_json::Value::as_array)
-        .ok_or_else(|| RemoteError::Protocol(format!("{name} must be an array")))
-}
-
-fn json_string(
-    fields: &serde_json::Map<String, serde_json::Value>,
-    name: &str,
-) -> RemoteResult<String> {
-    fields
-        .get(name)
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_owned)
-        .ok_or_else(|| RemoteError::Protocol(format!("{name} must be a string")))
-}
-
-fn json_number(
-    fields: &serde_json::Map<String, serde_json::Value>,
-    name: &str,
-) -> RemoteResult<f64> {
-    fields
-        .get(name)
-        .and_then(serde_json::Value::as_f64)
-        .ok_or_else(|| RemoteError::Protocol(format!("{name} must be a number")))
-}
-
-fn json_i64(fields: &serde_json::Map<String, serde_json::Value>, name: &str) -> RemoteResult<i64> {
-    codec::Number::decode(json_number(fields, name)?)
-        .ok_or_else(|| RemoteError::Protocol(format!("{name} must be an integer")))
-}
-
-fn json_usize(
-    fields: &serde_json::Map<String, serde_json::Value>,
-    name: &str,
-) -> RemoteResult<usize> {
-    let value = json_i64(fields, name)?;
-    usize::try_from(value).map_err(|_| RemoteError::Protocol(format!("{name} must be nonnegative")))
-}
-
-fn json_string_array(value: Option<&serde_json::Value>, name: &str) -> RemoteResult<Vec<String>> {
-    let Some(value) = value else {
-        return Ok(Vec::new());
-    };
-    let entries = value
-        .as_array()
-        .ok_or_else(|| RemoteError::Protocol(format!("{name} must be an array")))?;
-    json_strings(entries, name)
-}
-
-fn json_strings(entries: &[serde_json::Value], name: &str) -> RemoteResult<Vec<String>> {
-    entries
-        .iter()
-        .map(|value| {
-            value
-                .as_str()
-                .map(str::to_owned)
-                .ok_or_else(|| RemoteError::Protocol(format!("{name} entries must be strings")))
-        })
-        .collect()
-}
-
-fn json_bytes(value: Option<&serde_json::Value>, name: &str) -> RemoteResult<Vec<u8>> {
-    match Value::try_from(value.cloned().unwrap_or(serde_json::Value::Null)) {
-        Ok(Value::Bytes(bytes)) => Ok(bytes),
-        _ => Err(RemoteError::Protocol(format!(
-            "{name} must be Convex bytes"
-        ))),
+    #[must_use]
+    pub fn outcome(&self) -> PushOutcome {
+        self.verdict.outcome()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
-
     use convex::Value;
-    use storage::{BaseVersion, MergeReadWitness, PushVerdict, RejectionCode, RuntimeWireIdentity};
+    use serde_json::json;
 
     use super::{
-        decode_envelope, decode_push_response, PushEnvelopeWire as _, RemoteError, ReplicaId,
+        BaseVersion, MergeReadWitness, PushEnvelope, PushResponse, PushVerdict, RejectionCode,
+        RemoteError, ReplicaId, RuntimeWireIdentity,
     };
 
-    const REPLICA_ONE: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
-
     fn replica() -> ReplicaId {
-        ReplicaId::decode(REPLICA_ONE).unwrap()
+        ReplicaId::decode([0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]).unwrap()
     }
 
-    fn envelope_with_after_images(after_images: &serde_json::Value) -> String {
-        serde_json::json!({
+    fn stored(patch: impl FnOnce(&mut serde_json::Value)) -> String {
+        let mut value = json!({
             "mutationId": "m1",
             "commitSeq": 1,
             "clientRuntime": {
@@ -1226,135 +767,166 @@ mod tests {
             "reads": [],
             "schedules": [],
             "uploads": [],
-            "afterImages": after_images,
+            "afterImages": [],
             "merge": [],
             "revisionCheckpoints": [],
-        })
-        .to_string()
+        });
+        patch(&mut value);
+        value.to_string()
     }
 
     fn envelope_with_merge(actor_id: &str) -> String {
         // Empty payload bytes, so the hash is the SHA-256 of nothing and the fixture needs no
-        // crypto of its own; the peer id is the only thing under test here.
-        let base = envelope_with_after_images(&serde_json::json!([]));
-        let mut value: serde_json::Value = serde_json::from_str(&base).expect("parse envelope");
-        value["merge"] = serde_json::json!([{
-            "effectId": "e1",
-            "actorId": actor_id,
-            "table": "documents",
-            "rowId": "documents|1",
-            "field": "body",
-            "kind": "text",
-            "epoch": 0,
-            "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-            "payload": { "$bytes": "" },
-            "intent": { "type": "operation" },
-        }]);
-        value.to_string()
+        // crypto of its own; the actor id is the only thing under test here.
+        stored(|value| {
+            value["merge"] = json!([{
+                "effectId": "e1",
+                "actorId": actor_id,
+                "table": "documents",
+                "rowId": "documents|1",
+                "field": "body",
+                "kind": "text",
+                "hash": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+                "payload": { "$bytes": "" },
+                "intent": { "type": "operation" },
+            }]);
+        })
+    }
+
+    fn request(json: &str) -> serde_json::Value {
+        let envelope = PushEnvelope::decode(json).unwrap();
+        serde_json::Value::from(Value::Object(envelope.args(&replica(), 0).unwrap()))["request"]
+            .clone()
     }
 
     #[test]
-    fn canonical_actor_id_survives_a_push_envelope() {
-        decode_envelope(&envelope_with_merge(storage::field::SEED_ACTOR_ID))
-            .expect("the reserved seed actor decodes");
+    fn actor_ids_are_nonzero_lowercase_hex() {
+        assert!(PushEnvelope::decode(&envelope_with_merge(storage::field::SEED_ACTOR_ID)).is_ok());
+        for actor in [
+            "7",
+            "AABBCCDDEEFF00112233445566778899",
+            "0".repeat(32).as_str(),
+        ] {
+            assert!(PushEnvelope::decode(&envelope_with_merge(actor)).is_err());
+        }
     }
 
     #[test]
-    fn numeric_actor_id_is_rejected() {
-        assert!(decode_envelope(&envelope_with_merge("7")).is_err());
+    fn a_payload_that_does_not_hash_to_its_reference_is_rejected() {
+        let json = envelope_with_merge("00000000000000000000000000000001")
+            .replace(r#""$bytes":"""#, r#""$bytes":"AQ==""#);
+        assert!(PushEnvelope::decode(&json).is_err());
+        let json = envelope_with_merge("00000000000000000000000000000001")
+            .replace(r#""$bytes":"""#, r#""$bytes":"not base64!""#);
+        assert!(PushEnvelope::decode(&json).is_err());
     }
 
     #[test]
-    fn uppercase_actor_id_is_rejected() {
-        assert!(decode_envelope(&envelope_with_merge("AABBCCDDEEFF00112233445566778899")).is_err());
+    fn unknown_missing_and_duplicated_fields_are_rejected() {
+        let cases = [
+            stored(|value| value["argRefs"] = json!([])),
+            stored(|value| {
+                value.as_object_mut().unwrap().remove("afterImages");
+            }),
+            stored(|value| value["afterImages"] = json!(7)),
+            stored(|value| value["commitSeq"] = json!(1.5)),
+            stored(|value| {
+                value["reads"] = json!([{
+                    "kind": "point", "table": "documents", "rowId": "documents|1",
+                    "plainHash": "plain", "merge": [{ "field": "body", "epoch": 1, "cursor": null }],
+                }]);
+            }),
+            stored(|value| value["merge"] = json!([])).replacen(
+                r#""mutationId":"m1""#,
+                r#""mutationId":"m1","mutationId":"m2""#,
+                1,
+            ),
+        ];
+        for json in cases {
+            assert!(
+                matches!(PushEnvelope::decode(&json), Err(RemoteError::Protocol(_))),
+                "{json}"
+            );
+        }
     }
 
     #[test]
-    fn zero_actor_id_is_rejected() {
-        assert!(decode_envelope(&envelope_with_merge("00000000000000000000000000000000")).is_err());
+    fn a_legacy_envelope_derives_its_replay_id_and_fingerprint() {
+        let envelope = PushEnvelope::decode(&stored(|_| {})).unwrap();
+        assert_eq!(envelope.replay_id, "m1");
+        assert_eq!(envelope.logical_fingerprint.len(), 64);
+        let explicit = PushEnvelope::decode(&stored(|value| {
+            value["replayId"] = json!("replay:1");
+            value["logicalFingerprint"] = json!("logical:1");
+        }))
+        .unwrap();
+        assert_eq!(explicit.replay_id, "replay:1");
+        assert_eq!(explicit.logical_fingerprint, "logical:1");
     }
 
     #[test]
-    fn retired_peer_id_field_is_rejected() {
-        let mut envelope: serde_json::Value =
-            serde_json::from_str(&envelope_with_merge("00000000000000000000000000000001"))
-                .expect("parse envelope");
-        let effect = envelope["merge"][0]
-            .as_object_mut()
-            .expect("merge effect object");
-        let actor = effect.remove("actorId").expect("actor id");
-        effect.insert("peerId".to_owned(), actor);
-        assert!(decode_envelope(&envelope.to_string()).is_err());
-    }
-
-    #[test]
-    fn present_after_images_array_decodes() {
-        let json = envelope_with_after_images(&serde_json::json!([]));
-        assert!(decode_envelope(&json).is_ok());
-    }
-
-    #[test]
-    fn unknown_argument_reference_field_is_rejected() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
-        value["argRefs"] = serde_json::json!([]);
-        let error = decode_envelope(&value.to_string()).unwrap_err();
-        assert!(matches!(error, RemoteError::Protocol(_)), "{error:?}");
-    }
-
-    #[test]
-    fn populated_after_image_is_validated_then_omitted_from_dispatch() {
-        let json = envelope_with_after_images(&serde_json::json!([{
-            "content": "value",
-            "table": "documents",
-            "rowId": "local",
-            "value": { "title": "draft" },
-            "creationTime": 1,
-        }]));
-        let envelope = decode_envelope(&json).unwrap();
-        let args = envelope.args(&replica(), 0).unwrap();
-        let Value::Object(request) = &args["request"] else {
-            panic!("request must be an object");
-        };
-        let Value::Array(after_images) = &request["afterImages"] else {
-            panic!("afterImages must be an array");
-        };
-        let Value::Object(after_image) = &after_images[0] else {
-            panic!("after image must be an object");
-        };
-        assert!(!after_image.contains_key("creationTime"));
-    }
-
-    #[test]
-    fn mutation_request_carries_only_replica_progress_identity() {
-        let envelope =
-            decode_envelope(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
-        let args = envelope.args(&replica(), 0).unwrap();
-        let Value::Object(request) = &args["request"] else {
-            panic!("request must be an object");
-        };
+    fn an_after_image_is_validated_then_sent_without_its_creation_time() {
+        let json = stored(|value| {
+            value["afterImages"] = json!([{
+                "content": "value", "table": "documents", "rowId": "local",
+                "value": { "title": "draft" }, "creationTime": 1,
+            }]);
+        });
         assert_eq!(
-            request.get("replicaId"),
-            Some(&Value::String(
-                "00000000000000000000000000000001".to_owned()
-            ))
+            request(&json)["afterImages"],
+            json!([{ "content": "value", "table": "documents", "rowId": "local", "value": { "title": "draft" } }])
+        );
+        for creation_time in [json!(-1), json!("1")] {
+            let json = stored(|value| {
+                value["afterImages"] = json!([{
+                    "content": "value", "table": "documents", "rowId": "local",
+                    "value": {}, "creationTime": creation_time,
+                }]);
+            });
+            assert!(PushEnvelope::decode(&json).is_err());
+        }
+    }
+
+    #[test]
+    fn the_request_carries_replica_progress_as_int64_and_nothing_else() {
+        let request = request(&stored(|_| {}));
+        assert_eq!(request["replicaId"], "00000000000000000000000000000001");
+        assert_eq!(
+            request["commitSeq"],
+            serde_json::Value::from(Value::Int64(1))
         );
         assert_eq!(
-            request.get("commitSeq"),
-            Some(&Value::Int64(envelope.commit_seq))
+            request["consumedSeq"],
+            serde_json::Value::from(Value::Int64(0))
         );
-        assert_eq!(request.get("consumedSeq"), Some(&Value::Int64(0)));
-        assert!(!request.contains_key("clientId"));
-        assert!(!request.contains_key("acknowledgeReplayId"));
-    }
+        assert_eq!(request["mutationTime"], json!(1.0));
+        assert!(request.get("clientId").is_none());
 
-    #[test]
-    fn mutation_request_refuses_noncanonical_replica_progress() {
-        let envelope =
-            decode_envelope(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
+        let envelope = PushEnvelope::decode(&stored(|_| {})).unwrap();
         assert!(ReplicaId::decode([0; 16]).is_none());
         assert!(envelope.args(&replica(), -1).is_err());
         assert!(envelope.args(&replica(), envelope.commit_seq).is_err());
+    }
+
+    #[test]
+    fn a_direct_replay_rides_under_the_reserved_argument() {
+        let envelope = PushEnvelope::decode(&stored(|value| {
+            value["args"] = json!({ "title": "hello" });
+        }))
+        .unwrap();
+        let (path, args) = envelope.direct_args(&replica(), 0).unwrap();
+        assert_eq!(path.to_string(), "documents:write");
+        let args = serde_json::Value::from(Value::Object(args));
+        assert_eq!(args["title"], "hello");
+        assert_eq!(args["embeddedReplay"]["mutationId"], "m1");
+        assert!(args["embeddedReplay"].get("kind").is_none());
+        assert!(args["embeddedReplay"].get("args").is_none());
+
+        let reserved = PushEnvelope::decode(&stored(|value| {
+            value["args"] = json!({ "embeddedReplay": {} });
+        }))
+        .unwrap();
+        assert!(reserved.direct_args(&replica(), 0).is_err());
     }
 
     #[test]
@@ -1365,109 +937,68 @@ mod tests {
             contract_id: storage::CURRENT_WIRE_CONTRACT_ID.to_owned(),
         };
         let args = replica().progress(7, &runtime).unwrap();
-        let Value::Object(request) = &args["request"] else {
-            panic!("request must be an object");
-        };
+        let request = serde_json::Value::from(Value::Object(args))["request"].clone();
         assert_eq!(
-            request.get("kind"),
-            Some(&Value::String("progress".to_owned()))
-        );
-        assert_eq!(request.get("consumedSeq"), Some(&Value::Int64(7)));
-        assert!(!request.contains_key("replayId"));
-        assert_eq!(
-            request.get("runtime"),
-            Some(&Value::Object(BTreeMap::from([
-                ("schemaHash".to_owned(), Value::String("local".to_owned())),
-                (
-                    "moduleGraphHash".to_owned(),
-                    Value::String("local".to_owned()),
-                ),
-                (
-                    "contractId".to_owned(),
-                    Value::String(storage::CURRENT_WIRE_CONTRACT_ID.to_owned()),
-                ),
-            ])))
+            request,
+            json!({
+                "kind": "progress",
+                "replicaId": "00000000000000000000000000000001",
+                "consumedSeq": serde_json::Value::from(Value::Int64(7)),
+                "runtime": {
+                    "schemaHash": "local",
+                    "moduleGraphHash": "local",
+                    "contractId": storage::CURRENT_WIRE_CONTRACT_ID,
+                },
+            })
         );
     }
 
     #[test]
-    fn missing_after_images_is_rejected() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
-        value
-            .as_object_mut()
-            .unwrap()
-            .remove("afterImages")
-            .unwrap();
-        let error = decode_envelope(&value.to_string()).unwrap_err();
-        assert!(matches!(error, RemoteError::Protocol(_)), "{error:?}");
-    }
-
-    #[test]
-    fn mistyped_after_images_is_rejected() {
-        let json = envelope_with_after_images(&serde_json::json!(7));
-        let error = decode_envelope(&json).unwrap_err();
-        assert!(matches!(error, RemoteError::Protocol(_)), "{error:?}");
-    }
-
-    #[test]
-    fn commit_timestamp_witness_flag_round_trips_as_ordinary_convex_values() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
-        value["reads"] = serde_json::json!([{
-            "kind": "range",
-            "table": "issues",
-            "index": "by_stamp",
-            "equality": [{
-                "field": "stamp",
-                "value": { "$integer": "/////////38=" },
-                "commitTs": true,
-            }],
-            "lower": {
-                "field": "stamp",
-                "value": { "$integer": "/////////38=" },
-                "inclusive": true,
-                "commitTs": true,
-            },
-            "order": "asc",
-            "membersHash": "members",
-            "members": [],
-            "memberHashes": [],
-        }]);
-
-        let envelope = decode_envelope(&value.to_string()).unwrap();
+    fn commit_timestamp_witness_flags_round_trip_and_members_stay_local() {
+        let json = stored(|value| {
+            value["reads"] = json!([{
+                "kind": "range",
+                "table": "issues",
+                "index": "by_stamp",
+                "equality": [{ "field": "stamp", "value": { "$integer": "/////////38=" }, "commitTs": true }],
+                "lower": { "field": "stamp", "value": 1, "inclusive": true, "commitTs": true },
+                "order": "asc",
+                "membersHash": "members",
+                "members": ["issues|1"],
+                "memberHashes": ["h"],
+            }]);
+        });
+        let envelope = PushEnvelope::decode(&json).unwrap();
         let BaseVersion::Range(range) = &envelope.read_set[0] else {
             panic!("expected range witness");
         };
         assert!(range.equality[0].commit_ts);
         assert!(range.lower.as_ref().unwrap().commit_ts);
 
-        let encoded = envelope.args(&replica(), 0).unwrap();
-        let Value::Object(request) = &encoded["request"] else {
-            panic!("request must be an object");
-        };
-        let Value::Array(reads) = &request["reads"] else {
-            panic!("reads must be an array");
-        };
-        let Value::Object(range) = &reads[0] else {
-            panic!("range must be an object");
-        };
-        let Value::Array(equality) = &range["equality"] else {
-            panic!("equality must be an array");
-        };
-        let Value::Object(equality) = &equality[0] else {
-            panic!("equality must be an object");
-        };
-        assert_eq!(equality["commitTs"], Value::Boolean(true));
-        assert_eq!(equality["value"], Value::Int64(i64::MAX));
+        let range = &request(&json)["reads"][0];
+        assert_eq!(range["equality"][0]["commitTs"], json!(true));
+        assert_eq!(
+            range["equality"][0]["value"],
+            serde_json::Value::from(Value::Int64(i64::MAX))
+        );
+        assert!(range.get("members").is_none());
+        assert!(range.get("memberHashes").is_none());
+        assert!(range.get("upper").is_none());
+
+        let false_flag = stored(|value| {
+            value["reads"] = json!([{
+                "kind": "range", "table": "issues", "index": "by_stamp",
+                "equality": [{ "field": "stamp", "value": 1, "commitTs": false }],
+                "order": "asc", "membersHash": "m", "members": [], "memberHashes": [],
+            }]);
+        });
+        assert!(PushEnvelope::decode(&false_flag).is_err());
     }
 
     #[test]
     fn point_witness_carries_declared_merge_fields_and_omits_an_unknown_cursor() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
-        value["reads"] = serde_json::json!([
-            {
+        let json = stored(|value| {
+            value["reads"] = json!([{
                 "kind": "point",
                 "table": "documents",
                 "rowId": "documents|1",
@@ -1476,20 +1007,13 @@ mod tests {
                     { "field": "body", "epoch": 3, "cursor": "cursor:9" },
                     { "field": "votes", "epoch": 0 },
                 ],
-            },
-            {
-                "kind": "point",
-                "table": "plain",
-                "rowId": "plain|1",
-                "plainHash": "plain:plain",
-                "merge": [],
-            },
-        ]);
-
-        let envelope = decode_envelope(&value.to_string()).unwrap();
-        let BaseVersion::Point { merge, .. } = &envelope.read_set[0] else {
+            }]);
+        });
+        let envelope = PushEnvelope::decode(&json).unwrap();
+        let BaseVersion::Point { merge, version, .. } = &envelope.read_set[0] else {
             panic!("expected point witness");
         };
+        assert_eq!(version.to_bits(), 0);
         assert_eq!(
             merge,
             &[
@@ -1505,54 +1029,17 @@ mod tests {
                 },
             ]
         );
-
-        let encoded = envelope.args(&replica(), 0).unwrap();
-        let Value::Object(request) = &encoded["request"] else {
-            panic!("request must be an object");
-        };
-        let Value::Array(reads) = &request["reads"] else {
-            panic!("reads must be an array");
-        };
-        let Value::Object(document) = &reads[0] else {
-            panic!("point witness must be an object");
-        };
         assert_eq!(
-            document["merge"],
-            Value::Array(vec![
-                Value::Object(BTreeMap::from([
-                    ("field".to_owned(), Value::String("body".to_owned())),
-                    ("epoch".to_owned(), Value::Float64(3.0)),
-                    ("cursor".to_owned(), Value::String("cursor:9".to_owned())),
-                ])),
-                Value::Object(BTreeMap::from([
-                    ("field".to_owned(), Value::String("votes".to_owned())),
-                    ("epoch".to_owned(), Value::Float64(0.0)),
-                ])),
+            request(&json)["reads"][0]["merge"],
+            json!([
+                { "field": "body", "epoch": 3.0, "cursor": "cursor:9" },
+                { "field": "votes", "epoch": 0.0 },
             ])
         );
-        let Value::Object(plain) = &reads[1] else {
-            panic!("point witness must be an object");
-        };
-        assert_eq!(plain["merge"], Value::Array(Vec::new()));
-    }
-
-    #[test]
-    fn point_witness_rejects_a_null_merge_cursor() {
-        let mut value: serde_json::Value =
-            serde_json::from_str(&envelope_with_after_images(&serde_json::json!([]))).unwrap();
-        value["reads"] = serde_json::json!([{
-            "kind": "point",
-            "table": "documents",
-            "rowId": "documents|1",
-            "plainHash": "plain:documents",
-            "merge": [{ "field": "body", "epoch": 1, "cursor": null }],
-        }]);
-        let error = decode_envelope(&value.to_string()).unwrap_err();
-        assert!(matches!(error, RemoteError::Protocol(_)), "{error:?}");
     }
 
     fn failure_response(outcome: &str, error: &serde_json::Value) -> Value {
-        Value::try_from(serde_json::json!({
+        Value::try_from(json!({
             "mutationId": "m1",
             "outcome": outcome,
             "error": error,
@@ -1569,31 +1056,23 @@ mod tests {
     #[test]
     fn structured_push_failure_codes_decode_to_closed_verdicts() {
         let cases = [
-            (
-                "conflict",
-                serde_json::json!({ "code": "EMBEDDED_CONFLICT" }),
-                PushVerdict::Conflict,
-            ),
+            ("conflict", "EMBEDDED_CONFLICT", PushVerdict::Conflict),
             (
                 "rejected",
-                serde_json::json!({ "code": "EMBEDDED_REJECTED" }),
+                "EMBEDDED_REJECTED",
                 PushVerdict::Rejected(RejectionCode::Rejected),
             ),
             (
                 "rejected",
-                serde_json::json!({ "code": "EMBEDDED_DIVERGENCE" }),
+                "EMBEDDED_DIVERGENCE",
                 PushVerdict::Rejected(RejectionCode::Divergence),
             ),
-            (
-                "rebase",
-                serde_json::json!({ "code": "EMBEDDED_REBASE" }),
-                PushVerdict::Rebase,
-            ),
+            ("rebase", "EMBEDDED_REBASE", PushVerdict::Rebase),
         ];
-
-        for (outcome, error, expected) in cases {
-            let decoded = decode_push_response(&failure_response(outcome, &error))
-                .expect("closed error code should decode");
+        for (outcome, code, expected) in cases {
+            let decoded =
+                PushResponse::decode(&failure_response(outcome, &json!({ "code": code })))
+                    .expect("closed error code should decode");
             assert_eq!(decoded.verdict, expected);
         }
     }
@@ -1601,23 +1080,18 @@ mod tests {
     #[test]
     fn a_rejection_reason_is_carried_bounded_and_only_for_rejections() {
         let long = "x".repeat(2_000);
-        let decoded = decode_push_response(&failure_response(
+        let decoded = PushResponse::decode(&failure_response(
             "rejected",
-            &serde_json::json!({ "code": "EMBEDDED_REJECTED", "reason": long }),
+            &json!({ "code": "EMBEDDED_REJECTED", "reason": long }),
         ))
         .expect("a rejection reason decodes");
-        assert_eq!(
-            decoded.verdict,
-            PushVerdict::Rejected(RejectionCode::Rejected)
-        );
         assert_eq!(
             decoded.reason.as_deref().map(str::len),
             Some(super::PUSH_REASON_MAX)
         );
-
-        let decoded = decode_push_response(&failure_response(
+        let decoded = PushResponse::decode(&failure_response(
             "rejected",
-            &serde_json::json!({ "code": "EMBEDDED_DIVERGENCE" }),
+            &json!({ "code": "EMBEDDED_DIVERGENCE" }),
         ))
         .expect("a reason is optional");
         assert_eq!(decoded.reason, None);
@@ -1626,45 +1100,45 @@ mod tests {
     #[test]
     fn malformed_or_unknown_push_failure_codes_are_rejected() {
         let cases = [
-            ("conflict", serde_json::json!("not an object")),
-            ("conflict", serde_json::json!({})),
-            ("conflict", serde_json::json!({ "code": 7 })),
-            (
-                "conflict",
-                serde_json::json!({ "code": "EMBEDDED_REJECTED" }),
-            ),
-            (
-                "rejected",
-                serde_json::json!({ "code": "EMBEDDED_CONFLICT" }),
-            ),
-            ("rebase", serde_json::json!({ "code": "EMBEDDED_CONFLICT" })),
-            ("rejected", serde_json::json!({ "code": "CUT4_SEED" })),
+            ("conflict", json!("not an object")),
+            ("conflict", json!({})),
+            ("conflict", json!({ "code": 7 })),
+            ("conflict", json!({ "code": "EMBEDDED_REJECTED" })),
+            ("rejected", json!({ "code": "EMBEDDED_CONFLICT" })),
+            ("rebase", json!({ "code": "EMBEDDED_CONFLICT" })),
+            ("rejected", json!({ "code": "CUT4_SEED" })),
             (
                 "rejected",
-                serde_json::json!({ "code": "EMBEDDED_REJECTED", "reason": 7 }),
+                json!({ "code": "EMBEDDED_REJECTED", "reason": 7 }),
             ),
             (
                 "conflict",
-                serde_json::json!({ "code": "EMBEDDED_CONFLICT", "reason": 7 }),
+                json!({ "code": "EMBEDDED_CONFLICT", "reason": 7 }),
             ),
             (
                 "rebase",
-                serde_json::json!({ "code": "EMBEDDED_REBASE", "reason": "not for rebases" }),
+                json!({ "code": "EMBEDDED_REBASE", "reason": "not for rebases" }),
             ),
             (
                 "rejected",
-                serde_json::json!({ "code": "EMBEDDED_REJECTED", "detail": "nope" }),
+                json!({ "code": "EMBEDDED_REJECTED", "detail": "nope" }),
             ),
         ];
-
         for (outcome, error) in cases {
             assert!(
                 matches!(
-                    decode_push_response(&failure_response(outcome, &error)),
+                    PushResponse::decode(&failure_response(outcome, &error)),
                     Err(RemoteError::Protocol(_))
                 ),
                 "{outcome} failure must fail closed"
             );
         }
+        let applied_with_error = Value::try_from(json!({
+            "mutationId": "m1", "outcome": "applied", "result": null,
+            "error": { "code": "EMBEDDED_CONFLICT" },
+            "inserts": [], "schedules": [], "uploads": [], "revisions": [], "merge": [], "authoritative": [],
+        }))
+        .unwrap();
+        assert!(PushResponse::decode(&applied_with_error).is_err());
     }
 }

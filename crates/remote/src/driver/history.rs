@@ -416,7 +416,7 @@ pub(super) fn apply_merge_history_page(
         ..
     } = fetch;
     let Some(checkpoint) = checkpoint.as_ref() else {
-        let page = pull::decode_causal_page(value)?.ok_or(RemoteError::StaleCheckpoint)?;
+        let page = pull::CausalPage::decode(value)?.ok_or(RemoteError::StaleCheckpoint)?;
         // A tail that does not fit one page is a replica far behind; when the deployment offers a
         // fold, one checkpoint is cheaper than paging the rest of the tail.
         if !page.is_done && effects.is_empty() {
@@ -449,7 +449,7 @@ pub(super) fn apply_merge_history_page(
         *cursor = Some(next);
         return Ok(false);
     };
-    let page = pull::decode_checkpoint_page(value)?.ok_or(RemoteError::StaleCheckpoint)?;
+    let page = pull::CheckpointPage::decode(value)?.ok_or(RemoteError::StaleCheckpoint)?;
     if page.checkpoint != *checkpoint {
         return Err(RemoteError::Protocol(
             "checkpoint changed during immutable transfer".to_owned(),

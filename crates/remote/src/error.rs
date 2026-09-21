@@ -2,8 +2,6 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum RemoteError {
-    #[error("remote client is already started")]
-    AlreadyStarted,
     #[error("remote auth failed: {0}")]
     Auth(String),
     #[error("remote command channel closed")]
@@ -16,8 +14,6 @@ pub enum RemoteError {
     InvalidConfig(String),
     #[error("remote task failed: {0}")]
     Join(String),
-    #[error("remote client is not started")]
-    NotStarted,
     #[error("remote checkpoint manifest became stale")]
     StaleCheckpoint,
     #[error("Convex protocol error: {0}")]
@@ -28,6 +24,12 @@ pub enum RemoteError {
     Timeout(&'static str),
     #[error("transport error: {0}")]
     Transport(String),
+}
+
+impl From<serde_json::Error> for RemoteError {
+    fn from(error: serde_json::Error) -> Self {
+        Self::Protocol(error.to_string())
+    }
 }
 
 impl RemoteError {

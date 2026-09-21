@@ -3,17 +3,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use convex::base_client::FunctionResult;
-use storage::{AuthoritativeRow, EmbeddedStore, PushEnvelope, PushOutcome};
+use storage::{AuthoritativeRow, EmbeddedStore};
 
 use super::{
     dispatch::{hosted_id_of, mutation_push_response, queued_envelope, PushLane},
     session::Session,
 };
+use crate::push::PushResponse;
 use crate::{
-    codec, push::PushEnvelopeWire as _, RemoteError, RemoteMutationCause, RemoteMutationOutcome,
-    RemoteMutationSettlement, RemoteResult, RemoteTick,
+    codec,
+    push::{PushEnvelope, PushOutcome},
+    RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
+    RemoteResult, RemoteTick,
 };
-use storage::PushResponse;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum AuthoritativeLocalAddress {
@@ -106,7 +108,7 @@ impl PushLane {
         let response_outcome = response.outcome();
         let cause = response.reason.as_deref().map(|reason| {
             let code = match response.verdict {
-                storage::PushVerdict::Rejected(code) => Some(code.as_str()),
+                crate::push::PushVerdict::Rejected(code) => Some(code.as_str()),
                 _ => None,
             };
             RemoteMutationCause::new(code, reason)
@@ -265,7 +267,7 @@ impl PushLane {
         tick.settlements.push(RemoteMutationSettlement {
             mutation_id: envelope.mutation_id.clone(),
             function: envelope.function.clone(),
-            outcome: RemoteMutationOutcome::Rejected(storage::RejectionCode::Rejected),
+            outcome: RemoteMutationOutcome::Rejected(crate::push::RejectionCode::Rejected),
             cause: cause.cloned(),
             retained_revisions,
             hosted_ms,
@@ -295,7 +297,7 @@ pub(super) fn authoritative_projections(
     store: &EmbeddedStore,
     queued: &PushEnvelope,
     prepared: &PushEnvelope,
-    response: &storage::PushResponse,
+    response: &crate::push::PushResponse,
     now_ms: i64,
     committed_at: Option<f64>,
 ) -> RemoteResult<Vec<AuthoritativeRow>> {
@@ -303,13 +305,13 @@ pub(super) fn authoritative_projections(
     let mut unresolved_by_table = BTreeMap::<&str, usize>::new();
     for change in &response.authoritative {
         let (table, server_id, fields, plain_hash) = match change {
-            storage::AuthoritativeChange::Put {
+            crate::push::AuthoritativeChange::Put {
                 table,
                 row_id,
                 fields,
                 plain_hash,
             } => (table, row_id, Some(fields), plain_hash),
-            storage::AuthoritativeChange::Delete {
+            crate::push::AuthoritativeChange::Delete {
                 table,
                 row_id,
                 plain_hash,
@@ -376,7 +378,7 @@ pub(super) fn local_id_for_authoritative(
     store: &EmbeddedStore,
     queued: &PushEnvelope,
     prepared: &PushEnvelope,
-    response: &storage::PushResponse,
+    response: &crate::push::PushResponse,
     table: &str,
     server_id: &str,
 ) -> RemoteResult<AuthoritativeLocalAddress> {
@@ -411,7 +413,7 @@ pub(super) fn local_id_for_authoritative(
 
 fn authoritative_insert_local_id(
     queued: &PushEnvelope,
-    response: &storage::PushResponse,
+    response: &crate::push::PushResponse,
     table: &str,
     server_id: &str,
 ) -> RemoteResult<Option<String>> {
@@ -461,7 +463,7 @@ fn authoritative_hosted_local_id(
         return Ok(Some(local_id));
     }
     for witness in &queued.read_set {
-        if let storage::BaseVersion::Point {
+        if let crate::push::BaseVersion::Point {
             table: witness_table,
             id,
             ..
@@ -495,7 +497,7 @@ fn authoritative_structural_local_ids<'q>(
         }
     }
     for prepared_witness in &prepared.read_set {
-        let storage::BaseVersion::Point {
+        let crate::push::BaseVersion::Point {
             table: prepared_table,
             id: prepared_id,
             version: prepared_version,
@@ -509,7 +511,7 @@ fn authoritative_structural_local_ids<'q>(
             continue;
         }
         for queued_witness in &queued.read_set {
-            let storage::BaseVersion::Point {
+            let crate::push::BaseVersion::Point {
                 table: queued_table,
                 id: queued_id,
                 version: queued_version,
@@ -540,7 +542,7 @@ fn authoritative_durable_local_ids<'q>(queued: &'q PushEnvelope, table: &str) ->
             .map(|candidate| candidate.row_id.as_str()),
     );
     durable.extend(queued.read_set.iter().filter_map(|witness| match witness {
-        storage::BaseVersion::Point {
+        crate::push::BaseVersion::Point {
             table: witness_table,
             id,
             ..
@@ -567,7 +569,7 @@ fn same_logical_clock(queued: f64, prepared: f64) -> bool {
 fn validate_revision_settlement(
     store: &EmbeddedStore,
     envelope: &PushEnvelope,
-    response: &storage::PushResponse,
+    response: &crate::push::PushResponse,
 ) -> RemoteResult<BTreeMap<(String, String), String>> {
     if matches!(
         response.outcome(),
@@ -757,7 +759,7 @@ fn settled_in_order<'a, D, S>(
 
 fn validate_insert_settlement(
     envelope: &PushEnvelope,
-    response: &storage::PushResponse,
+    response: &crate::push::PushResponse,
 ) -> RemoteResult<Vec<storage::RemoteIdMapping>> {
     if envelope.inserts.len() != envelope.id_allocations.len() {
         return Err(RemoteError::Protocol(
@@ -806,7 +808,7 @@ fn validate_insert_settlement(
 
 fn validate_schedule_settlement(
     envelope: &PushEnvelope,
-    response: &storage::PushResponse,
+    response: &crate::push::PushResponse,
 ) -> RemoteResult<Vec<(String, String)>> {
     if envelope.schedules.len() != envelope.local_schedule_ids.len() {
         return Err(RemoteError::Protocol(
@@ -850,7 +852,7 @@ fn validate_schedule_settlement(
 
 fn validate_upload_settlement(
     envelope: &PushEnvelope,
-    response: &storage::PushResponse,
+    response: &crate::push::PushResponse,
 ) -> RemoteResult<()> {
     let settled = settled_in_order(
         envelope,

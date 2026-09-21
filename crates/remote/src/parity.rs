@@ -1,13 +1,10 @@
 use convex::Value;
 use serde_json::Value as JsonValue;
-use storage::{
-    PendingUpload, PushEnvelope, PushResponse, RuntimeWireIdentity, UploadLease,
-    CURRENT_WIRE_CONTRACT_ID,
-};
+use storage::{PendingUpload, UploadLease, CURRENT_WIRE_CONTRACT_ID};
 
 use crate::{
     driver, protocol, pull,
-    push::{PushEnvelopeWire as _, PushResponseWire as _, ReplicaId},
+    push::{PushEnvelope, PushResponse, ReplicaId, RuntimeWireIdentity},
     upload,
 };
 
@@ -248,17 +245,17 @@ fn remote_corpus_decodes_every_response_variant() {
     );
 
     let pull_responses = field(responses, "pull");
-    assert!(pull::decode(as_convex(field(pull_responses, "live").clone())).is_ok());
+    assert!(pull::PullPage::decode(as_convex(field(pull_responses, "live").clone())).is_ok());
     assert!(
-        pull::decode_checkpoint_page(as_convex(field(pull_responses, "checkpoint").clone()))
+        pull::CheckpointPage::decode(as_convex(field(pull_responses, "checkpoint").clone()))
             .is_ok()
     );
-    assert!(pull::decode_causal_page(as_convex(field(pull_responses, "causal").clone())).is_ok());
-    assert!(pull::decode_cursor(as_convex(field(pull_responses, "cursor").clone())).is_ok());
+    assert!(pull::CausalPage::decode(as_convex(field(pull_responses, "causal").clone())).is_ok());
+    assert!(pull::CursorPage::decode(as_convex(field(pull_responses, "cursor").clone())).is_ok());
     assert!(
-        pull::decode_checkpoint_page(as_convex(field(pull_responses, "stale").clone())).is_ok()
+        pull::CheckpointPage::decode(as_convex(field(pull_responses, "stale").clone())).is_ok()
     );
-    assert!(pull::decode_causal_page(as_convex(field(pull_responses, "stale").clone())).is_ok());
+    assert!(pull::CausalPage::decode(as_convex(field(pull_responses, "stale").clone())).is_ok());
 
     for response in field(responses, "push")
         .as_array()
@@ -267,7 +264,7 @@ fn remote_corpus_decodes_every_response_variant() {
         assert!(PushResponse::decode(&as_convex(response.clone())).is_ok());
     }
     assert_eq!(
-        upload::decode_upload_url(as_convex(field(responses, "upload").clone()))
+        upload::UploadUrl::decode(as_convex(field(responses, "upload").clone()))
             .expect("upload response should decode"),
         "https://upload.example/1"
     );
@@ -290,20 +287,21 @@ fn remote_corpus_rejections_fail_closed() {
                     &[CURRENT_WIRE_CONTRACT_ID],
                 )
                 .map(|_| ()),
-                "pull" => pull::decode(as_convex(field(rejection, "json").clone())).map(|_| ()),
+                "pull" => {
+                    pull::PullPage::decode(as_convex(field(rejection, "json").clone())).map(|_| ())
+                }
                 "checkpoint" => {
-                    pull::decode_checkpoint_page(as_convex(field(rejection, "json").clone()))
+                    pull::CheckpointPage::decode(as_convex(field(rejection, "json").clone()))
                         .map(|_| ())
                 }
-                "causal" => pull::decode_causal_page(as_convex(field(rejection, "json").clone()))
+                "causal" => pull::CausalPage::decode(as_convex(field(rejection, "json").clone()))
                     .map(|_| ()),
-                "cursor" => {
-                    pull::decode_cursor(as_convex(field(rejection, "json").clone())).map(|_| ())
-                }
+                "cursor" => pull::CursorPage::decode(as_convex(field(rejection, "json").clone()))
+                    .map(|_| ()),
                 "push" => {
                     PushResponse::decode(&as_convex(field(rejection, "json").clone())).map(|_| ())
                 }
-                "upload" => upload::decode_upload_url(as_convex(field(rejection, "json").clone()))
+                "upload" => upload::UploadUrl::decode(as_convex(field(rejection, "json").clone()))
                     .map(|_| ()),
                 "upload-request" => upload::args(
                     &PendingUpload {
@@ -344,7 +342,7 @@ fn remote_corpus_required_response_fields_are_mutation_sensitive() {
             .expect("live pull should be an object")
             .remove(key);
         assert!(
-            pull::decode(as_convex(mutated)).is_err(),
+            pull::PullPage::decode(as_convex(mutated)).is_err(),
             "missing {key} was accepted"
         );
     }
@@ -362,7 +360,7 @@ fn remote_corpus_required_response_fields_are_mutation_sensitive() {
             .expect("checkpoint should be an object")
             .remove(key);
         assert!(
-            pull::decode_checkpoint_page(as_convex(mutated)).is_err(),
+            pull::CheckpointPage::decode(as_convex(mutated)).is_err(),
             "missing {key} was accepted"
         );
     }
@@ -374,7 +372,7 @@ fn remote_corpus_required_response_fields_are_mutation_sensitive() {
             .expect("causal should be an object")
             .remove(key);
         assert!(
-            pull::decode_causal_page(as_convex(mutated)).is_err(),
+            pull::CausalPage::decode(as_convex(mutated)).is_err(),
             "missing {key} was accepted"
         );
     }
@@ -386,7 +384,7 @@ fn remote_corpus_required_response_fields_are_mutation_sensitive() {
             .expect("cursor should be an object")
             .remove(key);
         assert!(
-            pull::decode_cursor(as_convex(mutated)).is_err(),
+            pull::CursorPage::decode(as_convex(mutated)).is_err(),
             "missing {key} was accepted"
         );
     }

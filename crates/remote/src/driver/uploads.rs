@@ -169,7 +169,7 @@ impl Uploads {
         let FunctionResult::Value(value) = result else {
             return Err(function_result_error(WIRE_ENDPOINT_UPLOAD, &result));
         };
-        let upload_url = upload::decode_upload_url(value)?;
+        let upload_url = upload::UploadUrl::decode(value)?;
         Self::renew_lease(session, upload, owner)?;
         let receipt = self
             .uploader

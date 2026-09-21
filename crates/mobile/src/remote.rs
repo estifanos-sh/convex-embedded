@@ -195,7 +195,7 @@ impl RemoteHost {
         }
         let events = RemoteEvents::new();
         config.auth = events.auth();
-        config.runtime = storage::RuntimeWireIdentity {
+        config.runtime = remote::RuntimeWireIdentity {
             schema_hash: options.schema_hash,
             module_graph_hash: options.module_graph_hash,
             contract_id: options.contract_id,
@@ -210,22 +210,18 @@ impl RemoteHost {
                 Duration::from_millis,
             ),
         };
-        let client = RemoteClient::open_with_store(
+        let observer = events.clone();
+        let exit = events.clone();
+        let client = RemoteClient::open(
             config,
             MobileRemoteStore {
                 jobs,
                 job_count: Arc::new(AtomicUsize::new(0)),
             },
+            move |tick| observer.notify(tick),
+            move |error| exit.actor_exit(error),
         )
         .map_err(remote_error)?;
-        let observer = events.clone();
-        let exit = events.clone();
-        client
-            .start_with_observer_and_exit(
-                move |tick| observer.notify(tick),
-                move |error| exit.actor_exit(error),
-            )
-            .map_err(remote_error)?;
         Ok(Self { client, events })
     }
 

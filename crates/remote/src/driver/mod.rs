@@ -219,19 +219,6 @@ impl RemoteHandle {
     }
 }
 
-/// The command stream a resident actor consumes, paired with the [`RemoteHandle`] that feeds it.
-pub struct RemoteCommands {
-    receiver: mpsc::Receiver<RemoteCommand>,
-}
-
-impl RemoteCommands {
-    #[must_use]
-    pub fn new() -> (RemoteHandle, Self) {
-        let (sender, receiver) = mpsc::channel(REMOTE_COMMAND_CAPACITY);
-        (RemoteHandle { commands: sender }, Self { receiver })
-    }
-}
-
 /// Whether a drive loop may start the next queued remote write once the active one completes.
 ///
 /// Scoped lexically rather than remembered on the driver: the restore cannot be skipped, and
@@ -253,6 +240,9 @@ enum ActorEvent {
 }
 
 pub struct RemoteDriver {
+    /// The command stream [`Self::run`] consumes; [`Self::handle`] feeds it.
+    commands: mpsc::Receiver<RemoteCommand>,
+    handle: RemoteHandle,
     session: Session,
     pushes: PushLane,
     subscriptions: PullLane,
@@ -277,7 +267,10 @@ impl RemoteDriver {
         uploader: impl RemoteUploader + Send + 'static,
     ) -> Self {
         let store_writes_before = store.jobs().writes;
+        let (sender, commands) = mpsc::channel(REMOTE_COMMAND_CAPACITY);
         Self {
+            commands,
+            handle: RemoteHandle { commands: sender },
             session: Session::new(
                 config,
                 Box::new(store),
@@ -615,13 +608,9 @@ impl RemoteDriver {
             .collect::<RemoteResult<Vec<_>>>()?;
         keyed.sort_by(|left, right| left.0.cmp(&right.0));
         keyed.dedup_by(|left, right| left.0 == right.0);
-        let scope = RemoteScope {
-            subscriptions: keyed.iter().map(|(_, value)| value.clone()).collect(),
-        };
-        let desired = keyed
-            .iter()
-            .map(|(key, _)| key.as_str())
-            .collect::<BTreeSet<_>>();
+        let (keys, subscriptions): (Vec<String>, Vec<_>) = keyed.into_iter().unzip();
+        let scope = RemoteScope { subscriptions };
+        let desired = keys.iter().map(String::as_str).collect::<BTreeSet<_>>();
         let persisted = self
             .session
             .store
@@ -652,22 +641,20 @@ impl RemoteDriver {
         Ok(())
     }
 
-    /// Run the driver as a resident actor until it is closed or its host drops every handle.
-    pub async fn run<F>(self, commands: RemoteCommands, observe: F) -> RemoteResult<()>
-    where
-        F: Fn(RemoteTick),
-    {
-        self.run_with_observer(commands.receiver, observe).await
+    /// The host end of this actor: every handle addresses the command stream [`Self::run`]
+    /// consumes, so a host keeps one and never borrows the driver.
+    #[must_use]
+    pub fn handle(&self) -> RemoteHandle {
+        self.handle.clone()
     }
 
-    pub(crate) async fn run_with_observer<F>(
-        mut self,
-        mut commands: mpsc::Receiver<RemoteCommand>,
-        observe: F,
-    ) -> RemoteResult<()>
+    /// Run the driver as a resident actor until it is closed or its host drops every handle.
+    pub async fn run<F>(mut self, observe: F) -> RemoteResult<()>
     where
         F: Fn(RemoteTick),
     {
+        let (_, claimed) = mpsc::channel(1);
+        let mut commands = std::mem::replace(&mut self.commands, claimed);
         let mut deferred_commands = VecDeque::new();
         loop {
             let write_active = self.subscriptions.writes.active.is_some();

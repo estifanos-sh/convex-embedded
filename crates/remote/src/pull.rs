@@ -1,114 +1,266 @@
-#![allow(unreachable_pub)]
-
-use std::collections::BTreeMap;
-
 use convex::Value;
-use storage::{MergeFieldKind, RowChange, RowChangeOp, RuntimeWireIdentity};
+use serde::Deserialize;
+use serde_json::{json, Value as JsonValue};
+use storage::{MergeFieldKind, RowChange, RowChangeOp};
 
-use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
+use crate::{
+    codec::{self, Bytes, Cursor, Index, Integral, Present, Text},
+    push::RuntimeWireIdentity,
+    ConvexArgs, RemoteError, RemoteResult,
+};
 
 /// One authoritative app-row change returned by the retained pull query. Merge bytes travel in
 /// the response's separate `merge` collection so they can carry a checkpoint plus an ordered
 /// payload tail.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(try_from = "PullChangeWire")]
 pub struct PullChange {
     pub row: RowChange,
     pub plain_hash: String,
 }
 
-/// One carried merge op in the pull response (§1 `{ op:"merge", table, id, field, kind, update }`). `update`
-/// is the raw canonical group bytes (Convex `$bytes` on the JSON wire) the client imports/merges into
-/// the field's local document — commutative, order-independent, never a conflict (§3).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Deserialize)]
+#[serde(tag = "op", rename_all = "lowercase", rename_all_fields = "camelCase")]
+enum PullChangeWire {
+    Put {
+        table: String,
+        row_id: String,
+        plain_hash: String,
+        fields: JsonValue,
+        #[serde(default)]
+        creation_time: Option<JsonValue>,
+    },
+    Del {
+        table: String,
+        row_id: String,
+        plain_hash: String,
+    },
+}
+
+impl TryFrom<PullChangeWire> for PullChange {
+    type Error = RemoteError;
+
+    fn try_from(wire: PullChangeWire) -> RemoteResult<Self> {
+        Ok(match wire {
+            PullChangeWire::Put {
+                table,
+                row_id,
+                plain_hash,
+                fields,
+                creation_time,
+            } => {
+                let JsonValue::Object(mut json) = fields else {
+                    return Err(RemoteError::Protocol(format!(
+                        "projection fields must be an object, got {fields:?}"
+                    )));
+                };
+                json.insert("_id".to_owned(), JsonValue::String(row_id.clone()));
+                if let Some(value) = creation_time {
+                    json.insert("_creationTime".to_owned(), value);
+                }
+                Self {
+                    row: RowChange {
+                        op: RowChangeOp::Write,
+                        table,
+                        id: row_id,
+                        row: Some(serde_json::to_string(&json)?),
+                    },
+                    plain_hash,
+                }
+            }
+            PullChangeWire::Del {
+                table,
+                row_id,
+                plain_hash,
+            } => Self {
+                row: RowChange {
+                    op: RowChangeOp::Delete,
+                    table,
+                    id: row_id,
+                    row: None,
+                },
+                plain_hash,
+            },
+        })
+    }
+}
+
+/// One field's manifest as a pull carries it. A `lazy` entry is a field the query did not
+/// disclose: epoch and kind alone, so a replica can hold the field, with no checkpoint, cursor,
+/// or recent effects.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "PullMergeWire")]
 pub struct PullMerge {
     pub table: String,
     pub id: String,
     pub field: String,
     pub kind: MergeFieldKind,
     pub epoch: i64,
-    /// The query did not disclose this field: the manifest names its epoch and kind so the
-    /// replica can hold the field, and carries no checkpoint, cursor, or recent effects.
     pub lazy: bool,
     pub checkpoint: Option<PullCheckpoint>,
     pub latest_cursor: Option<String>,
     pub recent: Option<PullRecent>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PullMergeWire {
+    table: String,
+    row_id: String,
+    field: String,
+    kind: MergeFieldKind,
+    #[serde(deserialize_with = "Integral::decode")]
+    epoch: i64,
+    #[serde(default)]
+    lazy: Option<bool>,
+    #[serde(default)]
+    checkpoint: Option<PullCheckpoint>,
+    #[serde(default, deserialize_with = "Cursor::decode")]
+    latest_cursor: Option<String>,
+    #[serde(default)]
+    recent: Option<PullRecent>,
+}
+
+impl TryFrom<PullMergeWire> for PullMerge {
+    type Error = RemoteError;
+
+    fn try_from(wire: PullMergeWire) -> RemoteResult<Self> {
+        let lazy = wire.lazy.unwrap_or(false);
+        if lazy
+            && (wire.checkpoint.is_some() || wire.latest_cursor.is_some() || wire.recent.is_some())
+        {
+            return Err(RemoteError::Protocol(
+                "embedded:pull merge lazy manifest carries history".to_owned(),
+            ));
+        }
+        if let Some(recent) = &wire.recent {
+            let effects = &recent.effects;
+            if effects
+                .windows(2)
+                .any(|pair| pair[1].cursor < pair[0].cursor)
+                || effects
+                    .first()
+                    .zip(recent.after.as_deref())
+                    .is_some_and(|(first, after)| first.cursor.as_str() <= after)
+                || effects.last().map(|last| last.cursor.as_str()) != wire.latest_cursor.as_deref()
+            {
+                return Err(RemoteError::Protocol(
+                    "embedded:pull merge recent window is not ordered up to the latest cursor"
+                        .to_owned(),
+                ));
+            }
+        }
+        Ok(Self {
+            table: wire.table,
+            id: wire.row_id,
+            field: wire.field,
+            kind: wire.kind,
+            epoch: wire.epoch,
+            lazy,
+            checkpoint: wire.checkpoint,
+            latest_cursor: wire.latest_cursor,
+            recent: wire.recent,
+        })
+    }
+}
+
 /// The newest applied effects, carried on the result so a replica only this far behind needs no
 /// history round trip. `after` is the cursor the window follows; `None` when it starts at the
 /// field's first effect.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PullRecent {
+    #[serde(deserialize_with = "Cursor::decode")]
     pub after: Option<String>,
     pub effects: Vec<PullEffect>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PullEffect {
+    #[serde(deserialize_with = "Text::decode")]
     pub effect_id: String,
+    #[serde(deserialize_with = "Text::decode")]
     pub cursor: String,
+    #[serde(deserialize_with = "Bytes::decode")]
     pub bytes: Vec<u8>,
     pub hash: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PullCheckpoint {
     pub id: String,
+    #[serde(deserialize_with = "Integral::decode")]
     pub epoch: i64,
+    #[serde(default, deserialize_with = "Cursor::decode")]
     pub through_cursor: Option<String>,
+    #[serde(deserialize_with = "Index::decode")]
     pub bytes: usize,
     pub hash: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CheckpointPage {
     pub checkpoint: PullCheckpoint,
     pub chunks: Vec<CheckpointChunk>,
     pub effects: Vec<PullEffect>,
+    #[serde(deserialize_with = "Cursor::decode")]
     pub continue_cursor: Option<String>,
     pub is_done: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CausalPage {
     pub effects: Vec<PullEffect>,
+    #[serde(deserialize_with = "Cursor::decode")]
     pub continue_cursor: Option<String>,
     pub is_done: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CheckpointChunk {
+    #[serde(deserialize_with = "Index::decode")]
     pub ordinal: usize,
+    #[serde(deserialize_with = "Bytes::decode")]
     pub bytes: Vec<u8>,
     pub hash: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct CursorPage {
     pub found: bool,
+    #[serde(deserialize_with = "Cursor::decode")]
     pub cursor: Option<String>,
     pub is_done: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PullMember {
     pub table: String,
+    #[serde(rename = "rowId")]
     pub id: String,
 }
 
-/// The retained authored-result cache payload of a live pull (Cut 7 §2): the normalized `result`
-/// skeleton with each matched complete-document subtree encoded as `null` in place, plus the
-/// `resultRows` addresses that splice those subtrees back at reconstruction. Absent (older/plain-only
-/// shape) means no cache write; present-but-empty still writes the transformed-scalar cache.
+/// The retained authored-result cache payload of a live pull: the normalized `result` skeleton
+/// with each matched complete-document subtree encoded as `null` in place, plus the `resultRows`
+/// addresses that splice those subtrees back at reconstruction. Absent means no cache write;
+/// present-but-empty still writes the transformed-scalar cache.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullResult {
-    pub skeleton: Value,
+    pub skeleton: JsonValue,
     pub rows: Vec<PullResultRow>,
 }
 
-/// One `resultRows` address: an RFC 6901 JSON Pointer into the skeleton and the hosted row it names.
-/// `row_id` stays the hosted id verbatim (§2); S4 resolves hosted -> local at reconstruction.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// One `resultRows` address: an RFC 6901 JSON Pointer into the skeleton and the hosted row it
+/// names. `row_id` stays the hosted id verbatim; reconstruction resolves hosted to local.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PullResultRow {
     pub path: String,
     pub table: String,
@@ -116,7 +268,8 @@ pub struct PullResultRow {
 }
 
 /// One complete authorized result from the app-defined retained pull query.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(from = "PullPageWire")]
 pub struct PullPage {
     pub members: Vec<PullMember>,
     pub changes: Vec<PullChange>,
@@ -124,12 +277,90 @@ pub struct PullPage {
     pub result: Option<PullResult>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct PullPageWire {
+    members: Vec<PullMember>,
+    changes: Vec<PullChange>,
+    merge: Vec<PullMerge>,
+    #[serde(default, deserialize_with = "Present::decode")]
+    result: Option<JsonValue>,
+    #[serde(default)]
+    result_rows: Option<Vec<PullResultRow>>,
+}
+
+impl From<PullPageWire> for PullPage {
+    fn from(wire: PullPageWire) -> Self {
+        Self {
+            members: wire.members,
+            changes: wire.changes,
+            merge: wire.merge,
+            result: wire.result.map(|skeleton| PullResult {
+                skeleton,
+                rows: wire.result_rows.unwrap_or_default(),
+            }),
+        }
+    }
+}
+
+/// A history page, or `None` when the deployment reports the history stale under it.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum History<T> {
+    Stale(Stale),
+    Page(T),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stale {
+    kind: StaleKind,
+}
+
+#[derive(Deserialize)]
+enum StaleKind {
+    #[serde(rename = "stale")]
+    Stale,
+}
+
+impl<T: serde::de::DeserializeOwned> History<T> {
+    fn decode(value: Value) -> RemoteResult<Option<T>> {
+        Ok(match codec::decode(value)? {
+            Self::Stale(Stale {
+                kind: StaleKind::Stale,
+            }) => None,
+            Self::Page(page) => Some(page),
+        })
+    }
+}
+
+impl PullPage {
+    pub fn decode(value: Value) -> RemoteResult<Self> {
+        codec::decode(value)
+    }
+}
+
+impl CheckpointPage {
+    pub fn decode(value: Value) -> RemoteResult<Option<Self>> {
+        History::decode(value)
+    }
+}
+
+impl CausalPage {
+    pub fn decode(value: Value) -> RemoteResult<Option<Self>> {
+        History::decode(value)
+    }
+}
+
+impl CursorPage {
+    pub fn decode(value: Value) -> RemoteResult<Self> {
+        codec::decode(value)
+    }
+}
+
 /// Build the retained pull request. The app query runs under normal Convex auth.
-pub fn args(
-    runtime: &RuntimeWireIdentity,
-    pull_args: &serde_json::Value,
-) -> RemoteResult<ConvexArgs> {
-    let Value::Object(mut args) = codec::json_to_convex(pull_args.clone())? else {
+pub fn args(runtime: &RuntimeWireIdentity, pull_args: &JsonValue) -> RemoteResult<ConvexArgs> {
+    let JsonValue::Object(mut args) = pull_args.clone() else {
         return Err(RemoteError::Protocol(
             "retained query arguments must be an object".to_owned(),
         ));
@@ -141,21 +372,21 @@ pub fn args(
     }
     args.insert(
         "embeddedTransport".to_owned(),
-        Value::Object(BTreeMap::from([
-            ("kind".to_owned(), Value::String("live".to_owned())),
-            ("component".to_owned(), Value::String(String::new())),
-            ("runtime".to_owned(), codec::runtime(runtime)),
-            ("stack".to_owned(), Value::Array(Vec::new())),
-            ("topLevel".to_owned(), Value::Boolean(true)),
-        ])),
+        json!({
+            "kind": "live",
+            "component": "",
+            "runtime": runtime,
+            "stack": [],
+            "topLevel": true,
+        }),
     );
-    Ok(args)
+    codec::object(JsonValue::Object(args))
 }
 
 pub fn live_args(
     runtime: &RuntimeWireIdentity,
     pull_fn: &str,
-    pull_args: &serde_json::Value,
+    pull_args: &JsonValue,
 ) -> RemoteResult<ConvexArgs> {
     request("live", runtime, pull_fn, pull_args, [])
 }
@@ -164,7 +395,7 @@ pub fn live_args(
 pub fn checkpoint_args(
     runtime: &RuntimeWireIdentity,
     pull_fn: &str,
-    pull_args: &serde_json::Value,
+    pull_args: &JsonValue,
     table: &str,
     row_id: &str,
     field: &str,
@@ -178,12 +409,12 @@ pub fn checkpoint_args(
         pull_fn,
         pull_args,
         [
-            ("table", Value::String(table.to_owned())),
-            ("rowId", Value::String(row_id.to_owned())),
-            ("field", Value::String(field.to_owned())),
-            ("checkpointId", Value::String(checkpoint_id.to_owned())),
-            ("epoch", Value::Float64(codec::Number::encode(epoch))),
-            ("cursor", optional_string(cursor)),
+            ("table", json!(table)),
+            ("rowId", json!(row_id)),
+            ("field", json!(field)),
+            ("checkpointId", json!(checkpoint_id)),
+            ("epoch", json!(epoch)),
+            ("cursor", json!(cursor)),
         ],
     )
 }
@@ -192,7 +423,7 @@ pub fn checkpoint_args(
 pub fn causal_args(
     runtime: &RuntimeWireIdentity,
     pull_fn: &str,
-    pull_args: &serde_json::Value,
+    pull_args: &JsonValue,
     table: &str,
     row_id: &str,
     field: &str,
@@ -205,11 +436,11 @@ pub fn causal_args(
         pull_fn,
         pull_args,
         [
-            ("table", Value::String(table.to_owned())),
-            ("rowId", Value::String(row_id.to_owned())),
-            ("field", Value::String(field.to_owned())),
-            ("epoch", Value::Float64(codec::Number::encode(epoch))),
-            ("cursor", optional_string(cursor)),
+            ("table", json!(table)),
+            ("rowId", json!(row_id)),
+            ("field", json!(field)),
+            ("epoch", json!(epoch)),
+            ("cursor", json!(cursor)),
         ],
     )
 }
@@ -217,9 +448,9 @@ pub fn causal_args(
 pub fn cursor_args(
     runtime: &RuntimeWireIdentity,
     pull_fn: &str,
-    pull_args: &serde_json::Value,
+    pull_args: &JsonValue,
     path: &str,
-    boundary: &serde_json::Value,
+    boundary: &JsonValue,
     cursor: Option<&str>,
 ) -> RemoteResult<ConvexArgs> {
     request(
@@ -228,9 +459,9 @@ pub fn cursor_args(
         pull_fn,
         pull_args,
         [
-            ("path", Value::String(path.to_owned())),
-            ("boundary", codec::json_to_convex(boundary.clone())?),
-            ("cursor", optional_string(cursor)),
+            ("path", json!(path)),
+            ("boundary", boundary.clone()),
+            ("cursor", json!(cursor)),
         ],
     )
 }
@@ -240,536 +471,23 @@ fn request(
     kind: &str,
     runtime: &RuntimeWireIdentity,
     pull_fn: &str,
-    pull_args: &serde_json::Value,
-    fields: impl IntoIterator<Item = (&'static str, Value)>,
+    pull_args: &JsonValue,
+    fields: impl IntoIterator<Item = (&'static str, JsonValue)>,
 ) -> RemoteResult<ConvexArgs> {
-    let mut request = BTreeMap::from([
-        ("kind".to_owned(), Value::String(kind.to_owned())),
-        ("functionName".to_owned(), Value::String(pull_fn.to_owned())),
-        ("args".to_owned(), codec::json_to_convex(pull_args.clone())?),
-        ("runtime".to_owned(), codec::runtime(runtime)),
-    ]);
+    let JsonValue::Object(mut request) = json!({
+        "kind": kind,
+        "functionName": pull_fn,
+        "args": pull_args,
+        "runtime": runtime,
+    }) else {
+        unreachable!("a request literal is an object")
+    };
     request.extend(
         fields
             .into_iter()
             .map(|(name, value)| (name.to_owned(), value)),
     );
-    Ok(BTreeMap::from([(
-        "request".to_owned(),
-        Value::Object(request),
-    )]))
-}
-
-fn optional_string(value: Option<&str>) -> Value {
-    value.map_or(Value::Null, |value| Value::String(value.to_owned()))
-}
-
-/// Decode an authoritative pull result. Wire shape:
-///
-/// ```json
-/// { "members": [...], "changes": [
-///     { "op": "put", "table": "documents", "rowId": "..", "fields": { .. } }
-/// ], "merge": [] }
-/// ```
-pub fn decode(value: Value) -> RemoteResult<PullPage> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "embedded:pull result must be an object".to_owned(),
-        ));
-    };
-    if fields
-        .keys()
-        .any(|key| !["members", "changes", "merge", "result", "resultRows"].contains(&key.as_str()))
-    {
-        return Err(RemoteError::Protocol(
-            "embedded:pull result contains unknown fields".to_owned(),
-        ));
-    }
-    let members = decode_members(fields.get("members"))?;
-    let Some(Value::Array(rows)) = fields.get("changes") else {
-        return Err(RemoteError::Protocol(
-            "embedded:pull changes must be an array".to_owned(),
-        ));
-    };
-    let changes = rows
-        .iter()
-        .map(decode_change)
-        .collect::<RemoteResult<Vec<_>>>()?;
-    let Some(Value::Array(merge)) = fields.get("merge") else {
-        return Err(RemoteError::Protocol(
-            "embedded:pull merge must be an array".to_owned(),
-        ));
-    };
-    let merge = merge
-        .iter()
-        .map(decode_merge)
-        .collect::<RemoteResult<Vec<_>>>()?;
-    let result = decode_result(&fields)?;
-    Ok(PullPage {
-        members,
-        changes,
-        merge,
-        result,
-    })
-}
-
-/// Decode the retained-result payload. An absent `result` field yields `None` (no cache write); a
-/// present `result` — including a scalar or `null` — yields `Some`, with `resultRows` defaulting to
-/// empty when omitted alongside a present result.
-fn decode_result(fields: &BTreeMap<String, Value>) -> RemoteResult<Option<PullResult>> {
-    let Some(skeleton) = fields.get("result") else {
-        return Ok(None);
-    };
-    let rows = match fields.get("resultRows") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(values)) => values
-            .iter()
-            .map(decode_result_row)
-            .collect::<RemoteResult<Vec<_>>>()?,
-        Some(_) => {
-            return Err(RemoteError::Protocol(
-                "embedded:pull resultRows must be an array".to_owned(),
-            ));
-        }
-    };
-    Ok(Some(PullResult {
-        skeleton: skeleton.clone(),
-        rows,
-    }))
-}
-
-fn decode_result_row(value: &Value) -> RemoteResult<PullResultRow> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "embedded:pull resultRows entry must be an object".to_owned(),
-        ));
-    };
-    let field = |name: &'static str| {
-        fields
-            .get(name)
-            .ok_or_else(|| {
-                RemoteError::Protocol(format!("embedded:pull resultRows missing {name}"))
-            })
-            .and_then(|value| codec::expect_string(value, name))
-    };
-    Ok(PullResultRow {
-        path: field("path")?,
-        table: field("table")?,
-        row_id: field("rowId")?,
-    })
-}
-
-fn decode_members(value: Option<&Value>) -> RemoteResult<Vec<PullMember>> {
-    let Some(Value::Array(values)) = value else {
-        return Err(RemoteError::Protocol(
-            "embedded:pull members must be an array".to_owned(),
-        ));
-    };
-    values
-        .iter()
-        .map(|value| {
-            let Value::Object(fields) = value else {
-                return Err(RemoteError::Protocol(
-                    "embedded:pull member must be an object".to_owned(),
-                ));
-            };
-            Ok(PullMember {
-                table: codec::expect_string(
-                    fields.get("table").ok_or_else(|| {
-                        RemoteError::Protocol("embedded:pull member is missing table".to_owned())
-                    })?,
-                    "table",
-                )?,
-                id: codec::expect_string(
-                    fields.get("rowId").ok_or_else(|| {
-                        RemoteError::Protocol("embedded:pull member is missing rowId".to_owned())
-                    })?,
-                    "rowId",
-                )?,
-            })
-        })
-        .collect()
-}
-
-fn decode_change(value: &Value) -> RemoteResult<PullChange> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "embedded:pull change must be an object".to_owned(),
-        ));
-    };
-    let field = |name: &'static str| {
-        fields
-            .get(name)
-            .ok_or_else(|| RemoteError::Protocol(format!("embedded:pull change missing {name}")))
-    };
-    let op_raw = codec::expect_string(field("op")?, "op")?;
-    let table = codec::expect_string(field("table")?, "table")?;
-    let id = codec::expect_string(field("rowId")?, "rowId")?;
-    let plain_hash = codec::expect_string(field("plainHash")?, "plainHash")?;
-    let op = RowChangeOp::decode(match op_raw.as_str() {
-        "put" => "write",
-        "del" => "delete",
-        other => other,
-    })
-    .ok_or_else(|| RemoteError::Protocol(format!("embedded:pull change invalid op {op_raw}")))?;
-    let row = match (op, fields.get("fields")) {
-        (RowChangeOp::Write, Some(value)) => Some(codec::row_json_string(
-            value,
-            id.clone(),
-            fields.get("creationTime"),
-        )?),
-        _ => None,
-    };
-    Ok(PullChange {
-        row: RowChange { op, table, id, row },
-        plain_hash,
-    })
-}
-
-fn decode_merge(value: &Value) -> RemoteResult<PullMerge> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "embedded:pull merge entry must be an object".to_owned(),
-        ));
-    };
-    let string = |name: &'static str| {
-        fields
-            .get(name)
-            .ok_or_else(|| RemoteError::Protocol(format!("embedded:pull merge missing {name}")))
-            .and_then(|value| codec::expect_string(value, name))
-    };
-    let table = string("table")?;
-    let id = string("rowId")?;
-    let field = string("field")?;
-    let kind_raw = string("kind")?;
-    let kind = MergeFieldKind::decode(&kind_raw).ok_or_else(|| {
-        RemoteError::Protocol(format!("embedded:pull merge invalid kind {kind_raw}"))
-    })?;
-    let epoch = fields
-        .get("epoch")
-        .ok_or_else(|| RemoteError::Protocol("embedded:pull merge missing epoch".to_owned()))
-        .and_then(|value| codec::expect_integral_number(value, "epoch"))?;
-    let lazy = match fields.get("lazy") {
-        None | Some(Value::Null) => false,
-        Some(Value::Boolean(true)) => true,
-        _ => {
-            return Err(RemoteError::Protocol(
-                "embedded:pull merge lazy is invalid".to_owned(),
-            ));
-        }
-    };
-    let checkpoint = match fields.get("checkpoint") {
-        None | Some(Value::Null) => None,
-        Some(value) => Some(decode_checkpoint(Some(value))?),
-    };
-    let latest_cursor = match fields.get("latestCursor") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(cursor)) if !cursor.is_empty() => Some(cursor.clone()),
-        _ => {
-            return Err(RemoteError::Protocol(
-                "embedded:pull merge latestCursor is invalid".to_owned(),
-            ));
-        }
-    };
-    let recent = decode_recent(fields, latest_cursor.as_deref())?;
-    if lazy && (checkpoint.is_some() || latest_cursor.is_some() || recent.is_some()) {
-        return Err(RemoteError::Protocol(
-            "embedded:pull merge lazy manifest carries history".to_owned(),
-        ));
-    }
-    Ok(PullMerge {
-        table,
-        id,
-        field,
-        kind,
-        epoch,
-        lazy,
-        checkpoint,
-        latest_cursor,
-        recent,
-    })
-}
-
-fn decode_recent(
-    fields: &BTreeMap<String, Value>,
-    latest_cursor: Option<&str>,
-) -> RemoteResult<Option<PullRecent>> {
-    match fields.get("recent") {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::Object(recent)) => {
-            let after = match recent.get("after") {
-                None | Some(Value::Null) => None,
-                Some(Value::String(cursor)) if !cursor.is_empty() => Some(cursor.clone()),
-                _ => {
-                    return Err(RemoteError::Protocol(
-                        "embedded:pull merge recent.after is invalid".to_owned(),
-                    ));
-                }
-            };
-            let Some(Value::Array(entries)) = recent.get("effects") else {
-                return Err(RemoteError::Protocol(
-                    "embedded:pull merge recent.effects must be an array".to_owned(),
-                ));
-            };
-            let effects = entries
-                .iter()
-                .map(|entry| decode_effect(entry, "embedded:pull merge recent effect"))
-                .collect::<RemoteResult<Vec<_>>>()?;
-            if effects
-                .windows(2)
-                .any(|pair| pair[1].cursor < pair[0].cursor)
-                || effects
-                    .first()
-                    .zip(after.as_deref())
-                    .is_some_and(|(first, after)| first.cursor.as_str() <= after)
-                || effects.last().map(|last| last.cursor.as_str()) != latest_cursor
-            {
-                return Err(RemoteError::Protocol(
-                    "embedded:pull merge recent window is not ordered up to the latest cursor"
-                        .to_owned(),
-                ));
-            }
-            Ok(Some(PullRecent { after, effects }))
-        }
-        _ => Err(RemoteError::Protocol(
-            "embedded:pull merge recent must be an object".to_owned(),
-        )),
-    }
-}
-
-fn decode_effect(value: &Value, label: &str) -> RemoteResult<PullEffect> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(format!("{label} must be an object")));
-    };
-    let Some(Value::Bytes(bytes)) = fields.get("bytes") else {
-        return Err(RemoteError::Protocol(format!(
-            "{label} bytes must be $bytes"
-        )));
-    };
-    let effect_id = fields
-        .get("effectId")
-        .ok_or_else(|| RemoteError::Protocol(format!("{label} missing effectId")))
-        .and_then(|value| codec::expect_string(value, "effectId"))?;
-    let cursor = fields
-        .get("cursor")
-        .ok_or_else(|| RemoteError::Protocol(format!("{label} missing cursor")))
-        .and_then(|value| codec::expect_string(value, "cursor"))?;
-    if effect_id.is_empty() || cursor.is_empty() {
-        return Err(RemoteError::Protocol(format!("{label} identity is empty")));
-    }
-    Ok(PullEffect {
-        effect_id,
-        cursor,
-        bytes: bytes.clone(),
-        hash: fields
-            .get("hash")
-            .ok_or_else(|| RemoteError::Protocol(format!("{label} missing hash")))
-            .and_then(|value| codec::expect_string(value, "hash"))?,
-    })
-}
-
-fn decode_checkpoint(value: Option<&Value>) -> RemoteResult<PullCheckpoint> {
-    let Some(Value::Object(fields)) = value else {
-        return Err(RemoteError::Protocol(
-            "embedded:pull checkpoint manifest must be an object".to_owned(),
-        ));
-    };
-    let integral = |name| {
-        fields
-            .get(name)
-            .ok_or_else(|| RemoteError::Protocol(format!("checkpoint manifest missing {name}")))
-            .and_then(|value| codec::expect_integral_number(value, name))
-    };
-    let bytes = usize::try_from(integral("bytes")?).map_err(|_| {
-        RemoteError::Protocol("checkpoint manifest byte length is invalid".to_owned())
-    })?;
-    Ok(PullCheckpoint {
-        id: fields
-            .get("id")
-            .ok_or_else(|| RemoteError::Protocol("checkpoint manifest missing id".to_owned()))
-            .and_then(|value| codec::expect_string(value, "id"))?,
-        epoch: integral("epoch")?,
-        through_cursor: match fields.get("throughCursor") {
-            None | Some(Value::Null) => None,
-            Some(Value::String(cursor)) if !cursor.is_empty() => Some(cursor.clone()),
-            _ => {
-                return Err(RemoteError::Protocol(
-                    "checkpoint manifest throughCursor is invalid".to_owned(),
-                ));
-            }
-        },
-        bytes,
-        hash: fields
-            .get("hash")
-            .ok_or_else(|| RemoteError::Protocol("checkpoint manifest missing hash".to_owned()))
-            .and_then(|value| codec::expect_string(value, "hash"))?,
-    })
-}
-
-/// The fields a history page carries past its own; `None` when the deployment reports the
-/// history stale under it.
-fn history_fields(
-    value: Value,
-    what: &str,
-    own: &[&str],
-) -> RemoteResult<Option<BTreeMap<String, Value>>> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(format!(
-            "{what} result must be an object"
-        )));
-    };
-    if matches!(fields.get("kind"), Some(Value::String(kind)) if kind == "stale") {
-        if fields.len() == 1 {
-            return Ok(None);
-        }
-        return Err(RemoteError::Protocol(format!(
-            "stale {what} result contains unknown fields"
-        )));
-    }
-    if fields.keys().any(|key| {
-        !own.contains(&key.as_str())
-            && !["effects", "continueCursor", "isDone"].contains(&key.as_str())
-    }) {
-        return Err(RemoteError::Protocol(format!(
-            "{what} result contains unknown fields"
-        )));
-    }
-    Ok(Some(fields))
-}
-
-/// The tail every history page ends with: its effects, continuation, and completion.
-fn history_tail(
-    fields: &BTreeMap<String, Value>,
-    what: &str,
-) -> RemoteResult<(Vec<PullEffect>, Option<String>, bool)> {
-    let Some(Value::Array(values)) = fields.get("effects") else {
-        return Err(RemoteError::Protocol(format!(
-            "{what} effects must be an array"
-        )));
-    };
-    let effects = values
-        .iter()
-        .map(|value| decode_effect(value, &format!("{what} effect")))
-        .collect::<RemoteResult<Vec<_>>>()?;
-    let continue_cursor = match fields.get("continueCursor") {
-        Some(Value::String(value)) => Some(value.clone()),
-        Some(Value::Null) => None,
-        _ => {
-            return Err(RemoteError::Protocol(format!("{what} cursor is invalid")));
-        }
-    };
-    let is_done = match fields.get("isDone") {
-        Some(Value::Boolean(value)) => *value,
-        _ => return Err(RemoteError::Protocol(format!("{what} isDone is invalid"))),
-    };
-    Ok((effects, continue_cursor, is_done))
-}
-
-pub fn decode_checkpoint_page(value: Value) -> RemoteResult<Option<CheckpointPage>> {
-    let Some(fields) = history_fields(value, "checkpoint", &["checkpoint", "chunks"])? else {
-        return Ok(None);
-    };
-    let checkpoint = decode_checkpoint(fields.get("checkpoint"))?;
-    let Some(Value::Array(values)) = fields.get("chunks") else {
-        return Err(RemoteError::Protocol(
-            "checkpoint chunks must be an array".to_owned(),
-        ));
-    };
-    let mut chunks = Vec::with_capacity(values.len());
-    for value in values {
-        let Value::Object(chunk) = value else {
-            return Err(RemoteError::Protocol(
-                "checkpoint chunk must be an object".to_owned(),
-            ));
-        };
-        let ordinal = chunk
-            .get("ordinal")
-            .ok_or_else(|| RemoteError::Protocol("checkpoint chunk missing ordinal".to_owned()))
-            .and_then(|value| codec::expect_integral_number(value, "ordinal"))?;
-        chunks.push(CheckpointChunk {
-            ordinal: usize::try_from(ordinal).map_err(|_| {
-                RemoteError::Protocol("checkpoint chunk ordinal is invalid".to_owned())
-            })?,
-            bytes: match chunk.get("bytes") {
-                Some(Value::Bytes(bytes)) => bytes.clone(),
-                _ => {
-                    return Err(RemoteError::Protocol(
-                        "checkpoint chunk bytes are invalid".to_owned(),
-                    ));
-                }
-            },
-            hash: chunk
-                .get("hash")
-                .ok_or_else(|| RemoteError::Protocol("checkpoint chunk missing hash".to_owned()))
-                .and_then(|value| codec::expect_string(value, "hash"))?,
-        });
-    }
-    let (effects, continue_cursor, is_done) = history_tail(&fields, "checkpoint")?;
-    Ok(Some(CheckpointPage {
-        checkpoint,
-        chunks,
-        effects,
-        continue_cursor,
-        is_done,
-    }))
-}
-
-pub fn decode_causal_page(value: Value) -> RemoteResult<Option<CausalPage>> {
-    let Some(fields) = history_fields(value, "causal", &[])? else {
-        return Ok(None);
-    };
-    let (effects, continue_cursor, is_done) = history_tail(&fields, "causal")?;
-    Ok(Some(CausalPage {
-        effects,
-        continue_cursor,
-        is_done,
-    }))
-}
-
-pub fn decode_cursor(value: Value) -> RemoteResult<CursorPage> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "cursor resolution result must be an object".to_owned(),
-        ));
-    };
-    if fields
-        .keys()
-        .any(|key| !["found", "cursor", "isDone"].contains(&key.as_str()))
-    {
-        return Err(RemoteError::Protocol(
-            "cursor result contains unknown fields".to_owned(),
-        ));
-    }
-    let found = match fields.get("found") {
-        Some(Value::Boolean(value)) => *value,
-        _ => {
-            return Err(RemoteError::Protocol(
-                "cursor result found is invalid".to_owned(),
-            ));
-        }
-    };
-    let cursor = match fields.get("cursor") {
-        Some(Value::String(value)) => Some(value.clone()),
-        Some(Value::Null) => None,
-        _ => {
-            return Err(RemoteError::Protocol(
-                "cursor result cursor is invalid".to_owned(),
-            ));
-        }
-    };
-    let is_done = match fields.get("isDone") {
-        Some(Value::Boolean(value)) => *value,
-        _ => {
-            return Err(RemoteError::Protocol(
-                "cursor result isDone is invalid".to_owned(),
-            ));
-        }
-    };
-    Ok(CursorPage {
-        found,
-        cursor,
-        is_done,
-    })
+    codec::object(json!({ "request": request }))
 }
 
 #[cfg(test)]
@@ -784,68 +502,53 @@ mod tests {
         }
     }
 
-    fn args() -> serde_json::Value {
-        serde_json::json!({ "channel": "live" })
+    fn page(value: JsonValue) -> RemoteResult<PullPage> {
+        PullPage::decode(Value::try_from(value).unwrap())
+    }
+
+    fn merge(entry: &JsonValue) -> RemoteResult<PullMerge> {
+        page(json!({ "members": [], "changes": [], "merge": [entry] }))
+            .map(|page| page.merge.into_iter().next().unwrap())
     }
 
     #[test]
-    fn args_carry_live_transport_on_authored_query() {
-        let request = args();
-        let out = super::args(&runtime(), &request).unwrap();
-        assert_eq!(out.get("channel"), Some(&Value::from("live")));
-        let Some(Value::Object(transport)) = out.get("embeddedTransport") else {
-            panic!("retained query args must contain live transport");
-        };
-        assert_eq!(transport.get("kind"), Some(&Value::from("live")));
-        assert_eq!(transport.get("topLevel"), Some(&Value::Boolean(true)));
-        assert!(transport.contains_key("runtime"));
-        assert!(!transport.contains_key("functionName"));
-        assert!(!transport.contains_key("args"));
-    }
-
-    #[test]
-    fn args_omit_membership_and_cursor() {
-        let out = super::args(&runtime(), &args()).unwrap();
-        let Some(Value::Object(out)) = out.get("embeddedTransport") else {
-            panic!("retained query args must contain live transport");
-        };
-        assert!(!out.contains_key("cursor"));
-        assert!(!out.contains_key("members"));
+    fn args_carry_live_transport_on_the_authored_query_and_nothing_else() {
+        let out = super::args(&runtime(), &json!({ "channel": "live" })).unwrap();
+        let out = JsonValue::from(Value::Object(out));
+        assert_eq!(out["channel"], "live");
+        assert_eq!(out["embeddedTransport"]["kind"], "live");
+        assert_eq!(out["embeddedTransport"]["topLevel"], true);
+        assert_eq!(
+            out["embeddedTransport"]["runtime"]["schemaHash"],
+            "schema-1"
+        );
+        for key in ["functionName", "args", "cursor", "members"] {
+            assert!(out["embeddedTransport"].get(key).is_none());
+        }
+        assert!(super::args(&runtime(), &json!({ "embeddedTransport": {} })).is_err());
     }
 
     #[test]
     fn live_args_address_an_authoritative_one_shot_refresh() {
-        let out = live_args(&runtime(), "messages:list", &args()).unwrap();
-        let Some(Value::Object(request)) = out.get("request") else {
-            panic!("one-shot live pull must carry a protocol request");
-        };
-        assert_eq!(request.get("kind"), Some(&Value::from("live")));
-        assert_eq!(
-            request.get("functionName"),
-            Some(&Value::from("messages:list"))
-        );
-        assert_eq!(
-            request.get("args"),
-            Some(&Value::Object(BTreeMap::from([(
-                "channel".to_owned(),
-                Value::from("live")
-            )])))
-        );
-        assert!(request.contains_key("runtime"));
+        let out = live_args(&runtime(), "messages:list", &json!({ "channel": "live" })).unwrap();
+        let request = JsonValue::from(Value::Object(out))["request"].clone();
+        assert_eq!(request["kind"], "live");
+        assert_eq!(request["functionName"], "messages:list");
+        assert_eq!(request["args"], json!({ "channel": "live" }));
+        assert!(request.get("runtime").is_some());
     }
 
     #[test]
     fn decode_reads_snapshot_page() {
-        let value = Value::try_from(serde_json::json!({
+        let page = page(json!({
             "members": [{ "table": "messages", "rowId": "m1" }],
             "changes": [
-                { "plainHash": "h1", "op": "put", "table": "messages", "rowId": "m1", "fields": { "text": "hi" } },
+                { "plainHash": "h1", "op": "put", "table": "messages", "rowId": "m1", "fields": { "text": "hi" }, "creationTime": 3 },
                 { "plainHash": "h2", "op": "del", "table": "messages", "rowId": "m2" },
             ],
             "merge": [],
         }))
         .unwrap();
-        let page = decode(value).unwrap();
         assert_eq!(
             page.members,
             vec![PullMember {
@@ -853,157 +556,118 @@ mod tests {
                 id: "m1".to_owned(),
             }]
         );
-        assert_eq!(page.changes.len(), 2);
         assert_eq!(page.changes[0].row.op, RowChangeOp::Write);
+        assert_eq!(
+            page.changes[0].row.row.as_deref(),
+            Some(r#"{"text":"hi","_id":"m1","_creationTime":3.0}"#)
+        );
         assert_eq!(page.changes[1].row.op, RowChangeOp::Delete);
         assert!(page.changes[1].row.row.is_none());
+        assert!(page.result.is_none());
     }
 
     #[test]
     fn decode_reads_a_lazy_manifest_and_refuses_one_carrying_history() {
-        let value = Value::try_from(serde_json::json!({
-            "members": [{ "table": "documents", "rowId": "d1" }],
-            "changes": [],
-            "merge": [
-                { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
-                  "epoch": 2, "lazy": true },
-            ],
+        let lazy = merge(&json!({
+            "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+            "epoch": 2, "lazy": true,
         }))
         .unwrap();
-        let page = decode(value).unwrap();
-        assert!(page.merge[0].lazy);
-        assert!(page.merge[0].latest_cursor.is_none());
-
-        let carrying = Value::try_from(serde_json::json!({
-            "members": [], "changes": [],
-            "merge": [
-                { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
-                  "epoch": 2, "lazy": true, "latestCursor": "cursor-9" },
-            ],
+        assert!(lazy.lazy);
+        assert!(lazy.latest_cursor.is_none());
+        assert!(merge(&json!({
+            "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+            "epoch": 2, "lazy": true, "latestCursor": "cursor-9",
         }))
-        .unwrap();
-        assert!(decode(carrying).is_err());
+        .is_err());
     }
 
     #[test]
     fn decode_reads_the_recent_window_up_to_the_latest_cursor() {
-        let value = Value::try_from(serde_json::json!({
-            "members": [{ "table": "documents", "rowId": "d1" }],
-            "changes": [],
-            "merge": [
-                { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
-                  "epoch": 2, "latestCursor": "cursor-9",
-                  "recent": { "after": "cursor-7", "effects": [
-                      { "effectId": "e8", "cursor": "cursor-8", "bytes": { "$bytes": "AQ==" }, "hash": "h8" },
-                      { "effectId": "e9", "cursor": "cursor-9", "bytes": { "$bytes": "Ag==" }, "hash": "h9" },
-                  ] } },
-            ],
-        }))
+        let effect = |id: &str, cursor: &str| json!({ "effectId": id, "cursor": cursor, "bytes": { "$bytes": "AQ==" }, "hash": "h" });
+        let entry = |after: JsonValue, effects: Vec<JsonValue>| {
+            json!({
+                "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+                "epoch": 2, "latestCursor": "cursor-9",
+                "recent": { "after": after, "effects": effects },
+            })
+        };
+        let recent = merge(&entry(
+            json!("cursor-7"),
+            vec![effect("e8", "cursor-8"), effect("e9", "cursor-9")],
+        ))
+        .unwrap()
+        .recent
         .unwrap();
-        let page = decode(value).unwrap();
-        let recent = page.merge[0].recent.as_ref().expect("recent window");
         assert_eq!(recent.after.as_deref(), Some("cursor-7"));
-        assert_eq!(
-            recent
-                .effects
-                .iter()
-                .map(|effect| effect.cursor.as_str())
-                .collect::<Vec<_>>(),
-            ["cursor-8", "cursor-9"]
-        );
-
-        let stale = Value::try_from(serde_json::json!({
-            "members": [], "changes": [],
-            "merge": [
-                { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
-                  "epoch": 2, "latestCursor": "cursor-9",
-                  "recent": { "after": null, "effects": [
-                      { "effectId": "e8", "cursor": "cursor-8", "bytes": { "$bytes": "AQ==" }, "hash": "h8" },
-                  ] } },
-            ],
-        }))
-        .unwrap();
+        assert_eq!(recent.effects.len(), 2);
         assert!(
-            decode(stale).is_err(),
+            merge(&entry(json!(null), vec![effect("e8", "cursor-8")])).is_err(),
             "a window that stops short of the latest cursor is not a window"
         );
-
-        let one_commit = Value::try_from(serde_json::json!({
-            "members": [], "changes": [],
-            "merge": [
-                { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
-                  "epoch": 2, "latestCursor": "cursor-9",
-                  "recent": { "after": "cursor-7", "effects": [
-                      { "effectId": "e8", "cursor": "cursor-9", "bytes": { "$bytes": "AQ==" }, "hash": "h8" },
-                      { "effectId": "e9", "cursor": "cursor-9", "bytes": { "$bytes": "Ag==" }, "hash": "h9" },
-                  ] } },
-            ],
-        }))
+        assert!(merge(&entry(json!(""), vec![effect("e9", "cursor-9")])).is_err());
+        assert!(merge(&entry(json!(null), vec![effect("", "cursor-9")])).is_err());
+        // The effects one commit applied share its cursor: the deployment orders a field's log
+        // by commit timestamp, so a window may hold equal consecutive cursors.
+        let shared = merge(&entry(
+            json!("cursor-7"),
+            vec![effect("e8", "cursor-9"), effect("e9", "cursor-9")],
+        ))
+        .unwrap()
+        .recent
         .unwrap();
-        let page = decode(one_commit).unwrap();
-        assert_eq!(
-            page.merge[0]
-                .recent
-                .as_ref()
-                .expect("recent window")
-                .effects
-                .len(),
-            2,
-            "the effects one commit applied share its cursor"
-        );
+        assert_eq!(shared.effects.len(), 2);
     }
 
     #[test]
-    fn decode_reads_a_merge_change() {
-        let value = Value::try_from(serde_json::json!({
-            "members": [{ "table": "documents", "rowId": "d1" }],
-            "changes": [],
-            "merge": [
-                { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
-                  "epoch": 2, "latestCursor": "cursor-9",
-                  "checkpoint": { "id": "ready-1", "epoch": 2, "throughCursor": "cursor-8", "bytes": 2, "hash": "checkpoint-hash" } },
-            ],
+    fn decode_reads_a_merge_change_and_its_checkpoint_manifest() {
+        let merge = merge(&json!({
+            "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+            "epoch": 2, "latestCursor": "cursor-9",
+            "checkpoint": { "id": "ready-1", "epoch": 2, "throughCursor": "cursor-8", "bytes": 2, "hash": "checkpoint-hash" },
         }))
         .unwrap();
-        let page = decode(value).unwrap();
-        assert!(page.changes.is_empty());
-        assert_eq!(page.merge.len(), 1);
-        let merge = &page.merge[0];
-        assert_eq!(merge.table, "documents");
-        assert_eq!(merge.id, "d1");
-        assert_eq!(merge.field, "body");
+        assert_eq!(
+            (merge.table.as_str(), merge.id.as_str()),
+            ("documents", "d1")
+        );
         assert_eq!(merge.kind, MergeFieldKind::Text);
         assert_eq!(merge.epoch, 2);
-        let checkpoint = merge.checkpoint.as_ref().expect("checkpoint");
-        assert_eq!(checkpoint.id, "ready-1");
-        assert_eq!(checkpoint.epoch, 2);
-        assert_eq!(checkpoint.through_cursor.as_deref(), Some("cursor-8"));
-        assert_eq!(checkpoint.bytes, 2);
-        assert_eq!(checkpoint.hash, "checkpoint-hash");
+        assert_eq!(
+            merge.checkpoint,
+            Some(PullCheckpoint {
+                id: "ready-1".to_owned(),
+                epoch: 2,
+                through_cursor: Some("cursor-8".to_owned()),
+                bytes: 2,
+                hash: "checkpoint-hash".to_owned(),
+            })
+        );
         assert_eq!(merge.latest_cursor.as_deref(), Some("cursor-9"));
     }
 
     #[test]
-    fn decode_rejects_a_checkpoint_manifest_without_an_epoch() {
-        let value = Value::try_from(serde_json::json!({
-            "members": [{ "table": "documents", "rowId": "d1" }],
-            "changes": [],
-            "merge": [
-                { "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
-                  "epoch": 2, "latestCursor": "cursor-9",
-                  "checkpoint": { "id": "ready-1", "throughCursor": "cursor-8", "bytes": 2, "hash": "checkpoint-hash" } },
-            ],
-        }))
-        .unwrap();
-        let Err(RemoteError::Protocol(message)) = decode(value) else {
-            panic!("expected a protocol error");
+    fn decode_rejects_a_malformed_checkpoint_manifest_or_cursor() {
+        let entry = |checkpoint: JsonValue, cursor: JsonValue| {
+            json!({
+                "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+                "epoch": 2, "latestCursor": cursor, "checkpoint": checkpoint,
+            })
         };
-        assert_eq!(message, "checkpoint manifest missing epoch");
+        let manifest = json!({ "id": "ready-1", "epoch": 2, "throughCursor": "cursor-8", "bytes": 2, "hash": "h" });
+        assert!(merge(&entry(manifest.clone(), json!("cursor-9"))).is_ok());
+        assert!(merge(&entry(manifest.clone(), json!(""))).is_err());
+        let mut no_epoch = manifest.clone();
+        no_epoch.as_object_mut().unwrap().remove("epoch");
+        assert!(merge(&entry(no_epoch, json!("cursor-9"))).is_err());
+        let mut fractional = manifest;
+        fractional["bytes"] = json!(1.5);
+        assert!(merge(&entry(fractional, json!("cursor-9"))).is_err());
     }
 
     #[test]
-    fn decode_reads_a_bounded_checkpoint_page() {
-        let value = Value::try_from(serde_json::json!({
+    fn decode_reads_a_bounded_checkpoint_page_and_a_stale_outcome() {
+        let value = Value::try_from(json!({
             "checkpoint": { "id": "ready-1", "epoch": 2, "throughCursor": "cursor-8", "bytes": 3, "hash": "whole" },
             "chunks": [{ "ordinal": 0, "bytes": { "$bytes": "AQI=" }, "hash": "chunk" }],
             "effects": [],
@@ -1011,21 +675,24 @@ mod tests {
             "isDone": false,
         }))
         .unwrap();
-        let page = decode_checkpoint_page(value)
-            .unwrap()
-            .expect("expected a checkpoint page");
+        let page = CheckpointPage::decode(value).unwrap().unwrap();
         assert_eq!(page.checkpoint.id, "ready-1");
         assert_eq!(page.chunks[0].ordinal, 0);
         assert_eq!(page.chunks[0].bytes, vec![1, 2]);
-        assert_eq!(page.checkpoint.epoch, 2);
         assert_eq!(page.continue_cursor.as_deref(), Some("cursor:8"));
         assert!(!page.is_done);
-    }
 
-    #[test]
-    fn decode_reads_a_stale_checkpoint_outcome() {
-        let value = Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
-        assert_eq!(decode_checkpoint_page(value).unwrap(), None);
+        let stale = Value::try_from(json!({ "kind": "stale" })).unwrap();
+        assert_eq!(CheckpointPage::decode(stale.clone()).unwrap(), None);
+        assert_eq!(CausalPage::decode(stale).unwrap(), None);
+        let done =
+            Value::try_from(json!({ "effects": [], "continueCursor": null, "isDone": true }))
+                .unwrap();
+        assert!(CausalPage::decode(done).unwrap().unwrap().is_done);
+        let empty =
+            Value::try_from(json!({ "effects": [], "continueCursor": "", "isDone": false }))
+                .unwrap();
+        assert!(CausalPage::decode(empty).is_err());
     }
 
     #[test]
@@ -1033,32 +700,22 @@ mod tests {
         let request = cursor_args(
             &runtime(),
             "messages:page",
-            &serde_json::json!({
-                "paginationOpts": { "cursor": null, "numItems": 1 }
-            }),
+            &json!({ "paginationOpts": { "cursor": null, "numItems": 1 } }),
             "/paginationOpts/cursor",
-            &serde_json::json!({
-                "rowId": "hosted-boundary",
-                "values": [{ "field": "_id", "value": "hosted-boundary" }]
-            }),
+            &json!({ "rowId": "hosted-boundary", "values": [{ "field": "_id", "value": "hosted-boundary" }] }),
             Some("hosted-cursor"),
         )
         .unwrap();
-        let Some(Value::Object(request)) = request.get("request") else {
-            panic!("cursor args must contain a request object");
-        };
-        assert_eq!(request.get("kind"), Some(&Value::from("cursor")));
-        assert!(matches!(request.get("boundary"), Some(Value::Object(_))));
-        assert_eq!(request.get("cursor"), Some(&Value::from("hosted-cursor")));
+        let request = JsonValue::from(Value::Object(request))["request"].clone();
+        assert_eq!(request["kind"], "cursor");
+        assert!(request["boundary"].is_object());
+        assert_eq!(request["cursor"], "hosted-cursor");
 
-        let result = Value::try_from(serde_json::json!({
-            "found": true,
-            "cursor": "resolved-cursor",
-            "isDone": false,
-        }))
-        .unwrap();
+        let result =
+            Value::try_from(json!({ "found": true, "cursor": "resolved-cursor", "isDone": false }))
+                .unwrap();
         assert_eq!(
-            decode_cursor(result).unwrap(),
+            CursorPage::decode(result).unwrap(),
             CursorPage {
                 found: true,
                 cursor: Some("resolved-cursor".to_owned()),
@@ -1069,20 +726,17 @@ mod tests {
 
     #[test]
     fn decode_reads_the_retained_result_and_its_rows() {
-        let value = Value::try_from(serde_json::json!({
+        let result = page(json!({
             "members": [{ "table": "documents", "rowId": "j57" }],
             "changes": [],
             "merge": [],
             "result": { "latest": null, "total": 42 },
             "resultRows": [{ "path": "/latest", "table": "documents", "rowId": "j57" }],
         }))
+        .unwrap()
+        .result
         .unwrap();
-        let result = decode(value).unwrap().result.unwrap();
-        let Value::Object(skeleton) = &result.skeleton else {
-            panic!("skeleton must be an object");
-        };
-        assert_eq!(skeleton.get("latest"), Some(&Value::Null));
-        assert_eq!(skeleton.get("total"), Some(&Value::Float64(42.0)));
+        assert_eq!(result.skeleton, json!({ "latest": null, "total": 42.0 }));
         assert_eq!(
             result.rows,
             vec![PullResultRow {
@@ -1091,59 +745,35 @@ mod tests {
                 row_id: "j57".to_owned(),
             }]
         );
-    }
-
-    #[test]
-    fn decode_treats_an_absent_result_as_no_cache_write() {
-        let value = Value::try_from(serde_json::json!({
-            "members": [{ "table": "documents", "rowId": "j57" }],
-            "changes": [],
-            "merge": [],
-        }))
-        .unwrap();
-        assert_eq!(decode(value).unwrap().result, None);
-    }
-
-    #[test]
-    fn decode_keeps_a_present_scalar_result_with_no_rows() {
-        let value = Value::try_from(serde_json::json!({
-            "members": [],
-            "changes": [],
-            "merge": [],
-            "result": 42,
-        }))
-        .unwrap();
-        let result = decode(value).unwrap().result.unwrap();
-        assert_eq!(result.skeleton, Value::Float64(42.0));
-        assert!(result.rows.is_empty());
+        let scalar = page(json!({ "members": [], "changes": [], "merge": [], "result": 42 }))
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(scalar.skeleton, json!(42.0));
+        assert!(scalar.rows.is_empty());
+        let null = page(json!({ "members": [], "changes": [], "merge": [], "result": null }))
+            .unwrap()
+            .result
+            .unwrap();
+        assert_eq!(null.skeleton, JsonValue::Null);
     }
 
     #[test]
     fn decode_rejects_a_result_without_membership() {
-        let value = Value::try_from(serde_json::json!({
-            "changes": [],
-            "merge": [],
-        }))
-        .unwrap();
-        assert!(decode(value)
+        assert!(page(json!({ "changes": [], "merge": [] }))
             .unwrap_err()
             .to_string()
-            .contains("members must be an array"));
+            .contains("members"));
     }
 
     #[test]
     fn decode_allows_a_merge_cursor_without_a_checkpoint() {
-        let value = Value::try_from(serde_json::json!({
-            "members": [{ "table": "documents", "rowId": "d1" }],
-            "changes": [],
-            "merge": [{
-                "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
-                "epoch": 0, "latestCursor": "cursor-1",
-            }],
+        let merge = merge(&json!({
+            "table": "documents", "rowId": "d1", "field": "body", "kind": "text",
+            "epoch": 0, "latestCursor": "cursor-1",
         }))
         .unwrap();
-        let page = decode(value).unwrap();
-        assert_eq!(page.merge[0].latest_cursor.as_deref(), Some("cursor-1"));
-        assert!(page.merge[0].checkpoint.is_none());
+        assert_eq!(merge.latest_cursor.as_deref(), Some("cursor-1"));
+        assert!(merge.checkpoint.is_none());
     }
 }

@@ -1,41 +1,40 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    thread::JoinHandle,
+};
 
 use crate::{
     config::RemoteConfig,
-    driver::{RemoteCommands, RemoteDocPush, RemoteDriver, RemoteHandle, RemoteScope},
-    store::{NativeStore, RemoteStore, SystemClock},
+    driver::{RemoteDocPush, RemoteDriver, RemoteHandle, RemoteScope},
+    store::{RemoteStore, SystemClock},
     transport::WebSocketTransport,
     upload::HttpRemoteUploader,
     RemoteError, RemoteResult, RemoteTick,
 };
 
 /// The native replication client: the resident actor on a thread of its own, addressed through
-/// its command handle.
+/// its command handle. The thread is joined once, by whichever caller first finds it finished.
 #[derive(Clone)]
 pub struct RemoteClient {
-    state: Arc<Mutex<RemoteState>>,
-}
-
-enum RemoteState {
-    NotStarted(Box<RemoteDriver>),
-    Running {
-        handle: RemoteHandle,
-        join: Option<std::thread::JoinHandle<RemoteResult<()>>>,
-    },
-    Closed,
+    handle: RemoteHandle,
+    actor: Arc<Mutex<Option<JoinHandle<RemoteResult<()>>>>>,
 }
 
 impl RemoteClient {
-    pub fn open(config: RemoteConfig, store: Arc<storage::EmbeddedStore>) -> RemoteResult<Self> {
-        Self::open_with_store(config, NativeStore::new(store))
-    }
-
-    pub fn open_with_store(
+    /// Start the native actor. `observe` sees every tick; `exit` sees the actor's terminal
+    /// result once the driver returns.
+    pub fn open<F, E>(
         config: RemoteConfig,
         store: impl RemoteStore + Send + 'static,
-    ) -> RemoteResult<Self> {
+        observe: F,
+        exit: E,
+    ) -> RemoteResult<Self>
+    where
+        F: Fn(RemoteTick) + Send + 'static,
+        E: Fn(Option<String>) + Send + 'static,
+    {
         let uploader = HttpRemoteUploader::new(config.timing.operation_timeout);
         let driver = RemoteDriver::open(
             config,
@@ -44,110 +43,63 @@ impl RemoteClient {
             SystemClock::default(),
             uploader,
         );
-        Ok(Self {
-            state: Arc::new(Mutex::new(RemoteState::NotStarted(Box::new(driver)))),
-        })
-    }
-
-    pub fn start(&self) -> RemoteResult<()> {
-        self.start_with_observer(|_| {})
-    }
-
-    pub fn start_with_observer<F>(&self, observe: F) -> RemoteResult<()>
-    where
-        F: Fn(RemoteTick) + Send + 'static,
-    {
-        self.start_with_observer_and_exit(observe, |_| {})
-    }
-
-    /// Start the native actor and report its terminal result after the driver exits.
-    pub fn start_with_observer_and_exit<F, E>(&self, observe: F, exit: E) -> RemoteResult<()>
-    where
-        F: Fn(RemoteTick) + Send + 'static,
-        E: Fn(Option<String>) + Send + 'static,
-    {
-        let mut state = lock(&self.state);
-        let driver = match std::mem::replace(&mut *state, RemoteState::Closed) {
-            RemoteState::NotStarted(driver) => *driver,
-            running @ RemoteState::Running { .. } => {
-                *state = running;
-                return Err(RemoteError::AlreadyStarted);
-            }
-            RemoteState::Closed => return Err(RemoteError::Closed),
-        };
-        let (handle, commands) = RemoteCommands::new();
-        let join = std::thread::Builder::new()
+        let handle = driver.handle();
+        let actor = std::thread::Builder::new()
             .name("convex-embedded-remote".to_owned())
             .spawn(move || {
                 let runtime = tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()
                     .map_err(|error| RemoteError::Join(error.to_string()))?;
-                let result = runtime.block_on(driver.run(commands, observe));
+                let result = runtime.block_on(driver.run(observe));
                 exit(result.as_ref().err().map(ToString::to_string));
                 result
             })
             .map_err(|error| RemoteError::Join(error.to_string()))?;
-        *state = RemoteState::Running {
+        Ok(Self {
             handle,
-            join: Some(join),
-        };
-        Ok(())
+            actor: Arc::new(Mutex::new(Some(actor))),
+        })
     }
 
     pub async fn close(&self) -> RemoteResult<()> {
-        let RemoteState::Running { handle, join } =
-            std::mem::replace(&mut *lock(&self.state), RemoteState::Closed)
-        else {
-            return Ok(());
-        };
-        let close_result = match handle.close().await {
+        let close_result = match self.handle.close().await {
             Err(RemoteError::Closed) => Ok(()),
             result => result,
         };
-        if let Some(join) = join {
-            match join.join() {
-                Ok(result) => result?,
-                Err(error) => return Err(RemoteError::Join(thread_panic(error.as_ref()))),
-            }
+        let Some(actor) = lock(&self.actor).take() else {
+            return close_result;
+        };
+        match actor.join() {
+            Ok(result) => result?,
+            Err(error) => return Err(RemoteError::Join(thread_panic(error.as_ref()))),
         }
         close_result
     }
 
     pub async fn pull(&self) -> RemoteResult<RemoteTick> {
-        self.handle()?.pull_once().await
+        self.running()?.pull_once().await
     }
 
     pub async fn doc_push(&self) -> RemoteResult<RemoteDocPush> {
-        self.handle()?.doc_push().await
+        self.running()?.doc_push().await
     }
 
     pub async fn scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
-        self.handle()?.scope_write(scope).await
+        self.running()?.scope_write(scope).await
     }
 
     pub async fn identity(&self) -> RemoteResult<String> {
-        self.handle()?.identity().await
+        self.running()?.identity().await
     }
 
     /// The running actor's handle, or the error the actor exited with.
-    fn handle(&self) -> RemoteResult<RemoteHandle> {
-        let mut state = lock(&self.state);
-        let RemoteState::Running { handle, join } = &mut *state else {
-            return Err(match *state {
-                RemoteState::NotStarted(_) => RemoteError::NotStarted,
-                RemoteState::Running { .. } | RemoteState::Closed => RemoteError::Closed,
-            });
-        };
-        if !join
-            .as_ref()
-            .is_some_and(std::thread::JoinHandle::is_finished)
-        {
-            return Ok(handle.clone());
+    fn running(&self) -> RemoteResult<&RemoteHandle> {
+        let mut actor = lock(&self.actor);
+        if !actor.as_ref().is_some_and(JoinHandle::is_finished) {
+            return Ok(&self.handle);
         }
-        let exited = join.take();
-        *state = RemoteState::Closed;
-        match exited.map(std::thread::JoinHandle::join) {
+        match actor.take().map(JoinHandle::join) {
             Some(Ok(Ok(()))) | None => Err(RemoteError::Closed),
             Some(Ok(Err(error))) => Err(error),
             Some(Err(error)) => Err(RemoteError::Join(thread_panic(error.as_ref()))),
@@ -178,7 +130,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::RemoteClient;
-    use crate::config::RemoteConfig;
+    use crate::{config::RemoteConfig, store::NativeStore};
 
     #[test]
     fn native_client_owns_its_runtime() {
@@ -187,11 +139,11 @@ mod tests {
         store.setup(&storage::testkit::schema()).unwrap();
         let client = RemoteClient::open(
             RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-            store,
+            NativeStore::new(store),
+            |_| {},
+            |_| {},
         )
         .unwrap();
-
-        client.start().unwrap();
 
         tokio::runtime::Builder::new_current_thread()
             .enable_all()

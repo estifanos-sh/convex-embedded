@@ -23,6 +23,7 @@ use super::{
     verdict::{rejected_target_should_retain, rejected_write_targets, AuthoritativeLocalAddress},
     RemoteCommand, RemoteDriver, RemoteScope, RemoteSubscription, WriteAdmission,
 };
+use crate::push::{PushEnvelope, PushOutcome};
 use crate::{
     config::{RemoteConfig, RemoteFunction},
     pull,
@@ -33,9 +34,6 @@ use crate::{
     RemoteError, RemotePending, RemoteResult, RemoteTick,
 };
 use convex::{base_client::FunctionResult, ConvexError, Value};
-use storage::{PushEnvelope, PushOutcome};
-
-use crate::push::PushEnvelopeWire as _;
 
 fn active_write(
     future: crate::RemoteStoreFuture<storage::RemotePageWriteResult>,
@@ -208,16 +206,16 @@ fn authoritative_settlement_recovers_the_durable_local_address_from_the_prepared
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let driver = test_driver(store, TraceTransport { trace });
     let mut queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
-    queued.after_images.push(storage::RevisionCandidate {
+    queued.after_images.push(crate::push::RevisionCandidate {
         table: "issues".to_owned(),
         row_id: "issues|11111111111111111111111111111111".to_owned(),
-        content: storage::RevisionContent::Value(serde_json::json!({ "title": "updated" })),
+        content: crate::push::RevisionContent::Value(serde_json::json!({ "title": "updated" })),
     });
     let mut prepared = queued.clone();
     prepared.after_images[0].row_id = "j575pnjjhzf95ze91djp5v26b188xreb".to_owned();
-    let response = storage::PushResponse {
+    let response = crate::push::PushResponse {
         mutation_id: "edit".to_owned(),
-        verdict: storage::PushVerdict::Applied,
+        verdict: crate::push::PushVerdict::Applied,
         reason: None,
         inserts: vec![],
         schedules: vec![],
@@ -277,16 +275,16 @@ fn authoritative_settlement_rejects_one_durable_address_for_two_hosted_rows() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let driver = test_driver(store, TraceTransport { trace });
     let mut queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
-    queued.after_images.push(storage::RevisionCandidate {
+    queued.after_images.push(crate::push::RevisionCandidate {
         table: "issues".to_owned(),
         row_id: "issues|11111111111111111111111111111111".to_owned(),
-        content: storage::RevisionContent::Value(serde_json::json!({ "title": "updated" })),
+        content: crate::push::RevisionContent::Value(serde_json::json!({ "title": "updated" })),
     });
     let mut prepared = queued.clone();
     prepared.after_images.clear();
-    let response = storage::PushResponse {
+    let response = crate::push::PushResponse {
         mutation_id: "edit".to_owned(),
-        verdict: storage::PushVerdict::Applied,
+        verdict: crate::push::PushVerdict::Applied,
         reason: None,
         inserts: vec![],
         schedules: vec![],
@@ -298,7 +296,7 @@ fn authoritative_settlement_rejects_one_durable_address_for_two_hosted_rows() {
             ("k175pnjjhzf95ze91djp5v26b188xreb", "two"),
         ]
         .into_iter()
-        .map(|(row_id, title)| storage::AuthoritativeChange::Put {
+        .map(|(row_id, title)| crate::push::AuthoritativeChange::Put {
             table: "issues".to_owned(),
             row_id: row_id.to_owned(),
             fields: serde_json::json!({ "title": title }),
@@ -827,12 +825,12 @@ fn a_plain_application_error_is_never_retirement() {
 
 #[test]
 fn rejected_targets_include_merge_only_rows_and_deduplicate_mixed_rows() {
-    let mut envelope = storage::PushEnvelope {
+    let mut envelope = crate::push::PushEnvelope {
         mutation_id: "mutation".to_owned(),
         replay_id: "mutation".to_owned(),
         logical_fingerprint: "logical".to_owned(),
         commit_seq: 1,
-        runtime: storage::RuntimeWireIdentity {
+        runtime: crate::push::RuntimeWireIdentity {
             schema_hash: "schema".to_owned(),
             module_graph_hash: "modules".to_owned(),
             contract_id: "sha256:unknown-contract".to_owned(),
@@ -853,41 +851,35 @@ fn rejected_targets_include_merge_only_rows_and_deduplicate_mixed_rows() {
         merge: Vec::new(),
         revision_checkpoints: Vec::new(),
     };
-    envelope.after_images.push(storage::RevisionCandidate {
+    envelope.after_images.push(crate::push::RevisionCandidate {
         table: "documents".to_owned(),
         row_id: "documents|mixed".to_owned(),
-        content: storage::RevisionContent::Value(serde_json::json!({ "title": "mixed" })),
+        content: crate::push::RevisionContent::Value(serde_json::json!({ "title": "mixed" })),
     });
-    envelope.after_images.push(storage::RevisionCandidate {
+    envelope.after_images.push(crate::push::RevisionCandidate {
         table: "documents".to_owned(),
         row_id: "documents|plain".to_owned(),
-        content: storage::RevisionContent::Value(serde_json::json!({ "title": "plain" })),
+        content: crate::push::RevisionContent::Value(serde_json::json!({ "title": "plain" })),
     });
     envelope.merge.extend([
-        storage::MergeEffect {
+        crate::push::MergeEffect {
             effect_id: "effect-mixed".to_owned(),
             actor_id: "00000000000000000000000000000001".to_owned(),
             table: "documents".to_owned(),
             row_id: "documents|mixed".to_owned(),
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Text,
-            base_seq: 0,
-            projection: serde_json::json!("mixed"),
-            projection_hash: "mixed-hash".to_owned(),
             payload: vec![1],
             hash: String::new(),
             intent: serde_json::json!({}),
         },
-        storage::MergeEffect {
+        crate::push::MergeEffect {
             effect_id: "effect-merge".to_owned(),
             actor_id: "00000000000000000000000000000001".to_owned(),
             table: "documents".to_owned(),
             row_id: "documents|merge".to_owned(),
             field: "body".to_owned(),
             kind: storage::MergeFieldKind::Text,
-            base_seq: 0,
-            projection: serde_json::json!("merge"),
-            projection_hash: "merge-hash".to_owned(),
             payload: vec![2],
             hash: String::new(),
             intent: serde_json::json!({}),
@@ -1418,8 +1410,8 @@ async fn a_resident_actor_serves_commands_through_its_handle_until_it_is_closed(
     };
     let mut driver = test_driver(test_store("remote-resident-handle.db"), transport);
     driver.session.connected = true;
-    let (handle, commands) = super::RemoteCommands::new();
-    let actor = tokio::spawn(driver.run(commands, |_| {}));
+    let handle = driver.handle();
+    let actor = tokio::spawn(driver.run(|_| {}));
 
     handle
         .queue_scope_write(RemoteScope {
@@ -2775,7 +2767,8 @@ async fn native_actor_accepts_scope_and_close_while_a_remote_write_is_active() {
     });
 
     let (commands, receiver) = mpsc::channel(2);
-    let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+    driver.commands = receiver;
+    let task = tokio::spawn(driver.run(|_| {}));
     let (response, completed) = oneshot::channel();
     commands
         .send(RemoteCommand::ScopeWrite {
@@ -2819,7 +2812,8 @@ async fn failed_reconnect_keeps_the_actor_alive_until_transport_recovers() {
     let observed = Arc::new(Mutex::new(Vec::new()));
     let observed_ticks = Arc::clone(&observed);
     let (commands, receiver) = mpsc::channel(2);
-    let task = tokio::spawn(driver.run_with_observer(receiver, move |tick| {
+    driver.commands = receiver;
+    let task = tokio::spawn(driver.run(move |tick| {
         observed_ticks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2882,7 +2876,8 @@ async fn native_actor_waits_for_socket_without_a_pull_command() {
     driver.session.connected = true;
 
     let (commands, receiver) = mpsc::channel(1);
-    let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+    driver.commands = receiver;
+    let task = tokio::spawn(driver.run(|_| {}));
     tokio::time::timeout(Duration::from_secs(1), waited.notified())
         .await
         .expect("native actor did not wait for socket ingress");
@@ -3017,7 +3012,8 @@ async fn deferred_foreground_doc_push_runs_before_the_next_queued_remote_write()
     });
 
     let (commands, receiver) = mpsc::channel(2);
-    let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+    driver.commands = receiver;
+    let task = tokio::spawn(driver.run(|_| {}));
 
     let (doc_response, doc_completed) = oneshot::channel();
     commands
@@ -3082,7 +3078,8 @@ async fn the_actor_re_enters_owed_pull_work_without_socket_ingress() {
     }
 
     let (commands, receiver) = mpsc::channel(1);
-    let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+    driver.commands = receiver;
+    let task = tokio::spawn(driver.run(|_| {}));
 
     // The transport has no queued event, so `receive_wait` pends forever: nothing but the
     // driver's own owed work can produce either of these steps.
@@ -3151,7 +3148,8 @@ async fn every_issued_transport_wait_is_consumed_by_the_turn_that_issued_it() {
         .await
         .unwrap();
 
-    let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+    driver.commands = receiver;
+    let task = tokio::spawn(driver.run(|_| {}));
     closed.await.unwrap().unwrap();
     task.await.unwrap().unwrap();
 
@@ -3245,7 +3243,8 @@ async fn every_host_frame_survives_the_turns_that_abandon_their_wait() {
         .await
         .unwrap();
 
-    let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
+    driver.commands = receiver;
+    let task = tokio::spawn(driver.run(|_| {}));
     closed.await.unwrap().unwrap();
     task.await.unwrap().unwrap();
 
@@ -3824,19 +3823,19 @@ async fn a_dispatched_push_carries_the_queued_merge_read_witness_to_the_hosted_w
     driver.session.connected = true;
     driver.dispatch().await.unwrap();
     let prepared = &driver.pushes.inflight[0].envelope;
-    let storage::BaseVersion::Point { id, merge, .. } = &prepared.read_set[0] else {
+    let crate::push::BaseVersion::Point { id, merge, .. } = &prepared.read_set[0] else {
         panic!("the queued witness is a point read");
     };
     assert_eq!(id, "srv1", "the point witness is remapped to its hosted id");
     assert_eq!(
         merge,
         &[
-            storage::MergeReadWitness {
+            crate::push::MergeReadWitness {
                 field: "body".to_owned(),
                 epoch: 4,
                 cursor: Some("cursor-7".to_owned()),
             },
-            storage::MergeReadWitness {
+            crate::push::MergeReadWitness {
                 field: "title".to_owned(),
                 epoch: 0,
                 cursor: None,
@@ -3936,18 +3935,18 @@ async fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
     driver.session.connected = true;
     driver.dispatch().await.unwrap();
     let prepared = &driver.pushes.inflight[0].envelope;
-    let storage::BaseVersion::Point { merge, .. } = &prepared.read_set[0] else {
+    let crate::push::BaseVersion::Point { merge, .. } = &prepared.read_set[0] else {
         panic!("the queued witness is a point read");
     };
     assert_eq!(
         merge,
         &[
-            storage::MergeReadWitness {
+            crate::push::MergeReadWitness {
                 field: "body".to_owned(),
                 epoch: 4,
                 cursor: Some("cursor-9".to_owned()),
             },
-            storage::MergeReadWitness {
+            crate::push::MergeReadWitness {
                 field: "title".to_owned(),
                 epoch: 0,
                 cursor: None,
@@ -5337,7 +5336,7 @@ fn live_result_value(skeleton: &serde_json::Value, rows: &serde_json::Value) -> 
 
 fn assemble_result_pull(driver: &mut TraceDriver, value: Value) -> storage::RemotePageWrite {
     let key = super::remote_subscription_key(&driver.subscriptions.scope.subscriptions[0]).unwrap();
-    let page = crate::pull::decode(value.clone()).unwrap();
+    let page = crate::pull::PullPage::decode(value.clone()).unwrap();
     let prepared = driver
         .subscriptions
         .prepare_write(
@@ -5787,7 +5786,7 @@ async fn a_page_that_cannot_resolve_its_own_disclosure_fails_at_the_write_site()
 async fn a_repeat_page_commit_violation_becomes_the_embedded_desync_failure_state() {
     let (mut driver, key) = undisclosed_member_driver("remote-page-commit-desync.db");
     let value = undisclosed_member_page();
-    let page = crate::pull::decode(value.clone()).unwrap();
+    let page = crate::pull::PullPage::decode(value.clone()).unwrap();
     let pending = driver
         .subscriptions
         .prepare_write(
@@ -5846,7 +5845,7 @@ async fn a_repeat_page_commit_violation_becomes_the_embedded_desync_failure_stat
 async fn a_membership_exit_is_not_reported_as_a_push() {
     let (mut driver, key) = undisclosed_member_driver("remote-exit-is-not-a-push.db");
     let value = undisclosed_member_page();
-    let page = crate::pull::decode(value.clone()).unwrap();
+    let page = crate::pull::PullPage::decode(value.clone()).unwrap();
     let pending = driver
         .subscriptions
         .prepare_write(
@@ -5887,7 +5886,7 @@ async fn a_membership_exit_is_not_reported_as_a_push() {
 async fn merge_rows_a_page_applied_are_not_reported_as_received_messages() {
     let (mut driver, key) = undisclosed_member_driver("remote-merge-is-not-ingress.db");
     let value = undisclosed_member_page();
-    let page = crate::pull::decode(value.clone()).unwrap();
+    let page = crate::pull::PullPage::decode(value.clone()).unwrap();
     let merge = vec![Some(storage::RemoteMergeChange {
         table: "documents".to_owned(),
         document_id: "srv1".to_owned(),
@@ -6670,16 +6669,16 @@ async fn projections_carry_the_server_timestamp_that_produced_them() {
         },
     );
     let queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
-    let response = storage::PushResponse {
+    let response = crate::push::PushResponse {
         mutation_id: "edit".to_owned(),
-        verdict: storage::PushVerdict::Applied,
+        verdict: crate::push::PushVerdict::Applied,
         reason: None,
         inserts: vec![],
         schedules: vec![],
         uploads: vec![],
         revisions: vec![],
         merge: vec![],
-        authoritative: vec![storage::AuthoritativeChange::Put {
+        authoritative: vec![crate::push::AuthoritativeChange::Put {
             table: "issues".to_owned(),
             row_id: "j575pnjjhzf95ze91djp5v26b188xreb".to_owned(),
             fields: serde_json::json!({ "title": "settled" }),
@@ -6698,7 +6697,7 @@ async fn projections_carry_the_server_timestamp_that_produced_them() {
     assert_eq!(settled[0].logical_clock, Some(2.5));
 
     driver.session.results_ts = Some(1.5);
-    let page = pull::decode(
+    let page = pull::PullPage::decode(
         Value::try_from(serde_json::json!({
             "members": [{ "table": "issues", "rowId": "j575pnjjhzf95ze91djp5v26b188xreb" }],
             "changes": [{ "plainHash": "plain:earlier", "op": "put", "table": "issues",

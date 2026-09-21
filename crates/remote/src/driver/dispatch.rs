@@ -5,7 +5,8 @@ use std::collections::VecDeque;
 
 use convex::{base_client::FunctionResult, Value};
 use convex_sync_types::SessionRequestSeqNumber;
-use storage::{EmbeddedStore, PushEnvelope, PushOutcome, PushResponse, WIRE_ENDPOINT_PUSH};
+use serde::{de::value::StrDeserializer, Deserialize};
+use storage::{EmbeddedStore, WIRE_ENDPOINT_PUSH};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
@@ -15,7 +16,7 @@ use super::{
 };
 use crate::{
     codec, protocol,
-    push::{PushEnvelopeWire as _, PushResponseWire as _},
+    push::{PushEnvelope, PushOutcome, PushResponse},
     RemoteError, RemoteResult, RemoteTick,
 };
 
@@ -506,7 +507,7 @@ fn prepare_envelope(
     }
     for base in &mut envelope.read_set {
         match base {
-            storage::BaseVersion::Point {
+            crate::push::BaseVersion::Point {
                 table,
                 id,
                 version,
@@ -527,7 +528,7 @@ fn prepare_envelope(
                     *id = hosted;
                 }
             }
-            storage::BaseVersion::Range(range) => {
+            crate::push::BaseVersion::Range(range) => {
                 for member in &mut range.members {
                     if let Some(hosted) = hosted_id_of(store, member)? {
                         *member = hosted;
@@ -568,7 +569,7 @@ fn prepare_envelope(
                 .materialization()
                 .read(&checkpoint.table, &checkpoint.row_id, &[])?;
         if !snapshots.is_empty() {
-            checkpoint.snapshots = snapshots;
+            checkpoint.snapshots = snapshots.into_iter().map(Into::into).collect();
         }
     }
     let mut after_images = Vec::with_capacity(envelope.after_images.len());
@@ -596,7 +597,7 @@ fn refresh_merge_witnesses(
     store: &EmbeddedStore,
     table: &str,
     local_id: &str,
-    witnesses: &mut [storage::MergeReadWitness],
+    witnesses: &mut [crate::push::MergeReadWitness],
 ) -> RemoteResult<()> {
     for witness in witnesses {
         let Some(manifest) = store.merge().manifest().read(&storage::FieldAt::new(
@@ -710,7 +711,7 @@ fn mutation_reuse_prior_outcome(result: &FunctionResult) -> Option<PushOutcome> 
     let Value::String(outcome) = fields.get("priorOutcome")? else {
         return None;
     };
-    PushOutcome::decode(outcome)
+    PushOutcome::deserialize(StrDeserializer::<serde::de::value::Error>::new(outcome)).ok()
 }
 
 pub(super) fn mutation_push_response(

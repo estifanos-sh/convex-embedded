@@ -30,17 +30,17 @@ impl RemotePending {
 pub enum RemoteMutationOutcome {
     Applied,
     Conflict,
-    Rejected(storage::RejectionCode),
+    Rejected(crate::push::RejectionCode),
 }
 
 impl RemoteMutationOutcome {
     /// The terminal meaning of a hosted verdict, or `None` for a rebase, which settles nothing.
-    pub(crate) fn settled(verdict: storage::PushVerdict) -> Option<Self> {
+    pub(crate) fn settled(verdict: crate::push::PushVerdict) -> Option<Self> {
         match verdict {
-            storage::PushVerdict::Applied => Some(Self::Applied),
-            storage::PushVerdict::Conflict => Some(Self::Conflict),
-            storage::PushVerdict::Rejected(code) => Some(Self::Rejected(code)),
-            storage::PushVerdict::Rebase => None,
+            crate::push::PushVerdict::Applied => Some(Self::Applied),
+            crate::push::PushVerdict::Conflict => Some(Self::Conflict),
+            crate::push::PushVerdict::Rejected(code) => Some(Self::Rejected(code)),
+            crate::push::PushVerdict::Rebase => None,
         }
     }
 

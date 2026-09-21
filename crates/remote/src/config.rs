@@ -2,7 +2,9 @@ use std::{str::FromStr, sync::Arc, time::Duration};
 
 use convex::base_client::AuthTokenFetcher;
 use convex_sync_types::UdfPath;
-use storage::{RuntimeWireIdentity, CURRENT_WIRE_CONTRACT_ID};
+use storage::CURRENT_WIRE_CONTRACT_ID;
+
+use crate::push::RuntimeWireIdentity;
 
 use crate::{RemoteError, RemoteResult};
 

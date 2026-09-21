@@ -21,7 +21,7 @@ use remote::{
     RemoteTiming,
 };
 #[cfg(target_arch = "wasm32")]
-use remote::{HostIngress, RemoteCommands, RemoteDriver, RemoteHandle};
+use remote::{HostIngress, RemoteDriver, RemoteHandle};
 
 #[cfg(target_arch = "wasm32")]
 use crate::lane::lock;
@@ -297,17 +297,20 @@ impl Resident {
         _transport: Option<JsObject>,
         notify: Option<Notify>,
     ) -> napi::Result<Self> {
-        let client = RemoteClient::open_with_store(config, LaneStore::new(inner.jobs.clone()))
-            .map_err(remote_error)?;
-        napi::bindgen_prelude::within_runtime_if_available(|| {
-            client.start_with_observer(move |tick| {
-                if let Some(notify) = notify.as_ref() {
-                    notify.call(
-                        JsRemoteTick::encode(tick),
-                        ThreadsafeFunctionCallMode::NonBlocking,
-                    );
-                }
-            })
+        let client = napi::bindgen_prelude::within_runtime_if_available(|| {
+            RemoteClient::open(
+                config,
+                LaneStore::new(inner.jobs.clone()),
+                move |tick| {
+                    if let Some(notify) = notify.as_ref() {
+                        notify.call(
+                            JsRemoteTick::encode(tick),
+                            ThreadsafeFunctionCallMode::NonBlocking,
+                        );
+                    }
+                },
+                |_| {},
+            )
         })
         .map_err(remote_error)?;
         Ok(Self { client })
@@ -352,8 +355,6 @@ const REMOTE_INGRESS_BYTES: usize = 32 * 1024 * 1024;
 
 #[cfg(target_arch = "wasm32")]
 struct ActorState {
-    /// The command stream the resident actor has not claimed yet. `run` takes it once.
-    commands: Option<RemoteCommands>,
     /// The driver until `run` claims it; `None` once the actor owns it.
     driver: Option<RemoteDriver>,
     handle: Option<RemoteHandle>,
@@ -389,13 +390,11 @@ impl Resident {
             remote::SystemClock::default(),
             NapiBrowserUploader::new(&transport)?,
         );
-        let (handle, commands) = RemoteCommands::new();
         Ok(Self {
             ingress: Arc::new(ingress),
             state: Arc::new(Mutex::new(ActorState {
-                commands: Some(commands),
+                handle: Some(driver.handle()),
                 driver: Some(driver),
-                handle: Some(handle),
                 notify,
             })),
         })
@@ -433,7 +432,6 @@ impl Resident {
             (state.handle.take(), state.driver.take())
         };
         if let Some(mut driver) = driver {
-            lock(&self.state).commands = None;
             return driver.close().await;
         }
         match handle {
@@ -454,24 +452,19 @@ impl Remote {
     #[napi]
     pub fn run(&self, env: Env) -> napi::Result<JsObject> {
         let remote = self.resident()?;
-        let (driver, commands, notify) = {
+        let (driver, notify) = {
             let mut state = lock(&remote.state);
-            let Some(commands) = state.commands.take() else {
-                return Err(napi::Error::from_reason(
-                    "browser remote actor is not resident",
-                ));
-            };
             let Some(driver) = state.driver.take() else {
                 return Err(napi::Error::from_reason(
                     "browser remote actor is already running",
                 ));
             };
-            (driver, commands, state.notify.take())
+            (driver, state.notify.take())
         };
         execute_boxed_future(
             env,
             driver
-                .run(commands, move |tick| {
+                .run(move |tick| {
                     if let Some(notify) = notify.as_ref() {
                         notify.call(
                             JsRemoteTick::encode(tick),
@@ -532,7 +525,7 @@ impl JsRemoteStartOptions {
         if let Some(auth) = self.auth {
             config.auth = remote_auth_fetcher(&auth)?;
         }
-        config.runtime = storage::RuntimeWireIdentity {
+        config.runtime = remote::RuntimeWireIdentity {
             schema_hash: self.schema_hash,
             module_graph_hash: self.module_graph_hash,
             contract_id: self.contract_id,
