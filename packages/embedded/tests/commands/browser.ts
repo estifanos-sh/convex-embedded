@@ -11,7 +11,6 @@ import {
   laneTestCounts,
   readLaneTally,
 } from "../testkit/lanes.ts";
-import { at } from "../testkit/value.ts";
 import { workspaceVp } from "../../../../config/workspace.ts";
 
 import { ConvexHttpClient } from "convex/browser";
@@ -154,8 +153,14 @@ async function verifyDeployment(): Promise<string | undefined> {
 /** The contract a deployment refusing this build's identity request reported holding. */
 function mismatchedContract(error: unknown): string | undefined {
   if (!(error instanceof ConvexError)) return undefined;
-  if (at(error, "data", "code") !== "EMBEDDED_PROTOCOL_MISMATCH") return undefined;
-  const contract = at(error, "data", "expected", 0);
+  const data: unknown = error.data;
+  if (typeof data !== "object" || data === null || !("code" in data) || !("expected" in data)) {
+    return undefined;
+  }
+  if (data.code !== "EMBEDDED_PROTOCOL_MISMATCH" || !Array.isArray(data.expected)) {
+    return undefined;
+  }
+  const [contract]: unknown[] = data.expected;
   return typeof contract === "string" ? contract : "unknown";
 }
 

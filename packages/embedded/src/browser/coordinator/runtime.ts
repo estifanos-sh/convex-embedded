@@ -236,7 +236,7 @@ export class Coordinator {
       if (request.op === "watch.open" && this.desired.has(request.watchId)) continue;
       if (entry.sent && !replaySafe(request)) {
         this.inflight.delete(id);
-        this.post({ error: serializeError(indeterminate(request)), id, op: "result" });
+        this.post({ error: serializeError(indeterminate()), id, op: "result" });
         continue;
       }
       requests.push(request);
@@ -591,22 +591,17 @@ function indeterminateMutation(): Error {
   return error;
 }
 
-function indeterminate(request: WorkerRequest): Error {
-  const operation =
-    request.op === "call" && request.path === "route"
-      ? `hosted ${String(request.args[2])}`
-      : "browser operation";
+function indeterminate(): Error {
   const error = new Error(
-    `The ${operation} may have completed before browser runtime ownership changed; Embedded will not execute it again.`,
+    "The browser operation may have completed before browser runtime ownership changed; Embedded will not execute it again.",
   );
   error.name = "ConvexEmbeddedOperationIndeterminateError";
   return error;
 }
 
-// `route` answers only for a query without side effects; a subscription or hint frame is
-// idempotent, while an auth answer belongs to the leader that asked.
+// `route` only decides where a call runs; a subscription or hint frame is idempotent, while an
+// auth answer belongs to the leader that asked.
 function replaySafe(request: WorkerRequest): boolean {
   if (request.op !== "call") return request.op !== "auth";
-  if (request.path === "route") return request.args[2] === "query";
-  return REPLAY_SAFE.has(request.path);
+  return request.path === "route" || REPLAY_SAFE.has(request.path);
 }

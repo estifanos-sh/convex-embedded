@@ -27,8 +27,8 @@ import type {
 } from "../storage/types";
 import { NativeField } from "../runtime/field";
 import { Trace } from "../runtime/trace";
-import { storageOwnerLockName } from "./coordinator/protocol";
-import type { BundleIdentity } from "./identity";
+import { storageOwnerLockName, workerName } from "./coordinator/protocol";
+import { runtimeScope, type BundleIdentity } from "./identity";
 import { Opfs } from "./opfs";
 import {
   deserializeError,
@@ -539,6 +539,16 @@ export class WorkerRunner implements EmbeddedRunner {
       );
       this.local.configured = localConfigured === true;
       if (this.observed) this.observe(link);
+      // The worker holds its own lock from before it answers init until it dies; a worker the
+      // browser kills answers nothing, so its death reaches the page only through that lock.
+      void this.global.navigator?.locks
+        ?.request(workerName(runtimeScope(identity), runnerId), { signal: link.queued.signal }, () => {
+          if (this.link !== link || this.state === "closed") return;
+          const error = new Error("ConvexEmbeddedClient worker died.");
+          this.connection.write(failed(error));
+          this.fail(link, error);
+        })
+        .catch(() => undefined);
     });
     link.ready.catch((error: unknown) => this.fail(link, asError(error)));
     this.claim(link, identity);

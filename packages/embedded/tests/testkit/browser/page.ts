@@ -11,8 +11,12 @@ export async function disposeBrowserPages(
 }
 
 export interface EmbeddedPageState {
+  /** Writes fired without awaiting, and how each one settled. */
+  burst?: { settled: Array<{ error?: string; ok: boolean }>; total: number };
   channel: string;
   client: {
+    close(): Promise<void>;
+    connection: { get(): { local: { status: string } } };
     doc: { write(table: string, id: string, fields: Record<string, unknown>): Promise<void> };
     mutation(name: string, args: Record<string, unknown>): Promise<unknown>;
     query(name: string, args: Record<string, unknown>): Promise<unknown>;
@@ -27,14 +31,20 @@ export async function installEmbeddedPage(
   url: string,
   browserUrl: string,
   channel: string,
-  options: { clearStorageId?: boolean; initialQuery?: boolean } = {},
+  options: {
+    clearStorageId?: boolean;
+    initialQuery?: boolean;
+    /** `false` keeps the page where it is, with whatever the test installed on it first. */
+    navigate?: boolean;
+    url?: string;
+  } = {},
 ): Promise<void> {
-  await page.goto(url);
+  if (options.navigate !== false) await page.goto(url);
   if (options.clearStorageId) {
     await page.evaluate(() => localStorage.removeItem("convex-embedded.storageId"));
   }
   await page.evaluate(
-    async ({ browserUrl, channel, initialQuery, storageId }) => {
+    async ({ browserUrl, channel, initialQuery, remoteUrl, storageId }) => {
       if (storageId) localStorage.setItem("convex-embedded.storageId", storageId);
       globalThis.__CONVEX_EMBEDDED_DEBUG_LOG__ = (event) => {
         void fetch(
@@ -50,7 +60,7 @@ export async function installEmbeddedPage(
         ).catch(() => undefined);
       };
       const { ConvexEmbeddedClient } = await import(browserUrl);
-      const client = new ConvexEmbeddedClient();
+      const client = new ConvexEmbeddedClient(remoteUrl === undefined ? {} : { url: remoteUrl });
       await client.open();
       const errors: string[] = [];
       const updates: Array<Array<{ text: string }>> = [];
@@ -105,6 +115,7 @@ export async function installEmbeddedPage(
       browserUrl,
       channel,
       initialQuery: options.initialQuery ?? true,
+      remoteUrl: options.url,
       storageId: `browser-command-${channel}`,
     },
   );

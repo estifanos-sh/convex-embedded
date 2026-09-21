@@ -6,7 +6,7 @@ import { WorkerRunner, type WorkerRunnerInit } from "../../src/browser/proxy";
 import type { EmbeddedWorker, WorkerRequest } from "../../src/browser/protocol";
 import { BundleIdentity } from "../../src/browser/identity";
 import { commitSpan, reported } from "../testkit/runtime";
-import { locks as pageLocks } from "../testkit/browser/locks";
+import { locks as pageLocks, type PageLocks } from "../testkit/browser/locks";
 import type { Signal } from "../../src/lib/signal";
 
 interface FakeWorker extends EmbeddedWorker {
@@ -48,7 +48,7 @@ const bundle = new BundleIdentity("modules", "schema");
 function runnerOver(
   worker: EmbeddedWorker,
   init: Partial<WorkerRunnerInit> = {},
-): { held: () => boolean; opened: Promise<void>; runner: WorkerRunner } {
+): { held: () => boolean; locks: PageLocks; opened: Promise<void>; runner: WorkerRunner } {
   let held = false;
   const locks = pageLocks({
     request: async <T>(
@@ -72,10 +72,38 @@ function runnerOver(
   );
   const opened = runner.open(undefined);
   opened.catch(() => undefined);
-  return { held: () => held, opened, runner };
+  return { held: () => held, locks, opened, runner };
 }
 
 describe("worker runner death surfacing", () => {
+  test("a worker that dies without a word fails the page and releases its storage claim", async () => {
+    const worker = fakeWorker();
+    const { held, locks, opened, runner } = runnerOver(worker);
+    const frames: ConnectionFrame[] = [];
+    runner.connection.subscribe((frame) => frames.push(frame));
+    await settled();
+    worker.emit("message", { data: { id: worker.requests[0]?.id, op: "result" } });
+    await opened;
+    const watchErrors: unknown[] = [];
+    runner.watch(
+      "documents:read",
+      {},
+      () => undefined,
+      (error) => watchErrors.push(error),
+    );
+    await settled();
+    expect(held()).toBe(true);
+
+    locks.died();
+    await settled();
+
+    expect(frames.at(-1)?.local?.status).toBe("failed");
+    expect(held()).toBe(false);
+    expect(worker.terminated).toBe(true);
+    expect(watchErrors).toHaveLength(1);
+    await expect(runner.query("documents:read", {})).rejects.toThrow("worker died");
+  });
+
   test("uses one local runner address without forwarding it to remote startup", async () => {
     const worker = fakeWorker();
     const { runner } = runnerOver(worker, { remote: { url: "https://fixture.convex.cloud" } });

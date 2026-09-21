@@ -60,6 +60,30 @@ interface HoldRequest {
   storageId: string;
 }
 
+interface TemporaryRequest {
+  op: "temporary";
+  rows: number;
+  storageId: string;
+}
+
+interface TemporaryResult {
+  degradations: Array<Record<string, unknown> | undefined>;
+  persistence: string | undefined;
+  rows: number;
+}
+
+interface QuotaRequest {
+  op: "quota";
+  rows: number;
+  storageId: string;
+}
+
+interface QuotaResult {
+  refusedWrites: number;
+  rowsAfter: number;
+  walError: string | undefined;
+}
+
 interface ReleaseRequest {
   op: "release";
 }
@@ -109,6 +133,8 @@ self.onmessage = (
     | DamageRequest
     | OrderRequest
     | InspectRequest
+    | TemporaryRequest
+    | QuotaRequest
   >,
 ) => {
   const request = event.data;
@@ -131,9 +157,13 @@ self.onmessage = (
               ? boot(request)
               : request.op === "hold"
                 ? hold(request)
-                : request.op === "woundStage"
-                  ? woundStage(request)
-                  : wound(request);
+                : request.op === "temporary"
+                  ? temporary(request)
+                  : request.op === "quota"
+                    ? quota(request)
+                    : request.op === "woundStage"
+                      ? woundStage(request)
+                      : wound(request);
   replyToWorkerRequest(handler);
 };
 
@@ -263,6 +293,86 @@ async function hold(request: HoldRequest): Promise<{ held: true }> {
 
 function storagePath(storageId: string): string {
   return `convex-embedded-${storageId}.db`;
+}
+
+/** Opens with OPFS denied to this worker: the temporary store stands in and says so. */
+async function temporary(request: TemporaryRequest): Promise<TemporaryResult> {
+  const { modules, storeSchema, wasm } = await loadWorkerFixture();
+  const path = storagePath(request.storageId);
+  Object.defineProperty(navigator, "storage", { configurable: true, value: undefined });
+  let persistence: string | undefined;
+  let open: Span | undefined;
+  const state = await Worker.open({
+    modules,
+    page: {
+      frame: (frame) => {
+        if (frame.local?.status === "ready") persistence = frame.local.persistence;
+      },
+      observed: () => true,
+      settled: () => undefined,
+      span: (span) => {
+        if (span.name === "runtime.open" && span.end !== undefined) open = span;
+      },
+    },
+    storagePath: path,
+    storeSchema,
+    temporaryStoragePath: `:memory:${path}`,
+    wasm,
+  });
+  try {
+    for (let index = 0; index < request.rows; index += 1) await writeSeedRow(state, index);
+    return {
+      degradations: (open?.events ?? [])
+        .filter((event) => event.name === "degraded")
+        .map((event) => event.attributes),
+      persistence,
+      rows: (await state.store.doc.count.read({ table: "documents" })) ?? 0,
+    };
+  } finally {
+    await state.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Seeds rows, then refuses every OPFS write with a quota error across one WAL write: the write
+ * must fail rather than wedge, and the store must take rows again once the quota clears.
+ */
+async function quota(request: QuotaRequest): Promise<QuotaResult> {
+  const { modules, storeSchema, wasm } = await loadWorkerFixture();
+  const path = storagePath(request.storageId);
+  const state = await Worker.open({ modules, storagePath: path, storeSchema, wasm });
+  let refusedWrites = 0;
+  let refusing = false;
+  try {
+    for (let index = 0; index < request.rows; index += 1) await writeSeedRow(state, index);
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const sync = state.opfs.file(`${path}${suffix}`);
+      if (sync === undefined) throw new Error(`no open handle for ${path}${suffix}`);
+      const write = sync.write.bind(sync);
+      sync.write = (buffer, options) => {
+        if (!refusing) return write(buffer, options);
+        refusedWrites += 1;
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      };
+    }
+    refusing = true;
+    let walError: string | undefined;
+    try {
+      await state.store.wal.write();
+    } catch (error) {
+      walError = error instanceof Error ? error.message : String(error);
+    }
+    refusing = false;
+    await writeSeedRow(state, request.rows);
+    await state.store.wal.write();
+    return {
+      refusedWrites,
+      rowsAfter: (await state.store.doc.count.read({ table: "documents" })) ?? 0,
+      walError,
+    };
+  } finally {
+    await state.close().catch(() => undefined);
+  }
 }
 
 async function seed(request: SeedRequest): Promise<SeedResult> {

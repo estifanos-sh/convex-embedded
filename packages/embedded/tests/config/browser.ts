@@ -51,6 +51,7 @@ export const browserProject = {
     fileParallelism: false,
     include: [
       "tests/browser/artifact.ts",
+      "tests/browser/coordination.ts",
       "tests/browser/devtools-performance.tsx",
       "tests/browser/memory.ts",
       "tests/browser/field-author.ts",

@@ -14,7 +14,7 @@ import type { RemotePending, RemoteStartOptions, RemoteTick } from "../../src/st
 import { getTimerTime } from "../../src/lib/time";
 import { withScriptedSocketServer } from "../testkit/socket";
 import { RecordingIngress } from "../testkit/ingress";
-import { fields, first, forged } from "../testkit/value";
+import { at, fields, first, forged } from "../testkit/value";
 import { FakeRecovery } from "../testkit/fake/recovery";
 import { emptyRemoteTick, FakeRemote } from "../testkit/fake/remote";
 import { FakeRunner, type RunnerDrawn } from "../testkit/fake/runner";
@@ -1339,6 +1339,25 @@ test("startup teardown cancels a wake armed during remote close", async () => {
     await state.remote.close();
     vi.advanceTimersByTime(10);
     expect(ingress.signals).toEqual([]);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a restart keeps the adopted configuration, so a different one is still refused", async () => {
+  vi.useFakeTimers();
+  try {
+    const ingress = new RecordingIngress();
+    const state = restartableState(ingress);
+    fields(at(state.store, "binding")).remoteRun = async () => undefined;
+
+    await state.remote.ensure(RESTART_REMOTE, () => undefined);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(state.remote.adopt({ ...RESTART_REMOTE, url: "https://other.convex.cloud" })).toBe(
+      false,
+    );
+    await state.remote.close();
   } finally {
     vi.useRealTimers();
   }

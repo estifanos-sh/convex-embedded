@@ -191,7 +191,11 @@ export class WorkerRemote {
   /** Tears the replication down and starts it again for the runtime that attached it. */
   async reset(): Promise<void> {
     const attached = this.attached;
-    await this.close();
+    const closing = this.close();
+    // The configuration outlives the incarnation: a follower attaching while the old one
+    // closes is judged against it, not admitted into an unconfigured gap.
+    if (attached !== undefined) this.adopt(attached.init);
+    await closing;
     if (this.host.closed || attached === undefined) return;
     await this.ensure(attached.init, attached.post);
   }
@@ -271,7 +275,9 @@ export class WorkerRemote {
     this.error(error);
     const attempt = this.startAttempt;
     const attached = this.attached;
-    await this.close();
+    const closing = this.close();
+    if (attached !== undefined) this.adopt(attached.init);
+    await closing;
     if (this.host.closed) return;
     this.attached = attached;
     this.startAttempt = attempt;

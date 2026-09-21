@@ -19,7 +19,11 @@ import type {
   WorkerFrame,
   WorkerResponse,
 } from "../../src/browser/protocol";
-import { Coordinator, type OpenRuntime } from "../../src/browser/coordinator/runtime";
+import {
+  Coordinator,
+  type Channels,
+  type OpenRuntime,
+} from "../../src/browser/coordinator/runtime";
 import { Leader } from "../../src/browser/coordinator/leader";
 import { Peer } from "../../src/browser/coordinator/peer";
 import type { Worker } from "../../src/browser/runtime";
@@ -656,6 +660,67 @@ describe("browser deployment coordination", () => {
     expect(closed).toEqual(["second"]);
   });
 
+  test("a leader that dies without a word loses its lock, and the follower replays to its successor", async () => {
+    const channels = new ChannelBus();
+    const locks = new LockQueue();
+    const opened: string[] = [];
+    const firstEndpoints: BroadcastChannelLike[] = [];
+    const firstQuery = deferred<unknown>();
+    let firstQueries = 0;
+    const firstResponses: WorkerResponse[] = [];
+    const secondResponses: WorkerResponse[] = [];
+    const first = coordinator("first-silent", firstResponses, {
+      channels: {
+        open: (name) => {
+          const endpoint = channels.open(name);
+          firstEndpoints.push(endpoint);
+          return endpoint;
+        },
+      },
+      locks,
+      openRuntime: async () => {
+        opened.push("first");
+        return testRuntime("first", [], () => {
+          firstQueries += 1;
+          return firstQuery.promise;
+        });
+      },
+    });
+    const second = coordinator("second-silent", secondResponses, {
+      channels,
+      locks,
+      openRuntime: async () => {
+        opened.push("second");
+        return testRuntime("second", [], async () => "second-result");
+      },
+    });
+
+    await first.start();
+    await second.start();
+    second.handle({
+      args: ["documents:read", {}, {}],
+      id: 2,
+      op: "call",
+      path: "query",
+      runnerId: "second-silent",
+    });
+    await waitUntil(() => firstQueries === 1);
+
+    // The worker is gone: its channels go quiet and the browser drops its lock, with no message.
+    for (const endpoint of firstEndpoints) endpoint.close();
+    locks.abandon(workerName(runtimeScope(identity()), "first-silent"));
+    second.handle({ runnerId: "second-silent", id: 99, op: "owner" });
+    await waitUntil(() => result(secondResponses, 2)?.result === "second-result");
+
+    expect(opened).toEqual(["first", "second"]);
+    firstQuery.resolve("late-first-result");
+    await Promise.resolve();
+    expect(
+      secondResponses.filter((response) => response.op === "result" && response.id === 2),
+    ).toHaveLength(1);
+    await second.close();
+  });
+
   test("accepts sequence one from the new leader incarnation after an owner handoff", async () => {
     const channels = new ChannelBus();
     const locks = new LockQueue();
@@ -736,7 +801,7 @@ describe("browser deployment coordination", () => {
     await second.close();
   });
 
-  test("does not repeat a hosted action after leader death loses its result", async () => {
+  test("routes a call again after leader death, since a route runs nothing", async () => {
     const channels = new ChannelBus();
     const locks = new LockQueue();
     const opened: string[] = [];
@@ -793,15 +858,19 @@ describe("browser deployment coordination", () => {
     await first.close();
     second.handle({ runnerId: "second-action", id: 99, op: "owner" });
     await waitUntil(() => opened.length === 2);
-    await waitUntil(() => result(secondResponses, 2)?.error !== undefined);
-    expect(result(secondResponses, 2)?.error?.name).toBe(
-      "ConvexEmbeddedOperationIndeterminateError",
-    );
-    expect(secondActions).toBe(0);
+    await waitUntil(() => result(secondResponses, 2) !== undefined);
+    expect(result(secondResponses, 2)).toEqual({
+      id: 2,
+      op: "result",
+      result: { execution: "blocked" },
+    });
+    expect(secondActions).toBe(1);
 
     action.resolve({ execution: "blocked" });
     await Promise.resolve();
-    expect(secondActions).toBe(0);
+    expect(
+      secondResponses.filter((response) => response.op === "result" && response.id === 2),
+    ).toHaveLength(1);
     await second.close();
   });
 
@@ -907,7 +976,7 @@ function coordinator(
   workerId: string,
   responses: WorkerResponse[],
   options: {
-    channels: ChannelBus;
+    channels: Channels;
     closeSelf?: () => void;
     locks: LockQueue;
     openRuntime: () => Promise<Worker>;
@@ -1052,6 +1121,15 @@ class LockQueue implements LockManagerLike {
     });
   }
 
+  /** The holder of `name` died: the browser releases the lock to the next in line. */
+  abandon(name: string): void {
+    const queue = this.queues.get(name);
+    if (queue === undefined) return;
+    queue.shift();
+    if (!queue.length) this.queues.delete(name);
+    else void this.run(name, one(queue));
+  }
+
   private async run(
     name: string,
     entry: {
@@ -1066,9 +1144,11 @@ class LockQueue implements LockManagerLike {
       entry.reject(error);
     } finally {
       const queue = this.queues.get(name);
-      queue?.shift();
-      if (!queue?.length) this.queues.delete(name);
-      else void this.run(name, one(queue));
+      if (queue?.[0] === entry) {
+        queue.shift();
+        if (!queue.length) this.queues.delete(name);
+        else void this.run(name, one(queue));
+      }
     }
   }
 }
