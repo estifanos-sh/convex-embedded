@@ -40,7 +40,7 @@ import {
   type Capture,
   type HostedReader,
 } from "./hosted";
-import type { Embedded, MergeFields } from "./define";
+import type { Embedded } from "./define";
 import type { EmbeddedMergeKind } from "../schema/meta";
 import {
   disclosedFields,
@@ -454,22 +454,18 @@ export function projectRevision(
 class QueryCapture implements Capture {
   private readonly rows = new Map<string, QueryRow>();
   readonly tableNames: string[];
-  private readonly mergeFields: MergeFields;
-  private readonly requiredMergeFields: MergeFields;
   readonly placements: EmbeddedSchemaPlacements;
 
   constructor(
     private readonly db: HostedReader,
-    { tableNames, mergeFields, requiredMergeFields, placements }: Embedded,
+    private readonly installation: Embedded,
     private readonly disclosure: QueryMergeDisclosure | undefined,
     private readonly hydrate: (
       rows: Array<{ table: string; rowId: string; fields: string[] }>,
     ) => Promise<Array<{ table: string; rowId: string; values: GenericDocument }>>,
   ) {
-    this.tableNames = tableNames;
-    this.mergeFields = mergeFields;
-    this.requiredMergeFields = requiredMergeFields;
-    this.placements = placements;
+    this.tableNames = installation.tableNames;
+    this.placements = installation.placements;
   }
 
   reader(): HostedReader {
@@ -504,7 +500,7 @@ class QueryCapture implements Capture {
 
   async projectRows(table: string, values: GenericDocument[]): Promise<GenericDocument[]> {
     const rows = values.map((value) => projectWireDoc(this.placements, table, value));
-    const declared = [...(this.mergeFields.get(table)?.keys() ?? [])];
+    const declared = [...(this.installation.mergeFields.get(table)?.keys() ?? [])];
     const fields = disclosedFields(this.disclosure, table, declared);
     const addresses = rows.flatMap((row) =>
       typeof row._id === "string" ? [{ table, rowId: row._id, fields }] : [],
@@ -537,7 +533,7 @@ class QueryCapture implements Capture {
   }
 
   private selectedRequiredFields(table: string): ReadonlyMap<string, EmbeddedMergeKind> {
-    const required = this.requiredMergeFields.get(table);
+    const required = this.installation.requiredMergeFields.get(table);
     if (required === undefined || this.disclosure === undefined) return required ?? new Map();
     const selected = new Set(this.disclosure[table] ?? []);
     return new Map([...required].filter(([field]) => selected.has(field)));

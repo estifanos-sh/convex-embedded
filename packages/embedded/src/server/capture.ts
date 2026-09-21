@@ -14,7 +14,7 @@ import { disclosedFields, guardDisclosure } from "../schema/disclosure";
 import { emptyMergeValue, fieldValue, fillMergeValues } from "../schema/field";
 import { diffStorageIds, readStorageIds } from "../storage/id";
 import { CapturedTable, ProjectedQuery, ProjectedReader, type Capture } from "./hosted";
-import type { Embedded, MergeFields } from "./define";
+import type { Embedded } from "./define";
 import type { QueryMergeDisclosure } from "./query";
 import type { RevisionExpectation } from "./revision";
 
@@ -50,9 +50,6 @@ export class WriteCapture implements Capture {
   readonly db: CapturedWriter;
 
   readonly tableNames: string[];
-  private readonly mergeFields: MergeFields;
-  private readonly requiredMergeFields: MergeFields;
-  private readonly storageIdPaths: Embedded["storageIdPaths"];
   readonly placements: EmbeddedSchemaPlacements;
 
   constructor(
@@ -64,9 +61,6 @@ export class WriteCapture implements Capture {
     private readonly disclosure?: QueryMergeDisclosure,
   ) {
     this.tableNames = installation.tableNames;
-    this.mergeFields = installation.mergeFields;
-    this.requiredMergeFields = installation.requiredMergeFields;
-    this.storageIdPaths = installation.storageIdPaths;
     this.placements = installation.placements;
     this.db = new CapturedWriter(this, real);
   }
@@ -94,7 +88,7 @@ export class WriteCapture implements Capture {
   private assertHostedMergeInsert(table: string, value: unknown): void {
     if (!this.hostedOnly) return;
     if (value === null || typeof value !== "object" || Array.isArray(value)) return;
-    const declared = this.mergeFields.get(table);
+    const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
     for (const field of declared.keys()) {
       if (fieldValue(value, field) === undefined) continue;
@@ -146,7 +140,7 @@ export class WriteCapture implements Capture {
   async files(): Promise<Array<{ storageId: string; delta: number }>> {
     const deltas = new Map<string, number>();
     for (const touched of this.touched.values()) {
-      const paths = this.storageIdPaths.get(touched.table);
+      const paths = this.installation.storageIdPaths.get(touched.table);
       if (!paths) continue;
       const after = await this.known(touched.table, touched.id);
       const diff = diffStorageIds(
@@ -219,7 +213,7 @@ export class WriteCapture implements Capture {
   async deletedMergeRows(): Promise<Array<{ table: string; rowId: string }>> {
     const rows: Array<{ table: string; rowId: string }> = [];
     for (const touched of this.touched.values()) {
-      if (touched.inserted || !this.mergeFields.has(touched.table)) continue;
+      if (touched.inserted || !this.installation.mergeFields.has(touched.table)) continue;
       if ((await this.known(touched.table, touched.id)) === null) {
         rows.push({ table: touched.table, rowId: touched.id });
       }
@@ -266,7 +260,7 @@ export class WriteCapture implements Capture {
   }
 
   private assertPlain(table: string, value: PatchValue<GenericDocument>): void {
-    const declared = this.mergeFields.get(table);
+    const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
     for (const field of Object.keys(value)) {
       if (declared.has(field)) {
@@ -279,7 +273,7 @@ export class WriteCapture implements Capture {
   }
 
   private plainValue<T extends PatchValue<GenericDocument>>(table: string, value: T): T {
-    const fields = this.mergeFields.get(table);
+    const fields = this.installation.mergeFields.get(table);
     if (!fields || fields.size === 0) return value;
     const plain: T = { ...value };
     for (const field of fields.keys()) assignFieldPath(plain, field, DELETE_FIELD);
@@ -300,7 +294,7 @@ export class WriteCapture implements Capture {
   }
 
   private recordInitialMerge(table: string, id: string, value: GenericDocument): void {
-    const declared = this.mergeFields.get(table);
+    const declared = this.installation.mergeFields.get(table);
     if (!declared) return;
     const initial = new Map<string, unknown>();
     for (const [field, kind] of declared) {
@@ -331,7 +325,7 @@ export class WriteCapture implements Capture {
   async project(table: string, value: GenericDocument | null): Promise<GenericDocument | null> {
     if (value === null) return null;
     const projected = projectWireDoc(this.placements, table, value);
-    const fields = this.mergeFields.get(table);
+    const fields = this.installation.mergeFields.get(table);
     if (!fields || fields.size === 0) return projected;
     const id = projected._id;
     if (typeof id !== "string") return projected;
@@ -351,7 +345,10 @@ export class WriteCapture implements Capture {
     const memo = this.materialized.get(key);
     if (memo !== undefined) return memo;
     const [hydrated] = await this.hydrate([{ table, rowId: id, fields }]);
-    const values = fillMergeValues(this.requiredMergeFields.get(table), hydrated?.values ?? {});
+    const values = fillMergeValues(
+      this.installation.requiredMergeFields.get(table),
+      hydrated?.values ?? {},
+    );
     this.materialized.set(key, values);
     return values;
   }
