@@ -2,7 +2,7 @@ use super::{scoped, subviews};
 use super::{FieldAt, Scope};
 use crate::store::{
     hex, merge_hydrated_field_key, merge_intent_needs_writer, merge_publish_fault_inject,
-    parse_json_row, read_json_path, MergeGroupDraft, MergeOp, MergeOperation, Sha256, StorageError,
+    parse_json_row, read_json_path, MergeGroupDraft, MergeOp, Sha256, StorageError,
 };
 use sha2::Digest;
 
@@ -14,6 +14,8 @@ use crate::store::lineage::InsertProvenance;
 #[cfg(any(test, feature = "testkit"))]
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::MergeField;
+#[cfg(any(test, feature = "testkit"))]
+use crate::store::MergeOperation;
 #[cfg(any(test, feature = "testkit"))]
 use crate::store::MergeWriterState;
 #[cfg(any(test, feature = "testkit"))]

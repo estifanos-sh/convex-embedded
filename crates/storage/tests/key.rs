@@ -33,7 +33,8 @@ fn convex_cmp(a: &ColValue, b: &ColValue) -> Ordering {
         (ColValue::Integer(x), ColValue::Integer(y)) => x.cmp(y),
         (ColValue::PendingCommitTs, ColValue::Integer(y)) => i64::MAX.cmp(y),
         (ColValue::Integer(x), ColValue::PendingCommitTs) => x.cmp(&i64::MAX),
-        (ColValue::Real(x), ColValue::Real(y)) => x.partial_cmp(y).expect("finite"),
+        // Convex orders floats by IEEE-754 total order: `-0` strictly below `+0`.
+        (ColValue::Real(x), ColValue::Real(y)) => x.total_cmp(y),
         (ColValue::Bool(x), ColValue::Bool(y)) => x.cmp(y),
         (ColValue::Text(x), ColValue::Text(y)) => x.cmp(y),
         _ => Ordering::Equal,
@@ -64,10 +65,12 @@ fn any_value() -> impl Strategy<Value = ColValue> {
         Just(ColValue::Null),
         any::<bool>().prop_map(ColValue::Bool),
         any::<i64>().prop_map(ColValue::Integer),
-        any::<f64>()
-            .prop_filter("finite", |f| f.is_finite())
-            .prop_map(|f| if f == 0.0 { 0.0 } else { f })
-            .prop_map(ColValue::Real),
+        prop_oneof![
+            any::<f64>().prop_filter("finite", |f| f.is_finite()),
+            Just(-0.0),
+            Just(0.0),
+        ]
+        .prop_map(ColValue::Real),
         "[a-z0-9 _|]{0,6}".prop_map(ColValue::Text),
     ]
 }
