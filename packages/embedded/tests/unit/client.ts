@@ -1,9 +1,5 @@
 import { commitSpan, createFrameRunner, HOSTED, prebuiltClient } from "../testkit/runtime";
-import {
-  failed,
-  type ConnectionFrame,
-  type ConnectionListener,
-} from "../../src/runtime/connection";
+import { failed, type ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import { describe, expect, test, vi } from "vitest";
 import { makeFunctionReference } from "convex/server";
@@ -55,7 +51,6 @@ test("mutation replica identity requires cryptographic entropy", () => {
 function lifecycleWorker(): Sketch<WorkerRunner> {
   return {
     close: async () => undefined,
-    devtools: async () => undefined,
     upload: async () => ({ storageId: "upload" }),
     identity: { read: async () => undefined, write: async () => undefined },
     invalidate: () => undefined,
@@ -231,12 +226,12 @@ describe("browser page lifecycle", () => {
   });
 
   test("forwards a failed local frame without replacing the worker behind open handles", async () => {
-    let publish: ConnectionListener | undefined;
+    let publish: ((frame: ConnectionFrame) => void) | undefined;
     let opened = 0;
     const runner = worker({
       ...lifecycleWorker(),
       connection: {
-        subscribe: (listener: ConnectionListener) => {
+        subscribe: (listener: (frame: ConnectionFrame) => void) => {
           publish = listener;
           return () => undefined;
         },
@@ -300,12 +295,12 @@ describe("browser page lifecycle", () => {
   });
 
   test("keeps a temporary memory store alive while the page is hidden", async () => {
-    let publish: ConnectionListener | undefined;
+    let publish: ((frame: ConnectionFrame) => void) | undefined;
     let terminated = 0;
     const runner = worker({
       ...lifecycleWorker(),
       connection: {
-        subscribe: (listener: ConnectionListener) => {
+        subscribe: (listener: (frame: ConnectionFrame) => void) => {
           publish = listener;
           return () => undefined;
         },

@@ -6,7 +6,7 @@ import type {
 } from "../storage/types";
 import type { FunctionReference } from "convex/server";
 import type { Value } from "convex/values";
-import type { Change } from "./change";
+import type { Commit } from "./change";
 
 import {
   bindField,
@@ -182,7 +182,6 @@ export interface MergeFieldAddress {
 }
 
 /** @internal */
-export type FieldSettlementListener = (rejected: boolean) => void;
 export type OpenMergeFieldBackend = <S>(
   address: MergeFieldAddress,
   apply: (update: ArrayBuffer) => Promise<void>,
@@ -221,7 +220,7 @@ function errorStatus(error: unknown): NonNullable<FieldStatus["error"]> {
 async function heldManifest(
   store: NativeFieldSurface,
   address: MergeFieldAddress,
-  subscribeCommitted: ((listener: (change: Change) => void) => () => void) | undefined,
+  subscribeCommitted: ((listener: (commit: Commit) => void) => () => void) | undefined,
   subscribeRefused: ((listener: (error: string) => void) => () => void) | undefined,
 ): Promise<Awaited<ReturnType<NativeFieldSurface["mergeManifestRead"]>>> {
   const read = () =>
@@ -241,7 +240,7 @@ async function heldManifest(
         resolve(error);
       };
       stops.push(
-        subscribeCommitted((change) => {
+        subscribeCommitted(({ change }) => {
           if (change.tables.has(address.table) || change.rows.has(address.table)) settle(undefined);
         }),
       );
@@ -259,8 +258,8 @@ export async function openNativeFieldBackend<S>(
   store: NativeFieldSurface,
   address: MergeFieldAddress,
   apply: (update: ArrayBuffer) => Promise<void>,
-  subscribeCommitted?: (listener: (change: Change) => void) => () => void,
-  subscribeSettlements?: (listener: FieldSettlementListener) => () => void,
+  subscribeCommitted?: (listener: (commit: Commit) => void) => () => void,
+  subscribeSettlements?: (listener: (rejected: boolean) => void) => () => void,
   subscribeRefused?: (listener: (error: string) => void) => () => void,
 ): Promise<FieldBackend<S>> {
   const manifest = await heldManifest(store, address, subscribeCommitted, subscribeRefused);
@@ -383,7 +382,7 @@ export async function openNativeFieldBackend<S>(
       });
   };
   const refreshCommitted = () => requestRefresh("committed");
-  const stopCommitted = subscribeCommitted?.((change) => {
+  const stopCommitted = subscribeCommitted?.(({ change }) => {
     if (change.tables.has(address.table) || change.rows.get(address.table)?.has(address.rowId)) {
       refreshCommitted();
     }

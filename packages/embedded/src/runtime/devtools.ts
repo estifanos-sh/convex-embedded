@@ -1,11 +1,17 @@
 import type { GenericDataModel } from "convex/server";
 import type { ValidatorJSON } from "convex/values";
-import type { MergeEffectPage, DirtyHeadDebug, ScheduledJob, WriteBatch } from "../storage/types";
+import type {
+  MergeEffectPage,
+  DirtyHeadDebug,
+  ScheduledJob,
+  TableDef,
+  WriteBatch,
+} from "../storage/types";
 import { errorMessage } from "../lib/error";
 import { decodeFrame } from "../merge/frame";
 import { hex } from "../merge/identity";
 import { checkObject } from "./codec";
-import { createWriter } from "./database";
+import { Writer } from "./database";
 import { Change } from "./change";
 import { commitSpan, type Core } from "./core";
 import type { Watch } from "./watch";
@@ -119,54 +125,173 @@ export interface RunnerDevtoolsSnapshot {
   storage: RunnerDevtoolsStorage;
 }
 
-export type RunnerDevtoolsRequest =
-  | { kind: "snapshot" }
-  | { kind: "tableCounts"; tables: string[] }
-  | { cursor?: string | null; kind: "listRows"; limit?: number; table: string }
-  | { fields: Record<string, unknown>; id: string; kind: "patchDocument"; table: string }
-  | { id: string; kind: "deleteDocument"; table: string }
-  | { kind: "clearData" };
-
-export interface Devtools {
-  deleteDocument(table: string, id: string): Promise<void>;
-  handle(request: RunnerDevtoolsRequest): Promise<unknown>;
+/** What a runtime answers devtools with; the browser port relays these across the worker. */
+export interface RunnerDevtools {
+  snapshot(): Promise<RunnerDevtoolsSnapshot>;
+  counts(tables: string[]): Promise<Record<string, number>>;
+  rows(table: string, cursor?: string | null, limit?: number): Promise<RunnerDevtoolsRows>;
+  patch(table: string, id: string, fields: Record<string, unknown>): Promise<void>;
+  remove(table: string, id: string): Promise<void>;
+  clear(): Promise<void>;
 }
 
-export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): Devtools {
-  const { store, registry, scope: rootScope, schema: storeSchema } = core;
-  async function handleDevtools(request: RunnerDevtoolsRequest): Promise<unknown> {
-    switch (request.kind) {
-      case "snapshot":
-        return devtoolsSnapshot();
-      case "tableCounts":
-        return devtoolsTableCounts(request.tables);
-      case "listRows":
-        return devtoolsRows(request.table, request.cursor ?? null, request.limit);
-      case "patchDocument":
-        return devtoolsPatch(request.table, request.id, request.fields);
-      case "deleteDocument":
-        return devtoolsDelete(request.table, request.id);
-      case "clearData":
-        return devtoolsClear();
-    }
+export class Devtools implements RunnerDevtools {
+  private readonly appTables: TableDef[];
+
+  constructor(
+    private readonly core: Core,
+    private readonly watch: Pick<Watch, "invalidate">,
+  ) {
+    this.appTables = [...core.scope.schema.values()];
   }
 
-  const appTables = [...rootScope.schema.values()];
+  snapshot(): Promise<RunnerDevtoolsSnapshot> {
+    return this.inspect("snapshot", () => this.read());
+  }
 
-  async function devtoolsSnapshot(): Promise<RunnerDevtoolsSnapshot> {
-    const service = fullStore(store);
+  counts(tables: string[]): Promise<Record<string, number>> {
+    return this.inspect("tableCounts", async () => {
+      const { schema } = this.core.scope;
+      const names = [...new Set(tables)].filter((table) => schema.has(table));
+      return Object.fromEntries(
+        await Promise.all(names.map(async (table) => [table, await this.count(table)] as const)),
+      );
+    });
+  }
+
+  rows(table: string, cursor: string | null = null, limit?: number): Promise<RunnerDevtoolsRows> {
+    return this.inspect("listRows", async () => {
+      const pageSize = clampPageSize(limit);
+      if (this.core.scope.schema.has(table)) {
+        const page = await this.core.store.doc.page.read({
+          cursor: cursor ?? undefined,
+          order: "asc",
+          pageSize,
+          table,
+        });
+        return {
+          cursor: page.cursor,
+          isDone: page.cursor === null,
+          rows: page.docs.map((doc) => checkObject(doc)),
+          table,
+        };
+      }
+      const snapshot = await this.read();
+      const rows =
+        table === "_storage"
+          ? snapshot.storage.files
+          : table === "_id_mappings"
+            ? snapshot.storage.idMappings
+            : table === "_pending_uploads"
+              ? snapshot.storage.uploads
+              : table === "_scheduled_jobs"
+                ? snapshot.scheduler.jobs.map((job) => checkObject(job))
+                : undefined;
+      if (!rows) throw new Error(`unknown table: ${table}`);
+      return pageRows(table, rows, cursor, pageSize);
+    });
+  }
+
+  patch(table: string, id: string, fields: Record<string, unknown>): Promise<void> {
+    return this.write("patchDocument", async () => {
+      if (!this.core.scope.schema.has(table)) {
+        throw new Error(`devtools patch only supports app table rows: ${table}`);
+      }
+      if ("_id" in fields || "_creationTime" in fields) {
+        throw new Error("devtools patch cannot change system fields.");
+      }
+      const root = this.writer(table);
+      await root.rows.patch(table, id, checkObject(fields));
+      await this.commit(table, root.batch());
+    });
+  }
+
+  remove(table: string, id: string): Promise<void> {
+    return this.write("deleteDocument", async () => {
+      if (!this.core.scope.schema.has(table)) {
+        throw new Error(`devtools delete only supports app table rows: ${table}`);
+      }
+      await this.deleteDocument(table, id);
+    });
+  }
+
+  clear(): Promise<void> {
+    return this.write("clearData", async () => {
+      const { core, watch } = this;
+      const service = fullStore(core.store);
+      if (!service.clear) {
+        throw new Error("Convex embedded runtime storage backend does not support clearing data.");
+      }
+      const clear = service.clear.bind(service);
+      await core.trace.span(
+        "store.commit",
+        { source: "local", tables: [...core.schema.tables.map((table) => table.name), ...SYSTEM] },
+        clear,
+      );
+      watch.invalidate(Change.wholesale(core.tables));
+    });
+  }
+
+  /** A setup action's `ctx.ledger.delete`: one committed row removal outside any mutation. */
+  async deleteDocument(table: string, id: string): Promise<void> {
+    if (!this.core.scope.schema.has(table)) {
+      throw new Error(`document delete only supports app table rows: ${table}`);
+    }
+    const root = this.writer(table);
+    if ((await root.rows.get(id)) === null) return;
+    await root.rows.delete(table, id);
+    await this.commit(table, root.batch());
+  }
+
+  private inspect<T>(request: string, run: () => Promise<T>): Promise<T> {
+    return this.core.trace.span("runtime.devtools", { request }, run);
+  }
+
+  private write<T>(request: string, run: () => Promise<T>): Promise<T> {
+    return this.core.queue(() => this.inspect(request, run));
+  }
+
+  private writer(table: string): Writer<GenericDataModel> {
+    const { schema } = this.core.scope;
+    return new Writer<GenericDataModel>(
+      this.core.store,
+      schema,
+      undefined,
+      schema.get(table)?.placement === "device" ? "device" : "replicated",
+    );
+  }
+
+  private async commit(table: string, batch: WriteBatch): Promise<void> {
+    const { core } = this;
+    const commit = await commitSpan(
+      core.trace,
+      { writes: batch.docWrites.length, deletes: batch.deletes.length },
+      () =>
+        core.store.commit(
+          batch,
+          core.scope.schema.get(table)?.placement === "device"
+            ? { changes: "omit", source: "device" }
+            : { changes: "omit", mutation: "none", source: "local" },
+        ),
+    );
+    this.watch.invalidate(Change.wholesale(commit.changedTables));
+  }
+
+  private async read(): Promise<RunnerDevtoolsSnapshot> {
+    const { core, appTables } = this;
+    const service = fullStore(core.store);
     const [data, storage, jobs, functions, merge] = await Promise.all([
       Promise.all(
         appTables.map(async (table) => ({
           name: table.name,
-          rowCount: await tableRowCount(table.name),
+          rowCount: await this.count(table.name),
           system: false,
         })),
       ),
-      devtoolsStorage(),
+      this.storage(),
       service.schedule?.read() ?? Promise.resolve([]),
-      devtoolsFunctions(),
-      devtoolsMerge(),
+      this.functions(),
+      this.merge(),
     ]);
     return {
       merge,
@@ -189,19 +314,20 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
     };
   }
 
-  async function devtoolsFunctions(): Promise<RunnerDevtoolsFunction[]> {
+  private async functions(): Promise<RunnerDevtoolsFunction[]> {
+    const { registry, scope } = this.core;
     const entries = await Promise.all(
-      Object.keys(rootScope.modules).flatMap((moduleId) => {
+      Object.keys(scope.modules).flatMap((moduleId) => {
         if (SYSTEM_MODULES.has(moduleId)) return [];
         return [
           (async () => {
-            const module = await registry.loadModule(rootScope, moduleId);
+            const module = await registry.module(scope, moduleId);
             return Object.entries(module).flatMap(([name, value]) => {
               const fn = runnable(value);
               if (!fn) return [];
               return [
                 {
-                  args: devtoolsFunctionArgs(fn),
+                  args: functionArgs(fn),
                   kind: fn.kind,
                   module: moduleId,
                   name,
@@ -217,130 +343,8 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
     return entries.flat().sort((left, right) => left.path.localeCompare(right.path));
   }
 
-  function devtoolsFunctionArgs(fn: RunnableFunction): RunnerDevtoolsFunctionArg[] {
-    if (fn.argsJson?.type !== "object") return [];
-    return Object.entries(fn.argsJson.value).map(([name, field]) => ({
-      name,
-      optional: field.optional,
-      placeholder: placeholderForValidator(field.fieldType),
-      type: formatValidator(field.fieldType),
-    }));
-  }
-
-  async function devtoolsRows(
-    table: string,
-    cursor: string | null,
-    limit: number | undefined,
-  ): Promise<RunnerDevtoolsRows> {
-    const pageSize = clampPageSize(limit);
-    if (rootScope.schema.has(table)) {
-      const page = await store.doc.page.read({
-        cursor: cursor ?? undefined,
-        order: "asc",
-        pageSize,
-        table,
-      });
-      return {
-        cursor: page.cursor,
-        isDone: page.cursor === null,
-        rows: page.docs.map((doc) => checkObject(doc)),
-        table,
-      };
-    }
-    const snapshot = await devtoolsSnapshot();
-    const rows =
-      table === "_storage"
-        ? snapshot.storage.files
-        : table === "_id_mappings"
-          ? snapshot.storage.idMappings
-          : table === "_pending_uploads"
-            ? snapshot.storage.uploads
-            : table === "_scheduled_jobs"
-              ? snapshot.scheduler.jobs.map((job) => checkObject(job))
-              : undefined;
-    if (!rows) throw new Error(`unknown table: ${table}`);
-    return pageRows(table, rows, cursor, pageSize);
-  }
-
-  async function devtoolsPatch(
-    table: string,
-    id: string,
-    fields: Record<string, unknown>,
-  ): Promise<void> {
-    if (!rootScope.schema.has(table))
-      throw new Error(`devtools patch only supports app table rows: ${table}`);
-    if ("_id" in fields || "_creationTime" in fields) {
-      throw new Error("devtools patch cannot change system fields.");
-    }
-    const root = createWriter<GenericDataModel>(
-      store,
-      rootScope.schema,
-      undefined,
-      rootScope.schema.get(table)?.placement === "device" ? "device" : "replicated",
-    );
-    await root.rows.patch(table, id, checkObject(fields));
-    await commitDirectWrite(table, root.batch());
-  }
-
-  async function devtoolsDelete(table: string, id: string): Promise<void> {
-    if (!rootScope.schema.has(table)) {
-      throw new Error(`devtools delete only supports app table rows: ${table}`);
-    }
-    await deleteDoc(table, id);
-  }
-
-  async function deleteDoc(table: string, id: string): Promise<void> {
-    if (!rootScope.schema.has(table)) {
-      throw new Error(`document delete only supports app table rows: ${table}`);
-    }
-    const root = createWriter<GenericDataModel>(
-      store,
-      rootScope.schema,
-      undefined,
-      rootScope.schema.get(table)?.placement === "device" ? "device" : "replicated",
-    );
-    if ((await root.rows.get(id)) === null) return;
-    await root.rows.delete(table, id);
-    await commitDirectWrite(table, root.batch());
-  }
-
-  async function commitDirectWrite(table: string, batch: WriteBatch): Promise<void> {
-    const commit = await commitSpan(
-      core.trace,
-      { writes: batch.docWrites.length, deletes: batch.deletes.length },
-      () =>
-        store.commit(
-          batch,
-          rootScope.schema.get(table)?.placement === "device"
-            ? { changes: "omit", source: "device" }
-            : { changes: "omit", mutation: "none", source: "local" },
-        ),
-    );
-    watch.invalidate(Change.wholesale(commit.changedTables));
-  }
-
-  async function devtoolsClear(): Promise<void> {
-    const service = fullStore(store);
-    if (!service.clear) {
-      throw new Error("Convex embedded runtime storage backend does not support clearing data.");
-    }
-    const clear = service.clear.bind(service);
-    await core.trace.span(
-      "store.commit",
-      { source: "local", tables: [...storeSchema.tables.map((table) => table.name), ...SYSTEM] },
-      clear,
-    );
-    watch.invalidate(Change.wholesale(core.tables));
-  }
-
-  async function devtoolsTableCounts(tables: string[]): Promise<Record<string, number>> {
-    const names = [...new Set(tables)].filter((table) => rootScope.schema.has(table));
-    return Object.fromEntries(
-      await Promise.all(names.map(async (table) => [table, await tableRowCount(table)] as const)),
-    );
-  }
-
-  async function tableRowCount(table: string): Promise<number> {
+  private async count(table: string): Promise<number> {
+    const { store } = this.core;
     const exact = await store.doc.count.read({ table });
     if (exact !== null) return exact;
     let cursor: string | undefined;
@@ -353,10 +357,12 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
     return count;
   }
 
-  async function devtoolsStorage(): Promise<RunnerDevtoolsStorage> {
-    const service = fullStore(store);
+  private async storage(): Promise<RunnerDevtoolsStorage> {
+    const service = fullStore(this.core.store);
     const idMappings: Record<string, unknown>[] = [];
-    const mapped = appTables.filter((def) => def.placement === "replicated").map((def) => def.name);
+    const mapped = this.appTables
+      .filter((def) => def.placement === "replicated")
+      .map((def) => def.name);
     for (const table of [...mapped, "_storage"]) {
       for (const mapping of await service.id.page.read(table)) {
         idMappings.push(checkObject(mapping));
@@ -393,10 +399,10 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
     return { dirtyHeads, files, idMappings, projections, uploads };
   }
 
-  async function devtoolsMerge(): Promise<RunnerDevtoolsMergeField[]> {
-    const service = fullStore(store);
+  private async merge(): Promise<RunnerDevtoolsMergeField[]> {
+    const service = fullStore(this.core.store);
     const fields: RunnerDevtoolsMergeField[] = [];
-    for (const table of appTables) {
+    for (const table of this.appTables) {
       const declared = table.mergeFields ?? [];
       if (!declared.length || table.placement !== "replicated") continue;
       for (const mapping of await service.id.page.read(table.name)) {
@@ -448,7 +454,16 @@ export function createDevtools(core: Core, watch: Pick<Watch, "invalidate">): De
     }
     return fields;
   }
-  return { deleteDocument: deleteDoc, handle: handleDevtools };
+}
+
+function functionArgs(fn: RunnableFunction): RunnerDevtoolsFunctionArg[] {
+  if (fn.argsJson?.type !== "object") return [];
+  return Object.entries(fn.argsJson.value).map(([name, field]) => ({
+    name,
+    optional: field.optional,
+    placeholder: placeholderForValidator(field.fieldType),
+    type: formatValidator(field.fieldType),
+  }));
 }
 
 const DEVTOOLS_MERGE_EFFECT_PAGE = 256;

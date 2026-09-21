@@ -4,6 +4,14 @@ import { invalidationKey } from "./components";
 import type { InvalidationKey } from "./core";
 import type { RawDoc } from "./doc";
 
+export type CommitSource = "local" | "remote" | "cache";
+
+/** One change that reached the store, with where it came from. */
+export interface Commit {
+  readonly change: Change;
+  readonly source: CommitSource;
+}
+
 /**
  * What one commit changed, at the granularity the watchers can use. A table in `tables` changed
  * wholesale; a row in `rows` maps to its after image, or `undefined` when no image is known: it

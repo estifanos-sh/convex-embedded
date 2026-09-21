@@ -5,7 +5,7 @@ import { temporaryPath as tmp } from "../testkit/runtime";
 import { describe, expect, test, vi } from "vitest";
 
 import { commitTsPlaceholder } from "../../src/runtime/pending";
-import { createWriter, tables } from "../../src/runtime/database";
+import { tables, Writer } from "../../src/runtime/database";
 import { openNativeFieldBackend } from "../../src/runtime/field";
 import { FieldEngine } from "../../src/component/merge/engine";
 import { bindField } from "../../src/merge/binding";
@@ -312,7 +312,7 @@ describe("native storage details", () => {
         { table: "roots", rowId, field, kind },
         async (update) => {
           published.push(update.slice(0));
-          const writer = createWriter(store, tables(rootSchema));
+          const writer = new Writer(store, tables(rootSchema));
           await writer.db.field.merge("roots", branded("roots", rowId), field, { update });
           const result = await store.commit(writer.batch());
           committed.push(
@@ -393,7 +393,7 @@ describe("native storage details", () => {
     await commitRoot(store, rowId, "roots:observation");
 
     const apply = async (update: ArrayBuffer) => {
-      const writer = createWriter(store, tables(rootSchema));
+      const writer = new Writer(store, tables(rootSchema));
       await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
       await store.commit(writer.batch());
     };
@@ -470,7 +470,7 @@ describe("native storage details", () => {
       { table: "roots", rowId, field: "doc", kind: "doc" },
       async (update) => {
         published.push(update.slice(0));
-        const writer = createWriter(store, tables(rootSchema));
+        const writer = new Writer(store, tables(rootSchema));
         await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
         const result = await store.commit(writer.batch());
         committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));
@@ -557,7 +557,7 @@ describe("native storage details", () => {
     const committed: string[] = [];
     const apply = async (update: ArrayBuffer) => {
       published.push(update.slice(0));
-      const writer = createWriter(store, tables(rootSchema));
+      const writer = new Writer(store, tables(rootSchema));
       await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
       const result = await store.commit(writer.batch());
       committed.push(...(result.mergeOps ?? []).map((operation) => operation.payload));

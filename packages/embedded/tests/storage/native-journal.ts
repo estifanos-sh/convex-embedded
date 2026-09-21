@@ -1,7 +1,7 @@
 import { temporaryPath as tmp } from "../testkit/runtime";
 import { describe, expect, test } from "vitest";
 
-import { createWriter, tables } from "../../src/runtime/database";
+import { tables, Writer } from "../../src/runtime/database";
 import { openNativeFieldBackend } from "../../src/runtime/field";
 import { bindField } from "../../src/merge/binding";
 import type { StoreSchema } from "../../src/storage/types";
@@ -46,7 +46,7 @@ describe("native change journal", () => {
       ],
     });
     const apply = async (update: ArrayBuffer) => {
-      const writer = createWriter(store, tables(rootSchema));
+      const writer = new Writer(store, tables(rootSchema));
       await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
       await store.commit(writer.batch());
     };
@@ -120,7 +120,7 @@ describe("native change journal", () => {
       ],
     });
     const apply = async (update: ArrayBuffer) => {
-      const writer = createWriter(store, tables(rootSchema));
+      const writer = new Writer(store, tables(rootSchema));
       await writer.db.field.merge("roots", branded("roots", rowId), "doc", { update });
       await store.commit(writer.batch());
     };

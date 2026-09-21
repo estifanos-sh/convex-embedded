@@ -759,7 +759,19 @@ async function handleDevtools(
   request: Extract<WorkerRequest, { op: typeof WorkerCommand.Devtools }>,
 ): Promise<void> {
   assertActive(leader);
-  const result = await leader.runtime.runner.devtools(request.request);
+  const { devtools } = leader.runtime.runner;
+  const call = request.request;
+  const result = await (call.kind === "snapshot"
+    ? devtools.snapshot()
+    : call.kind === "tableCounts"
+      ? devtools.counts(call.tables)
+      : call.kind === "listRows"
+        ? devtools.rows(call.table, call.cursor, call.limit)
+        : call.kind === "patchDocument"
+          ? devtools.patch(call.table, call.id, call.fields)
+          : call.kind === "deleteDocument"
+            ? devtools.remove(call.table, call.id)
+            : devtools.clear());
   runner.post({ id: request.id, result, op: WorkerEvent.Result });
 }
 

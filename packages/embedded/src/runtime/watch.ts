@@ -1,26 +1,26 @@
 import { record } from "../lib/record";
+import { Signal } from "../lib/signal";
 import type { UserIdentity } from "convex/server";
 import { canonicalJson, resultCacheKey } from "../lib/hash";
 import { errorMessage } from "../lib/error";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import type { RemoteScope, RemoteSubscription } from "../storage/types";
 import {
-  createReadAuthority,
   gateDesyncReport,
   hasLocalOptimism,
   outputAgrees,
   readDisclosure,
   reconstruct,
+  ReadAuthority,
   UnattributableIdError,
-  type ReadAuthority,
 } from "./cache";
 import { callSafely } from "./call";
-import { Change } from "./change";
+import { Change, type Commit, type CommitSource } from "./change";
 import { checkObject, equals, jsonValue } from "./codec";
 import { invalidationKey } from "./components";
-import { changeSpan, type CommitSource, type Core, type InvalidationKey, type Stop } from "./core";
+import { changeSpan, type Core, type InvalidationKey, type Stop } from "./core";
 import type { RawDoc } from "./doc";
-import type { QueryExecutor } from "./execute";
+import type { Queries } from "./execute";
 import type { FunctionReference } from "./functions";
 import type { ReadTracker } from "./query";
 import { idPathsForArgs, resolveFunctionAddress, type RuntimeScope } from "./registry";
@@ -39,25 +39,6 @@ export interface WatchOptions {
   auth?: UserIdentity | null;
   callerPlacement?: "replicated" | "remote" | "local";
   remoteScope?: boolean | (() => boolean);
-}
-
-export type ChangeListener = (change: Change, source: CommitSource) => void;
-
-export interface Watch {
-  readonly size: number;
-  open(
-    this: void,
-    ref: FunctionReference,
-    args: Record<string, unknown>,
-    callback: OnUpdateCallback,
-    onError?: OnUpdateErrorCallback,
-    options?: WatchOptions,
-  ): Stop;
-  invalidate(this: void, change: Change, source?: CommitSource): void;
-  /** Hears every change handed to `invalidate`, before the watchers are notified. */
-  subscribe(this: void, listener: ChangeListener): Stop;
-  publish(this: void): Promise<void>;
-  rerun(this: void, keys: string[]): void;
 }
 
 interface Subscriber {
@@ -145,7 +126,7 @@ class Reads implements ReadTracker {
 class Watcher {
   readonly subscribers: Set<Subscriber>;
   reads = new Reads();
-  pending: Reads | null = null;
+  inflight: Reads | null = null;
   dirty = false;
   missed = false;
   last: { kind: "value"; value: unknown } | { kind: "error"; error: unknown } | undefined;
@@ -165,27 +146,119 @@ class Watcher {
 
   // A rerun in flight has an incomplete read set, so any touched table counts as a hit.
   hit(change: Change): boolean {
-    if (this.pending === null) return this.reads.hit(change);
-    for (const key of change.tables) if (this.pending.touches(key)) return true;
-    for (const key of change.rows.keys()) if (this.pending.touches(key)) return true;
+    if (this.inflight === null) return this.reads.hit(change);
+    for (const key of change.tables) if (this.inflight.touches(key)) return true;
+    for (const key of change.rows.keys()) if (this.inflight.touches(key)) return true;
     return false;
   }
 }
 
-export function createWatch(core: Core, query: QueryExecutor): Watch {
-  const { store } = core;
-  const watchers = new Map<string, Watcher>();
-  const changeListeners = new Set<ChangeListener>();
-  let notifyQueued = false;
-  let pendingChange = new Change();
-  let remoteScopeKey: string | null = null;
-  let remoteScopeVersion = 0;
-  let remoteScopePublish: Promise<void> | null = null;
-  let remoteScopeQueued = false;
+/**
+ * The watched queries and what invalidates them. Every change handed to `invalidate` is published
+ * on `changes` before the watchers hit by it rerun; a remote runtime's scope of hosted
+ * subscriptions is republished whenever the set of remote-scoped watchers moves.
+ */
+export class Watch {
+  /** Every change that reached the store, with its source; local mechanics, never public. */
+  readonly changes = new Signal<Commit>({ change: new Change(), source: "local" });
+  private readonly watchers = new Map<string, Watcher>();
+  private notifyQueued = false;
+  private queued = new Change();
+  private remoteScopeKey: string | null = null;
+  private remoteScopeVersion = 0;
+  private remoteScopePublish: Promise<void> | null = null;
+  private remoteScopeQueued = false;
 
-  const rerun = (watcher: Watcher, change?: Change): void => {
+  constructor(
+    private readonly core: Core,
+    private readonly query: Queries,
+  ) {}
+
+  /** Whether any watcher or change listener would see a commit's rows. */
+  get observed(): boolean {
+    return this.watchers.size > 0 || this.changes.observed;
+  }
+
+  open(
+    ref: FunctionReference,
+    args: Record<string, unknown>,
+    callback: OnUpdateCallback,
+    onError?: OnUpdateErrorCallback,
+    options: WatchOptions = {},
+  ): Stop {
+    const { watchers } = this;
+    const detached = checkObject(args);
+    const key = watchKey(functionName(ref), { ...detached, __auth: options.auth ?? null });
+    const subscriber: Subscriber = { callback, onError };
+    let watcher = watchers.get(key);
+    if (watcher) {
+      watcher.subscribers.add(subscriber);
+      if (watcher.last) {
+        queueMicrotask(() => {
+          if (!watcher?.subscribers.has(subscriber)) return;
+          const last = watcher.last;
+          if (!last) return;
+          if (last.kind === "value") callSafely(() => subscriber.callback(last.value));
+          else if (subscriber.onError) callSafely(() => subscriber.onError?.(last.error));
+        });
+      }
+    } else {
+      watcher = new Watcher(
+        key,
+        ref,
+        detached,
+        options,
+        remoteScopePredicate(options.remoteScope, this.core.remoteEnabled),
+        subscriber,
+      );
+      watchers.set(key, watcher);
+      this.rerun(watcher);
+    }
+    return () => {
+      watcher.subscribers.delete(subscriber);
+      if (!watcher.subscribers.size) {
+        watchers.delete(key);
+        void this.deleteResult(watcher);
+        void this.publish();
+      }
+    };
+  }
+
+  invalidate(change: Change, source: CommitSource = "local"): void {
+    if (change.empty) return;
+    this.changes.write({ change, source });
+    this.queued.add(change);
+    if (this.notifyQueued) return;
+    this.notifyQueued = true;
+    try {
+      this.core.defer(() => this.flush());
+    } catch {
+      queueMicrotask(() => this.flush());
+    }
+  }
+
+  publish(): Promise<void> {
+    if (this.remoteScopePublish) {
+      this.remoteScopeQueued = true;
+      return this.remoteScopePublish;
+    }
+    const drain = async (): Promise<void> => {
+      do {
+        this.remoteScopeQueued = false;
+        await this.publishOnce();
+      } while (this.remoteScopeQueued);
+    };
+    const running = drain().finally(() => {
+      if (this.remoteScopePublish === running) this.remoteScopePublish = null;
+    });
+    this.remoteScopePublish = running;
+    return running;
+  }
+
+  private rerun(watcher: Watcher, change?: Change): void {
+    const { core, query, watchers } = this;
     if (!watchers.has(watcher.key)) return;
-    if (watcher.pending) {
+    if (watcher.inflight) {
       watcher.dirty = true;
       return;
     }
@@ -196,9 +269,9 @@ export function createWatch(core: Core, query: QueryExecutor): Watch {
           watcher.dirty = false;
           watcher.missed = false;
           reads = new Reads();
-          watcher.pending = reads;
-          if (store.remote !== undefined && watcher.remoteScope()) {
-            reads.authority = createReadAuthority();
+          watcher.inflight = reads;
+          if (core.store.remote !== undefined && watcher.remoteScope()) {
+            reads.authority = new ReadAuthority();
           }
           try {
             const value = await query.run(watcher.ref, watcher.args, {
@@ -206,21 +279,21 @@ export function createWatch(core: Core, query: QueryExecutor): Watch {
               tracker: reads,
             });
             if (!watchers.has(watcher.key)) return;
-            const served = await serve(watcher, value, reads.authority);
+            const served = await this.serve(watcher, value, reads.authority);
             const changedDocIds =
               change && !watcher.dirty ? watcher.reads.changed(change) : undefined;
             change = undefined;
             watcher.reads = reads;
-            void publish();
+            void this.publish();
             if (watcher.last?.kind !== "value" || !equals(watcher.last.value, served.value)) {
               watcher.last = { kind: "value", value: served.value };
-              if (served.cache) emitCacheServe(reads.tables);
+              if (served.cache) changeSpan(core.trace, "cache", [...reads.tables]);
               for (const subscriber of watcher.subscribers) {
                 callSafely(() => subscriber.callback(served.value, { changedDocIds }));
               }
             }
           } finally {
-            watcher.pending = null;
+            watcher.inflight = null;
           }
         } while (watcher.dirty && watchers.has(watcher.key));
       } catch (error) {
@@ -231,51 +304,40 @@ export function createWatch(core: Core, query: QueryExecutor): Watch {
         for (const subscriber of watcher.subscribers) {
           if (subscriber.onError) callSafely(() => subscriber.onError?.(error));
         }
-        if (watcher.dirty || watcher.missed) rerun(watcher);
+        if (watcher.dirty || watcher.missed) this.rerun(watcher);
       }
     });
-  };
+  }
 
-  const notify = (change: Change): void => {
-    for (const watcher of watchers.values()) {
-      if (watcher.hit(change)) rerun(watcher, change);
-      else if (watcher.pending) watcher.missed = true;
-    }
-  };
+  private flush(): void {
+    this.notifyQueued = false;
+    const change = this.queued;
+    this.queued = new Change();
+    if (!this.watchers.size || change.empty) return;
+    void this.core.trace.span("watch.notify", {}, async () => {
+      for (const watcher of this.watchers.values()) {
+        if (watcher.hit(change)) this.rerun(watcher, change);
+        else if (watcher.inflight) watcher.missed = true;
+      }
+    });
+  }
 
-  const flush = (): void => {
-    notifyQueued = false;
-    const change = pendingChange;
-    pendingChange = new Change();
-    if (!watchers.size || change.empty) return;
-    void core.trace.span("watch.notify", {}, async () => notify(change));
-  };
+  private async identityKey(): Promise<string> {
+    return (
+      (await this.core.store.identity?.read())?.identityKey ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY
+    );
+  }
 
-  const invalidate = (change: Change, source: CommitSource = "local"): void => {
-    if (change.empty) return;
-    for (const listener of Array.from(changeListeners)) callSafely(() => listener(change, source));
-    pendingChange.add(change);
-    if (notifyQueued) return;
-    notifyQueued = true;
-    try {
-      core.defer(flush);
-    } catch {
-      queueMicrotask(flush);
-    }
-  };
-
-  const identityKey = async (): Promise<string> =>
-    (await store.identity?.read())?.identityKey ?? EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY;
-
-  const descriptor = async (
+  private async descriptor(
     watcher: Watcher,
     identity: string,
-  ): Promise<({ fn: string; resultCacheKey: string } & RemoteSubscription) | undefined> => {
+  ): Promise<({ fn: string; resultCacheKey: string } & RemoteSubscription) | undefined> {
+    const { core } = this;
     const resolved = resolveFunctionAddress(watcher.ref, core.scope);
     const watched = await core.registry.resolve(resolved.scope, resolved.name);
     if (watched.placement === "local") return undefined;
     const subscription = await hostedPullArgs(
-      store,
+      core.store,
       idPathsForArgs(watched, watcher.args),
       watcher.args,
     );
@@ -292,80 +354,69 @@ export function createWatch(core: Core, query: QueryExecutor): Watch {
         moduleGraphHash: core.moduleGraphHash,
       }),
     };
-  };
+  }
 
-  const emitRemoteError = (error: unknown): void => {
-    core.trace.close(core.trace.open("remote.scope", {}), error);
-  };
+  private remoteError(error: unknown): void {
+    const { trace } = this.core;
+    trace.close(trace.open("remote.scope", {}), error);
+  }
 
-  const describe = (watcher: Watcher, identity: string) =>
-    descriptor(watcher, identity).catch((error: unknown) => {
-      emitRemoteError(error);
+  private describe(watcher: Watcher, identity: string) {
+    return this.descriptor(watcher, identity).catch((error: unknown) => {
+      this.remoteError(error);
       return undefined;
     });
+  }
 
-  const remoteScopeIdle = (): boolean =>
-    !core.remoteEnabled &&
-    remoteScopeKey === null &&
-    ![...watchers.values()].some((watcher) => watcher.remoteScope());
+  private get remoteScopeIdle(): boolean {
+    return (
+      !this.core.remoteEnabled &&
+      this.remoteScopeKey === null &&
+      ![...this.watchers.values()].some((watcher) => watcher.remoteScope())
+    );
+  }
 
-  const publishOnce = async (): Promise<void> => {
-    const remote = store.remote;
-    if (remote === undefined || remoteScopeIdle()) return;
-    const version = ++remoteScopeVersion;
+  private async publishOnce(): Promise<void> {
+    const remote = this.core.store.remote;
+    if (remote === undefined || this.remoteScopeIdle) return;
+    const version = ++this.remoteScopeVersion;
     try {
-      const scoped = [...watchers.values()].filter((watcher) => watcher.remoteScope());
-      const identity = await identityKey();
-      const resolved = await Promise.all(scoped.map((watcher) => describe(watcher, identity)));
-      if (version !== remoteScopeVersion) return;
+      const scoped = [...this.watchers.values()].filter((watcher) => watcher.remoteScope());
+      const identity = await this.identityKey();
+      const resolved = await Promise.all(scoped.map((watcher) => this.describe(watcher, identity)));
+      if (version !== this.remoteScopeVersion) return;
       const unique = new Map<string, NonNullable<(typeof resolved)[number]>>();
       for (const subscription of resolved) {
         if (subscription !== undefined) unique.set(canonicalJson(subscription), subscription);
       }
       const scope: RemoteScope = { subscriptions: [...unique.values()].sort(compareSubscription) };
       const key = canonicalJson(scope);
-      if (key === remoteScopeKey) return;
-      const previousKey = remoteScopeKey;
-      remoteScopeKey = key;
+      if (key === this.remoteScopeKey) return;
+      const previousKey = this.remoteScopeKey;
+      this.remoteScopeKey = key;
       await remote.scope.write(scope).catch((error) => {
-        if (remoteScopeKey === key) remoteScopeKey = previousKey;
-        emitRemoteError(error);
+        if (this.remoteScopeKey === key) this.remoteScopeKey = previousKey;
+        this.remoteError(error);
       });
     } catch (error) {
-      if (version !== remoteScopeVersion) return;
-      emitRemoteError(error);
+      if (version !== this.remoteScopeVersion) return;
+      this.remoteError(error);
     }
-  };
+  }
 
-  const publish = (): Promise<void> => {
-    if (remoteScopePublish) {
-      remoteScopeQueued = true;
-      return remoteScopePublish;
-    }
-    const drain = async (): Promise<void> => {
-      do {
-        remoteScopeQueued = false;
-        await publishOnce();
-      } while (remoteScopeQueued);
-    };
-    const running = drain().finally(() => {
-      if (remoteScopePublish === running) remoteScopePublish = null;
-    });
-    remoteScopePublish = running;
-    return running;
-  };
-
-  const serve = async (
+  private async serve(
     watcher: Watcher,
     value: unknown,
     authority: ReadAuthority | undefined,
-  ): Promise<{ value: unknown; cache: boolean }> => {
+  ): Promise<{ value: unknown; cache: boolean }> {
+    const { core } = this;
+    const { store } = core;
     if (authority === undefined) return { value, cache: false };
     if (watcher.coveredMemo !== undefined && !authority.foreign && authority.misses.size === 0) {
       return { value, cache: false };
     }
-    const identity = await identityKey();
-    const key = (await describe(watcher, identity))?.resultCacheKey;
+    const identity = await this.identityKey();
+    const key = (await this.describe(watcher, identity))?.resultCacheKey;
     const entry = key === undefined ? undefined : await store.result?.read(key);
     if (!entry) {
       if (authority.foreign || authority.misses.size > 0) {
@@ -404,96 +455,42 @@ export function createWatch(core: Core, query: QueryExecutor): Watch {
       );
       return { value, cache: false };
     }
-  };
+  }
 
-  const emitCacheServe = (tables: Set<InvalidationKey>): void => {
-    changeSpan(core.trace, "cache", [...tables]);
-  };
-
-  async function rerunResults(keys: string[]): Promise<void> {
+  /** Reruns the remote-scoped watchers whose hosted result keys are in `keys`. */
+  async rerunResults(keys: string[]): Promise<void> {
     if (!keys.length) return;
     const wanted = new Set(keys);
-    const remoteWatchers = [...watchers.values()].filter((watcher) => watcher.remoteScope());
+    const remoteWatchers = [...this.watchers.values()].filter((watcher) => watcher.remoteScope());
     if (!remoteWatchers.length) return;
-    const identity = await identityKey();
+    const identity = await this.identityKey();
     await Promise.all(
       remoteWatchers.map(async (watcher) => {
-        if (!watchers.has(watcher.key)) return;
-        const key = (await describe(watcher, identity))?.resultCacheKey;
-        if (key !== undefined && wanted.has(key)) rerun(watcher);
+        if (!this.watchers.has(watcher.key)) return;
+        const key = (await this.describe(watcher, identity))?.resultCacheKey;
+        if (key !== undefined && wanted.has(key)) this.rerun(watcher);
       }),
     );
   }
 
-  async function deleteResult(watcher: Watcher): Promise<void> {
+  private async deleteResult(watcher: Watcher): Promise<void> {
+    const { store } = this.core;
     if (store.remote === undefined || !watcher.remoteScope() || store.result === undefined) return;
     try {
-      const identity = await identityKey();
-      const key = (await descriptor(watcher, identity))?.resultCacheKey;
-      if (key === undefined || watchers.has(watcher.key)) return;
+      const identity = await this.identityKey();
+      const key = (await this.descriptor(watcher, identity))?.resultCacheKey;
+      if (key === undefined || this.watchers.has(watcher.key)) return;
       const live = await Promise.all(
-        [...watchers.values()].map(async (other) =>
-          other.remoteScope() ? (await descriptor(other, identity))?.resultCacheKey : undefined,
+        [...this.watchers.values()].map(async (other) =>
+          other.remoteScope()
+            ? (await this.descriptor(other, identity))?.resultCacheKey
+            : undefined,
         ),
       );
       if (live.includes(key)) return;
       await store.result.delete(key);
     } catch {}
   }
-
-  return {
-    get size() {
-      return watchers.size + changeListeners.size;
-    },
-    invalidate,
-    subscribe(listener) {
-      changeListeners.add(listener);
-      return () => {
-        changeListeners.delete(listener);
-      };
-    },
-    open(ref, args, callback, onError, options = {}) {
-      const detached = checkObject(args);
-      const key = watchKey(functionName(ref), { ...detached, __auth: options.auth ?? null });
-      const subscriber: Subscriber = { callback, onError };
-      let watcher = watchers.get(key);
-      if (watcher) {
-        watcher.subscribers.add(subscriber);
-        if (watcher.last) {
-          queueMicrotask(() => {
-            if (!watcher?.subscribers.has(subscriber)) return;
-            const last = watcher.last;
-            if (!last) return;
-            if (last.kind === "value") callSafely(() => subscriber.callback(last.value));
-            else if (subscriber.onError) callSafely(() => subscriber.onError?.(last.error));
-          });
-        }
-      } else {
-        watcher = new Watcher(
-          key,
-          ref,
-          detached,
-          options,
-          remoteScopePredicate(options.remoteScope, core.remoteEnabled),
-          subscriber,
-        );
-        watchers.set(key, watcher);
-        rerun(watcher);
-      }
-      return () => {
-        watcher.subscribers.delete(subscriber);
-        if (!watcher.subscribers.size) {
-          watchers.delete(key);
-          void deleteResult(watcher);
-          void publish();
-        }
-      };
-    },
-    publish,
-    rerun(keys) {
-      void rerunResults(keys);
-    },
-  };
 }
 
 function watchKey(name: string, args: Record<string, unknown>): string {

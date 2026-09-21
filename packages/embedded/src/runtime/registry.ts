@@ -53,53 +53,73 @@ export interface RunnableFunction {
   mergeDisclosure?: Readonly<Record<string, readonly string[]>>;
 }
 
-export interface FunctionRegistry {
+/** Loads and caches the functions a scope's modules register; device-only modules load once. */
+export class Registry {
   readonly local: { readonly configured: boolean; readonly ready?: Promise<void> };
-  resolve(scope: RuntimeScope, name: string): Promise<RunnableFunction>;
-  loadModule(scope: RuntimeScope, file: string): Promise<ModuleExports>;
+  private readonly modules = new Map<string, Promise<ModuleExports>>();
+  private readonly functions = new Map<string, Promise<RunnableFunction>>();
+  private readonly device = new Map<string, RunnableFunction>();
+
+  constructor(localModules: LocalModuleMap | undefined) {
+    const ready = localModules ? ingestLocalModules(localModules, this.device) : undefined;
+    if (ready) void ready.catch(() => undefined);
+    this.local = { configured: Object.keys(localModules ?? {}).length > 0, ready };
+  }
+
+  async resolve(scope: RuntimeScope, name: string): Promise<RunnableFunction> {
+    if (!name.startsWith(LOCAL_FUNCTION_PREFIX) || scope.instancePath !== ROOT_INSTANCE) {
+      const key = `${scope.instancePath}\0${name}`;
+      const cached = this.functions.get(key);
+      if (cached) return cached;
+      const loading = this.load(scope, name).catch((error) => {
+        this.functions.delete(key);
+        throw error;
+      });
+      this.functions.set(key, loading);
+      return loading;
+    }
+    if (this.local.ready) await this.local.ready;
+    const local = this.device.get(name);
+    if (!local) {
+      throw new Error(
+        this.local.configured
+          ? `${name} is not registered under the configured local directories.`
+          : LOCAL_UNCONFIGURED_ERROR,
+      );
+    }
+    return local;
+  }
+
+  module(scope: RuntimeScope, file: string): Promise<ModuleExports> {
+    const key = `${scope.instancePath}\0${file}`;
+    const cached = this.modules.get(key);
+    if (cached) return cached;
+    const entry = scope.modules[file];
+    if (!entry) throw new Error(`unknown module: ${file}`);
+    const loading = typeof entry === "function" ? entry() : Promise.resolve(entry);
+    const kept = loading.catch((error) => {
+      this.modules.delete(key);
+      throw error;
+    });
+    this.modules.set(key, kept);
+    return kept;
+  }
+
+  private async load(scope: RuntimeScope, fullName: string): Promise<RunnableFunction> {
+    const sep = fullName.indexOf(":");
+    const file = sep < 0 ? fullName : fullName.slice(0, sep);
+    const name = sep < 0 ? "default" : fullName.slice(sep + 1);
+    const module = await this.module(scope, file);
+    const registered = runnable(
+      module[name],
+      scope.instancePath === "embedded" ? "replicated" : undefined,
+    );
+    if (!registered) throw new Error(`not a registered function: ${fullName}`);
+    return registered;
+  }
 }
 
-export function createFunctionRegistry(options: {
-  localModules?: LocalModuleMap;
-}): FunctionRegistry {
-  const moduleCache = new Map<string, Promise<ModuleExports>>();
-  const functionCache = new Map<string, Promise<RunnableFunction>>();
-  const localFunctions = new Map<string, RunnableFunction>();
-  const localConfigured = Object.keys(options.localModules ?? {}).length > 0;
-  const localReady = options.localModules
-    ? ingestLocalModules(options.localModules, localFunctions)
-    : undefined;
-  if (localReady) void localReady.catch(() => undefined);
-  return {
-    local: { configured: localConfigured, ready: localReady },
-    async resolve(scope, name) {
-      if (!name.startsWith(LOCAL_FUNCTION_PREFIX) || scope.instancePath !== ROOT_INSTANCE) {
-        return await loadFunction(
-          scope.modules,
-          moduleCache,
-          functionCache,
-          scope.instancePath,
-          name,
-        );
-      }
-      if (localReady) await localReady;
-      const local = localFunctions.get(name);
-      if (!local) {
-        throw new Error(
-          localConfigured
-            ? `${name} is not registered under the configured local directories.`
-            : LOCAL_UNCONFIGURED_ERROR,
-        );
-      }
-      return local;
-    },
-    loadModule(scope, file) {
-      return loadModule(scope.modules, moduleCache, scope.instancePath, file);
-    },
-  };
-}
-
-export function createRootScope(modules: ModuleMap, storeSchema: StoreSchema): RuntimeScope {
+export function rootScope(modules: ModuleMap, storeSchema: StoreSchema): RuntimeScope {
   return {
     instancePath: ROOT_INSTANCE,
     modules,
@@ -417,61 +437,6 @@ async function ingestLocalModules(
       }
     }),
   );
-}
-
-async function loadFunction(
-  modules: ModuleMap,
-  moduleCache: Map<string, Promise<ModuleExports>>,
-  functionCache: Map<string, Promise<RunnableFunction>>,
-  instancePath: ComponentInstancePath,
-  fullName: string,
-): Promise<RunnableFunction> {
-  const functionCacheKey = `${instancePath}\0${fullName}`;
-  const cached = functionCache.get(functionCacheKey);
-  if (cached) return cached;
-  const loading = loadFunctionUncached(modules, moduleCache, instancePath, fullName).catch(
-    (error) => {
-      functionCache.delete(functionCacheKey);
-      throw error;
-    },
-  );
-  functionCache.set(functionCacheKey, loading);
-  return loading;
-}
-
-async function loadFunctionUncached(
-  modules: ModuleMap,
-  moduleCache: Map<string, Promise<ModuleExports>>,
-  instancePath: ComponentInstancePath,
-  fullName: string,
-): Promise<RunnableFunction> {
-  const sep = fullName.indexOf(":");
-  const file = sep < 0 ? fullName : fullName.slice(0, sep);
-  const name = sep < 0 ? "default" : fullName.slice(sep + 1);
-  const module = await loadModule(modules, moduleCache, instancePath, file);
-  const registered = runnable(module[name], instancePath === "embedded" ? "replicated" : undefined);
-  if (!registered) throw new Error(`not a registered function: ${fullName}`);
-  return registered;
-}
-
-function loadModule(
-  modules: ModuleMap,
-  moduleCache: Map<string, Promise<ModuleExports>>,
-  instancePath: ComponentInstancePath,
-  file: string,
-): Promise<ModuleExports> {
-  const cacheKey = `${instancePath}\0${file}`;
-  const cached = moduleCache.get(cacheKey);
-  if (cached) return cached;
-  const entry = modules[file];
-  if (!entry) throw new Error(`unknown module: ${file}`);
-  const loading = typeof entry === "function" ? entry() : Promise.resolve(entry);
-  const cachedLoading = loading.catch((error) => {
-    moduleCache.delete(cacheKey);
-    throw error;
-  });
-  moduleCache.set(cacheKey, cachedLoading);
-  return cachedLoading;
 }
 
 function embeddedPlacement(

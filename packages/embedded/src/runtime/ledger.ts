@@ -22,54 +22,48 @@ export interface LedgerRead<Value extends object> {
   readonly validator: Validator<Value, any, any>;
 }
 
-export interface LedgerReader {
-  delete(request: { readonly id: string; readonly table: string }): Promise<void>;
-  read<Value extends object>(request: LedgerRead<Value>): Promise<LedgerPage<Value>>;
-}
+/** `ctx.ledger`: device table pages a setup action reads and erases while it runs. */
+export class Ledger {
+  constructor(
+    private readonly store: RuntimeStorage,
+    private readonly open: () => boolean,
+    private readonly erase: (table: string, id: string) => Promise<void>,
+    private readonly device: (table: string) => boolean,
+  ) {}
 
-export function createLedgerReader(
-  store: RuntimeStorage,
-  isAvailable: () => boolean,
-  erase: (table: string, id: string) => Promise<void>,
-  isDeviceTable: (table: string) => boolean,
-): LedgerReader {
-  return {
-    async delete(request) {
-      if (!isAvailable()) {
-        throw new Error("ctx.ledger is available only while client.open(setup) is running.");
-      }
-      if (!request.table || !request.id) {
-        throw new Error("ctx.ledger.delete requires a table name and record id.");
-      }
-      if (!isDeviceTable(request.table)) {
-        throw new Error("ctx.ledger only permits device table records.");
-      }
-      await erase(request.table, request.id);
-    },
-    async read<Value extends object>(request: LedgerRead<Value>): Promise<LedgerPage<Value>> {
-      if (!isAvailable()) {
-        throw new Error("ctx.ledger is available only while client.open(setup) is running.");
-      }
-      if (!request.table) throw new Error("ctx.ledger.read requires a table name.");
-      if (!isDeviceTable(request.table)) {
-        throw new Error("ctx.ledger only permits device table records.");
-      }
-      const pageSize = request.pageSize ?? 256;
-      if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 512) {
-        throw new RangeError("ctx.ledger.read pageSize must be an integer from 1 through 512.");
-      }
-      const page = await store.doc.page.read({
-        cursor: request.cursor ?? undefined,
-        order: "asc",
-        pageSize,
-        table: request.table,
-      });
-      return {
-        cursor: page.cursor,
-        docs: page.docs.map((doc) => decodeLedgerDoc(doc, request)),
-      };
-    },
-  };
+  async delete(request: { readonly id: string; readonly table: string }): Promise<void> {
+    this.admit(
+      request.id ? request.table : "",
+      "ctx.ledger.delete requires a table name and record id.",
+    );
+    await this.erase(request.table, request.id);
+  }
+
+  async read<Value extends object>(request: LedgerRead<Value>): Promise<LedgerPage<Value>> {
+    this.admit(request.table, "ctx.ledger.read requires a table name.");
+    const pageSize = request.pageSize ?? 256;
+    if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 512) {
+      throw new RangeError("ctx.ledger.read pageSize must be an integer from 1 through 512.");
+    }
+    const page = await this.store.doc.page.read({
+      cursor: request.cursor ?? undefined,
+      order: "asc",
+      pageSize,
+      table: request.table,
+    });
+    return {
+      cursor: page.cursor,
+      docs: page.docs.map((doc) => decodeLedgerDoc(doc, request)),
+    };
+  }
+
+  private admit(table: string, missing: string): void {
+    if (!this.open()) {
+      throw new Error("ctx.ledger is available only while client.open(setup) is running.");
+    }
+    if (!table) throw new Error(missing);
+    if (!this.device(table)) throw new Error("ctx.ledger only permits device table records.");
+  }
 }
 
 function decodeLedgerDoc<Value extends object>(

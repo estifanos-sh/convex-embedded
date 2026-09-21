@@ -75,8 +75,6 @@ export interface ConnectionFence {
   readonly sequence: number;
 }
 
-export type ConnectionListener = (frame: ConnectionFrame) => void;
-
 /** The frame that reports the local runtime failed with `error`. */
 export function failed(error: unknown): ConnectionFrame {
   return { local: { error: connectionError(error, "EMBEDDED_RUNTIME"), status: "failed" } };

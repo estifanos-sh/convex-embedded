@@ -6,11 +6,12 @@ import {
   type OtelContext,
   type OtelSpan,
 } from "../../src/runtime/otel";
-import { createTrace, type Span } from "../../src/runtime/trace";
+import { Trace, type Span } from "../../src/runtime/trace";
+import { reported } from "../testkit/runtime";
 
 describe("trace", () => {
   test("publishes a span when it opens and again when it closes", async () => {
-    const trace = createTrace("t");
+    const trace = new Trace("t");
     const seen: Span[] = [];
     trace.subscribe((span) => seen.push(span));
     const result = await trace.span("client.query", { function: "docs:list" }, async (live) => {
@@ -36,7 +37,7 @@ describe("trace", () => {
   });
 
   test("closes with the error of the work it ran and rethrows it", async () => {
-    const trace = createTrace("t");
+    const trace = new Trace("t");
     const seen: Span[] = [];
     trace.subscribe((span) => seen.push(span));
     await expect(
@@ -48,7 +49,7 @@ describe("trace", () => {
   });
 
   test("nests through parent ids and closes an open span once", () => {
-    const trace = createTrace("t");
+    const trace = new Trace("t");
     const seen: Span[] = [];
     trace.subscribe((span) => seen.push(span));
     const parent = trace.open("runtime.open", {});
@@ -65,7 +66,7 @@ describe("trace", () => {
   });
 
   test("listens only while a subscriber or a observed upstream exists", () => {
-    const trace = createTrace("t");
+    const trace = new Trace("t");
     expect(trace.observed).toBe(false);
     const stop = trace.subscribe(() => undefined);
     expect(trace.observed).toBe(true);
@@ -74,7 +75,7 @@ describe("trace", () => {
 
     let behind = false;
     const forwarded: Span[] = [];
-    const upstream = createTrace("u", {
+    const upstream = new Trace("u", {
       upstream: (span) => forwarded.push(span),
       observed: () => behind,
     });
@@ -85,15 +86,18 @@ describe("trace", () => {
     expect(forwarded).toHaveLength(2);
   });
 
-  test("a listener that throws does not stop the others", () => {
-    const trace = createTrace("t");
+  test("a listener that throws is reported and does not stop the others", async () => {
+    const trace = new Trace("t");
     const seen: string[] = [];
     trace.subscribe(() => {
       throw new Error("listener failed");
     });
     trace.subscribe((span) => seen.push(span.name));
-    trace.publish({ attributes: {}, events: [], id: "x:1", name: "foreign", start: 1 });
+    const errors = await reported(() =>
+      trace.publish({ attributes: {}, events: [], id: "x:1", name: "foreign", start: 1 }),
+    );
     expect(seen).toEqual(["foreign"]);
+    expect(errors).toHaveLength(1);
   });
 });
 
@@ -138,7 +142,7 @@ describe("otelMirror", () => {
 
   test("starts one OTel span per trace span and ends it with attributes, events, and status", () => {
     const { calls, otel, started } = fakeOtel();
-    const trace = createTrace("t");
+    const trace = new Trace("t");
     trace.subscribe(otelMirror(otel));
     const live = trace.open("client.mutation", { function: "docs:save", args: undefined });
     live.event("routed", { route: "local" });
@@ -158,7 +162,7 @@ describe("otelMirror", () => {
 
   test("parents a child under its still-open parent's context", () => {
     const { otel, spans, started } = fakeOtel();
-    const trace = createTrace("t");
+    const trace = new Trace("t");
     trace.subscribe(otelMirror(otel));
     const parent = trace.open("client.mutation", {});
     const child = trace.open("runner.mutation", {}, parent.id);

@@ -1,5 +1,6 @@
 import { errorMessage } from "../lib/error";
 import { getWallTime } from "../lib/time";
+import { Signal } from "../lib/signal";
 import { callSafely } from "./call";
 
 /** OpenTelemetry's attribute value set: primitives and homogeneous primitive arrays. */
@@ -46,41 +47,18 @@ export interface Live {
   event(name: string, attributes?: Attributes): void;
 }
 
-export interface Trace {
-  /** Whether anything receives spans. Producers skip expensive attribute work when false. */
-  readonly observed: boolean;
-  /** Runs `run` inside a span named `name`; the span closes with `run`'s outcome. */
-  span<T>(
-    this: void,
-    name: string,
-    attributes: Attributes,
-    run: (live: Live) => Promise<T>,
-    parent?: string,
-  ): Promise<T>;
-  /** Opens a span the caller closes with `close`. */
-  open(this: void, name: string, attributes: Attributes, parent?: string): Live;
-  close(this: void, live: Live, error?: unknown): void;
-  /** Publishes a span produced elsewhere, such as one that crossed a worker boundary. */
-  publish(this: void, span: Span): void;
-  subscribe(this: void, listener: SpanListener): () => void;
-}
-
 class OpenSpan implements Live {
   end: number | undefined;
   error: string | undefined;
-  attributes: Attributes;
   readonly events: SpanEvent[] = [];
 
   constructor(
     readonly id: string,
     readonly name: string,
     readonly start: number,
-    attributes: Attributes,
+    public attributes: Attributes,
     readonly parent: string | undefined,
-    private readonly clock: () => number,
-  ) {
-    this.attributes = attributes;
-  }
+  ) {}
 
   set(attributes: Attributes): void {
     this.attributes = { ...this.attributes, ...attributes };
@@ -88,7 +66,7 @@ class OpenSpan implements Live {
 
   event(name: string, attributes?: Attributes): void {
     this.events.push(
-      attributes ? { name, at: this.clock(), attributes } : { name, at: this.clock() },
+      attributes ? { name, at: getWallTime(), attributes } : { name, at: getWallTime() },
     );
   }
 
@@ -111,58 +89,88 @@ export interface TraceOptions {
   upstream?: SpanListener;
   /** Whether the upstream currently has anyone behind it. */
   observed?: () => boolean;
+  /** Hears each transition of whether any listener is attached. */
+  observe?: (observed: boolean) => void;
 }
 
 /** @param scope Prefix for span ids, so spans from different runtimes never collide on one page. */
-export function createTrace(scope: string, options: TraceOptions = {}): Trace {
-  const { upstream } = options;
-  const listeners = new Set<SpanListener>();
-  const open = new Map<string, OpenSpan>();
-  const clock = getWallTime;
-  let next = 1;
+export class Trace {
+  private readonly spans = new Signal<Span | undefined>(undefined);
+  private readonly live = new Map<string, OpenSpan>();
+  private next = 1;
 
-  const publish = (span: Span): void => {
+  constructor(
+    private readonly scope: string,
+    private readonly options: TraceOptions = {},
+  ) {}
+
+  /** Whether anything receives spans. Producers skip expensive attribute work when false. */
+  get observed(): boolean {
+    const { upstream, observed } = this.options;
+    return this.spans.observed || (upstream !== undefined && (observed?.() ?? true));
+  }
+
+  /** Opens a span the caller closes with `close`. */
+  open(name: string, attributes: Attributes, parent?: string): Live {
+    const live = new OpenSpan(
+      `${this.scope}:${this.next}`,
+      name,
+      getWallTime(),
+      attributes,
+      parent,
+    );
+    this.next += 1;
+    this.live.set(live.id, live);
+    this.publish(live.snapshot());
+    return live;
+  }
+
+  close(live: Live, error?: unknown): void {
+    const span = this.live.get(live.id);
+    if (!span) return;
+    this.live.delete(live.id);
+    span.end = getWallTime();
+    if (error !== undefined) span.error = errorMessage(error);
+    this.publish(span.snapshot());
+  }
+
+  /** Runs `run` inside a span named `name`; the span closes with `run`'s outcome. */
+  async span<T>(
+    name: string,
+    attributes: Attributes,
+    run: (live: Live) => Promise<T>,
+    parent?: string,
+  ): Promise<T> {
+    const live = this.open(name, attributes, parent);
+    try {
+      const result = await run(live);
+      this.close(live);
+      return result;
+    } catch (error) {
+      this.close(live, error);
+      throw error;
+    }
+  }
+
+  /** Publishes a span produced elsewhere, such as one that crossed a worker boundary. */
+  publish(span: Span): void {
+    const { upstream } = this.options;
     if (upstream) callSafely(() => upstream(span));
-    for (const listener of Array.from(listeners)) callSafely(() => listener(span));
-  };
+    this.spans.write(span);
+  }
 
-  const trace: Trace = {
-    get observed() {
-      return listeners.size > 0 || (upstream !== undefined && (options.observed?.() ?? true));
-    },
-    open(name, attributes, parent) {
-      const live = new OpenSpan(`${scope}:${next}`, name, clock(), attributes, parent, clock);
-      next += 1;
-      open.set(live.id, live);
-      publish(live.snapshot());
-      return live;
-    },
-    close(live, error) {
-      const span = open.get(live.id);
-      if (!span) return;
-      open.delete(live.id);
-      span.end = clock();
-      if (error !== undefined) span.error = errorMessage(error);
-      publish(span.snapshot());
-    },
-    async span(name, attributes, run, parent) {
-      const live = trace.open(name, attributes, parent);
-      try {
-        const result = await run(live);
-        trace.close(live);
-        return result;
-      } catch (error) {
-        trace.close(live, error);
-        throw error;
-      }
-    },
-    publish,
-    subscribe(listener) {
-      listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
-    },
-  };
-  return trace;
+  subscribe(listener: SpanListener): () => void {
+    const before = this.spans.observed;
+    const stop = this.spans.subscribe((span) => {
+      if (span !== undefined) listener(span);
+    });
+    if (!before) this.options.observe?.(true);
+    let stopped = false;
+    return () => {
+      if (stopped) return;
+      stopped = true;
+      stop();
+      if (!this.spans.observed) this.options.observe?.(false);
+    };
+  }
 }

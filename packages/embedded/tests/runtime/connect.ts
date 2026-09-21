@@ -11,7 +11,7 @@ import type {
   EmbeddedReplicationConnectionState,
 } from "../../src/runtime/client";
 import { connectionError, type ConnectionFrame } from "../../src/runtime/connection";
-import { REMOTE_REPLICATE_ERROR_DELAY_MS, startRemoteLoop } from "../../src/runtime/replicate";
+import { REMOTE_REPLICATE_ERROR_DELAY_MS, Replication } from "../../src/runtime/replicate";
 import type { Span, SpanEvent } from "../../src/runtime/trace";
 import type { RemoteMutationSettlement } from "../../src/storage/types";
 import { EMBEDDED_ERROR_CODES } from "../../src/lib/error";
@@ -128,7 +128,7 @@ function settledRejections(): SpanEvent[] {
   trace.subscribe((span) => {
     if (span.name === "remote.tick" && span.end !== undefined) events.push(...span.events);
   });
-  const loop = startRemoteLoop(
+  const loop = new Replication(
     fakeRemote(),
     runner,
     async () => undefined,
@@ -269,7 +269,7 @@ describe("the replication loop frames its own lifecycle", () => {
   function framedLoop(remote = fakeRemote()) {
     const { runner } = createFrameRunner();
     const frames: EmbeddedReplicationConnectionState[] = [];
-    const loop = startRemoteLoop(
+    const loop = new Replication(
       remote,
       runner,
       async () => undefined,
@@ -368,7 +368,7 @@ describe("the replication loop frames its own lifecycle", () => {
           }
         : { ...emptyRemoteTick(), connected: true, pending: refused };
     };
-    const loop = startRemoteLoop(
+    const loop = new Replication(
       remote,
       runner,
       async () => undefined,
@@ -398,7 +398,7 @@ describe("the replication loop frames its own lifecycle", () => {
     trace.subscribe((span) => {
       if (span.name === "remote.tick" && span.end !== undefined) events.push(...span.events);
     });
-    const loop = startRemoteLoop(
+    const loop = new Replication(
       fakeRemote(),
       runner,
       async () => undefined,

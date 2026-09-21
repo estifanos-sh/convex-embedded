@@ -1,8 +1,8 @@
 import type { GenericDataModel, UserIdentity } from "convex/server";
 import { namespaceStore } from "./components";
 import type { Core } from "./core";
-import { createReader, type DatabaseReader } from "./database";
-import { createStorageService, type StorageReaderService } from "./file";
+import { Reader, type DatabaseReader } from "./database";
+import { FileReader, type StorageReaderService } from "./file";
 import type { FunctionPlacement, FunctionReference } from "./functions";
 import type { ReadTracker } from "./query";
 import {
@@ -14,7 +14,7 @@ import {
   validateReturn,
   type RuntimeScope,
 } from "./registry";
-import type { ScopedMutationTransaction } from "./transaction";
+import type { Transaction } from "./transaction";
 import { scopedTracker } from "./watch";
 
 export interface RunOptions {
@@ -28,20 +28,19 @@ export interface QueryRun extends RunOptions {
   scope?: RuntimeScope;
   tracker?: ReadTracker;
   db?: DatabaseReader<GenericDataModel>;
-  tx?: ScopedMutationTransaction;
+  tx?: Transaction;
 }
 
-export interface QueryExecutor {
-  run(
-    this: void,
+/** Runs queries: standalone against the store, or inside a mutation's transaction. */
+export class Queries {
+  constructor(private readonly core: Core) {}
+
+  async run(
     ref: FunctionReference,
     args: Record<string, unknown>,
-    options?: QueryRun,
-  ): Promise<unknown>;
-}
-
-export function createQueryExecutor(core: Core): QueryExecutor {
-  const run: QueryExecutor["run"] = async (ref, args, options = {}) => {
+    options: QueryRun = {},
+  ): Promise<unknown> {
+    const { core } = this;
     const { scope = core.scope, tracker, db, tx } = options;
     if (tx === undefined) await core.settle();
     const resolved = resolveFunctionAddress(ref, scope);
@@ -55,7 +54,7 @@ export function createQueryExecutor(core: Core): QueryExecutor {
       txDb ??
       (db && resolved.scope.instancePath === scope.instancePath
         ? db
-        : createReader<GenericDataModel>(
+        : new Reader<GenericDataModel>(
             scopeStore,
             resolved.scope.schema,
             scopedTracker(resolved.scope, tracker),
@@ -70,7 +69,7 @@ export function createQueryExecutor(core: Core): QueryExecutor {
         db: activeDb,
         meta: {},
         runQuery: (childRef: FunctionReference, childArgs: Record<string, unknown> = {}) =>
-          run(childRef, childArgs, {
+          this.run(childRef, childArgs, {
             ...options,
             scope: resolved.scope,
             db: activeDb,
@@ -81,14 +80,13 @@ export function createQueryExecutor(core: Core): QueryExecutor {
           if (fn.placement === "local") {
             throw new Error("Local functions cannot access file storage.");
           }
-          return (storage ??= createStorageService(core, "reader", { store: scopeStore }));
+          return (storage ??= new FileReader(core, { store: scopeStore }));
         },
       },
       checked,
     );
     return validateReturn(fn, result, tx !== undefined);
-  };
-  return { run };
+  }
 }
 
 export function authService(auth: UserIdentity | null): {

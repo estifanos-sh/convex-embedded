@@ -7,7 +7,7 @@ import { v } from "convex/values";
 import { describe, expect, test, vi } from "vitest";
 
 import { defineFunctions } from "../testkit/functions";
-import { createRunner, type Runner } from "../../src/runtime/runner";
+import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { storeSchema } from "../../src/schema/define";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { at, fields, pluck, rows, text } from "../testkit/value";
@@ -298,7 +298,7 @@ async function runner(name: string): Promise<Runner> {
   const layout = storeSchema(appSchema);
   const store = await openNativeStore(nativeModule().Store, tmp(name));
   await store.setup(layout);
-  return createRunner({ items, ranged }, store, layout);
+  return new LocalRunner({ items, ranged }, store, layout);
 }
 
 function tmp(name: string): string {

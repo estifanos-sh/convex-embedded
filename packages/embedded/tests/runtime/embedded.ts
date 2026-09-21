@@ -1,5 +1,5 @@
 import { deferred } from "../../src/lib/promise";
-import { nextUpdate, temporaryPath as tmp } from "../testkit/runtime";
+import { nextUpdate, reported, temporaryPath as tmp } from "../testkit/runtime";
 import { at, big, fields, forged, pluck, rows, text } from "../testkit/value";
 import { errorMessage } from "../../src/lib/error";
 import { reference } from "../testkit/component";
@@ -52,7 +52,7 @@ import {
 } from "../../src/runtime/pending";
 import { defineFunctions } from "../testkit/functions";
 import { seedEntropy, withEntropy } from "../../src/lib/entropy";
-import { createRunner, type Runner } from "../../src/runtime/runner";
+import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { runtimeStoreSchema, storeSchema } from "../../src/schema/define";
 import { read as readTime } from "../testkit/time";
 import { e } from "../../src/schema/values";
@@ -791,12 +791,12 @@ const runtimeSchema: StoreSchema = runtimeStoreSchema(appSchema);
 
 async function nativeFixture(
   name: string,
-  modules: Parameters<typeof createRunner>[0],
+  modules: ConstructorParameters<typeof LocalRunner>[0],
   schema: StoreSchema,
 ): Promise<{ store: Awaited<ReturnType<typeof openNativeStore>>; r: Runner }> {
   const store = await openNativeStore(nativeModule().Store, tmp(name));
   await store.setup(schema);
-  return { store, r: createRunner(modules, store, schema) };
+  return { store, r: new LocalRunner(modules, store, schema) };
 }
 
 async function nativeEventFixture(name: string) {
@@ -1165,7 +1165,7 @@ describe("runtime", () => {
 
   test("replicated pushes retain logical result hashing and resolve only durable after-images", async () => {
     const store = new FakeStorage();
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
     const mutationId = "mutation:commit-timestamp-push";
     await store.mutation.write({ args: "{}", mutationId, name: "messages:stampCommitTs" });
 
@@ -1194,7 +1194,7 @@ describe("runtime", () => {
 
   test("staged index equality keeps the logical marker distinct from literal max int64", async () => {
     const store = new FakeStorage();
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
     await r.mutation("messages:send", { body: "seed", channel: "unrelated" });
     await store.commit(
       {
@@ -1218,7 +1218,7 @@ describe("runtime", () => {
 
   test("replicated commit timestamp witnesses exclude the physical MAX_INT64 sentinel row", async () => {
     const store = new FakeStorage();
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
     const literalMaxId = "stamps|ffffffffffffffffffffffffffffffff";
     await store.commit(
       {
@@ -1256,7 +1256,7 @@ describe("runtime", () => {
   });
 
   test("top-level queries and scheduled arguments reject the pending timestamp", async () => {
-    const r = createRunner({ messages }, new FakeStorage(), runtimeSchema);
+    const r = new LocalRunner({ messages }, new FakeStorage(), runtimeSchema);
     await expect(r.query("messages:echo", { value: commitTsPlaceholder })).rejects.toThrow(
       "db.vars.commitTs",
     );
@@ -1265,7 +1265,7 @@ describe("runtime", () => {
       tmp("rt_commit_timestamp_schedule_reject.db"),
     );
     await nativeStore.setup(runtimeSchema);
-    const nativeRunner = createRunner({ messages }, nativeStore, runtimeSchema);
+    const nativeRunner = new LocalRunner({ messages }, nativeStore, runtimeSchema);
     await expect(nativeRunner.mutation("messages:scheduleCommitTs", {})).rejects.toThrow(
       "db.vars.commitTs",
     );
@@ -1312,7 +1312,7 @@ describe("runtime", () => {
       }),
     };
     const store = new FakeStorage();
-    const runner = createRunner({ docs }, store, storeSchema(mergeSchema));
+    const runner = new LocalRunner({ docs }, store, storeSchema(mergeSchema));
     const id = text(await runner.mutation("docs:seed", {}));
     const push = async (name: "body" | "title" | "mixed", ordinal: number) => {
       const mutationId = `mutation:merge-contract:${ordinal}`;
@@ -1397,7 +1397,7 @@ describe("runtime", () => {
       }),
     };
     const store = new FakeStorage();
-    const runner = createRunner({ docs }, store, storeSchema(mergeSchema));
+    const runner = new LocalRunner({ docs }, store, storeSchema(mergeSchema));
     const id = text(await runner.mutation("docs:seed", {}));
     store.setMergeCursor("docs", id, "body", "body:1");
     store.setMergeCursor("docs", id, "title", "title:1");
@@ -1455,7 +1455,7 @@ describe("runtime", () => {
       }),
     };
     const store = new FakeStorage();
-    const runner = createRunner({ notes }, store, storeSchema(entropySchema));
+    const runner = new LocalRunner({ notes }, store, storeSchema(entropySchema));
     const id = text(await runner.mutation("notes:seed", {}));
     const seed = "shared-entropy-seed";
     await store.mutation.write({ args: "test", mutationId: seed, name: "notes:mix" });
@@ -1499,7 +1499,7 @@ describe("runtime", () => {
       now: query({ args: {}, handler: () => readTime() }),
     };
     const store = new FakeStorage();
-    const runner = createRunner({ notes }, store, storeSchema(schema));
+    const runner = new LocalRunner({ notes }, store, storeSchema(schema));
     const id = text(await runner.mutation("notes:seed", {}));
     const seed = "gate-clock-seed";
     await store.mutation.write({ args: "test", mutationId: seed, name: "notes:mix" });
@@ -1540,7 +1540,7 @@ describe("runtime", () => {
         noise: query({ args: {}, handler: () => `${Math.random()}:${crypto.randomUUID()}` }),
       };
       const store = new FakeStorage();
-      const runner = createRunner({ notes }, store, storeSchema(schema));
+      const runner = new LocalRunner({ notes }, store, storeSchema(schema));
       const id = text(await runner.mutation("notes:seed", {}));
       const seed = "gate-stream-seed";
       await store.mutation.write({ args: "test", mutationId: seed, name: "notes:mix" });
@@ -1588,7 +1588,7 @@ describe("runtime", () => {
       count: query({ args: {}, handler: (ctx) => ctx.db.query("notes").collect() }),
     };
     const store = new FakeStorage();
-    const runner = createRunner({ notes }, store, storeSchema(schema));
+    const runner = new LocalRunner({ notes }, store, storeSchema(schema));
     const id = text(await runner.mutation("notes:seed", {}));
     const seed = "gate-liveness-seed";
     await store.mutation.write({ args: "test", mutationId: seed, name: "notes:mix" });
@@ -1771,7 +1771,7 @@ describe("runtime", () => {
     const layout = storeSchema(mergeSchema);
     const store = await openNativeStore(nativeModule().Store, tmp("rt_text_base.db"));
     await store.setup(layout);
-    const r = createRunner({ docs }, store, layout);
+    const r = new LocalRunner({ docs }, store, layout);
 
     const id = text(await r.mutation("docs:seed", {}, { mutationId: "revision:seed" }));
     await expect(
@@ -2171,7 +2171,7 @@ describe("runtime", () => {
     expect(layout.tables[0]?.mergeFields).toMatchObject([{ field: "body", kind: "text" }]);
     const store = await openNativeStore(nativeModule().Store, tmp("rt_merge_conversion.db"));
     await store.setup(layout);
-    const r = createRunner({ docs }, store, layout);
+    const r = new LocalRunner({ docs }, store, layout);
     const id = text(await r.mutation("docs:seed", { legacyBody: "converted" }));
     await r.mutation("docs:convert", { id }, { allowInternal: true });
     expect(await r.query("docs:get", { id })).toMatchObject({ body: "converted" });
@@ -2280,7 +2280,7 @@ describe("runtime", () => {
         },
       }),
     };
-    const r = createRunner({ bridge }, new FakeStorage(), runtimeSchema);
+    const r = new LocalRunner({ bridge }, new FakeStorage(), runtimeSchema);
 
     await expect(r.mutation("bridge:callComponent", {})).rejects.toThrow(
       "Unsupported component function reference",
@@ -2335,7 +2335,7 @@ describe("runtime", () => {
     };
     const store = await openNativeStore(nativeModule().Store, tmp("rt_component_rev.db"));
     await store.setup(runtimeSchema);
-    const r = createRunner({ bridge, messages }, store, runtimeSchema);
+    const r = new LocalRunner({ bridge, messages }, store, runtimeSchema);
     const id = text(
       await r.mutation("messages:send", {
         channel: "local",
@@ -2438,7 +2438,7 @@ describe("runtime", () => {
     const revisionStoreSchema = runtimeStoreSchema(revisionSchema);
     const store = await openNativeStore(nativeModule().Store, tmp("rt_component_merge_rev.db"));
     await store.setup(revisionStoreSchema);
-    const r = createRunner({ docs }, store, revisionStoreSchema);
+    const r = new LocalRunner({ docs }, store, revisionStoreSchema);
 
     const id = text(await r.mutation("docs:seed", {}, { mutationId: "revision:seed" }));
     const empty = text(at(await r.mutation("docs:savepoint", { id }), "revId"));
@@ -2464,7 +2464,7 @@ describe("runtime", () => {
   });
 
   test("devtools snapshot exposes only root application tables and functions", async () => {
-    const r = createRunner(
+    const r = new LocalRunner(
       {
         "convex.config": async () => {
           throw new Error(
@@ -2477,7 +2477,7 @@ describe("runtime", () => {
       runtimeSchema,
     );
 
-    const snapshot = await r.devtools({ kind: "snapshot" });
+    const snapshot = await r.devtools.snapshot();
     const paths = pluck(at(snapshot, "functions"), "path");
 
     expect(paths).toContain("messages:list");
@@ -2486,17 +2486,14 @@ describe("runtime", () => {
     expect(pluck(at(snapshot, "schema"), "name")).toEqual(["messages", "tags", "stamps"]);
     expect(at(snapshot, "runtime", "tableCount")).toBe(3);
     await expect(
-      r.devtools({
-        kind: "tableCounts",
-        tables: ["messages", "__e_fields", "_storage", "messages"],
-      }),
+      r.devtools.counts(["messages", "__e_fields", "_storage", "messages"]),
     ).resolves.toEqual({ messages: 0 });
   });
 
   test("read-only devtools inspection does not wait behind a mutation", async () => {
     const started = deferred();
     const release = deferred();
-    const r = createRunner(
+    const r = new LocalRunner(
       {
         messages: {
           ...messages,
@@ -2515,7 +2512,7 @@ describe("runtime", () => {
     const held = r.mutation("messages:hold", {});
     await started.promise;
     let counts: unknown;
-    const inspected = r.devtools({ kind: "tableCounts", tables: ["messages"] }).then((value) => {
+    const inspected = r.devtools.counts(["messages"]).then((value) => {
       counts = value;
     });
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -2573,7 +2570,7 @@ describe("runtime", () => {
   test("delete preserves the hosted id needed by remote replay", async () => {
     const store = await openNativeStore(nativeModule().Store, tmp("rt_delete_hosted_id.db"));
     await store.setup(runtimeSchema);
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
     const id = text(await r.mutation("messages:send", { channel: "c", body: "x" }));
     await store.id.write({
       table: "messages",
@@ -2722,7 +2719,7 @@ describe("runtime", () => {
 
   test("a failing trace listener does not reject or replay a durable mutation", async () => {
     let calls = 0;
-    const r = createRunner(
+    const r = new LocalRunner(
       {
         messages: {
           ...messages,
@@ -2742,9 +2739,13 @@ describe("runtime", () => {
       if (span.name === "store.commit") throw new Error("diagnostic callback failed");
     });
 
-    const id = await r.mutation("messages:observedWrite", { channel: "observer" });
+    let id: unknown;
+    const errors = await reported(async () => {
+      id = await r.mutation("messages:observedWrite", { channel: "observer" });
+    });
 
     expect(id).toMatch(/^messages\|/);
+    expect(errors).toHaveLength(2);
     expect(calls).toBe(1);
     expect(await r.query("messages:list", { channel: "observer" })).toMatchObject([
       { body: "durable" },
@@ -2754,7 +2755,7 @@ describe("runtime", () => {
   test("a post-commit scheduler diagnostic failure does not reject its durable schedule", async () => {
     const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_observer.db"));
     await store.setup(runtimeSchema);
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
     r.trace.subscribe((span) => {
       if (span.attributes.tables?.toString() === "_scheduled_jobs") {
         throw new Error("scheduler diagnostic failed");
@@ -2762,7 +2763,10 @@ describe("runtime", () => {
     });
 
     try {
-      const jobId = await r.mutation("messages:scheduleChild", { channel: "observer" });
+      let jobId: unknown;
+      await reported(async () => {
+        jobId = await r.mutation("messages:scheduleChild", { channel: "observer" });
+      });
       expect(jobId).toMatch(/^_scheduled_functions\|/);
       expect(await store.schedule.read()).toMatchObject([{ jobId, state: "pending" }]);
     } finally {
@@ -2773,7 +2777,7 @@ describe("runtime", () => {
   test("remote-enabled runners persist schedule intent without executing it locally", async () => {
     const store = await openNativeStore(nativeModule().Store, tmp("rt_remote_scheduler_intent.db"));
     await store.setup(runtimeSchema);
-    const r = createRunner({ messages }, store, runtimeSchema, { remote: true });
+    const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
 
     const jobId = text(
       await r.mutation("messages:scheduleImmediate", {
@@ -2790,7 +2794,7 @@ describe("runtime", () => {
   test("a local-only schedule is visible in the store after its mutation commits", async () => {
     const store = await openNativeStore(nativeModule().Store, tmp("rt_schedule_local_atomic.db"));
     await store.setup(runtimeSchema);
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
 
     const jobId = text(
       await r.mutation("messages:scheduleChild", {
@@ -2844,7 +2848,7 @@ describe("runtime", () => {
     await r.mutation("messages:send", { body: "clear", channel: "clear" });
     await r.action("messages:storeFile", { text: "abc" });
     await r.mutation("messages:scheduleChild", { channel: "clear" });
-    await r.devtools({ kind: "clearData" });
+    await r.devtools.clear();
 
     const clear = events.find((span) => {
       const tables = String(span.attributes.tables ?? "");
@@ -2867,7 +2871,7 @@ describe("runtime", () => {
   test("scheduler persists local jobs", async () => {
     const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler.db"));
     await store.setup(runtimeSchema);
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
     const jobId = text(await r.mutation("messages:scheduleChild", { channel: "sched" }));
     expect(jobId.startsWith("_scheduled_functions|")).toBe(true);
     expect(await store.schedule.lease.write(store.clock.read() + 20_000)).toMatchObject({
@@ -2893,7 +2897,7 @@ describe("runtime", () => {
       state: "pending",
       updatedTime: now - 2,
     });
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(await r.query("messages:list", { channel: "resume" })).toMatchObject([
       { body: "scheduled" },
@@ -2916,7 +2920,7 @@ describe("runtime", () => {
       state: "pending",
       updatedTime: now,
     });
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
 
     await waitFor(
       async () => rows(await r.query("messages:list", { channel: "future-resume" })).length === 1,
@@ -2936,7 +2940,7 @@ describe("runtime", () => {
   test("scheduler runs a runAt job whose time has already passed", async () => {
     const store = await openNativeStore(nativeModule().Store, tmp("rt_scheduler_run_at.db"));
     await store.setup(runtimeSchema);
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
     const jobId = text(
       await r.mutation("messages:scheduleAt", {
         atMs: readTime() - 1_000,
@@ -2973,7 +2977,7 @@ describe("runtime", () => {
     expect(await store.schedule.read()).toMatchObject([
       { jobId: "job:running-resume", leaseUntil: now + 30, state: "running" },
     ]);
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
 
     await waitFor(
       async () => rows(await r.query("messages:list", { channel: "running-resume" })).length === 1,
@@ -3158,7 +3162,7 @@ describe("runtime", () => {
 
   test("pagination does not repeat its boundary after authoritative creation time adoption", async () => {
     const store = new FakeStorage();
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
     const firstId = text(
       await r.mutation("messages:send", {
         channel: "cursor-rebase",
@@ -3202,7 +3206,7 @@ describe("runtime", () => {
 
   test("a backend that reports no exact bounds is not asked for a pushed-down count", async () => {
     const store = new FakeStorage();
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
     await r.mutation("messages:send", { body: "a1", channel: "counted" });
     await r.mutation("messages:send", { body: "a2", channel: "counted" });
     await r.mutation("messages:send", { body: "b1", channel: "other" });
@@ -3233,7 +3237,7 @@ describe("runtime", () => {
   });
 
   test("runner works with a structural storage backend and broad-scan fallback", async () => {
-    const r = createRunner({ messages }, new FakeStorage(), runtimeSchema);
+    const r = new LocalRunner({ messages }, new FakeStorage(), runtimeSchema);
     await r.mutation("messages:send", { channel: "fake", body: "a" });
     await r.mutation("messages:send", { channel: "other", body: "b" });
 
@@ -3242,7 +3246,7 @@ describe("runtime", () => {
   });
 
   test("runner replays a committed mutation id without applying writes again", async () => {
-    const r = createRunner({ messages }, new FakeStorage(), runtimeSchema);
+    const r = new LocalRunner({ messages }, new FakeStorage(), runtimeSchema);
     const first = text(
       await r.mutation(
         "messages:send",
@@ -3265,7 +3269,7 @@ describe("runtime", () => {
 
   test("fresh mutation id commits terminal row without a pre-handler begin", async () => {
     const store = new FakeStorage();
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
     const first = text(
       await r.mutation(
         "messages:send",
@@ -3294,7 +3298,7 @@ describe("runtime", () => {
   test("fresh mutation id failures remain terminal and replayable", async () => {
     let calls = 0;
     const store = new FakeStorage();
-    const r = createRunner(
+    const r = new LocalRunner(
       {
         messages: {
           ...messages,
@@ -3332,7 +3336,7 @@ describe("runtime", () => {
   });
 
   test("runner replays a committed void mutation with the same normalized result", async () => {
-    const r = createRunner({ messages }, new FakeStorage(), runtimeSchema);
+    const r = new LocalRunner({ messages }, new FakeStorage(), runtimeSchema);
     const id = text(
       await r.mutation("messages:send", {
         channel: "void-replay",
@@ -3358,7 +3362,7 @@ describe("runtime", () => {
 
   test("runner treats a committed mutation record without a result as a completed void replay", async () => {
     const store = new FakeStorage();
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
     const id = text(
       await r.mutation("messages:send", {
         channel: "old-void-replay",
@@ -3383,7 +3387,7 @@ describe("runtime", () => {
 
   test("runner loads lazy modules on demand and caches successful imports", async () => {
     let loads = 0;
-    const r = createRunner(
+    const r = new LocalRunner(
       {
         messages: async () => {
           loads++;
@@ -3402,7 +3406,7 @@ describe("runtime", () => {
 
   test("runner drops failed lazy module imports from the cache", async () => {
     let loads = 0;
-    const r = createRunner(
+    const r = new LocalRunner(
       {
         messages: async () => {
           loads++;
@@ -3422,7 +3426,7 @@ describe("runtime", () => {
   });
 
   test("runner accepts generated-style revs with explicit placement metadata", async () => {
-    const r = createRunner(
+    const r = new LocalRunner(
       {
         real: {
           list: Object.assign(
@@ -3454,7 +3458,7 @@ describe("runtime", () => {
   });
 
   test("string revs support default exports", async () => {
-    const r = createRunner(
+    const r = new LocalRunner(
       { defaults: { default: query({ args: {}, handler: () => "ok" }) } },
       new FakeStorage(),
       runtimeSchema,
@@ -3488,7 +3492,7 @@ describe("runtime", () => {
         },
       ],
     });
-    const r = createRunner({ messages }, store, runtimeSchema);
+    const r = new LocalRunner({ messages }, store, runtimeSchema);
 
     await expect(r.query("messages:strictList", {})).rejects.toThrow(
       'return value[0]._id must be an id for table messages; received "tags|badlocalrow000000000000000000"',
@@ -3523,7 +3527,7 @@ describe("runtime", () => {
 
   test("a failed notification deferral falls back without stranding later updates", async () => {
     let deferrals = 0;
-    const r = createRunner({ messages }, new FakeStorage(), runtimeSchema, {
+    const r = new LocalRunner({ messages }, new FakeStorage(), runtimeSchema, {
       deferNotify: (run) => {
         deferrals += 1;
         if (deferrals === 1) throw new Error("notify deferral failed");
@@ -3739,7 +3743,7 @@ describe("runtime", () => {
     const remoteScopes: RemoteScope[] = [];
     const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
-    const r = createRunner({ messages }, store, runtimeSchema, { remote: true });
+    const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
     await r.mutation("messages:send", {
       body: "a",
       channel: "live",
@@ -3782,7 +3786,7 @@ describe("runtime", () => {
     const remoteScopes: RemoteScope[] = [];
     const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
-    const r = createRunner({ messages }, store, runtimeSchema, { remote: true });
+    const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
     const stopLive = r.watch("messages:list", { channel: "live" }, () => undefined);
     const stopOther = r.watch("messages:list", { channel: "other" }, () => undefined);
     await waitFor(() => remoteScopes.at(-1)?.subscriptions.length === 2, "queries were collapsed");
@@ -3805,7 +3809,7 @@ describe("runtime", () => {
     const remoteScopes: RemoteScope[] = [];
     const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
-    const r = createRunner({ messages }, store, runtimeSchema, { remote: true });
+    const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
     const localId = text(
       await r.mutation("messages:send", {
         body: "mapped",
@@ -3840,7 +3844,7 @@ describe("runtime", () => {
     const remoteScopes: RemoteScope[] = [];
     const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
-    const r = createRunner({ messages }, store, runtimeSchema, { remote: true });
+    const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
     await r.mutation("messages:send", { body: "a", channel: "pages" });
     await r.mutation("messages:send", { body: "b", channel: "pages" });
     const first = await r.query("messages:page", {
@@ -3895,7 +3899,7 @@ describe("runtime", () => {
     const remoteScopes: RemoteScope[] = [];
     const remote = scopeRecordingRemote(remoteScopes);
     const store = new FakeStorage(remote);
-    const r = createRunner({ messages }, store, runtimeSchema, { remote: true });
+    const r = new LocalRunner({ messages }, store, runtimeSchema, { remote: true });
     await r.mutation("messages:send", {
       body: "local",
       channel: "live",

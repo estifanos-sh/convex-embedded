@@ -14,7 +14,7 @@ import {
 } from "../../src/browser/runtime";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Runner } from "../../src/runtime/runner";
-import { createTrace, type Span, type Trace } from "../../src/runtime/trace";
+import { Trace, type Span } from "../../src/runtime/trace";
 import type { RemoteSurface, RemoteTick } from "../../src/storage/types";
 
 import { getTimerTime } from "../../src/lib/time";
@@ -52,7 +52,7 @@ export function createFrameRunner(): {
   trace: Trace;
 } {
   const listeners = new Set<(frame: ConnectionFrame) => void>();
-  const trace = createTrace("test");
+  const trace = new Trace("test");
   const runner = {
     local: { configured: false },
     identity: { read: async () => undefined, write: async () => undefined },
@@ -185,4 +185,22 @@ export function workerPage(
     settled: (rejected) => void record.settled?.push(rejected),
     span: (span) => void record.spans?.push(span),
   };
+}
+
+/** Runs `run` with `reportError` collecting instead of throwing; returns what was reported. */
+export async function reported(run: () => void | Promise<void>): Promise<unknown[]> {
+  const errors: unknown[] = [];
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "reportError");
+  Object.defineProperty(globalThis, "reportError", {
+    configurable: true,
+    value: (error: unknown) => errors.push(error),
+    writable: true,
+  });
+  try {
+    await run();
+  } finally {
+    if (previous === undefined) Reflect.deleteProperty(globalThis, "reportError");
+    else Object.defineProperty(globalThis, "reportError", previous);
+  }
+  return errors;
 }

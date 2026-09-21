@@ -4,7 +4,8 @@ import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import { WorkerRunner } from "../../src/browser/proxy";
 import { WorkerCommand, WorkerEvent, type EmbeddedWorker } from "../../src/browser/protocol";
-import { commitSpan } from "../testkit/runtime";
+import { commitSpan, reported } from "../testkit/runtime";
+import type { Signal } from "../../src/lib/signal";
 
 interface FakeWorker extends EmbeddedWorker {
   emit(type: "error" | "message" | "messageerror", event: unknown): void;
@@ -57,25 +58,23 @@ describe("worker runner death surfacing", () => {
     runner.terminate();
   });
 
-  test("a settled frame refreshes every field handle once, refusals first", () => {
+  test("a settled frame refreshes every field handle once, refusals first", async () => {
     const worker = fakeWorker();
     const runner = new WorkerRunner(worker);
     const order: string[] = [];
-    const fieldListeners = (
-      runner as unknown as {
-        fieldSettlementListeners: Set<(rejected: boolean) => void>;
-      }
-    ).fieldSettlementListeners;
-    fieldListeners.add((rejected) => {
+    const { settlements } = runner as unknown as { settlements: Signal<boolean> };
+    settlements.subscribe((rejected) => {
       order.push(rejected ? "field-rejected" : "field-applied");
     });
-    fieldListeners.add(() => {
+    settlements.subscribe(() => {
       throw new Error("field listener failed");
     });
-    fieldListeners.add(() => order.push("field-after-error"));
+    settlements.subscribe(() => order.push("field-after-error"));
 
-    worker.emit("message", { data: { op: WorkerEvent.Settled, rejected: false } });
-    worker.emit("message", { data: { op: WorkerEvent.Settled, rejected: true } });
+    const errors = await reported(() => {
+      worker.emit("message", { data: { op: WorkerEvent.Settled, rejected: false } });
+      worker.emit("message", { data: { op: WorkerEvent.Settled, rejected: true } });
+    });
 
     expect(order).toEqual([
       "field-applied",
@@ -83,6 +82,7 @@ describe("worker runner death surfacing", () => {
       "field-rejected",
       "field-after-error",
     ]);
+    expect(errors).toHaveLength(2);
   });
 
   test("publishes forwarded spans into the page trace and tells the worker when anyone listens", async () => {

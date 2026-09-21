@@ -11,10 +11,10 @@ import type { RemoteTick, ResultEntry, StoredDoc } from "../../src/storage/types
 import { docField } from "../../src/schema/document";
 import { defineFunctions } from "../testkit/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
-import { createReader, tables } from "../../src/runtime/database";
-import type { ReadAuthority } from "../../src/runtime/cache";
+import { Reader, tables } from "../../src/runtime/database";
+import { ReadAuthority } from "../../src/runtime/cache";
 import type { ReadTracker } from "../../src/runtime/query";
-import { createRunner, type Runner } from "../../src/runtime/runner";
+import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { runtimeStoreSchema } from "../../src/schema/define";
 import { branded, hostedId, localIdForKey } from "../testkit/id";
 import { at, fields, pluck, text } from "../testkit/value";
@@ -308,12 +308,12 @@ async function firstResultKey(store: CacheStore): Promise<string> {
 }
 
 async function cacheStats(r: Runner) {
-  const runtime = fields(at(await r.devtools({ kind: "snapshot" }), "runtime"));
+  const runtime = fields(at(await r.devtools.snapshot(), "runtime"));
   return { cacheServes: runtime.cacheServes, foreignEvaluations: runtime.foreignEvaluations };
 }
 
 function runner(store: CacheStore, spans?: Span[]): Runner {
-  const r = createRunner({ cache: functions }, store, runtimeSchema, { remote: true });
+  const r = new LocalRunner({ cache: functions }, store, runtimeSchema, { remote: true });
   if (spans) r.trace.subscribe((span) => spans.push(span));
   return r;
 }
@@ -1207,15 +1207,7 @@ describe("retained-result cache read path", () => {
     const schema = tables(runtimeSchema);
     const probe = (): { authority: ReadAuthority; points: string[]; tracker: ReadTracker } => {
       const points: string[] = [];
-      const authority: ReadAuthority = {
-        foreign: false,
-        misses: new Set<string>(),
-        readPoint(present) {
-          if (!present) authority.foreign = true;
-        },
-        readRange() {},
-        readCount() {},
-      };
+      const authority = new ReadAuthority();
       return {
         authority,
         points,
@@ -1227,7 +1219,7 @@ describe("retained-result cache read path", () => {
     const id = localId("messages", "m");
     mapped.seedDoc({ _id: id, _creationTime: 1, channel: "live", title: "hit" }, "hostedM");
     const hit = probe();
-    const doc = await createReader<DataModel>(mapped, schema, hit.tracker).get(
+    const doc = await new Reader<DataModel>(mapped, schema, hit.tracker).get(
       "messages",
       branded("messages", "hostedM"),
     );
@@ -1246,16 +1238,17 @@ describe("retained-result cache read path", () => {
       updatedTime: 1,
     });
     const pending = probe();
-    const notMaterialized = await createReader<DataModel>(mapped, schema, pending.tracker).get(
+    const notMaterialized = await new Reader<DataModel>(mapped, schema, pending.tracker).get(
       "messages",
       branded("messages", "hostedPending"),
     );
     expect(notMaterialized).toBeNull();
-    expect(pending.authority.foreign).toBe(true);
+    expect(pending.authority.foreign).toBe(false);
+    expect([...pending.authority.misses]).toEqual([pendingId]);
     expect(pending.points).toEqual([pendingId]);
 
     const miss = probe();
-    const absent = await createReader<DataModel>(mapped, schema, miss.tracker).get(
+    const absent = await new Reader<DataModel>(mapped, schema, miss.tracker).get(
       "messages",
       branded("messages", "hostedUnknown"),
     );

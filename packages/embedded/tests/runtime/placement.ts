@@ -4,9 +4,9 @@ import { describe, expect, expectTypeOf, test } from "vitest";
 
 import type { LocalBuilders } from "../../src/local/types";
 import { defineLocal, localFunction } from "../../src/local/internal";
-import { createWriter, tables } from "../../src/runtime/database";
+import { tables, Writer } from "../../src/runtime/database";
 import { defineFunctions } from "../testkit/functions";
-import { createRunner, type LocalModuleMap, type Runner } from "../../src/runtime/runner";
+import { LocalRunner, type LocalModuleMap, type Runner } from "../../src/runtime/runner";
 import {
   defineEmbeddedSchema,
   localTable,
@@ -45,7 +45,7 @@ const schema: StoreSchema = {
 
 test("device writer merges and stages local fields without touching the wire row", async () => {
   const store = fakeStore();
-  const writer = createWriter(store, tables(schema), undefined, "device");
+  const writer = new Writer(store, tables(schema), undefined, "device");
   const id = "documents|00000000000040008000000000000001";
 
   await expect(writer.db.get("documents", branded("documents", id))).resolves.toMatchObject({
@@ -86,7 +86,7 @@ test("setup patches a local field the source manifest recorded without a validat
     ...schema,
     tables: schema.tables.filter((table) => table.name !== "documents"),
   });
-  const writer = createWriter(fakeStore(), tables(workspace), undefined, "device");
+  const writer = new Writer(fakeStore(), tables(workspace), undefined, "device");
   const id = "documents|00000000000040008000000000000001";
 
   await writer.db.patch("documents", branded("documents", id), { expanded: false });
@@ -100,7 +100,7 @@ test("setup patches a local field the source manifest recorded without a validat
 });
 
 test("device writer uses ordinary document batches for local tables", async () => {
-  const writer = createWriter(fakeStore(), tables(schema), undefined, "device");
+  const writer = new Writer(fakeStore(), tables(schema), undefined, "device");
   const id = await writer.db.insert("preferences", { compact: true });
   const batch = writer.batch();
   expect(batch.docWrites).toHaveLength(1);
@@ -110,7 +110,7 @@ test("device writer uses ordinary document batches for local tables", async () =
 });
 
 test("replicated writer rejects device fields before staging a base row", async () => {
-  const writer = createWriter(fakeStore(), tables(schema));
+  const writer = new Writer(fakeStore(), tables(schema));
 
   await expect(
     Promise.resolve().then(() =>
@@ -121,7 +121,7 @@ test("replicated writer rejects device fields before staging a base row", async 
 });
 
 test("routes a remote function from the trusted manifest without loading a device module", async () => {
-  const runner = createRunner({}, fakeStore(), schema, {
+  const runner = new LocalRunner({}, fakeStore(), schema, {
     manifest: {
       remote: {
         read: { kind: "query", placement: "remote", visibility: "public" },
@@ -141,9 +141,9 @@ test("routes a remote function from the trusted manifest without loading a devic
 });
 
 test("the devtools snapshot reads id mappings only for replicated tables", async () => {
-  const runner = createRunner({ docs }, await deviceStore(), deviceStoreSchema);
+  const runner = new LocalRunner({ docs }, await deviceStore(), deviceStoreSchema);
 
-  expect(at(await runner.devtools({ kind: "snapshot" }), "storage", "idMappings")).toEqual([]);
+  expect(at(await runner.devtools.snapshot(), "storage", "idMappings")).toEqual([]);
 });
 
 describe("device-only function modules", () => {
@@ -191,7 +191,7 @@ describe("device-only function modules", () => {
       await barrier;
       return draftsModule();
     };
-    const runner = createRunner({}, fakeStore(), deviceStoreSchema, {
+    const runner = new LocalRunner({}, fakeStore(), deviceStoreSchema, {
       localModules: {
         "local/sync/drafts": load("local/sync/drafts"),
         "local/sync/notes": load("local/sync/notes"),
@@ -207,7 +207,7 @@ describe("device-only function modules", () => {
   });
 
   test("rejects a module whose top level throws", async () => {
-    const runner = createRunner({}, await deviceStore(), deviceStoreSchema, {
+    const runner = new LocalRunner({}, await deviceStore(), deviceStoreSchema, {
       localModules: {
         "local/sync/drafts": () => Promise.reject(new Error("drafts module failed to load")),
       },
@@ -240,7 +240,7 @@ describe("device-only function modules", () => {
           validator: v.object({ title: v.string() }),
         }),
     });
-    const runner = createRunner({}, fakeStore(), schema, {
+    const runner = new LocalRunner({}, fakeStore(), schema, {
       localModules: { "local/setup": () => Promise.resolve({ setup }) },
       mode: "setup",
     });
@@ -260,7 +260,7 @@ describe("device-only function modules", () => {
           validator: v.object({}),
         }),
     });
-    const runner = createRunner({}, fakeStore(), schema, {
+    const runner = new LocalRunner({}, fakeStore(), schema, {
       localModules: { "local/action": () => Promise.resolve({ action }) },
     });
 
@@ -363,7 +363,7 @@ describe("device-only function modules", () => {
           scope: { write: async () => undefined },
         },
       };
-      const runner = createRunner({}, store, deviceStoreSchema, {
+      const runner = new LocalRunner({}, store, deviceStoreSchema, {
         localModules: { "local/identity": () => Promise.resolve(module) },
       });
       await runner.local.ready;
@@ -384,8 +384,8 @@ describe("device-only function modules", () => {
   });
 
   test("separates an unconfigured local directory from an unregistered name", async () => {
-    const unconfigured = createRunner({}, await deviceStore(), deviceStoreSchema);
-    const empty = createRunner({}, await deviceStore(), deviceStoreSchema, { localModules: {} });
+    const unconfigured = new LocalRunner({}, await deviceStore(), deviceStoreSchema);
+    const empty = new LocalRunner({}, await deviceStore(), deviceStoreSchema, { localModules: {} });
 
     for (const runner of [unconfigured, empty]) {
       await expect(runner.route("local/sync/drafts:readCompact", {}, "query")).rejects.toThrow(
@@ -521,7 +521,9 @@ async function deviceStore(): Promise<RuntimeStorageWriter> {
 }
 
 async function localRunner(localModules: LocalModuleMap): Promise<Runner> {
-  const runner = createRunner({ docs }, await deviceStore(), deviceStoreSchema, { localModules });
+  const runner = new LocalRunner({ docs }, await deviceStore(), deviceStoreSchema, {
+    localModules,
+  });
   await runner.local.ready;
   return runner;
 }

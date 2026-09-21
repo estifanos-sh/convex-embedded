@@ -5,7 +5,7 @@ import { hashValue } from "../lib/hash";
 import { canonicalResult } from "../contract/result";
 import { validatorIdReferences, validatorIdValues, type ValidatorIdReference } from "../schema/id";
 import type { RuntimeStorageWriter, TableDef, WriteBatch } from "../storage/types";
-import type { BaseVersion, ReadBound, ReadTracker } from "./query";
+import type { BaseVersion, ReadBound, ReadRange, ReadTracker } from "./query";
 import type { RunnableFunction } from "./registry";
 
 export type ReadWitness =
@@ -154,28 +154,37 @@ export function afterImages(
   return Array.from(candidates.values());
 }
 
-export function createReadSetCollector(): { tracker: ReadTracker; readSet(): BaseVersion[] } {
-  const points = new Map<string, Extract<BaseVersion, { id: string }>>();
-  const ranges: Extract<BaseVersion, { members: string[] }>[] = [];
-  return {
-    tracker: {
-      table: () => {},
-      point: (base) => {
-        const key = `${base.table}\u0000${base.id}`;
-        const prior = points.get(key);
-        if (prior === undefined || base.version > prior.version) {
-          points.set(key, base);
-          return;
-        }
-        if (base.version !== prior.version) return;
-        for (const witness of base.merge) {
-          if (!prior.merge.some(({ field }) => field === witness.field)) prior.merge.push(witness);
-        }
-      },
-      range: (range, members, memberHashes, membersHash, version) => {
-        ranges.push({ ...range, members, memberHashes, membersHash, version });
-      },
-    },
-    readSet: () => [...points.values(), ...ranges],
-  };
+/** The read set a pushed mutation witnessed: one base per point read, every range read. */
+export class ReadSet implements ReadTracker {
+  private readonly points = new Map<string, Extract<BaseVersion, { id: string }>>();
+  private readonly ranges: Extract<BaseVersion, { members: string[] }>[] = [];
+
+  table(): void {}
+
+  point(base: Extract<BaseVersion, { id: string }>): void {
+    const key = `${base.table}\u0000${base.id}`;
+    const prior = this.points.get(key);
+    if (prior === undefined || base.version > prior.version) {
+      this.points.set(key, base);
+      return;
+    }
+    if (base.version !== prior.version) return;
+    for (const witness of base.merge) {
+      if (!prior.merge.some(({ field }) => field === witness.field)) prior.merge.push(witness);
+    }
+  }
+
+  range(
+    range: ReadRange,
+    members: string[],
+    memberHashes: string[],
+    membersHash: string,
+    version: number,
+  ): void {
+    this.ranges.push({ ...range, members, memberHashes, membersHash, version });
+  }
+
+  bases(): BaseVersion[] {
+    return [...this.points.values(), ...this.ranges];
+  }
 }

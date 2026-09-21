@@ -1,11 +1,11 @@
 import type { ConvexModules, EmbeddedReplicationConnectionState } from "../runtime/client";
 import { connectionError, failed, type ConnectionFrame } from "../runtime/connection";
-import { describe, startRemoteLoop } from "../runtime/replicate";
+import { describe, Replication } from "../runtime/replicate";
 import { localCommit } from "./listener";
-import { createTrace, type Attributes, type Span, type Trace } from "../runtime/trace";
+import { Trace, type Attributes, type Span } from "../runtime/trace";
 import { openCandidate } from "../storage/candidate";
 import { errorMessage, remoteDeploymentMismatch } from "../lib/error";
-import { createRunner, type Runner } from "../runtime/runner";
+import { LocalRunner, type Runner } from "../runtime/runner";
 import { validateLocalSetup } from "../local/internal";
 import {
   consumeRemoteTick,
@@ -142,7 +142,7 @@ const STARTING: ConnectionFrame = { local: { status: "starting" } };
 
 /** The worker's trace: spans go to the page behind `page()` while it listens. */
 export function workerTrace(page: () => WorkerPage | undefined): Trace {
-  return createTrace("worker", {
+  return new Trace("worker", {
     upstream: (span) => {
       const current = page();
       if (current?.observed()) current.span(span);
@@ -770,7 +770,7 @@ export class WorkerRemote {
       if (this.wake === wake) this.wake = undefined;
       this.tick = undefined;
     };
-    const control = startRemoteLoop(
+    const control = new Replication(
       remote,
       host.runner,
       async () => undefined,
@@ -805,7 +805,7 @@ export class WorkerRemote {
       control.wake(immediate);
     };
     this.wake = wake;
-    this.tick = control.tick;
+    this.tick = (tick) => control.tick(tick);
     const localStop = host.trace.subscribe((span) => {
       if (!localCommit(span)) return;
       this.pending = undefined;
@@ -1137,7 +1137,7 @@ export async function initRuntime(options: {
     }
     const candidate = await openCandidate<Runner>(store, {
       createRunner: ({ schema: runnerSchema, mode, remote }) =>
-        createRunner(options.modules, opened.store, runnerSchema, {
+        new LocalRunner(options.modules, opened.store, runnerSchema, {
           ...runnerOptions,
           mode,
           remote,

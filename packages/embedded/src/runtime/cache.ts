@@ -210,32 +210,24 @@ export function splicePointer(root: unknown, pointer: string, value: unknown): u
   return root;
 }
 
-export interface ReadAuthority {
-  foreign: boolean;
-  readonly misses: ReadonlySet<string>;
-  readPoint(present: boolean, id?: string): void;
-  readRange(indexed: boolean): void;
-  readCount(): void;
-}
+/** Which of one evaluation's reads a hosted result could answer better than the local store. */
+export class ReadAuthority {
+  foreign = false;
+  readonly misses = new Set<string>();
 
-export function createReadAuthority(): ReadAuthority {
-  const misses = new Set<string>();
-  const authority: ReadAuthority = {
-    foreign: false,
-    misses,
-    readPoint(present, id) {
-      if (present) return;
-      if (id === undefined) authority.foreign = true;
-      else misses.add(id);
-    },
-    readRange(indexed) {
-      if (!indexed) authority.foreign = true;
-    },
-    readCount() {
-      authority.foreign = true;
-    },
-  };
-  return authority;
+  readPoint(present: boolean, id?: string): void {
+    if (present) return;
+    if (id === undefined) this.foreign = true;
+    else this.misses.add(id);
+  }
+
+  readRange(indexed: boolean): void {
+    if (!indexed) this.foreign = true;
+  }
+
+  readCount(): void {
+    this.foreign = true;
+  }
 }
 
 export interface Disclosure {

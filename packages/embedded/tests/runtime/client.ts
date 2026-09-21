@@ -11,8 +11,8 @@ import { describe, expect, test, vi } from "vitest";
 import { EmbeddedClient } from "../../src/runtime/client";
 import { createEmbeddedDevtoolsSource } from "../../src/devtools/core/source";
 import { ConvexEmbeddedClient } from "../../src/node/client";
-import type { LedgerReader } from "../../src/runtime/ledger";
-import { createTrace, type Span } from "../../src/runtime/trace";
+import type { Ledger } from "../../src/runtime/ledger";
+import { Trace, type Span } from "../../src/runtime/trace";
 import { REMOTE_REPLICATE_ERROR_DELAY_MS } from "../../src/runtime/replicate";
 import { createConvexEmbeddedUploadFetch, createUploadUrl } from "../../src/runtime/upload";
 import type { Runner } from "../../src/runtime/runner";
@@ -215,7 +215,7 @@ export const writeCurrentPreference = device.internalMutation({
     return null;
   },
 });
-let completedSetupLedger: LedgerReader | undefined;
+let completedSetupLedger: Ledger | undefined;
 export const migrateDroppedPreferences = device.internalAction({
   args: {},
   returns: v.null(),
@@ -1307,19 +1307,26 @@ function prebuiltRunner(localConfigured: boolean): Runner {
     route: async () => ({ execution: "local", placement: "local" }),
     query: async () => undefined,
     mutation: async () => undefined,
-    trace: createTrace("test"),
+    trace: new Trace("test"),
     changes: { subscribe: () => () => undefined },
     action: async () => undefined,
     upload: async () => ({ storageId: "unused" }),
-    devtools: async () => ({
-      merge: [],
-      data: [],
-      functions: [],
-      runtime: { role: "client", tableCount: 0 },
-      scheduler: { jobs: [] },
-      schema: [],
-      storage: { dirtyHeads: [], files: [], idMappings: [], projections: [], uploads: [] },
-    }),
+    devtools: {
+      snapshot: async () => ({
+        merge: [],
+        data: [],
+        functions: [],
+        runtime: { role: "client", tableCount: 0 },
+        scheduler: { jobs: [] },
+        schema: [],
+        storage: { dirtyHeads: [], files: [], idMappings: [], projections: [], uploads: [] },
+      }),
+      counts: async () => ({}),
+      rows: async (table) => ({ cursor: null, isDone: true, rows: [], table }),
+      patch: async () => undefined,
+      remove: async () => undefined,
+      clear: async () => undefined,
+    },
     invalidate: () => undefined,
     rerun: () => undefined,
     watch: () => () => undefined,

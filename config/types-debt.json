@@ -32,9 +32,6 @@
   "packages/embedded/src/component/mutation.ts": {
     "as": 1
   },
-  "packages/embedded/src/devtools/core/source.ts": {
-    "as": 2
-  },
   "packages/embedded/src/expo/codec.ts": {
     "as": 1
   },

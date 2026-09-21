@@ -1,9 +1,8 @@
-import { record } from "../../lib/record";
 import { errorMessage, reportListenerError } from "../../lib/error";
 import { deferred, type Deferred } from "../../lib/promise";
 import { getWallTime } from "../../lib/time";
 import type { EmbeddedClient, EmbeddedConnectionState } from "../../runtime/client";
-import { readDevtoolsBridge, type DevtoolsBridge } from "../../runtime/bridge";
+import type { ClientDevtools } from "../../runtime/bridge";
 import type { RunnerDevtoolsRows, RunnerDevtoolsSnapshot } from "../../runtime/runner";
 import type { Span, SpanListener } from "../../runtime/trace";
 import type {
@@ -30,8 +29,16 @@ export interface DevtoolsClient {
 }
 
 export type DevtoolsRuntime = Pick<
-  DevtoolsBridge,
-  "canResetLocalStore" | "resetLocalStore" | "runFunction" | "runtime"
+  ClientDevtools,
+  | "resettable"
+  | "resetLocalStore"
+  | "run"
+  | "snapshot"
+  | "counts"
+  | "rows"
+  | "patch"
+  | "remove"
+  | "clear"
 >;
 
 const RETAINED_SPANS = 500;
@@ -45,7 +52,7 @@ const SCHEDULER_TABLE = "_scheduled_jobs";
  * @returns A source that must be disposed when it is no longer rendered.
  */
 export function createEmbeddedDevtoolsSource(client: EmbeddedClient): EmbeddedDevtoolsSource {
-  return new DevtoolsSource(client, readDevtoolsBridge(client));
+  return new DevtoolsSource(client, client.devtools);
 }
 
 export class DevtoolsSource implements EmbeddedDevtoolsSource {
@@ -124,33 +131,26 @@ export class DevtoolsSource implements EmbeddedDevtoolsSource {
     table: string,
     options: { cursor?: string | null; limit?: number } = {},
   ): Promise<RunnerDevtoolsRows> {
-    const rows = await this.bridge.runtime({
-      cursor: options.cursor ?? null,
-      kind: "listRows",
-      limit: options.limit,
-      table,
-    });
-    // The bridge answers across the worker boundary as `unknown`; the runner built this shape.
-    return rows as RunnerDevtoolsRows;
+    return this.bridge.rows(table, options.cursor ?? null, options.limit);
   }
 
   async runFunction(input: EmbeddedDevtoolsRunFunctionInput): Promise<unknown> {
     const fn = await this.readFunction(input.path);
-    return this.bridge.runFunction({ ...input, kind: fn.kind });
+    return this.bridge.run({ ...input, kind: fn.kind });
   }
 
   async patchDocument(table: string, id: string, fields: Record<string, unknown>): Promise<void> {
-    await this.bridge.runtime({ fields, id, kind: "patchDocument", table });
+    await this.bridge.patch(table, id, fields);
     this.scheduleDataRefresh([table]);
   }
 
   async deleteDocument(table: string, id: string): Promise<void> {
-    await this.bridge.runtime({ id, kind: "deleteDocument", table });
+    await this.bridge.remove(table, id);
     this.scheduleDataRefresh([table]);
   }
 
   async clearLocalData(): Promise<void> {
-    await this.bridge.runtime({ kind: "clearData" });
+    await this.bridge.clear();
     this.runtimeGeneration += 1;
     this.pendingDataTables.clear();
     if (this.dataRefreshTimer) clearTimeout(this.dataRefreshTimer);
@@ -199,7 +199,7 @@ export class DevtoolsSource implements EmbeddedDevtoolsSource {
     return (
       this.runtimeStatus === "error" &&
       runtimeFailureRecovery(this.runtimeError).reset &&
-      this.bridge.canResetLocalStore()
+      this.bridge.resettable
     );
   }
 
@@ -254,11 +254,10 @@ export class DevtoolsSource implements EmbeddedDevtoolsSource {
     this.rebuild();
     this.emitAll();
     const refresh = this.bridge
-      .runtime({ kind: "snapshot" })
+      .snapshot()
       .then((snapshot) => {
         if (generation !== this.runtimeGeneration) return;
-        // As above: the runner built the snapshot the bridge relays.
-        this.runtime = snapshot as RunnerDevtoolsSnapshot;
+        this.runtime = snapshot;
         this.merge = mergeView(this.runtime.merge);
         this.runtimeError = null;
         this.runtimeStatus = "ready";
@@ -329,10 +328,9 @@ export class DevtoolsSource implements EmbeddedDevtoolsSource {
     this.pendingDataTables.clear();
     if (!tables.length) return;
     const refresh = this.bridge
-      .runtime({ kind: "tableCounts", tables })
-      .then((result) => {
+      .counts(tables)
+      .then((counts) => {
         if (this.disposed || generation !== this.runtimeGeneration) return;
-        const counts = record(result) ?? {};
         if (this.runtime) {
           this.runtime = {
             ...this.runtime,

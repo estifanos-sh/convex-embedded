@@ -5,7 +5,7 @@ import { expect, test, vi } from "vitest";
 
 import { bindField, type FieldStatus } from "../../src/merge/binding";
 import { openDocument, openNativeFieldBackend } from "../../src/runtime/field";
-import { Change } from "../../src/runtime/change";
+import { Change, type Commit } from "../../src/runtime/change";
 import { adapter, native, surface } from "../testkit/native";
 import { at, bytes, first, forged } from "../testkit/value";
 
@@ -245,7 +245,7 @@ test("native field settlement refreshes content on rejection", async () => {
 test("native field committed change does not emit after close begins", async () => {
   let resolveManifest!: (value: { epoch: bigint; version: bigint }) => void;
   let manifestReads = 0;
-  let emitEvent!: (change: Change) => void;
+  let emitEvent!: (commit: Commit) => void;
   const backend = await openNativeFieldBackend(
     surface({
       mergeFieldHasPending: vi.fn(async () => false),
@@ -267,7 +267,7 @@ test("native field committed change does not emit after close begins", async () 
   );
   const events: string[] = [];
   backend.subscribe((event) => events.push(event.type));
-  emitEvent(Change.wholesale(["documents"]));
+  emitEvent({ change: Change.wholesale(["documents"]), source: "local" });
   await vi.waitFor(() => expect(manifestReads).toBe(2));
   const eventsBeforeClose = events.length;
   const closing = backend.close();
@@ -791,7 +791,7 @@ test("storage exposes native primitives only when both are available", async () 
 
 test("native field publication drives the local status, flush, and change boundary", async () => {
   let finishApply: (() => void) | undefined;
-  let committed: ((change: Change) => void) | undefined;
+  let committed: ((commit: Commit) => void) | undefined;
   let materialized = '"1"';
   let version = 1n;
   const apply = vi.fn(
@@ -846,7 +846,7 @@ test("native field publication drives the local status, flush, and change bounda
   expect(flushed).toBe(false);
   materialized = '"2"';
   version = 2n;
-  committed?.(rowChange("documents:1"));
+  committed?.({ change: rowChange("documents:1"), source: "local" });
   expect(events).not.toContainEqual({ type: "change" });
   finishApply?.();
   await expect(published).resolves.toEqual({
@@ -893,7 +893,7 @@ test("native field fallback change callbacks begin after local publication settl
 });
 
 test("native fields publish committed remote imports and restores for their table", async () => {
-  let committed: ((change: Change) => void) | undefined;
+  let committed: ((commit: Commit) => void) | undefined;
   let materialized = '"0"';
   let epoch = 4n;
   let version = 1n;
@@ -922,7 +922,7 @@ test("native fields publish committed remote imports and restores for their tabl
 
   materialized = '"1"';
   version = 2n;
-  committed?.(Change.wholesale(["documents"]));
+  committed?.({ change: Change.wholesale(["documents"]), source: "local" });
   await vi.waitFor(() =>
     expect(observed).toEqual([[1n, { lifecycle: "ready", draft: false, error: null }]]),
   );
@@ -930,7 +930,7 @@ test("native fields publish committed remote imports and restores for their tabl
   materialized = '"2"';
   epoch = 5n;
   version = 1n;
-  committed?.(Change.wholesale(["documents"]));
+  committed?.({ change: Change.wholesale(["documents"]), source: "local" });
   await vi.waitFor(() =>
     expect(observed).toEqual([
       [1n, { lifecycle: "ready", draft: false, error: null }],
@@ -938,8 +938,8 @@ test("native fields publish committed remote imports and restores for their tabl
     ]),
   );
 
-  committed?.(rowChange("documents:other"));
-  committed?.(rowChange("documents:1"));
+  committed?.({ change: rowChange("documents:other"), source: "local" });
+  committed?.({ change: rowChange("documents:1"), source: "local" });
   await Promise.resolve();
   expect(observed).toEqual([
     [1n, { lifecycle: "ready", draft: false, error: null }],
@@ -979,7 +979,7 @@ test("native position capture sends canonical exact unsigned indexes", async () 
 });
 
 test("a restore reaches the handle as a committed change and reads continue", async () => {
-  let committed: ((change: Change) => void) | undefined;
+  let committed: ((commit: Commit) => void) | undefined;
   let epoch = 4n;
   const native = {
     mergeManifestRead: vi.fn(async () => ({ epoch, version: 1n })),
@@ -1006,14 +1006,14 @@ test("a restore reaches the handle as a committed change and reads continue", as
   await expect(field.root.list(pageArgs)).resolves.toMatchObject({ page: [] });
 
   epoch = 5n;
-  committed?.(Change.wholesale(["documents"]));
+  committed?.({ change: Change.wholesale(["documents"]), source: "local" });
   await vi.waitFor(() => expect(changes).toEqual([0]));
   await expect(field.root.list(pageArgs)).resolves.toMatchObject({ page: [] });
   expect(native.mergeManifestRead).toHaveBeenCalledTimes(2);
 });
 
 test("native field subscriptions stop idempotently and close detaches committed changes", async () => {
-  let committed: ((change: Change) => void) | undefined;
+  let committed: ((commit: Commit) => void) | undefined;
   const backend = await openNativeFieldBackend(
     surface({
       mergeManifestRead: vi.fn(async () => ({ epoch: 4n })),
@@ -1032,7 +1032,7 @@ test("native field subscriptions stop idempotently and close detaches committed 
   const stop = backend.subscribe((event) => calls.push(event));
   stop();
   stop();
-  committed?.(Change.wholesale(["documents"]));
+  committed?.({ change: Change.wholesale(["documents"]), source: "local" });
   await Promise.resolve();
   expect(calls).toEqual([]);
 
@@ -1045,7 +1045,7 @@ test("native field subscriptions stop idempotently and close detaches committed 
       value: { lifecycle: "closed", draft: false, error: null },
     },
   ]);
-  committed?.(Change.wholesale(["documents"]));
+  committed?.({ change: Change.wholesale(["documents"]), source: "local" });
   await Promise.resolve();
   expect(calls).toEqual([]);
   expect(afterClose).toEqual([
@@ -1057,7 +1057,7 @@ test("native field subscriptions stop idempotently and close detaches committed 
 });
 
 test("native field serializes manifest refreshes across consecutive remote transitions", async () => {
-  let committed: ((change: Change) => void) | undefined;
+  let committed: ((commit: Commit) => void) | undefined;
   let resolveFirst: ((value: { epoch: bigint; version: bigint }) => void) | undefined;
   const first = new Promise<{ epoch: bigint; version: bigint }>((resolve) => {
     resolveFirst = resolve;
@@ -1080,7 +1080,8 @@ test("native field serializes manifest refreshes across consecutive remote trans
   backend.subscribe((event) => {
     if (event.type === "change") changes.push(event);
   });
-  const transition = () => committed?.(Change.wholesale(["documents"]));
+  const transition = () =>
+    committed?.({ change: Change.wholesale(["documents"]), source: "local" });
   transition();
   transition();
   expect(manifests).toHaveBeenCalledTimes(2);

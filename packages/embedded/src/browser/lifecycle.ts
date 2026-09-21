@@ -1,19 +1,20 @@
 import type { UserIdentity } from "convex/server";
 
 import { EmbeddedClosedError, EmbeddedError } from "../lib/error";
-import { callSafely } from "../runtime/call";
-import type { ConnectionListener } from "../runtime/connection";
+import { Signal } from "../lib/signal";
+import type { ConnectionFrame } from "../runtime/connection";
 import type { FunctionReference } from "../runtime/functions";
 import type {
   Runner,
-  RunnerDevtoolsRequest,
+  RunnerDevtools,
   RunnerRoute,
   RunMutationOptions,
   RunOptions,
   StopOnUpdate,
 } from "../runtime/runner";
 import type { RemoteIdentity } from "../storage/types";
-import { changes, relay, subscribe } from "./listener";
+import { Trace } from "../runtime/trace";
+import { changes } from "./listener";
 import type { WorkerRunner } from "./proxy";
 
 export interface BrowserRunnerHandle {
@@ -39,7 +40,6 @@ export class BrowserLifecycleRunner implements Runner {
   private traceStop: StopOnUpdate | undefined;
   private generation = 0;
   private observed = false;
-  private readonly connectionListeners = new Set<ConnectionListener>();
   private networkOnline: boolean | undefined;
   private temporaryStorage = false;
   private suspended = false;
@@ -132,22 +132,26 @@ export class BrowserLifecycleRunner implements Runner {
     return await this.current().upload(url, blob);
   }
 
-  async devtools(request: RunnerDevtoolsRequest): Promise<unknown> {
-    return await this.current().devtools(request);
-  }
+  readonly devtools: RunnerDevtools = {
+    snapshot: () => this.current().devtools.snapshot(),
+    counts: (tables) => this.current().devtools.counts(tables),
+    rows: (table, cursor, limit) => this.current().devtools.rows(table, cursor, limit),
+    patch: (table, id, fields) => this.current().devtools.patch(table, id, fields),
+    remove: (table, id) => this.current().devtools.remove(table, id),
+    clear: () => this.current().devtools.clear(),
+  };
 
   /** One trace across worker generations; the active worker's spans are relayed while listened. */
-  readonly trace = relay("page", (observed) => {
-    this.observed = observed;
-    this.bindTrace();
+  readonly trace = new Trace("page", {
+    observe: (observed) => {
+      this.observed = observed;
+      this.bindTrace();
+    },
   });
 
   readonly changes = changes(this.trace);
 
-  readonly connection = {
-    subscribe: (listener: ConnectionListener): StopOnUpdate =>
-      subscribe(this.connectionListeners, listener),
-  };
+  readonly connection = new Signal<ConnectionFrame>({});
 
   invalidate(_changedTables: string[], _source: "local" | "remote"): void {
     this.active?.runner.invalidate();
@@ -270,9 +274,7 @@ export class BrowserLifecycleRunner implements Runner {
       if (frame.local?.status === "ready" && frame.local.persistence === "temporary") {
         this.temporaryStorage = true;
       }
-      for (const listener of Array.from(this.connectionListeners)) {
-        callSafely(() => listener(frame));
-      }
+      this.connection.write(frame);
     });
     this.bindTrace();
   }

@@ -44,7 +44,7 @@ import { recordCrossings, type CrossingRecorder } from "./crossing";
 import { encode } from "../../../src/runtime/codec";
 import { defineFunctions } from "../../testkit/functions";
 import { getTimerTime } from "../../../src/lib/time";
-import { createRunner, type Runner } from "../../../src/runtime/runner";
+import { LocalRunner, type Runner } from "../../../src/runtime/runner";
 import {
   defineEmbeddedSchema,
   replicatedTable,
@@ -334,7 +334,7 @@ async function seedHarness(
 ): Promise<RuntimeBenchHarness> {
   const channel = options.channel ?? "general";
   const seedRows = options.seedRows ?? 1_000;
-  const runner = createRunner({ messages: benchModules }, store, runtimeBenchStoreSchema);
+  const runner = new LocalRunner({ messages: benchModules }, store, runtimeBenchStoreSchema);
   const ids = await seedRuntimeStore(store, channel, seedRows);
   const cacheStore = store as RuntimeStorage & {
     clearReadCacheForBench?: () => void;

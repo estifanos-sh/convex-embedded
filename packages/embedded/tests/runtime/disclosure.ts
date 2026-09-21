@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { v } from "convex/values";
 
-import { createReader, tables } from "../../src/runtime/database";
+import { Reader, tables } from "../../src/runtime/database";
 import { runtimeStoreSchema, defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import type { StoredDoc } from "../../src/storage/types";
@@ -57,7 +57,7 @@ function reader(disclosure?: Readonly<Record<string, readonly string[]>>) {
     local: { fields: { read: async () => deviceFields[id] } },
     merge: { manifest: { read: async () => undefined } },
   };
-  return createReader(fakeReader(store), runtimeSchema, undefined, "device", disclosure);
+  return new Reader(fakeReader(store), runtimeSchema, undefined, "device", disclosure);
 }
 
 test("local get and collections enforce selected fields over cached hidden data", async () => {
@@ -96,7 +96,7 @@ function localReader(
     local: { fields: { read: async () => device[documentId] } },
     merge: { manifest: { read: async () => undefined } },
   };
-  return createReader(fakeReader(store), runtime, undefined, view, disclosure);
+  return new Reader(fakeReader(store), runtime, undefined, view, disclosure);
 }
 
 test("a withheld merge field stays unreadable in a row the store froze", async () => {

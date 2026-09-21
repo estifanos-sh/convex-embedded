@@ -4,7 +4,6 @@ import { ConvexError } from "convex/values";
 import { decodeError, encodeError } from "../runtime/codec";
 import { EmbeddedError, embeddedError, type EmbeddedErrorCode } from "../lib/error";
 import type { ConnectionFrame } from "../runtime/connection";
-import type { RunnerDevtoolsRequest } from "../runtime/runner";
 import type { Span } from "../runtime/trace";
 import type { NativeVisibilityGroup } from "../storage/types";
 
@@ -37,6 +36,15 @@ export interface RuntimeIdentity {
   storageId: string;
   storageBindingId: string;
 }
+
+/** One devtools call as the page sends it to the worker. */
+export type DevtoolsRequest =
+  | { kind: "snapshot" }
+  | { kind: "tableCounts"; tables: string[] }
+  | { cursor?: string | null; kind: "listRows"; limit?: number; table: string }
+  | { fields: Record<string, unknown>; id: string; kind: "patchDocument"; table: string }
+  | { id: string; kind: "deleteDocument"; table: string }
+  | { kind: "clearData" };
 
 export const WorkerCommand = {
   Init: 1,
@@ -263,7 +271,7 @@ export type WorkerRequest =
       runnerId: string;
       id: number;
       op: typeof WorkerCommand.Devtools;
-      request: RunnerDevtoolsRequest;
+      request: DevtoolsRequest;
     }
   | {
       args: Record<string, unknown>;

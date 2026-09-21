@@ -12,13 +12,6 @@ import { record, text } from "../lib/record";
  */
 export const EMBEDDED_UPLOAD_PATH = "/__convex_embedded/upload/";
 
-// Each client registers its upload here, so the fetch wrapper reaches it without the method
-// joining the public class surface.
-export const uploads = new WeakMap<
-  EmbeddedClient,
-  (url: string, blob: Blob) => Promise<{ storageId: string }>
->();
-
 /**
  * A fetch-compatible function that handles local Convex Embedded upload URLs.
  *
@@ -52,8 +45,6 @@ export function createConvexEmbeddedUploadFetch(
   client: EmbeddedClient,
   options: ConvexEmbeddedUploadFetchOptions = {},
 ): ConvexEmbeddedUploadFetch {
-  const upload = uploads.get(client);
-  if (upload === undefined) throw new Error("This client does not handle embedded uploads.");
   const nativeFetch = options.fetch ?? globalThis.fetch.bind(globalThis);
   return async (input, init) => {
     if (uploadPath(input) === undefined) return nativeFetch(input, init);
@@ -67,7 +58,7 @@ export function createConvexEmbeddedUploadFetch(
       const blob = new Blob([await request.arrayBuffer()], {
         type: contentType || undefined,
       });
-      return json(await upload(request.url, blob), 200);
+      return json(await client.upload(request.url, blob), 200);
     } catch (error) {
       return json({ error: errorMessage(error) }, 404);
     }

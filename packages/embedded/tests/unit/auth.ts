@@ -3,13 +3,14 @@ import { makeFunctionReference } from "convex/server";
 import { describe, expect, test } from "vitest";
 
 import { createEmbeddedAuthState } from "../../src/runtime/client";
+import { runner } from "../testkit/fake";
 import { prebuiltClient } from "../testkit/runtime";
 import {
   CURRENT_WIRE_CONTRACT_ID,
   EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY,
 } from "../../src/contract/wire";
 import type { Runner, RunOptions } from "../../src/runtime/runner";
-import { createTrace } from "../../src/runtime/trace";
+import { Trace } from "../../src/runtime/trace";
 
 const read = makeFunctionReference<"query", Record<string, never>, string>("auth:read");
 
@@ -129,7 +130,7 @@ function fakeRunner(options: {
   query?: (options: RunOptions) => unknown;
   write?: Runner["identity"]["write"];
 }): Runner {
-  return {
+  return runner({
     identity: {
       read: options.cachedRead ?? (async () => undefined),
       write: options.write ?? (async () => undefined),
@@ -140,17 +141,16 @@ function fakeRunner(options: {
     mutation: async () => undefined,
     action: async () => undefined,
     upload: async () => ({ storageId: "unused" }),
-    devtools: async () => undefined,
     invalidate: () => undefined,
     rerun: () => undefined,
     remote: {
       identity: { read: options.remoteRead ?? (async () => undefined) },
       scope: { write: async () => undefined },
     },
-    trace: createTrace("test"),
+    trace: new Trace("test"),
     changes: { subscribe: () => () => undefined },
     watch: () => () => undefined,
-  };
+  });
 }
 
 function identity(subject: string): UserIdentity {

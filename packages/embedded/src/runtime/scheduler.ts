@@ -23,11 +23,6 @@ export interface SchedulerService {
   ): Promise<string>;
 }
 
-export interface SchedulerPump {
-  wake(delayMs?: number): void;
-  stop(): void;
-}
-
 type SchedulerStore = Pick<RuntimeStorageWriter, "clock"> & {
   readonly schedule?: Pick<ScheduleSurface, "write" | "cancel">;
 };
@@ -36,33 +31,19 @@ export interface SchedulerHost {
   readonly store: SchedulerStore;
   readonly remoteEnabled: boolean;
   readonly trace: Trace;
+  now(): number;
 }
 
 export interface SchedulerOptions {
-  wake?: SchedulerPump["wake"];
+  wake?: (delayMs: number) => void;
   pending?: Array<() => Promise<void>>;
   scheduled?: string[];
   pendingRows?: ScheduledJob[];
 }
 
-type SchedulerTimer = ReturnType<typeof setTimeout>;
-
 const MAX_SCHEDULER_TIMER_MS = 2_147_483_647;
 const SCHEDULER_RETRY_MS = 1_000;
-
-const scheduleAnchors = new WeakMap<
-  Pick<RuntimeStorageWriter, "clock">,
-  { absolute: number; timer: number }
->();
-
-function scheduleTime(store: Pick<RuntimeStorageWriter, "clock">): number {
-  let anchor = scheduleAnchors.get(store);
-  if (anchor === undefined) {
-    anchor = { absolute: store.clock.read(), timer: getTimerTime() };
-    scheduleAnchors.set(store, anchor);
-  }
-  return Math.trunc(anchor.absolute + (getTimerTime() - anchor.timer));
-}
+const NO_SCHEDULER = "Convex embedded runtime storage backend does not support scheduler.";
 
 function scheduleArgs(args: Record<string, unknown>): Record<string, unknown> {
   const checked = checkObject(args);
@@ -70,27 +51,49 @@ function scheduleArgs(args: Record<string, unknown>): Record<string, unknown> {
   return checked;
 }
 
-export function createSchedulerService(
-  host: SchedulerHost,
-  calls: RuntimeCalls | undefined,
-  options: SchedulerOptions = {},
-): SchedulerService {
-  const { store, trace } = host;
-  const { pending, scheduled, pendingRows, wake = () => undefined } = options;
-  const insert = async (
+/**
+ * `ctx.scheduler`. Inside a mutation the writes wait in `options.pending` until the mutation
+ * commits; a local-only runtime instead rides the job rows in `options.pendingRows` on the commit.
+ */
+export class Scheduler implements SchedulerService {
+  constructor(
+    private readonly host: SchedulerHost,
+    private readonly calls: RuntimeCalls | undefined,
+    private readonly options: SchedulerOptions = {},
+  ) {}
+
+  runAfter(delayMs: number, ref: FunctionReference, args?: Record<string, unknown>) {
+    return this.insert(delayMs, ref, args, false);
+  }
+
+  runAt(timeMs: number | Date, ref: FunctionReference, args?: Record<string, unknown>) {
+    return this.insert(timeMs instanceof Date ? timeMs.getTime() : timeMs, ref, args, true);
+  }
+
+  async cancel(jobId: string): Promise<void> {
+    const schedule = this.host.store.schedule;
+    if (!schedule) throw new Error(NO_SCHEDULER);
+    const apply = async () => {
+      const job = await schedule.cancel(jobId, this.host.now());
+      if (job) jobSpan(this.host.trace);
+      this.options.wake?.(0);
+    };
+    if (this.options.pending) this.options.pending.push(apply);
+    else await apply();
+  }
+
+  private async insert(
     delayOrTime: number,
     ref: FunctionReference,
     args: Record<string, unknown> = {},
     absolute: boolean,
-  ) => {
-    const schedule = store.schedule;
-    if (!schedule) {
-      throw new Error("Convex embedded runtime storage backend does not support scheduler.");
-    }
-    if (!calls) {
-      throw new Error("Convex embedded scheduler cannot run from this context.");
-    }
-    const now = scheduleTime(store);
+  ): Promise<string> {
+    const { host, calls } = this;
+    const { pending, pendingRows, scheduled } = this.options;
+    const schedule = host.store.schedule;
+    if (!schedule) throw new Error(NO_SCHEDULER);
+    if (!calls) throw new Error("Convex embedded scheduler cannot run from this context.");
+    const now = host.now();
     const kind = await calls.kind(ref);
     if (kind === "action" && !host.remoteEnabled) {
       throw new EmbeddedUnsupportedError(
@@ -108,146 +111,119 @@ export function createSchedulerService(
       updatedTime: now,
     };
     scheduled?.push(job.jobId);
-    const apply = async () => {
-      await schedule.write(job);
-      jobSpan(trace);
-      wake(Math.max(0, job.dueTime - scheduleTime(store)));
+    const armed = async () => {
+      jobSpan(host.trace);
+      this.options.wake?.(Math.max(0, job.dueTime - host.now()));
     };
     if (pending && pendingRows) {
       pendingRows.push(job);
-      pending.push(async () => {
-        jobSpan(trace);
-        wake(Math.max(0, job.dueTime - scheduleTime(store)));
-      });
+      pending.push(armed);
     } else if (pending) {
-      pending.push(apply);
+      pending.push(async () => {
+        await schedule.write(job);
+        await armed();
+      });
     } else {
-      await apply();
+      await schedule.write(job);
+      await armed();
     }
     return job.jobId;
-  };
-  return {
-    runAfter: (delayMs: number, ref: FunctionReference, args?: Record<string, unknown>) =>
-      insert(delayMs, ref, args, false),
-    runAt: (timeMs: number | Date, ref: FunctionReference, args?: Record<string, unknown>) =>
-      insert(timeMs instanceof Date ? timeMs.getTime() : timeMs, ref, args, true),
-    cancel: async (jobId: string) => {
-      const schedule = store.schedule;
-      if (!schedule) {
-        throw new Error("Convex embedded runtime storage backend does not support scheduler.");
-      }
-      const apply = async () => {
-        const job = await schedule.cancel(jobId, scheduleTime(store));
-        if (job) jobSpan(trace);
-        wake(0);
-      };
-      if (pending) pending.push(apply);
-      else await apply();
-    },
-  };
-}
-
-export function createSchedulerPump(core: Core, calls: RuntimeCalls): SchedulerPump {
-  const { store, trace } = core;
-  const surface = fullStore(store).schedule;
-  if (!surface) return { stop: () => undefined, wake: () => undefined };
-  let running = false;
-  let dirty = false;
-  let stopped = false;
-  let timer: SchedulerTimer | undefined;
-  let timerAt = Number.POSITIVE_INFINITY;
-
-  const schedule = (delayMs: number): void => {
-    if (stopped) return;
-    const delay = clampSchedulerDelay(delayMs);
-    const target = getTimerTime() + delay;
-    if (timer !== undefined && timerAt <= target) return;
-    if (timer !== undefined) clearTimeout(timer);
-    timerAt = target;
-    timer = setTimeout(() => {
-      timer = undefined;
-      timerAt = Number.POSITIVE_INFINITY;
-      void pump();
-    }, delay);
-    timer.unref();
-  };
-
-  const pump = async (): Promise<void> => {
-    if (running) {
-      dirty = true;
-      return;
-    }
-    running = true;
-    try {
-      do {
-        dirty = false;
-        await runScheduledDue(store, surface, calls, trace, () => stopped);
-      } while (dirty && !stopped);
-      if (stopped) return;
-      const nextDelay = await nextSchedulerDelay(store, surface);
-      if (nextDelay !== undefined) schedule(nextDelay);
-    } catch {
-      schedule(SCHEDULER_RETRY_MS);
-    } finally {
-      running = false;
-      if (dirty) schedule(0);
-    }
-  };
-
-  return {
-    stop(): void {
-      stopped = true;
-      if (timer !== undefined) clearTimeout(timer);
-      timer = undefined;
-      timerAt = Number.POSITIVE_INFINITY;
-    },
-    wake(delayMs = 0): void {
-      if (running) {
-        dirty = true;
-        return;
-      }
-      schedule(delayMs);
-    },
-  };
-}
-
-async function runScheduledDue(
-  store: RuntimeStorageWriter,
-  schedule: NonNullable<ServiceStore["schedule"]>,
-  calls: RuntimeCalls,
-  trace: Trace,
-  stopped: () => boolean,
-): Promise<void> {
-  for (;;) {
-    if (stopped()) return;
-    const job = await schedule.lease.write(scheduleTime(store));
-    if (!job) break;
-    jobSpan(trace);
-    try {
-      const args = plain(decode(job.args));
-      if (args === undefined) throw new Error("scheduled job arguments must be an object");
-      if (job.kind === "mutation") {
-        await calls.mutation(job.name, args);
-      } else if (calls.action) {
-        await calls.action(job.name, args);
-      } else {
-        throw new Error("scheduled action runner is unavailable");
-      }
-      const completed = await schedule.complete(job.jobId, scheduleTime(store));
-      if (completed) jobSpan(trace);
-    } catch {
-      const failed = await schedule.fail(job.jobId, scheduleTime(store));
-      if (failed) jobSpan(trace);
-    }
   }
 }
 
-async function nextSchedulerDelay(
-  store: RuntimeStorageWriter,
-  schedule: NonNullable<ServiceStore["schedule"]>,
-): Promise<number | undefined> {
-  const nextAt = await schedule.wake.read();
-  return nextAt === undefined ? undefined : Math.max(0, nextAt - scheduleTime(store));
+/** Runs due jobs from the store's schedule; `idle` waits for the next due time, `run` drains. */
+export class Pump {
+  state: "idle" | "run" | "stopped" = "idle";
+  private dirty = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private timerAt = Number.POSITIVE_INFINITY;
+  private readonly surface: ServiceStore["schedule"];
+
+  constructor(
+    private readonly core: Core,
+    private readonly calls: RuntimeCalls,
+  ) {
+    this.surface = fullStore(core.store).schedule;
+  }
+
+  wake(delayMs = 0): void {
+    if (this.state === "run") {
+      this.dirty = true;
+      return;
+    }
+    this.schedule(delayMs);
+  }
+
+  stop(): void {
+    this.state = "stopped";
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timer = undefined;
+    this.timerAt = Number.POSITIVE_INFINITY;
+  }
+
+  private schedule(delayMs: number): void {
+    if (this.state === "stopped" || this.surface === undefined) return;
+    const delay = clampSchedulerDelay(delayMs);
+    const target = getTimerTime() + delay;
+    if (this.timer !== undefined && this.timerAt <= target) return;
+    if (this.timer !== undefined) clearTimeout(this.timer);
+    this.timerAt = target;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      this.timerAt = Number.POSITIVE_INFINITY;
+      void this.drain();
+    }, delay);
+    this.timer.unref();
+  }
+
+  private async drain(): Promise<void> {
+    const schedule = this.surface;
+    if (schedule === undefined || this.state !== "idle") {
+      this.dirty = true;
+      return;
+    }
+    this.state = "run";
+    try {
+      do {
+        this.dirty = false;
+        await this.due(schedule);
+      } while (this.dirty && this.state === "run");
+      if (this.state !== "run") return;
+      const nextAt = await schedule.wake.read();
+      if (nextAt !== undefined) this.schedule(Math.max(0, nextAt - this.core.now()));
+    } catch {
+      this.schedule(SCHEDULER_RETRY_MS);
+    } finally {
+      if (this.state === "run") this.state = "idle";
+      if (this.dirty) this.schedule(0);
+    }
+  }
+
+  private async due(schedule: NonNullable<ServiceStore["schedule"]>): Promise<void> {
+    const { core, calls } = this;
+    for (;;) {
+      if (this.state !== "run") return;
+      const job = await schedule.lease.write(core.now());
+      if (!job) break;
+      jobSpan(core.trace);
+      try {
+        const args = plain(decode(job.args));
+        if (args === undefined) throw new Error("scheduled job arguments must be an object");
+        if (job.kind === "mutation") {
+          await calls.mutation(job.name, args);
+        } else if (calls.action) {
+          await calls.action(job.name, args);
+        } else {
+          throw new Error("scheduled action runner is unavailable");
+        }
+        const completed = await schedule.complete(job.jobId, core.now());
+        if (completed) jobSpan(core.trace);
+      } catch {
+        const failed = await schedule.fail(job.jobId, core.now());
+        if (failed) jobSpan(core.trace);
+      }
+    }
+  }
 }
 
 function jobSpan(trace: Trace): void {

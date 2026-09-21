@@ -4,7 +4,7 @@ import type { StoreRecovery } from "../../src/browser/recovery";
 import type { WorkerRemote } from "../../src/browser/runtime";
 import type { WasmStore } from "../../src/browser/store";
 import type { Runner } from "../../src/runtime/runner";
-import { createTrace } from "../../src/runtime/trace";
+import { Trace } from "../../src/runtime/trace";
 import type { RemoteSurface, RuntimeStorageReader, StorageBackend } from "../../src/storage/types";
 
 /** The members of T a fake draws; the rest stay undefined and fail loudly when reached. */
@@ -15,7 +15,7 @@ export const worker = (sketch: Sketch<WorkerRunner>): WorkerRunner => sketch as 
 
 /** Every runner sketch traces and reports changes; a sketch names only what its test draws. */
 const drawn = (sketch: Sketch<Runner>): Sketch<Runner> => ({
-  trace: createTrace("sketch"),
+  trace: new Trace("sketch"),
   changes: { subscribe: () => () => undefined },
   ...sketch,
 });

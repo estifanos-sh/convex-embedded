@@ -4,12 +4,11 @@ import { describe, expect, test, vi } from "vitest";
 import { Change } from "../../src/runtime/change";
 import { createRemoteTransport, type WorkerState } from "../../src/browser/runtime";
 import type { ConnectionFrame } from "../../src/runtime/connection";
-import type { CommitSource } from "../../src/runtime/core";
+import type { Commit } from "../../src/runtime/change";
 import type { Runner } from "../../src/runtime/runner";
-import type { ChangeListener } from "../../src/runtime/watch";
-import { createTrace, type Span } from "../../src/runtime/trace";
+import { Trace, type Span } from "../../src/runtime/trace";
 import { LaneWork, type StoreRecovery } from "../../src/browser/recovery";
-import { REMOTE_REPLICATE_ERROR_DELAY_MS, startRemoteLoop } from "../../src/runtime/replicate";
+import { REMOTE_REPLICATE_ERROR_DELAY_MS, Replication } from "../../src/runtime/replicate";
 import { consumeRemoteTick, remotePendingIsEmpty } from "../../src/runtime/rev";
 import type { RemotePending, RemoteStartOptions, RemoteTick } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
@@ -801,7 +800,7 @@ function loopRunner(): Runner {
   return fakeRunner({
     invalidate: () => undefined,
     rerun: () => undefined,
-    trace: createTrace("test"),
+    trace: new Trace("test"),
     changes: { subscribe: () => () => undefined },
   });
 }
@@ -811,7 +810,7 @@ describe("the remote replication loop", () => {
     const pulls: boolean[] = [];
     const spans: Span[] = [];
     let emitRemoteWake: (() => void) | undefined;
-    let emitChange: ((change: Change, source: CommitSource) => void) | undefined;
+    let emitChange: ((commit: Commit) => void) | undefined;
     const remote = fakeRemote({
       pull: async (localProgress: boolean) => {
         pulls.push(localProgress);
@@ -819,13 +818,13 @@ describe("the remote replication loop", () => {
       },
       scope: { write: async () => undefined },
     });
-    const trace = createTrace("test");
+    const trace = new Trace("test");
     trace.subscribe((span) => spans.push(span));
     const runner = fakeRunner({
       local: { configured: false },
       trace,
       changes: {
-        subscribe: (listener: (change: Change, source: CommitSource) => void) => {
+        subscribe: (listener: (commit: Commit) => void) => {
           emitChange = listener;
           return () => undefined;
         },
@@ -839,7 +838,7 @@ describe("the remote replication loop", () => {
         },
       },
     });
-    const control = startRemoteLoop(
+    const control = new Replication(
       remote,
       runner,
       async () => undefined,
@@ -853,7 +852,7 @@ describe("the remote replication loop", () => {
       while (pulls.length < 2) await new Promise((resolve) => setTimeout(resolve, 0));
       expect(pulls).toEqual([true, false]);
 
-      emitChange?.(Change.wholesale(["documents"]), "local");
+      emitChange?.({ change: Change.wholesale(["documents"]), source: "local" });
       while (pulls.length < 3) await new Promise((resolve) => setTimeout(resolve, 0));
       expect(pulls).toEqual([true, false, true]);
       const ticks = spans.filter((span) => span.name === "remote.tick" && span.end === undefined);
@@ -866,7 +865,7 @@ describe("the remote replication loop", () => {
   test("a resolved diagnostic turn retains local progress and later local events", async () => {
     vi.useFakeTimers();
     const pulls: boolean[] = [];
-    let emitChange: ((change: Change, source: CommitSource) => void) | undefined;
+    let emitChange: ((commit: Commit) => void) | undefined;
     let releaseSecond!: () => void;
     const secondPull = new Promise<void>((resolve) => {
       releaseSecond = resolve;
@@ -883,15 +882,15 @@ describe("the remote replication loop", () => {
     });
     const runner = fakeRunner({
       local: { configured: false },
-      trace: createTrace("test"),
+      trace: new Trace("test"),
       changes: {
-        subscribe: (listener: (change: Change, source: CommitSource) => void) => {
+        subscribe: (listener: (commit: Commit) => void) => {
           emitChange = listener;
           return () => undefined;
         },
       },
     });
-    const control = startRemoteLoop(
+    const control = new Replication(
       remote,
       runner,
       async () => undefined,
@@ -904,7 +903,7 @@ describe("the remote replication loop", () => {
       await vi.advanceTimersByTimeAsync(REMOTE_REPLICATE_ERROR_DELAY_MS);
       expect(pulls).toEqual([true, true]);
 
-      emitChange?.(Change.wholesale(["documents"]), "local");
+      emitChange?.({ change: Change.wholesale(["documents"]), source: "local" });
       releaseSecond();
       await vi.advanceTimersByTimeAsync(0);
       vi.runAllTicks();
@@ -925,7 +924,7 @@ describe("the remote replication loop", () => {
       },
       scope: { write: async () => undefined },
     });
-    const control = startRemoteLoop(
+    const control = new Replication(
       remote,
       loopRunner(),
       async () => undefined,
@@ -959,7 +958,7 @@ describe("the remote replication loop", () => {
     });
     const runner = loopRunner();
     runner.trace.subscribe((span) => spans.push(span));
-    const control = startRemoteLoop(
+    const control = new Replication(
       remote,
       runner,
       async () => undefined,
@@ -1274,7 +1273,7 @@ describe("the browser loop over the shared remote schedule", () => {
   // state says work is owed. The commit survives only because the wake it raised mid-turn is
   // remembered and re-run, which is what the second pull here is.
   test("a local commit landing mid-pull is not cancelled by that pull's drained snapshot", async () => {
-    const listeners: ChangeListener[] = [];
+    const listeners: Array<(commit: Commit) => void> = [];
     let releasePull!: () => void;
     let pulls = 0;
     const inFlight = new Promise<void>((resolve) => {
@@ -1291,7 +1290,7 @@ describe("the browser loop over the shared remote schedule", () => {
       invalidate: () => undefined,
       rerun: () => undefined,
       changes: {
-        subscribe: (listener: ChangeListener) => {
+        subscribe: (listener: (commit: Commit) => void) => {
           listeners.push(listener);
           return () => undefined;
         },
@@ -1301,7 +1300,8 @@ describe("the browser loop over the shared remote schedule", () => {
     const stop = state.remote.loop();
     while (pulls === 0) await new Promise((resolve) => setTimeout(resolve, 0));
     state.trace.publish(commitSpan("local", ["documents"]));
-    for (const listener of listeners) listener(Change.wholesale(["documents"]), "local");
+    for (const listener of listeners)
+      listener({ change: Change.wholesale(["documents"]), source: "local" });
     expect(state.remote.pending).toBeUndefined();
 
     releasePull();
@@ -1332,15 +1332,13 @@ describe("the browser loop over the shared remote schedule", () => {
     state.runner = fakeRunner({ invalidate: () => undefined, rerun: () => undefined });
     const stops: string[] = [];
     const { trace } = state;
-    state.trace = {
-      ...trace,
-      subscribe: (listener) => {
-        const stop = trace.subscribe(listener);
-        return () => {
-          stops.push("trace");
-          stop();
-        };
-      },
+    const subscribe = trace.subscribe.bind(trace);
+    trace.subscribe = (listener) => {
+      const stop = subscribe(listener);
+      return () => {
+        stops.push("trace");
+        stop();
+      };
     };
 
     const stop = state.remote.loop();

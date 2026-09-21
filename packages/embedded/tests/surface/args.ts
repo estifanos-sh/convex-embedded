@@ -170,8 +170,8 @@ function moduleBindings(
     // takes the same tree as its first positional argument.
     if (ts.isPropertyAssignment(node) && key(node.name) === "modules") map(node.initializer);
     if (ts.isShorthandPropertyAssignment(node) && node.name.text === "modules") map(node.name);
-    if (ts.isCallExpression(node)) {
-      const first = node.arguments[0];
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      const first = node.arguments?.[0];
       if (first !== undefined && ts.isObjectLiteralExpression(first)) {
         for (const property of first.properties) {
           if (!ts.isPropertyAssignment(property)) continue;

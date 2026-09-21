@@ -10,7 +10,7 @@ import type { Span } from "../../src/runtime/trace";
 import { decodeSkeleton, reconstruct } from "../../src/runtime/cache";
 import { defineFunctions } from "../testkit/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
-import { createRunner, type Runner } from "../../src/runtime/runner";
+import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { canonicalResult } from "../../src/contract/result";
 import { runtimeStoreSchema } from "../../src/schema/define";
 import { pointerPart, validatorIdKinds, validatorIdReferences } from "../../src/schema/id";
@@ -175,7 +175,7 @@ function tick(changedTables: string[], changedResults: string[]): RemoteTick {
 }
 
 function runner(store: SeamStore, spans?: Span[]): Runner {
-  const r = createRunner({ seam: functions }, store, runtimeSchema, { remote: true });
+  const r = new LocalRunner({ seam: functions }, store, runtimeSchema, { remote: true });
   if (spans) r.trace.subscribe((span) => spans.push(span));
   return r;
 }

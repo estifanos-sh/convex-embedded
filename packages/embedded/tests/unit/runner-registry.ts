@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { createFunctionRegistry, type RuntimeScope } from "../../src/runtime/registry";
+import { Registry, type RuntimeScope } from "../../src/runtime/registry";
 
 describe("runner function registry", () => {
   it("retries a module load after a transient rejection", async () => {
     let attempts = 0;
-    const registry = createFunctionRegistry({});
+    const registry = new Registry(undefined);
     const scope = {
       instancePath: "root",
       modules: {

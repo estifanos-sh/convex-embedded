@@ -20,7 +20,7 @@ import { describe, expect, test } from "vitest";
 import type { Span } from "../../src/runtime/trace";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { defineFunctions } from "../testkit/functions";
-import { createRunner } from "../../src/runtime/runner";
+import { LocalRunner } from "../../src/runtime/runner";
 import { defineEmbeddedSchema, replicatedTable, runtimeStoreSchema } from "../../src/schema/define";
 import { StoreAdapter, type StoreBinding } from "../../src/storage/binding";
 import { localIdForIndex } from "../testkit/id";
@@ -105,7 +105,7 @@ async function openCountedStore(
 
 function runnerWithEvents(store: StoreAdapter) {
   const events: Span[] = [];
-  const runner = createRunner({ messages: modules }, store, runtimeSchema, {});
+  const runner = new LocalRunner({ messages: modules }, store, runtimeSchema, {});
   runner.trace.subscribe((span) => events.push(span));
   return { events, runner };
 }

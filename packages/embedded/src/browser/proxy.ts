@@ -1,27 +1,30 @@
 import type { UserIdentity } from "convex/server";
 import type {
   Runner,
-  RunnerDevtoolsRequest,
+  RunnerDevtools,
+  RunnerDevtoolsRows,
+  RunnerDevtoolsSnapshot,
   RunnerRoute,
   RunMutationOptions,
   RunOptions,
-  StopOnUpdate,
 } from "../runtime/runner";
 import { functionName } from "../runtime/service";
-import { failed, type ConnectionFrame, type ConnectionListener } from "../runtime/connection";
+import { failed, type ConnectionFrame } from "../runtime/connection";
 import type { ConvexEmbeddedRemoteOptions } from "../runtime/client";
 import type { FunctionReference } from "../runtime/functions";
 import { getTimerTime } from "../lib/time";
-import { callSafely } from "../runtime/call";
+import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import type { NativeFieldChangePage, NativeFieldSurface, RemoteIdentity } from "../storage/types";
-import { openNativeFieldBackend, type FieldSettlementListener } from "../runtime/field";
-import { changes, relay, subscribe } from "./listener";
+import { openNativeFieldBackend } from "../runtime/field";
+import { changes } from "./listener";
+import { Trace } from "../runtime/trace";
 import {
   copyNativeVisibilityGroup,
   deserializeError,
   serializeError,
+  type DevtoolsRequest,
   type EmbeddedWorker,
   type EmbeddedWorkerSource,
   type RuntimeIdentity,
@@ -124,8 +127,7 @@ export class WorkerRunner implements Runner {
   private readonly initTimeoutMs: number;
   private readonly onDispose: ((error: Error) => void) | undefined;
   private readonly requestTimeoutMs: number;
-  private readonly connectionListeners = new Set<ConnectionListener>();
-  private readonly fieldSettlementListeners = new Set<FieldSettlementListener>();
+  private readonly settlements = new Signal(false);
   private readonly remoteAuth:
     | ((args: { forceRefreshToken: boolean }) => Promise<string | null> | string | null)
     | undefined;
@@ -306,7 +308,7 @@ export class WorkerRunner implements Runner {
         address,
         apply,
         (listener) => this.changes.subscribe(listener),
-        (listener) => subscribe(this.fieldSettlementListeners, listener),
+        (listener) => this.settlements.subscribe(listener),
         (listener) =>
           this.connection.subscribe((frame) => {
             if (frame.replication?.status === "error") listener(frame.replication.error.message);
@@ -544,9 +546,19 @@ export class WorkerRunner implements Runner {
     );
   }
 
-  async devtools(request: RunnerDevtoolsRequest): Promise<unknown> {
+  readonly devtools: RunnerDevtools = {
+    snapshot: () => this.inspect<RunnerDevtoolsSnapshot>({ kind: "snapshot" }),
+    counts: (tables) => this.inspect<Record<string, number>>({ kind: "tableCounts", tables }),
+    rows: (table, cursor, limit) =>
+      this.inspect<RunnerDevtoolsRows>({ kind: "listRows", table, cursor, limit }),
+    patch: (table, id, fields) => this.inspect<void>({ kind: "patchDocument", table, id, fields }),
+    remove: (table, id) => this.inspect<void>({ kind: "deleteDocument", table, id }),
+    clear: () => this.inspect<void>({ kind: "clearData" }),
+  };
+
+  private async inspect<T>(request: DevtoolsRequest): Promise<T> {
     await this.ready;
-    return this.request(
+    return this.request<T>(
       {
         runnerId: this.runnerId,
         id: this.allocateId(),
@@ -558,14 +570,11 @@ export class WorkerRunner implements Runner {
   }
 
   /** Spans the worker forwards, published here while anyone listens. */
-  readonly trace = relay("page", (observed) => this.observe(observed));
+  readonly trace = new Trace("page", { observe: (observed) => this.observe(observed) });
 
   readonly changes = changes(this.trace);
 
-  readonly connection = {
-    subscribe: (listener: ConnectionListener): StopOnUpdate =>
-      subscribe(this.connectionListeners, listener),
-  };
+  readonly connection = new Signal<ConnectionFrame>({});
 
   private observe(observed: boolean): void {
     void this.ready
@@ -584,13 +593,11 @@ export class WorkerRunner implements Runner {
   }
 
   private settleFields(rejected: boolean): void {
-    for (const listener of Array.from(this.fieldSettlementListeners)) {
-      callSafely(() => listener(rejected));
-    }
+    this.settlements.write(rejected);
   }
 
   private publish(frame: ConnectionFrame): void {
-    for (const listener of Array.from(this.connectionListeners)) callSafely(() => listener(frame));
+    this.connection.write(frame);
   }
 
   invalidate(): void {}

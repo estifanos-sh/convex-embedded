@@ -6,8 +6,8 @@ import { IDLE_CONNECTION } from "../../src/devtools/core/types";
 import { time } from "../../src/devtools/ui/dom";
 import { deferred } from "../../src/lib/promise";
 import type { EmbeddedConnectionState } from "../../src/runtime/client";
-import type { RunnerDevtoolsRequest } from "../../src/runtime/runner";
-import { createTrace, type Span } from "../../src/runtime/trace";
+import type { RunnerDevtoolsSnapshot } from "../../src/runtime/runner";
+import { Trace, type Span } from "../../src/runtime/trace";
 
 const emptyRuntime = () => ({
   merge: [],
@@ -23,7 +23,7 @@ function client() {
   const listeners = new Set<(state: EmbeddedConnectionState) => void>();
   let state = IDLE_CONNECTION;
   return {
-    trace: createTrace("test"),
+    trace: new Trace("test"),
     connection: {
       get: () => state,
       subscribe(listener: (state: EmbeddedConnectionState) => void) {
@@ -39,15 +39,22 @@ function client() {
 }
 
 function runtime(
-  answer: (request: RunnerDevtoolsRequest) => Promise<unknown>,
-  overrides: Partial<DevtoolsRuntime> = {},
-): DevtoolsRuntime & { runtime: ReturnType<typeof vi.fn<typeof answer>> } {
+  snapshot: () => Promise<RunnerDevtoolsSnapshot>,
+  overrides: Partial<DevtoolsRuntime> & {
+    counts?: (tables: string[]) => Promise<Record<string, number>>;
+  } = {},
+) {
   return {
-    canResetLocalStore: () => false,
+    resettable: false,
     resetLocalStore: async () => undefined,
-    runFunction: async () => undefined,
+    run: async () => undefined,
+    rows: async (table: string) => ({ cursor: null, isDone: true, rows: [], table }),
+    patch: async () => undefined,
+    remove: async () => undefined,
+    clear: async () => undefined,
     ...overrides,
-    runtime: vi.fn(answer),
+    snapshot: vi.fn(snapshot),
+    counts: vi.fn(overrides.counts ?? (async () => ({}))),
   };
 }
 
@@ -105,7 +112,7 @@ describe("devtools runtime recovery", () => {
             "storage artifact binding contract mismatch at wasm: expected new, got old",
           );
         },
-        { canResetLocalStore: () => true, resetLocalStore },
+        { resettable: true, resetLocalStore },
       ),
     );
     try {
@@ -211,13 +218,13 @@ describe("the devtools source as a window into the trace", () => {
     });
     const source = new DevtoolsSource(client(), bridge);
     const refreshes = [source.refresh(), source.refresh(), source.refresh()];
-    const callsBeforeRelease = bridge.runtime.mock.calls.length;
+    const callsBeforeRelease = bridge.snapshot.mock.calls.length;
     first.resolve(emptyRuntime());
     await Promise.all(refreshes);
     source.dispose();
 
     expect(callsBeforeRelease).toBe(1);
-    expect(bridge.runtime).toHaveBeenCalledTimes(2);
+    expect(bridge.snapshot).toHaveBeenCalledTimes(2);
   });
 
   test("a store commit refreshes only the application tables it names", async () => {
@@ -227,30 +234,30 @@ describe("the devtools source as a window into the trace", () => {
       ...emptyRuntime(),
       data: [{ name: "documents", rowCount: 0, system: false }],
     };
-    const bridge = runtime(async (request) =>
-      request.kind === "tableCounts" ? { documents: 1 } : runtimeSnapshot,
-    );
+    const bridge = runtime(async () => runtimeSnapshot, { counts: async () => ({ documents: 1 }) });
     const source = new DevtoolsSource(fake, bridge);
     let invalidations = 0;
     const stop = source.subscribe("data", () => invalidations++);
     try {
       await vi.runAllTimersAsync();
-      bridge.runtime.mockClear();
+      bridge.counts.mockClear();
       invalidations = 0;
       fake.trace.publish(commit(["documents"], 1));
       await vi.runAllTimersAsync();
-      expect(bridge.runtime).toHaveBeenCalledOnce();
-      expect(bridge.runtime).toHaveBeenCalledWith({ kind: "tableCounts", tables: ["documents"] });
+      expect(bridge.counts).toHaveBeenCalledOnce();
+      expect(bridge.counts).toHaveBeenCalledWith(["documents"]);
       expect(source.getSnapshot("data").data).toEqual([
         { name: "documents", rowCount: 1, system: false },
       ]);
       expect(invalidations).toBe(1);
 
-      bridge.runtime.mockClear();
+      bridge.counts.mockClear();
+      bridge.snapshot.mockClear();
       invalidations = 0;
       fake.trace.publish(commit(["_id_mappings"], 2));
       await vi.runAllTimersAsync();
-      expect(bridge.runtime).not.toHaveBeenCalled();
+      expect(bridge.counts).not.toHaveBeenCalled();
+      expect(bridge.snapshot).not.toHaveBeenCalled();
       expect(invalidations).toBe(0);
     } finally {
       stop();
@@ -269,19 +276,19 @@ describe("the devtools source as a window into the trace", () => {
     const stops = [source.subscribe("storage", storage), source.subscribe("scheduler", scheduler)];
     try {
       await vi.runAllTimersAsync();
-      bridge.runtime.mockClear();
+      bridge.snapshot.mockClear();
       storage.mockClear();
       scheduler.mockClear();
       fake.trace.publish(commit(["_storage"], 1));
       await vi.runAllTimersAsync();
-      expect(bridge.runtime).toHaveBeenCalledWith({ kind: "snapshot" });
+      expect(bridge.snapshot).toHaveBeenCalled();
       expect(storage).toHaveBeenCalled();
       expect(scheduler.mock.calls.length).toBeGreaterThan(0);
 
-      bridge.runtime.mockClear();
+      bridge.snapshot.mockClear();
       fake.trace.publish(commit(["_scheduled_jobs"], 2));
       await vi.runAllTimersAsync();
-      expect(bridge.runtime).toHaveBeenCalledTimes(1);
+      expect(bridge.snapshot).toHaveBeenCalledTimes(1);
     } finally {
       for (const stop of stops) stop();
       source.dispose();
@@ -294,25 +301,26 @@ describe("the devtools source as a window into the trace", () => {
     const fake = client();
     const firstCounts = deferred<Record<string, number>>();
     let countReads = 0;
-    const bridge = runtime(async (request) => {
-      if (request.kind !== "tableCounts") return emptyRuntime();
-      countReads += 1;
-      return countReads === 1 ? firstCounts.promise : { documents: 2 };
+    const bridge = runtime(async () => emptyRuntime(), {
+      counts: async () => {
+        countReads += 1;
+        return countReads === 1 ? firstCounts.promise : { documents: 2 };
+      },
     });
     const source = new DevtoolsSource(fake, bridge);
     const stop = source.subscribe("data", () => undefined);
     try {
       await vi.runAllTimersAsync();
-      bridge.runtime.mockClear();
+      bridge.counts.mockClear();
       fake.trace.publish(commit(["documents"], 1));
       await vi.advanceTimersByTimeAsync(100);
       for (let seq = 2; seq < 22; seq += 1) fake.trace.publish(commit(["documents"], seq));
       await vi.advanceTimersByTimeAsync(1_000);
-      expect(bridge.runtime).toHaveBeenCalledTimes(1);
+      expect(bridge.counts).toHaveBeenCalledTimes(1);
 
       firstCounts.resolve({ documents: 1 });
       await vi.runAllTimersAsync();
-      expect(bridge.runtime).toHaveBeenCalledTimes(2);
+      expect(bridge.counts).toHaveBeenCalledTimes(2);
     } finally {
       firstCounts.resolve({ documents: 1 });
       stop();
