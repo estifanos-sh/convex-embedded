@@ -1224,11 +1224,7 @@ mod tests {
         let prepared = dispatch(
             handle,
             &host,
-            &wire::Request {
-                operation: "migration.prepare".to_owned(),
-                json: schema.to_string(),
-                buffers: vec![],
-            },
+            &wire::Request::new("migration.prepare", &schema.to_string(), vec![]),
         )
         .unwrap();
         let text: String = serde_json::from_str(&prepared.json).unwrap();

@@ -180,17 +180,11 @@ describe("store setup", () => {
 
   test("releases a candidate the store took before its bind failed", async () => {
     const events: string[] = [];
-    const base = fakeStore(prepared(), events);
-    const store = backend({
-      ...base,
-      migration: {
-        ...base.migration,
-        bind: async (schema, generation) => {
-          events.push(`bind:${schema.hash}:${generation}`);
-          throw new Error("journal write failed");
-        },
-      },
-    });
+    const store = fakeStore(prepared(), events);
+    store.migration.bind = async (schema, generation) => {
+      events.push(`bind:${schema.hash}:${generation}`);
+      throw new Error("journal write failed");
+    };
     const setup = new Setup(store, { runner: runner(events), remote: false, schema: target });
 
     await expect(setup.open()).rejects.toThrow("journal write failed");
