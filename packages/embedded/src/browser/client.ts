@@ -77,7 +77,6 @@ export class BrowserClient extends EmbeddedClient {
             "ConvexEmbeddedClient browser runtime requires Dedicated Worker support. This browser cannot run @estifanos-sh/convex-embedded/browser.",
           );
         }
-        const worker = Worker;
         new Opfs().persist();
         const identity: RuntimeIdentity = {
           ...bundle.runtime(browserStorageId()),
@@ -85,9 +84,10 @@ export class BrowserClient extends EmbeddedClient {
             ? {}
             : { setupGraphHash: browserSetup.graphHash, setupReference: browserSetup.reference }),
         };
+        // Spelled as `new Worker(new URL(...))` so a bundler serving this entry sees the worker.
         const runner = new WorkerRunner(
           () =>
-            new worker(new URL("./browser-embedded.mjs", import.meta.url), {
+            new Worker(new URL("./browser-embedded.mjs", import.meta.url), {
               name: "convex-embedded",
               type: "module",
             }),
