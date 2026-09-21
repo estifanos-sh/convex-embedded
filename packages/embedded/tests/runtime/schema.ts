@@ -3,13 +3,9 @@ import { v } from "convex/values";
 import fc from "fast-check";
 import { describe, expect, test } from "vitest";
 
-import {
-  analyzeEmbeddedSchema,
-  projectWireDoc,
-  runtimeStoreSchema,
-  storeSchema,
-} from "../../src/schema/define";
+import { analyzeEmbeddedSchema, projectWireDoc } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
+import { embedded } from "../testkit/schema";
 
 describe("Convex schema storage conversion", () => {
   test("preserves Convex index fields while aliasing storage columns", () => {
@@ -22,7 +18,7 @@ describe("Convex schema storage conversion", () => {
         .index("by_status", ["status"]),
     });
 
-    expect(storeSchema(schema)).toEqual({
+    expect(embedded(schema).store).toEqual({
       hash: expect.any(String),
       tables: [
         {
@@ -64,7 +60,7 @@ describe("Convex schema storage conversion", () => {
       }).searchIndex("by_body", { searchField: "body", filterFields: ["category"] }),
     });
 
-    expect(() => storeSchema(schema)).toThrow(
+    expect(() => embedded(schema).store).toThrow(
       "embedded storage does not support search indexes on articles",
     );
   });
@@ -74,7 +70,7 @@ describe("Convex schema storage conversion", () => {
       users: defineTable({ email: v.string() }).index("by_id", ["email"]),
     });
 
-    expect(() => storeSchema(schema)).toThrow("index name users.by_id is reserved");
+    expect(() => embedded(schema).store).toThrow("index name users.by_id is reserved");
   });
 
   test("rejects indexes whose generated storage identifier is too long", () => {
@@ -85,7 +81,7 @@ describe("Convex schema storage conversion", () => {
       ),
     });
 
-    expect(() => storeSchema(schema)).toThrow(
+    expect(() => embedded(schema).store).toThrow(
       "embedded storage physical identifier must be valid and at most 64 bytes",
     );
   });
@@ -93,24 +89,24 @@ describe("Convex schema storage conversion", () => {
   test("keeps every package-owned physical identifier within the storage limit", () => {
     const schema = defineSchema({ documents: defineTable({ value: v.string() }) });
 
-    expect(() => runtimeStoreSchema(schema)).not.toThrow();
+    expect(() => embedded(schema).runtime).not.toThrow();
   });
 
   test("hashes validators and package-owned physical tables into the runtime contract", () => {
     const strings = defineSchema({ documents: defineTable({ value: v.string() }) });
     const numbers = defineSchema({ documents: defineTable({ value: v.number() }) });
-    const app = storeSchema(strings);
-    const runtime = runtimeStoreSchema(strings);
+    const app = embedded(strings).store;
+    const runtime = embedded(strings).runtime;
 
-    expect(storeSchema(numbers).hash).not.toBe(app.hash);
+    expect(embedded(numbers).store.hash).not.toBe(app.hash);
     expect(runtime.hash).not.toBe(app.hash);
     expect(runtime.hash).toMatch(/^[0-9a-f]{64}$/);
-    expect(runtimeStoreSchema(strings).hash).toBe(runtime.hash);
+    expect(embedded(strings).runtime.hash).toBe(runtime.hash);
   });
 
   test("keeps locally executed component revision indexes in browser storage", () => {
     const schema = defineSchema({ documents: defineTable({ value: v.string() }) });
-    const revisions = runtimeStoreSchema(schema).tables.find(
+    const revisions = embedded(schema).runtime.tables.find(
       (table) => table.name === "__e_revisions",
     );
 
@@ -133,7 +129,7 @@ describe("Convex schema storage conversion", () => {
         .index("by_creation_time_ms_field", ["creation_time_ms"]),
     });
 
-    expect(storeSchema(schema).tables[0]!.columns).toEqual([
+    expect(embedded(schema).store.tables[0]!.columns).toEqual([
       { name: "idx_data", field: "data" },
       { name: "idx_id", field: "id" },
       { name: "idx_identity_key", field: "identity_key" },
@@ -149,7 +145,7 @@ describe("Convex schema storage conversion", () => {
       documents: defineTable({ updatedAt: v.number() }).index("by_updated_at", ["updatedAt"]),
     });
 
-    expect(storeSchema(schema).tables[0]!.columns).toEqual([
+    expect(embedded(schema).store.tables[0]!.columns).toEqual([
       { field: "updatedAt", name: "idx_updated_at" },
     ]);
   });
@@ -164,7 +160,7 @@ describe("Convex schema storage conversion", () => {
       ).index("by_status", ["status"]),
     });
 
-    expect(storeSchema(schema).tables[0]).toMatchObject({
+    expect(embedded(schema).store.tables[0]).toMatchObject({
       columns: [{ name: "idx_status", field: "status" }],
       indexes: [
         {
@@ -190,7 +186,9 @@ describe("Convex schema storage conversion", () => {
       ).index("by_value", ["value"]),
     });
 
-    expect(storeSchema(schema).tables[0]!.columns).toEqual([{ name: "idx_value", field: "value" }]);
+    expect(embedded(schema).store.tables[0]!.columns).toEqual([
+      { name: "idx_value", field: "value" },
+    ]);
   });
 
   test("extracts embedded merge field metadata without changing Convex validators", () => {
@@ -251,7 +249,7 @@ describe("Convex schema storage conversion", () => {
       ]),
     });
 
-    expect(() => storeSchema(schema)).toThrow("index an explicit derived field instead");
+    expect(() => embedded(schema).store).toThrow("index an explicit derived field instead");
   });
 
   test("extracts hosted storage id paths from exported schema JSON", () => {
@@ -419,7 +417,7 @@ describe("Convex schema storage conversion — generated", () => {
       }
       tables[name] = builder as unknown as ReturnType<typeof defineTable>;
     }
-    return storeSchema(defineSchema(tables));
+    return embedded(defineSchema(tables)).store;
   }
 
   test("every table carries the reserved by_id and by_creation_time indexes", () => {

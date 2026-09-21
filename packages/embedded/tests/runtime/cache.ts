@@ -15,12 +15,12 @@ import { Reader, tables } from "../../src/runtime/database";
 import { ReadAuthority } from "../../src/runtime/cache";
 import type { ReadTracker } from "../../src/runtime/query";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
-import { runtimeStoreSchema } from "../../src/schema/define";
 import { branded, hostedId, localIdForKey } from "../testkit/id";
 import { at, fields, pluck, text } from "../testkit/value";
 import { resultCacheKey } from "../../src/lib/hash";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
+import { embedded } from "../testkit/schema";
 
 const appSchema = defineSchema({
   messages: defineTable({
@@ -30,7 +30,7 @@ const appSchema = defineSchema({
   }).index("by_channel", ["channel"]),
 });
 type DataModel = DataModelFromSchemaDefinition<typeof appSchema>;
-const runtimeSchema = runtimeStoreSchema(appSchema);
+const runtimeSchema = embedded(appSchema).runtime;
 const { mutation, query } = defineFunctions<DataModel>().replicated;
 
 const mutationProbe: { id?: string } = {};

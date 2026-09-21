@@ -2,11 +2,7 @@ import type { TableNamesInDataModel } from "convex/server";
 
 import type { FunctionManifest } from "./query";
 import { installation, type EmbeddedComponent } from "./installation";
-import type {
-  EmbeddedSchemaDefinition,
-  ReplicatedDataModel,
-  ServerDataModel,
-} from "../schema/define";
+import type { EmbeddedSchema, ReplicatedDataModel, ServerDataModel } from "../schema/define";
 import { Pull } from "./pull";
 import { Push } from "./push";
 import { Remote } from "./remote";
@@ -21,7 +17,7 @@ import { Upload } from "./upload";
  * @remarks
  * `manifest` restricts device execution to functions discovered by the bundler.
  */
-export type DefineEmbeddedOptions<Schema extends EmbeddedSchemaDefinition> = {
+export type DefineEmbeddedOptions<Schema extends EmbeddedSchema> = {
   component: EmbeddedComponent;
   manifest?: FunctionManifest;
   schema: Schema;
@@ -35,7 +31,7 @@ export type DefineEmbeddedOptions<Schema extends EmbeddedSchemaDefinition> = {
  * Use `replicated` for functions that can execute on a device and `remote` for
  * hosted-only functions.
  */
-export type DefinedEmbedded<Schema extends EmbeddedSchemaDefinition> = {
+export type DefinedEmbedded<Schema extends EmbeddedSchema> = {
   replicated: Replicated<ReplicatedDataModel<Schema>>;
   remote: Remote<ServerDataModel<Schema>>;
   pull: Pull["query"];
@@ -58,7 +54,7 @@ export type DefinedEmbedded<Schema extends EmbeddedSchemaDefinition> = {
  * export const { pull, push, replicated, remote } = embedded;
  * ```
  */
-export function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(
+export function defineEmbedded<Schema extends EmbeddedSchema>(
   options: DefineEmbeddedOptions<Schema>,
 ): DefinedEmbedded<Schema> {
   const installed = installation(options.component, options.schema, options.manifest);

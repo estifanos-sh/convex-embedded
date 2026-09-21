@@ -30,7 +30,7 @@ import { e } from "../../src/schema/values";
 import {
   defineEmbeddedSchema,
   replicatedTable,
-  type EmbeddedSchemaDefinition,
+  type EmbeddedSchema,
 } from "../../src/schema/define";
 
 const schema = defineEmbeddedSchema({
@@ -1495,7 +1495,7 @@ describe("server surface", () => {
     seedRows?: Array<Record<string, unknown>>,
     reads: unknown[] = [],
     inserts: Array<{ mutationId: string; ordinal: number; table: string }> = [],
-    schemaDefinition: EmbeddedSchemaDefinition = schema,
+    schemaDefinition: EmbeddedSchema = schema,
     merge?: Record<string, string[]>,
   ) => {
     const commit = protocol("commit");

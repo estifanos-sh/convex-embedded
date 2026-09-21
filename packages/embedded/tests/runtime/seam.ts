@@ -12,10 +12,10 @@ import { defineFunctions } from "../testkit/functions";
 import { consumeRemoteTick } from "../../src/runtime/rev";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { canonicalResult } from "../../src/contract/result";
-import { runtimeStoreSchema } from "../../src/schema/define";
 import { pointerPart, validatorIdKinds, validatorIdReferences } from "../../src/schema/id";
 import { hostedId, isHostedIdShape, localIdForIndex, localIdForKey } from "../testkit/id";
 import { at, fields, first, text } from "../testkit/value";
+import { embedded } from "../testkit/schema";
 
 const appSchema = defineSchema({
   messages: defineTable({
@@ -24,7 +24,7 @@ const appSchema = defineSchema({
   }).index("by_channel", ["channel"]),
 });
 type DataModel = DataModelFromSchemaDefinition<typeof appSchema>;
-const runtimeSchema = runtimeStoreSchema(appSchema);
+const runtimeSchema = embedded(appSchema).runtime;
 const { mutation, query } = defineFunctions<DataModel>().replicated;
 
 const probe: { ids?: unknown; row?: unknown; ran: number } = { ran: 0 };

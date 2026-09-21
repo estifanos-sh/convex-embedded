@@ -11,9 +11,8 @@ import {
   defineEmbeddedSchema,
   localTable,
   replicatedTable,
-  runtimeStoreSchema,
   type DeviceDataModel,
-  type EmbeddedSchemaDefinition,
+  type EmbeddedSchema,
   type ReplicatedDataModel,
 } from "../../src/schema/define";
 import type { RuntimeStorageWriter, StoreSchema } from "../../src/storage/types";
@@ -427,7 +426,7 @@ describe("device overlay reactivity", () => {
 
 describe("device-only namespace typing", () => {
   test("binds generated builders to their schema's device data model", () => {
-    expectTypeOf<typeof deviceSchema>().toExtend<EmbeddedSchemaDefinition>();
+    expectTypeOf<typeof deviceSchema>().toExtend<EmbeddedSchema>();
     expectTypeOf(device).toEqualTypeOf<LocalBuilders<DeviceDataModel<typeof deviceSchema>>>();
 
     const setCompact = device.mutation({
@@ -447,7 +446,7 @@ const deviceSchema = defineEmbeddedSchema({
   }),
   preferences: localTable({ compact: v.boolean() }),
 });
-const deviceStoreSchema = runtimeStoreSchema(deviceSchema);
+const deviceStoreSchema = deviceSchema.runtime;
 const device = defineLocal(deviceSchema);
 
 const docs = {

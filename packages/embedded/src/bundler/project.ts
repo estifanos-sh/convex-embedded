@@ -2,7 +2,7 @@ import type { Dirent } from "node:fs";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 
-import { withEmbeddedComponentTables, type EmbeddedSchemaAnalysis } from "../schema/define";
+import { runtimeStoreSchema, type EmbeddedSchemaAnalysis } from "../schema/define";
 import type { StoreSchema } from "../storage/types";
 
 /**
@@ -123,7 +123,7 @@ export class Project {
     }
     this.schema = {
       ...input.analysis,
-      runtimeStoreSchema: withEmbeddedComponentTables(input.analysis.storeSchema),
+      runtimeStoreSchema: runtimeStoreSchema(input.analysis.storeSchema),
     };
   }
 

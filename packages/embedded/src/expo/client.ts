@@ -20,7 +20,7 @@ export type {
   OpenTelemetry,
   Watch,
 } from "../runtime/client";
-export type { ConvexEmbeddedSchema } from "../schema/define";
+export type { EmbeddedSchema } from "../schema/define";
 
 const DEFAULT_PATH = "convex-embedded.sqlite3";
 

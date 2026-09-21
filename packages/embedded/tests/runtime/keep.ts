@@ -8,7 +8,7 @@ import { ConvexEmbeddedClient, type ConvexEmbeddedClientOptions } from "../../sr
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
 import { defineFunctions } from "../testkit/functions";
 import type { NativeBinding } from "../../src/storage/native";
-import { defineEmbeddedSchema, replicatedTable, storeSchema } from "../../src/schema/define";
+import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { e } from "../../src/schema/values";
 import { nativeModule } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
@@ -289,7 +289,7 @@ describe("a merge field a live table did not declare before", () => {
       const kept = await opened(path, optionalAddedSchema, optionalAddedModules, rows);
       expect(kept.find((row) => row._id === id)?.body).toBe("history!");
 
-      const documents = storeSchema(optionalAddedSchema).tables.find(
+      const documents = optionalAddedSchema.store.tables.find(
         (table) => table.name === "documents",
       );
       expect(documents?.mergeFields?.map((field) => field.field)).toContain("note");

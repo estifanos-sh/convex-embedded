@@ -24,12 +24,7 @@ import {
 import { defineFunctions } from "../testkit/functions";
 import type { RemoteSurface, StoreSchema } from "../../src/storage/types";
 import { defineLocal, stampLocal } from "../../src/local/internal";
-import {
-  defineEmbeddedSchema,
-  localTable,
-  replicatedTable,
-  runtimeStoreSchema,
-} from "../../src/schema/define";
+import { defineEmbeddedSchema, localTable, replicatedTable } from "../../src/schema/define";
 import { hashValue } from "../../src/lib/hash";
 import { e } from "../../src/schema/values";
 import { getTimerTime } from "../../src/lib/time";
@@ -456,7 +451,7 @@ describe("current embedded client", () => {
       tokenIdentifier: "issuer|cached",
     };
     const binding = await openBinding(native.Store, path, path, anonymousKey);
-    await binding.setup(runtimeStoreSchema(schema));
+    await binding.setup(schema.runtime);
     await binding.identityWrite("accepted-key", JSON.stringify(accepted));
     await binding.close();
 

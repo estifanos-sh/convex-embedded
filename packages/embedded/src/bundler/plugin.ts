@@ -1,6 +1,6 @@
 import path from "node:path";
 
-import { analyzeEmbeddedSchema, type ConvexEmbeddedSchema } from "../schema/define";
+import { analyzeEmbeddedSchema, type EmbeddedSchema } from "../schema/define";
 import { Bundle } from "./bundle";
 import { Project, type ProjectInput } from "./project";
 import { Virtual, VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtual";
@@ -39,7 +39,7 @@ export class Plugin implements Bundler {
   private state: State = { kind: "idle" };
 
   constructor(
-    schema: ConvexEmbeddedSchema,
+    schema: EmbeddedSchema,
     private readonly layout: Layout,
   ) {
     this.project = new Project({ ...layout, analysis: analyzeEmbeddedSchema(schema) });

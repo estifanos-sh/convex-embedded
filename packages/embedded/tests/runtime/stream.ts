@@ -8,9 +8,9 @@ import { describe, expect, test, vi } from "vitest";
 
 import { defineFunctions } from "../testkit/functions";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
-import { storeSchema } from "../../src/schema/define";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { at, fields, pluck, rows, text } from "../testkit/value";
+import { embedded } from "../testkit/schema";
 
 const appSchema = defineSchema({
   items: defineTable({
@@ -295,7 +295,7 @@ describe("streaming query engine", () => {
 });
 
 async function runner(name: string): Promise<Runner> {
-  const layout = storeSchema(appSchema);
+  const layout = embedded(appSchema).store;
   const store = await openNativeStore(nativeModule().Store, tmp(name));
   await store.setup(layout);
   return new LocalRunner({ items, ranged }, store, layout);

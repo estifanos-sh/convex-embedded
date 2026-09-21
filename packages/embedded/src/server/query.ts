@@ -7,10 +7,8 @@ import type {
   GenericDocument,
   GenericMutationCtx,
   GenericQueryCtx,
-  GenericSchema,
   QueryBuilder,
   RegisteredQuery,
-  SchemaDefinition,
 } from "convex/server";
 import { getFunctionName, makeFunctionReference } from "convex/server";
 import {
@@ -27,9 +25,9 @@ import { canonicalJson, hashDocument } from "../lib/hash";
 import { currentRuntime } from "../contract/wire";
 import { pointerPart } from "../schema/id";
 import {
-  embeddedSourceTables,
   projectWireDoc,
   assertReplicatedTable,
+  type EmbeddedSchema,
   type EmbeddedSchemaPlacements,
 } from "../schema/define";
 import { withEmptyMergeValues } from "../schema/field";
@@ -43,7 +41,7 @@ import {
   type HostedReader,
   type Projection,
 } from "./hosted";
-import { embeddedFieldMeta } from "../schema/meta";
+import { fieldMeta } from "../schema/meta";
 import type { Installation, MergeFields, MergeKind } from "./installation";
 import {
   disclosedFields,
@@ -803,12 +801,9 @@ export function replicatedMergeRow(
   return row?.mergeFields.includes(args.field) ? row : undefined;
 }
 
-export function schemaMergeFields(
-  schema: SchemaDefinition<GenericSchema, boolean>,
-  requiredOnly = false,
-): MergeFields {
+export function schemaMergeFields(schema: EmbeddedSchema, requiredOnly = false): MergeFields {
   const result: MergeFields = new Map();
-  for (const [table, definition] of Object.entries(embeddedSourceTables(schema))) {
+  for (const [table, definition] of Object.entries(schema.source)) {
     const fields = new Map<string, MergeKind>();
     collectMergeFields(definition.validator, "", fields, requiredOnly);
     if (fields.size > 0) result.set(table, fields);
@@ -822,7 +817,7 @@ function collectMergeFields(
   fields: Map<string, MergeKind>,
   requiredOnly: boolean,
 ): void {
-  const meta = embeddedFieldMeta(validator);
+  const meta = fieldMeta.decode(validator);
   if (meta?.placement === "replicated" && prefix !== "") {
     if (!requiredOnly || validator.isOptional !== "optional") fields.set(prefix, meta.merge.kind);
     return;

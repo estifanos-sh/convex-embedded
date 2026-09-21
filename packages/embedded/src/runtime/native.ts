@@ -5,7 +5,7 @@ import {
   validateLoadedSetupIdentity,
 } from "./client";
 import { LocalModules } from "./local-modules";
-import type { ConvexEmbeddedSchema } from "../schema/define";
+import type { EmbeddedSchema } from "../schema/define";
 import type { StorageArtifact } from "../storage/artifact";
 import { NativeStore } from "../storage/native";
 import { Store } from "../storage/store";
@@ -19,7 +19,7 @@ import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
  */
 export interface NativeClientOptions {
   /** Placement-aware application schema generated for this process. */
-  schema: ConvexEmbeddedSchema;
+  schema: EmbeddedSchema;
 
   /** Host and device-callable application modules. */
   modules: ConvexModules;

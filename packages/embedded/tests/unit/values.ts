@@ -1,7 +1,7 @@
 import { v } from "convex/values";
 import { describe, expect, test } from "vitest";
 
-import { embeddedFieldMeta } from "../../src/schema/meta";
+import { fieldMeta } from "../../src/schema/meta";
 import { e } from "../../src/schema/values";
 
 function json(value: unknown) {
@@ -26,15 +26,15 @@ describe("embedded values", () => {
     const document = e.doc(v.object({ blocks: v.array(v.any()) }));
     const tags = e.set(v.string());
 
-    expect(embeddedFieldMeta(body)).toEqual({
+    expect(fieldMeta.decode(body)).toEqual({
       merge: { kind: "text" },
       placement: "replicated",
     });
-    expect(embeddedFieldMeta(votes)).toEqual({
+    expect(fieldMeta.decode(votes)).toEqual({
       merge: { kind: "count" },
       placement: "replicated",
     });
-    expect(embeddedFieldMeta(document)).toEqual({
+    expect(fieldMeta.decode(document)).toEqual({
       merge: {
         kind: "doc",
         projection: {
@@ -46,13 +46,13 @@ describe("embedded values", () => {
       },
       placement: "replicated",
     });
-    expect(embeddedFieldMeta(tags)).toEqual({
+    expect(fieldMeta.decode(tags)).toEqual({
       merge: { kind: "set", member: { type: "string" } },
       placement: "replicated",
     });
-    expect(embeddedFieldMeta(e.remote(v.string()))).toEqual({ placement: "remote" });
-    expect(embeddedFieldMeta(e.local(v.boolean()))).toEqual({ placement: "local" });
-    expect(embeddedFieldMeta(v.string())).toBeNull();
+    expect(fieldMeta.decode(e.remote(v.string()))).toEqual({ placement: "remote" });
+    expect(fieldMeta.decode(e.local(v.boolean()))).toEqual({ placement: "local" });
+    expect(fieldMeta.decode(v.string())).toBeUndefined();
   });
 
   test("annotations cannot be combined", () => {

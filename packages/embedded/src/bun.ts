@@ -30,7 +30,7 @@ export {
 } from "./runtime/upload";
 export type {
   ConvexEmbeddedClientOptions,
-  ConvexEmbeddedSchema,
+  EmbeddedSchema,
   ConvexLocalModules,
   ConvexModules,
   EmbeddedConnectionError,

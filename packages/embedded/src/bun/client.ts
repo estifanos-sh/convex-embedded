@@ -16,7 +16,7 @@ export type {
   OpenTelemetry,
   Watch,
 } from "../runtime/client";
-export type { ConvexEmbeddedSchema } from "../schema/define";
+export type { EmbeddedSchema } from "../schema/define";
 
 /**
  * Options for the Bun native-storage client.

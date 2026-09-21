@@ -2,12 +2,7 @@ import { record } from "../lib/record";
 import type { GenericValidator, PropertyValidators } from "convex/values";
 
 import type { LocalBuilders } from "./types";
-import {
-  embeddedMeta,
-  type ConvexEmbeddedSchema,
-  type DeviceDataModel,
-  type EmbeddedSchemaDefinition,
-} from "../schema/define";
+import { EmbeddedSchema, type DeviceDataModel } from "../schema/define";
 import type { FunctionVisibility } from "../runtime/functions";
 
 export const EMBEDDED_LOCAL_REFERENCE = "__embeddedLocalReference";
@@ -106,10 +101,10 @@ export function stampLocal(
   }
 }
 
-export function defineLocal<Schema extends EmbeddedSchemaDefinition>(
+export function defineLocal<Schema extends EmbeddedSchema>(
   schema: Schema,
 ): LocalBuilders<DeviceDataModel<Schema>> {
-  if (embeddedMeta(schema) === undefined) {
+  if (EmbeddedSchema.decode(schema) === undefined) {
     throw new Error("defineLocal requires the schema exported by defineEmbeddedSchema.");
   }
   return {
@@ -124,7 +119,7 @@ export function defineLocal<Schema extends EmbeddedSchemaDefinition>(
 function builder(
   kind: "query" | "mutation" | "action",
   visibility: FunctionVisibility,
-  _schema: ConvexEmbeddedSchema,
+  _schema: EmbeddedSchema,
 ) {
   return (definition: {
     args?: PropertyValidators | GenericValidator;

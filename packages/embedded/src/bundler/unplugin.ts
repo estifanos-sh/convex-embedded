@@ -1,6 +1,6 @@
 import { createUnplugin, type UnpluginInstance } from "unplugin";
 
-import type { ConvexEmbeddedSchema } from "../schema/define";
+import type { EmbeddedSchema } from "../schema/define";
 import { Plugin, type Host, type Layout } from "./plugin";
 import { VIRTUAL_IDENTITY_MODULE_ID, VIRTUAL_MODULE_ID } from "./virtual";
 
@@ -16,7 +16,7 @@ export interface ConvexEmbeddedPluginOptions extends Layout {
   disabled?: boolean;
 
   /** Placement-aware Convex schema used to generate the device graph. */
-  schema: ConvexEmbeddedSchema;
+  schema: EmbeddedSchema;
 }
 
 /** Bundler adapter methods supported by {@link convexEmbeddedUnplugin}. */

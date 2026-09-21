@@ -25,7 +25,7 @@ export type {
 } from "./merge/plan";
 export type {
   ConvexEmbeddedClientOptions,
-  ConvexEmbeddedSchema,
+  EmbeddedSchema,
   EmbeddedConnectionError,
   EmbeddedConnectionErrorCode,
   EmbeddedConnectionState,

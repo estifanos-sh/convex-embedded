@@ -21,7 +21,7 @@ import type { Span } from "../../src/runtime/trace";
 import { ConvexEmbeddedClient } from "../../src/node/client";
 import { defineFunctions } from "../testkit/functions";
 import { LocalRunner } from "../../src/runtime/runner";
-import { defineEmbeddedSchema, replicatedTable, runtimeStoreSchema } from "../../src/schema/define";
+import { defineEmbeddedSchema, replicatedTable } from "../../src/schema/define";
 import { NativeStore } from "../../src/storage/native";
 import { Store } from "../../src/storage/store";
 import { localIdForIndex } from "../testkit/id";
@@ -35,7 +35,7 @@ const schema = defineEmbeddedSchema({
   }).index("by_channel", ["channel"]),
 });
 type DataModel = DataModelFromSchemaDefinition<typeof schema>;
-const runtimeSchema = runtimeStoreSchema(schema);
+const runtimeSchema = schema.runtime;
 const { query } = defineFunctions<DataModel>().replicated;
 
 const modules = {

@@ -99,7 +99,7 @@ const ENTRYPOINTS = {
   schema: {
     class: "stable app API",
     signatures: [
-      "declare function defineEmbeddedSchema<Tables extends GenericSchema>(tables: Tables, options?: DefineSchemaOptions<true>): EmbeddedSchemaDefinition<Tables>;",
+      "declare function defineEmbeddedSchema<Tables extends GenericSchema>(tables: Tables, options?: DefineSchemaOptions<true>): EmbeddedSchema<Tables>;",
       "declare function localTable<DocumentSchema extends EmbeddedFields>(documentSchema: DocumentSchema): LocalTableDefinition",
     ],
   },
@@ -124,7 +124,7 @@ const ENTRYPOINTS = {
   server: {
     class: "stable app API",
     signatures: [
-      "declare function defineEmbedded<Schema extends EmbeddedSchemaDefinition>(options: DefineEmbeddedOptions<Schema>): DefinedEmbedded<Schema>;",
+      "declare function defineEmbedded<Schema extends EmbeddedSchema>(options: DefineEmbeddedOptions<Schema>): DefinedEmbedded<Schema>;",
     ],
   },
   local: {
@@ -138,7 +138,7 @@ const ENTRYPOINTS = {
   "internal/local": {
     class: "generated-only",
     signatures: [
-      "declare function defineLocal<Schema extends EmbeddedSchemaDefinition>(schema: Schema): LocalBuilders<DeviceDataModel<Schema>>;",
+      "declare function defineLocal<Schema extends EmbeddedSchema>(schema: Schema): LocalBuilders<DeviceDataModel<Schema>>;",
       "declare function stampLocal(moduleId: string, exports: Record<string, unknown>): void;",
       "declare function stampLocal(moduleId: string, graphHash: string, exports: Record<string, unknown>): void;",
     ],

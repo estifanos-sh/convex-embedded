@@ -44,12 +44,7 @@ import { encode } from "../../../src/runtime/codec";
 import { defineFunctions } from "../../testkit/functions";
 import { getTimerTime } from "../../../src/lib/time";
 import { LocalRunner, type Runner } from "../../../src/runtime/runner";
-import {
-  defineEmbeddedSchema,
-  replicatedTable,
-  runtimeStoreSchema,
-  storeSchema,
-} from "../../../src/schema/define";
+import { defineEmbeddedSchema, replicatedTable } from "../../../src/schema/define";
 
 export const benchSchema = defineEmbeddedSchema({
   messages: replicatedTable({
@@ -210,8 +205,8 @@ export interface NativeVolumeSeed {
   rows: number;
 }
 
-export const runtimeBenchStoreSchema = storeSchema(benchSchema);
-const runtimeBenchClientStoreSchema = runtimeStoreSchema(benchSchema);
+export const runtimeBenchStoreSchema = benchSchema.store;
+const runtimeBenchClientStoreSchema = benchSchema.runtime;
 let nativePathCounter = 0;
 
 export async function createRuntimeBenchHarness(

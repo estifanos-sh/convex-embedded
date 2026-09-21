@@ -40,7 +40,7 @@ const ROOT_HANDLE_EXPORTS = [
 const CONNECTION_SURFACE = [
   "ConvexEmbeddedClient",
   "ConvexEmbeddedClientOptions",
-  "ConvexEmbeddedSchema",
+  "EmbeddedSchema",
   "Watch",
   "EmbeddedConnectionState",
   "EmbeddedLocalConnectionState",
@@ -95,7 +95,7 @@ const SCHEMA_SURFACE = [
   "defineEmbeddedSchema",
   "replicatedTable",
   "localTable",
-  "EmbeddedSchemaDefinition",
+  "EmbeddedSchema",
   "EmbeddedTableDefinition",
   "EmbeddedTableValidator",
   "LocalTableDefinition",

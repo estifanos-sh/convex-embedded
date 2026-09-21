@@ -31,7 +31,7 @@ import type {
 } from "../local/types";
 import { localFunction, localGraphHash, localReferenceName } from "../local/internal";
 import { remoteDeploymentMismatch } from "../lib/error";
-import { runtimeStoreSchema, type ConvexEmbeddedSchema } from "../schema/define";
+import type { EmbeddedSchema } from "../schema/define";
 import type { DocFieldCapability } from "../schema/document";
 import { Candidate } from "../storage/candidate";
 import type { RemoteStartOptions, RemoteSurface, StoreSchema } from "../storage/types";
@@ -79,7 +79,7 @@ import {
 } from "./field";
 import type { OpenMergeFieldBackend } from "./field";
 
-export type { ConvexEmbeddedSchema } from "../schema/define";
+export type { EmbeddedSchema } from "../schema/define";
 export type {
   CountHandle,
   CountOptions,
@@ -186,7 +186,7 @@ export type EmbeddedStoreStart = {
   localSetupIdentities?: Readonly<Record<string, string>>;
   store: StorageBackend | Promise<StorageBackend>;
 } & (
-  | { schema: ConvexEmbeddedSchema; manifest?: never; moduleGraphHash?: never; storeSchema?: never }
+  | { schema: EmbeddedSchema; manifest?: never; moduleGraphHash?: never; storeSchema?: never }
   | {
       manifest: RuntimeFunctionManifest;
       moduleGraphHash: string;
@@ -731,7 +731,7 @@ export class EmbeddedClient {
     options: EmbeddedStoreStart,
     setup: LocalSetupAction | undefined,
   ): Promise<ClientState> {
-    const baseSchema = options.storeSchema ?? runtimeStoreSchema(options.schema);
+    const baseSchema = options.storeSchema ?? options.schema.runtime;
     const schema =
       setup === undefined ? baseSchema : { ...baseSchema, setupHash: this.openIdentity ?? "" };
     const moduleGraphHash = options.moduleGraphHash ?? "direct-runtime";

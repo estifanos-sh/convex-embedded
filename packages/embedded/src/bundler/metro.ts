@@ -2,7 +2,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 import { record } from "../lib/record";
-import { analyzeEmbeddedSchema, type ConvexEmbeddedSchema } from "../schema/define";
+import { analyzeEmbeddedSchema, type EmbeddedSchema } from "../schema/define";
 import { Bundle } from "./bundle";
 import type { Layout } from "./plugin";
 import { Project } from "./project";
@@ -21,7 +21,7 @@ export interface ConvexEmbeddedMetroOptions extends Layout {
   /** Application root used for source and cache resolution. */
   root?: string;
   /** Placement-aware Convex schema used to generate the device graph. */
-  schema: ConvexEmbeddedSchema;
+  schema: EmbeddedSchema;
 }
 
 interface MetroResolverContext {

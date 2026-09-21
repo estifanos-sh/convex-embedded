@@ -1,6 +1,13 @@
-import type { GenericValidator, ValidatorJSON, VOptional } from "convex/values";
+import { convexToJson } from "convex/values";
+import type {
+  GenericValidator,
+  ObjectFieldType,
+  PropertyValidators,
+  RecordKeyValidatorJSON,
+  ValidatorJSON,
+  VOptional,
+} from "convex/values";
 
-const EMBEDDED_FIELD: unique symbol = Symbol.for("convex-embedded:field");
 declare const EMBEDDED_FIELD_TYPE: unique symbol;
 declare const EMBEDDED_MERGE_TYPE: unique symbol;
 
@@ -36,57 +43,71 @@ export type EmbeddedFieldMeta =
   | { placement: "remote" }
   | { placement: "local" };
 
-type Annotated<Meta extends EmbeddedFieldMeta> = Meta extends { merge: EmbeddedMergeMeta }
-  ? EmbeddedMergeValidator
-  : unknown;
-
 /**
- * Stamps a validator with its embedded placement (and merge kind) and wraps `asOptional` so the
- * stamp survives it. The stamp lives on the validator under a global symbol so every copy of this
- * module in a process reads the same one; the cast here is where that runtime stamp becomes the
- * phantom type the schema's inference reads.
+ * One hidden mark on a value, keyed by a global symbol so every copy of this module in a process
+ * reads the same one. `write` is the one place a runtime mark becomes the phantom type the
+ * schema's inference reads, and `decode` the one place it is read back.
  */
-export function withEmbeddedFieldMeta<T extends GenericValidator, Meta extends EmbeddedFieldMeta>(
-  validator: T,
-  meta: Meta,
-): EmbeddedAnnotatedValidator<T, Meta["placement"], Annotated<Meta>> {
-  if (embeddedFieldMeta(validator) !== null) {
-    throw new Error("embedded field annotations cannot be combined");
+export class Annotated<Value> {
+  private readonly key: symbol;
+
+  constructor(name: string) {
+    this.key = Symbol.for(name);
   }
-  Object.defineProperty(validator, EMBEDDED_FIELD, {
-    configurable: false,
-    enumerable: false,
-    value: Object.freeze(meta),
-    writable: false,
-  });
-  // Convex keeps `asOptional` off the declared surface, like `json`.
-  const optional = (validator as unknown as { asOptional(): GenericValidator }).asOptional.bind(
-    validator,
-  );
-  Object.defineProperty(validator, "asOptional", {
-    configurable: false,
-    enumerable: false,
-    value: () => withEmbeddedFieldMeta(optional(), meta),
-    writable: false,
-  });
-  return validator as EmbeddedAnnotatedValidator<T, Meta["placement"], Annotated<Meta>>;
+
+  write<Marked extends object>(target: object, value: Value): Marked {
+    Object.defineProperty(target, this.key, {
+      configurable: false,
+      enumerable: false,
+      value,
+      writable: false,
+    });
+    return target as Marked;
+  }
+
+  decode(target: unknown): Value | undefined {
+    if (typeof target !== "object" || target === null || !(this.key in target)) return undefined;
+    return Reflect.get(target, this.key) as Value;
+  }
 }
 
-/** The embedded stamp on a validator, or `null` for a plain Convex validator or any other value. */
-export function embeddedFieldMeta(value: unknown): EmbeddedFieldMeta | null {
-  if (
-    typeof value !== "object" ||
-    value === null ||
-    !("isConvexValidator" in value) ||
-    value.isConvexValidator !== true ||
-    !(EMBEDDED_FIELD in value)
-  ) {
-    return null;
-  }
-  return value[EMBEDDED_FIELD] as EmbeddedFieldMeta;
-}
-
-/** A validator's JSON form; Convex keeps the getter internal. */
+/** The wire form of a `v.*` validator, as Convex's own `exportArgs` would print it. */
 export function validatorJson(validator: GenericValidator): ValidatorJSON {
-  return (validator as unknown as { json: ValidatorJSON }).json;
+  switch (validator.kind) {
+    case "id":
+      return { type: "id", tableName: validator.tableName };
+    case "float64":
+      return { type: "number" };
+    case "int64":
+      return { type: "bigint" };
+    case "literal":
+      return { type: "literal", value: convexToJson(validator.value) };
+    case "array":
+      return { type: "array", value: validatorJson(validator.element) };
+    case "object":
+      return { type: "object", value: fieldsJson(validator.fields) };
+    case "record":
+      // Convex's JSON type names string, id, and union keys, but `v.record` also prints the
+      // literal keys its validators accept; the checker reads keys as any validator.
+      return {
+        type: "record",
+        keys: validatorJson(validator.key) as RecordKeyValidatorJSON,
+        values: { fieldType: validatorJson(validator.value), optional: false },
+      };
+    case "union":
+      return { type: "union", value: validator.members.map(validatorJson) };
+    default:
+      return { type: validator.kind };
+  }
 }
+
+export function fieldsJson(fields: PropertyValidators): Record<string, ObjectFieldType> {
+  return Object.fromEntries(
+    Object.entries(fields).map(([name, field]) => [
+      name,
+      { fieldType: validatorJson(field), optional: field.isOptional === "optional" },
+    ]),
+  );
+}
+
+export const fieldMeta = new Annotated<EmbeddedFieldMeta>("convex-embedded:field");

@@ -1,10 +1,5 @@
 import type { ComponentApi } from "../component/_generated/component";
-import {
-  analyzeEmbeddedSchema,
-  embeddedSchemaMeta,
-  type EmbeddedSchemaDefinition,
-  type EmbeddedSchemaPlacements,
-} from "../schema/define";
+import type { EmbeddedSchema, EmbeddedSchemaPlacements } from "../schema/define";
 import { compileStorageIdPaths, type CompiledStorageIdPaths } from "../storage/id";
 import { schemaMergeFields, type FunctionManifest } from "./query";
 
@@ -25,10 +20,10 @@ export interface Installation {
 
 export function installation(
   component: EmbeddedComponent,
-  schema: EmbeddedSchemaDefinition,
+  schema: EmbeddedSchema,
   manifest: FunctionManifest | undefined,
 ): Installation {
-  const placements = embeddedSchemaMeta(schema);
+  const { placements } = schema;
   return {
     component,
     manifest,
@@ -37,7 +32,7 @@ export function installation(
     requiredMergeFields: schemaMergeFields(schema, true),
     placements,
     storageIdPaths: new Map(
-      Object.entries(analyzeEmbeddedSchema(schema).storageIdPaths).map(([table, paths]) => [
+      Object.entries(schema.analysis.storageIdPaths).map(([table, paths]) => [
         table,
         compileStorageIdPaths(paths),
       ]),
