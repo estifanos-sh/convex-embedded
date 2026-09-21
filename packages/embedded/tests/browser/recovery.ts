@@ -4,7 +4,7 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
  * genuinely wedged WASM store against a real emnapi pthread pool, with no server and no coordinator.
  *
  * Flow (`op: "recover"`):
- * - opens a runtime, seeds rows, and installs a {@link StoreRecovery} with short deadlines;
+ * - opens a runtime, seeds rows, and installs a {@link Recovery} with short deadlines;
  * - arms a lane and `terminate()`s the whole pthread pool mid-flight, wedging the instance so the
  *   progress-based watchdog fires;
  * - proves the controller marks the instance dead instead of allocating a second WASM linear memory
@@ -15,7 +15,7 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 import { makeFunctionReference } from "convex/server";
 
 import { Worker } from "../../src/browser/runtime";
-import { StoreRecovery, type RecoveryHost } from "../../src/browser/recovery";
+import { Recovery } from "../../src/browser/recovery";
 
 const createDocument = makeFunctionReference<
   "mutation",
@@ -45,34 +45,34 @@ self.onmessage = (event: MessageEvent<RecoverRequest>) => {
 async function recover(request: RecoverRequest): Promise<RecoverResult> {
   const { modules, storeSchema, wasm } = await loadWorkerFixture();
   const path = `convex-embedded-${request.storageId}.db`;
+  let degraded = false;
+  const ready = false;
+  let dead = false;
+  const readyGate = deferred();
   const state = await Worker.open({
     modules,
+    page: {
+      frame: (frame) => {
+        if (frame.local?.status === "failed") degraded = true;
+      },
+      observed: () => false,
+      settled: () => undefined,
+      span: () => undefined,
+    },
     storagePath: path,
     storeSchema,
     wasm,
   });
 
-  let degraded = false;
-  const ready = false;
-  let dead = false;
-  const readyGate = deferred();
-  const host: RecoveryHost = {
-    degrade: () => {
-      degraded = true;
-    },
-    reconnect: () => undefined,
-    abandon: () => {
+  // Short deadlines keep the harness fast; checkpoint pacing is pushed out of the way.
+  const recovery = new Recovery(
+    state,
+    () => {
       dead = true;
       readyGate.resolve();
     },
-    checkpoint: () => state.store.wal.write(),
-  };
-  // Short deadlines keep the harness fast; checkpoint pacing is pushed out of the way.
-  const recovery = new StoreRecovery(host, {
-    walWritePollMs: 60_000,
-    idleMs: 400,
-    pollMs: 50,
-  });
+    { walWritePollMs: 60_000, idleMs: 400, pollMs: 50 },
+  );
   state.recovery = recovery;
 
   try {
@@ -82,7 +82,7 @@ async function recover(request: RecoverRequest): Promise<RecoverResult> {
     const rowsBefore = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
 
     recovery.arm("pull");
-    const liveness = setInterval(() => recovery.transportActive(), 100);
+    const liveness = setInterval(() => recovery.active(), 100);
     state.pthreads?.close();
 
     try {

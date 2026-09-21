@@ -6,6 +6,7 @@ import type { Worker } from "../../src/browser/runtime";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import type { RemoteTick } from "../../src/storage/types";
+import { forged } from "../testkit/value";
 
 function remoteTick(overrides: Partial<RemoteTick>): RemoteTick {
   return {
@@ -67,7 +68,7 @@ describe("a browser remote status the network fence refuses", () => {
    */
   test("still reports the counters that arrived with it", () => {
     const record = recorder();
-    const state = offlineWorker(record, { kind: "open" });
+    const state = offlineWorker(record, { kind: "open", socket: forged({}) });
 
     state.remote.observe(remoteTick({ pushAccepted: 8, rowsApplied: 41 }), 0);
 

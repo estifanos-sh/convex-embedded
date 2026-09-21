@@ -36,7 +36,6 @@ import {
   type PeerMessage,
 } from "./protocol";
 import { failed } from "../../runtime/connection";
-import { Debug } from "../debug";
 import type { Worker } from "../runtime";
 import { DEFAULT_COORDINATOR_TIMEOUTS, localRunnerKey, type CoordinatorTimeouts } from "./state";
 
@@ -130,7 +129,6 @@ type RuntimeRequest = Exclude<WorkerRequest, { op: "close" | "init" | "owner" }>
  */
 export class CoordinatorRuntime {
   private closeRequestId?: number;
-  private readonly debug: Debug;
   private readonly env: CoordinatorEnv;
   private readonly state: CoordinatorState;
   private storagePromotion?: Promise<void>;
@@ -179,7 +177,6 @@ export class CoordinatorRuntime {
   ) {
     const env = mergeEnv(envOverrides);
     this.env = env;
-    this.debug = new Debug(init.debug ? (frame) => this.postLocal(frame) : undefined);
     if (!init.identity) {
       throw new Error("ConvexEmbeddedClient did not send runtime identity.");
     }
@@ -397,7 +394,6 @@ export class CoordinatorRuntime {
   handleRequestAck(message: Extract<PeerMessage, { op: typeof PeerOp.RequestAck }>): void {
     if (!this.currentFollower(message.leaderFence, message.leaderEpoch)) return;
     this.state.outbox.confirm(message.requestId);
-    this.debug.write("worker:coordination:request-ack", { requestId: message.requestId });
   }
 
   handleAttached(message: Extract<PeerMessage, { op: typeof PeerOp.Attached }>): void {
@@ -422,11 +418,6 @@ export class CoordinatorRuntime {
       mailbox: ownership.mailbox,
       ownership: "follower",
     };
-    this.debug.write("worker:coordination:reconnect-success", {
-      leaderEpoch: message.leaderEpoch,
-      leaderId: message.leaderId,
-      role: "follower",
-    });
     this.replayLedger();
     this.postInitSuccess(message.localConfigured);
   }
@@ -448,9 +439,6 @@ export class CoordinatorRuntime {
     error.name = message.error.name ?? "Error";
     if (message.code === RejectCode.DeploymentMismatch) {
       this.postLocal({ frame: failed(error), op: "connection" });
-      this.debug.write("worker:coordination:deployment-mismatch", {
-        leaderEpoch: message.leaderEpoch,
-      });
     }
     if (
       message.code === RejectCode.IdentityMismatch ||
@@ -467,7 +455,6 @@ export class CoordinatorRuntime {
       this.env.timeouts.helloIntervalMs * 2 ** Math.min(rejections, MAX_ATTACH_BACKOFF_EXPONENT),
       this.env.timeouts.leaderRecoveryTimeoutMs,
     );
-    this.debug.write("worker:coordination:attach-rejected", { backoff, rejections });
     this.clearAttachBackoff();
     this.state.discovery.attachBackoff = this.env.setTimer(() => {
       this.state.discovery.attachBackoff = undefined;
@@ -490,10 +477,6 @@ export class CoordinatorRuntime {
   private sendOrConnect(request: WorkerRequest): void {
     const ownership = this.state.resources.ownership;
     if (ownership.ownership !== "leader" && ownership.ownership !== "follower") {
-      this.debug.write("worker:coordination:request-deferred", {
-        requestId: request.id,
-        requestOp: request.op,
-      });
       this.ensureConnected();
       return;
     }
@@ -520,35 +503,18 @@ export class CoordinatorRuntime {
     this.state.outbox.armAckTimer(request.id, this.env.timeouts.forwardAckTimeoutMs, () => {
       const current = this.state.resources.ownership;
       if (following(current, epoch, fence) === undefined) return;
-      this.debug.write("worker:coordination:request-ack-timeout", {
-        leaderEpoch: epoch,
-        requestId: request.id,
-        requestOp: request.op,
-      });
-      this.invalidateFollowerTransport(epoch);
-    });
-    this.debug.write("worker:coordination:request-forward", {
-      leaderEpoch: ownership.epoch,
-      requestId: request.id,
-      requestOp: request.op,
+      this.invalidateFollowerTransport();
     });
   }
 
   private replayLedger(): void {
     for (const request of this.state.outbox.ownershipRequests()) {
-      this.debug.write("worker:coordination:request-replay", {
-        requestId: request.id,
-        requestOp: request.op,
-      });
       this.sendThroughTransport(request);
     }
   }
 
   private ensureConnected(): void {
     if (this.closing || this.state.resources.ownership.ownership !== "seeking") return;
-    this.debug.write("worker:coordination:reconnect-start", {
-      workerId: this.state.address.workerId,
-    });
     this.startLeaderBeacon();
   }
 
@@ -574,7 +540,6 @@ export class CoordinatorRuntime {
       }
       mailbox.close();
       this.state.resources.ownership = { ownership: "seeking" };
-      this.debug.write("worker:coordination:attach-timeout", { leaderEpoch, leaderId });
       this.ensureConnected();
     }, this.env.timeouts.attachTimeoutMs);
     this.state.resources.ownership = {
@@ -585,7 +550,6 @@ export class CoordinatorRuntime {
       ownership: "attaching",
       timer,
     };
-    this.debug.write("worker:coordination:attaching", { leaderEpoch, leaderId });
     mailbox.send({
       runnerId: this.state.address.runnerId,
       identity: this.state.address.identity,
@@ -600,17 +564,15 @@ export class CoordinatorRuntime {
     });
   }
 
-  private invalidateFollowerTransport(previousEpoch: string): void {
+  private invalidateFollowerTransport(): void {
     this.clearFollowerTransport();
     this.state.outbox.clearAllAckTimers();
     if (this.state.discovery.recoveryTimer === undefined) {
       this.state.discovery.recoveryTimer = this.env.setTimer(() => {
         this.state.discovery.recoveryTimer = undefined;
-        this.debug.write("worker:coordination:recovery-timeout", { previousEpoch });
         this.ensureConnected();
       }, this.env.timeouts.leaderRecoveryTimeoutMs);
     }
-    this.debug.write("worker:coordination:reattaching", { previousEpoch });
     this.ensureConnected();
   }
 
@@ -629,7 +591,6 @@ export class CoordinatorRuntime {
     this.clearFollowerTransport();
     this.state.outbox.clearAllAckTimers();
     this.state.resources.ownership = { ownership: "promoting" };
-    this.debug.write("worker:coordination:promoting", { workerId: this.state.address.workerId });
     const runtime = await this.env.openRuntime(this.init, (response) => this.postLocal(response));
     let leader: Leader | undefined;
     try {
@@ -657,24 +618,9 @@ export class CoordinatorRuntime {
         scope: this.state.address.scope,
       });
       leader.attach(this.state.resources.localRunner);
-      leader.enableRecovery({
-        closeRemoteSocket: () => {
-          if (this.init.remote !== undefined) void runtime.remote.transport?.close();
-        },
-        onDeadInstance: (error) => this.releaseDeadInstance(error),
-      });
+      leader.enableRecovery((error) => this.releaseDeadInstance(error));
       this.state.discovery.attachRejections = undefined;
       this.clearRecoveryTimer();
-      this.debug.write("worker:coordination:leader", {
-        leaderEpoch: leader.epoch,
-        leaderFence: leader.fence,
-        workerId: this.state.address.workerId,
-      });
-      this.debug.write("worker:coordination:reconnect-success", {
-        leaderEpoch: leader.epoch,
-        leaderId: this.state.address.workerId,
-        role: "leader",
-      });
       this.postInitSuccess(runtime.runner.local.configured);
       if (this.init.remote !== undefined) {
         runtime.remote.ready = runtime.remote.ensure(this.init.remote, (response) =>
@@ -767,9 +713,6 @@ export class CoordinatorRuntime {
     if (this.closing) {
       return Promise.reject(new Error("ConvexEmbeddedClient has already been closed."));
     }
-    this.debug.write("worker:coordination:storage-acquired", {
-      storageId: this.state.address.identity.storageId,
-    });
     const opened = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const released = Promise.withResolvers<void>();
@@ -806,9 +749,6 @@ export class CoordinatorRuntime {
 
   private releaseDeadInstance(error: unknown): void {
     const terminal = error instanceof Error ? error : new Error(String(error));
-    this.debug.write("worker:coordination:store-instance-dead", {
-      error: terminal.message,
-    });
     this.postLocal({ error: serializeError(terminal), op: "terminal" });
     void this.shutdown();
   }
@@ -821,7 +761,7 @@ export class CoordinatorRuntime {
         if (ownership.ownership !== "leader" || ownership.leader !== leader) return;
         leader.followers.remove(follower.workerId);
       })
-      .catch((error) => this.debug.write("worker:coordination:follower-monitor-error", error));
+      .catch(() => undefined);
   }
 
   private startLeaderBeacon(): void {
@@ -851,7 +791,6 @@ export class CoordinatorRuntime {
         this.env.timeouts.helloIntervalMs,
       );
     };
-    this.debug.write("worker:coordination:candidate", { workerId: this.state.address.workerId });
     send();
   }
 
@@ -880,7 +819,6 @@ export class CoordinatorRuntime {
   private postRuntimeResponse(response: WorkerResponse): void {
     this.state.outbox.complete(response);
     if (response.op === "result") {
-      this.debug.write("worker:coordination:request-settled", { requestId: response.id });
     }
     this.postLocal(response);
   }
@@ -1026,13 +964,8 @@ function mergeEnv(overrides: CoordinatorEnvOverrides): CoordinatorEnv {
     openRuntime:
       overrides.openRuntime ??
       (async (request, post) => {
-        const debug = new Debug(request.debug ? post : undefined);
-        const [{ Bundle }, { Worker }] = await Promise.all([
-          import("../bundle"),
-          import("../runtime"),
-        ]);
-        const bundle = await Bundle.open(debug);
-        return Worker.open(await bundle.options(request, post));
+        const { Worker } = await import("../runtime");
+        return Worker.init(request, post);
       }),
     postLocal: overrides.postLocal ?? ((response) => workerGlobal().postMessage?.(response)),
     randomId: overrides.randomId ?? randomId,

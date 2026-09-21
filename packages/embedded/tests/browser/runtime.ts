@@ -177,20 +177,10 @@ interface LocalInsightsClient extends RuntimeClient {
   };
 }
 
-interface DebugEvent {
-  at: number;
-  detail?: unknown;
-  phase: string;
-  source: "worker";
-}
-
 const clients = new Set<RuntimeClient>();
-const debugEvents: DebugEvent[] = [];
 const hostedFixtures = new Map<string, string>();
 
 afterEach(async () => {
-  delete debugGlobal().__CONVEX_EMBEDDED_DEBUG_LOG__;
-  debugEvents.length = 0;
   const openClients = [...clients];
   clients.clear();
   try {
@@ -253,13 +243,14 @@ describe("browser runtime", () => {
 
   test("starts the packaged dedicated runtime worker", async () => {
     useIsolatedBrowserStorage("capability");
-    installDebugLogHook();
     await mark("capability start");
     const { ConvexEmbeddedClient } = await withTimeout(
       import("@estifanos-sh/convex-embedded/browser"),
       "browser package import",
     );
-    const convex = await openClient(new ConvexEmbeddedClient());
+    const convex = new ConvexEmbeddedClient();
+    const opened = opening(convex);
+    await openClient(convex);
 
     const result = await settle(withTimeout(convex.query(listDocuments, {}), "capability query"));
     if (!result.ok) throw result.error;
@@ -268,8 +259,9 @@ describe("browser runtime", () => {
       persistence: "durable",
       status: "ready",
     });
-    expect(debugEvents.some((event) => event.phase === "worker:bundle:import:done")).toBe(true);
-    expect(debugEvents.some((event) => event.phase === "worker:opfs:register:done")).toBe(true);
+    const milestones = opened[0]?.events.map((event) => event.name) ?? [];
+    expect(milestones).toContain("opfs-register");
+    expect(milestones.at(-1)).toBe("ready");
   });
 
   test("resolves commit timestamps through packaged WASM and preserves the floor across reopen", async () => {
@@ -305,7 +297,6 @@ describe("browser runtime", () => {
 
   test("runs packaged browser client through worker, WASM, OPFS, and virtual Convex modules", async () => {
     useIsolatedBrowserStorage("runtime");
-    installDebugLogHook();
     await mark("start");
     const { ConvexEmbeddedClient } = await withTimeout(
       import("@estifanos-sh/convex-embedded/browser"),
@@ -425,7 +416,6 @@ describe("browser runtime", () => {
 
   test("reports packaged browser startup phase timing", async () => {
     useIsolatedBrowserStorage("startup-timing");
-    installDebugLogHook();
     const importStartedAt = getTimerTime();
     const { ConvexEmbeddedClient } = await withTimeout(
       import("@estifanos-sh/convex-embedded/browser"),
@@ -434,7 +424,9 @@ describe("browser runtime", () => {
     const importMs = getTimerTime() - importStartedAt;
 
     const constructStartedAt = getTimerTime();
-    const convex = await openClient(new ConvexEmbeddedClient());
+    const convex = new ConvexEmbeddedClient();
+    const opened = opening(convex);
+    await openClient(convex);
     const constructMs = getTimerTime() - constructStartedAt;
 
     const readyStartedAt = getTimerTime();
@@ -443,34 +435,26 @@ describe("browser runtime", () => {
 
     await mark("startup timing", {
       constructMs,
-      debugPhases: summarizeDebugPhases(debugEvents),
       importMs,
+      phases: openPhases(opened),
       readyQueryMs,
       totalSinceConstructMs: getTimerTime() - constructStartedAt,
     });
-    expect(
-      debugEvents.some(
-        (event) =>
-          event.phase === "worker:init:ready" ||
-          event.phase === "worker:coordination:request-settled",
-      ),
-    ).toBe(true);
-    const memoryEvent = debugEvents.find((event) => event.phase === "worker:wasm:memory");
-    const memory = memoryEvent?.detail as
-      | { initial?: number; maximum?: number; streamed?: boolean }
-      | undefined;
-    expect(memory?.initial).toEqual(expect.any(Number));
-    expect(memory!.initial!).toBeGreaterThan(0);
-    expect(memory?.maximum).toBe(8192);
-    expect(memory!.initial!).toBeLessThanOrEqual(memory!.maximum!);
-    expect(memory?.streamed).toEqual(expect.any(Boolean));
+    expect(opened).toHaveLength(1);
+    const memory = opened[0]?.attributes;
+    expect(memory?.wasm_initial_pages).toEqual(expect.any(Number));
+    expect(Number(memory?.wasm_initial_pages)).toBeGreaterThan(0);
+    expect(memory?.wasm_maximum_pages).toBe(8192);
+    expect(Number(memory?.wasm_initial_pages)).toBeLessThanOrEqual(8192);
+    expect(memory?.wasm_streamed).toEqual(expect.any(Boolean));
 
     await withTimeout(convex.close(), "startup first client close");
     clients.delete(convex);
-    debugEvents.length = 0;
 
     const warmConstructStartedAt = getTimerTime();
-    const warm = await openClient(new ConvexEmbeddedClient());
+    const warm = new ConvexEmbeddedClient();
+    const warmOpened = opening(warm);
+    await openClient(warm);
     const warmConstructMs = getTimerTime() - warmConstructStartedAt;
 
     const warmReadyStartedAt = getTimerTime();
@@ -479,7 +463,7 @@ describe("browser runtime", () => {
 
     await mark("startup warm timing", {
       constructMs: warmConstructMs,
-      debugPhases: summarizeDebugPhases(debugEvents),
+      phases: openPhases(warmOpened),
       readyQueryMs: warmReadyQueryMs,
       totalSinceConstructMs: getTimerTime() - warmConstructStartedAt,
     });
@@ -811,7 +795,6 @@ describe("browser runtime", () => {
 
   test("pushes root documents to the configured Convex deployment from browser remote", async () => {
     const remoteUrl = hostedRemoteUrl();
-    installDebugLogHook();
     useIsolatedBrowserStorage("remote");
     const { ConvexEmbeddedClient } = await withTimeout(
       import("@estifanos-sh/convex-embedded/browser"),
@@ -1689,28 +1672,22 @@ function summarize(values: number[]): {
   };
 }
 
-function installDebugLogHook(): void {
-  debugGlobal().__CONVEX_EMBEDDED_DEBUG_LOG__ = (event) => {
-    debugEvents.push({ ...event, at: getTimerTime() });
-    void mark(event.phase, { detail: event.detail, source: event.source });
-  };
+/** The closed `runtime.open` spans the worker reports to `client`, from now on. */
+function opening(client: RuntimeClient): Span[] {
+  const spans: Span[] = [];
+  client.trace.subscribe((span) => {
+    if (span.name === "runtime.open" && span.end !== undefined) spans.push(span);
+  });
+  return spans;
 }
 
-function summarizeDebugPhases(events: DebugEvent[]): Record<string, number> {
-  const starts = new Map<string, number[]>();
+/** How long each open milestone lasted until the next one. */
+function openPhases(opened: Span[]): Record<string, number> {
   const durations: Record<string, number> = {};
-  for (const event of events) {
-    if (event.phase.endsWith(":start")) {
-      const key = event.phase.slice(0, -":start".length);
-      const stack = starts.get(key) ?? [];
-      stack.push(event.at);
-      starts.set(key, stack);
-      continue;
-    }
-    if (!event.phase.endsWith(":done")) continue;
-    const key = event.phase.slice(0, -":done".length);
-    const startedAt = starts.get(key)?.shift();
-    if (startedAt !== undefined) durations[key] = event.at - startedAt;
+  const events = opened[0]?.events.filter((event) => event.name !== "degraded") ?? [];
+  for (const [index, event] of events.entries()) {
+    const next = events[index + 1];
+    if (next !== undefined) durations[event.name] = next.at - event.at;
   }
   return durations;
 }
@@ -1728,14 +1705,6 @@ async function mark(phase: string, detail?: unknown): Promise<void> {
     fetch(`/__convex_embedded_browser_log?entry=${encodeURIComponent(JSON.stringify(entry))}`),
     delay(250),
   ]).catch(() => undefined);
-}
-
-function debugGlobal(): typeof globalThis & {
-  __CONVEX_EMBEDDED_DEBUG_LOG__?: (event: DebugEvent) => void;
-} {
-  return globalThis as typeof globalThis & {
-    __CONVEX_EMBEDDED_DEBUG_LOG__?: (event: DebugEvent) => void;
-  };
 }
 
 function browserCommands(): {

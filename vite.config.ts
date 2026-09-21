@@ -37,7 +37,6 @@ export default defineConfig({
           "packages/embedded/src/browser/recovery.ts",
           "packages/embedded/src/browser/remote.ts",
           "packages/embedded/src/browser/runtime.ts",
-          "packages/embedded/src/browser/transport.ts",
           "packages/embedded/src/devtools/core/source.ts",
           "packages/embedded/src/devtools/sink.ts",
           "packages/embedded/src/lib/time.ts",

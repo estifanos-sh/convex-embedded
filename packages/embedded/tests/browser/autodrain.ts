@@ -2,7 +2,6 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 import { makeFunctionReference } from "convex/server";
 
 import { Worker } from "../../src/browser/runtime";
-import { Upload } from "../../src/browser/upload";
 import type { RemoteTransportHost } from "../../src/storage/types";
 import { getTimerTime } from "../../src/lib/time";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
@@ -207,11 +206,12 @@ function createLoopbackTransport(
       new Promise<void>((resolve) => {
         setTimeout(resolve, timeoutMs);
       }),
-    upload: async ({ uploadUrl, bytes, contentType }) => {
+    upload: async (args) => {
       onUpload();
       const mappedStorageId = `kg2-hosted-${Math.random().toString(36).slice(2)}`;
-      const fetchMock: typeof globalThis.fetch = async (input, init) => {
-        if (input !== uploadUrl || init?.method !== "POST" || !init.body) {
+      const fetch = globalThis.fetch;
+      globalThis.fetch = async (input, init) => {
+        if (input !== args.uploadUrl || init?.method !== "POST" || !init.body) {
           return new Response("unexpected upload request", { status: 400 });
         }
         return new Response(JSON.stringify({ storageId: mappedStorageId }), {
@@ -219,7 +219,11 @@ function createLoopbackTransport(
           status: 200,
         });
       };
-      return new Upload(state.runner, fetchMock).push({ bytes, contentType, uploadUrl });
+      try {
+        return await state.remote.transport.upload(args);
+      } finally {
+        globalThis.fetch = fetch;
+      }
     },
   };
 }

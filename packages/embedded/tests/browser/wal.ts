@@ -71,7 +71,7 @@ async function run(storageId: string): Promise<WalResult> {
 }
 
 function walSize(opfs: Opfs, storagePath: string): number {
-  const file = opfs.directory.file(`${storagePath}-wal`);
+  const file = opfs.file(`${storagePath}-wal`);
   if (file === undefined) throw new Error("store did not register an OPFS write-ahead log handle");
-  return file.size;
+  return file.getSize();
 }

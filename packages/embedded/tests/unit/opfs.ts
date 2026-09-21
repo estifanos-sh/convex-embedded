@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 
-import { Opfs, type DirectoryHandle } from "../../src/browser/opfs";
+import { Opfs, type DirectoryHandle, type OpfsDebug } from "../../src/browser/opfs";
 import { storageFault } from "../../src/browser/runtime";
 import { forged } from "../testkit/value";
 
@@ -33,10 +33,10 @@ describe("OPFS ownership", () => {
     const unsupported: DirectoryHandle = { getFileHandle: async () => forged({}) };
     const opfs = new Opfs(undefined, async () => unsupported);
 
-    await expect(opfs.directory.open("documents.db")).rejects.toThrow(
+    await expect(opfs.open("documents.db")).rejects.toThrow(
       /requires OPFS createSyncAccessHandle support/,
     );
-    expect(opfs.directory.file("documents.db")).toBeUndefined();
+    expect(opfs.file("documents.db")).toBeUndefined();
   });
 
   test("closes a partially acquired file set when WAL acquisition fails", async () => {
@@ -49,10 +49,10 @@ describe("OPFS ownership", () => {
       },
     });
 
-    await expect(opfs.directory.database("documents.db")).rejects.toBe(quota);
+    await expect(opfs.database("documents.db")).rejects.toBe(quota);
     expect(database.closeCalls).toBe(1);
     expect(database.truncateCalls).toBe(0);
-    expect(opfs.directory.file("documents.db")).toBeUndefined();
+    expect(opfs.file("documents.db")).toBeUndefined();
   });
 
   test("opens the database, WAL, and shared-memory files once each and closes them together", async () => {
@@ -69,13 +69,13 @@ describe("OPFS ownership", () => {
       },
     }));
 
-    await opfs.directory.database("documents.db");
-    await opfs.directory.database("documents.db");
+    await opfs.database("documents.db");
+    await opfs.database("documents.db");
     opfs.close();
 
     expect(paths).toEqual(["documents.db", "documents.db-wal", "documents.db-shm"]);
     expect(handles.map((entry) => entry.closeCalls)).toEqual([1, 1, 1]);
-    expect(opfs.directory.file("documents.db")).toBeUndefined();
+    expect(opfs.file("documents.db")).toBeUndefined();
   });
 
   test("deletes browser files without opening sync access handles on the page", async () => {
@@ -99,7 +99,7 @@ describe("OPFS ownership", () => {
       failures: 1,
       message: "Predecessor still owns the handle.",
       name: "retries a named exclusive-handle reclaim race",
-      phases: ["worker:opfs:acquire:retry", "worker:opfs:acquire:reclaimed"],
+      phases: ["opfs-acquire-retry", "opfs-acquire-reclaimed"],
       type: "NoModificationAllowedError",
     },
     {
@@ -107,11 +107,7 @@ describe("OPFS ownership", () => {
       failures: 2,
       message: "The operation failed for an unknown transient reason (e.g. out of memory).",
       name: "retries a generic transient storage error",
-      phases: [
-        "worker:opfs:acquire:retry",
-        "worker:opfs:acquire:retry",
-        "worker:opfs:acquire:reclaimed",
-      ],
+      phases: ["opfs-acquire-retry", "opfs-acquire-retry", "opfs-acquire-reclaimed"],
       type: "UnknownError",
     },
   ])(
@@ -128,10 +124,10 @@ describe("OPFS ownership", () => {
             return database.handle;
           },
         },
-        (phase) => phases.push(phase),
+        (phase, attributes) => phases.push(phase === "degraded" ? String(attributes?.kind) : phase),
       );
 
-      await opfs.directory.open("documents.db");
+      await opfs.open("documents.db");
 
       expect(attempts).toBe(expectedAttempts);
       expect(phases).toEqual(expectedPhases);
@@ -150,7 +146,7 @@ describe("OPFS ownership", () => {
       },
     });
 
-    await expect(opfs.directory.open("documents.db")).rejects.toBe(quota);
+    await expect(opfs.open("documents.db")).rejects.toBe(quota);
     // The second call is the compatibility fallback without the readwrite option, not a retry.
     expect(attempts).toBe(2);
   });
@@ -158,7 +154,7 @@ describe("OPFS ownership", () => {
 
 function directory(
   files: Record<string, () => Promise<ReturnType<typeof accessHandle>["handle"]>>,
-  debug?: (phase: string) => void,
+  debug?: OpfsDebug,
 ): Opfs {
   return new Opfs(debug, async () => ({
     getFileHandle: async (path: string) => ({

@@ -4,7 +4,7 @@ import {
   type NapiModule,
   WASI,
 } from "@napi-rs/wasm-runtime";
-import { OpfsDirectory, type OpfsDebug } from "./opfs";
+import { Opfs, type OpfsDebug } from "./opfs";
 import { Artifact, type ArtifactModule } from "../storage/artifact";
 import { EmbeddedError } from "../lib/error";
 import { number, record, text } from "../lib/record";
@@ -59,7 +59,7 @@ export interface WasmSource {
 
 export interface WasmOpenOptions {
   debug?: OpfsDebug;
-  opfs?: OpfsDirectory;
+  opfs?: Opfs;
 }
 
 const MEMORY_HEADROOM_PAGES = 256;
@@ -142,7 +142,7 @@ async function instantiate(
           ...importObject.env,
           ...importObject.napi,
           ...importObject.emnapi,
-          ...(opfs ? opfs.imports(memory) : OpfsDirectory.stub()),
+          ...(opfs ? opfs.imports(memory) : Opfs.stub()),
           memory,
         };
         return importObject;

@@ -37,7 +37,6 @@ import { record } from "../lib/record";
 export interface WorkerRunnerInit {
   acceptedResultTimeoutMs?: number;
   closeTimeoutMs?: number;
-  debug?: boolean;
   identity?: RuntimeIdentity;
   initTimeoutMs?: number;
   remote?: ConvexEmbeddedRemoteOptions;
@@ -133,7 +132,6 @@ export class WorkerRunner implements Runner {
           this.owner = storageOwner;
           const localConfigured = await this.request(
             {
-              debug: init.debug ?? debugHook() !== undefined,
               identity: init.identity,
               op: "init",
               remote: init.remote
@@ -509,8 +507,6 @@ export class WorkerRunner implements Runner {
         if (!watch?.stopped) watch?.onError(deserializeError(message.error));
         return;
       }
-      case "debug":
-        return debugHook()?.({ detail: message.detail, phase: message.phase, source: "worker" });
       case "span":
         return this.trace.publish(message.span);
       case "connection":

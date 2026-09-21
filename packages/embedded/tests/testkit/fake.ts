@@ -1,9 +1,8 @@
 import type { PthreadRegistry } from "../../src/browser/artifact";
 import type { Opfs } from "../../src/browser/opfs";
 import type { WorkerRunner } from "../../src/browser/proxy";
-import type { StoreRecovery } from "../../src/browser/recovery";
+import type { Recovery } from "../../src/browser/recovery";
 import type { WasmStore } from "../../src/browser/store";
-import type { Transport } from "../../src/browser/transport";
 import type { Store } from "../../src/storage/store";
 import type { Runner } from "../../src/runtime/runner";
 import { Trace } from "../../src/runtime/trace";
@@ -25,15 +24,13 @@ const drawn = (sketch: Sketch<Runner>): Sketch<Runner> => ({
 
 export const runner = (sketch: Sketch<Runner>): Runner => drawn(sketch) as Runner;
 
-export const recovery = (sketch: Sketch<StoreRecovery>): StoreRecovery => sketch as StoreRecovery;
+export const recovery = (sketch: Sketch<Recovery>): Recovery => sketch as Recovery;
 
 export const opfs = (sketch: Sketch<Opfs>): Opfs => sketch as Opfs;
 
 export const pthreads = (sketch: Sketch<PthreadRegistry>) => sketch as PthreadRegistry;
 
 export const remote = (sketch: Sketch<RemoteSurface>): RemoteSurface => sketch as RemoteSurface;
-
-export const transport = (sketch: Sketch<Transport>): Transport => sketch as Transport;
 
 type BrowserStore = Store<WasmStore>;
 export const store = (sketch: Sketch<BrowserStore>): BrowserStore => sketch as BrowserStore;

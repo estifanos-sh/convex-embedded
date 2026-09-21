@@ -335,7 +335,6 @@ const requestDecoders: {
 } = {
   init: (frame, id, runnerId) =>
     shaped({
-      debug: optional(frame.debug, flag),
       id,
       identity: optional(frame.identity, runtimeIdentity),
       op: "init",
@@ -477,12 +476,6 @@ const responseDecoders: {
       op: "watch.error",
       watchId: number(frame.watchId),
     }),
-  debug: (frame) => {
-    const phase = text(frame.phase);
-    return phase === undefined
-      ? undefined
-      : { ...("detail" in frame ? { detail: frame.detail } : {}), op: "debug", phase };
-  },
   span: (frame) => shaped({ op: "span", span: span(frame.span) }),
   connection: (frame) => shaped({ frame: connectionFrame(frame.frame), op: "connection" }),
   settled: (frame) => shaped({ op: "settled", rejected: flag(frame.rejected) }),
@@ -499,7 +492,6 @@ const responseOps: { [Op in WorkerResponse["op"]]: Op } = {
   accepted: "accepted",
   auth: "auth",
   connection: "connection",
-  debug: "debug",
   result: "result",
   settled: "settled",
   span: "span",

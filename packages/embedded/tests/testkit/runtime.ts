@@ -6,13 +6,11 @@ import {
   type EmbeddedClientOptions,
   type EmbeddedRuntimeStart,
 } from "../../src/runtime/client";
-import { Worker } from "../../src/browser/runtime";
+import { Worker, type WorkerPage } from "../../src/browser/runtime";
 import type { PthreadRegistry } from "../../src/browser/artifact";
-import { Debug } from "../../src/browser/debug";
 import { Opfs } from "../../src/browser/opfs";
-import { Page, type WorkerPage } from "../../src/browser/page";
 import type { WorkerRemote } from "../../src/browser/remote";
-import type { StoreRecovery } from "../../src/browser/recovery";
+import type { Recovery } from "../../src/browser/recovery";
 import type { ConnectionFrame } from "../../src/runtime/connection";
 import type { Runner } from "../../src/runtime/runner";
 import { Trace, type Span } from "../../src/runtime/trace";
@@ -166,7 +164,7 @@ export interface WorkerSketch {
   opfs?: Sketch<Opfs>;
   page?: WorkerPage;
   pthreads?: Sketch<PthreadRegistry>;
-  recovery?: StoreRecovery;
+  recovery?: Recovery;
   runner?: object;
   store?: object;
   term?: Worker["term"];
@@ -174,12 +172,14 @@ export interface WorkerSketch {
 
 /** A worker over sketched collaborators, its runner tracing into the worker trace as `open` wires it. */
 export function withRemote(sketch: WorkerSketch = {}, remote: Partial<WorkerRemote> = {}): Worker {
-  const page = new Page(sketch.page);
-  const trace = new Trace("worker", page);
-  const worker = new Worker(
+  let worker: Worker;
+  const trace = new Trace("worker", {
+    upstream: (span) => worker.page?.span(span),
+    observed: () => worker.page?.observed() === true,
+  });
+  worker = new Worker(
     trace,
-    page,
-    new Debug(),
+    sketch.page,
     sketch.opfs === undefined ? new Opfs() : fakeOpfs(sketch.opfs),
     fakeRunner({ ...sketch.runner, trace }),
     fakeStore({ ...sketch.store }),

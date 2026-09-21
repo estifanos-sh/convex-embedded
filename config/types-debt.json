@@ -182,9 +182,6 @@
   "packages/embedded/tests/browser/autodrain.ts": {
     "as": 2
   },
-  "packages/embedded/tests/browser/boot.ts": {
-    "as": 1
-  },
   "packages/embedded/tests/browser/convex/documents.ts": {
     "as": 1
   },
@@ -543,8 +540,7 @@
   },
   "packages/embedded/tests/unit/recovery.ts": {
     "nonNull": 5,
-    "asUnknown": 1,
-    "as": 3
+    "as": 2
   },
   "packages/embedded/tests/unit/replay.ts": {
     "as": 5

@@ -16,10 +16,9 @@ import { loadWorkerFixture, replyToWorkerRequest } from "./harness/worker";
 import { makeFunctionReference } from "convex/server";
 
 import type { Span } from "../../src/runtime/trace";
-import { Opfs, type OpfsFile } from "../../src/browser/opfs";
-import { Debug } from "../../src/browser/debug";
+import { Opfs } from "../../src/browser/opfs";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../../src/contract/wire";
-import { WasmArtifact } from "../../src/browser/artifact";
+import { WasmArtifact, type WasmSource } from "../../src/browser/artifact";
 import { WasmStore } from "../../src/browser/store";
 import { Store } from "../../src/storage/store";
 import { Worker } from "../../src/browser/runtime";
@@ -147,8 +146,8 @@ async function order(request: OrderRequest): Promise<Record<string, string[]>> {
   const { wasm } = await loadWorkerFixture();
   const opfs = new Opfs();
   const path = storagePath(request.storageId);
-  await opfs.directory.database(path);
-  const artifact = await WasmArtifact.open(wasm, { opfs: opfs.directory });
+  await opfs.database(path);
+  const artifact = await WasmArtifact.open(wasm, { opfs });
   const store = new Store(
     await WasmStore.open(artifact.module.Store, path, path, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY),
   );
@@ -218,7 +217,7 @@ const damageBytes = new TextEncoder().encode("embedded-corrupt-database");
 async function damage(request: DamageRequest): Promise<{ bytes: number[] }> {
   return await withRegisteredDatabase(request.storageId, "damaged", async (file) => {
     file.truncate(0);
-    file.write(damageBytes, 0);
+    file.write(damageBytes, { at: 0 });
     file.flush();
     return { bytes: [...damageBytes] };
   });
@@ -227,7 +226,7 @@ async function damage(request: DamageRequest): Promise<{ bytes: number[] }> {
 async function inspect(request: InspectRequest): Promise<{ bytes: number[] }> {
   return await withRegisteredDatabase(request.storageId, "inspected", async (file) => {
     const bytes = new Uint8Array(damageBytes.length);
-    file.read(bytes, 0);
+    file.read(bytes, { at: 0 });
     return { bytes: [...bytes] };
   });
 }
@@ -235,12 +234,12 @@ async function inspect(request: InspectRequest): Promise<{ bytes: number[] }> {
 async function withRegisteredDatabase<Result>(
   storageId: string,
   operation: string,
-  run: (file: OpfsFile) => Promise<Result>,
+  run: (file: NonNullable<ReturnType<Opfs["file"]>>) => Promise<Result>,
 ): Promise<Result> {
   const path = storagePath(storageId);
   return await withOpfs(async (opfs) => {
-    await opfs.directory.database(path);
-    const file = opfs.directory.file(path);
+    await opfs.database(path);
+    const file = opfs.file(path);
     if (file === undefined) throw new Error(`${operation} database handle was not registered`);
     return await run(file);
   });
@@ -258,7 +257,7 @@ async function withOpfs<Result>(run: (opfs: Opfs) => Promise<Result>): Promise<R
 async function hold(request: HoldRequest): Promise<{ held: true }> {
   const path = storagePath(request.storageId);
   heldOpfs = new Opfs();
-  await heldOpfs.directory.database(path);
+  await heldOpfs.database(path);
   return { held: true };
 }
 
@@ -299,7 +298,6 @@ async function boot(request: BootRequest): Promise<BootResult> {
   const phases: BootPhaseTimings = {};
   const acquired: BootPhaseTimings = {};
   let open: Span | undefined;
-  const starts = new Map<string, number>();
   const openSetupStartedAt = getTimerTime();
   const state = await Worker.open({
     modules,
@@ -312,26 +310,26 @@ async function boot(request: BootRequest): Promise<BootResult> {
       },
     },
     storageWaitNoticeMs: request.storageWaitNoticeMs,
-    debug: new Debug(({ phase, detail }) => {
-      const at = getTimerTime();
-      if (phase.endsWith(":start")) {
-        starts.set(phase.slice(0, -":start".length), at);
-      } else if (phase.endsWith(":done")) {
-        const key = phase.slice(0, -":done".length);
-        const startedAt = starts.get(key);
-        if (startedAt !== undefined) phases[key] = at - startedAt;
-      } else if (
-        phase === "worker:opfs:acquire:retry" ||
-        phase === "worker:opfs:acquire:reclaimed"
-      ) {
-        const detailRecord = (detail ?? {}) as { attempt?: number; waitedMs?: number };
-        acquired[`${phase}:${detailRecord.attempt ?? 0}`] = detailRecord.waitedMs ?? 0;
-      }
-    }),
     storagePath: path,
     storeSchema,
     wasm,
   });
+  // Each milestone lasts until the next event on the open span; an acquisition notice is a
+  // `degraded` event keyed by its attempt.
+  const events = open?.events ?? [];
+  for (const [index, event] of events.entries()) {
+    const kind = event.attributes?.kind;
+    if (event.name === "degraded") {
+      if (kind === "opfs-acquire-retry" || kind === "opfs-acquire-reclaimed") {
+        acquired[`${kind}:${Number(event.attributes?.attempt ?? 0)}`] = Number(
+          event.attributes?.waited_ms ?? 0,
+        );
+      }
+      continue;
+    }
+    const next = events.slice(index + 1).find((later) => later.name !== "degraded");
+    if (next !== undefined) phases[event.name] = next.at - event.at;
+  }
   let rows = 0;
   try {
     rows = (await state.store.doc.count.read({ table: "documents" })) ?? 0;
@@ -371,14 +369,25 @@ async function woundStage(request: WoundStageRequest): Promise<never> {
   const announce = () => {
     self.postMessage({ ok: true, result: { stage: request.stage, wounding: true } });
   };
+  // The `open` stage dies between the WASM load and the store open: the first pthread spawn is
+  // the last hook before `WasmStore.open` runs.
+  const source = typeof wasm === "object" && "worker" in wasm ? wasm : undefined;
+  const spawn = source?.worker;
+  if (source === undefined || spawn === undefined) {
+    throw new Error("wound stage requires a pthread source");
+  }
+  const wounding: WasmSource = {
+    ...source,
+    worker: () => {
+      if (request.stage === "open") announce();
+      return spawn();
+    },
+  };
   const state = await Worker.open({
     modules,
-    debug: new Debug(({ phase }) => {
-      if (request.stage === "open" && phase === "worker:store:open:start") announce();
-    }),
     storagePath: path,
     storeSchema,
-    wasm,
+    wasm: wounding,
   });
   if (request.stage === "commit") {
     const commit = writeSeedRow(state, 900_000);
@@ -418,5 +427,5 @@ function seedFields(index: number): {
 }
 
 function fileBytes(opfs: Opfs, path: string): number {
-  return opfs.directory.file(path)?.size ?? 0;
+  return opfs.file(path)?.getSize() ?? 0;
 }

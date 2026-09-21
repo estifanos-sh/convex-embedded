@@ -15,8 +15,6 @@ import { CoordinatorRuntime } from "../../src/browser/coordinator/runtime";
 import type { CoordinatorEnv } from "../../src/browser/coordinator/env";
 import { Leader } from "../../src/browser/coordinator/leader";
 import type { Worker } from "../../src/browser/runtime";
-import { Transport } from "../../src/browser/transport";
-import { Upload } from "../../src/browser/upload";
 import { createRecordingIngress } from "../testkit/ingress";
 import { at, fields, first as one, forged, pluck } from "../testkit/value";
 import {
@@ -264,27 +262,24 @@ describe("browser deployment coordination", () => {
       const responses: WorkerResponse[] = [];
       const ingress = createRecordingIngress();
       const closed: string[] = [];
-      const transport = new Transport(
-        ingress,
-        new Upload({ upload: async () => ({ storageId: "" }) }),
-      );
       const runtime = ownerCoordinatorRuntime(responses, async () => {
-        transport.armWake({ delayMs: 10 });
-        return withRemote(
+        const worker = withRemote(
           {
             runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
             store: {
               close: async () => closed.push("store"),
               remote: {
                 close: async () => {
-                  transport.armWake({ delayMs: 10 });
+                  worker.remote.transport.armWake({ delayMs: 10 });
                   closed.push("remote");
                 },
               },
             },
           },
-          { transport: transport },
+          { ingress },
         );
+        worker.remote.transport.armWake({ delayMs: 10 });
+        return worker;
       });
 
       await runtime.start();
@@ -301,23 +296,19 @@ describe("browser deployment coordination", () => {
     vi.useFakeTimers();
     try {
       const ingress = createRecordingIngress();
-      const transport = new Transport(
-        ingress,
-        new Upload({ upload: async () => ({ storageId: "" }) }),
-      );
       const runtime = withRemote(
         {
           runner: { local: { configured: false }, changes: { subscribe: () => () => undefined } },
           store: {
             close: async () => undefined,
             remote: {
-              close: async () => transport.armWake({ delayMs: 10 }),
+              close: async () => runtime.remote.transport.armWake({ delayMs: 10 }),
             },
           },
         },
-        { transport: transport },
+        { ingress },
       );
-      transport.armWake({ delayMs: 10 });
+      runtime.remote.transport.armWake({ delayMs: 10 });
 
       const leader = testLeader(runtime);
       await leader.close();
@@ -820,7 +811,7 @@ describe("browser deployment coordination", () => {
     });
     await waitUntil(() => firstQueries === 1);
 
-    firstRuntime.recovery?.reportThreadError();
+    firstRuntime.recovery?.crashed();
     await waitUntil(() => firstResponses.some((response) => response.op === "terminal"));
     await waitUntil(() => firstDisposedAtTerminal);
     second.handle({ runnerId: "second-terminal", id: 99, op: "owner" });

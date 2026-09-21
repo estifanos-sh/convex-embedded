@@ -3,7 +3,7 @@ import { record } from "../../lib/record";
 import { convexToJson } from "convex/values";
 import type { ConnectionFrame } from "../../runtime/connection";
 import { Trace, type Span } from "../../runtime/trace";
-import { StoreRecovery, type RecoveryHost } from "../recovery";
+import { Recovery } from "../recovery";
 import {
   serializeError,
   type RemoteInit,
@@ -15,7 +15,6 @@ import {
 } from "../protocol";
 import { checkObject } from "../../runtime/codec";
 import type { RunnerPath, StopOnUpdate, WatchUpdateInfo } from "../../runtime/runner";
-import { failed } from "../../runtime/connection";
 import type { Worker } from "../runtime";
 import { Followers } from "./followers";
 import type { PeerMessage } from "./protocol";
@@ -36,11 +35,6 @@ export interface RunnerState {
 interface RunningMutation {
   promise: Promise<unknown>;
   reject(error: unknown): void;
-}
-
-export interface LeaderRecoveryHooks {
-  closeRemoteSocket(): void;
-  onDeadInstance(error: Error): void;
 }
 
 export interface LeaderTerm {
@@ -112,10 +106,10 @@ export class Leader {
     this.workerId = address.workerId;
     this.eventStop = runtime.trace.subscribe((span) => {
       if (Trace.commit(span)?.source === "local") {
-        runtime.recovery?.onStoreChange(runtime.store.wal.checkpointDue());
+        runtime.recovery?.changed(runtime.store.wal.checkpointDue());
       }
     });
-    runtime.page.current = {
+    runtime.page = {
       frame: (frame) => this.frame(frame),
       observed: () => {
         for (const runner of this.runners.values()) if (runner.observed) return true;
@@ -199,24 +193,14 @@ export class Leader {
     await this.handle(runner, message.request);
   }
 
-  enableRecovery(hooks: LeaderRecoveryHooks): StoreRecovery {
-    const host: RecoveryHost = {
-      degrade: (error) => this.frame(failed(error)),
-      reconnect: (error) => {
-        this.runtime.remote.error(error);
-        hooks.closeRemoteSocket();
-      },
-      abandon: (error) => {
-        this.runtime.abandon();
-        this.deadError = error;
-        this.frame(failed(error));
-        for (const mutation of this.mutations.values()) mutation.reject(error);
-        this.mutations.clear();
-        hooks.onDeadInstance(error);
-      },
-      checkpoint: () => this.runtime.store.wal.write(),
-    };
-    const recovery = new StoreRecovery(host);
+  enableRecovery(onDeadInstance: (error: Error) => void): Recovery {
+    const recovery = new Recovery(this.runtime, (error) => {
+      this.runtime.abandon();
+      this.deadError = error;
+      for (const mutation of this.mutations.values()) mutation.reject(error);
+      this.mutations.clear();
+      onDeadInstance(error);
+    });
     this.runtime.recovery = recovery;
     return recovery;
   }

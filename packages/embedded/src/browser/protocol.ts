@@ -56,7 +56,6 @@ export interface RemoteInit {
 }
 
 export interface InitRequest {
-  debug?: boolean;
   id: number;
   identity?: RuntimeIdentity;
   op: "init";
@@ -104,7 +103,6 @@ export type WorkerResponse =
   | { op: "watch.value"; value: unknown; watchId: number }
   | { op: "watch.patch"; patch: WatchPatch; watchId: number }
   | { error: SerializedError; op: "watch.error"; watchId: number }
-  | { detail?: unknown; op: "debug"; phase: string }
   | { op: "span"; span: Span }
   | { frame: WorkerFrame; op: "connection" }
   /** `rejected`: whether any settlement in the tick was refused; a field handle refreshes on it. */
