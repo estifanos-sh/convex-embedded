@@ -143,11 +143,9 @@ describe("worker runner death surfacing", () => {
   test("releases external ownership whenever the runner is disposed", () => {
     const worker = fakeWorker();
     let releases = 0;
-    const runner = new WorkerRunner(worker, {
-      onDispose: () => {
-        releases += 1;
-      },
-      storagePath: "test.db",
+    const runner = new WorkerRunner(worker, { storagePath: "test.db" });
+    runner.closed.subscribe(() => {
+      releases += 1;
     });
 
     runner.terminate();
@@ -159,11 +157,9 @@ describe("worker runner death surfacing", () => {
   test("a terminal store event disposes the runner and releases page ownership", async () => {
     const worker = fakeWorker();
     let releases = 0;
-    const runner = new WorkerRunner(worker, {
-      onDispose: () => {
-        releases += 1;
-      },
-      storagePath: "test.db",
+    const runner = new WorkerRunner(worker, { storagePath: "test.db" });
+    runner.closed.subscribe(() => {
+      releases += 1;
     });
 
     worker.emit("message", {

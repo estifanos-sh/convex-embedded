@@ -1,6 +1,4 @@
-import type { createBrowserStorageOwnership } from "../../../src/browser/client";
-
-type PageLocks = NonNullable<Parameters<typeof createBrowserStorageOwnership>[1]>;
+import type { PageLockManager } from "../../../src/browser/ownership";
 
 /** One signature serving both Web Locks request overloads, the way a test fakes them. */
 export interface Locks {
@@ -11,4 +9,4 @@ export interface Locks {
   ): Promise<T>;
 }
 
-export const locks = (fake: Locks): PageLocks => fake as PageLocks;
+export const locks = (fake: Locks): PageLockManager => fake as PageLockManager;

@@ -7,12 +7,9 @@ import { makeFunctionReference } from "convex/server";
 import { EMBEDDED_ERROR_CODES, embeddedError } from "../../src/lib/error";
 import { EmbeddedClient, type EmbeddedRuntimeStart } from "../../src/runtime/client";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
-import {
-  ConvexEmbeddedClient,
-  createBrowserStorageOwnership,
-  setBrowserLocalModules,
-} from "../../src/browser/client";
+import { ConvexEmbeddedClient, setBrowserLocalModules } from "../../src/browser/client";
 import { BrowserLifecycleRunner, type BrowserGlobal } from "../../src/browser/lifecycle";
+import { Ownership, type OwnershipState } from "../../src/browser/ownership";
 import type { WorkerRunner } from "../../src/browser/proxy";
 import type { FieldBackend } from "../../src/merge/binding";
 import type { MergeFieldAddress } from "../../src/runtime/field";
@@ -50,6 +47,7 @@ test("mutation replica identity requires cryptographic entropy", () => {
 function lifecycleWorker(): Sketch<WorkerRunner> {
   return {
     close: async () => undefined,
+    terminate: () => undefined,
     upload: async () => ({ storageId: "upload" }),
     identity: { read: async () => undefined, write: async () => undefined },
     invalidate: () => undefined,
@@ -97,11 +95,7 @@ describe("browser page lifecycle", () => {
         },
       },
     });
-    const runtime = new BrowserLifecycleRunner(() => ({
-      close: () => undefined,
-      closeNow: () => undefined,
-      runner,
-    }));
+    const runtime = new BrowserLifecycleRunner({ open: () => runner });
     const address = {
       table: "notes",
       rowId: "note-1",
@@ -122,11 +116,7 @@ describe("browser page lifecycle", () => {
       ...lifecycleWorker(),
       field: { open: vi.fn(), settled },
     });
-    const runtime = new BrowserLifecycleRunner(() => ({
-      close: () => undefined,
-      closeNow: () => undefined,
-      runner,
-    }));
+    const runtime = new BrowserLifecycleRunner({ open: () => runner });
 
     runtime.suspend();
     expect(() => runtime.field.settled(false)).not.toThrow();
@@ -140,17 +130,19 @@ describe("browser page lifecycle", () => {
     let opens = 0;
     let suspends = 0;
     const runtime = new BrowserLifecycleRunner(
-      () => {
-        opens += 1;
-        return {
-          close: () => undefined,
-          closeNow: () => {
-            suspends += 1;
-          },
-          runner: worker(lifecycleWorker()),
-        };
+      {
+        open: () => {
+          opens += 1;
+          return worker({
+            ...lifecycleWorker(),
+            terminate: () => {
+              suspends += 1;
+            },
+          });
+        },
       },
-      { global },
+      false,
+      global,
     );
 
     listeners.get("freeze")?.();
@@ -170,9 +162,15 @@ describe("browser page lifecycle", () => {
     const watchErrors: Array<(error: unknown) => void> = [];
     const closed: string[] = [];
     const opened: WorkerRunner[] = [];
-    const makeRunner = (): WorkerRunner => {
+    const makeRunner = (name: string): WorkerRunner => {
       const runner = worker({
         ...lifecycleWorker(),
+        close: async () => {
+          closed.push(`${name}:close`);
+        },
+        terminate: () => {
+          closed.push(`${name}:terminate`);
+        },
         watch: (
           _ref: unknown,
           _args: unknown,
@@ -188,18 +186,8 @@ describe("browser page lifecycle", () => {
       return runner;
     };
     let generation = 0;
-    const runtime = new BrowserLifecycleRunner(() => {
-      const name = `worker-${generation++}`;
-      const runner = makeRunner();
-      return {
-        close: () => {
-          closed.push(`${name}:close`);
-        },
-        closeNow: () => {
-          closed.push(`${name}:terminate`);
-        },
-        runner,
-      };
+    const runtime = new BrowserLifecycleRunner({
+      open: () => makeRunner(`worker-${generation++}`),
     });
     const values: unknown[] = [];
     const errors: unknown[] = [];
@@ -238,13 +226,11 @@ describe("browser page lifecycle", () => {
         },
       },
     });
-    const runtime = new BrowserLifecycleRunner(() => {
-      opened++;
-      return {
-        close: () => undefined,
-        closeNow: () => undefined,
-        runner,
-      };
+    const runtime = new BrowserLifecycleRunner({
+      open: () => {
+        opened++;
+        return runner;
+      },
     });
     const frames: ConnectionFrame[] = [];
     runtime.connection.subscribe((frame) => frames.push(frame));
@@ -277,11 +263,7 @@ describe("browser page lifecycle", () => {
         },
       },
     });
-    const runtime = new BrowserLifecycleRunner(() => ({
-      close: () => undefined,
-      closeNow: () => undefined,
-      runner,
-    }));
+    const runtime = new BrowserLifecycleRunner({ open: () => runner });
     expect(publish).toBeUndefined();
 
     const spans: Span[] = [];
@@ -306,14 +288,11 @@ describe("browser page lifecycle", () => {
           return () => undefined;
         },
       },
-    });
-    const runtime = new BrowserLifecycleRunner(() => ({
-      close: () => undefined,
-      closeNow: () => {
+      terminate: () => {
         terminated += 1;
       },
-      runner,
-    }));
+    });
+    const runtime = new BrowserLifecycleRunner({ open: () => runner });
     const network = vi.spyOn(runner.remote.network, "write");
 
     publish?.({ local: { persistence: "temporary", status: "ready" } });
@@ -334,6 +313,7 @@ describe("browser page lifecycle", () => {
     const runner = worker({
       local: { configured: false },
       close: async () => undefined,
+      terminate: () => undefined,
       watch: () => () => undefined,
       remote: {
         identity: { read: async () => undefined },
@@ -344,11 +324,7 @@ describe("browser page lifecycle", () => {
       connection: { subscribe: () => () => undefined },
       trace: { subscribe: () => () => undefined },
     });
-    const runtime = new BrowserLifecycleRunner(() => ({
-      close: () => undefined,
-      closeNow: () => undefined,
-      runner,
-    }));
+    const runtime = new BrowserLifecycleRunner({ open: () => runner });
 
     runtime.suspend();
     const suspended: unknown = await runtime
@@ -381,7 +357,7 @@ describe("browser storage ownership", () => {
         }
       },
     });
-    const ownership = createBrowserStorageOwnership(identity("page-owner-test"), locks);
+    const ownership = new Ownership(identity("page-owner-test"), locks);
 
     await expect(ownership.initial).resolves.toBe(true);
     expect(held).toBe(true);
@@ -410,20 +386,15 @@ describe("browser storage ownership", () => {
         });
       },
     });
-    const ownership = createBrowserStorageOwnership(identity("page-follower-test"), locks);
+    const ownership = new Ownership(identity("page-follower-test"), locks);
 
     await expect(ownership.initial).resolves.toBe(false);
     await Promise.resolve();
-    let acquired = 0;
-    ownership.bind(
-      () => {
-        acquired += 1;
-      },
-      () => undefined,
-    );
+    const states: OwnershipState[] = [];
+    ownership.state.subscribe((state) => states.push(state));
     void queued?.({});
     await Promise.resolve();
-    expect(acquired).toBe(1);
+    expect(states).toEqual(["held"]);
 
     ownership.close();
     expect(queuedSignal?.aborted).toBe(true);
@@ -460,24 +431,20 @@ describe("browser storage ownership", () => {
         return result;
       },
     });
-    const ownership = createBrowserStorageOwnership(identity("page-owner-race-test"), locks);
+    const ownership = new Ownership(identity("page-owner-race-test"), locks);
 
     await expect(ownership.initial).resolves.toBe(false);
     await Promise.resolve();
-    ownership.bind(
-      () => ownership.close(),
-      () => undefined,
-    );
+    ownership.state.subscribe((state) => {
+      if (state === "held") ownership.close();
+    });
     void queued?.({});
 
     await expect(queuedResult).resolves.toBeUndefined();
   });
 
   test("fails before worker startup when Web Locks are unavailable", async () => {
-    const ownership = createBrowserStorageOwnership(
-      identity("page-owner-unsupported-test"),
-      forged(null),
-    );
+    const ownership = new Ownership(identity("page-owner-unsupported-test"), forged(null));
 
     await expect(ownership.initial).rejects.toThrow("requires Web Locks support");
   });
@@ -490,7 +457,7 @@ describe("browser storage ownership", () => {
         _callback: (lock: object | null) => T | Promise<T>,
       ): Promise<T> => new Promise<T>(() => undefined),
     });
-    const ownership = createBrowserStorageOwnership(identity("page-owner-close-test"), locks);
+    const ownership = new Ownership(identity("page-owner-close-test"), locks);
 
     ownership.close();
 
@@ -728,23 +695,23 @@ describe("browser network lifecycle", () => {
     const { global, listeners } = browserGlobal(navigator);
     const writes: boolean[] = [];
     const runtime = new BrowserLifecycleRunner(
-      () => ({
-        close: () => undefined,
-        closeNow: () => undefined,
-        runner: worker({
-          ...lifecycleWorker(),
-          remote: {
-            identity: { read: async () => undefined },
-            network: {
-              write: async (online: boolean) => {
-                writes.push(online);
+      {
+        open: () =>
+          worker({
+            ...lifecycleWorker(),
+            remote: {
+              identity: { read: async () => undefined },
+              network: {
+                write: async (online: boolean) => {
+                  writes.push(online);
+                },
               },
+              scope: { write: async () => undefined },
             },
-            scope: { write: async () => undefined },
-          },
-        }),
-      }),
-      { global, hosted: true },
+          }),
+      },
+      true,
+      global,
     );
     return { listeners, runtime, writes };
   }

@@ -7,7 +7,7 @@ import type {
 } from "../runtime/runner";
 import { functionName } from "../runtime/service";
 import { failed, type ConnectionFrame } from "../runtime/connection";
-import type { ConvexEmbeddedRemoteOptions } from "../runtime/client";
+import type { ConvexEmbeddedRemoteOptions, EmbeddedAuthState } from "../runtime/client";
 import type { FunctionReference } from "../runtime/functions";
 import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
@@ -40,9 +40,7 @@ export interface WorkerRunnerInit {
   debug?: boolean;
   identity?: RuntimeIdentity;
   initTimeoutMs?: number;
-  onDispose?: (error: Error) => void;
   remote?: ConvexEmbeddedRemoteOptions;
-  remoteAuth?: (args: { forceRefreshToken: boolean }) => Promise<string | null> | string | null;
   requestTimeoutMs?: number;
   storagePath: string;
   storageOwner?: boolean | Promise<boolean>;
@@ -89,12 +87,15 @@ export class IndeterminateMutationError extends Error {
   }
 }
 
-/** The port over a worker: every method crosses as `invoke(path, args)` under its own path. */
+/**
+ * The port over a worker: every method crosses as `invoke(path, args)` under its own path. The
+ * worker's auth requests are answered from `auth`, and `closed` carries the error that ended it.
+ */
 export class WorkerRunner implements Runner {
   readonly local = { configured: false };
+  readonly closed = new Signal<Error | undefined>(undefined);
   private readonly runnerId = randomId("runner");
-  private closed = false;
-  private closedError = new Error("ConvexEmbeddedClient has already been closed.");
+  private owner = false;
   private nextId = 1;
   private nextWatchId = 1;
   private readonly acceptedResultTimeoutMs: number;
@@ -102,15 +103,16 @@ export class WorkerRunner implements Runner {
   private readonly pending = new Map<number, PendingRequest>();
   private readonly ready: Promise<unknown>;
   private readonly initTimeoutMs: number;
-  private readonly onDispose: ((error: Error) => void) | undefined;
   private readonly requestTimeoutMs: number;
   private readonly settlements = new Signal(false);
-  private readonly remoteAuth:
-    | ((args: { forceRefreshToken: boolean }) => Promise<string | null> | string | null)
-    | undefined;
   private readonly watches = new Map<number, WatchCallbacks>();
   private readonly worker: EmbeddedWorker;
-  constructor(source: EmbeddedWorkerSource, init?: WorkerRunnerInit) {
+
+  constructor(
+    source: EmbeddedWorkerSource,
+    init?: WorkerRunnerInit,
+    private readonly auth?: EmbeddedAuthState,
+  ) {
     this.worker = typeof source === "function" ? source() : source;
     debugHook()?.({
       detail: { runnerId: this.runnerId },
@@ -120,16 +122,15 @@ export class WorkerRunner implements Runner {
     this.acceptedResultTimeoutMs =
       init?.acceptedResultTimeoutMs ?? DEFAULT_ACCEPTED_RESULT_TIMEOUT_MS;
     this.closeTimeoutMs = init?.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
-    this.onDispose = init?.onDispose;
     this.requestTimeoutMs = init?.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
     this.initTimeoutMs = init?.initTimeoutMs ?? init?.requestTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
-    this.remoteAuth = init?.remoteAuth;
     this.worker.addEventListener("message", this.onMessage);
     this.worker.addEventListener("error", this.onWorkerError);
     this.worker.addEventListener("messageerror", this.onWorkerError);
     this.worker.start?.();
     this.ready = init
       ? Promise.resolve(init.storageOwner ?? false).then(async (storageOwner) => {
+          this.owner = storageOwner;
           const localConfigured = await this.request(
             {
               debug: init.debug ?? debugHook() !== undefined,
@@ -137,7 +138,7 @@ export class WorkerRunner implements Runner {
               op: "init",
               remote: init.remote
                 ? {
-                    authFetchToken: init.remoteAuth !== undefined,
+                    authFetchToken: auth !== undefined,
                     convexClientHeader: init.remote.convexClientHeader,
                     moduleGraphHash: init.identity?.moduleGraphHash ?? "local",
                     operationTimeoutMs: init.remote.operationTimeoutMs,
@@ -233,10 +234,13 @@ export class WorkerRunner implements Runner {
     settled: (rejected: boolean) => this.settlements.write(rejected),
   };
 
+  /** Tells the worker once that this page now owns storage. */
   readonly storage = {
     owner: {
       write: async (): Promise<void> => {
         await this.ready;
+        if (this.owner) return;
+        this.owner = true;
         await this.request(
           { op: "owner" },
           { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
@@ -347,13 +351,13 @@ export class WorkerRunner implements Runner {
       );
     void this.ready
       .then(async () => {
-        if (watch.stopped || this.closed) return;
+        if (watch.stopped || this.closed.get()) return;
         watch.started = true;
         await this.request(
           { args, auth: options.auth, name: functionName(ref), op: "watch.open", watchId },
           {},
         );
-        if (watch.stopped && !this.closed) await close().catch(() => undefined);
+        if (watch.stopped && !this.closed.get()) await close().catch(() => undefined);
       })
       .catch((error) => {
         this.watches.delete(watchId);
@@ -364,13 +368,13 @@ export class WorkerRunner implements Runner {
       if (!current) return;
       current.stopped = true;
       this.watches.delete(watchId);
-      if (this.closed || !current.started) return;
+      if (this.closed.get() || !current.started) return;
       void this.ready.then(close).catch(() => undefined);
     };
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
+    if (this.closed.get()) return;
     let graceful = false;
     try {
       await this.request({ op: "close" }, { allowClosed: true, timeoutMs: this.closeTimeoutMs });
@@ -454,15 +458,12 @@ export class WorkerRunner implements Runner {
   }
 
   private ensureOpen(): void {
-    if (this.closed) {
-      throw this.closedError;
-    }
+    const closed = this.closed.get();
+    if (closed) throw closed;
   }
 
   private dispose(error: Error, options: { terminate?: boolean } = {}): void {
-    if (this.closed) return;
-    this.closed = true;
-    this.closedError = error;
+    if (this.closed.get()) return;
     this.worker.removeEventListener("message", this.onMessage);
     this.worker.removeEventListener("error", this.onWorkerError);
     this.worker.removeEventListener("messageerror", this.onWorkerError);
@@ -470,9 +471,7 @@ export class WorkerRunner implements Runner {
       this.worker.close?.();
       this.worker.terminate?.();
     }
-    try {
-      this.onDispose?.(error);
-    } catch {}
+    this.closed.write(error);
     for (const pending of this.pending.values()) {
       if (pending.timer !== undefined) clearTimeout(pending.timer);
       pending.reject(
@@ -574,7 +573,7 @@ export class WorkerRunner implements Runner {
         runnerId: this.runnerId,
       } satisfies WorkerRequest);
     void Promise.resolve()
-      .then(async () => (await this.remoteAuth?.({ forceRefreshToken })) ?? null)
+      .then(async () => (await this.auth?.fetchToken?.({ forceRefreshToken })) ?? null)
       .then(
         (token) => answer({ authRequestId, op: "auth", token }),
         (error) => answer({ authRequestId, error: serializeError(error), op: "auth" }),
@@ -583,7 +582,7 @@ export class WorkerRunner implements Runner {
 
   private readonly onWorkerError = (event: unknown): void => {
     const error = workerEventError(event);
-    if (!this.closed) this.connection.write(failed(error));
+    if (!this.closed.get()) this.connection.write(failed(error));
     this.dispose(error);
   };
 

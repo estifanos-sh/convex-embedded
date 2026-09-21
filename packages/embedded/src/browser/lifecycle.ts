@@ -16,10 +16,9 @@ import type { RemoteIdentity } from "../storage/types";
 import { Trace } from "../runtime/trace";
 import type { WorkerRunner } from "./proxy";
 
-export interface BrowserRunnerHandle {
-  close(): Promise<void> | void;
-  closeNow(): void;
-  runner: WorkerRunner;
+/** Where the page opens each worker generation. */
+export interface RunnerSource {
+  open(): WorkerRunner;
 }
 
 interface RetainedWatch {
@@ -48,17 +47,15 @@ const OFFLINE_HINT_RELEASE_MS = 60_000;
  * with its watches reattached, and forwards the device's network hint to the worker's remote.
  */
 export class BrowserLifecycleRunner implements Runner {
-  private active: BrowserRunnerHandle | undefined;
-  private closed = false;
+  state: "active" | "suspended" | "closed" = "active";
+  private active: WorkerRunner | undefined;
   private connectionStop: StopOnUpdate | undefined;
   private traceStop: StopOnUpdate | undefined;
   private generation = 0;
   private observed = false;
   private networkOnline: boolean | undefined;
   private temporaryStorage = false;
-  private suspended = false;
   private readonly watches = new Set<RetainedWatch>();
-  private readonly global: BrowserGlobal;
   private readonly listeners = new Map<BrowserEvent, () => void>();
   /**
    * An offline hint is damped: browsers report `offline` while a connection still works, so the
@@ -69,21 +66,20 @@ export class BrowserLifecycleRunner implements Runner {
     | undefined;
 
   constructor(
-    private readonly open: () => BrowserRunnerHandle,
-    options: { hosted?: boolean; global?: BrowserGlobal } = {},
+    private readonly source: RunnerSource,
+    hosted = false,
+    private readonly global: BrowserGlobal = globalThis,
   ) {
-    const active = this.open();
+    const active = source.open();
     this.active = active;
     this.bindEvents(active);
-    const global = options.global ?? globalThis;
-    this.global = global;
     const suspend = () => this.suspend();
     const resume = () => void this.resume();
     this.listeners.set("freeze", suspend);
     this.listeners.set("pagehide", suspend);
     this.listeners.set("pageshow", resume);
     this.listeners.set("resume", resume);
-    if (options.hosted) {
+    if (hosted) {
       const release = () => {
         if (!this.damped) return;
         this.undamp();
@@ -122,7 +118,7 @@ export class BrowserLifecycleRunner implements Runner {
   }
 
   get local(): Runner["local"] {
-    return { configured: this.active?.runner.local.configured === true };
+    return { configured: this.active?.local.configured === true };
   }
 
   readonly identity = {
@@ -142,8 +138,8 @@ export class BrowserLifecycleRunner implements Runner {
       write: async (online: boolean): Promise<void> => {
         this.networkOnline = online;
         const active = this.active;
-        if (!active || this.suspended || this.closed) return;
-        await active.runner.remote.network.write(online);
+        if (!active || this.state !== "active") return;
+        await active.remote.network.write(online);
       },
     },
     scope: {
@@ -161,8 +157,8 @@ export class BrowserLifecycleRunner implements Runner {
   readonly field: NonNullable<Runner["field"]> = {
     open: (address, apply) => this.current().field.open(address, apply),
     settled: (rejected: boolean) => {
-      if (this.closed || this.suspended) return;
-      this.active?.runner.field?.settled(rejected);
+      if (this.state !== "active") return;
+      this.active?.field?.settled(rejected);
     },
   };
 
@@ -224,11 +220,11 @@ export class BrowserLifecycleRunner implements Runner {
   readonly connection = new Signal<ConnectionFrame>({});
 
   invalidate(_changedTables: string[], _source: "local" | "remote"): void {
-    this.active?.runner.invalidate();
+    this.active?.invalidate();
   }
 
   rerun(_keys: string[]): void {
-    this.active?.runner.rerun();
+    this.active?.rerun();
   }
 
   watch(
@@ -249,7 +245,7 @@ export class BrowserLifecycleRunner implements Runner {
     };
     this.watches.add(watch);
     const active = this.active;
-    if (active && !this.suspended) this.attachWatch(watch, active.runner);
+    if (active && this.state === "active") this.attachWatch(watch, active);
     return () => {
       if (watch.stopped) return;
       watch.stopped = true;
@@ -260,8 +256,8 @@ export class BrowserLifecycleRunner implements Runner {
   }
 
   suspend(): void {
-    if (this.closed || this.suspended) return;
-    this.suspended = true;
+    if (this.state !== "active") return;
+    this.state = "suspended";
     this.generation += 1;
     this.unbindEvents();
     for (const watch of this.watches) {
@@ -271,38 +267,38 @@ export class BrowserLifecycleRunner implements Runner {
     if (this.temporaryStorage) return;
     const active = this.active;
     this.active = undefined;
-    active?.closeNow();
+    active?.terminate();
   }
 
   async resume(): Promise<void> {
-    if (this.closed || !this.suspended) return;
-    this.suspended = false;
+    if (this.state !== "suspended") return;
+    this.state = "active";
     const generation = ++this.generation;
-    const active = this.temporaryStorage ? this.active : this.open();
+    const active = this.temporaryStorage ? this.active : this.source.open();
     if (!active) return;
     this.active = active;
     this.bindEvents(active);
-    for (const watch of this.watches) this.attachWatch(watch, active.runner);
+    for (const watch of this.watches) this.attachWatch(watch, active);
     try {
-      const runner = active.runner;
-      if (this.closed || this.suspended || this.generation !== generation) return;
+      if (this.state !== "active" || this.generation !== generation) return;
       if (this.networkOnline !== undefined) {
-        await runner.remote.network.write(this.networkOnline);
+        await active.remote.network.write(this.networkOnline);
       }
     } catch {
-      if (this.generation !== generation || this.closed || this.temporaryStorage) return;
-      this.suspended = true;
+      if (this.generation !== generation || this.state !== "active" || this.temporaryStorage) {
+        return;
+      }
+      this.state = "suspended";
       this.active = undefined;
       this.unbindEvents();
-      active.closeNow();
+      active.terminate();
       for (const watch of this.watches) watch.stop = undefined;
     }
   }
 
   async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    this.suspended = false;
+    if (this.state === "closed") return;
+    this.state = "closed";
     this.generation += 1;
     for (const [type, listener] of this.listeners)
       this.global.removeEventListener?.(type, listener);
@@ -318,32 +314,33 @@ export class BrowserLifecycleRunner implements Runner {
     await active?.close();
   }
 
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
+  }
+
   private attachWatch(watch: RetainedWatch, runner: WorkerRunner): void {
     if (watch.stopped) return;
     watch.stop?.();
     const generation = this.generation;
+    const live = () => !watch.stopped && this.state === "active" && this.generation === generation;
     watch.stop = runner.watch(
       watch.ref,
       watch.args,
       (value) => {
-        if (!watch.stopped && !this.suspended && this.generation === generation) {
-          watch.callback(value);
-        }
+        if (live()) watch.callback(value);
       },
       (error) => {
-        if (!watch.stopped && !this.suspended && this.generation === generation) {
-          watch.onError(error);
-        }
+        if (live()) watch.onError(error);
       },
       watch.options,
     );
   }
 
-  private bindEvents(active: BrowserRunnerHandle): void {
+  private bindEvents(active: WorkerRunner): void {
     this.connectionStop?.();
     const generation = this.generation;
-    this.connectionStop = active.runner.connection.subscribe((frame) => {
-      if (this.suspended || this.closed || generation !== this.generation) return;
+    this.connectionStop = active.connection.subscribe((frame) => {
+      if (this.state !== "active" || generation !== this.generation) return;
       if (frame.local?.status === "ready" && frame.local.persistence === "temporary") {
         this.temporaryStorage = true;
       }
@@ -356,12 +353,10 @@ export class BrowserLifecycleRunner implements Runner {
     this.traceStop?.();
     this.traceStop = undefined;
     const active = this.active;
-    if (!this.observed || !active || this.suspended || this.closed) return;
+    if (!this.observed || !active || this.state !== "active") return;
     const generation = this.generation;
-    this.traceStop = active.runner.trace.subscribe((span) => {
-      if (!this.suspended && !this.closed && generation === this.generation) {
-        this.trace.publish(span);
-      }
+    this.traceStop = active.trace.subscribe((span) => {
+      if (this.state === "active" && generation === this.generation) this.trace.publish(span);
     });
   }
 
@@ -375,16 +370,16 @@ export class BrowserLifecycleRunner implements Runner {
   private current(): WorkerRunner {
     this.ensureOpen();
     const active = this.active;
-    if (!active || this.suspended) {
+    if (!active || this.state !== "active") {
       throw new EmbeddedError(
         "EMBEDDED_RUNTIME",
         "ConvexEmbeddedClient browser runtime is suspended.",
       );
     }
-    return active.runner;
+    return active;
   }
 
   private ensureOpen(): void {
-    if (this.closed) throw new EmbeddedClosedError();
+    if (this.state === "closed") throw new EmbeddedClosedError();
   }
 }
