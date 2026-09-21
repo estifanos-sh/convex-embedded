@@ -2,63 +2,50 @@
 
 use std::sync::{Arc, Mutex};
 
-use tokio::sync::{mpsc, oneshot};
-
 use crate::{
     config::RemoteConfig,
-    driver::{RemoteCommand, RemoteDocPush, RemoteDriver, RemoteScope},
-    store::{NativeStore, RemoteStore, SystemRemoteClock},
+    driver::{RemoteCommands, RemoteDocPush, RemoteDriver, RemoteHandle, RemoteScope},
+    store::{NativeStore, RemoteStore, SystemClock},
     transport::WebSocketTransport,
     upload::HttpRemoteUploader,
     RemoteError, RemoteResult, RemoteTick,
 };
 
-type NativeDriver = RemoteDriver<
-    WebSocketTransport,
-    Box<dyn RemoteStore + Send>,
-    SystemRemoteClock,
-    HttpRemoteUploader,
->;
-
+/// The native replication client: the resident actor on a thread of its own, addressed through
+/// its command handle.
 #[derive(Clone)]
 pub struct RemoteClient {
-    inner: Arc<RemoteInner>,
-}
-
-struct RemoteInner {
-    state: Mutex<RemoteState>,
+    state: Arc<Mutex<RemoteState>>,
 }
 
 enum RemoteState {
-    NotStarted(Option<Box<NativeDriver>>),
+    NotStarted(Box<RemoteDriver>),
     Running {
-        commands: mpsc::Sender<RemoteCommand>,
+        handle: RemoteHandle,
         join: Option<std::thread::JoinHandle<RemoteResult<()>>>,
     },
-    Closing,
     Closed,
-    Exited,
 }
 
 impl RemoteClient {
     pub fn open(config: RemoteConfig, store: Arc<storage::EmbeddedStore>) -> RemoteResult<Self> {
-        Self::open_with_store(config, Box::new(NativeStore::new(store)))
+        Self::open_with_store(config, NativeStore::new(store))
     }
 
     pub fn open_with_store(
         config: RemoteConfig,
-        store: Box<dyn RemoteStore + Send>,
+        store: impl RemoteStore + Send + 'static,
     ) -> RemoteResult<Self> {
-        let driver = RemoteDriver::open_with_store(
+        let uploader = HttpRemoteUploader::new(config.timing.operation_timeout);
+        let driver = RemoteDriver::open(
             config,
             store,
-            WebSocketTransport::new(),
-            SystemRemoteClock::default(),
+            WebSocketTransport::default(),
+            SystemClock::default(),
+            uploader,
         );
         Ok(Self {
-            inner: Arc::new(RemoteInner {
-                state: Mutex::new(RemoteState::NotStarted(Some(Box::new(driver)))),
-            }),
+            state: Arc::new(Mutex::new(RemoteState::NotStarted(Box::new(driver)))),
         })
     }
 
@@ -79,15 +66,16 @@ impl RemoteClient {
         F: Fn(RemoteTick) + Send + 'static,
         E: Fn(Option<String>) + Send + 'static,
     {
-        let mut state = lock(&self.inner.state);
-        let driver = match &mut *state {
-            RemoteState::NotStarted(driver) => *driver.take().ok_or(RemoteError::AlreadyStarted)?,
-            RemoteState::Running { .. } => return Err(RemoteError::AlreadyStarted),
-            RemoteState::Closing | RemoteState::Closed | RemoteState::Exited => {
-                return Err(RemoteError::Closed);
+        let mut state = lock(&self.state);
+        let driver = match std::mem::replace(&mut *state, RemoteState::Closed) {
+            RemoteState::NotStarted(driver) => *driver,
+            running @ RemoteState::Running { .. } => {
+                *state = running;
+                return Err(RemoteError::AlreadyStarted);
             }
+            RemoteState::Closed => return Err(RemoteError::Closed),
         };
-        let (commands, receiver) = mpsc::channel(64);
+        let (handle, commands) = RemoteCommands::new();
         let join = std::thread::Builder::new()
             .name("convex-embedded-remote".to_owned())
             .spawn(move || {
@@ -95,130 +83,75 @@ impl RemoteClient {
                     .enable_all()
                     .build()
                     .map_err(|error| RemoteError::Join(error.to_string()))?;
-                let result = runtime.block_on(driver.run_with_observer(receiver, observe));
+                let result = runtime.block_on(driver.run(commands, observe));
                 exit(result.as_ref().err().map(ToString::to_string));
                 result
             })
             .map_err(|error| RemoteError::Join(error.to_string()))?;
         *state = RemoteState::Running {
-            commands,
+            handle,
             join: Some(join),
         };
         Ok(())
     }
 
     pub async fn close(&self) -> RemoteResult<()> {
-        let (commands, join) = {
-            let mut state = lock(&self.inner.state);
-            match std::mem::replace(&mut *state, RemoteState::Closed) {
-                RemoteState::NotStarted(_)
-                | RemoteState::Closing
-                | RemoteState::Closed
-                | RemoteState::Exited => {
-                    *state = RemoteState::Closed;
-                    return Ok(());
-                }
-                RemoteState::Running { commands, join } => {
-                    *state = RemoteState::Closing;
-                    (commands, join)
-                }
-            }
+        let RemoteState::Running { handle, join } =
+            std::mem::replace(&mut *lock(&self.state), RemoteState::Closed)
+        else {
+            return Ok(());
         };
-
-        let (tx, rx) = oneshot::channel();
-        let close_result = if commands
-            .send(RemoteCommand::Close { response: tx })
-            .await
-            .is_err()
-        {
-            Ok(())
-        } else {
-            rx.await.unwrap_or(Ok(()))
+        let close_result = match handle.close().await {
+            Err(RemoteError::Closed) => Ok(()),
+            result => result,
         };
-
-        let mut join_result = Ok(());
         if let Some(join) = join {
-            join_result = match join.join() {
-                Ok(result) => result,
-                Err(error) => Err(RemoteError::Join(thread_panic(error.as_ref()))),
-            };
+            match join.join() {
+                Ok(result) => result?,
+                Err(error) => return Err(RemoteError::Join(thread_panic(error.as_ref()))),
+            }
         }
-        *lock(&self.inner.state) = RemoteState::Closed;
-        join_result?;
         close_result
     }
 
     pub async fn pull(&self) -> RemoteResult<RemoteTick> {
-        let (tx, rx) = oneshot::channel();
-        self.commands()?
-            .send(RemoteCommand::PullOnce { response: tx })
-            .await?;
-        rx.await.map_err(|_| RemoteError::Closed)?
+        self.handle()?.pull_once().await
     }
 
     pub async fn doc_push(&self) -> RemoteResult<RemoteDocPush> {
-        let (tx, rx) = oneshot::channel();
-        self.commands()?
-            .send(RemoteCommand::DocPush { response: tx })
-            .await?;
-        rx.await.map_err(|_| RemoteError::Closed)?
+        self.handle()?.doc_push().await
     }
 
     pub async fn scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
-        let (tx, rx) = oneshot::channel();
-        self.commands()?
-            .send(RemoteCommand::ScopeWrite {
-                scope,
-                response: tx,
-            })
-            .await?;
-        rx.await.map_err(|_| RemoteError::Closed)?
+        self.handle()?.scope_write(scope).await
     }
 
     pub async fn identity(&self) -> RemoteResult<String> {
-        let (tx, rx) = oneshot::channel();
-        self.commands()?
-            .send(RemoteCommand::Identity { response: tx })
-            .await?;
-        rx.await.map_err(|_| RemoteError::Closed)?
+        self.handle()?.identity().await
     }
 
-    fn commands(&self) -> RemoteResult<mpsc::Sender<RemoteCommand>> {
-        let join = {
-            let mut state = lock(&self.inner.state);
-            match &mut *state {
-                RemoteState::Running { join, .. }
-                    if join
-                        .as_ref()
-                        .is_some_and(std::thread::JoinHandle::is_finished) =>
-                {
-                    match std::mem::replace(&mut *state, RemoteState::Exited) {
-                        RemoteState::Running { join, .. } => join,
-                        _ => None,
-                    }
-                }
-                RemoteState::Running { commands, .. } => return Ok(commands.clone()),
-                RemoteState::NotStarted(_) => return Err(RemoteError::NotStarted),
-                RemoteState::Closing | RemoteState::Closed | RemoteState::Exited => {
-                    return Err(RemoteError::Closed);
-                }
-            }
+    /// The running actor's handle, or the error the actor exited with.
+    fn handle(&self) -> RemoteResult<RemoteHandle> {
+        let mut state = lock(&self.state);
+        let RemoteState::Running { handle, join } = &mut *state else {
+            return Err(match *state {
+                RemoteState::NotStarted(_) => RemoteError::NotStarted,
+                RemoteState::Running { .. } | RemoteState::Closed => RemoteError::Closed,
+            });
         };
-        if let Some(join) = join {
-            match join.join() {
-                Ok(Ok(())) => Err(RemoteError::Closed),
-                Ok(Err(error)) => Err(error),
-                Err(error) => Err(RemoteError::Join(thread_panic(error.as_ref()))),
-            }
-        } else {
-            Err(RemoteError::Closed)
+        if !join
+            .as_ref()
+            .is_some_and(std::thread::JoinHandle::is_finished)
+        {
+            return Ok(handle.clone());
         }
-    }
-}
-
-impl From<mpsc::error::SendError<RemoteCommand>> for RemoteError {
-    fn from(_: mpsc::error::SendError<RemoteCommand>) -> Self {
-        Self::Closed
+        let exited = join.take();
+        *state = RemoteState::Closed;
+        match exited.map(std::thread::JoinHandle::join) {
+            Some(Ok(Ok(()))) | None => Err(RemoteError::Closed),
+            Some(Ok(Err(error))) => Err(error),
+            Some(Err(error)) => Err(RemoteError::Join(thread_panic(error.as_ref()))),
+        }
     }
 }
 

@@ -99,37 +99,37 @@
     "clone": 1
   },
   "crates/remote/src/codec.rs": {
-    "clone": 5,
+    "clone": 8,
     "waiver": 2,
     "cast": 4
   },
   "crates/remote/src/config.rs": {
     "clone": 1
   },
-  "crates/remote/src/driver/actor.rs": {
-    "clone": 1
+  "crates/remote/src/driver/dispatch.rs": {
+    "clone": 2
   },
   "crates/remote/src/driver/history.rs": {
-    "clone": 11,
+    "clone": 14,
     "unwrap": 3
   },
   "crates/remote/src/driver/mod.rs": {
-    "clone": 3
+    "clone": 4
   },
   "crates/remote/src/driver/session.rs": {
     "clone": 4
   },
   "crates/remote/src/driver/subscription.rs": {
-    "clone": 28
+    "clone": 23
   },
   "crates/remote/src/driver/uploads.rs": {
-    "clone": 7
+    "clone": 6
   },
   "crates/remote/src/driver/verdict.rs": {
-    "clone": 25
+    "clone": 26
   },
   "crates/remote/src/pull.rs": {
-    "clone": 16,
+    "clone": 12,
     "waiver": 2
   },
   "crates/remote/src/push.rs": {
@@ -147,7 +147,7 @@
     "unwrap": 19
   },
   "crates/remote/src/upload.rs": {
-    "clone": 7,
+    "clone": 4,
     "unwrap": 3
   },
   "crates/storage/src/clock.rs": {

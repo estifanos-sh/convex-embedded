@@ -1,44 +1,35 @@
 //! The remote receiver: the replication client. On native it is a tokio client behind the
 //! storage thread; in the browser it is a resident actor the worker drives frame by frame.
 
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::atomic::{AtomicU64, AtomicUsize};
 use std::sync::Arc;
 #[cfg(target_arch = "wasm32")]
 use std::sync::Mutex;
 use std::time::Duration;
 
 use convex::AuthenticationToken;
-#[cfg(target_arch = "wasm32")]
 use futures_util::future::{BoxFuture, FutureExt};
-#[cfg(target_arch = "wasm32")]
-use napi::Env;
 use napi::{
     bindgen_prelude::{Promise, Uint8Array},
     threadsafe_function::{ErrorStrategy, ThreadsafeFunction, ThreadsafeFunctionCallMode},
-    JsFunction, JsObject,
+    Env, JsFunction, JsObject,
 };
 use napi_derive::napi;
 #[cfg(not(target_arch = "wasm32"))]
 use remote::RemoteClient;
 use remote::{
-    DeploymentUrl, RemoteAuth, RemoteConfig, RemoteCursor, RemoteError, RemoteScope,
-    RemoteSubscription, RemoteTiming,
+    DeploymentUrl, RemoteAuth, RemoteConfig, RemoteCursor, RemoteError, RemoteResult, RemoteScope,
+    RemoteSubscription, RemoteTick, RemoteTiming,
 };
 #[cfg(target_arch = "wasm32")]
-use remote::{HostIngress, RemoteResult};
-#[cfg(target_arch = "wasm32")]
-use remote::{RemoteCommands, RemoteDriver, RemoteHandle};
+use remote::{HostIngress, RemoteCommands, RemoteDriver, RemoteHandle};
 
 #[cfg(target_arch = "wasm32")]
 use crate::lane::lock;
-use crate::lane::{store_closed, Lane};
+use crate::lane::{store_closed, Inner, Lane};
 #[cfg(target_arch = "wasm32")]
-use crate::remote::browser::{NapiBrowserTransport, NapiBrowserUploader, NapiRemoteClock};
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) use crate::remote::store::NativeRemoteStore;
-#[cfg(target_arch = "wasm32")]
-use crate::remote::store::{WasmRemoteStore, WasmStoreJob};
+use crate::remote::browser::{NapiBrowserTransport, NapiBrowserUploader};
+#[cfg(not(test))]
+use crate::remote::store::LaneStore;
 
 #[napi(object)]
 pub struct JsRemoteStartOptions {
@@ -172,17 +163,18 @@ pub struct JsRemoteDocPush {
 mod browser;
 mod store;
 
+#[cfg(test)]
+pub(crate) use store::LaneStore;
+
+type Notify = ThreadsafeFunction<JsRemoteTick, ErrorStrategy::Fatal>;
+
 #[napi]
 pub struct Remote {
     pub(crate) lane: Lane,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) type Resident = RemoteClient;
-
-#[cfg(not(target_arch = "wasm32"))]
 impl Remote {
-    fn client(&self) -> napi::Result<RemoteClient> {
+    fn resident(&self) -> napi::Result<Resident> {
         self.lane
             .lock()
             .as_ref()
@@ -191,7 +183,6 @@ impl Remote {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 #[napi]
 impl Remote {
     #[napi]
@@ -200,212 +191,261 @@ impl Remote {
             .notify
             .take()
             .map(|notify| {
-                notify.create_threadsafe_function::<
-                    JsRemoteTick,
-                    JsRemoteTick,
-                    _,
-                    ErrorStrategy::Fatal,
-                >(0, |ctx| Ok(vec![ctx.value]))
+                notify.create_threadsafe_function::<JsRemoteTick, JsRemoteTick, _, ErrorStrategy::Fatal>(
+                    0,
+                    |ctx| Ok(vec![ctx.value]),
+                )
             })
             .transpose()?;
+        let transport = options.transport.take();
         let config = options.decode()?;
         let mut inner = self.lane.lock();
         let inner = inner.as_mut().ok_or_else(store_closed)?;
         if inner.remote.is_some() {
             return Err(napi::Error::from_reason("remote client is already started"));
         }
-        let remote = RemoteClient::open_with_store(
-            config,
-            Box::new(NativeRemoteStore {
-                jobs: inner.jobs.clone(),
-                job_count: Arc::new(AtomicUsize::new(0)),
-                write_count: Arc::new(AtomicUsize::new(0)),
-                wait_ms: Arc::new(AtomicU64::new(0)),
-            }),
-        )
-        .map_err(remote_error)?;
-        napi::bindgen_prelude::within_runtime_if_available(|| {
-            if let Some(notify) = notify {
-                remote.start_with_observer(move |tick| {
-                    notify.call(
-                        JsRemoteTick::encode(tick),
-                        ThreadsafeFunctionCallMode::NonBlocking,
-                    );
-                })
-            } else {
-                remote.start()
-            }
-        })
-        .map_err(remote_error)?;
-        inner.remote = Some(remote);
+        inner.remote = Some(Resident::open(inner, config, transport, notify)?);
         Ok(())
     }
 
     #[napi]
-    pub async fn close(&self) -> napi::Result<()> {
+    pub fn close(&self, env: Env) -> napi::Result<JsObject> {
         let remote = self
             .lane
             .lock()
             .as_mut()
             .and_then(|inner| inner.remote.take());
-        if let Some(remote) = remote {
-            remote.close().await.map_err(remote_error)?;
-        }
-        Ok(())
+        execute_boxed_future(
+            env,
+            async move {
+                if let Some(remote) = remote {
+                    remote.close().await.map_err(remote_error)?;
+                }
+                Ok(())
+            }
+            .boxed(),
+        )
     }
 
     #[napi]
-    pub async fn pull(&self, _local_progress: bool) -> napi::Result<JsRemoteTick> {
-        let remote = self.client()?;
-        remote
-            .pull()
-            .await
-            .map(JsRemoteTick::encode)
-            .map_err(remote_error)
+    pub fn pull(&self, env: Env, local_progress: bool) -> napi::Result<JsObject> {
+        let remote = self.resident()?;
+        execute_boxed_future(
+            env,
+            async move {
+                remote
+                    .pull(local_progress)
+                    .await
+                    .map(JsRemoteTick::encode)
+                    .map_err(remote_error)
+            }
+            .boxed(),
+        )
     }
 
     #[napi]
-    pub async fn identity(&self) -> napi::Result<String> {
-        let remote = self.client()?;
-        remote.identity().await.map_err(remote_error)
+    pub fn identity(&self, env: Env) -> napi::Result<JsObject> {
+        let remote = self.resident()?;
+        execute_boxed_future(
+            env,
+            async move { remote.identity().await.map_err(remote_error) }.boxed(),
+        )
     }
 
     #[napi]
-    pub async fn doc_push(&self) -> napi::Result<JsRemoteDocPush> {
-        let remote = self.client()?;
-        remote
-            .doc_push()
-            .await
-            .map(JsRemoteDocPush::encode)
-            .map_err(remote_error)
+    pub fn doc_push(&self, env: Env) -> napi::Result<JsObject> {
+        let remote = self.resident()?;
+        execute_boxed_future(
+            env,
+            async move {
+                remote
+                    .doc_push()
+                    .await
+                    .map(JsRemoteDocPush::encode)
+                    .map_err(remote_error)
+            }
+            .boxed(),
+        )
     }
 
     #[napi]
-    pub async fn scope_write(&self, scope_json: String) -> napi::Result<()> {
-        let scope = remote_scope(&scope_json)?;
-        let remote = self.client()?;
-        remote.scope_write(scope).await.map_err(remote_error)
+    pub fn scope_write(&self, env: Env, scope_json: String) -> napi::Result<JsObject> {
+        let remote = self.resident()?;
+        execute_boxed_future(
+            env,
+            async move {
+                let scope = remote_scope(&scope_json)?;
+                remote.scope_write(scope).await.map_err(remote_error)
+            }
+            .boxed(),
+        )
     }
 }
 
-#[cfg(target_arch = "wasm32")]
-pub(crate) type Resident = WasmRemoteHandle;
+/// The native replication client, running the actor on its own thread.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone)]
+pub(crate) struct Resident {
+    client: RemoteClient,
+}
 
-#[cfg(target_arch = "wasm32")]
-impl Remote {
-    fn resident(&self) -> napi::Result<WasmRemoteHandle> {
-        self.lane
-            .lock()
-            .as_ref()
-            .and_then(|inner| inner.remote.as_ref().map(WasmRemoteHandle::clone))
-            .ok_or_else(|| napi::Error::from_reason("remote client is not started"))
+#[cfg(not(target_arch = "wasm32"))]
+impl Resident {
+    fn open(
+        inner: &Inner,
+        config: RemoteConfig,
+        _transport: Option<JsObject>,
+        notify: Option<Notify>,
+    ) -> napi::Result<Self> {
+        let client = RemoteClient::open_with_store(config, LaneStore::new(inner.jobs.clone()))
+            .map_err(remote_error)?;
+        napi::bindgen_prelude::within_runtime_if_available(|| {
+            client.start_with_observer(move |tick| {
+                if let Some(notify) = notify.as_ref() {
+                    notify.call(
+                        JsRemoteTick::encode(tick),
+                        ThreadsafeFunctionCallMode::NonBlocking,
+                    );
+                }
+            })
+        })
+        .map_err(remote_error)?;
+        Ok(Self { client })
     }
 
-    /// The command end of the resident actor, or the error a not-started remote reports.
-    fn handle(&self) -> napi::Result<RemoteHandle> {
-        lock(&self.resident()?.state)
+    /// A native pull converges, so it drains uploads regardless of the host's local-progress claim.
+    async fn pull(&self, _local_progress: bool) -> RemoteResult<RemoteTick> {
+        self.client.pull().await
+    }
+
+    async fn identity(&self) -> RemoteResult<String> {
+        self.client.identity().await
+    }
+
+    async fn doc_push(&self) -> RemoteResult<remote::driver::RemoteDocPush> {
+        self.client.doc_push().await
+    }
+
+    async fn scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
+        self.client.scope_write(scope).await
+    }
+
+    pub(crate) async fn close(self) -> RemoteResult<()> {
+        self.client.close().await
+    }
+}
+
+/// The resident browser actor: its ingress channel, and the driver and command stream until
+/// `run` claims them.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone)]
+pub(crate) struct Resident {
+    ingress: Arc<HostIngress>,
+    state: Arc<Mutex<ActorState>>,
+}
+
+/// Bounds the browser transport's queued actor frames and bytes before it refuses more.
+#[cfg(target_arch = "wasm32")]
+const REMOTE_INGRESS_FRAMES: usize = 128;
+#[cfg(target_arch = "wasm32")]
+const REMOTE_INGRESS_BYTES: usize = 32 * 1024 * 1024;
+
+#[cfg(target_arch = "wasm32")]
+struct ActorState {
+    /// The command stream the resident actor has not claimed yet. `run` takes it once.
+    commands: Option<RemoteCommands>,
+    /// The driver until `run` claims it; `None` once the actor owns it.
+    driver: Option<RemoteDriver>,
+    handle: Option<RemoteHandle>,
+    notify: Option<Notify>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl Resident {
+    fn open(
+        inner: &Inner,
+        config: RemoteConfig,
+        transport: Option<JsObject>,
+        notify: Option<Notify>,
+    ) -> napi::Result<Self> {
+        let transport = transport.ok_or_else(|| {
+            napi::Error::from_reason("browser remote requires an internal transport")
+        })?;
+        let run_store_job: JsFunction = transport.get_named_property("runStoreJob")?;
+        let store = inner.store.clone();
+        let store_lane = run_store_job
+            .create_threadsafe_function::<crate::lane::Job, (), _, ErrorStrategy::Fatal>(
+                0,
+                move |ctx| {
+                    (ctx.value)(&store);
+                    Ok(Vec::<()>::new())
+                },
+            )?;
+        let (ingress, signals) = HostIngress::new(REMOTE_INGRESS_FRAMES, REMOTE_INGRESS_BYTES);
+        let driver = RemoteDriver::open(
+            config,
+            LaneStore::new(store_lane),
+            NapiBrowserTransport::new(&transport, signals)?,
+            remote::SystemClock::default(),
+            NapiBrowserUploader::new(&transport)?,
+        );
+        let (handle, commands) = RemoteCommands::new();
+        Ok(Self {
+            ingress: Arc::new(ingress),
+            state: Arc::new(Mutex::new(ActorState {
+                commands: Some(commands),
+                driver: Some(driver),
+                handle: Some(handle),
+                notify,
+            })),
+        })
+    }
+
+    /// The command end of the resident actor, or the error a closed actor reports.
+    fn handle(&self) -> RemoteResult<RemoteHandle> {
+        lock(&self.state)
             .handle
             .clone()
-            .ok_or_else(|| napi::Error::from_reason("browser remote actor is closed"))
+            .ok_or_else(|| RemoteError::Command("browser remote actor is closed".to_owned()))
     }
 
-    fn ingress(&self) -> Option<Arc<HostIngress>> {
-        self.lane
-            .lock()
-            .as_ref()
-            .and_then(|inner| inner.remote.as_ref())
-            .map(|remote| Arc::clone(&remote.ingress))
+    async fn pull(&self, local_progress: bool) -> RemoteResult<RemoteTick> {
+        self.handle()?.pull_ready(local_progress).await
+    }
+
+    async fn identity(&self) -> RemoteResult<String> {
+        self.handle()?.identity().await
+    }
+
+    async fn doc_push(&self) -> RemoteResult<remote::driver::RemoteDocPush> {
+        self.handle()?.doc_push().await
+    }
+
+    async fn scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
+        self.handle()?.queue_scope_write(scope)
+    }
+
+    pub(crate) async fn close(self) -> RemoteResult<()> {
+        let (handle, driver) = {
+            let mut state = lock(&self.state);
+            // A driver still in state is an actor that never claimed it: dropping the command
+            // stream retires the handle, and this close owns the driver itself.
+            (state.handle.take(), state.driver.take())
+        };
+        if let Some(mut driver) = driver {
+            lock(&self.state).commands = None;
+            return driver.close().await;
+        }
+        match handle {
+            Some(handle) => handle.close().await,
+            None => Ok(()),
+        }
     }
 }
 
 #[cfg(target_arch = "wasm32")]
 #[napi]
 impl Remote {
-    #[napi]
-    pub fn start(&self, mut options: JsRemoteStartOptions) -> napi::Result<()> {
-        let transport = options.transport.take().ok_or_else(|| {
-            napi::Error::from_reason("browser remote requires an internal transport")
-        })?;
-        let notify = options
-            .notify
-            .take()
-            .map(|notify| {
-                notify.create_threadsafe_function::<
-                    JsRemoteTick,
-                    JsRemoteTick,
-                    _,
-                    ErrorStrategy::Fatal,
-                >(0, |ctx| Ok(vec![ctx.value]))
-            })
-            .transpose()?;
-        let arm_wake: JsFunction = transport.get_named_property("armWake")?;
-        let close: JsFunction = transport.get_named_property("close")?;
-        let connect: JsFunction = transport.get_named_property("connect")?;
-        let run_store_job: JsFunction = transport.get_named_property("runStoreJob")?;
-        let send: JsFunction = transport.get_named_property("send")?;
-        let sleep: JsFunction = transport.get_named_property("sleep")?;
-        let upload: JsFunction = transport.get_named_property("upload")?;
-        let arm_wake = arm_wake.create_threadsafe_function::<
-            JsRemoteArmWake,
-            JsRemoteArmWake,
-            _,
-            ErrorStrategy::Fatal,
-        >(0, |ctx| Ok(vec![ctx.value]))?;
-        let close = close
-            .create_threadsafe_function::<(), (), _, ErrorStrategy::Fatal>(0, |_| {
-                Ok(Vec::<()>::new())
-            })?;
-        let connect = connect.create_threadsafe_function::<
-            JsRemoteConnect,
-            JsRemoteConnect,
-            _,
-            ErrorStrategy::Fatal,
-        >(0, |ctx| Ok(vec![ctx.value]))?;
-        let sleep = sleep
-            .create_threadsafe_function::<JsRemoteSleep, JsRemoteSleep, _, ErrorStrategy::Fatal>(
-                0,
-                |ctx| Ok(vec![ctx.value]),
-            )?;
-        let send = send
-            .create_threadsafe_function::<JsRemoteSend, JsRemoteSend, _, ErrorStrategy::Fatal>(
-                0,
-                |ctx| Ok(vec![ctx.value]),
-            )?;
-        let upload = upload
-            .create_threadsafe_function::<JsRemoteUpload, JsRemoteUpload, _, ErrorStrategy::Fatal>(
-                0,
-                |ctx| Ok(vec![ctx.value]),
-            )?;
-        let config = JsRemoteStartOptions::decode(options)?;
-        let mut inner = self.lane.lock();
-        let inner = inner.as_mut().ok_or_else(store_closed)?;
-        if inner.remote.is_some() {
-            return Err(napi::Error::from_reason("remote client is already started"));
-        }
-        let store = inner.store.clone();
-        let store_lane = run_store_job
-            .create_threadsafe_function::<WasmStoreJob, (), _, ErrorStrategy::Fatal>(
-                0,
-                move |ctx| {
-                    (ctx.value.work)(&store);
-                    Ok(Vec::<()>::new())
-                },
-            )?;
-        let (ingress, signals) = HostIngress::new(REMOTE_INGRESS_FRAMES, REMOTE_INGRESS_BYTES);
-        let socket = NapiBrowserTransport::new(arm_wake, close, connect, send, signals, sleep);
-        let clock = NapiRemoteClock::new();
-        let uploader = NapiBrowserUploader::new(upload);
-        let driver = RemoteDriver::open_with_store_and_uploader(
-            config,
-            WasmRemoteStore::new(store_lane),
-            socket,
-            clock,
-            uploader,
-        );
-        inner.remote = Some(start_wasm_remote_actor(driver, ingress, notify));
-        Ok(())
-    }
-
     /// Run the browser remote driver as a resident actor for the store's lifetime.
     ///
     /// `execute_boxed_future` puts the future on its own thread with a `block_on`, exactly as
@@ -444,74 +484,6 @@ impl Remote {
         )
     }
 
-    #[napi]
-    pub fn close(&self, env: Env) -> napi::Result<JsObject> {
-        let remote = self
-            .lane
-            .lock()
-            .as_mut()
-            .and_then(|inner| inner.remote.take());
-        execute_boxed_future(
-            env,
-            async move {
-                if let Some(remote) = remote {
-                    close_wasm_remote(remote).await.map_err(remote_error)?;
-                }
-                Ok(())
-            }
-            .boxed(),
-        )
-    }
-
-    #[napi]
-    pub fn pull(&self, env: Env, local_progress: bool) -> napi::Result<JsObject> {
-        let handle = self.handle()?;
-        execute_boxed_future(
-            env,
-            async move {
-                handle
-                    .pull_ready(local_progress)
-                    .await
-                    .map(JsRemoteTick::encode)
-                    .map_err(remote_error)
-            }
-            .boxed(),
-        )
-    }
-
-    #[napi]
-    pub fn identity(&self, env: Env) -> napi::Result<JsObject> {
-        let handle = self.handle()?;
-        execute_boxed_future(
-            env,
-            async move { handle.identity().await.map_err(remote_error) }.boxed(),
-        )
-    }
-
-    #[napi]
-    pub fn doc_push(&self, env: Env) -> napi::Result<JsObject> {
-        let handle = self.handle()?;
-        execute_boxed_future(
-            env,
-            async move {
-                handle
-                    .doc_push()
-                    .await
-                    .map(JsRemoteDocPush::encode)
-                    .map_err(remote_error)
-            }
-            .boxed(),
-        )
-    }
-
-    #[napi]
-    pub fn scope_write(&self, scope_json: String) -> napi::Result<()> {
-        let scope = remote_scope(&scope_json)?;
-        self.handle()?
-            .queue_scope_write(scope)
-            .map_err(remote_error)
-    }
-
     /// Offers one socket frame to the remote actor, reporting whether the channel took it.
     ///
     /// The host calls this from the worker thread the actor's store jobs run on, so it may never
@@ -520,25 +492,25 @@ impl Remote {
     #[napi]
     #[must_use]
     pub fn transport_frame(&self, message: String) -> bool {
-        self.ingress().is_none_or(|ingress| ingress.frame(message))
+        self.resident()
+            .map_or(true, |remote| remote.ingress.frame(message))
     }
 
     #[napi]
     pub fn transport_closed(&self, reason: String) {
-        if let Some(ingress) = self.ingress() {
-            ingress.closed(reason);
+        if let Ok(remote) = self.resident() {
+            remote.ingress.closed(reason);
         }
     }
 
     #[napi]
     pub fn transport_wake(&self) {
-        if let Some(ingress) = self.ingress() {
-            ingress.wake();
+        if let Ok(remote) = self.resident() {
+            remote.ingress.wake();
         }
     }
 }
 
-#[cfg(target_arch = "wasm32")]
 pub(crate) fn execute_boxed_future<T>(
     env: Env,
     future: BoxFuture<'static, napi::Result<T>>,
@@ -547,69 +519,6 @@ where
     T: napi::bindgen_prelude::ToNapiValue + Send + 'static,
 {
     env.execute_tokio_future(future, |_, value| Ok(value))
-}
-
-#[cfg(target_arch = "wasm32")]
-#[derive(Clone)]
-pub(crate) struct WasmRemoteHandle {
-    ingress: Arc<HostIngress>,
-    state: Arc<Mutex<WasmRemoteState>>,
-}
-
-/// Bounds the browser transport's queued actor frames and bytes before it refuses more.
-#[cfg(target_arch = "wasm32")]
-const REMOTE_INGRESS_FRAMES: usize = 128;
-#[cfg(target_arch = "wasm32")]
-const REMOTE_INGRESS_BYTES: usize = 32 * 1024 * 1024;
-
-#[cfg(target_arch = "wasm32")]
-type WasmRemoteDriver =
-    RemoteDriver<NapiBrowserTransport, WasmRemoteStore, NapiRemoteClock, NapiBrowserUploader>;
-
-#[cfg(target_arch = "wasm32")]
-struct WasmRemoteState {
-    /// The command stream the resident actor has not claimed yet. `remote_run` takes it once.
-    commands: Option<RemoteCommands>,
-    /// The driver until `remote_run` claims it; `None` once the actor owns it.
-    driver: Option<WasmRemoteDriver>,
-    handle: Option<RemoteHandle>,
-    notify: Option<ThreadsafeFunction<JsRemoteTick, ErrorStrategy::Fatal>>,
-}
-
-#[cfg(target_arch = "wasm32")]
-fn start_wasm_remote_actor(
-    driver: WasmRemoteDriver,
-    ingress: HostIngress,
-    notify: Option<ThreadsafeFunction<JsRemoteTick, ErrorStrategy::Fatal>>,
-) -> WasmRemoteHandle {
-    let (handle, commands) = RemoteCommands::new();
-    WasmRemoteHandle {
-        ingress: Arc::new(ingress),
-        state: Arc::new(Mutex::new(WasmRemoteState {
-            commands: Some(commands),
-            driver: Some(driver),
-            handle: Some(handle),
-            notify,
-        })),
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-pub(crate) async fn close_wasm_remote(remote: WasmRemoteHandle) -> RemoteResult<()> {
-    let (handle, driver) = {
-        let mut state = lock(&remote.state);
-        // A driver still in state is an actor that never claimed it: dropping the command stream
-        // retires the handle, and this close owns the driver itself.
-        (state.handle.take(), state.driver.take())
-    };
-    if let Some(mut driver) = driver {
-        lock(&remote.state).commands = None;
-        return driver.close().await;
-    }
-    match handle {
-        Some(handle) => handle.close().await,
-        None => Ok(()),
-    }
 }
 
 impl JsRemoteStartOptions {
@@ -669,7 +578,7 @@ fn millis(value: u32) -> Duration {
 }
 
 impl JsRemoteTick {
-    pub(crate) fn encode(tick: remote::RemoteTick) -> Self {
+    pub(crate) fn encode(tick: RemoteTick) -> Self {
         JsRemoteTick {
             connected: tick.connected,
             changed_tables: tick.changed_tables,
@@ -734,26 +643,22 @@ impl JsReroot {
 }
 
 impl JsRemoteMutationSettlement {
-    pub(crate) fn encode(
-        settlement: remote::RemoteMutationSettlement,
-    ) -> JsRemoteMutationSettlement {
-        let hosted_ms = ms(settlement.hosted_ms());
-        let (mutation_id, function_name, outcome, cause, retained_revisions) =
-            settlement.into_parts();
+    pub(crate) fn encode(settlement: remote::RemoteMutationSettlement) -> Self {
         JsRemoteMutationSettlement {
-            mutation_id,
-            function_name,
-            outcome: outcome.as_str().to_owned(),
-            code: outcome.code().map(str::to_owned),
-            cause: cause.map(|cause| {
-                let (code, message) = cause.into_parts();
-                JsRemoteMutationCause { code, message }
+            mutation_id: settlement.mutation_id,
+            function_name: settlement.function,
+            outcome: settlement.outcome.as_str().to_owned(),
+            code: settlement.outcome.code().map(str::to_owned),
+            cause: settlement.cause.map(|cause| JsRemoteMutationCause {
+                code: cause.code,
+                message: cause.message,
             }),
-            retained_revisions: retained_revisions
+            retained_revisions: settlement
+                .retained_revisions
                 .into_iter()
                 .map(JsReroot::encode)
                 .collect(),
-            hosted_ms,
+            hosted_ms: ms(settlement.hosted_ms),
         }
     }
 }
@@ -789,14 +694,14 @@ pub(crate) fn integral_ms(value: f64) -> napi::Result<i64> {
 
 #[expect(
     clippy::needless_pass_by_value,
-    reason = "passed as a fn item to Result::storage_error, which hands over the error by value"
+    reason = "passed as a fn item to Result::map_err, which hands over the error by value"
 )]
 pub(crate) fn remote_error(e: RemoteError) -> napi::Error {
     napi::Error::from_reason(e.to_string())
 }
 
 /// Decode the exact set of hosted query subscriptions published by the JS runtime.
-pub(crate) fn remote_scope(scope_json: &str) -> napi::Result<RemoteScope> {
+fn remote_scope(scope_json: &str) -> napi::Result<RemoteScope> {
     let parsed: serde_json::Value = serde_json::from_str(scope_json)
         .map_err(|error| napi::Error::from_reason(format!("scope was not JSON: {error}")))?;
     let serde_json::Value::Object(fields) = parsed else {

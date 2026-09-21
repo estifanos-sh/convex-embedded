@@ -1,37 +1,30 @@
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeSet, VecDeque},
+    future::Future as _,
+    task::Poll,
     time::Duration,
 };
 
-use convex::base_client::{BaseConvexClient, FunctionResult};
-use storage::PushEnvelope;
 use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     config::RemoteConfig,
-    push::ReplicaId,
-    store::{RemoteClock, RemoteStore, RemoteStoreFuture},
-    transport::RemoteTransport,
-    upload,
+    store::{RemoteClock, RemoteStore},
+    transport::{RemoteTransport, TransportEvent},
     upload::RemoteUploader,
     RemoteError, RemotePending, RemoteResult, RemoteTick,
 };
-#[cfg(test)]
-use std::sync::{Arc, Mutex};
 
-mod actor;
 mod dispatch;
 mod history;
-mod progress;
 pub(crate) mod session;
 mod subscription;
 mod uploads;
 mod verdict;
 
-use dispatch::Pushes;
-use history::History;
+use dispatch::PushLane;
 use session::Session;
-use subscription::Subscriptions;
+use subscription::PullLane;
 use uploads::Uploads;
 
 const RECEIVE_DRAIN_LIMIT: usize = 4;
@@ -111,7 +104,7 @@ fn remote_subscription_key(subscription: &RemoteSubscription) -> RemoteResult<St
 pub(crate) enum RemoteCommand {
     /// Only [`crate::RemoteClient`] sends this, and that client is native-only: a browser host has
     /// no executor to await a convergence pull on, so it drives the actor with `PullReady`.
-    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+    #[cfg(not(target_arch = "wasm32"))]
     PullOnce {
         response: oneshot::Sender<RemoteResult<RemoteTick>>,
     },
@@ -146,6 +139,13 @@ pub struct RemoteHandle {
 }
 
 impl RemoteHandle {
+    /// One convergence pull: waits on the deployment for what the scope owes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn pull_once(&self) -> RemoteResult<RemoteTick> {
+        self.request(|response| RemoteCommand::PullOnce { response })
+            .await
+    }
+
     /// Drain the ingress the host has already signalled, without waiting for convergence.
     pub async fn pull_ready(&self, local_progress: bool) -> RemoteResult<RemoteTick> {
         self.request(|response| RemoteCommand::PullReady {
@@ -167,6 +167,12 @@ impl RemoteHandle {
 
     pub async fn close(&self) -> RemoteResult<()> {
         self.request(|response| RemoteCommand::Close { response })
+            .await
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn scope_write(&self, scope: RemoteScope) -> RemoteResult<()> {
+        self.request(|response| RemoteCommand::ScopeWrite { scope, response })
             .await
     }
 
@@ -213,99 +219,10 @@ impl RemoteCommands {
     }
 }
 
-pub struct RemoteDriver<T: RemoteTransport, S, C, U> {
-    auth_configured: bool,
-    base: BaseConvexClient,
-    clock: C,
-    config: RemoteConfig,
-    connection_count: u32,
-    connected: bool,
-    /// Whether a [`RemoteTransport::arm_wake`] is outstanding. Arms are advisory and cheap to
-    /// duplicate, but a disconnected actor that re-armed on every command would leave one host
-    /// timer behind per command in a storm.
-    reconnect_wake_armed: bool,
-    last_close_reason: String,
-    /// The `pending` the observer was last shown. The watchdog's lane arm hangs off `pending`, and
-    /// `has_observable_progress` deliberately ignores it, so an actor that settles its last work
-    /// quietly would otherwise leave a healthy idle client looking wedged.
-    last_observed_pending: Option<RemotePending>,
-    /// The latest consumed sequence acknowledged by this driver session. A new driver reports
-    /// its persisted sequence again, while failed reports remain retryable.
-    last_reported_consumed_seq: Option<i64>,
-    /// Monotonic milliseconds when the push lane last settled a push. A standalone progress
-    /// report shares the session's sequential mutation lane with the next push, so it waits for
-    /// the lane to have been idle for [`PROGRESS_IDLE_MS`] instead of following every push.
-    last_push_settled_at: Option<u64>,
-    pull_subscriptions: Vec<PullSubscription>,
-    /// Work an earlier turn completed but had no tick to report it on, held until the next tick
-    /// leaves the driver. See [`RemoteDriver::carry_tick`].
-    carried_tick: RemoteTick,
-    /// The merge history pulls the prefetch window currently holds open. Driver-owned rather than
-    /// local to the window so a close or a scope clear can retire a window whose page was abandoned.
-    prefetch_inflight: BTreeMap<convex::base_client::SubscriberId, MergeRequestKey>,
-    #[cfg(test)]
-    prefetch_window_trace: Vec<(usize, usize)>,
-    remote_write_active: Option<ActiveRemoteWrite>,
-    /// Monotonic start of the active page write, for the tick's `page_write_ms`.
-    remote_write_started_at: u64,
-    remote_write_order: VecDeque<String>,
-    remote_write_pending: BTreeMap<String, PendingRemoteWrite>,
-    /// Subscriptions whose page already spent its one drop-and-reprocess recovery from a
-    /// page-commit disclosure violation. A second violation on the same page is the failure state,
-    /// not another retry.
-    desync_reprocessing: BTreeSet<String>,
-    replay_lane: ReplayLane,
-    /// The envelope that already consumed one rebase catch-up. Its merge witnesses are re-read from
-    /// the local manifest at dispatch (see [`Pushes::refresh_merge_witnesses`]), so the retry
-    /// after the releasing page write carries everything that write integrated. A second rebase
-    /// verdict on the same envelope means the field keeps moving under it; that verdict rejects
-    /// the envelope instead of arming the wait again. This outlives the wait it armed: an
-    /// unsatisfiable wait releases the lane while the envelope's one catch-up stays spent, so it
-    /// cannot ride inside [`ReplayLane::RebaseWait`].
-    replay_rebase_retried: Option<(String, i64)>,
-    /// The server timestamp the newest `Transition` moved `latest_results` to. A page prepared
-    /// from those results is authoritative as of this instant, which is what orders its rows
-    /// against the settlements' rows in the store.
-    results_ts: Option<f64>,
-    /// Commit timestamps of mutation responses not yet settled, by session request id.
-    mutation_ts: HashMap<convex_sync_types::SessionRequestSeqNumber, f64>,
-    scope: RemoteScope,
-    scope_pending_removals: BTreeSet<String>,
-    /// Subscriptions whose hosted cursor boundary a full scan could not find. The boundary names a
-    /// row the deployment has already evicted, so re-scanning it every tick is 1024 `embedded:pull`
-    /// queries that can never converge. Held until the key leaves the scope, which is the only event
-    /// that can produce a different boundary.
-    cursor_boundary_missing: BTreeSet<String>,
-    inflight_remote_push: VecDeque<InflightRemotePush>,
-    inflight_progress: Option<InflightProgress>,
-    store: S,
-    store_writes_before: usize,
-    store_wait_before: u64,
-    /// Monotonic start of the actor turn whose tick is being built, if one is open.
-    turn_started_at: Option<u64>,
-    transport: T,
-    uploader: U,
-    #[cfg(test)]
-    actor_trace: Arc<Mutex<Vec<&'static str>>>,
-}
-
-impl<T, S, C> RemoteDriver<T, S, C, DefaultRemoteUploader>
-where
-    T: RemoteTransport,
-    S: RemoteStore,
-    C: RemoteClock,
-{
-    #[must_use]
-    pub fn open_with_store(config: RemoteConfig, store: S, transport: T, clock: C) -> Self {
-        let uploader = DefaultRemoteUploader::new(config.timing.operation_timeout);
-        Self::open_with_store_and_uploader(config, store, transport, clock, uploader)
-    }
-}
-
 /// Whether a drive loop may start the next queued remote write once the active one completes.
 ///
 /// Scoped lexically rather than remembered on the driver: the restore cannot be skipped, and
-/// `start_next_remote_write` reads the admission its caller passed instead of a field some other
+/// `start_next_write` reads the admission its caller passed instead of a field some other
 /// call path may have left set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WriteAdmission {
@@ -316,264 +233,70 @@ enum WriteAdmission {
     ActiveOnly,
 }
 
-/// What the replay lane is holding: how the hosted push window must be treated, and whether a
-/// rebase verdict has closed the lane until an authoritative page write commits.
-///
-/// Both facts live in one closed enum because their combinations are not a free product. A rebase
-/// wait is only ever armed together with a discard of the window it retained, so a wait with a live
-/// window means the window already drained; and a window is never invalidated under a wait, because
-/// a wait forbids strictly more than an invalidation does.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ReplayLane {
-    /// Nothing retained. Hosted results settle normally and dispatch may extend the window.
-    Ready,
-    /// Every request in the window was prepared against the speculative effects of a rejected
-    /// prefix. Their original receivers stay alive — same-field suffixes return `rebase`, while
-    /// independent suffixes may still settle normally — but no new request joins the window.
-    Invalidated,
-    /// The window's results are no longer adoptable at all. Drop them, tolerate their receivers
-    /// closing, and replay the stable durable order once the window drains. The persisted replay
-    /// IDs make any hosted success return its cached settlement rather than execute twice.
-    Discarding,
-    /// A rebase verdict retained the durable front. The push lane stays closed until an
-    /// authoritative page write commits, or until the wait is proven unsatisfiable.
-    RebaseWait,
-    /// A rebase wait whose already-sent window is still draining.
-    RebaseWaitDiscarding,
+enum ActorEvent {
+    Command(Option<RemoteCommand>),
+    RemoteWrite(Result<storage::RemotePageWriteResult, storage::StorageError>),
+    Transport(RemoteResult<TransportEvent>),
 }
 
-impl ReplayLane {
-    fn is_discarding(self) -> bool {
-        matches!(self, Self::Discarding | Self::RebaseWaitDiscarding)
-    }
-
-    fn is_waiting_for_remote_write(self) -> bool {
-        matches!(self, Self::RebaseWait | Self::RebaseWaitDiscarding)
-    }
-
-    #[cfg(test)]
-    fn is_invalidated(self) -> bool {
-        matches!(self, Self::Invalidated)
-    }
-
-    fn discard_window(self) -> Self {
-        match self {
-            Self::Ready | Self::Invalidated | Self::Discarding => Self::Discarding,
-            Self::RebaseWait | Self::RebaseWaitDiscarding => Self::RebaseWaitDiscarding,
-        }
-    }
-
-    /// A retained or discarded window already forbids everything an invalidation would, so those
-    /// states absorb it unchanged rather than growing a variant that no read could distinguish.
-    fn invalidate_window(self) -> Self {
-        match self {
-            Self::Ready | Self::Invalidated => Self::Invalidated,
-            Self::Discarding => Self::Discarding,
-            Self::RebaseWait => Self::RebaseWait,
-            Self::RebaseWaitDiscarding => Self::RebaseWaitDiscarding,
-        }
-    }
-
-    fn wait_for_remote_write(self) -> Self {
-        match self {
-            Self::Ready | Self::Invalidated | Self::RebaseWait => Self::RebaseWait,
-            Self::Discarding | Self::RebaseWaitDiscarding => Self::RebaseWaitDiscarding,
-        }
-    }
-
-    fn release_remote_write_wait(self) -> Self {
-        match self {
-            Self::Ready | Self::RebaseWait => Self::Ready,
-            Self::Invalidated => Self::Invalidated,
-            Self::Discarding | Self::RebaseWaitDiscarding => Self::Discarding,
-        }
-    }
-
-    /// The hosted window drained. Only the rebase wait outlives it: nothing is left to discard or
-    /// invalidate, but no page write has committed yet.
-    fn settle_window(self) -> Self {
-        match self {
-            Self::Ready | Self::Invalidated | Self::Discarding => Self::Ready,
-            Self::RebaseWait | Self::RebaseWaitDiscarding => Self::RebaseWait,
-        }
-    }
+pub struct RemoteDriver {
+    session: Session,
+    pushes: PushLane,
+    subscriptions: PullLane,
+    uploads: Uploads,
+    /// The `pending` the observer was last shown. The watchdog's lane arm hangs off `pending`, and
+    /// `has_observable_progress` deliberately ignores it, so an actor that settles its last work
+    /// quietly would otherwise leave a healthy idle client looking wedged.
+    last_observed_pending: Option<RemotePending>,
+    store_writes_before: usize,
+    store_wait_before: u64,
+    /// Monotonic start of the actor turn whose tick is being built, if one is open.
+    turn_started_at: Option<u64>,
 }
 
-struct InflightRemotePush {
-    envelope: Box<PushEnvelope>,
-    /// Sent straight to the replicated mutation, which replays and settles it in one hosted call.
-    /// A direct call that fails rolled its replay back and settled nothing; the push endpoint then
-    /// replays it again under a call that survives the failure and settles it.
-    direct: bool,
-    request_id: convex_sync_types::SessionRequestSeqNumber,
-    result: oneshot::Receiver<FunctionResult>,
-    /// Monotonic milliseconds at dispatch, so a settlement can report its hosted round trip.
-    sent_at: u64,
-    /// The consumed sequence the request carried; a settled push has reported it.
-    consumed_seq: i64,
-}
-
-/// A consumed-progress report on the wire, settled by a later receive like a push is.
-struct InflightProgress {
-    consumed_seq: i64,
-    request_id: convex_sync_types::SessionRequestSeqNumber,
-    result: oneshot::Receiver<FunctionResult>,
-}
-
-struct PullSubscription {
-    last_result: Option<FunctionResult>,
-    /// The most recent retained result whose application failed for a permanent (non-transient)
-    /// reason. A live manifest that keeps re-delivering unchanged — e.g. one whose checkpoint prefix no
-    /// longer exists server-side — is reported once and then skipped until it changes, so the one-shot
-    /// pull lane cannot hot-loop. Cleared as soon as any result applies cleanly.
-    last_failed_result: Option<FunctionResult>,
-    key: String,
-    subscriber_id: convex::base_client::SubscriberId,
-    cursor: Option<String>,
-}
-
-struct PendingRemoteWrite {
-    pull_changes: usize,
-    result: Option<FunctionResult>,
-    subscription: String,
-    write: RemoteWrite,
-}
-
-/// The arguments that distinguish one merge history request from another within a page.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct MergeRequestKey {
-    table: String,
-    row_id: String,
-    field: String,
-    epoch: i64,
-    checkpoint_id: Option<String>,
-    cursor: Option<String>,
-}
-
-enum RemoteWrite {
-    Page(storage::RemotePageWrite),
-    SubscriptionDelete { now_ms: i64 },
-}
-
-/// A page write the store is applying. The page itself went into the future; what stays is what
-/// its completion settles on the driver.
-struct ActiveRemoteWrite {
-    future: RemoteStoreFuture<storage::RemotePageWriteResult>,
-    pull_changes: usize,
-    result: Option<FunctionResult>,
-    subscription: String,
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-type DefaultRemoteUploader = upload::HttpRemoteUploader;
-#[cfg(target_arch = "wasm32")]
-type DefaultRemoteUploader = upload::UnavailableRemoteUploader;
-
-impl<T, S, C, U> RemoteDriver<T, S, C, U>
-where
-    T: RemoteTransport,
-    S: RemoteStore,
-    C: RemoteClock,
-    U: RemoteUploader,
-{
+impl RemoteDriver {
     #[must_use]
-    pub fn open_with_store_and_uploader(
+    pub fn open(
         config: RemoteConfig,
-        store: S,
-        transport: T,
-        clock: C,
-        uploader: U,
+        store: impl RemoteStore + Send + 'static,
+        transport: impl RemoteTransport + Send + 'static,
+        clock: impl RemoteClock + Send + 'static,
+        uploader: impl RemoteUploader + Send + 'static,
     ) -> Self {
         let store_writes_before = store.jobs().writes;
         Self {
-            auth_configured: false,
-            base: BaseConvexClient::new(),
-            clock,
-            config,
-            connection_count: 0,
-            connected: false,
-            reconnect_wake_armed: false,
-            last_close_reason: "InitialConnect".to_owned(),
+            session: Session::new(
+                config,
+                Box::new(store),
+                Box::new(transport),
+                Box::new(clock),
+            ),
+            pushes: PushLane::default(),
+            subscriptions: PullLane::default(),
+            uploads: Uploads::new(Box::new(uploader)),
             last_observed_pending: None,
-            last_reported_consumed_seq: None,
-            last_push_settled_at: None,
-            pull_subscriptions: Vec::new(),
-            carried_tick: RemoteTick::default(),
-            prefetch_inflight: BTreeMap::new(),
-            #[cfg(test)]
-            prefetch_window_trace: Vec::new(),
-            remote_write_active: None,
-            remote_write_started_at: 0,
-            remote_write_order: VecDeque::new(),
-            remote_write_pending: BTreeMap::new(),
-            desync_reprocessing: BTreeSet::new(),
-            replay_lane: ReplayLane::Ready,
-            replay_rebase_retried: None,
-            results_ts: None,
-            mutation_ts: HashMap::new(),
-            scope: RemoteScope::default(),
-            scope_pending_removals: BTreeSet::new(),
-            cursor_boundary_missing: BTreeSet::new(),
-            inflight_remote_push: VecDeque::new(),
-            inflight_progress: None,
-            store,
             store_writes_before,
             store_wait_before: 0,
             turn_started_at: None,
-            transport,
-            uploader,
-            #[cfg(test)]
-            actor_trace: Arc::new(Mutex::new(Vec::new())),
         }
-    }
-
-    fn pushes(&mut self) -> Pushes<'_, T, S, C, U> {
-        Pushes { driver: self }
-    }
-
-    fn subscriptions(&mut self) -> Subscriptions<'_, T, S, C, U> {
-        Subscriptions { driver: self }
-    }
-
-    fn history(&mut self) -> History<'_, T, S, C, U> {
-        History { driver: self }
-    }
-
-    fn uploads(&mut self) -> Uploads<'_, T, S, C, U> {
-        Uploads { driver: self }
-    }
-
-    fn session(&mut self) -> Session<'_, T, S, C, U> {
-        Session { driver: self }
-    }
-
-    pub(crate) async fn pull_interruptible<F>(
-        &mut self,
-        mut should_yield: F,
-    ) -> RemoteResult<RemoteTick>
-    where
-        F: FnMut() -> bool,
-    {
-        self.pull_with_receive_interruptible(&mut should_yield)
-            .await
     }
 
     /// Run one browser-owned background pull step.
     ///
     /// Browser/WASM enters this actor when the transport host reports queued websocket ingress.
     /// It drains only that signaled ingress and never schedules a convergence poll. A resident
-    /// actor cannot afford the convergence wait [`pull_interruptible`] takes: a turn parked for
-    /// the operation timeout on one query result starves the actor's whole event loop, including
-    /// the socket ingress that result arrives on and every command behind it.
+    /// actor cannot afford the convergence wait [`Self::pull_interruptible`] takes: a turn parked
+    /// for the operation timeout on one query result starves the actor's whole event loop,
+    /// including the socket ingress that result arrives on and every command behind it.
     ///
     /// `local_progress` is the caller's claim that something happened locally since the last turn
-    /// that could have queued an upload. `false` skips [`Self::drain_uploads`] entirely — the lane
-    /// takes an `embedded:upload` round trip plus the uploader's own transfer, so an actor turn woken
-    /// purely by socket ingress must not be made to wait on it. It is honoured only here: the plain
-    /// [`RemoteCommand::PullOnce`] command every non-browser host sends runs
-    /// [`Self::pull_with_receive_interruptible`], which is not a resident actor's event loop and so
-    /// drains uploads unconditionally. That is why the native and mobile bindings can discard the
-    /// flag without dropping upload work.
+    /// that could have queued an upload. `false` skips the upload lane entirely — the lane takes
+    /// an `embedded:upload` round trip plus the uploader's own transfer, so an actor turn woken
+    /// purely by socket ingress must not be made to wait on it. It is honoured only here: the
+    /// plain [`RemoteCommand::PullOnce`] command every non-browser host sends runs
+    /// [`Self::pull_interruptible`], which is not a resident actor's event loop and so drains
+    /// uploads unconditionally. That is why the native and mobile bindings can discard the flag
+    /// without dropping upload work.
     pub(crate) async fn pull_ready_interruptible<F>(
         &mut self,
         local_progress: bool,
@@ -582,34 +305,42 @@ where
     where
         F: FnMut() -> bool,
     {
-        let store_jobs_before = self.store.jobs().count;
+        let store_jobs_before = self.session.store.jobs().count;
         let mut tick = RemoteTick::default();
-        tick.sent += self.session().ensure_connected().await?;
+        tick.sent += self.session.ensure_connected().await?;
 
         if local_progress && !should_yield() {
-            let started = self.clock.monotonic_ms();
-            tick.merge(self.uploads().drain().await?);
-            tick.hosted_wait_ms += self.clock.monotonic_ms().saturating_sub(started);
+            let started = self.session.clock.monotonic_ms();
+            tick.merge(
+                self.uploads
+                    .drain(&mut self.session, &mut self.pushes)
+                    .await?,
+            );
+            tick.hosted_wait_ms += self.session.clock.monotonic_ms().saturating_sub(started);
         }
         if !should_yield() {
-            let started = self.clock.monotonic_ms();
-            tick.merge(self.subscriptions().ensure_live().await?);
-            tick.hosted_wait_ms += self.clock.monotonic_ms().saturating_sub(started);
+            let started = self.session.clock.monotonic_ms();
+            tick.merge(
+                self.subscriptions
+                    .ensure_live(&mut self.session, &mut self.pushes)
+                    .await?,
+            );
+            tick.hosted_wait_ms += self.session.clock.monotonic_ms().saturating_sub(started);
         }
         if should_yield() {
-            tick.sent += self.session().flush_outbound().await?;
+            tick.sent += self.session.flush_outbound().await?;
             return self.released(tick, store_jobs_before);
         }
 
         for _ in 0..RECEIVE_DRAIN_LIMIT {
-            let started = self.clock.monotonic_ms();
+            let started = self.session.clock.monotonic_ms();
             let received = self
-                .session()
-                .receive_once_with_timeout(Duration::from_millis(0))
+                .session
+                .receive_once(&mut self.pushes, Duration::from_millis(0))
                 .await?;
             let received_message = remote_tick_should_drain_more(&received);
             tick.merge(received);
-            tick.receive_ms += self.clock.monotonic_ms().saturating_sub(started);
+            tick.receive_ms += self.session.clock.monotonic_ms().saturating_sub(started);
             // Plan before yielding, not after: a subscription result that landed while a push
             // was in flight is only planned here, and a settlement that has just emptied the
             // window is what lets its page write start. A turn that yielded between the two left
@@ -626,50 +357,159 @@ where
         // This is the host path a browser uses, and it never sends `DocPush`. Release the rebase
         // wait here as well, then resume the retained envelope in the same turn: otherwise a wait
         // whose witness can no longer move leaves `pending.mutations` climbing with no settlement.
-        if self.replay_lane.is_waiting_for_remote_write() {
-            self.pushes().release_unsatisfiable_rebase_wait();
-            if !should_yield() && !self.replay_lane.is_waiting_for_remote_write() {
-                tick.merge(self.pushes().dispatch_ready().await?);
+        if self.pushes.replay.is_waiting_for_remote_write() {
+            self.release_unsatisfiable_rebase_wait();
+            if !should_yield() && !self.pushes.replay.is_waiting_for_remote_write() {
+                tick.merge(self.pushes.dispatch(&mut self.session).await?);
             }
         }
 
-        if !self.pushes().has_pending()? {
-            self.pushes().dispatch_progress(true)?;
+        if !self.pushes.has_pending(&self.session)? {
+            self.pushes.dispatch_progress(&mut self.session, true)?;
         }
 
-        tick.sent += self.session().flush_outbound().await?;
+        tick.sent += self.session.flush_outbound().await?;
         self.released(tick, store_jobs_before)
     }
 
-    async fn pull_with_receive_interruptible<F>(
+    pub(crate) async fn pull_interruptible<F>(
         &mut self,
-        should_yield: &mut F,
+        mut should_yield: F,
     ) -> RemoteResult<RemoteTick>
     where
         F: FnMut() -> bool,
     {
-        let store_jobs_before = self.store.jobs().count;
+        let store_jobs_before = self.session.store.jobs().count;
         let mut tick = RemoteTick::default();
-        tick.sent += self.session().ensure_connected().await?;
-        if !should_yield() {
-            tick.merge(self.uploads().drain().await?);
-        }
+        tick.sent += self.session.ensure_connected().await?;
         if !should_yield() {
             tick.merge(
-                self.pushes()
-                    .after_remote_write_interruptible(should_yield)
+                self.uploads
+                    .drain(&mut self.session, &mut self.pushes)
                     .await?,
             );
         }
         if !should_yield() {
-            tick.merge(self.subscriptions().ensure_live().await?);
+            tick.merge(self.push_after_remote_write(&mut should_yield).await?);
+        }
+        if !should_yield() {
+            tick.merge(
+                self.subscriptions
+                    .ensure_live(&mut self.session, &mut self.pushes)
+                    .await?,
+            );
         }
         if should_yield() {
             return self.released(tick, store_jobs_before);
         }
-        tick.merge(self.drain_ready_messages(should_yield).await?);
+        for _ in 0..RECEIVE_DRAIN_LIMIT {
+            if should_yield() {
+                break;
+            }
+            let received = self
+                .session
+                .receive_once(&mut self.pushes, Duration::from_millis(0))
+                .await?;
+            let should_drain_more = remote_tick_should_drain_more(&received);
+            tick.merge(received);
+            self.settle_dispatch_plan(&mut tick, WriteAdmission::Next)
+                .await?;
+            if !should_drain_more || should_yield() {
+                break;
+            }
+        }
+        tick.sent += self.session.flush_outbound().await?;
         tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
         self.released(tick, store_jobs_before)
+    }
+
+    /// Resume the push lane once the page write a rebase waited on has committed.
+    async fn push_after_remote_write<F>(&mut self, should_yield: &mut F) -> RemoteResult<RemoteTick>
+    where
+        F: FnMut() -> bool,
+    {
+        let mut tick = RemoteTick::default();
+        // The wait only ever clears on a completed page write, and a page write is only queued for
+        // a subscription result that differs from the one already observed. Waiting longer cannot
+        // produce one, so a host that drives replication without `doc_push` (every browser host
+        // does) must still be able to conclude the wait is unsatisfiable here.
+        self.release_unsatisfiable_rebase_wait();
+        if self.pushes.replay.is_waiting_for_remote_write() {
+            return Ok(tick);
+        }
+        tick.merge(self.finish_active_write_before_replay().await?);
+        tick.merge(self.pushes.settle(&mut self.session)?);
+        // Dispatch owns no state between the settlement write and itself: it re-derives the ready
+        // prefix from the durable queue every call, so a turn that stops here leaves the same work
+        // for the next one rather than half of it.
+        if should_yield() {
+            return Ok(tick);
+        }
+        tick.merge(self.pushes.dispatch(&mut self.session).await?);
+        Ok(tick)
+    }
+
+    /// The rebase wait is cleared by a completed page write, and a page write is only queued for a
+    /// subscription result that differs from the one already observed. Hosted state that stops
+    /// moving therefore leaves nothing that can ever clear it, and the push lane stays blocked with
+    /// the durable envelope pinned. Release the wait once no ingress is outstanding: waiting longer
+    /// cannot produce the page write, and a bounded retry is strictly better than a stuck lane.
+    fn release_unsatisfiable_rebase_wait(&mut self) {
+        if !self.pushes.replay.is_waiting_for_remote_write() {
+            return;
+        }
+        let has_ingress = self.subscriptions.writes.active.is_some()
+            || !self.subscriptions.writes.pending.is_empty()
+            || self.subscriptions.has_unobserved_result(&self.session);
+        if !has_ingress {
+            self.pushes.replay = self.pushes.replay.release_remote_write_wait();
+        }
+    }
+
+    /// Submit the dependency-ready durable replay prefix to Convex's ordered mutation queue.
+    pub(crate) async fn doc_push(&mut self) -> RemoteResult<RemoteDocPush> {
+        let mut tick = RemoteTick::default();
+        // A browser pull may yield to this foreground request immediately after consuming the
+        // rebase settlement, before it queues the changed subscription result. Reconcile that
+        // deferred result here. Otherwise every later pull can observe only a transport timeout
+        // while the rebase wait permanently rejects the retained envelope.
+        if self.pushes.replay.is_waiting_for_remote_write() {
+            tick.merge(self.queue_changed_results(WriteAdmission::Next).await?);
+            tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
+            self.release_unsatisfiable_rebase_wait();
+        }
+        if self.pushes.replay.is_waiting_for_remote_write() {
+            self.tick_release(&mut tick)?;
+            return Ok(RemoteDocPush {
+                state: RemoteDocPushState::Blocked,
+                tick,
+            });
+        }
+        tick.merge(self.finish_active_write_before_replay().await?);
+        tick.merge(self.pushes.dispatch(&mut self.session).await?);
+        self.tick_release(&mut tick)?;
+        let state = if PushLane::queued_mutations(&self.session)? == 0 {
+            RemoteDocPushState::Settled
+        } else {
+            RemoteDocPushState::Blocked
+        };
+        Ok(RemoteDocPush { state, tick })
+    }
+
+    async fn finish_active_write_before_replay(&mut self) -> RemoteResult<RemoteTick> {
+        if self.subscriptions.writes.active.is_none() {
+            return Ok(RemoteTick::default());
+        }
+        self.drive_remote_write(WriteAdmission::ActiveOnly).await
+    }
+
+    async fn queue_changed_results(
+        &mut self,
+        admission: WriteAdmission,
+    ) -> RemoteResult<RemoteTick> {
+        self.subscriptions
+            .queue_changed_results(&mut self.session, &mut self.pushes, admission)
+            .await
     }
 
     /// The tick a pull returns: its store jobs counted and the carried work merged in.
@@ -678,38 +518,34 @@ where
         mut tick: RemoteTick,
         store_jobs_before: usize,
     ) -> RemoteResult<RemoteTick> {
-        self.record_store_jobs(&mut tick, store_jobs_before);
+        self.session.record_store_jobs(&mut tick, store_jobs_before);
         self.tick_release(&mut tick)?;
         Ok(tick)
     }
 
-    fn record_store_jobs(&self, tick: &mut RemoteTick, before: usize) {
-        tick.store_jobs += self.store.jobs().count.saturating_sub(before);
-    }
-
     fn pending_read(&self) -> RemoteResult<RemotePending> {
-        let durable = self.store.remote().pending().read()?;
+        let durable = self
+            .session
+            .store
+            .read(|store| Ok(store.remote().pending().read()?))?;
         let mut scope = BTreeSet::new();
         let mut refused = 0;
-        for subscription in &self.scope.subscriptions {
+        for subscription in &self.subscriptions.scope.subscriptions {
             let key = remote_subscription_key(subscription)?;
-            let active = self
-                .pull_subscriptions
-                .iter()
-                .find(|active| active.key == key);
+            let active = self.subscriptions.active(&key);
             if active.is_some_and(|active| active.last_failed_result.is_some()) {
                 refused += 1;
             } else if active.is_none_or(|active| active.last_result.is_none()) {
                 scope.insert(key);
             }
         }
-        scope.extend(self.scope_pending_removals.iter().cloned());
-        scope.extend(self.remote_write_pending.keys().cloned());
-        if let Some(active) = &self.remote_write_active {
+        scope.extend(self.subscriptions.scope_pending_removals.iter().cloned());
+        scope.extend(self.subscriptions.writes.pending.keys().cloned());
+        if let Some(active) = &self.subscriptions.writes.active {
             scope.insert(active.subscription.clone());
         }
         Ok(RemotePending {
-            inflight: self.inflight_remote_push.len(),
+            inflight: self.pushes.inflight.len(),
             mutations: durable.mutations,
             refused,
             scope: scope.len(),
@@ -718,54 +554,43 @@ where
         })
     }
 
-    /// Hold work a turn completed on a call that has no tick to return it on.
-    ///
-    /// A turn waiting for one hosted result still pumps the socket, so a mutation response can
-    /// arrive and settle inside `wait_for_query_result` or the merge prefetch window. That
-    /// settlement is durable before either of them returns, and its tick is the only carrier for
-    /// the mutation settlements, changed tables, retained revisions, and counters it produced.
-    /// Dropping it loses them permanently: nothing re-derives a settlement that already committed.
-    fn carry_tick(&mut self, tick: RemoteTick) {
-        self.carried_tick.merge(tick);
-    }
-
     /// Finish one tick that is about to leave the driver.
     ///
     /// Carried work is merged ahead of this tick's own, because it happened first and
     /// `RemoteTick::merge` keeps settlements in completion order.
     fn tick_release(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
-        if self.carried_tick != RemoteTick::default() {
-            let mut carried = std::mem::take(&mut self.carried_tick);
+        if self.session.carried_tick != RemoteTick::default() {
+            let mut carried = std::mem::take(&mut self.session.carried_tick);
             carried.merge(std::mem::take(tick));
             *tick = carried;
         }
         tick.pending = Some(self.pending_read()?);
-        let jobs = self.store.jobs();
+        let jobs = self.session.store.jobs();
         tick.store_writes += jobs.writes.saturating_sub(self.store_writes_before);
         self.store_writes_before = jobs.writes;
         tick.store_wait_ms += jobs.wait_ms.saturating_sub(self.store_wait_before);
         self.store_wait_before = jobs.wait_ms;
         if let Some(started) = self.turn_started_at.take() {
-            tick.turn_ms += self.clock.monotonic_ms().saturating_sub(started);
+            tick.turn_ms += self.session.clock.monotonic_ms().saturating_sub(started);
         }
         Ok(())
     }
 
     fn turn_begin(&mut self) {
         if self.turn_started_at.is_none() {
-            self.turn_started_at = Some(self.clock.monotonic_ms());
+            self.turn_started_at = Some(self.session.clock.monotonic_ms());
         }
     }
 
     /// Reached from the wasm binding, which owns an unclaimed driver directly rather than through
     /// a [`RemoteHandle`]; a host-target search for callers will not find that call site.
     pub async fn close(&mut self) -> RemoteResult<()> {
-        "ClientClose".clone_into(&mut self.last_close_reason);
-        self.pushes().await_progress().await.ok();
-        self.subscriptions().clear();
-        self.session().flush_outbound().await?;
-        self.connected = false;
-        self.transport.close().await
+        "ClientClose".clone_into(&mut self.session.last_close_reason);
+        self.pushes.await_progress(&mut self.session).await.ok();
+        self.subscriptions.clear(&mut self.session);
+        self.session.flush_outbound().await?;
+        self.session.connected = false;
+        self.session.transport.close().await
     }
 
     pub(crate) fn scope_write(&mut self, scope: RemoteScope) -> RemoteResult<()> {
@@ -783,86 +608,369 @@ where
         let desired = keyed
             .iter()
             .map(|(key, _)| key.as_str())
-            .collect::<std::collections::BTreeSet<_>>();
-        let persisted = self.store.remote().subscription().list()?;
+            .collect::<BTreeSet<_>>();
+        let persisted = self
+            .session
+            .store
+            .read(|store| Ok(store.remote().subscription().list()?))?;
         let persisted_matches = persisted.len() == desired.len()
             && persisted.iter().all(|key| desired.contains(key.as_str()));
-        let active_matches = self.pull_subscriptions.len() == desired.len()
-            && self
-                .pull_subscriptions
+        let active = &self.subscriptions.active;
+        let active_matches = active.len() == desired.len()
+            && active
                 .iter()
                 .all(|subscription| desired.contains(subscription.key.as_str()));
-        if self.scope == scope && persisted_matches && active_matches {
+        if self.subscriptions.scope == scope && persisted_matches && active_matches {
             return Ok(());
         }
 
         let mut removed = persisted
             .into_iter()
             .filter(|key| !desired.contains(key.as_str()))
-            .collect::<std::collections::BTreeSet<_>>();
+            .collect::<BTreeSet<_>>();
         removed.extend(
-            self.pull_subscriptions
+            active
                 .iter()
                 .filter(|subscription| !desired.contains(subscription.key.as_str()))
                 .map(|subscription| subscription.key.clone()),
         );
-        self.scope_pending_removals.extend(removed);
-        self.scope = scope;
+        self.subscriptions.scope_pending_removals.extend(removed);
+        self.subscriptions.scope = scope;
         Ok(())
     }
 
-    pub(super) fn observed_result(&self, subscription: &str) -> Option<&FunctionResult> {
-        self.remote_write_pending
-            .get(subscription)
-            .and_then(|pending| pending.result.as_ref())
-            .or_else(|| {
-                self.remote_write_active
-                    .as_ref()
-                    .filter(|active| active.subscription == subscription)
-                    .and_then(|active| active.result.as_ref())
-            })
-            .or_else(|| {
-                self.pull_subscriptions
-                    .iter()
-                    .find(|active| active.key == subscription)
-                    .and_then(|active| active.last_result.as_ref())
-            })
+    /// Run the driver as a resident actor until it is closed or its host drops every handle.
+    pub async fn run<F>(self, commands: RemoteCommands, observe: F) -> RemoteResult<()>
+    where
+        F: Fn(RemoteTick),
+    {
+        self.run_with_observer(commands.receiver, observe).await
     }
 
-    fn replica(&self) -> RemoteResult<ReplicaId> {
-        ReplicaId::decode(self.store.replica().id()?)
-            .ok_or_else(|| RemoteError::Protocol("the store has no replica identity".to_owned()))
-    }
+    pub(crate) async fn run_with_observer<F>(
+        mut self,
+        mut commands: mpsc::Receiver<RemoteCommand>,
+        observe: F,
+    ) -> RemoteResult<()>
+    where
+        F: Fn(RemoteTick),
+    {
+        let mut deferred_commands = VecDeque::new();
+        loop {
+            let write_active = self.subscriptions.writes.active.is_some();
+            if !write_active {
+                if let Some(command) = deferred_commands.pop_front() {
+                    if self.run_command(command, &commands).await? {
+                        return Ok(());
+                    }
+                    let tick = self.complete_actor_turn(RemoteTick::default()).await?;
+                    if self.should_observe(&tick) {
+                        observe(tick);
+                    }
+                    continue;
+                }
+            }
 
-    fn ensure_before(&self, deadline: u64, operation: &'static str) -> RemoteResult<()> {
-        if self.clock.monotonic_ms() >= deadline {
-            Err(RemoteError::Timeout(operation))
-        } else {
-            Ok(())
+            // Work the driver owes itself has no command and no socket frame to wake it, and every
+            // path below ends in a wait for one of those. Gated on `connected` so carried work
+            // cannot run against a socket that is down.
+            if !write_active
+                && deferred_commands.is_empty()
+                && self.session.connected
+                && !self.subscriptions.writes.pending.is_empty()
+            {
+                self.turn_begin();
+                if let Some(tick) = self.advance_deferred_pull_work().await? {
+                    if self.should_observe(&tick) {
+                        observe(tick);
+                    }
+                    continue;
+                }
+                self.turn_started_at = None;
+            }
+
+            // A disconnected actor has no socket ingress to wake it, so it asks the host for a
+            // wake instead. `receive_wait` stays valid while the socket is down, so the wake
+            // arrives on the same channel as everything else.
+            if !self.session.connected && !self.session.reconnect_wake_armed {
+                self.session.transport.arm_wake(RECONNECT_RETRY_DELAY);
+                self.session.reconnect_wake_armed = true;
+            }
+
+            let event = self.wait_for_actor_event(Some(&mut commands)).await;
+            match event {
+                ActorEvent::Command(Some(command)) if write_active => match command {
+                    command @ (RemoteCommand::Close { .. } | RemoteCommand::ScopeWrite { .. }) => {
+                        if self.run_command(command, &commands).await? {
+                            return Ok(());
+                        }
+                    }
+                    command => deferred_commands.push_back(command),
+                },
+                ActorEvent::Command(Some(command)) => {
+                    if self.run_command(command, &commands).await? {
+                        return Ok(());
+                    }
+                    let tick = self.complete_actor_turn(RemoteTick::default()).await?;
+                    if self.should_observe(&tick) {
+                        observe(tick);
+                    }
+                }
+                ActorEvent::Command(None) => return Ok(()),
+                // A wake carries no protocol meaning; the actor re-derives what it owes, which is
+                // why a spurious or superseded one is free.
+                ActorEvent::Transport(Ok(TransportEvent::Wake)) => {
+                    self.session.reconnect_wake_armed = false;
+                    if self.session.connected {
+                        continue;
+                    }
+                    if let Some(tick) = self.reconnect_turn().await? {
+                        observe(tick);
+                    }
+                }
+                ActorEvent::RemoteWrite(applied) => {
+                    self.turn_begin();
+                    let written = self.complete_write(applied).await?;
+                    let tick = if deferred_commands.is_empty() {
+                        self.complete_actor_turn(written).await?
+                    } else {
+                        self.complete_actor_io(written).await?
+                    };
+                    if self.should_observe(&tick) {
+                        observe(tick);
+                    }
+                }
+                ActorEvent::Transport(received) => {
+                    self.turn_begin();
+                    let started = self.session.clock.monotonic_ms();
+                    let mut received = self.session.receive_event(received).await?;
+                    received.receive_ms +=
+                        self.session.clock.monotonic_ms().saturating_sub(started);
+                    let tick = self.complete_actor_turn(received).await?;
+                    if self.should_observe(&tick) {
+                        observe(tick);
+                    }
+                }
+            }
         }
     }
 
-    fn receive_timeout_before(
-        &self,
-        deadline: u64,
-        operation: &'static str,
-    ) -> RemoteResult<Duration> {
-        let remaining = deadline
-            .checked_sub(self.clock.monotonic_ms())
-            .ok_or(RemoteError::Timeout(operation))?;
-        if remaining == 0 {
-            return Err(RemoteError::Timeout(operation));
-        }
-        Ok(self
-            .config
-            .timing
-            .receive_timeout
-            .min(Duration::from_millis(remaining)))
+    async fn complete_write(
+        &mut self,
+        applied: Result<storage::RemotePageWriteResult, storage::StorageError>,
+    ) -> RemoteResult<RemoteTick> {
+        self.subscriptions
+            .complete_write(&mut self.session, &mut self.pushes, applied)
+            .await
     }
 
-    fn deadline_after(&self, duration: Duration) -> u64 {
-        let millis = u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
-        self.clock.monotonic_ms().saturating_add(millis)
+    /// One reconnect attempt from a host wake: the tick to observe, if any.
+    async fn reconnect_turn(&mut self) -> RemoteResult<Option<RemoteTick>> {
+        let reason = self.session.last_close_reason.clone();
+        if !self.session.reconnect(reason).await? {
+            return Ok(Some(RemoteTick {
+                connected: Some(false),
+                ..RemoteTick::default()
+            }));
+        }
+        self.turn_begin();
+        let tick = self
+            .complete_actor_turn(RemoteTick {
+                connected: Some(true),
+                reconnected: true,
+                ..RemoteTick::default()
+            })
+            .await?;
+        Ok(self.should_observe(&tick).then_some(tick))
+    }
+
+    /// Wait for the next thing the actor must react to, in a fixed priority order.
+    ///
+    /// Hand-rolled rather than `select!` because every branch has to survive losing the race:
+    /// - the active remote write is a stored future that is re-polled, never rebuilt;
+    /// - `receive_wait` is polled ahead of commands so a host wait this turn issued is consumed by
+    ///   this turn, and its transport contract makes a dropped poll lose nothing either way;
+    /// - `poll_recv` leaves an unconsumed command on the channel when this future is dropped.
+    ///
+    /// `commands` is `None` for the nested remote-write drive, which must not consume commands
+    /// the actor loop owes an ordering to.
+    async fn wait_for_actor_event(
+        &mut self,
+        mut commands: Option<&mut mpsc::Receiver<RemoteCommand>>,
+    ) -> ActorEvent {
+        let mut active = self.subscriptions.writes.active.as_mut();
+        let receive = self.session.transport.receive_wait();
+        let mut receive = std::pin::pin!(receive);
+        std::future::poll_fn(move |cx| {
+            if let Some(active) = active.as_mut() {
+                if let Poll::Ready(applied) = active.future.as_mut().poll(cx) {
+                    return Poll::Ready(ActorEvent::RemoteWrite(applied));
+                }
+            }
+            if let Poll::Ready(received) = receive.as_mut().poll(cx) {
+                return Poll::Ready(ActorEvent::Transport(received));
+            }
+            match commands.as_mut() {
+                Some(commands) => commands.poll_recv(cx).map(ActorEvent::Command),
+                None => Poll::Pending,
+            }
+        })
+        .await
+    }
+
+    /// Whether the observer must see this tick.
+    ///
+    /// The second gate exists because a resident actor's observer is the host's only feed for
+    /// `pending`, which [`RemoteTick::has_observable_progress`] deliberately ignores.
+    fn should_observe(&mut self, tick: &RemoteTick) -> bool {
+        let pending_changed = tick.pending.is_some() && tick.pending != self.last_observed_pending;
+        if pending_changed {
+            self.last_observed_pending.clone_from(&tick.pending);
+        }
+        pending_changed || tick.has_observable_progress()
+    }
+
+    /// Advances one round of the work the driver owes itself, or reports that it could not.
+    ///
+    /// `None` means nothing was started — the lane is paused, or an inflight push holds it — so the
+    /// caller must fall through to its wait and block on I/O instead of re-entering here.
+    /// Otherwise the round awaits the store write it started, racing socket ingress alongside it,
+    /// and so cannot spin.
+    async fn advance_deferred_pull_work(&mut self) -> RemoteResult<Option<RemoteTick>> {
+        self.subscriptions
+            .start_next_write(&self.session, &self.pushes, WriteAdmission::Next);
+        if self.subscriptions.writes.active.is_none() {
+            return Ok(None);
+        }
+        let tick = self.drive_remote_write(WriteAdmission::Next).await?;
+        Ok(Some(self.complete_actor_turn(tick).await?))
+    }
+
+    async fn complete_actor_turn(&mut self, mut tick: RemoteTick) -> RemoteResult<RemoteTick> {
+        tick.merge(self.complete_actor_io(RemoteTick::default()).await?);
+        let started = self.session.clock.monotonic_ms();
+        tick.merge(self.queue_changed_results(WriteAdmission::Next).await?);
+        tick.plan_ms += self.session.clock.monotonic_ms().saturating_sub(started);
+        self.tick_release(&mut tick)?;
+        Ok(tick)
+    }
+
+    async fn complete_actor_io(&mut self, mut tick: RemoteTick) -> RemoteResult<RemoteTick> {
+        tick.sent += self.session.flush_outbound().await?;
+        self.settle_and_dispatch(&mut tick).await?;
+        tick.sent += self.session.flush_outbound().await?;
+        Ok(tick)
+    }
+
+    /// Settle what the socket delivered and let the push lane extend its window, timed on the tick.
+    async fn settle_and_dispatch(&mut self, tick: &mut RemoteTick) -> RemoteResult<()> {
+        let started = self.session.clock.monotonic_ms();
+        tick.merge(self.pushes.settle(&mut self.session)?);
+        let settled = self.session.clock.monotonic_ms();
+        tick.settle_ms += settled.saturating_sub(started);
+        tick.merge(self.pushes.dispatch(&mut self.session).await?);
+        tick.dispatch_ms += self.session.clock.monotonic_ms().saturating_sub(settled);
+        Ok(())
+    }
+
+    /// One step of the drive loop after ingress: settle, dispatch, then plan the page writes the
+    /// new results call for, timed on the tick.
+    async fn settle_dispatch_plan(
+        &mut self,
+        tick: &mut RemoteTick,
+        admission: WriteAdmission,
+    ) -> RemoteResult<()> {
+        self.settle_and_dispatch(tick).await?;
+        let started = self.session.clock.monotonic_ms();
+        tick.merge(self.queue_changed_results(admission).await?);
+        tick.plan_ms += self.session.clock.monotonic_ms().saturating_sub(started);
+        Ok(())
+    }
+
+    async fn run_command(
+        &mut self,
+        command: RemoteCommand,
+        commands: &mpsc::Receiver<RemoteCommand>,
+    ) -> RemoteResult<bool> {
+        self.turn_begin();
+        match command {
+            #[cfg(not(target_arch = "wasm32"))]
+            RemoteCommand::PullOnce { response } => {
+                let result = async {
+                    let mut tick = self.pull_interruptible(|| !commands.is_empty()).await?;
+                    tick.merge(
+                        self.subscriptions
+                            .ensure_live(&mut self.session, &mut self.pushes)
+                            .await?,
+                    );
+                    tick.merge(self.drive_remote_write(WriteAdmission::Next).await?);
+                    tick.sent += self.session.flush_outbound().await?;
+                    self.tick_release(&mut tick)?;
+                    Ok(tick)
+                }
+                .await;
+                response.send(result).ok();
+            }
+            RemoteCommand::PullReady {
+                local_progress,
+                response,
+            } => {
+                let result = self
+                    .pull_ready_interruptible(local_progress, || !commands.is_empty())
+                    .await;
+                response.send(result).ok();
+            }
+            RemoteCommand::DocPush { response } => {
+                response.send(self.doc_push().await).ok();
+            }
+            RemoteCommand::ScopeWrite { scope, response } => {
+                response.send(self.scope_write(scope)).ok();
+            }
+            RemoteCommand::Identity { response } => {
+                response
+                    .send(self.session.identity(&mut self.pushes).await)
+                    .ok();
+            }
+            RemoteCommand::Close { response } => {
+                response.send(self.close().await).ok();
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Drive the active page write to completion while keeping the push lane moving.
+    ///
+    /// A page write is a store job that can take a while; settlements that land meanwhile release
+    /// the next queued push here rather than waiting for the write to finish, so pull work never
+    /// paces the push lane. The reverse dependency stays: a new page write starts only once the
+    /// in-flight window is empty, so an echo can never displace a head whose verdict is pending.
+    async fn drive_remote_write(&mut self, admission: WriteAdmission) -> RemoteResult<RemoteTick> {
+        let mut tick = RemoteTick::default();
+        while self.subscriptions.writes.active.is_some() {
+            match self.wait_for_actor_event(None).await {
+                ActorEvent::Transport(received) => {
+                    let started = self.session.clock.monotonic_ms();
+                    let received = self.session.receive_event(received).await?;
+                    tick.merge(received);
+                    tick.sent += self.session.flush_outbound().await?;
+                    tick.receive_ms += self.session.clock.monotonic_ms().saturating_sub(started);
+                    self.settle_dispatch_plan(&mut tick, admission).await?;
+                }
+                ActorEvent::RemoteWrite(applied) => {
+                    tick.page_write_ms += self
+                        .session
+                        .clock
+                        .monotonic_ms()
+                        .saturating_sub(self.subscriptions.writes.started_at);
+                    tick.merge(self.complete_write(applied).await?);
+                    tick.merge(self.queue_changed_results(admission).await?);
+                    tick.sent += self.session.flush_outbound().await?;
+                }
+                ActorEvent::Command(_) => unreachable!(),
+            }
+        }
+        Ok(tick)
     }
 }
 

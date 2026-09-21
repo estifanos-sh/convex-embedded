@@ -4,13 +4,12 @@ use std::time::Duration;
 
 use convex::Value as ProtocolValue;
 use convex_sync_types::{ClientMessage, SessionId, Timestamp};
+use futures_util::future::BoxFuture;
 #[cfg(not(target_arch = "wasm32"))]
 use futures_util::{
-    future::{BoxFuture, FutureExt},
     stream::{SplitSink, SplitStream},
-    SinkExt, StreamExt,
+    FutureExt, SinkExt, StreamExt,
 };
-use std::future::Future;
 use tokio::sync::mpsc;
 #[cfg(not(target_arch = "wasm32"))]
 use tokio::{net::TcpStream, task::JoinHandle, time};
@@ -50,22 +49,9 @@ pub enum TransportEvent {
 }
 
 pub trait RemoteTransport {
-    type Connect<'a>: Future<Output = RemoteResult<()>> + 'a
-    where
-        Self: 'a;
-    type SendMessage<'a>: Future<Output = RemoteResult<()>> + 'a
-    where
-        Self: 'a;
-    type Receive<'a>: Future<Output = RemoteResult<TransportEvent>> + 'a
-    where
-        Self: 'a;
-    type Close<'a>: Future<Output = RemoteResult<()>> + 'a
-    where
-        Self: 'a;
-
-    fn connect(&mut self, request: ConnectRequest) -> Self::Connect<'_>;
-    fn send(&mut self, message: ClientMessage) -> Self::SendMessage<'_>;
-    fn receive(&mut self, timeout: Duration) -> Self::Receive<'_>;
+    fn connect(&mut self, request: ConnectRequest) -> BoxFuture<'_, RemoteResult<()>>;
+    fn send(&mut self, message: ClientMessage) -> BoxFuture<'_, RemoteResult<()>>;
+    fn receive(&mut self, timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>>;
     /// Wait for the next transport event without driving a periodic foreground pull.
     ///
     /// The actor races this against its other work, so an implementation must survive losing:
@@ -76,7 +62,7 @@ pub trait RemoteTransport {
     /// Native actors override this with an unbounded websocket read. The default
     /// preserves the existing host contract for transports that only expose a
     /// bounded receive operation.
-    fn receive_wait(&mut self) -> Self::Receive<'_> {
+    fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
         self.receive(Duration::MAX)
     }
     /// Ask the host to deliver a [`TransportEvent::Wake`] once `delay` has elapsed.
@@ -86,7 +72,7 @@ pub trait RemoteTransport {
     /// one supersedes. The default does nothing, which is only safe for a caller that never has to
     /// make progress without host ingress.
     fn arm_wake(&mut self, _delay: Duration) {}
-    fn close(&mut self) -> Self::Close<'_>;
+    fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>>;
 }
 
 /// One item a host puts on a transport's Rust-owned ingress channel.
@@ -286,11 +272,6 @@ impl Default for WebSocketTransport {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl WebSocketTransport {
-    #[must_use]
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
     fn encode_message(message: ClientMessage) -> RemoteResult<Message> {
         let json = serde_json::Value::try_from(message)
             .map_err(|e| RemoteError::Protocol(e.to_string()))?;
@@ -356,12 +337,7 @@ impl WebSocketTransport {
 
 #[cfg(not(target_arch = "wasm32"))]
 impl RemoteTransport for WebSocketTransport {
-    type Connect<'a> = BoxFuture<'a, RemoteResult<()>>;
-    type SendMessage<'a> = BoxFuture<'a, RemoteResult<()>>;
-    type Receive<'a> = BoxFuture<'a, RemoteResult<TransportEvent>>;
-    type Close<'a> = BoxFuture<'a, RemoteResult<()>>;
-
-    fn connect(&mut self, request: ConnectRequest) -> Self::Connect<'_> {
+    fn connect(&mut self, request: ConnectRequest) -> BoxFuture<'_, RemoteResult<()>> {
         async move {
             let mut ws_request = request
                 .sync_url
@@ -406,7 +382,7 @@ impl RemoteTransport for WebSocketTransport {
         .boxed()
     }
 
-    fn send(&mut self, message: ClientMessage) -> Self::SendMessage<'_> {
+    fn send(&mut self, message: ClientMessage) -> BoxFuture<'_, RemoteResult<()>> {
         async move {
             let sink = self
                 .sink
@@ -422,7 +398,7 @@ impl RemoteTransport for WebSocketTransport {
     /// The bounded foreground read, which only means anything against a live socket and so keeps
     /// reporting a closed one as an error. [`Self::receive_wait`] is the ingress wait that stays
     /// valid across a reconnect.
-    fn receive(&mut self, timeout: Duration) -> Self::Receive<'_> {
+    fn receive(&mut self, timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
         async move {
             if self.sink.is_none() {
                 return Err(RemoteError::Transport(
@@ -437,7 +413,7 @@ impl RemoteTransport for WebSocketTransport {
         .boxed()
     }
 
-    fn receive_wait(&mut self) -> Self::Receive<'_> {
+    fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
         async move { self.next_event().await }.boxed()
     }
 
@@ -449,7 +425,7 @@ impl RemoteTransport for WebSocketTransport {
         }));
     }
 
-    fn close(&mut self) -> Self::Close<'_> {
+    fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>> {
         async move {
             self.decoder.reset();
             self.epoch += 1;
@@ -639,7 +615,7 @@ mod tests {
             vec![chunk_frame(head, 0, 2), chunk_frame(tail, 1, 2)],
         ])
         .await;
-        let mut transport = WebSocketTransport::new();
+        let mut transport = WebSocketTransport::default();
 
         transport
             .connect(connect_request(url.clone()))
@@ -669,7 +645,7 @@ mod tests {
     /// for the wake it armed instead of sleeping.
     #[tokio::test]
     async fn an_armed_wake_reaches_a_transport_with_no_socket() {
-        let mut transport = WebSocketTransport::new();
+        let mut transport = WebSocketTransport::default();
 
         transport.arm_wake(Duration::from_millis(1));
 
@@ -685,7 +661,7 @@ mod tests {
         let (head, tail) = frame.split_at(frame.len() / 2);
         let url =
             scripted_server(vec![vec![chunk_frame(head, 0, 2), chunk_frame(tail, 1, 2)]]).await;
-        let mut transport = WebSocketTransport::new();
+        let mut transport = WebSocketTransport::default();
 
         transport.connect(connect_request(url)).await.unwrap();
         assert!(matches!(

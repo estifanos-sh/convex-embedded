@@ -1,26 +1,130 @@
-//! The push lane: what the durable replay queue sends, and how a hosted verdict settles the window.
+//! The push lane: what the durable replay queue sends, how a hosted verdict settles the window,
+//! and the standalone consumed-progress report a push otherwise carries.
+
+use std::collections::VecDeque;
 
 use convex::{base_client::FunctionResult, Value};
-use storage::{PushEnvelope, PushOutcome, PushResponse, WIRE_ENDPOINT_PUSH};
+use convex_sync_types::SessionRequestSeqNumber;
+use storage::{EmbeddedStore, PushEnvelope, PushOutcome, PushResponse, WIRE_ENDPOINT_PUSH};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::{
-    session::function_result_error, InflightRemotePush, RemoteDocPush, RemoteDocPushState,
-    RemoteDriver, ReplayLane, WriteAdmission, REPLAY_INFLIGHT_LIMIT,
+    session::{function_result_error, Session},
+    PROGRESS_IDLE_MS, REPLAY_INFLIGHT_LIMIT,
 };
-use crate::codec;
 use crate::{
-    protocol,
+    codec, protocol,
     push::{PushEnvelopeWire as _, PushResponseWire as _},
-    store::{RemoteClock, RemoteStore},
-    transport::RemoteTransport,
-    upload::RemoteUploader,
     RemoteError, RemoteResult, RemoteTick,
 };
 
-/// What the hosted push lane may start next, as decided by
-/// [`Pushes::arbitrate_push_dispatch`].
+/// What the replay lane is holding: how the hosted push window must be treated, and whether a
+/// rebase verdict has closed the lane until an authoritative page write commits.
+///
+/// Both facts live in one closed enum because their combinations are not a free product. A rebase
+/// wait is only ever armed together with a discard of the window it retained, so a wait with a live
+/// window means the window already drained; and a window is never invalidated under a wait, because
+/// a wait forbids strictly more than an invalidation does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum ReplayLane {
+    /// Nothing retained. Hosted results settle normally and dispatch may extend the window.
+    #[default]
+    Ready,
+    /// Every request in the window was prepared against the speculative effects of a rejected
+    /// prefix. Their original receivers stay alive — same-field suffixes return `rebase`, while
+    /// independent suffixes may still settle normally — but no new request joins the window.
+    Invalidated,
+    /// The window's results are no longer adoptable at all. Drop them, tolerate their receivers
+    /// closing, and replay the stable durable order once the window drains. The persisted replay
+    /// IDs make any hosted success return its cached settlement rather than execute twice.
+    Discarding,
+    /// A rebase verdict retained the durable front. The push lane stays closed until an
+    /// authoritative page write commits, or until the wait is proven unsatisfiable.
+    RebaseWait,
+    /// A rebase wait whose already-sent window is still draining.
+    RebaseWaitDiscarding,
+}
+
+impl ReplayLane {
+    pub(super) fn is_discarding(self) -> bool {
+        matches!(self, Self::Discarding | Self::RebaseWaitDiscarding)
+    }
+
+    pub(super) fn is_waiting_for_remote_write(self) -> bool {
+        matches!(self, Self::RebaseWait | Self::RebaseWaitDiscarding)
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_invalidated(self) -> bool {
+        matches!(self, Self::Invalidated)
+    }
+
+    pub(super) fn discard_window(self) -> Self {
+        match self {
+            Self::Ready | Self::Invalidated | Self::Discarding => Self::Discarding,
+            Self::RebaseWait | Self::RebaseWaitDiscarding => Self::RebaseWaitDiscarding,
+        }
+    }
+
+    /// A retained or discarded window already forbids everything an invalidation would, so those
+    /// states absorb it unchanged rather than growing a variant that no read could distinguish.
+    pub(super) fn invalidate_window(self) -> Self {
+        match self {
+            Self::Ready | Self::Invalidated => Self::Invalidated,
+            Self::Discarding => Self::Discarding,
+            Self::RebaseWait => Self::RebaseWait,
+            Self::RebaseWaitDiscarding => Self::RebaseWaitDiscarding,
+        }
+    }
+
+    pub(super) fn wait_for_remote_write(self) -> Self {
+        match self {
+            Self::Ready | Self::Invalidated | Self::RebaseWait => Self::RebaseWait,
+            Self::Discarding | Self::RebaseWaitDiscarding => Self::RebaseWaitDiscarding,
+        }
+    }
+
+    pub(super) fn release_remote_write_wait(self) -> Self {
+        match self {
+            Self::Ready | Self::RebaseWait => Self::Ready,
+            Self::Invalidated => Self::Invalidated,
+            Self::Discarding | Self::RebaseWaitDiscarding => Self::Discarding,
+        }
+    }
+
+    /// The hosted window drained. Only the rebase wait outlives it: nothing is left to discard or
+    /// invalidate, but no page write has committed yet.
+    fn settle_window(self) -> Self {
+        match self {
+            Self::Ready | Self::Invalidated | Self::Discarding => Self::Ready,
+            Self::RebaseWait | Self::RebaseWaitDiscarding => Self::RebaseWait,
+        }
+    }
+}
+
+pub(super) struct InflightPush {
+    pub(super) envelope: Box<PushEnvelope>,
+    /// Sent straight to the replicated mutation, which replays and settles it in one hosted call.
+    /// A direct call that fails rolled its replay back and settled nothing; the push endpoint then
+    /// replays it again under a call that survives the failure and settles it.
+    pub(super) direct: bool,
+    pub(super) request_id: SessionRequestSeqNumber,
+    pub(super) result: oneshot::Receiver<FunctionResult>,
+    /// Monotonic milliseconds at dispatch, so a settlement can report its hosted round trip.
+    pub(super) sent_at: u64,
+    /// The consumed sequence the request carried; a settled push has reported it.
+    pub(super) consumed_seq: i64,
+}
+
+/// A consumed-progress report on the wire, settled by a later receive like a push is.
+pub(super) struct InflightProgress {
+    consumed_seq: i64,
+    request_id: SessionRequestSeqNumber,
+    result: oneshot::Receiver<FunctionResult>,
+}
+
+/// What the hosted push lane may start next, as decided by [`PushLane::arbitrate`].
 enum PushDispatch {
     /// Nothing may be sent: the replay lane forbids extending the window, the window is full, or
     /// the durable queue holds nothing the window does not already cover.
@@ -31,112 +135,138 @@ enum PushDispatch {
     Send(Vec<PushEnvelope>),
 }
 
-/// The push lane, over the driver it drives.
-pub(super) struct Pushes<'a, T: RemoteTransport, S, C, U> {
-    pub(super) driver: &'a mut RemoteDriver<T, S, C, U>,
+#[derive(Default)]
+pub(super) struct PushLane {
+    pub(super) inflight: VecDeque<InflightPush>,
+    pub(super) replay: ReplayLane,
+    /// The envelope that already consumed one rebase catch-up. Its merge witnesses are re-read from
+    /// the local manifest at dispatch (see [`refresh_merge_witnesses`]), so the retry
+    /// after the releasing page write carries everything that write integrated. A second rebase
+    /// verdict on the same envelope means the field keeps moving under it; that verdict rejects
+    /// the envelope instead of arming the wait again. This outlives the wait it armed: an
+    /// unsatisfiable wait releases the lane while the envelope's one catch-up stays spent, so it
+    /// cannot ride inside [`ReplayLane::RebaseWait`].
+    pub(super) rebase_retried: Option<(String, i64)>,
+    pub(super) progress: Option<InflightProgress>,
+    /// The latest consumed sequence acknowledged by this driver session. A new driver reports
+    /// its persisted sequence again, while failed reports remain retryable.
+    pub(super) last_reported_consumed_seq: Option<i64>,
+    /// Monotonic milliseconds when the push lane last settled a push. A standalone progress
+    /// report shares the session's sequential mutation lane with the next push, so it waits for
+    /// the lane to have been idle for [`PROGRESS_IDLE_MS`] instead of following every push.
+    last_settled_at: Option<u64>,
 }
 
-impl<T, S, C, U> Pushes<'_, T, S, C, U>
-where
-    T: RemoteTransport,
-    S: RemoteStore,
-    C: RemoteClock,
-    U: RemoteUploader,
-{
-    pub(super) fn settle(&mut self) -> RemoteResult<RemoteTick> {
+impl PushLane {
+    pub(super) fn settle(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        self.settle_progress()?;
-        while let Some((inflight, result)) = self.remote_push_result_read()? {
+        self.settle_progress(session)?;
+        while let Some((inflight, result)) = self.result_read()? {
             #[cfg(test)]
-            self.driver
-                .actor_trace
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push("settlement");
-            if self.driver.replay_lane.is_discarding() {
+            session.trace("settlement");
+            if self.replay.is_discarding() {
                 continue;
             }
             if inflight.direct && !matches!(result, FunctionResult::Value(_)) {
-                self.driver.mutation_ts.remove(&inflight.request_id);
-                self.settle_through_push(inflight)?;
+                session.mutation_ts.remove(&inflight.request_id);
+                // Re-send a failed direct replay through the push endpoint, which settles the
+                // failure. It keeps its place at the window's front and its original dispatch
+                // time.
+                let resent =
+                    self.send(session, *inflight.envelope, false, inflight.consumed_seq)?;
+                self.inflight.push_front(InflightPush {
+                    sent_at: inflight.sent_at,
+                    ..resent
+                });
                 continue;
             }
-            let settled_at = self.driver.clock.monotonic_ms();
+            let settled_at = session.clock.monotonic_ms();
             let hosted_ms = settled_at.saturating_sub(inflight.sent_at);
             tick.push_hosted_ms_max = tick.push_hosted_ms_max.max(hosted_ms);
-            let committed_at = self.driver.mutation_ts.remove(&inflight.request_id);
-            self.driver.last_push_settled_at = Some(settled_at);
+            let committed_at = session.mutation_ts.remove(&inflight.request_id);
+            self.last_settled_at = Some(settled_at);
             if matches!(result, FunctionResult::Value(_)) {
-                self.driver.last_reported_consumed_seq = Some(
-                    self.driver
-                        .last_reported_consumed_seq
+                self.last_reported_consumed_seq = Some(
+                    self.last_reported_consumed_seq
                         .map_or(inflight.consumed_seq, |seq| seq.max(inflight.consumed_seq)),
                 );
             }
-            if !self.remote_mutation_replay_write(&inflight.envelope, &result)? {
-                self.remote_mutation_complete(
-                    &inflight.envelope,
-                    hosted_ms,
-                    committed_at,
-                    &result,
-                    &mut tick,
-                )?;
+            if self.replay_write(session, &inflight.envelope, &result)? {
+                continue;
+            }
+            let (settlement, outcome) = self.complete(
+                session,
+                *inflight.envelope,
+                &result,
+                RemoteTick::default(),
+                hosted_ms,
+                committed_at,
+            )?;
+            tick.merge(settlement);
+            if self.replay.is_waiting_for_remote_write() {
+                // A rebase leaves the current durable envelope at the queue front. Drain the
+                // already-sent suffix before pulling and preparing it again; dropping those
+                // receivers would let a late hosted result poison the next attempt.
+                self.replay = self.replay.discard_window();
+            } else if matches!(outcome, PushOutcome::Conflict | PushOutcome::Rejected) {
+                self.replay = self.replay.invalidate_window();
             }
         }
-        if self.driver.inflight_remote_push.is_empty() {
-            self.driver.replay_lane = self.driver.replay_lane.settle_window();
+        if self.inflight.is_empty() {
+            self.replay = self.replay.settle_window();
         }
         Ok(tick)
     }
 
-    /// Re-send a failed direct replay through the push endpoint, which settles the failure. The
-    /// re-sent request keeps its place at the window's front and its original dispatch time.
-    fn settle_through_push(&mut self, inflight: InflightRemotePush) -> RemoteResult<()> {
-        let args = inflight
-            .envelope
-            .args(&self.driver.replica()?, inflight.consumed_seq)?;
-        let (request_id, result) = self
-            .driver
-            .base
-            .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
-        self.driver
-            .inflight_remote_push
-            .push_front(InflightRemotePush {
-                envelope: inflight.envelope,
-                direct: false,
-                request_id,
-                result,
-                sent_at: inflight.sent_at,
-                consumed_seq: inflight.consumed_seq,
-            });
-        Ok(())
+    /// Put one envelope on the wire: straight to its replicated mutation, or through the push
+    /// endpoint that settles a failed direct call.
+    fn send(
+        &self,
+        session: &mut Session,
+        envelope: PushEnvelope,
+        direct: bool,
+        consumed_seq: i64,
+    ) -> RemoteResult<InflightPush> {
+        let replica = session.replica()?;
+        let (path, args) = if direct {
+            envelope.direct_args(&replica, consumed_seq)?
+        } else {
+            (
+                protocol::push_function()?.into_udf_path(),
+                envelope.args(&replica, consumed_seq)?,
+            )
+        };
+        let (request_id, result) = session.base.mutation_with_request_id(path, args);
+        Ok(InflightPush {
+            envelope: Box::new(envelope),
+            direct,
+            request_id,
+            result,
+            sent_at: session.clock.monotonic_ms(),
+            consumed_seq,
+        })
     }
 
-    fn remote_push_result_read(
-        &mut self,
-    ) -> RemoteResult<Option<(InflightRemotePush, FunctionResult)>> {
-        let Some(mut inflight) = self.driver.inflight_remote_push.pop_front() else {
+    fn result_read(&mut self) -> RemoteResult<Option<(InflightPush, FunctionResult)>> {
+        let Some(mut inflight) = self.inflight.pop_front() else {
             return Ok(None);
         };
         match inflight.result.try_recv() {
             Ok(result) => Ok(Some((inflight, result))),
             Err(oneshot::error::TryRecvError::Empty) => {
-                self.driver.inflight_remote_push.push_front(inflight);
+                self.inflight.push_front(inflight);
                 Ok(None)
             }
-            Err(oneshot::error::TryRecvError::Closed)
-                if self.driver.replay_lane.is_discarding() =>
-            {
-                Ok(None)
-            }
+            Err(oneshot::error::TryRecvError::Closed) if self.replay.is_discarding() => Ok(None),
             Err(oneshot::error::TryRecvError::Closed) => Err(RemoteError::Protocol(
                 "remote push response channel closed".to_owned(),
             )),
         }
     }
 
-    fn remote_mutation_replay_write(
+    fn replay_write(
         &mut self,
+        session: &Session,
         envelope: &PushEnvelope,
         result: &FunctionResult,
     ) -> RemoteResult<bool> {
@@ -146,113 +276,58 @@ where
         if prior_outcome == PushOutcome::Applied || envelope.replay_id != envelope.mutation_id {
             return Err(function_result_error(WIRE_ENDPOINT_PUSH, result));
         }
+        let mutation_id = envelope.mutation_id.clone();
+        let commit_seq = envelope.commit_seq;
+        let expected_replay_id = envelope.replay_id.clone();
         let replay_id = format!("replay:{}", Uuid::new_v4());
-        self.driver.store.remote().replay().write(
-            &envelope.mutation_id,
-            envelope.commit_seq,
-            &envelope.replay_id,
-            &replay_id,
-            self.driver.clock.now_ms()?,
-        )?;
+        let now_ms = session.clock.now_ms()?;
+        session.store.write(move |store| {
+            Ok(store.remote().replay().write(
+                &mutation_id,
+                commit_seq,
+                &expected_replay_id,
+                &replay_id,
+                now_ms,
+            )?)
+        })?;
         // The prior attempt was terminal without applying app effects. Drain every request already
         // sent behind it, then prepare the unchanged durable mutation again under the persisted
         // replay id. Waiting for a changed pull result here can deadlock forever: a rejected
         // attempt has no hosted aftermath, so an unchanged live subscription emits no new
         // snapshot. A genuinely stale merge retry still receives the ordinary `rebase` outcome,
         // whose separate path waits for the authoritative page write.
-        self.driver.replay_lane = self.driver.replay_lane.discard_window();
+        self.replay = self.replay.discard_window();
         Ok(true)
     }
 
-    fn remote_mutation_complete(
-        &mut self,
-        envelope: &PushEnvelope,
-        hosted_ms: u64,
-        committed_at: Option<f64>,
-        result: &FunctionResult,
-        tick: &mut RemoteTick,
-    ) -> RemoteResult<()> {
-        let (settlement, outcome) = self.complete(
-            envelope,
-            result,
-            RemoteTick::default(),
-            hosted_ms,
-            committed_at,
-        )?;
-        tick.merge(settlement);
-        if self.driver.replay_lane.is_waiting_for_remote_write() {
-            // A rebase leaves the current durable envelope at the queue front. Drain the
-            // already-sent suffix before pulling and preparing it again; dropping those receivers
-            // would let a late hosted result poison the next attempt.
-            self.driver.replay_lane = self.driver.replay_lane.discard_window();
-        } else if matches!(outcome, PushOutcome::Conflict | PushOutcome::Rejected) {
-            self.driver.replay_lane = self.driver.replay_lane.invalidate_window();
-        }
-        Ok(())
-    }
-
     /// Whether a replay is on the wire or still durable in the store, counted without hydrating any.
-    pub(super) fn has_pending(&self) -> RemoteResult<bool> {
-        Ok(!self.driver.inflight_remote_push.is_empty()
-            || self.driver.store.remote().pending().read()?.mutations > 0)
+    pub(super) fn has_pending(&self, session: &Session) -> RemoteResult<bool> {
+        Ok(!self.inflight.is_empty() || Self::queued_mutations(session)? > 0)
     }
 
-    /// Submit the dependency-ready durable replay prefix to Convex's ordered mutation queue.
-    pub(crate) async fn doc_push(&mut self) -> RemoteResult<RemoteDocPush> {
-        let mut tick = RemoteTick::default();
-        // A browser pull may yield to this foreground request immediately after consuming the
-        // rebase settlement, before it queues the changed subscription result. Reconcile that
-        // deferred result here. Otherwise every later pull can observe only a transport timeout
-        // while the rebase wait permanently rejects the retained envelope.
-        if self.driver.replay_lane.is_waiting_for_remote_write() {
-            tick.merge(
-                self.driver
-                    .subscriptions()
-                    .queue_changed_results(WriteAdmission::Next)
-                    .await?,
-            );
-            tick.merge(self.driver.drive_remote_write(WriteAdmission::Next).await?);
-            self.release_unsatisfiable_rebase_wait();
-        }
-        if self.driver.replay_lane.is_waiting_for_remote_write() {
-            self.driver.tick_release(&mut tick)?;
-            return Ok(RemoteDocPush {
-                state: RemoteDocPushState::Blocked,
-                tick,
-            });
-        }
-        tick.merge(
-            self.driver
-                .subscriptions()
-                .finish_active_write_before_replay()
-                .await?,
-        );
-        tick.merge(self.dispatch_ready().await?);
-        self.driver.tick_release(&mut tick)?;
-        Ok(RemoteDocPush {
-            state: self.push_queue_state()?,
-            tick,
-        })
+    pub(super) fn queued_mutations(session: &Session) -> RemoteResult<usize> {
+        Ok(session
+            .store
+            .read(|store| Ok(store.remote().pending().read()?))?
+            .mutations)
     }
 
     /// Decide what the hosted push lane may start next.
     ///
     /// The lane state, the durable queue, and the window already in flight all meet here and
     /// nowhere else, so the queue is read exactly once per decision and there is no remembered
-    /// answer to invalidate. Reads only: every consequence is applied by
-    /// [`Self::dispatch_ready_remote_pushes`].
-    fn arbitrate_push_dispatch(&self) -> RemoteResult<PushDispatch> {
-        match self.driver.replay_lane {
+    /// answer to invalidate. Reads only: every consequence is applied by [`Self::dispatch`].
+    fn arbitrate(&self, session: &Session) -> RemoteResult<PushDispatch> {
+        match self.replay {
             ReplayLane::Ready => {}
-            ReplayLane::Invalidated if self.driver.inflight_remote_push.is_empty() => {}
+            ReplayLane::Invalidated if self.inflight.is_empty() => {}
             ReplayLane::Invalidated
             | ReplayLane::Discarding
             | ReplayLane::RebaseWait
             | ReplayLane::RebaseWaitDiscarding => return Ok(PushDispatch::Hold),
         }
         let hosted = self
-            .driver
-            .inflight_remote_push
+            .inflight
             .iter()
             .map(|inflight| {
                 (
@@ -264,15 +339,15 @@ where
         if hosted.len() >= REPLAY_INFLIGHT_LIMIT {
             return Ok(PushDispatch::Hold);
         }
-        let mut queued = self
-            .driver
-            .store
-            .remote()
-            .envelope()
-            .list(REPLAY_INFLIGHT_LIMIT)?
-            .into_iter()
-            .map(|json| PushEnvelope::decode(&json))
-            .collect::<RemoteResult<Vec<_>>>()?;
+        let mut queued = session.store.read(|store| {
+            store
+                .remote()
+                .envelope()
+                .list(REPLAY_INFLIGHT_LIMIT)?
+                .iter()
+                .map(|json| PushEnvelope::decode(json))
+                .collect::<RemoteResult<Vec<_>>>()
+        })?;
         for (queued, (mutation_id, commit_seq)) in queued.iter().zip(&hosted) {
             if queued.mutation_id != *mutation_id || queued.commit_seq != *commit_seq {
                 return Ok(PushDispatch::Diverged);
@@ -284,14 +359,22 @@ where
         let mut ready = queued.split_off(hosted.len());
         ready.truncate(REPLAY_INFLIGHT_LIMIT - hosted.len());
         for envelope in &mut ready {
-            self.prepare_transport_runtime(envelope)?;
+            let queued = &envelope.runtime;
+            let current = &session.config.runtime;
+            if queued.contract_id != current.contract_id {
+                return Err(RemoteError::DeploymentMismatch(format!(
+                    "queued mutation {} uses wire contract {} (this app uses {}); local data was preserved, so update the app before replaying it",
+                    envelope.mutation_id, queued.contract_id, current.contract_id
+                )));
+            }
+            envelope.runtime.clone_from(current);
         }
         Ok(PushDispatch::Send(ready))
     }
 
-    pub(super) async fn dispatch_ready(&mut self) -> RemoteResult<RemoteTick> {
+    pub(super) async fn dispatch(&mut self, session: &mut Session) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        let ready = match self.arbitrate_push_dispatch()? {
+        let ready = match self.arbitrate(session)? {
             PushDispatch::Hold => return Ok(tick),
             PushDispatch::Diverged => {
                 // A local commit can make the durable prefix change while an older window is
@@ -300,310 +383,296 @@ where
                 // original receivers without adopting their out-of-order results, then replay the
                 // stable durable order. Their persisted replay IDs make any hosted success return
                 // the same cached settlement rather than execute twice.
-                self.driver.replay_lane = self.driver.replay_lane.discard_window();
+                self.replay = self.replay.discard_window();
                 return Ok(tick);
             }
             PushDispatch::Send(ready) => ready,
         };
-        let replica = self.driver.replica()?;
-        let consumed_seq = self.driver.store.remote().consumed_seq()?;
-        tick.sent += self.driver.session().ensure_connected().await?;
-        for mut envelope in ready {
-            if !self.prepare_pending_envelope(&mut envelope)? {
+        let consumed_seq = session
+            .store
+            .read(|store| Ok(store.remote().consumed_seq()?))?;
+        tick.sent += session.ensure_connected().await?;
+        for envelope in ready {
+            let Some(envelope) = session
+                .store
+                .read(move |store| prepare_envelope(store, envelope))?
+            else {
                 break;
-            }
-            let (path, args) = envelope.direct_args(&replica, consumed_seq)?;
-            let (request_id, result) = self.driver.base.mutation_with_request_id(path, args);
-            self.driver
-                .inflight_remote_push
-                .push_back(InflightRemotePush {
-                    envelope: Box::new(envelope),
-                    direct: true,
-                    request_id,
-                    result,
-                    sent_at: self.driver.clock.monotonic_ms(),
-                    consumed_seq,
-                });
+            };
+            let sent = self.send(session, envelope, true, consumed_seq)?;
+            self.inflight.push_back(sent);
             tick.push_attempted += 1;
         }
-        tick.sent += self.driver.session().flush_outbound().await?;
+        tick.sent += session.flush_outbound().await?;
         Ok(tick)
     }
 
-    fn prepare_transport_runtime(&self, envelope: &mut PushEnvelope) -> RemoteResult<()> {
-        let queued = &envelope.runtime;
-        let current = &self.driver.config.runtime;
-        if queued.contract_id != current.contract_id {
-            return Err(RemoteError::DeploymentMismatch(format!(
-                "queued mutation {} uses wire contract {} (this app uses {}); local data was preserved, so update the app before replaying it",
-                envelope.mutation_id, queued.contract_id, current.contract_id
-            )));
-        }
-        envelope.runtime.clone_from(current);
-        Ok(())
-    }
-
-    fn prepare_pending_envelope(&self, envelope: &mut PushEnvelope) -> RemoteResult<bool> {
-        if !self.map_id_paths_to_hosted(&mut envelope.args, &envelope.id_paths)? {
-            return Ok(false);
-        }
-        for base in &mut envelope.read_set {
-            match base {
-                storage::BaseVersion::Point {
-                    table,
-                    id,
-                    version,
-                    content_hash,
-                    merge,
-                } => {
-                    let local_id = self.local_id_of(table, id)?;
-                    if let Some(projection) =
-                        self.driver.store.remote().doc().read(table, &local_id)?
-                    {
-                        if projection.server_base.as_deref() == Some(content_hash.as_str())
-                            && projection.logical_clock.is_finite()
-                            && projection.logical_clock > *version
-                        {
-                            *version = projection.logical_clock;
-                        }
-                    }
-                    self.refresh_merge_witnesses(table, &local_id, merge)?;
-                    if let Some(hosted) = self.hosted_id_of(&local_id)? {
-                        *id = hosted;
-                    }
-                }
-                storage::BaseVersion::Range(range) => {
-                    for member in &mut range.members {
-                        if let Some(hosted) = self.hosted_id_of(member)? {
-                            *member = hosted;
-                        } else if is_unresolved_local_id(member) {
-                            return Ok(false);
-                        }
-                    }
-                    if range.members.len() != range.member_hashes.len() {
-                        return Err(RemoteError::Protocol(
-                            "range witness member hashes are incomplete".to_owned(),
-                        ));
-                    }
-                    let digest = range
-                        .members
-                        .iter()
-                        .zip(range.member_hashes.iter())
-                        .map(|(id, hash)| serde_json::json!({ "id": id, "hash": hash }))
-                        .collect::<Vec<_>>();
-                    range.members_hash = codec::sha256_value(&serde_json::Value::Array(digest))?;
-                }
-            }
-        }
-        self.prepare_merge_effects(&mut envelope.merge)?;
-        for checkpoint in &mut envelope.revision_checkpoints {
-            let snapshots = self
-                .driver
-                .store
-                .merge()
-                .materialization()
-                .read(&checkpoint.table, &checkpoint.row_id)?;
-            if !snapshots.is_empty() {
-                checkpoint.snapshots = snapshots;
-            }
-        }
-        let mut after_images = Vec::with_capacity(envelope.after_images.len());
-        for mut candidate in envelope.after_images.drain(..) {
-            if let Some(hosted) = self.hosted_id_of(&candidate.row_id)? {
-                candidate.row_id = hosted;
-            } else if is_unresolved_local_id(&candidate.row_id) {
-                continue;
-            }
-            after_images.push(candidate);
-        }
-        envelope.after_images = after_images;
-        Ok(true)
-    }
-
-    /// Re-witness a point read's merge fields from the local manifest at dispatch.
+    /// Queue a consumed-progress report when the sequence moved since the last one landed.
     ///
-    /// A witness states what this replica had integrated for the field when the group was
-    /// authored; the hosted replay rebases when a foreign effect sits past it. The group itself
-    /// never changes, but after a rebase the page write that released the wait has integrated that
-    /// effect here, and the manifest's accepted cursor now names it. Sending the authored cursor
-    /// again could only rebase again, so the witness follows the manifest. The manifest only ever
-    /// advances through applied pulls and settlements, so this never regresses a witness.
-    fn refresh_merge_witnesses(
-        &self,
-        table: &str,
-        local_id: &str,
-        witnesses: &mut [storage::MergeReadWitness],
+    /// Pushes carry the sequence themselves, so this is only needed once the push lane is idle,
+    /// and it goes out the way a push does: written to the socket here and settled by whichever
+    /// later receive brings its response. An actor turn never waits on the deployment for it.
+    pub(super) fn dispatch_progress(
+        &mut self,
+        session: &mut Session,
+        idle_only: bool,
     ) -> RemoteResult<()> {
-        for witness in witnesses {
-            let Some(manifest) = self
-                .driver
-                .store
-                .merge()
-                .manifest()
-                .read(&storage::FieldAt::new(table, local_id, &witness.field))?
-            else {
-                continue;
-            };
-            if manifest.epoch < witness.epoch {
-                continue;
-            }
-            if manifest.epoch == witness.epoch && manifest.accepted_cursor.is_none() {
-                continue;
-            }
-            witness.epoch = manifest.epoch;
-            witness.cursor = manifest.accepted_cursor;
+        if self.progress.is_some() {
+            return Ok(());
         }
+        let consumed_seq = session
+            .store
+            .read(|store| Ok(store.remote().consumed_seq()?))?;
+        if self
+            .last_reported_consumed_seq
+            .is_some_and(|reported| reported >= consumed_seq)
+        {
+            return Ok(());
+        }
+        if idle_only
+            && self.last_settled_at.is_some_and(|settled_at| {
+                session.clock.monotonic_ms().saturating_sub(settled_at) < PROGRESS_IDLE_MS
+            })
+        {
+            return Ok(());
+        }
+        let args = session
+            .replica()?
+            .progress(consumed_seq, &session.config.runtime)?;
+        let (request_id, result) = session
+            .base
+            .mutation_with_request_id(protocol::push_function()?.into_udf_path(), args);
+        self.progress = Some(InflightProgress {
+            consumed_seq,
+            request_id,
+            result,
+        });
         Ok(())
     }
 
-    fn prepare_merge_effects(&self, effects: &mut [storage::MergeEffect]) -> RemoteResult<()> {
-        for effect in effects {
-            let local_id = self.local_id_of(&effect.table, &effect.row_id)?;
-            if codec::sha256_hex(&effect.payload) != effect.hash {
+    fn settle_progress(&mut self, session: &mut Session) -> RemoteResult<()> {
+        let Some(mut inflight) = self.progress.take() else {
+            return Ok(());
+        };
+        let result = match inflight.result.try_recv() {
+            Ok(result) => result,
+            Err(oneshot::error::TryRecvError::Empty) => {
+                self.progress = Some(inflight);
+                return Ok(());
+            }
+            Err(oneshot::error::TryRecvError::Closed) => {
+                if self.replay.is_discarding() {
+                    return Ok(());
+                }
                 return Err(RemoteError::Protocol(
-                    "queued merge effect payload hash does not match its reference".to_owned(),
+                    "progress response channel closed".to_owned(),
                 ));
             }
-            if let Some(hosted) = self.hosted_id_of(&local_id)? {
-                effect.row_id = hosted;
-            }
+        };
+        session.mutation_ts.remove(&inflight.request_id);
+        if !matches!(result, FunctionResult::Value(Value::Null)) {
+            return Err(function_result_error(WIRE_ENDPOINT_PUSH, &result));
         }
+        self.last_reported_consumed_seq = Some(inflight.consumed_seq);
         Ok(())
     }
 
-    pub(super) fn queued_envelope(&self) -> RemoteResult<Option<PushEnvelope>> {
-        self.driver
-            .store
-            .remote()
-            .envelope()
-            .list(1)?
-            .into_iter()
-            .next()
-            .map(|json| PushEnvelope::decode(&json))
-            .transpose()
+    /// Report the consumed sequence and wait for the deployment to take it. Only `close` affords
+    /// this wait; a resident actor turn dispatches and moves on.
+    pub(super) async fn await_progress(&mut self, session: &mut Session) -> RemoteResult<()> {
+        session.ensure_connected().await?;
+        self.dispatch_progress(session, false)?;
+        session.flush_outbound().await?;
+        let deadline = session.operation_deadline();
+        while self.progress.is_some() {
+            session.ensure_before(deadline, "progress")?;
+            let received = session
+                .receive_once_before(self, deadline, "progress")
+                .await?;
+            session.carry_tick(received);
+        }
+        Ok(())
     }
+}
 
-    fn map_id_paths_to_hosted(
-        &self,
-        args: &mut serde_json::Value,
-        paths: &[String],
-    ) -> RemoteResult<bool> {
-        for path in paths {
-            let value = args.pointer_mut(path).ok_or_else(|| {
-                RemoteError::Protocol(format!(
-                    "validator-derived argument path is missing: {path}"
-                ))
-            })?;
-            let text = value.as_str().ok_or_else(|| {
-                RemoteError::Protocol(format!("validator-derived ID path is not a string: {path}"))
-            })?;
-            if let Some(hosted) = self.hosted_id_of(text)? {
-                *value = serde_json::Value::String(hosted);
-            } else if is_unresolved_local_id(text) {
-                return Ok(false);
+/// Bind a queued envelope to the hosted ids the store has learned since it was authored, or
+/// `None` while a local id it names has no hosted mapping yet.
+fn prepare_envelope(
+    store: &EmbeddedStore,
+    mut envelope: PushEnvelope,
+) -> RemoteResult<Option<PushEnvelope>> {
+    if !map_id_paths_to_hosted(store, &mut envelope.args, &envelope.id_paths)? {
+        return Ok(None);
+    }
+    for base in &mut envelope.read_set {
+        match base {
+            storage::BaseVersion::Point {
+                table,
+                id,
+                version,
+                content_hash,
+                merge,
+            } => {
+                let local_id = local_id_of(store, table, id)?;
+                if let Some(projection) = store.remote().doc().read(table, &local_id)? {
+                    if projection.server_base.as_deref() == Some(content_hash.as_str())
+                        && projection.logical_clock.is_finite()
+                        && projection.logical_clock > *version
+                    {
+                        *version = projection.logical_clock;
+                    }
+                }
+                refresh_merge_witnesses(store, table, &local_id, merge)?;
+                if let Some(hosted) = hosted_id_of(store, &local_id)? {
+                    *id = hosted;
+                }
+            }
+            storage::BaseVersion::Range(range) => {
+                for member in &mut range.members {
+                    if let Some(hosted) = hosted_id_of(store, member)? {
+                        *member = hosted;
+                    } else if is_unresolved_local_id(member) {
+                        return Ok(None);
+                    }
+                }
+                if range.members.len() != range.member_hashes.len() {
+                    return Err(RemoteError::Protocol(
+                        "range witness member hashes are incomplete".to_owned(),
+                    ));
+                }
+                let digest = range
+                    .members
+                    .iter()
+                    .zip(range.member_hashes.iter())
+                    .map(|(id, hash)| serde_json::json!({ "id": id, "hash": hash }))
+                    .collect::<Vec<_>>();
+                range.members_hash = codec::sha256_value(&serde_json::Value::Array(digest))?;
             }
         }
-        Ok(true)
     }
+    for effect in &mut envelope.merge {
+        let local_id = local_id_of(store, &effect.table, &effect.row_id)?;
+        if codec::sha256_hex(&effect.payload) != effect.hash {
+            return Err(RemoteError::Protocol(
+                "queued merge effect payload hash does not match its reference".to_owned(),
+            ));
+        }
+        if let Some(hosted) = hosted_id_of(store, &local_id)? {
+            effect.row_id = hosted;
+        }
+    }
+    for checkpoint in &mut envelope.revision_checkpoints {
+        let snapshots =
+            store
+                .merge()
+                .materialization()
+                .read(&checkpoint.table, &checkpoint.row_id, &[])?;
+        if !snapshots.is_empty() {
+            checkpoint.snapshots = snapshots;
+        }
+    }
+    let mut after_images = Vec::with_capacity(envelope.after_images.len());
+    for mut candidate in envelope.after_images.drain(..) {
+        if let Some(hosted) = hosted_id_of(store, &candidate.row_id)? {
+            candidate.row_id = hosted;
+        } else if is_unresolved_local_id(&candidate.row_id) {
+            continue;
+        }
+        after_images.push(candidate);
+    }
+    envelope.after_images = after_images;
+    Ok(Some(envelope))
+}
 
-    /// The hosted id a local `table|suffix` id maps to, or `None` when the string
-    /// is not an id-map entry (fresh insert, opaque scalar, non-id text).
-    pub(super) fn hosted_id_of(&self, text: &str) -> RemoteResult<Option<String>> {
-        let Some((table, suffix)) = text.split_once('|') else {
-            return Ok(None);
+/// Re-witness a point read's merge fields from the local manifest at dispatch.
+///
+/// A witness states what this replica had integrated for the field when the group was
+/// authored; the hosted replay rebases when a foreign effect sits past it. The group itself
+/// never changes, but after a rebase the page write that released the wait has integrated that
+/// effect here, and the manifest's accepted cursor now names it. Sending the authored cursor
+/// again could only rebase again, so the witness follows the manifest. The manifest only ever
+/// advances through applied pulls and settlements, so this never regresses a witness.
+fn refresh_merge_witnesses(
+    store: &EmbeddedStore,
+    table: &str,
+    local_id: &str,
+    witnesses: &mut [storage::MergeReadWitness],
+) -> RemoteResult<()> {
+    for witness in witnesses {
+        let Some(manifest) = store.merge().manifest().read(&storage::FieldAt::new(
+            table,
+            local_id,
+            &witness.field,
+        ))?
+        else {
+            continue;
         };
-        if suffix.is_empty() || !is_local_id_table(table) {
-            return Ok(None);
+        if manifest.epoch < witness.epoch {
+            continue;
         }
-        Ok(self
-            .driver
-            .store
-            .id()
-            .read(table, text)?
-            .and_then(|mapping| mapping.convex_id().map(str::to_owned)))
-    }
-
-    fn local_id_of(&self, table: &str, text: &str) -> RemoteResult<String> {
-        Ok(self
-            .driver
-            .store
-            .id()
-            .local()
-            .read(table, text)?
-            .unwrap_or_else(|| text.to_owned()))
-    }
-
-    fn push_queue_state(&self) -> RemoteResult<RemoteDocPushState> {
-        Ok(
-            if self.driver.store.remote().pending().read()?.mutations == 0 {
-                RemoteDocPushState::Settled
-            } else {
-                RemoteDocPushState::Blocked
-            },
-        )
-    }
-
-    pub(super) async fn after_remote_write_interruptible<F>(
-        &mut self,
-        should_yield: &mut F,
-    ) -> RemoteResult<RemoteTick>
-    where
-        F: FnMut() -> bool,
-    {
-        let mut tick = RemoteTick::default();
-        // The wait only ever clears on a completed page write, and a page write is only queued for
-        // a subscription result that differs from the one already observed. Waiting longer cannot
-        // produce one, so a host that drives replication without `doc_push` (every browser host
-        // does) must still be able to conclude the wait is unsatisfiable here.
-        self.release_unsatisfiable_rebase_wait();
-        if self.driver.replay_lane.is_waiting_for_remote_write() {
-            return Ok(tick);
+        if manifest.epoch == witness.epoch && manifest.accepted_cursor.is_none() {
+            continue;
         }
-        tick.merge(
-            self.driver
-                .subscriptions()
-                .finish_active_write_before_replay()
-                .await?,
-        );
-        tick.merge(self.settle()?);
-        // Dispatch owns no state between the settlement write and itself: it re-derives the ready
-        // prefix from the durable queue every call, so a turn that stops here leaves the same work
-        // for the next one rather than half of it.
-        if should_yield() {
-            return Ok(tick);
-        }
-        tick.merge(self.dispatch_ready().await?);
-        Ok(tick)
+        witness.epoch = manifest.epoch;
+        witness.cursor = manifest.accepted_cursor;
     }
+    Ok(())
+}
 
-    /// True while some ingress can still complete a page write and release the rebase wait.
-    fn rebase_wait_has_ingress(&self) -> bool {
-        if self.driver.remote_write_active.is_some() || !self.driver.remote_write_pending.is_empty()
-        {
-            return true;
-        }
-        self.driver.pull_subscriptions.iter().any(|subscription| {
-            self.driver
-                .base
-                .latest_results()
-                .get(&subscription.subscriber_id)
-                .is_some_and(|result| {
-                    self.driver.observed_result(&subscription.key) != Some(result)
-                })
-        })
-    }
+pub(super) fn queued_envelope(store: &EmbeddedStore) -> RemoteResult<Option<PushEnvelope>> {
+    store
+        .remote()
+        .envelope()
+        .list(1)?
+        .first()
+        .map(|json| PushEnvelope::decode(json))
+        .transpose()
+}
 
-    /// The rebase wait is cleared by a completed page write, and a page write is only queued for a
-    /// subscription result that differs from the one already observed. Hosted state that stops
-    /// moving therefore leaves nothing that can ever clear it, and the push lane stays blocked with
-    /// the durable envelope pinned. Release the wait once no ingress is outstanding: waiting longer
-    /// cannot produce the page write, and a bounded retry is strictly better than a stuck lane.
-    pub(super) fn release_unsatisfiable_rebase_wait(&mut self) {
-        if self.driver.replay_lane.is_waiting_for_remote_write() && !self.rebase_wait_has_ingress()
-        {
-            self.driver.replay_lane = self.driver.replay_lane.release_remote_write_wait();
+fn map_id_paths_to_hosted(
+    store: &EmbeddedStore,
+    args: &mut serde_json::Value,
+    paths: &[String],
+) -> RemoteResult<bool> {
+    for path in paths {
+        let value = args.pointer_mut(path).ok_or_else(|| {
+            RemoteError::Protocol(format!(
+                "validator-derived argument path is missing: {path}"
+            ))
+        })?;
+        let text = value.as_str().ok_or_else(|| {
+            RemoteError::Protocol(format!("validator-derived ID path is not a string: {path}"))
+        })?;
+        if let Some(hosted) = hosted_id_of(store, text)? {
+            *value = serde_json::Value::String(hosted);
+        } else if is_unresolved_local_id(text) {
+            return Ok(false);
         }
     }
+    Ok(true)
+}
+
+/// The hosted id a local `table|suffix` id maps to, or `None` when the string
+/// is not an id-map entry (fresh insert, opaque scalar, non-id text).
+pub(super) fn hosted_id_of(store: &EmbeddedStore, text: &str) -> RemoteResult<Option<String>> {
+    let Some((table, suffix)) = text.split_once('|') else {
+        return Ok(None);
+    };
+    if suffix.is_empty() || !is_local_id_table(table) {
+        return Ok(None);
+    }
+    Ok(store
+        .id()
+        .read(table, text)?
+        .and_then(|mapping| mapping.convex_id().map(str::to_owned)))
+}
+
+fn local_id_of(store: &EmbeddedStore, table: &str, text: &str) -> RemoteResult<String> {
+    Ok(store
+        .id()
+        .local()
+        .read(table, text)?
+        .unwrap_or_else(|| text.to_owned()))
 }
 
 /// Whether `table` is a plausible local-id table prefix, matching the store's

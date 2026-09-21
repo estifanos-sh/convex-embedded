@@ -75,8 +75,9 @@ const CAUSE_MESSAGE_MAX: usize = 512;
 /// indistinguishable from every other rejection once it reaches the device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMutationCause {
-    code: Option<String>,
-    message: String,
+    pub code: Option<String>,
+    /// Bounded by [`CAUSE_MESSAGE_MAX`] at construction.
+    pub message: String,
 }
 
 impl RemoteMutationCause {
@@ -85,22 +86,6 @@ impl RemoteMutationCause {
             code: code.map(str::to_owned),
             message: bounded_cause(message),
         }
-    }
-
-    #[must_use]
-    pub fn code(&self) -> Option<&str> {
-        self.code.as_deref()
-    }
-
-    #[must_use]
-    pub fn message(&self) -> &str {
-        &self.message
-    }
-
-    /// Move the bounded value across an FFI boundary without making it constructible there.
-    #[must_use]
-    pub fn into_parts(self) -> (Option<String>, String) {
-        (self.code, self.message)
     }
 
     /// The single-line form carried on [`RemoteTick::push_error`].
@@ -126,90 +111,16 @@ pub(crate) fn bounded_cause(message: &str) -> String {
 }
 
 /// One terminal mutation settlement produced after its local durable transaction commits.
-///
-/// Its fields remain private so an application-facing transport cannot pair an arbitrary code
-/// with an outcome or report revisions from another settlement. Construct it through the private
-/// producer below, after [`storage::EmbeddedStore::remote_settlement_write`] succeeds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteMutationSettlement {
-    mutation_id: String,
-    function: String,
-    outcome: RemoteMutationOutcome,
-    cause: Option<RemoteMutationCause>,
-    retained_revisions: Vec<storage::RetainedRevision>,
-    /// Milliseconds between dispatching the push and observing its verdict.
-    hosted_ms: u64,
-}
-
-impl RemoteMutationSettlement {
-    pub(crate) fn new(
-        mutation_id: &str,
-        function: &str,
-        outcome: RemoteMutationOutcome,
-        cause: Option<RemoteMutationCause>,
-        hosted_ms: u64,
-        retained_revisions: Vec<storage::RetainedRevision>,
-    ) -> Self {
-        Self {
-            mutation_id: mutation_id.to_owned(),
-            function: function.to_owned(),
-            outcome,
-            cause,
-            retained_revisions,
-            hosted_ms,
-        }
-    }
-
-    #[must_use]
-    pub fn mutation_id(&self) -> &str {
-        &self.mutation_id
-    }
-
-    #[must_use]
-    pub fn function(&self) -> &str {
-        &self.function
-    }
-
-    #[must_use]
-    pub fn hosted_ms(&self) -> u64 {
-        self.hosted_ms
-    }
-
-    #[must_use]
-    pub fn outcome(&self) -> RemoteMutationOutcome {
-        self.outcome
-    }
-
-    #[must_use]
-    pub fn retained_revisions(&self) -> &[storage::RetainedRevision] {
-        &self.retained_revisions
-    }
-
+    pub mutation_id: String,
+    pub function: String,
+    pub outcome: RemoteMutationOutcome,
     /// Bounded diagnostic for a rejection the server never described in a settlement.
-    #[must_use]
-    pub fn cause(&self) -> Option<&RemoteMutationCause> {
-        self.cause.as_ref()
-    }
-
-    /// Move the closed value across an FFI boundary without making it constructible there.
-    #[must_use]
-    pub fn into_parts(
-        self,
-    ) -> (
-        String,
-        String,
-        RemoteMutationOutcome,
-        Option<RemoteMutationCause>,
-        Vec<storage::RetainedRevision>,
-    ) {
-        (
-            self.mutation_id,
-            self.function,
-            self.outcome,
-            self.cause,
-            self.retained_revisions,
-        )
-    }
+    pub cause: Option<RemoteMutationCause>,
+    pub retained_revisions: Vec<storage::RetainedRevision>,
+    /// Milliseconds between dispatching the push and observing its verdict.
+    pub hosted_ms: u64,
 }
 
 /// Captures the validated response plus envelope identity before the store commits. Calling
@@ -442,22 +353,22 @@ mod tests {
 
     #[test]
     fn settlements_merge_in_completion_order() {
-        let first = RemoteMutationSettlement::new(
-            "first",
-            "documents:write",
-            RemoteMutationOutcome::Applied,
-            None,
-            0,
-            Vec::new(),
-        );
-        let second = RemoteMutationSettlement::new(
-            "second",
-            "documents:write",
-            RemoteMutationOutcome::Conflict,
-            None,
-            0,
-            Vec::new(),
-        );
+        let first = RemoteMutationSettlement {
+            mutation_id: "first".to_owned(),
+            function: "documents:write".to_owned(),
+            outcome: RemoteMutationOutcome::Applied,
+            cause: None,
+            retained_revisions: Vec::new(),
+            hosted_ms: 0,
+        };
+        let second = RemoteMutationSettlement {
+            mutation_id: "second".to_owned(),
+            function: "documents:write".to_owned(),
+            outcome: RemoteMutationOutcome::Conflict,
+            cause: None,
+            retained_revisions: Vec::new(),
+            hosted_ms: 0,
+        };
 
         let mut tick = RemoteTick {
             settlements: vec![first],
@@ -471,7 +382,7 @@ mod tests {
         assert_eq!(
             tick.settlements
                 .iter()
-                .map(RemoteMutationSettlement::mutation_id)
+                .map(|settlement| settlement.mutation_id.as_str())
                 .collect::<Vec<_>>(),
             ["first", "second"]
         );
@@ -503,15 +414,15 @@ mod tests {
             archived_rev_id: "rev:archived".to_owned(),
             server_rev_id: Some("rev:server".to_owned()),
         };
-        let settlement = RemoteMutationSettlement::new(
-            "mutation",
-            "documents:write",
-            RemoteMutationOutcome::Conflict,
-            None,
-            0,
-            vec![revision.clone()],
-        );
+        let settlement = RemoteMutationSettlement {
+            mutation_id: "mutation".to_owned(),
+            function: "documents:write".to_owned(),
+            outcome: RemoteMutationOutcome::Conflict,
+            cause: None,
+            retained_revisions: vec![revision.clone()],
+            hosted_ms: 0,
+        };
 
-        assert_eq!(settlement.retained_revisions(), [revision]);
+        assert_eq!(settlement.retained_revisions, [revision]);
     }
 }

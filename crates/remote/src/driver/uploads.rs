@@ -1,103 +1,71 @@
 //! Draining pending uploads through `embedded:upload` and the host uploader.
 
-use std::time::Duration;
-
 use convex::base_client::FunctionResult;
 use storage::{IdMappingContent, PendingUpload, UploadLeaseWrite, WIRE_ENDPOINT_UPLOAD};
 
-use super::{session::function_result_error, RemoteDriver, UPLOAD_DRAIN_LIMIT};
-use crate::codec;
+use super::{
+    dispatch::PushLane,
+    session::{function_result_error, Session},
+    UPLOAD_DRAIN_LIMIT,
+};
 use crate::{
-    protocol,
-    store::{RemoteClock, RemoteStore},
-    transport::RemoteTransport,
-    upload,
+    codec, protocol, upload,
     upload::{RemoteUploadRequest, RemoteUploader},
     RemoteError, RemoteResult, RemoteTick,
 };
 
-/// The upload lane, over the driver it drives.
-pub(super) struct Uploads<'a, T: RemoteTransport, S, C, U> {
-    pub(super) driver: &'a mut RemoteDriver<T, S, C, U>,
+/// The upload lane: the host's blob transfer behind the `embedded:upload` lease protocol.
+pub(super) struct Uploads {
+    uploader: Box<dyn RemoteUploader + Send>,
 }
 
-impl<T, S, C, U> Uploads<'_, T, S, C, U>
-where
-    T: RemoteTransport,
-    S: RemoteStore,
-    C: RemoteClock,
-    U: RemoteUploader,
-{
-    pub(super) async fn drain(&mut self) -> RemoteResult<RemoteTick> {
+impl Uploads {
+    pub(super) fn new(uploader: Box<dyn RemoteUploader + Send>) -> Self {
+        Self { uploader }
+    }
+
+    pub(super) async fn drain(
+        &mut self,
+        session: &mut Session,
+        pushes: &mut PushLane,
+    ) -> RemoteResult<RemoteTick> {
         let mut tick = RemoteTick::default();
-        if !self.driver.store.upload().has_pending()? {
+        if !session
+            .store
+            .read(|store| Ok(store.upload().has_pending()?))?
+        {
             return Ok(tick);
         }
-        let owner = self.upload_owner()?;
+        let owner = format!("remote:{}", session.replica()?.as_str());
         for _ in 0..UPLOAD_DRAIN_LIMIT {
-            let now_ms = self.driver.clock.now_ms()?;
-            let lease_until_ms = now_ms.saturating_add(duration_millis_i64(
-                self.driver.config.timing.operation_timeout,
-            ));
-            let Some(upload) =
-                self.driver
-                    .store
-                    .upload()
-                    .lease()
-                    .write(UploadLeaseWrite::Claimed {
-                        local_storage_id: None,
-                        owner: owner.clone(),
-                        now_ms,
-                        lease_until: lease_until_ms,
-                    })?
-            else {
+            let Some(claimed) = Self::claim(session, &owner)? else {
                 break;
             };
-            if let Some(storage_id) = self.mapped_storage_id(&upload.local_storage_id)? {
-                let completed = self.driver.store.upload().complete(
-                    &upload.local_storage_id,
-                    &owner,
-                    &storage_id,
-                    self.driver.clock.now_ms()?,
-                )?;
-                if !completed {
-                    return Err(RemoteError::Protocol(format!(
-                        "mapped upload {} could not be completed",
-                        upload.local_storage_id
-                    )));
+            let (upload, blob) = match claimed {
+                Claimed::Mapped(upload, storage_id) => {
+                    Self::complete(session, &upload, &owner, storage_id, "mapped")?;
+                    continue;
                 }
-                continue;
-            }
-            match self.upload_claimed(&upload).await {
+                Claimed::Unsent(upload, blob) => (upload, blob),
+            };
+            match self
+                .upload_claimed(session, pushes, &upload, blob, &owner)
+                .await
+            {
                 Ok((storage_id, upload_tick)) => {
                     tick.merge(upload_tick);
-                    let completed = self.driver.store.upload().complete(
-                        &upload.local_storage_id,
-                        &owner,
-                        &storage_id,
-                        self.driver.clock.now_ms()?,
-                    )?;
-                    if !completed {
-                        return Err(RemoteError::Protocol(format!(
-                            "claimed upload {} could not be completed",
-                            upload.local_storage_id
-                        )));
-                    }
+                    Self::complete(session, &upload, &owner, storage_id, "claimed")?;
                 }
                 Err(error) => {
-                    let pending =
-                        self.driver
-                            .store
-                            .upload()
-                            .lease()
-                            .write(UploadLeaseWrite::Pending {
-                                local_storage_id: upload.local_storage_id.clone(),
-                                owner: owner.clone(),
-                                now_ms: self.driver.clock.now_ms()?,
-                            });
-                    if let Err(pending_error) = pending {
-                        return Err(RemoteError::Storage(pending_error));
-                    }
+                    let owner = owner.clone();
+                    let now_ms = session.clock.now_ms()?;
+                    session.store.write(move |store| {
+                        Ok(store.upload().lease().write(UploadLeaseWrite::Pending {
+                            local_storage_id: upload.local_storage_id,
+                            owner,
+                            now_ms,
+                        })?)
+                    })?;
                     return Err(error);
                 }
             }
@@ -105,31 +73,77 @@ where
         Ok(tick)
     }
 
-    fn mapped_storage_id(&self, local_storage_id: &str) -> RemoteResult<Option<String>> {
-        let Some(mapping) = self.driver.store.id().read("_storage", local_storage_id)? else {
-            return Ok(None);
-        };
-        Ok(match mapping.mapping {
-            IdMappingContent::Mapped { convex_id } => Some(convex_id),
-            IdMappingContent::Local | IdMappingContent::Deleted { .. } => None,
+    /// Claim the next pending upload, with what completing it needs: the hosted storage id an
+    /// earlier attempt already mapped, or the local bytes to send.
+    fn claim(session: &Session, owner: &str) -> RemoteResult<Option<Claimed>> {
+        let (now_ms, lease_until) = Self::lease(session)?;
+        let owner = owner.to_owned();
+        session.store.write(move |store| {
+            let Some(upload) = store.upload().lease().write(UploadLeaseWrite::Claimed {
+                local_storage_id: None,
+                owner,
+                now_ms,
+                lease_until,
+            })?
+            else {
+                return Ok(None);
+            };
+            let mapped = store
+                .id()
+                .read("_storage", &upload.local_storage_id)?
+                .and_then(|mapping| match mapping.mapping {
+                    IdMappingContent::Mapped { convex_id } => Some(convex_id),
+                    IdMappingContent::Local | IdMappingContent::Deleted { .. } => None,
+                });
+            if let Some(storage_id) = mapped {
+                return Ok(Some(Claimed::Mapped(upload, storage_id)));
+            }
+            let blob = store
+                .blob()
+                .read(&upload.local_storage_id)?
+                .ok_or_else(|| {
+                    RemoteError::Protocol(format!(
+                        "pending upload {} is missing local blob bytes",
+                        upload.local_storage_id
+                    ))
+                })?;
+            Ok(Some(Claimed::Unsent(upload, blob)))
         })
+    }
+
+    fn complete(
+        session: &Session,
+        upload: &PendingUpload,
+        owner: &str,
+        storage_id: String,
+        what: &str,
+    ) -> RemoteResult<()> {
+        let local_storage_id = upload.local_storage_id.clone();
+        let owner = owner.to_owned();
+        let now_ms = session.clock.now_ms()?;
+        let completed = session.store.write(move |store| {
+            Ok(store
+                .upload()
+                .complete(&local_storage_id, &owner, &storage_id, now_ms)?)
+        })?;
+        if completed {
+            Ok(())
+        } else {
+            Err(RemoteError::Protocol(format!(
+                "{what} upload {} could not be completed",
+                upload.local_storage_id
+            )))
+        }
     }
 
     async fn upload_claimed(
         &mut self,
+        session: &mut Session,
+        pushes: &mut PushLane,
         upload: &PendingUpload,
+        bytes: Vec<u8>,
+        owner: &str,
     ) -> RemoteResult<(String, RemoteTick)> {
-        let bytes = self
-            .driver
-            .store
-            .blob()
-            .read(&upload.local_storage_id)?
-            .ok_or_else(|| {
-                RemoteError::Protocol(format!(
-                    "pending upload {} is missing local blob bytes",
-                    upload.local_storage_id
-                ))
-            })?;
         let size = i64::try_from(bytes.len()).map_err(|_| {
             RemoteError::Protocol(format!(
                 "pending upload {} is too large to size as i64",
@@ -142,27 +156,22 @@ where
                 upload.local_storage_id, upload.size, size
             )));
         }
-        let sha256 = codec::sha256_hex(&bytes);
-        if sha256 != upload.sha256 {
+        if codec::sha256_hex(&bytes) != upload.sha256 {
             return Err(RemoteError::Protocol(format!(
                 "pending upload {} sha256 mismatch",
                 upload.local_storage_id
             )));
         }
-        let args = upload::args(upload, &self.driver.config.runtime)?;
-        let (result, result_tick) = self
-            .driver
-            .session()
-            .mutation_with_tick(protocol::upload_function()?, args)
+        let args = upload::args(upload, &session.config.runtime)?;
+        let (result, result_tick) = session
+            .mutation(pushes, protocol::upload_function()?, args)
             .await?;
         let FunctionResult::Value(value) = result else {
             return Err(function_result_error(WIRE_ENDPOINT_UPLOAD, &result));
         };
         let upload_url = upload::decode_upload_url(value)?;
-        let owner = self.upload_owner()?;
-        self.upload_lease_write(upload, &owner)?;
+        Self::renew_lease(session, upload, owner)?;
         let receipt = self
-            .driver
             .uploader
             .upload(RemoteUploadRequest {
                 bytes,
@@ -178,27 +187,22 @@ where
                 "upload response returned empty storageId".to_owned(),
             ));
         }
-        self.upload_lease_write(upload, &owner)?;
+        Self::renew_lease(session, upload, owner)?;
         Ok((receipt.storage_id, result_tick))
     }
 
-    fn upload_lease_write(&self, upload: &PendingUpload, owner: &str) -> RemoteResult<()> {
-        let now_ms = self.driver.clock.now_ms()?;
-        let lease_until_ms = now_ms.saturating_add(duration_millis_i64(
-            self.driver.config.timing.operation_timeout,
-        ));
-        let claimed = self
-            .driver
-            .store
-            .upload()
-            .lease()
-            .write(UploadLeaseWrite::Claimed {
-                local_storage_id: Some(upload.local_storage_id.clone()),
-                owner: owner.to_owned(),
+    fn renew_lease(session: &Session, upload: &PendingUpload, owner: &str) -> RemoteResult<()> {
+        let (now_ms, lease_until) = Self::lease(session)?;
+        let (local_storage_id, owner) = (upload.local_storage_id.clone(), owner.to_owned());
+        let renewed = session.store.write(move |store| {
+            Ok(store.upload().lease().write(UploadLeaseWrite::Claimed {
+                local_storage_id: Some(local_storage_id),
+                owner,
                 now_ms,
-                lease_until: lease_until_ms,
-            })?;
-        if claimed.is_some() {
+                lease_until,
+            })?)
+        })?;
+        if renewed.is_some() {
             Ok(())
         } else {
             Err(RemoteError::Protocol(format!(
@@ -208,11 +212,18 @@ where
         }
     }
 
-    fn upload_owner(&self) -> RemoteResult<String> {
-        Ok(format!("remote:{}", self.driver.replica()?.as_str()))
+    /// A lease taken now runs until the operation timeout.
+    fn lease(session: &Session) -> RemoteResult<(i64, i64)> {
+        let now_ms = session.clock.now_ms()?;
+        let lease_until = now_ms.saturating_add(
+            i64::try_from(session.config.timing.operation_timeout.as_millis()).unwrap_or(i64::MAX),
+        );
+        Ok((now_ms, lease_until))
     }
 }
 
-fn duration_millis_i64(duration: Duration) -> i64 {
-    i64::try_from(duration.as_millis()).unwrap_or(i64::MAX)
+/// One claimed upload and what completing it needs.
+enum Claimed {
+    Mapped(PendingUpload, String),
+    Unsent(PendingUpload, Vec<u8>),
 }

@@ -3,16 +3,15 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use convex::base_client::FunctionResult;
-use storage::{AuthoritativeRow, PushEnvelope, PushOutcome};
+use storage::{AuthoritativeRow, EmbeddedStore, PushEnvelope, PushOutcome};
 
-use super::dispatch::{mutation_push_response, Pushes};
-use crate::codec;
+use super::{
+    dispatch::{hosted_id_of, mutation_push_response, queued_envelope, PushLane},
+    session::Session,
+};
 use crate::{
-    store::{RemoteClock, RemoteStore},
-    transport::RemoteTransport,
-    upload::RemoteUploader,
-    RemoteError, RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement,
-    RemoteResult, RemoteTick,
+    codec, push::PushEnvelopeWire as _, RemoteError, RemoteMutationCause, RemoteMutationOutcome,
+    RemoteMutationSettlement, RemoteResult, RemoteTick,
 };
 use storage::PushResponse;
 
@@ -23,46 +22,87 @@ pub(super) enum AuthoritativeLocalAddress {
     AdoptHosted,
 }
 
-impl<T, S, C, U> Pushes<'_, T, S, C, U>
-where
-    T: RemoteTransport,
-    S: RemoteStore,
-    C: RemoteClock,
-    U: RemoteUploader,
-{
+/// A hosted verdict checked against the durable queue front and bound to local addresses.
+struct Validated {
+    queued: PushEnvelope,
+    envelope: PushEnvelope,
+    response: PushResponse,
+    ids: Vec<storage::RemoteIdMapping>,
+    schedules: Vec<storage::RemoteScheduleMapping>,
+    revisions: BTreeMap<(String, String), String>,
+    projections: Vec<AuthoritativeRow>,
+}
+
+fn validate(
+    store: &EmbeddedStore,
+    envelope: PushEnvelope,
+    response: PushResponse,
+    now_ms: i64,
+    committed_at: Option<f64>,
+) -> RemoteResult<Validated> {
+    let queued = queued_front(store, &envelope, "settlement")?;
+    if response.mutation_id != envelope.mutation_id {
+        return Err(RemoteError::Protocol(
+            "remote push settlement mutation ID does not match its queued envelope".to_owned(),
+        ));
+    }
+    let ids = validate_insert_settlement(&queued, &response)?;
+    let schedules = validate_schedule_settlement(&queued, &response)?
+        .into_iter()
+        .map(|(local_id, server_id)| storage::RemoteScheduleMapping {
+            local_id,
+            server_id,
+        })
+        .collect();
+    validate_upload_settlement(&queued, &response)?;
+    let revisions = validate_revision_settlement(store, &queued, &response)?;
+    let projections = if response.outcome() == PushOutcome::Rebase {
+        Vec::new()
+    } else {
+        authoritative_projections(store, &queued, &envelope, &response, now_ms, committed_at)?
+    };
+    Ok(Validated {
+        queued,
+        envelope,
+        response,
+        ids,
+        schedules,
+        revisions,
+        projections,
+    })
+}
+
+impl PushLane {
     /// Adopt the server re-run verdict (§2/§11 D2): bind each inserted local id to its hosted id,
     /// count conflicts, and drain the settled envelope from the durable queue by `op_id`. LWW is
     /// demoted to pull-adoption order (e1 §8) — the server verdict is authoritative here, and the
     /// pull response delivers the authoritative rows the client converges on.
     pub(super) fn complete(
         &mut self,
-        envelope: &PushEnvelope,
+        session: &Session,
+        envelope: PushEnvelope,
         result: &FunctionResult,
         result_tick: RemoteTick,
         hosted_ms: u64,
         committed_at: Option<f64>,
     ) -> RemoteResult<(RemoteTick, PushOutcome)> {
-        let response = mutation_push_response(envelope, result)?;
-        let queued = self.queued_front(envelope, "settlement")?;
-        if response.mutation_id != envelope.mutation_id {
-            return Err(RemoteError::Protocol(
-                "remote push settlement mutation ID does not match its queued envelope".to_owned(),
-            ));
-        }
-        let ids = validate_insert_settlement(&queued, &response)?;
-        let schedules = validate_schedule_settlement(&queued, &response)?
-            .into_iter()
-            .map(|(local_id, server_id)| storage::RemoteScheduleMapping {
-                local_id,
-                server_id,
-            })
-            .collect();
-        validate_upload_settlement(&queued, &response)?;
-        let revisions = self.validate_revision_settlement(&queued, &response)?;
+        let response = mutation_push_response(&envelope, result)?;
+        let now = session.clock.now_ms()?;
+        let Validated {
+            queued,
+            envelope,
+            response,
+            ids,
+            schedules,
+            revisions,
+            projections,
+        } = session
+            .store
+            .read(move |store| validate(store, envelope, response, now, committed_at))?;
         let Some(settled_outcome) = RemoteMutationOutcome::settled(response.verdict) else {
-            return self.rebase_remote_push(envelope, result_tick, hosted_ms);
+            return self.rebase(session, &envelope, result_tick, hosted_ms);
         };
-        self.driver.replay_rebase_retried = None;
+        self.rebase_retried = None;
         let response_outcome = response.outcome();
         let cause = response.reason.as_deref().map(|reason| {
             let code = match response.verdict {
@@ -75,15 +115,12 @@ where
             push_error: cause.as_ref().map(RemoteMutationCause::describe),
             ..RemoteTick::default()
         };
-        let now = self.driver.clock.now_ms()?;
-        let projections =
-            self.authoritative_projections(&queued, envelope, &response, now, committed_at)?;
         let outcome = match response_outcome {
             PushOutcome::Applied => storage::RemoteSettlementOutcome::Applied {
                 ids,
                 schedules,
                 projections,
-                merge: applied_merge_writes(&queued, envelope, &response)?,
+                merge: applied_merge_writes(&queued, &envelope, &response)?,
             },
             PushOutcome::Conflict | PushOutcome::Rejected => {
                 if !response.merge.is_empty() {
@@ -95,17 +132,15 @@ where
             }
             PushOutcome::Rebase => unreachable!("a rebase verdict never settles"),
         };
-        let settled =
-            self.driver
-                .store
-                .remote()
-                .settlement()
-                .write(storage::RemoteSettlementWrite {
-                    mutation_id: envelope.mutation_id.clone(),
-                    expected_commit_seq: envelope.commit_seq,
-                    now_ms: now,
-                    outcome,
-                })?;
+        let settlement = storage::RemoteSettlementWrite {
+            mutation_id: envelope.mutation_id.clone(),
+            expected_commit_seq: envelope.commit_seq,
+            now_ms: now,
+            outcome,
+        };
+        let settled = session
+            .store
+            .write(move |store| Ok(store.remote().settlement().write(&settlement)?))?;
         match response_outcome {
             PushOutcome::Applied => {
                 tick.push_accepted += 1;
@@ -115,23 +150,24 @@ where
             PushOutcome::Rejected => tick.push_failed += 1,
             PushOutcome::Rebase => unreachable!("a rebase verdict never settles"),
         }
-        let retained = absorb_settlement(&mut tick, settled);
-        tick.settlements.push(RemoteMutationSettlement::new(
-            &envelope.mutation_id,
-            &envelope.function,
-            settled_outcome,
+        let retained_revisions = absorb_settlement(&mut tick, settled);
+        tick.settlements.push(RemoteMutationSettlement {
+            mutation_id: envelope.mutation_id,
+            function: envelope.function,
+            outcome: settled_outcome,
             cause,
+            retained_revisions,
             hosted_ms,
-            retained,
-        ));
+        });
         tick.merge(result_tick);
         Ok((tick, response_outcome))
     }
 
     /// A rebase verdict retains the envelope at the queue front for one catch-up; a second rebase
     /// of the same envelope retires it instead.
-    fn rebase_remote_push(
+    fn rebase(
         &mut self,
+        session: &Session,
         envelope: &PushEnvelope,
         result_tick: RemoteTick,
         hosted_ms: u64,
@@ -141,17 +177,23 @@ where
             ..RemoteTick::default()
         };
         let key = (envelope.mutation_id.clone(), envelope.commit_seq);
-        if self.driver.replay_rebase_retried.as_ref() == Some(&key) {
-            self.driver.replay_rebase_retried = None;
+        if self.rebase_retried.as_ref() == Some(&key) {
+            self.rebase_retried = None;
             let cause = RemoteMutationCause::new(
                 None,
                 "Replay was rebased twice against a merge witness that kept moving, so it was retired without applying. Its local after-image is retained as a revision.",
             );
-            tick.merge(self.reject(envelope, Some(&cause), result_tick, hosted_ms)?);
+            tick.merge(Self::reject(
+                session,
+                envelope,
+                Some(&cause),
+                result_tick,
+                hosted_ms,
+            )?);
             return Ok((tick, PushOutcome::Rejected));
         }
-        self.driver.replay_rebase_retried = Some(key);
-        self.driver.replay_lane = self.driver.replay_lane.wait_for_remote_write();
+        self.rebase_retried = Some(key);
+        self.replay = self.replay.wait_for_remote_write();
         tick.merge(result_tick);
         Ok((tick, PushOutcome::Rebase))
     }
@@ -166,399 +208,409 @@ where
     /// [`RemoteMutationCause`], because `EMBEDDED_REJECTED` alone cannot distinguish the several
     /// conditions that reach here.
     pub(super) fn reject(
-        &mut self,
+        session: &Session,
         envelope: &PushEnvelope,
         cause: Option<&RemoteMutationCause>,
         result_tick: RemoteTick,
         hosted_ms: u64,
     ) -> RemoteResult<RemoteTick> {
-        let queued = self.queued_front(envelope, "rejection")?;
-        let settled =
-            self.driver
-                .store
+        let mutation_id = envelope.mutation_id.clone();
+        let commit_seq = envelope.commit_seq;
+        let now_ms = session.clock.now_ms()?;
+        let settled = session.store.write(move |store| {
+            let queued = store
                 .remote()
-                .settlement()
-                .write(storage::RemoteSettlementWrite {
-                    mutation_id: envelope.mutation_id.clone(),
-                    expected_commit_seq: envelope.commit_seq,
-                    now_ms: self.driver.clock.now_ms()?,
-                    outcome: storage::RemoteSettlementOutcome::Rejected {
-                        schedules: queued.local_schedule_ids.clone(),
-                        targets: rejected_write_targets(&queued)
-                            .into_iter()
-                            .map(|(table, local_document_id)| storage::RemoteRowTarget {
-                                table: table.to_owned(),
-                                local_document_id: local_document_id.to_owned(),
-                                server_rev_id: None,
-                                // A target that could not invoke its function has no authoritative
-                                // replacement. Preserve every local after-image rather than silently
-                                // restoring an old projection.
-                                retain: true,
-                            })
-                            .collect(),
-                        projections: Vec::new(),
-                    },
+                .envelope()
+                .list(1)?
+                .first()
+                .map(|json| PushEnvelope::decode(json))
+                .transpose()?
+                .filter(|queued| {
+                    queued.mutation_id == mutation_id && queued.commit_seq == commit_seq
+                })
+                .ok_or_else(|| {
+                    RemoteError::Protocol(
+                        "remote push rejection is not at the durable queue front".to_owned(),
+                    )
                 })?;
+            let settlement = storage::RemoteSettlementWrite {
+                mutation_id,
+                expected_commit_seq: commit_seq,
+                now_ms,
+                outcome: storage::RemoteSettlementOutcome::Rejected {
+                    targets: rejected_write_targets(&queued)
+                        .into_iter()
+                        .map(|(table, local_document_id)| storage::RemoteRowTarget {
+                            table: table.to_owned(),
+                            local_document_id: local_document_id.to_owned(),
+                            server_rev_id: None,
+                            // A target that could not invoke its function has no authoritative
+                            // replacement. Preserve every local after-image rather than
+                            // silently restoring an old projection.
+                            retain: true,
+                        })
+                        .collect(),
+                    schedules: queued.local_schedule_ids,
+                    projections: Vec::new(),
+                },
+            };
+            Ok(store.remote().settlement().write(&settlement)?)
+        })?;
         let mut tick = result_tick;
-        let retained = absorb_settlement(&mut tick, settled);
+        let retained_revisions = absorb_settlement(&mut tick, settled);
         tick.push_failed += 1;
         if tick.push_error.is_none() {
             tick.push_error = cause.map(RemoteMutationCause::describe);
         }
-        tick.settlements.push(RemoteMutationSettlement::new(
-            &envelope.mutation_id,
-            &envelope.function,
-            RemoteMutationOutcome::Rejected(storage::RejectionCode::Rejected),
-            cause.cloned(),
+        tick.settlements.push(RemoteMutationSettlement {
+            mutation_id: envelope.mutation_id.clone(),
+            function: envelope.function.clone(),
+            outcome: RemoteMutationOutcome::Rejected(storage::RejectionCode::Rejected),
+            cause: cause.cloned(),
+            retained_revisions,
             hosted_ms,
-            retained,
-        ));
+        });
         Ok(tick)
     }
+}
 
-    /// The durable queue front, which a verdict for `envelope` must still be.
-    fn queued_front(&self, envelope: &PushEnvelope, what: &str) -> RemoteResult<PushEnvelope> {
-        let queued = self.queued_envelope()?.ok_or_else(|| {
-            RemoteError::Protocol(format!("remote push {what} lost its queued envelope"))
-        })?;
-        if queued.mutation_id != envelope.mutation_id || queued.commit_seq != envelope.commit_seq {
-            return Err(RemoteError::Protocol(format!(
-                "remote push {what} is not at the durable queue front"
-            )));
-        }
-        Ok(queued)
+/// The durable queue front, which a verdict for `envelope` must still be.
+fn queued_front(
+    store: &EmbeddedStore,
+    envelope: &PushEnvelope,
+    what: &str,
+) -> RemoteResult<PushEnvelope> {
+    let queued = queued_envelope(store)?.ok_or_else(|| {
+        RemoteError::Protocol(format!("remote push {what} lost its queued envelope"))
+    })?;
+    if queued.mutation_id != envelope.mutation_id || queued.commit_seq != envelope.commit_seq {
+        return Err(RemoteError::Protocol(format!(
+            "remote push {what} is not at the durable queue front"
+        )));
     }
+    Ok(queued)
+}
 
-    pub(super) fn authoritative_projections(
-        &self,
-        queued: &PushEnvelope,
-        prepared: &PushEnvelope,
-        response: &storage::PushResponse,
-        now_ms: i64,
-        committed_at: Option<f64>,
-    ) -> RemoteResult<Vec<AuthoritativeRow>> {
-        let mut pending = Vec::with_capacity(response.authoritative.len());
-        let mut unresolved_by_table = BTreeMap::<&str, usize>::new();
-        for change in &response.authoritative {
-            let (table, server_id, fields, plain_hash) = match change {
-                storage::AuthoritativeChange::Put {
-                    table,
-                    row_id,
-                    fields,
-                    plain_hash,
-                } => (table, row_id, Some(fields), plain_hash),
-                storage::AuthoritativeChange::Delete {
-                    table,
-                    row_id,
-                    plain_hash,
-                } => (table, row_id, None, plain_hash),
-            };
-            let address =
-                self.local_id_for_authoritative(queued, prepared, response, table, server_id)?;
-            if !matches!(address, AuthoritativeLocalAddress::Matched(_)) {
-                *unresolved_by_table.entry(table).or_default() += 1;
-            }
-            let row = fields
-                .map(serde_json::to_string)
-                .transpose()
-                .map_err(|error| {
-                    RemoteError::Protocol(format!("authoritative row JSON encode failed: {error}"))
-                })?;
-            pending.push((
-                address,
-                AuthoritativeRow {
-                    table: table.clone(),
-                    local_document_id: None,
-                    plain_hash: plain_hash.clone(),
-                    server_document_id: server_id.clone(),
-                    projection_hash: codec::sha256_value(
-                        fields.unwrap_or(&serde_json::Value::Null),
-                    )?,
-                    current_root_id: None,
-                    current_node_id: None,
-                    row,
-                    logical_clock: committed_at,
-                    received_time: now_ms,
-                },
-            ));
-        }
-
-        let mut projections = Vec::with_capacity(pending.len());
-        for (address, mut projection) in pending {
-            let local_id = match address {
-                AuthoritativeLocalAddress::Matched(local_id) => local_id,
-                AuthoritativeLocalAddress::AdoptHosted => projection.server_document_id.clone(),
-                AuthoritativeLocalAddress::SoleDurable(local_id) => {
-                    if unresolved_by_table.get(projection.table.as_str()).copied() != Some(1) {
-                        return Err(RemoteError::Protocol(
-                            "authoritative rows have an ambiguous durable local address".to_owned(),
-                        ));
-                    }
-                    local_id
-                }
-            };
-            projection.local_document_id = Some(local_id);
-            projections.push(projection);
-        }
-        let claimed = projections
-            .iter()
-            .map(|projection| (&projection.table, &projection.local_document_id))
-            .collect::<BTreeSet<_>>();
-        if claimed.len() != projections.len() {
-            return Err(RemoteError::Protocol(
-                "authoritative rows resolved to the same local address".to_owned(),
-            ));
-        }
-        Ok(projections)
-    }
-
-    pub(super) fn local_id_for_authoritative(
-        &self,
-        queued: &PushEnvelope,
-        prepared: &PushEnvelope,
-        response: &storage::PushResponse,
-        table: &str,
-        server_id: &str,
-    ) -> RemoteResult<AuthoritativeLocalAddress> {
-        if let Some(local_id) =
-            Self::authoritative_insert_local_id(queued, response, table, server_id)?
-        {
-            return Ok(AuthoritativeLocalAddress::Matched(local_id));
-        }
-        if let Some(local_id) = self.authoritative_hosted_local_id(queued, table, server_id)? {
-            return Ok(AuthoritativeLocalAddress::Matched(local_id));
-        }
-        if let Some(local_id) = sole(
-            Self::authoritative_structural_local_ids(queued, prepared, table, server_id),
-            "authoritative row has ambiguous local addresses",
-        )? {
-            return Ok(AuthoritativeLocalAddress::Matched(local_id));
-        }
-        // A cached hosted settlement can outlive the prepared after-image that originally named
-        // the row (for example, an older runtime omitted an unresolved image while still sending
-        // the mutation). A single durable address for this table is still unambiguous. Do not guess
-        // when the envelope touched more than one possible row.
-        if let Some(local_id) = sole(
-            Self::authoritative_durable_local_ids(queued, table),
-            "authoritative row has ambiguous durable local addresses",
-        )? {
-            return Ok(AuthoritativeLocalAddress::SoleDurable(local_id));
-        }
-        // No durable local address survived. The hosted mutation is already terminal, so adopt this
-        // row exactly like an ordinary pull: passing the hosted id as the proposed address makes the
-        // store allocate its deterministic local projection id. This preserves the authoritative
-        // result and drains the envelope without inventing an association to unrelated local state.
-        Ok(AuthoritativeLocalAddress::AdoptHosted)
-    }
-
-    fn authoritative_insert_local_id(
-        queued: &PushEnvelope,
-        response: &storage::PushResponse,
-        table: &str,
-        server_id: &str,
-    ) -> RemoteResult<Option<String>> {
-        let Some(insert) = response
-            .inserts
-            .iter()
-            .find(|insert| insert.table == table && insert.id == server_id)
-        else {
-            return Ok(None);
+pub(super) fn authoritative_projections(
+    store: &EmbeddedStore,
+    queued: &PushEnvelope,
+    prepared: &PushEnvelope,
+    response: &storage::PushResponse,
+    now_ms: i64,
+    committed_at: Option<f64>,
+) -> RemoteResult<Vec<AuthoritativeRow>> {
+    let mut pending = Vec::with_capacity(response.authoritative.len());
+    let mut unresolved_by_table = BTreeMap::<&str, usize>::new();
+    for change in &response.authoritative {
+        let (table, server_id, fields, plain_hash) = match change {
+            storage::AuthoritativeChange::Put {
+                table,
+                row_id,
+                fields,
+                plain_hash,
+            } => (table, row_id, Some(fields), plain_hash),
+            storage::AuthoritativeChange::Delete {
+                table,
+                row_id,
+                plain_hash,
+            } => (table, row_id, None, plain_hash),
         };
-        queued
-            .id_allocations
-            .get(insert.ordinal)
-            .cloned()
-            .map(Some)
-            .ok_or_else(|| {
-                RemoteError::Protocol(
-                    "authoritative insert has no matching local allocation".to_owned(),
-                )
-            })
+        let address =
+            local_id_for_authoritative(store, queued, prepared, response, table, server_id)?;
+        if !matches!(address, AuthoritativeLocalAddress::Matched(_)) {
+            *unresolved_by_table.entry(table).or_default() += 1;
+        }
+        let row = fields
+            .map(serde_json::to_string)
+            .transpose()
+            .map_err(|error| {
+                RemoteError::Protocol(format!("authoritative row JSON encode failed: {error}"))
+            })?;
+        pending.push((
+            address,
+            AuthoritativeRow {
+                table: table.clone(),
+                local_document_id: None,
+                plain_hash: plain_hash.clone(),
+                server_document_id: server_id.clone(),
+                projection_hash: codec::sha256_value(fields.unwrap_or(&serde_json::Value::Null))?,
+                current_root_id: None,
+                current_node_id: None,
+                row,
+                logical_clock: committed_at,
+                received_time: now_ms,
+            },
+        ));
     }
 
-    /// The local id of the offered after-image that maps to a hosted row, if one does.
-    fn after_image_local_id(
-        &self,
-        envelope: &PushEnvelope,
-        table: &str,
-        server_id: &str,
-    ) -> RemoteResult<Option<String>> {
-        for candidate in &envelope.after_images {
-            if candidate.table == table
-                && self.hosted_id_of(&candidate.row_id)?.as_deref() == Some(server_id)
-            {
-                return Ok(Some(candidate.row_id.clone()));
-            }
-        }
-        Ok(None)
-    }
-
-    fn authoritative_hosted_local_id(
-        &self,
-        queued: &PushEnvelope,
-        table: &str,
-        server_id: &str,
-    ) -> RemoteResult<Option<String>> {
-        if let Some(local_id) = self.after_image_local_id(queued, table, server_id)? {
-            return Ok(Some(local_id));
-        }
-        for witness in &queued.read_set {
-            if let storage::BaseVersion::Point {
-                table: witness_table,
-                id,
-                ..
-            } = witness
-            {
-                if witness_table == table && self.hosted_id_of(id)?.as_deref() == Some(server_id) {
-                    return Ok(Some(id.clone()));
+    let mut projections = Vec::with_capacity(pending.len());
+    for (address, mut projection) in pending {
+        let local_id = match address {
+            AuthoritativeLocalAddress::Matched(local_id) => local_id,
+            AuthoritativeLocalAddress::AdoptHosted => projection.server_document_id.clone(),
+            AuthoritativeLocalAddress::SoleDurable(local_id) => {
+                if unresolved_by_table.get(projection.table.as_str()).copied() != Some(1) {
+                    return Err(RemoteError::Protocol(
+                        "authoritative rows have an ambiguous durable local address".to_owned(),
+                    ));
                 }
+                local_id
             }
-        }
-        Ok(None)
+        };
+        projection.local_document_id = Some(local_id);
+        projections.push(projection);
     }
+    let claimed = projections
+        .iter()
+        .map(|projection| (&projection.table, &projection.local_document_id))
+        .collect::<BTreeSet<_>>();
+    if claimed.len() != projections.len() {
+        return Err(RemoteError::Protocol(
+            "authoritative rows resolved to the same local address".to_owned(),
+        ));
+    }
+    Ok(projections)
+}
 
-    fn authoritative_structural_local_ids<'q>(
-        queued: &'q PushEnvelope,
-        prepared: &PushEnvelope,
-        table: &str,
-        server_id: &str,
-    ) -> BTreeSet<&'q str> {
-        let mut structural = BTreeSet::new();
-        for prepared_candidate in &prepared.after_images {
-            if prepared_candidate.table != table || prepared_candidate.row_id != server_id {
-                continue;
-            }
-            for queued_candidate in &queued.after_images {
-                if queued_candidate.table == table
-                    && queued_candidate.content == prepared_candidate.content
-                {
-                    structural.insert(queued_candidate.row_id.as_str());
-                }
+pub(super) fn local_id_for_authoritative(
+    store: &EmbeddedStore,
+    queued: &PushEnvelope,
+    prepared: &PushEnvelope,
+    response: &storage::PushResponse,
+    table: &str,
+    server_id: &str,
+) -> RemoteResult<AuthoritativeLocalAddress> {
+    if let Some(local_id) = authoritative_insert_local_id(queued, response, table, server_id)? {
+        return Ok(AuthoritativeLocalAddress::Matched(local_id));
+    }
+    if let Some(local_id) = authoritative_hosted_local_id(store, queued, table, server_id)? {
+        return Ok(AuthoritativeLocalAddress::Matched(local_id));
+    }
+    if let Some(local_id) = sole(
+        authoritative_structural_local_ids(queued, prepared, table, server_id),
+        "authoritative row has ambiguous local addresses",
+    )? {
+        return Ok(AuthoritativeLocalAddress::Matched(local_id));
+    }
+    // A cached hosted settlement can outlive the prepared after-image that originally named
+    // the row (for example, an older runtime omitted an unresolved image while still sending
+    // the mutation). A single durable address for this table is still unambiguous. Do not guess
+    // when the envelope touched more than one possible row.
+    if let Some(local_id) = sole(
+        authoritative_durable_local_ids(queued, table),
+        "authoritative row has ambiguous durable local addresses",
+    )? {
+        return Ok(AuthoritativeLocalAddress::SoleDurable(local_id));
+    }
+    // No durable local address survived. The hosted mutation is already terminal, so adopt this
+    // row exactly like an ordinary pull: passing the hosted id as the proposed address makes the
+    // store allocate its deterministic local projection id. This preserves the authoritative
+    // result and drains the envelope without inventing an association to unrelated local state.
+    Ok(AuthoritativeLocalAddress::AdoptHosted)
+}
+
+fn authoritative_insert_local_id(
+    queued: &PushEnvelope,
+    response: &storage::PushResponse,
+    table: &str,
+    server_id: &str,
+) -> RemoteResult<Option<String>> {
+    let Some(insert) = response
+        .inserts
+        .iter()
+        .find(|insert| insert.table == table && insert.id == server_id)
+    else {
+        return Ok(None);
+    };
+    queued
+        .id_allocations
+        .get(insert.ordinal)
+        .cloned()
+        .map(Some)
+        .ok_or_else(|| {
+            RemoteError::Protocol(
+                "authoritative insert has no matching local allocation".to_owned(),
+            )
+        })
+}
+
+/// The local id of the offered after-image that maps to a hosted row, if one does.
+fn after_image_local_id(
+    store: &EmbeddedStore,
+    envelope: &PushEnvelope,
+    table: &str,
+    server_id: &str,
+) -> RemoteResult<Option<String>> {
+    for candidate in &envelope.after_images {
+        if candidate.table == table
+            && hosted_id_of(store, &candidate.row_id)?.as_deref() == Some(server_id)
+        {
+            return Ok(Some(candidate.row_id.clone()));
+        }
+    }
+    Ok(None)
+}
+
+fn authoritative_hosted_local_id(
+    store: &EmbeddedStore,
+    queued: &PushEnvelope,
+    table: &str,
+    server_id: &str,
+) -> RemoteResult<Option<String>> {
+    if let Some(local_id) = after_image_local_id(store, queued, table, server_id)? {
+        return Ok(Some(local_id));
+    }
+    for witness in &queued.read_set {
+        if let storage::BaseVersion::Point {
+            table: witness_table,
+            id,
+            ..
+        } = witness
+        {
+            if witness_table == table && hosted_id_of(store, id)?.as_deref() == Some(server_id) {
+                return Ok(Some(id.clone()));
             }
         }
-        for prepared_witness in &prepared.read_set {
+    }
+    Ok(None)
+}
+
+fn authoritative_structural_local_ids<'q>(
+    queued: &'q PushEnvelope,
+    prepared: &PushEnvelope,
+    table: &str,
+    server_id: &str,
+) -> BTreeSet<&'q str> {
+    let mut structural = BTreeSet::new();
+    for prepared_candidate in &prepared.after_images {
+        if prepared_candidate.table != table || prepared_candidate.row_id != server_id {
+            continue;
+        }
+        for queued_candidate in &queued.after_images {
+            if queued_candidate.table == table
+                && queued_candidate.content == prepared_candidate.content
+            {
+                structural.insert(queued_candidate.row_id.as_str());
+            }
+        }
+    }
+    for prepared_witness in &prepared.read_set {
+        let storage::BaseVersion::Point {
+            table: prepared_table,
+            id: prepared_id,
+            version: prepared_version,
+            content_hash: prepared_hash,
+            ..
+        } = prepared_witness
+        else {
+            continue;
+        };
+        if prepared_table != table || prepared_id != server_id {
+            continue;
+        }
+        for queued_witness in &queued.read_set {
             let storage::BaseVersion::Point {
-                table: prepared_table,
-                id: prepared_id,
-                version: prepared_version,
-                content_hash: prepared_hash,
+                table: queued_table,
+                id: queued_id,
+                version: queued_version,
+                content_hash: queued_hash,
                 ..
-            } = prepared_witness
+            } = queued_witness
             else {
                 continue;
             };
-            if prepared_table != table || prepared_id != server_id {
-                continue;
-            }
-            for queued_witness in &queued.read_set {
-                let storage::BaseVersion::Point {
-                    table: queued_table,
-                    id: queued_id,
-                    version: queued_version,
-                    content_hash: queued_hash,
-                    ..
-                } = queued_witness
-                else {
-                    continue;
-                };
-                if queued_table == table
-                    && Self::same_logical_clock(*queued_version, *prepared_version)
-                    && queued_hash == prepared_hash
-                {
-                    structural.insert(queued_id.as_str());
-                }
-            }
-        }
-        structural
-    }
-
-    fn authoritative_durable_local_ids<'q>(
-        queued: &'q PushEnvelope,
-        table: &str,
-    ) -> BTreeSet<&'q str> {
-        let mut durable = BTreeSet::new();
-        durable.extend(
-            queued
-                .after_images
-                .iter()
-                .filter(|candidate| candidate.table == table)
-                .map(|candidate| candidate.row_id.as_str()),
-        );
-        durable.extend(queued.read_set.iter().filter_map(|witness| match witness {
-            storage::BaseVersion::Point {
-                table: witness_table,
-                id,
-                ..
-            } if witness_table == table => Some(id.as_str()),
-            _ => None,
-        }));
-        durable.extend(
-            queued
-                .merge
-                .iter()
-                .filter(|effect| effect.table == table)
-                .map(|effect| effect.row_id.as_str()),
-        );
-        durable
-    }
-
-    /// `logicalClock` is a durable version identity here, not a numeric measurement. Only a
-    /// finite, bit-identical clock can prove that the queued and prepared witnesses describe the
-    /// same row version.
-    fn same_logical_clock(queued: f64, prepared: f64) -> bool {
-        queued.is_finite() && prepared.is_finite() && queued.to_bits() == prepared.to_bits()
-    }
-
-    fn validate_revision_settlement(
-        &self,
-        envelope: &PushEnvelope,
-        response: &storage::PushResponse,
-    ) -> RemoteResult<BTreeMap<(String, String), String>> {
-        if matches!(
-            response.outcome(),
-            PushOutcome::Applied | PushOutcome::Rebase
-        ) {
-            if !response.revisions.is_empty() {
-                return Err(RemoteError::Protocol(
-                    "an applied or rebase settlement cannot retain rejected revisions".to_owned(),
-                ));
-            }
-            return Ok(BTreeMap::new());
-        }
-
-        let mut settled = BTreeMap::new();
-        let mut rev_ids = BTreeSet::new();
-        for receipt in &response.revisions {
-            if receipt.table.is_empty() || receipt.row_id.is_empty() || receipt.rev_id.is_empty() {
-                return Err(RemoteError::Protocol(
-                    "retained revision receipts require a table, row ID, and rev ID".to_owned(),
-                ));
-            }
-            if !rev_ids.insert(receipt.rev_id.clone()) {
-                return Err(RemoteError::Protocol(
-                    "retained revision receipts contain a duplicate rev ID".to_owned(),
-                ));
-            }
-
-            let local_id = self
-                .after_image_local_id(envelope, &receipt.table, &receipt.row_id)?
-                .ok_or_else(|| {
-                    RemoteError::Protocol(
-                        "retained revision receipt does not address an offered after-image"
-                            .to_owned(),
-                    )
-                })?;
-            if settled
-                .insert((receipt.table.clone(), local_id), receipt.rev_id.clone())
-                .is_some()
+            if queued_table == table
+                && same_logical_clock(*queued_version, *prepared_version)
+                && queued_hash == prepared_hash
             {
-                return Err(RemoteError::Protocol(
-                    "retained revision receipts contain a duplicate row address".to_owned(),
-                ));
+                structural.insert(queued_id.as_str());
             }
         }
-        Ok(settled)
     }
+    structural
+}
+
+fn authoritative_durable_local_ids<'q>(queued: &'q PushEnvelope, table: &str) -> BTreeSet<&'q str> {
+    let mut durable = BTreeSet::new();
+    durable.extend(
+        queued
+            .after_images
+            .iter()
+            .filter(|candidate| candidate.table == table)
+            .map(|candidate| candidate.row_id.as_str()),
+    );
+    durable.extend(queued.read_set.iter().filter_map(|witness| match witness {
+        storage::BaseVersion::Point {
+            table: witness_table,
+            id,
+            ..
+        } if witness_table == table => Some(id.as_str()),
+        _ => None,
+    }));
+    durable.extend(
+        queued
+            .merge
+            .iter()
+            .filter(|effect| effect.table == table)
+            .map(|effect| effect.row_id.as_str()),
+    );
+    durable
+}
+
+/// `logicalClock` is a durable version identity here, not a numeric measurement. Only a
+/// finite, bit-identical clock can prove that the queued and prepared witnesses describe the
+/// same row version.
+fn same_logical_clock(queued: f64, prepared: f64) -> bool {
+    queued.is_finite() && prepared.is_finite() && queued.to_bits() == prepared.to_bits()
+}
+
+fn validate_revision_settlement(
+    store: &EmbeddedStore,
+    envelope: &PushEnvelope,
+    response: &storage::PushResponse,
+) -> RemoteResult<BTreeMap<(String, String), String>> {
+    if matches!(
+        response.outcome(),
+        PushOutcome::Applied | PushOutcome::Rebase
+    ) {
+        if !response.revisions.is_empty() {
+            return Err(RemoteError::Protocol(
+                "an applied or rebase settlement cannot retain rejected revisions".to_owned(),
+            ));
+        }
+        return Ok(BTreeMap::new());
+    }
+
+    let mut settled = BTreeMap::new();
+    let mut rev_ids = BTreeSet::new();
+    for receipt in &response.revisions {
+        if receipt.table.is_empty() || receipt.row_id.is_empty() || receipt.rev_id.is_empty() {
+            return Err(RemoteError::Protocol(
+                "retained revision receipts require a table, row ID, and rev ID".to_owned(),
+            ));
+        }
+        if !rev_ids.insert(receipt.rev_id.clone()) {
+            return Err(RemoteError::Protocol(
+                "retained revision receipts contain a duplicate rev ID".to_owned(),
+            ));
+        }
+
+        let local_id = after_image_local_id(store, envelope, &receipt.table, &receipt.row_id)?
+            .ok_or_else(|| {
+                RemoteError::Protocol(
+                    "retained revision receipt does not address an offered after-image".to_owned(),
+                )
+            })?;
+        if settled
+            .insert((receipt.table.clone(), local_id), receipt.rev_id.clone())
+            .is_some()
+        {
+            return Err(RemoteError::Protocol(
+                "retained revision receipts contain a duplicate row address".to_owned(),
+            ));
+        }
+    }
+    Ok(settled)
 }
 
 /// The one address a candidate set names, `None` for an empty set, and an error for several.

@@ -33,7 +33,7 @@ pub use driver::{
 pub use error::RemoteError;
 #[cfg(not(target_arch = "wasm32"))]
 pub use store::NativeStore;
-pub use store::{RemoteClock, RemoteStore, RemoteStoreFuture, StoreJob, StoreJobs};
+pub use store::{RemoteClock, RemoteStore, RemoteStoreFuture, StoreJob, StoreJobs, SystemClock};
 pub use tick::{
     RemoteMutationCause, RemoteMutationOutcome, RemoteMutationSettlement, RemotePending, RemoteTick,
 };

@@ -1571,7 +1571,6 @@ dependencies = [
  "base64 0.13.1",
  "convex",
  "convex_sync_types",
- "futures-channel",
  "futures-util",
  "napi",
  "napi-build",

@@ -83,6 +83,23 @@ pub(crate) fn row_json_string(
         .map_err(|e| RemoteError::Protocol(format!("invalid projection JSON: {e}")))
 }
 
+pub(crate) fn runtime(runtime: &storage::RuntimeWireIdentity) -> Value {
+    Value::Object(std::collections::BTreeMap::from([
+        (
+            "schemaHash".to_owned(),
+            Value::String(runtime.schema_hash.clone()),
+        ),
+        (
+            "moduleGraphHash".to_owned(),
+            Value::String(runtime.module_graph_hash.clone()),
+        ),
+        (
+            "contractId".to_owned(),
+            Value::String(runtime.contract_id.clone()),
+        ),
+    ]))
+}
+
 pub(crate) fn json_to_convex(value: serde_json::Value) -> RemoteResult<Value> {
     Value::try_from(value)
         .map_err(|error| RemoteError::Protocol(format!("not a Convex value: {error}")))

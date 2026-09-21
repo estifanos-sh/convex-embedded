@@ -282,8 +282,7 @@ impl Store {
     )]
     pub async fn close(&self) -> napi::Result<()> {
         let inner = { self.lane.lock().take() };
-        if let Some(inner) = inner {
-            let mut inner = inner;
+        if let Some(mut inner) = inner {
             let remote_result = if let Some(remote) = inner.remote.take() {
                 remote.close().await.map_err(crate::remote::remote_error)
             } else {
@@ -342,7 +341,7 @@ impl Store {
             futures_util::FutureExt::boxed(async move {
                 if let Some(mut inner) = inner {
                     let close_result = if let Some(remote) = inner.remote.take() {
-                        crate::remote::close_wasm_remote(remote).await
+                        remote.close().await
                     } else {
                         Ok(())
                     };

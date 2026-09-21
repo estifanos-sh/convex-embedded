@@ -13,19 +13,20 @@ use futures_util::{future::BoxFuture, FutureExt};
 use tokio::sync::{mpsc, oneshot, Notify};
 
 use super::{
+    dispatch::{InflightPush, ReplayLane},
     history::{
         append_causal_effects, append_checkpoint_chunks, apply_merge_history_page, MergeFetch,
-        MergePlan, PreparedMerge,
+        MergePlan,
     },
     session::{function_result_error, parse_identity_response},
+    subscription::{ActiveRemoteWrite, PendingRemoteWrite, PullSubscription, RemoteWrite},
     verdict::{rejected_target_should_retain, rejected_write_targets, AuthoritativeLocalAddress},
-    ActiveRemoteWrite, InflightRemotePush, PendingRemoteWrite, PullSubscription, RemoteCommand,
-    RemoteDriver, RemoteScope, RemoteSubscription, RemoteWrite, ReplayLane, WriteAdmission,
+    RemoteCommand, RemoteDriver, RemoteScope, RemoteSubscription, WriteAdmission,
 };
 use crate::{
     config::{RemoteConfig, RemoteFunction},
     pull,
-    store::{NativeStore, RemoteStore as _, SystemRemoteClock},
+    store::{NativeStore, SystemClock},
     transport::{
         ConnectRequest, HostIngress, HostIngressReceiver, RemoteTransport, TransportEvent,
     },
@@ -48,8 +49,82 @@ fn active_write(
     }
 }
 
-type TraceDriver =
-    RemoteDriver<TraceTransport, NativeStore, SystemRemoteClock, crate::upload::HttpRemoteUploader>;
+type TraceDriver = RemoteDriver;
+
+impl RemoteDriver {
+    fn db(&self) -> std::sync::Arc<storage::EmbeddedStore> {
+        self.session
+            .store
+            .embedded()
+            .expect("driver tests run over the in-process store")
+    }
+
+    fn settle(&mut self) -> RemoteResult<RemoteTick> {
+        self.pushes.settle(&mut self.session)
+    }
+
+    async fn dispatch(&mut self) -> RemoteResult<RemoteTick> {
+        self.pushes.dispatch(&mut self.session).await
+    }
+
+    async fn ensure_live(&mut self) -> RemoteResult<RemoteTick> {
+        self.subscriptions
+            .ensure_live(&mut self.session, &mut self.pushes)
+            .await
+    }
+
+    async fn receive_once(&mut self, timeout: Duration) -> RemoteResult<RemoteTick> {
+        self.session.receive_once(&mut self.pushes, timeout).await
+    }
+
+    fn base(&mut self) -> &mut convex::base_client::BaseConvexClient {
+        &mut self.session.base
+    }
+
+    async fn enqueue_result(
+        &mut self,
+        result: convex::base_client::FunctionResult,
+        subscription: &str,
+    ) -> RemoteResult<RemoteTick> {
+        self.subscriptions
+            .enqueue_result(&mut self.session, &mut self.pushes, result, subscription)
+            .await
+    }
+}
+
+fn plan(driver: &RemoteDriver, merge: &pull::PullMerge) -> RemoteResult<MergePlan> {
+    let store = driver.db();
+    let local = store
+        .id()
+        .local()
+        .read(&merge.table, &merge.id)
+        .unwrap()
+        .and_then(|local_id| {
+            store
+                .merge()
+                .manifest()
+                .read(&storage::FieldAt::new(
+                    &merge.table,
+                    &local_id,
+                    &merge.field,
+                ))
+                .unwrap()
+        });
+    super::history::plan(merge, local.as_ref())
+}
+
+fn test_driver(
+    store: Arc<storage::EmbeddedStore>,
+    transport: impl RemoteTransport + Send + 'static,
+) -> RemoteDriver {
+    RemoteDriver::open(
+        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
+        NativeStore::new(store),
+        transport,
+        SystemClock::default(),
+        crate::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
+    )
+}
 
 #[test]
 fn identity_response_preserves_authenticated_provenance_and_refuses_invalid_snapshots() {
@@ -131,12 +206,7 @@ fn identity_response_accepts_only_the_current_contract() {
 fn authoritative_settlement_recovers_the_durable_local_address_from_the_prepared_envelope() {
     let store = test_store("remote-authoritative-structural-address.db");
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(store),
-        TraceTransport { trace },
-        SystemRemoteClock::default(),
-    );
+    let driver = test_driver(store, TraceTransport { trace });
     let mut queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
     queued.after_images.push(storage::RevisionCandidate {
         table: "issues".to_owned(),
@@ -158,31 +228,29 @@ fn authoritative_settlement_recovers_the_durable_local_address_from_the_prepared
     };
 
     assert_eq!(
-        driver
-            .pushes()
-            .local_id_for_authoritative(
-                &queued,
-                &prepared,
-                &response,
-                "issues",
-                "j575pnjjhzf95ze91djp5v26b188xreb",
-            )
-            .unwrap(),
+        super::verdict::local_id_for_authoritative(
+            &driver.db(),
+            &queued,
+            &prepared,
+            &response,
+            "issues",
+            "j575pnjjhzf95ze91djp5v26b188xreb",
+        )
+        .unwrap(),
         AuthoritativeLocalAddress::Matched("issues|11111111111111111111111111111111".to_owned())
     );
 
     prepared.after_images.clear();
     assert_eq!(
-        driver
-            .pushes()
-            .local_id_for_authoritative(
-                &queued,
-                &prepared,
-                &response,
-                "issues",
-                "j575pnjjhzf95ze91djp5v26b188xreb",
-            )
-            .unwrap(),
+        super::verdict::local_id_for_authoritative(
+            &driver.db(),
+            &queued,
+            &prepared,
+            &response,
+            "issues",
+            "j575pnjjhzf95ze91djp5v26b188xreb",
+        )
+        .unwrap(),
         AuthoritativeLocalAddress::SoleDurable(
             "issues|11111111111111111111111111111111".to_owned()
         )
@@ -190,16 +258,15 @@ fn authoritative_settlement_recovers_the_durable_local_address_from_the_prepared
 
     queued.after_images.clear();
     assert_eq!(
-        driver
-            .pushes()
-            .local_id_for_authoritative(
-                &queued,
-                &prepared,
-                &response,
-                "issues",
-                "j575pnjjhzf95ze91djp5v26b188xreb",
-            )
-            .unwrap(),
+        super::verdict::local_id_for_authoritative(
+            &driver.db(),
+            &queued,
+            &prepared,
+            &response,
+            "issues",
+            "j575pnjjhzf95ze91djp5v26b188xreb",
+        )
+        .unwrap(),
         AuthoritativeLocalAddress::AdoptHosted
     );
 }
@@ -208,12 +275,7 @@ fn authoritative_settlement_recovers_the_durable_local_address_from_the_prepared
 fn authoritative_settlement_rejects_one_durable_address_for_two_hosted_rows() {
     let store = test_store("remote-authoritative-ambiguous-address.db");
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(store),
-        TraceTransport { trace },
-        SystemRemoteClock::default(),
-    );
+    let driver = test_driver(store, TraceTransport { trace });
     let mut queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
     queued.after_images.push(storage::RevisionCandidate {
         table: "issues".to_owned(),
@@ -245,10 +307,15 @@ fn authoritative_settlement_rejects_one_durable_address_for_two_hosted_rows() {
         .collect(),
     };
 
-    let error = driver
-        .pushes()
-        .authoritative_projections(&queued, &prepared, &response, 1, None)
-        .unwrap_err();
+    let error = super::verdict::authoritative_projections(
+        &driver.db(),
+        &queued,
+        &prepared,
+        &response,
+        1,
+        None,
+    )
+    .unwrap_err();
     assert!(error
         .to_string()
         .contains("ambiguous durable local address"));
@@ -278,12 +345,7 @@ struct TraceTransport {
 }
 
 impl RemoteTransport for TraceTransport {
-    type Connect<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
-    type SendMessage<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
-    type Receive<'a> = BoxFuture<'a, crate::RemoteResult<TransportEvent>>;
-    type Close<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
-
-    fn connect(&mut self, _request: ConnectRequest) -> Self::Connect<'_> {
+    fn connect(&mut self, _request: ConnectRequest) -> BoxFuture<'_, RemoteResult<()>> {
         let mut trace = self
             .trace
             .lock()
@@ -299,7 +361,7 @@ impl RemoteTransport for TraceTransport {
         future::ready(Ok(())).boxed()
     }
 
-    fn send(&mut self, message: ClientMessage) -> Self::SendMessage<'_> {
+    fn send(&mut self, message: ClientMessage) -> BoxFuture<'_, RemoteResult<()>> {
         let mut trace = self
             .trace
             .lock()
@@ -377,7 +439,7 @@ impl RemoteTransport for TraceTransport {
         future::ready(Ok(())).boxed()
     }
 
-    fn receive(&mut self, _timeout: Duration) -> Self::Receive<'_> {
+    fn receive(&mut self, _timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
         let event = self
             .trace
             .lock()
@@ -388,7 +450,7 @@ impl RemoteTransport for TraceTransport {
         future::ready(Ok(event)).boxed()
     }
 
-    fn receive_wait(&mut self) -> Self::Receive<'_> {
+    fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
         let event = {
             let mut trace = self
                 .trace
@@ -413,7 +475,7 @@ impl RemoteTransport for TraceTransport {
             .push_back(TransportEvent::Wake);
     }
 
-    fn close(&mut self) -> Self::Close<'_> {
+    fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>> {
         future::ready(Ok(())).boxed()
     }
 }
@@ -425,21 +487,16 @@ struct IngressTransport {
 }
 
 impl RemoteTransport for IngressTransport {
-    type Connect<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
-    type SendMessage<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
-    type Receive<'a> = BoxFuture<'a, crate::RemoteResult<TransportEvent>>;
-    type Close<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
-
-    fn connect(&mut self, _request: ConnectRequest) -> Self::Connect<'_> {
+    fn connect(&mut self, _request: ConnectRequest) -> BoxFuture<'_, RemoteResult<()>> {
         self.signals.reset();
         future::ready(Ok(())).boxed()
     }
 
-    fn send(&mut self, _message: ClientMessage) -> Self::SendMessage<'_> {
+    fn send(&mut self, _message: ClientMessage) -> BoxFuture<'_, RemoteResult<()>> {
         future::ready(Ok(())).boxed()
     }
 
-    fn receive(&mut self, _timeout: Duration) -> Self::Receive<'_> {
+    fn receive(&mut self, _timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
         let event = self
             .signals
             .try_next_event()
@@ -447,11 +504,11 @@ impl RemoteTransport for IngressTransport {
         future::ready(event).boxed()
     }
 
-    fn receive_wait(&mut self) -> Self::Receive<'_> {
+    fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
         async move { self.signals.next_event().await }.boxed()
     }
 
-    fn close(&mut self) -> Self::Close<'_> {
+    fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>> {
         future::ready(Ok(())).boxed()
     }
 }
@@ -702,24 +759,22 @@ async fn wait_for_actor_trace(
 }
 
 impl RemoteTransport for WaitingTransport {
-    type Connect<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
-    type SendMessage<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
-    type Receive<'a> = BoxFuture<'a, crate::RemoteResult<TransportEvent>>;
-    type Close<'a> = BoxFuture<'a, crate::RemoteResult<()>>;
-
-    fn connect(&mut self, _request: ConnectRequest) -> Self::Connect<'_> {
+    fn connect(&mut self, _request: ConnectRequest) -> BoxFuture<'_, RemoteResult<()>> {
         async { Ok(()) }.boxed()
     }
 
-    fn send(&mut self, _message: convex_sync_types::ClientMessage) -> Self::SendMessage<'_> {
+    fn send(
+        &mut self,
+        _message: convex_sync_types::ClientMessage,
+    ) -> BoxFuture<'_, RemoteResult<()>> {
         async { Ok(()) }.boxed()
     }
 
-    fn receive(&mut self, _timeout: Duration) -> Self::Receive<'_> {
+    fn receive(&mut self, _timeout: Duration) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
         async { Ok(TransportEvent::Timeout) }.boxed()
     }
 
-    fn receive_wait(&mut self) -> Self::Receive<'_> {
+    fn receive_wait(&mut self) -> BoxFuture<'_, RemoteResult<TransportEvent>> {
         let waited = Arc::clone(&self.waited);
         async move {
             waited.notify_one();
@@ -728,7 +783,7 @@ impl RemoteTransport for WaitingTransport {
         .boxed()
     }
 
-    fn close(&mut self) -> Self::Close<'_> {
+    fn close(&mut self) -> BoxFuture<'_, RemoteResult<()>> {
         async { Ok(()) }.boxed()
     }
 }
@@ -873,13 +928,8 @@ async fn authored_watch_change_adds_before_remove_and_rebase_retains_subscriptio
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-subscription-order.db")),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(test_store("remote-subscription-order.db"), transport);
+    driver.session.connected = true;
 
     let old = RemoteSubscription {
         pull_fn: "issues:old".to_owned(),
@@ -888,23 +938,23 @@ async fn authored_watch_change_adds_before_remove_and_rebase_retains_subscriptio
         cursor: None,
     };
     let old_key = super::remote_subscription_key(&old).unwrap();
-    let old_args = crate::pull::args(&driver.config.runtime, &old.pull_args)
+    let old_args = crate::pull::args(&driver.session.config.runtime, &old.pull_args)
         .expect("old pull args should encode");
-    let old_id = driver.base.subscribe(
+    let old_id = driver.base().subscribe(
         crate::protocol::pull_function().unwrap().into_udf_path(),
         old_args,
     );
-    driver.pull_subscriptions.push(PullSubscription {
+    driver.subscriptions.active.push(PullSubscription {
         last_result: None,
         last_failed_result: None,
         key: old_key,
         subscriber_id: old_id,
         cursor: None,
     });
-    driver.scope = RemoteScope {
+    driver.subscriptions.scope = RemoteScope {
         subscriptions: vec![old],
     };
-    driver.session().flush_outbound().await.unwrap();
+    driver.session.flush_outbound().await.unwrap();
     trace
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -923,17 +973,26 @@ async fn authored_watch_change_adds_before_remove_and_rebase_retains_subscriptio
             subscriptions: vec![new.clone()],
         })
         .unwrap();
-    let (added, _) = driver.subscriptions().subscribe_missing().await.unwrap();
+    let (added, _) = driver
+        .subscriptions
+        .subscribe_missing(&mut driver.session, &mut driver.pushes)
+        .await
+        .unwrap();
     assert_eq!(added.len(), 1);
     assert_eq!(added[0].0, new_key);
-    driver.subscriptions().remove_retired().unwrap();
     driver
-        .subscriptions()
-        .start_next_write(WriteAdmission::Next);
-    driver.session().flush_outbound().await.unwrap();
+        .subscriptions
+        .remove_retired(&mut driver.session)
+        .unwrap();
+    driver
+        .subscriptions
+        .start_next_write(&driver.session, &driver.pushes, WriteAdmission::Next);
+    driver.session.flush_outbound().await.unwrap();
 
     let retiring = driver
-        .remote_write_active
+        .subscriptions
+        .writes
+        .active
         .as_ref()
         .expect("the retired subscription's delete is the active write");
     assert!(retiring.result.is_none());
@@ -966,10 +1025,10 @@ async fn authored_watch_change_adds_before_remove_and_rebase_retains_subscriptio
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .sent
         .clear();
-    let retained = driver.pull_subscriptions[0].subscriber_id;
-    driver.replay_lane = driver.replay_lane.wait_for_remote_write();
-    driver.session().flush_outbound().await.unwrap();
-    assert_eq!(driver.pull_subscriptions[0].subscriber_id, retained);
+    let retained = driver.subscriptions.active[0].subscriber_id;
+    driver.pushes.replay = driver.pushes.replay.wait_for_remote_write();
+    driver.session.flush_outbound().await.unwrap();
+    assert_eq!(driver.subscriptions.active[0].subscriber_id, retained);
     assert!(trace
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -983,27 +1042,20 @@ async fn reconnect_resends_each_query_and_mutation_once() {
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-reconnect.db")),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
-    let subscriber_id = driver
-        .base
-        .subscribe("issues:read".parse().unwrap(), BTreeMap::new());
-    driver.pull_subscriptions.push(PullSubscription {
+    let mut driver = test_driver(test_store("remote-reconnect.db"), transport);
+    driver.session.connected = true;
+    let path = "issues:read".parse().unwrap();
+    let subscriber_id = driver.base().subscribe(path, BTreeMap::new());
+    driver.subscriptions.active.push(PullSubscription {
         last_result: None,
         last_failed_result: None,
         key: "issues".to_owned(),
         subscriber_id,
         cursor: None,
     });
-    let _mutation = driver
-        .base
-        .mutation("issues:write".parse().unwrap(), BTreeMap::new());
-    driver.session().flush_outbound().await.unwrap();
+    let path = "issues:write".parse().unwrap();
+    let _mutation = driver.base().mutation(path, BTreeMap::new());
+    driver.session.flush_outbound().await.unwrap();
     {
         let mut trace = trace
             .lock()
@@ -1013,15 +1065,15 @@ async fn reconnect_resends_each_query_and_mutation_once() {
     }
 
     assert!(driver
-        .session()
+        .session
         .reconnect("test reconnect".to_owned())
         .await
         .unwrap());
-    driver.session().flush_outbound().await.unwrap();
+    driver.session.flush_outbound().await.unwrap();
     let trace = trace
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    assert_eq!(driver.pull_subscriptions[0].subscriber_id, subscriber_id);
+    assert_eq!(driver.subscriptions.active[0].subscriber_id, subscriber_id);
     assert_eq!(trace.connects, 1);
     assert_eq!(
         trace
@@ -1052,9 +1104,6 @@ async fn reconnect_auth_gate_blocks_resend_until_token_refresh_succeeds() {
     use convex::{base_client::AuthTokenFetcher, AuthenticationToken};
 
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
-    let transport = TraceTransport {
-        trace: Arc::clone(&trace),
-    };
     let fetch_ok = Arc::new(AtomicBool::new(true));
     let fetch_ok_closure = Arc::clone(&fetch_ok);
     let fetcher: AuthTokenFetcher = Box::new(move |_force_refresh| {
@@ -1068,29 +1117,26 @@ async fn reconnect_auth_gate_blocks_resend_until_token_refresh_succeeds() {
         }
         .boxed()
     });
-    let mut config = RemoteConfig::new("https://example.convex.cloud".parse().unwrap());
-    config.auth = crate::config::RemoteAuth::Fetcher(Arc::new(fetcher));
-    let mut driver = RemoteDriver::open_with_store(
-        config,
-        NativeStore::new(test_store("remote-reconnect-auth.db")),
-        transport,
-        SystemRemoteClock::default(),
+    let mut driver = test_driver(
+        test_store("remote-reconnect-auth.db"),
+        TraceTransport {
+            trace: Arc::clone(&trace),
+        },
     );
-    driver.connected = true;
-    let subscriber_id = driver
-        .base
-        .subscribe("issues:read".parse().unwrap(), BTreeMap::new());
-    driver.pull_subscriptions.push(PullSubscription {
+    driver.session.config.auth = crate::config::RemoteAuth::Fetcher(Arc::new(fetcher));
+    driver.session.connected = true;
+    let path = "issues:read".parse().unwrap();
+    let subscriber_id = driver.base().subscribe(path, BTreeMap::new());
+    driver.subscriptions.active.push(PullSubscription {
         last_result: None,
         last_failed_result: None,
         key: "issues".to_owned(),
         subscriber_id,
         cursor: None,
     });
-    let _mutation = driver
-        .base
-        .mutation("issues:write".parse().unwrap(), BTreeMap::new());
-    driver.session().flush_outbound().await.unwrap();
+    let path = "issues:write".parse().unwrap();
+    let _mutation = driver.base().mutation(path, BTreeMap::new());
+    driver.session.flush_outbound().await.unwrap();
 
     let mutation_count = |trace: &TransportTrace| {
         trace
@@ -1119,10 +1165,13 @@ async fn reconnect_auth_gate_blocks_resend_until_token_refresh_succeeds() {
         trace.connects = 0;
     }
     fetch_ok.store(false, Ordering::SeqCst);
-    let mut session = driver.session();
-    assert!(!session.reconnect("auth gate".to_owned()).await.unwrap());
-    session.flush_outbound().await.unwrap();
-    assert!(!driver.connected);
+    assert!(!driver
+        .session
+        .reconnect("auth gate".to_owned())
+        .await
+        .unwrap());
+    driver.session.flush_outbound().await.unwrap();
+    assert!(!driver.session.connected);
     {
         let trace = trace
             .lock()
@@ -1140,10 +1189,13 @@ async fn reconnect_auth_gate_blocks_resend_until_token_refresh_succeeds() {
         trace.connects = 0;
     }
     fetch_ok.store(true, Ordering::SeqCst);
-    let mut session = driver.session();
-    assert!(session.reconnect("auth gate".to_owned()).await.unwrap());
-    session.flush_outbound().await.unwrap();
-    assert!(driver.connected);
+    assert!(driver
+        .session
+        .reconnect("auth gate".to_owned())
+        .await
+        .unwrap());
+    driver.session.flush_outbound().await.unwrap();
+    assert!(driver.session.connected);
     {
         let trace = trace
             .lock()
@@ -1170,13 +1222,8 @@ async fn a_ready_pull_reports_no_scope_after_the_initial_page_write() {
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-browser-initial-pending.db")),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(test_store("remote-browser-initial-pending.db"), transport);
+    driver.session.connected = true;
     driver
         .scope_write(RemoteScope {
             subscriptions: vec![RemoteSubscription {
@@ -1224,13 +1271,8 @@ async fn a_vanished_cursor_boundary_settles_only_its_own_subscription() {
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-vanished-cursor-boundary.db")),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(test_store("remote-vanished-cursor-boundary.db"), transport);
+    driver.session.connected = true;
     let neighbour = RemoteSubscription {
         pull_fn: "documents:list".to_owned(),
         pull_args: serde_json::json!({}),
@@ -1265,7 +1307,8 @@ async fn a_vanished_cursor_boundary_settles_only_its_own_subscription() {
     );
     assert_eq!(
         driver
-            .pull_subscriptions
+            .subscriptions
+            .active
             .iter()
             .map(|active| active.key.clone())
             .collect::<Vec<_>>(),
@@ -1287,7 +1330,10 @@ async fn a_vanished_cursor_boundary_settles_only_its_own_subscription() {
         Some(1),
         "the unresolved subscription stays owed, and only it",
     );
-    assert!(driver.cursor_boundary_missing.contains(&evicted_key));
+    assert!(driver
+        .subscriptions
+        .cursor_boundary_missing
+        .contains(&evicted_key));
     let scanned = pull_queries_issued(&trace);
 
     let second = driver
@@ -1331,13 +1377,8 @@ async fn a_ready_pull_enters_the_upload_lane_only_on_local_progress() {
         state_version: Some(StateVersion::initial()),
         ..TransportTrace::default()
     }));
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        TraceTransport { trace },
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), TraceTransport { trace });
+    driver.session.connected = true;
 
     let skipped = driver
         .pull_ready_interruptible(false, || false)
@@ -1375,13 +1416,8 @@ async fn a_resident_actor_serves_commands_through_its_handle_until_it_is_closed(
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-resident-handle.db")),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(test_store("remote-resident-handle.db"), transport);
+    driver.session.connected = true;
     let (handle, commands) = super::RemoteCommands::new();
     let actor = tokio::spawn(driver.run(commands, |_| {}));
 
@@ -1445,14 +1481,15 @@ async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress_once
         trace: Arc::clone(&trace),
     };
     let clock = StepClock::default();
-    let mut driver = RemoteDriver::open_with_store(
+    let mut driver = RemoteDriver::open(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
         NativeStore::new(store),
         transport,
         clock.clone(),
+        crate::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
     );
-    driver.connected = true;
-    let pushed = driver.pushes().doc_push().await.unwrap();
+    driver.session.connected = true;
+    let pushed = driver.doc_push().await.unwrap();
     assert_eq!(
         pushed.tick.pending,
         Some(RemotePending {
@@ -1485,7 +1522,7 @@ async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress_once
     // The push carried consumed sequence 0 and its own settlement is now consumed; the lane
     // just settled, so the report waits for it to go idle.
     assert_eq!(request_ids(&trace), vec![0]);
-    assert_eq!(driver.last_reported_consumed_seq, Some(0));
+    assert_eq!(driver.pushes.last_reported_consumed_seq, Some(0));
 
     clock.advance(super::PROGRESS_IDLE_MS - 1);
     driver
@@ -1505,7 +1542,7 @@ async fn a_ready_pull_settles_the_final_replay_and_reports_replica_progress_once
         .await
         .unwrap();
     assert_eq!(request_ids(&trace), vec![0, 1]);
-    assert_eq!(driver.last_reported_consumed_seq, Some(1));
+    assert_eq!(driver.pushes.last_reported_consumed_seq, Some(1));
 }
 
 #[tokio::test]
@@ -1521,23 +1558,27 @@ async fn a_progress_report_on_the_wire_never_holds_up_a_push_settlement() {
         mutation_settlements: VecDeque::from([applied_push_result("settled")]),
         ..TransportTrace::default()
     }));
-    let mut driver = RemoteDriver::open_with_store(
+    let mut driver = RemoteDriver::open(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
         NativeStore::new(store),
         TraceTransport {
             trace: Arc::clone(&trace),
         },
-        SystemRemoteClock::default(),
+        SystemClock::default(),
+        crate::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
     );
-    driver.connected = true;
-    let pushed = driver.pushes().doc_push().await.unwrap();
+    driver.session.connected = true;
+    let pushed = driver.doc_push().await.unwrap();
     assert_eq!(pushed.tick.push_attempted, 1);
     trace
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .auto_respond_to_mutations = false;
-    driver.pushes().dispatch_progress(false).unwrap();
-    assert!(driver.inflight_progress.is_some());
+    driver
+        .pushes
+        .dispatch_progress(&mut driver.session, false)
+        .unwrap();
+    assert!(driver.pushes.progress.is_some());
 
     let tick = driver
         .pull_ready_interruptible(false, || false)
@@ -1545,8 +1586,8 @@ async fn a_progress_report_on_the_wire_never_holds_up_a_push_settlement() {
         .unwrap();
     assert_eq!(tick.push_accepted, 1);
     assert_eq!(tick.settlements.len(), 1);
-    assert!(driver.inflight_progress.is_some());
-    assert_eq!(driver.last_reported_consumed_seq, Some(0));
+    assert!(driver.pushes.progress.is_some());
+    assert_eq!(driver.pushes.last_reported_consumed_seq, Some(0));
 }
 
 /// A replay goes straight to its replicated mutation, which settles it in one hosted call. When
@@ -1572,16 +1613,17 @@ async fn a_direct_replay_that_fails_is_settled_through_the_push_endpoint() {
         ..TransportTrace::default()
     }));
     let clock = StepClock::default();
-    let mut driver = RemoteDriver::open_with_store(
+    let mut driver = RemoteDriver::open(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
         NativeStore::new(store),
         TraceTransport {
             trace: Arc::clone(&trace),
         },
         clock.clone(),
+        crate::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
     );
-    driver.connected = true;
-    let pushed = driver.pushes().doc_push().await.unwrap();
+    driver.session.connected = true;
+    let pushed = driver.doc_push().await.unwrap();
     assert_eq!(pushed.tick.push_attempted, 1);
     clock.advance(40);
 
@@ -1639,15 +1681,16 @@ async fn a_failed_consumed_progress_report_is_retried() {
         ))]),
         ..TransportTrace::default()
     }));
-    let mut driver = RemoteDriver::open_with_store(
+    let mut driver = RemoteDriver::open(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
         NativeStore::new(test_store("remote-browser-progress-retry.db")),
         TraceTransport {
             trace: Arc::clone(&trace),
         },
-        SystemRemoteClock::default(),
+        SystemClock::default(),
+        crate::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
     );
-    driver.connected = true;
+    driver.session.connected = true;
 
     driver
         .pull_ready_interruptible(false, || false)
@@ -1657,7 +1700,7 @@ async fn a_failed_consumed_progress_report_is_retried() {
         .pull_ready_interruptible(false, || false)
         .await
         .is_err());
-    assert_eq!(driver.last_reported_consumed_seq, None);
+    assert_eq!(driver.pushes.last_reported_consumed_seq, None);
     driver
         .pull_ready_interruptible(false, || false)
         .await
@@ -1666,7 +1709,7 @@ async fn a_failed_consumed_progress_report_is_retried() {
         .pull_ready_interruptible(false, || false)
         .await
         .unwrap();
-    assert_eq!(driver.last_reported_consumed_seq, Some(0));
+    assert_eq!(driver.pushes.last_reported_consumed_seq, Some(0));
 
     let request_count = trace
         .lock()
@@ -1684,31 +1727,30 @@ async fn an_advanced_consumed_sequence_is_reported_again() {
         auto_respond_to_mutations: true,
         ..TransportTrace::default()
     }));
-    let mut driver = RemoteDriver::open_with_store(
+    let mut driver = RemoteDriver::open(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
         NativeStore::new(test_store("remote-browser-progress-advance.db")),
         TraceTransport {
             trace: Arc::clone(&trace),
         },
-        SystemRemoteClock::default(),
+        SystemClock::default(),
+        crate::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
     );
-    driver.connected = true;
+    driver.session.connected = true;
     driver
-        .store
-        .embedded
+        .db()
         .remote()
         .envelope()
         .write("advanced", 1, &replay_envelope_json("advanced", 1), 1)
         .unwrap();
 
     driver
-        .pushes()
-        .await_progress()
+        .pushes
+        .await_progress(&mut driver.session)
         .await
         .expect("the initial consumed sequence should be reported");
     driver
-        .store
-        .embedded
+        .db()
         .remote()
         .settlement()
         .write(&storage::RemoteSettlementWrite {
@@ -1724,8 +1766,8 @@ async fn an_advanced_consumed_sequence_is_reported_again() {
         })
         .unwrap();
     driver
-        .pushes()
-        .await_progress()
+        .pushes
+        .await_progress(&mut driver.session)
         .await
         .expect("an advanced consumed sequence should be reported");
 
@@ -1774,15 +1816,10 @@ async fn replay_lane_dispatches_ready_prefix_before_any_response() {
         .envelope()
         .write("second", 2, &replay_envelope_json("second", 2), 2)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(store),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(store, transport);
+    driver.session.connected = true;
 
-    let pushed = driver.pushes().doc_push().await.unwrap();
+    let pushed = driver.doc_push().await.unwrap();
 
     assert_eq!(pushed.tick.push_attempted, 2);
     assert_eq!(
@@ -1793,7 +1830,7 @@ async fn replay_lane_dispatches_ready_prefix_before_any_response() {
             ..RemotePending::default()
         })
     );
-    assert_eq!(driver.inflight_remote_push.len(), 2);
+    assert_eq!(driver.pushes.inflight.len(), 2);
     let request_ids = trace
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1817,28 +1854,15 @@ async fn a_queued_command_stops_the_push_phase_before_it_dispatches() {
         .envelope()
         .write("first", 1, &replay_envelope_json("first", 1), 1)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(store),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(store, transport);
+    driver.session.connected = true;
 
-    let yielded = driver
-        .pushes()
-        .after_remote_write_interruptible(&mut || true)
-        .await
-        .unwrap();
+    let yielded = driver.push_after_remote_write(&mut || true).await.unwrap();
 
     assert_eq!(yielded.push_attempted, 0);
-    assert!(driver.inflight_remote_push.is_empty());
+    assert!(driver.pushes.inflight.is_empty());
 
-    let resumed = driver
-        .pushes()
-        .after_remote_write_interruptible(&mut || false)
-        .await
-        .unwrap();
+    let resumed = driver.push_after_remote_write(&mut || false).await.unwrap();
 
     assert_eq!(resumed.push_attempted, 1);
 }
@@ -1875,13 +1899,8 @@ async fn foreground_replay_applies_a_changed_subscription_before_retrying_a_reba
         .envelope()
         .write("edit", 1, &replay_envelope_json("edit", 1), 1)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
     driver
         .scope_write(RemoteScope {
             subscriptions: vec![RemoteSubscription {
@@ -1892,13 +1911,13 @@ async fn foreground_replay_applies_a_changed_subscription_before_retrying_a_reba
             }],
         })
         .unwrap();
-    driver.subscriptions().ensure_live().await.unwrap();
+    driver.ensure_live().await.unwrap();
     driver
         .drive_remote_write(WriteAdmission::Next)
         .await
         .unwrap();
 
-    let initial = driver.pushes().doc_push().await.unwrap();
+    let initial = driver.doc_push().await.unwrap();
     assert_eq!(initial.tick.push_attempted, 1);
 
     let second = Value::try_from(serde_json::json!({
@@ -1980,31 +1999,23 @@ async fn foreground_replay_applies_a_changed_subscription_before_retrying_a_reba
         state.state_version = Some(end_version);
     }
 
-    driver
-        .session()
-        .receive_once_with_timeout(Duration::ZERO)
-        .await
-        .unwrap();
+    driver.receive_once(Duration::ZERO).await.unwrap();
     assert!(
-        driver.replay_lane.is_waiting_for_remote_write(),
+        driver.pushes.replay.is_waiting_for_remote_write(),
         "the rebase verdict settles on its response, before the covering transition"
     );
-    driver
-        .session()
-        .receive_once_with_timeout(Duration::ZERO)
-        .await
-        .unwrap();
-    assert!(driver.replay_lane.is_waiting_for_remote_write());
+    driver.receive_once(Duration::ZERO).await.unwrap();
+    assert!(driver.pushes.replay.is_waiting_for_remote_write());
     assert!(
-        driver.remote_write_pending.is_empty(),
+        driver.subscriptions.writes.pending.is_empty(),
         "the actor yield happens after ingress but before the changed result is queued"
     );
 
-    let pushed = driver.pushes().doc_push().await.unwrap();
+    let pushed = driver.doc_push().await.unwrap();
 
     assert_eq!(pushed.tick.push_attempted, 1);
-    assert!(!driver.replay_lane.is_waiting_for_remote_write());
-    assert_eq!(driver.inflight_remote_push.len(), 1);
+    assert!(!driver.pushes.replay.is_waiting_for_remote_write());
+    assert_eq!(driver.pushes.inflight.len(), 1);
     let page = store
         .doc()
         .page()
@@ -2045,18 +2056,13 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
         .envelope()
         .write("second", 2, &replay_envelope_json("second", 2), 2)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
+    let mut driver = test_driver(Arc::clone(&store), transport);
     let first = PushEnvelope::decode(&replay_envelope_json("first", 1)).unwrap();
     let second = PushEnvelope::decode(&replay_envelope_json("second", 2)).unwrap();
     let (first_send, first_result) = oneshot::channel();
     let (second_send, second_result) = oneshot::channel();
-    driver.inflight_remote_push.extend([
-        InflightRemotePush {
+    driver.pushes.inflight.extend([
+        InflightPush {
             request_id: 0,
             envelope: Box::new(first),
             direct: false,
@@ -2064,7 +2070,7 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
             sent_at: 0,
             consumed_seq: 0,
         },
-        InflightRemotePush {
+        InflightPush {
             request_id: 0,
             envelope: Box::new(second),
             direct: false,
@@ -2075,10 +2081,10 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
     ]);
 
     second_send.send(applied_push_result("second")).unwrap();
-    let tick = driver.pushes().settle().unwrap();
+    let tick = driver.settle().unwrap();
 
     assert!(!tick.has_observable_progress());
-    assert_eq!(driver.inflight_remote_push.len(), 2);
+    assert_eq!(driver.pushes.inflight.len(), 2);
     let queued = store.remote().envelope().list(2).unwrap();
     assert_eq!(queued.len(), 2);
     assert_eq!(
@@ -2087,12 +2093,12 @@ fn replay_lane_does_not_settle_a_later_response_before_the_durable_front() {
     );
     first_send.send(applied_push_result("first")).unwrap();
 
-    let settled = driver.pushes().settle().unwrap();
+    let settled = driver.settle().unwrap();
     assert_eq!(
         settled
             .settlements
             .iter()
-            .map(crate::tick::RemoteMutationSettlement::mutation_id)
+            .map(|settlement| settlement.mutation_id.as_str())
             .collect::<Vec<_>>(),
         ["first", "second"],
         "the front-only durable drain preserves settlement order",
@@ -2109,17 +2115,13 @@ fn terminal_settlement_is_emitted_only_after_its_durable_write_commits() {
         .write("applied", 1, &replay_envelope_json("applied", 1), 1)
         .unwrap();
     let envelope = PushEnvelope::decode(&replay_envelope_json("applied", 1)).unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        TraceTransport { trace },
-        SystemRemoteClock::default(),
-    );
+    let mut driver = test_driver(Arc::clone(&store), TraceTransport { trace });
 
     storage::testkit::fail_next_commit();
     assert!(matches!(
-        driver.pushes().complete(
-            &envelope,
+        driver.pushes.complete(
+            &driver.session,
+            envelope.clone(),
             &applied_push_result("applied"),
             RemoteTick::default(),
             0,
@@ -2134,9 +2136,10 @@ fn terminal_settlement_is_emitted_only_after_its_durable_write_commits() {
     );
 
     let (tick, outcome) = driver
-        .pushes()
+        .pushes
         .complete(
-            &envelope,
+            &driver.session,
+            envelope.clone(),
             &applied_push_result("applied"),
             RemoteTick::default(),
             0,
@@ -2146,11 +2149,11 @@ fn terminal_settlement_is_emitted_only_after_its_durable_write_commits() {
     assert_eq!(outcome, PushOutcome::Applied);
     assert_eq!(tick.settlements.len(), 1);
     let settlement = &tick.settlements[0];
-    assert_eq!(settlement.mutation_id(), "applied");
-    assert_eq!(settlement.function(), "documents:write");
-    assert_eq!(settlement.outcome().as_str(), "applied");
-    assert_eq!(settlement.outcome().code(), None);
-    assert!(settlement.retained_revisions().is_empty());
+    assert_eq!(settlement.mutation_id, "applied");
+    assert_eq!(settlement.function, "documents:write");
+    assert_eq!(settlement.outcome.as_str(), "applied");
+    assert_eq!(settlement.outcome.code(), None);
+    assert!(settlement.retained_revisions.is_empty());
 }
 
 #[test]
@@ -2163,17 +2166,13 @@ fn rejected_settlement_keeps_only_its_closed_code() {
         .write("rejected", 1, &replay_envelope_json("rejected", 1), 1)
         .unwrap();
     let envelope = PushEnvelope::decode(&replay_envelope_json("rejected", 1)).unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(store),
-        TraceTransport { trace },
-        SystemRemoteClock::default(),
-    );
+    let mut driver = test_driver(store, TraceTransport { trace });
 
     let (tick, outcome) = driver
-        .pushes()
+        .pushes
         .complete(
-            &envelope,
+            &driver.session,
+            envelope.clone(),
             &rejected_push_result("rejected", "EMBEDDED_DIVERGENCE"),
             RemoteTick::default(),
             0,
@@ -2183,11 +2182,11 @@ fn rejected_settlement_keeps_only_its_closed_code() {
     assert_eq!(outcome, PushOutcome::Rejected);
     assert_eq!(tick.settlements.len(), 1);
     let settlement = &tick.settlements[0];
-    assert_eq!(settlement.mutation_id(), "rejected");
-    assert_eq!(settlement.function(), "documents:write");
-    assert_eq!(settlement.outcome().as_str(), "rejected");
-    assert_eq!(settlement.outcome().code(), Some("EMBEDDED_DIVERGENCE"));
-    assert!(settlement.retained_revisions().is_empty());
+    assert_eq!(settlement.mutation_id, "rejected");
+    assert_eq!(settlement.function, "documents:write");
+    assert_eq!(settlement.outcome.as_str(), "rejected");
+    assert_eq!(settlement.outcome.code(), Some("EMBEDDED_DIVERGENCE"));
+    assert!(settlement.retained_revisions.is_empty());
 }
 
 #[tokio::test]
@@ -2207,19 +2206,14 @@ async fn changed_durable_prefix_drains_then_replays_without_deleting_local_work(
         .envelope()
         .write("second", 2, &replay_envelope_json("second", 2), 2)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
 
     // `second` models the window sent before a same-sequence insertion changed the
     // durable prefix to `first, second`.
     let second = PushEnvelope::decode(&replay_envelope_json("second", 2)).unwrap();
     let (second_send, second_result) = oneshot::channel();
-    driver.inflight_remote_push.push_back(InflightRemotePush {
+    driver.pushes.inflight.push_back(InflightPush {
         request_id: 0,
         envelope: Box::new(second),
         direct: false,
@@ -2228,23 +2222,24 @@ async fn changed_durable_prefix_drains_then_replays_without_deleting_local_work(
         consumed_seq: 0,
     });
 
-    let changed = driver.pushes().dispatch_ready().await.unwrap();
+    let changed = driver.dispatch().await.unwrap();
     assert_eq!(changed.push_attempted, 0);
-    assert!(driver.replay_lane.is_discarding());
+    assert!(driver.pushes.replay.is_discarding());
     assert_eq!(store.remote().envelope().list(10).unwrap().len(), 2);
 
     second_send.send(applied_push_result("second")).unwrap();
-    let discarded = driver.pushes().settle().unwrap();
+    let discarded = driver.settle().unwrap();
     assert!(!discarded.has_observable_progress());
-    assert!(!driver.replay_lane.is_discarding());
-    assert!(driver.inflight_remote_push.is_empty());
+    assert!(!driver.pushes.replay.is_discarding());
+    assert!(driver.pushes.inflight.is_empty());
     assert_eq!(store.remote().envelope().list(10).unwrap().len(), 2);
 
-    let replayed = driver.pushes().dispatch_ready().await.unwrap();
+    let replayed = driver.dispatch().await.unwrap();
     assert_eq!(replayed.push_attempted, 2);
-    assert_eq!(driver.inflight_remote_push.len(), 2);
+    assert_eq!(driver.pushes.inflight.len(), 2);
     let replay_ids = driver
-        .inflight_remote_push
+        .pushes
+        .inflight
         .iter()
         .map(|inflight| inflight.envelope.replay_id.as_str())
         .collect::<Vec<_>>();
@@ -2268,17 +2263,12 @@ async fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
         .envelope()
         .write("second", 2, &replay_envelope_json("second", 2), 2)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
 
     let second = PushEnvelope::decode(&replay_envelope_json("second", 2)).unwrap();
     let (second_send, second_result) = oneshot::channel::<FunctionResult>();
-    driver.inflight_remote_push.push_back(InflightRemotePush {
+    driver.pushes.inflight.push_back(InflightPush {
         request_id: 0,
         envelope: Box::new(second),
         direct: false,
@@ -2287,19 +2277,19 @@ async fn changed_durable_prefix_counts_a_closed_suffix_as_drained() {
         consumed_seq: 0,
     });
 
-    driver.pushes().dispatch_ready().await.unwrap();
-    assert!(driver.replay_lane.is_discarding());
+    driver.dispatch().await.unwrap();
+    assert!(driver.pushes.replay.is_discarding());
 
     drop(second_send);
-    let drained = driver.pushes().settle().unwrap();
+    let drained = driver.settle().unwrap();
     assert_eq!(drained, RemoteTick::default());
-    assert!(!driver.replay_lane.is_discarding());
-    assert!(driver.inflight_remote_push.is_empty());
+    assert!(!driver.pushes.replay.is_discarding());
+    assert!(driver.pushes.inflight.is_empty());
     assert_eq!(store.remote().envelope().list(10).unwrap().len(), 2);
 
-    let replayed = driver.pushes().dispatch_ready().await.unwrap();
+    let replayed = driver.dispatch().await.unwrap();
     assert_eq!(replayed.push_attempted, 2);
-    assert_eq!(driver.inflight_remote_push.len(), 2);
+    assert_eq!(driver.pushes.inflight.len(), 2);
 }
 
 #[tokio::test]
@@ -2309,14 +2299,9 @@ async fn pull_command_rescans_durable_pushes_after_an_idle_turn() {
         trace: Arc::clone(&trace),
     };
     let store = test_store("remote-pull-rescans-pushes.db");
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
-    driver.pushes().dispatch_ready().await.unwrap();
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
+    driver.dispatch().await.unwrap();
     assert!(store.remote().envelope().list(1).unwrap().is_empty());
 
     store
@@ -2334,7 +2319,7 @@ async fn pull_command_rescans_durable_pushes_after_an_idle_turn() {
     let tick = completed.await.unwrap().unwrap();
 
     assert_eq!(tick.push_attempted, 1);
-    assert_eq!(driver.inflight_remote_push.len(), 1);
+    assert_eq!(driver.pushes.inflight.len(), 1);
     assert_eq!(
         trace
             .lock()
@@ -2364,13 +2349,8 @@ async fn a_ready_pull_rescans_durable_pushes_without_a_foreground_push() {
             1,
         )
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
 
     let tick = driver
         .pull_ready_interruptible(true, || false)
@@ -2378,7 +2358,7 @@ async fn a_ready_pull_rescans_durable_pushes_without_a_foreground_push() {
         .unwrap();
 
     assert_eq!(tick.push_attempted, 1);
-    assert_eq!(driver.inflight_remote_push.len(), 1);
+    assert_eq!(driver.pushes.inflight.len(), 1);
     assert_eq!(
         trace
             .lock()
@@ -2395,20 +2375,15 @@ async fn a_ready_pull_rescans_durable_pushes_without_a_foreground_push() {
 fn queued_remote_write_coalesces_to_the_newest_subscription_result() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-write-coalesce.db")),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.remote_write_active = Some(ActiveRemoteWrite {
+    let mut driver = test_driver(test_store("remote-write-coalesce.db"), transport);
+    driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
         future: Box::pin(future::pending()),
         pull_changes: 0,
         result: Some(FunctionResult::Value(Value::String("active".to_owned()))),
         subscription: "watch".to_owned(),
     });
     for value in ["older", "newest"] {
-        driver.subscriptions().stage_write(PendingRemoteWrite {
+        driver.subscriptions.writes.stage(PendingRemoteWrite {
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::String(value.to_owned()))),
             subscription: "watch".to_owned(),
@@ -2417,12 +2392,14 @@ fn queued_remote_write_coalesces_to_the_newest_subscription_result() {
     }
 
     assert_eq!(
-        driver.remote_write_order,
+        driver.subscriptions.writes.order,
         VecDeque::from(["watch".to_owned()])
     );
     assert_eq!(
         driver
-            .remote_write_pending
+            .subscriptions
+            .writes
+            .pending
             .get("watch")
             .and_then(|pending| pending.result.as_ref()),
         Some(&FunctionResult::Value(Value::String("newest".to_owned())))
@@ -2433,14 +2410,9 @@ fn queued_remote_write_coalesces_to_the_newest_subscription_result() {
 fn changed_page_batch_is_staged_before_remote_write_starts() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-write-batch.db")),
-        transport,
-        SystemRemoteClock::default(),
-    );
+    let mut driver = test_driver(test_store("remote-write-batch.db"), transport);
     for subscription in ["first", "second"] {
-        driver.subscriptions().stage_write(PendingRemoteWrite {
+        driver.subscriptions.writes.stage(PendingRemoteWrite {
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::String(
                 subscription.to_owned(),
@@ -2450,23 +2422,25 @@ fn changed_page_batch_is_staged_before_remote_write_starts() {
         });
     }
 
-    assert!(driver.remote_write_active.is_none());
+    assert!(driver.subscriptions.writes.active.is_none());
     assert_eq!(
-        driver.remote_write_order,
+        driver.subscriptions.writes.order,
         VecDeque::from(["first".to_owned(), "second".to_owned()])
     );
 
     driver
-        .subscriptions()
-        .start_next_write(WriteAdmission::Next);
+        .subscriptions
+        .start_next_write(&driver.session, &driver.pushes, WriteAdmission::Next);
     assert_eq!(
         driver
-            .remote_write_active
+            .subscriptions
+            .writes
+            .active
             .as_ref()
             .map(|active| active.subscription.as_str()),
         Some("first")
     );
-    assert!(driver.remote_write_pending.contains_key("second"));
+    assert!(driver.subscriptions.writes.pending.contains_key("second"));
 }
 
 /// The driver only ever invalidates a `Ready` window, only ever discards under a wait through
@@ -2502,14 +2476,9 @@ fn a_lane_that_already_forbids_more_absorbs_a_weaker_request() {
 async fn rebase_barrier_clears_only_after_a_page_write_completes() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-rebase-write-barrier.db")),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.replay_lane = ReplayLane::RebaseWait;
-    driver.subscriptions().stage_write(PendingRemoteWrite {
+    let mut driver = test_driver(test_store("remote-rebase-write-barrier.db"), transport);
+    driver.pushes.replay = ReplayLane::RebaseWait;
+    driver.subscriptions.writes.stage(PendingRemoteWrite {
         pull_changes: 0,
         result: Some(FunctionResult::Value(Value::Null)),
         subscription: "watch".to_owned(),
@@ -2517,11 +2486,11 @@ async fn rebase_barrier_clears_only_after_a_page_write_completes() {
     });
 
     driver
-        .subscriptions()
-        .start_next_write(WriteAdmission::Next);
-    assert!(driver.remote_write_active.is_some());
+        .subscriptions
+        .start_next_write(&driver.session, &driver.pushes, WriteAdmission::Next);
+    assert!(driver.subscriptions.writes.active.is_some());
     assert!(
-        driver.replay_lane.is_waiting_for_remote_write(),
+        driver.pushes.replay.is_waiting_for_remote_write(),
         "starting storage work is not proof that the authoritative page committed"
     );
 
@@ -2529,9 +2498,9 @@ async fn rebase_barrier_clears_only_after_a_page_write_completes() {
         .drive_remote_write(WriteAdmission::Next)
         .await
         .unwrap();
-    assert!(driver.remote_write_active.is_none());
+    assert!(driver.subscriptions.writes.active.is_none());
     assert!(
-        !driver.replay_lane.is_waiting_for_remote_write(),
+        !driver.pushes.replay.is_waiting_for_remote_write(),
         "a successfully committed page write releases the retained replay"
     );
 }
@@ -2548,17 +2517,12 @@ async fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lan
         .envelope()
         .write("edit", 1, &replay_envelope_json("edit", 1), 1)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
 
     let staged = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
     let (edit_send, edit_result) = oneshot::channel();
-    driver.inflight_remote_push.push_back(InflightRemotePush {
+    driver.pushes.inflight.push_back(InflightPush {
         request_id: 0,
         envelope: Box::new(staged),
         direct: false,
@@ -2567,22 +2531,30 @@ async fn a_rebase_wait_with_no_ingress_releases_instead_of_blocking_the_push_lan
         consumed_seq: 0,
     });
     edit_send.send(rebase_push_result("edit")).unwrap();
-    assert_eq!(driver.pushes().settle().unwrap().push_rebases, 1);
-    assert!(driver.replay_lane.is_waiting_for_remote_write());
+    assert_eq!(
+        driver
+            .pushes
+            .settle(&mut driver.session)
+            .unwrap()
+            .push_rebases,
+        1
+    );
+    assert!(driver.pushes.replay.is_waiting_for_remote_write());
     assert!(
-        driver.remote_write_pending.is_empty() && driver.remote_write_active.is_none(),
+        driver.subscriptions.writes.pending.is_empty()
+            && driver.subscriptions.writes.active.is_none(),
         "hosted state stopped moving, so no page write is or can be queued"
     );
 
-    let pushed = driver.pushes().doc_push().await.unwrap();
+    let pushed = driver.doc_push().await.unwrap();
 
     assert!(
-        !driver.replay_lane.is_waiting_for_remote_write(),
+        !driver.pushes.replay.is_waiting_for_remote_write(),
         "an unsatisfiable rebase wait releases instead of pinning the push lane"
     );
     assert_eq!(pushed.tick.push_attempted, 1);
     assert_eq!(sent_mutation_frames(&trace), 1);
-    assert_eq!(driver.inflight_remote_push.len(), 1);
+    assert_eq!(driver.pushes.inflight.len(), 1);
 }
 
 #[tokio::test]
@@ -2600,17 +2572,12 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
         .envelope()
         .write("edit", 1, &replay_envelope_json("edit", 1), 1)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
 
     let staged = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
     let (edit_send, edit_result) = oneshot::channel();
-    driver.inflight_remote_push.push_back(InflightRemotePush {
+    driver.pushes.inflight.push_back(InflightPush {
         request_id: 0,
         envelope: Box::new(staged),
         direct: false,
@@ -2619,10 +2586,18 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
         consumed_seq: 0,
     });
     edit_send.send(rebase_push_result("edit")).unwrap();
-    assert_eq!(driver.pushes().settle().unwrap().push_rebases, 1);
-    assert!(driver.replay_lane.is_waiting_for_remote_write());
+    assert_eq!(
+        driver
+            .pushes
+            .settle(&mut driver.session)
+            .unwrap()
+            .push_rebases,
+        1
+    );
+    assert!(driver.pushes.replay.is_waiting_for_remote_write());
     assert!(
-        driver.remote_write_pending.is_empty() && driver.remote_write_active.is_none(),
+        driver.subscriptions.writes.pending.is_empty()
+            && driver.subscriptions.writes.active.is_none(),
         "hosted state stopped moving, so no page write is or can be queued"
     );
 
@@ -2632,7 +2607,7 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
         .unwrap();
 
     assert!(
-        !driver.replay_lane.is_waiting_for_remote_write(),
+        !driver.pushes.replay.is_waiting_for_remote_write(),
         "the browser pull path releases an unsatisfiable rebase wait"
     );
     assert_eq!(
@@ -2640,14 +2615,14 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
         1,
         "the retained envelope is re-dispatched in the same turn instead of staying pinned"
     );
-    assert_eq!(driver.inflight_remote_push.len(), 1);
+    assert_eq!(driver.pushes.inflight.len(), 1);
 
     // The re-dispatched envelope earns the same verdict a second time, which retires it. Drive
     // that verdict by hand: the base client's receiver is not reachable from the test transport.
-    driver.inflight_remote_push.clear();
+    driver.pushes.inflight.clear();
     let staged = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
     let (send, result) = oneshot::channel();
-    driver.inflight_remote_push.push_back(InflightRemotePush {
+    driver.pushes.inflight.push_back(InflightPush {
         request_id: 0,
         envelope: Box::new(staged),
         direct: false,
@@ -2656,11 +2631,11 @@ async fn the_browser_pull_path_releases_a_rebase_wait_instead_of_pinning_the_pus
         consumed_seq: 0,
     });
     send.send(rebase_push_result("edit")).unwrap();
-    let tick = driver.pushes().settle().unwrap();
+    let tick = driver.settle().unwrap();
     assert_eq!(tick.push_rebases, 1);
     assert_eq!(tick.push_failed, 1);
     assert_eq!(tick.settlements.len(), 1);
-    assert_eq!(tick.settlements[0].outcome().as_str(), "rejected");
+    assert_eq!(tick.settlements[0].outcome.as_str(), "rejected");
     assert!(
         store.remote().envelope().list(10).unwrap().is_empty(),
         "the unrepairable envelope settles out of the durable queue"
@@ -2677,18 +2652,13 @@ async fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_agai
         .envelope()
         .write("edit", 1, &replay_envelope_json("edit", 1), 1)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
 
     for attempt in 0..2 {
         let staged = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
         let (send, result) = oneshot::channel();
-        driver.inflight_remote_push.push_back(InflightRemotePush {
+        driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
             envelope: Box::new(staged),
             direct: false,
@@ -2697,30 +2667,31 @@ async fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_agai
             consumed_seq: 0,
         });
         send.send(rebase_push_result("edit")).unwrap();
-        let tick = driver.pushes().settle().unwrap();
+        let tick = driver.settle().unwrap();
         assert_eq!(tick.push_rebases, 1);
         if attempt == 0 {
             assert!(
                 tick.settlements.is_empty(),
                 "the first rebase is not terminal"
             );
-            assert!(driver.replay_lane.is_waiting_for_remote_write());
-            driver.pushes().release_unsatisfiable_rebase_wait();
+            assert!(driver.pushes.replay.is_waiting_for_remote_write());
+            driver.release_unsatisfiable_rebase_wait();
         } else {
             assert_eq!(tick.push_failed, 1);
             assert_eq!(tick.settlements.len(), 1);
-            assert_eq!(tick.settlements[0].mutation_id(), "edit");
-            assert_eq!(tick.settlements[0].outcome().as_str(), "rejected");
+            assert_eq!(tick.settlements[0].mutation_id, "edit");
+            assert_eq!(tick.settlements[0].outcome.as_str(), "rejected");
             // This rejection shares `EMBEDDED_REJECTED` with a thrown hosted failure, so the
             // cause is the only thing that tells the two apart on the device.
             let cause = tick.settlements[0]
-                .cause()
+                .cause
+                .as_ref()
                 .expect("a rebase retirement states why it stopped retrying");
-            assert_eq!(cause.code(), None);
-            assert!(cause.message().contains("rebased twice"));
-            assert_eq!(tick.push_error.as_deref(), Some(cause.message()));
+            assert_eq!(cause.code.as_deref(), None);
+            assert!(cause.message.as_str().contains("rebased twice"));
+            assert_eq!(tick.push_error.as_deref(), Some(cause.message.as_str()));
             assert!(
-                !driver.replay_lane.is_waiting_for_remote_write(),
+                !driver.pushes.replay.is_waiting_for_remote_write(),
                 "a repeat rebase never arms the wait again"
             );
         }
@@ -2736,15 +2707,10 @@ async fn a_second_rebase_of_the_same_envelope_retires_it_instead_of_waiting_agai
 fn retained_replay_pauses_the_remote_write_lane() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-write-replay.db")),
-        transport,
-        SystemRemoteClock::default(),
-    );
+    let mut driver = test_driver(test_store("remote-write-replay.db"), transport);
     let (_result_sender, result) = oneshot::channel();
     let envelope = PushEnvelope::decode(&replay_envelope_json("inflight", 1)).unwrap();
-    driver.inflight_remote_push.push_back(InflightRemotePush {
+    driver.pushes.inflight.push_back(InflightPush {
         request_id: 0,
         envelope: Box::new(envelope),
         direct: false,
@@ -2752,67 +2718,53 @@ fn retained_replay_pauses_the_remote_write_lane() {
         sent_at: 0,
         consumed_seq: 0,
     });
-    driver.subscriptions().stage_write(PendingRemoteWrite {
+    driver.subscriptions.writes.stage(PendingRemoteWrite {
         pull_changes: 0,
         result: Some(FunctionResult::Value(Value::Null)),
         subscription: "watch".to_owned(),
         write: empty_remote_write("watch"),
     });
     driver
-        .subscriptions()
-        .start_next_write(WriteAdmission::Next);
+        .subscriptions
+        .start_next_write(&driver.session, &driver.pushes, WriteAdmission::Next);
 
-    assert!(driver.remote_write_active.is_none());
-    assert!(driver.remote_write_pending.contains_key("watch"));
+    assert!(driver.subscriptions.writes.active.is_none());
+    assert!(driver.subscriptions.writes.pending.contains_key("watch"));
 }
 
 #[tokio::test]
 async fn foreground_replay_finishes_only_the_active_remote_write() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-write-priority.db")),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.remote_write_active = Some(ActiveRemoteWrite {
+    let mut driver = test_driver(test_store("remote-write-priority.db"), transport);
+    driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
         future: Box::pin(future::ready(Ok(empty_pull_result()))),
         pull_changes: 0,
         result: Some(FunctionResult::Value(Value::Null)),
         subscription: "active".to_owned(),
     });
-    driver.subscriptions().stage_write(PendingRemoteWrite {
+    driver.subscriptions.writes.stage(PendingRemoteWrite {
         pull_changes: 0,
         result: Some(FunctionResult::Value(Value::Null)),
         subscription: "queued".to_owned(),
         write: empty_remote_write("queued"),
     });
 
-    driver
-        .subscriptions()
-        .finish_active_write_before_replay()
-        .await
-        .unwrap();
+    driver.finish_active_write_before_replay().await.unwrap();
 
-    assert!(driver.remote_write_active.is_none());
-    assert!(driver.remote_write_pending.contains_key("queued"));
+    assert!(driver.subscriptions.writes.active.is_none());
+    assert!(driver.subscriptions.writes.pending.contains_key("queued"));
 }
 
 #[tokio::test]
 async fn native_actor_accepts_scope_and_close_while_a_remote_write_is_active() {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-write-command.db")),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(test_store("remote-write-command.db"), transport);
+    driver.session.connected = true;
     let remote_write_release = Arc::new(Notify::new());
     let release = Arc::clone(&remote_write_release);
-    driver.remote_write_active = Some(ActiveRemoteWrite {
+    driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
         future: Box::pin(async move {
             release.notified().await;
             Ok(empty_pull_result())
@@ -2861,13 +2813,8 @@ async fn failed_reconnect_keeps_the_actor_alive_until_transport_recovers() {
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-reconnect-retry.db")),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(test_store("remote-reconnect-retry.db"), transport);
+    driver.session.connected = true;
 
     let observed = Arc::new(Mutex::new(Vec::new()));
     let observed_ticks = Arc::clone(&observed);
@@ -2925,13 +2872,14 @@ async fn native_actor_waits_for_socket_without_a_pull_command() {
         waited: Arc::clone(&waited),
     };
     let config = RemoteConfig::new("https://example.convex.cloud".parse().unwrap());
-    let mut driver = RemoteDriver::open_with_store(
+    let mut driver = RemoteDriver::open(
         config,
         NativeStore::new(store),
         transport,
-        SystemRemoteClock::default(),
+        SystemClock::default(),
+        crate::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
     );
-    driver.connected = true;
+    driver.session.connected = true;
 
     let (commands, receiver) = mpsc::channel(1);
     let task = tokio::spawn(driver.run_with_observer(receiver, |_| {}));
@@ -2980,17 +2928,12 @@ async fn a_settlement_during_an_active_remote_write_releases_the_next_push() {
         .envelope()
         .write("first", 1, &replay_envelope_json("first", 1), 1)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
 
     // Only the first envelope is hosted; the second is committed while a page write is still
     // running when the first settles.
-    let dispatched = driver.pushes().dispatch_ready().await.unwrap();
+    let dispatched = driver.dispatch().await.unwrap();
     assert_eq!(dispatched.push_attempted, 1);
     store
         .remote()
@@ -3000,7 +2943,7 @@ async fn a_settlement_during_an_active_remote_write_releases_the_next_push() {
 
     let remote_write_release = Arc::new(Notify::new());
     let release = Arc::clone(&remote_write_release);
-    driver.remote_write_active = Some(ActiveRemoteWrite {
+    driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
         future: Box::pin(async move {
             release.notified().await;
             Ok(empty_pull_result())
@@ -3030,7 +2973,7 @@ async fn a_settlement_during_an_active_remote_write_releases_the_next_push() {
 
     remote_write_release.notify_one();
     let (driver, tick) = drive_task.await.unwrap();
-    assert!(driver.remote_write_active.is_none());
+    assert!(driver.subscriptions.writes.active.is_none());
     assert_eq!(tick.push_accepted, 2);
     assert_eq!(tick.pull_snapshots, 1);
 }
@@ -3051,18 +2994,13 @@ async fn deferred_foreground_doc_push_runs_before_the_next_queued_remote_write()
         .envelope()
         .write("foreground", 1, &replay_envelope_json("foreground", 1), 1)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(store),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
-    let actor_trace = Arc::clone(&driver.actor_trace);
+    let mut driver = test_driver(store, transport);
+    driver.session.connected = true;
+    let actor_trace = Arc::clone(&driver.session.actor_trace);
 
     let remote_write_release = Arc::new(Notify::new());
     let release = Arc::clone(&remote_write_release);
-    driver.remote_write_active = Some(ActiveRemoteWrite {
+    driver.subscriptions.writes.active = Some(ActiveRemoteWrite {
         future: Box::pin(async move {
             release.notified().await;
             Ok(empty_pull_result())
@@ -3071,7 +3009,7 @@ async fn deferred_foreground_doc_push_runs_before_the_next_queued_remote_write()
         result: Some(FunctionResult::Value(Value::Null)),
         subscription: "active".to_owned(),
     });
-    driver.subscriptions().stage_write(PendingRemoteWrite {
+    driver.subscriptions.writes.stage(PendingRemoteWrite {
         pull_changes: 0,
         result: Some(FunctionResult::Value(Value::Null)),
         subscription: "queued".to_owned(),
@@ -3131,16 +3069,11 @@ async fn the_actor_re_enters_owed_pull_work_without_socket_ingress() {
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-self-drive.db")),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
-    let actor_trace = Arc::clone(&driver.actor_trace);
+    let mut driver = test_driver(test_store("remote-self-drive.db"), transport);
+    driver.session.connected = true;
+    let actor_trace = Arc::clone(&driver.session.actor_trace);
     for subscription in ["first", "second"] {
-        driver.subscriptions().stage_write(PendingRemoteWrite {
+        driver.subscriptions.writes.stage(PendingRemoteWrite {
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
             subscription: subscription.to_owned(),
@@ -3195,14 +3128,9 @@ async fn every_issued_transport_wait_is_consumed_by_the_turn_that_issued_it() {
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-cancel-safety.db")),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
-    let actor_trace = Arc::clone(&driver.actor_trace);
+    let mut driver = test_driver(test_store("remote-cancel-safety.db"), transport);
+    driver.session.connected = true;
+    let actor_trace = Arc::clone(&driver.session.actor_trace);
 
     let (commands, receiver) = mpsc::channel(FRAMES + 1);
     let mut acknowledgements = Vec::new();
@@ -3263,30 +3191,32 @@ async fn every_host_frame_survives_the_turns_that_abandon_their_wait() {
             "the ingress channel refused a frame it had budget for"
         );
     }
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store("remote-ingress-cancel-safety.db")),
+    let mut driver = test_driver(
+        test_store("remote-ingress-cancel-safety.db"),
         IngressTransport { signals },
-        SystemRemoteClock::default(),
     );
-    driver.connected = true;
-    let actor_trace = Arc::clone(&driver.actor_trace);
+    driver.session.connected = true;
+    let actor_trace = Arc::clone(&driver.session.actor_trace);
 
     for index in 0..FRAMES {
         let subscription = format!("owed-{index}");
-        driver.subscriptions().stage_write(PendingRemoteWrite {
+        driver.subscriptions.writes.stage(PendingRemoteWrite {
             pull_changes: 0,
             result: Some(FunctionResult::Value(Value::Null)),
             subscription: subscription.clone(),
             write: empty_remote_write(&subscription),
         });
-        driver
-            .subscriptions()
-            .start_next_write(WriteAdmission::Next);
+        driver.subscriptions.start_next_write(
+            &driver.session,
+            &driver.pushes,
+            WriteAdmission::Next,
+        );
         // The browser store answers a write inline on the worker thread, so by the time the
         // turn that races ingress begins, the write it is racing is already complete.
         driver
-            .remote_write_active
+            .subscriptions
+            .writes
+            .active
             .as_mut()
             .expect("the staged write is active")
             .future = Box::pin(future::ready(Ok(empty_pull_result())));
@@ -3349,19 +3279,14 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
         .envelope()
         .write("suffix", 2, &replay_envelope_json("suffix", 2), 2)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
+    let mut driver = test_driver(Arc::clone(&store), transport);
 
     let edit = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
     let suffix = PushEnvelope::decode(&replay_envelope_json("suffix", 2)).unwrap();
     let (edit_send, edit_result) = oneshot::channel();
     let (suffix_send, suffix_result) = oneshot::channel();
-    driver.inflight_remote_push.extend([
-        InflightRemotePush {
+    driver.pushes.inflight.extend([
+        InflightPush {
             request_id: 0,
             envelope: Box::new(edit),
             direct: false,
@@ -3369,7 +3294,7 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
             sent_at: 0,
             consumed_seq: 0,
         },
-        InflightRemotePush {
+        InflightPush {
             request_id: 0,
             envelope: Box::new(suffix),
             direct: false,
@@ -3380,22 +3305,22 @@ fn merge_rebase_retains_the_durable_envelope_without_early_acceptance() {
     ]);
 
     edit_send.send(rebase_push_result("edit")).unwrap();
-    let tick = driver.pushes().settle().unwrap();
+    let tick = driver.settle().unwrap();
 
     assert_eq!(tick.push_rebases, 1);
     assert_eq!(tick.push_accepted, 0);
     assert_eq!(tick.pushed, 0);
     assert!(tick.settlements.is_empty(), "rebase is not terminal");
 
-    assert_eq!(driver.inflight_remote_push.len(), 1);
-    assert!(driver.replay_lane.is_discarding());
-    assert!(driver.replay_lane.is_waiting_for_remote_write());
+    assert_eq!(driver.pushes.inflight.len(), 1);
+    assert!(driver.pushes.replay.is_discarding());
+    assert!(driver.pushes.replay.is_waiting_for_remote_write());
 
     suffix_send.send(rebase_push_result("suffix")).unwrap();
-    let drained = driver.pushes().settle().unwrap();
+    let drained = driver.settle().unwrap();
     assert_eq!(drained, RemoteTick::default());
-    assert!(driver.inflight_remote_push.is_empty());
-    assert!(!driver.replay_lane.is_discarding());
+    assert!(driver.pushes.inflight.is_empty());
+    assert!(!driver.pushes.replay.is_discarding());
 
     let durable = store.remote().envelope().list(10).unwrap();
     assert_eq!(durable.len(), 2);
@@ -3421,13 +3346,8 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
         .envelope()
         .write("suffix", 2, &replay_envelope_json("suffix", 2), 2)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
 
     let first = PushEnvelope::decode(&replay_envelope_json("first", 1)).unwrap();
     // This suffix models the already-sent merge request whose speculative base depended on
@@ -3436,8 +3356,8 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
     let suffix = PushEnvelope::decode(&merge_envelope_json("suffix", 2, 1)).unwrap();
     let (first_send, first_result) = oneshot::channel();
     let (suffix_send, suffix_result) = oneshot::channel();
-    driver.inflight_remote_push.extend([
-        InflightRemotePush {
+    driver.pushes.inflight.extend([
+        InflightPush {
             request_id: 0,
             envelope: Box::new(first),
             direct: false,
@@ -3445,7 +3365,7 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
             sent_at: 0,
             consumed_seq: 0,
         },
-        InflightRemotePush {
+        InflightPush {
             request_id: 0,
             envelope: Box::new(suffix),
             direct: false,
@@ -3456,32 +3376,32 @@ async fn conflict_drains_the_invalidated_inflight_window_before_dispatching_agai
     ]);
 
     first_send.send(conflict_push_result("first")).unwrap();
-    let conflict = driver.pushes().settle().unwrap();
+    let conflict = driver.settle().unwrap();
 
     assert_eq!(conflict.push_conflicts, 1);
     assert_eq!(conflict.settlements.len(), 1);
     let settlement = &conflict.settlements[0];
-    assert_eq!(settlement.mutation_id(), "first");
-    assert_eq!(settlement.function(), "documents:write");
-    assert_eq!(settlement.outcome().as_str(), "conflict");
-    assert_eq!(settlement.outcome().code(), Some("EMBEDDED_CONFLICT"));
-    assert!(settlement.retained_revisions().is_empty());
-    assert!(driver.replay_lane.is_invalidated());
-    assert_eq!(driver.inflight_remote_push.len(), 1);
+    assert_eq!(settlement.mutation_id, "first");
+    assert_eq!(settlement.function, "documents:write");
+    assert_eq!(settlement.outcome.as_str(), "conflict");
+    assert_eq!(settlement.outcome.code(), Some("EMBEDDED_CONFLICT"));
+    assert!(settlement.retained_revisions.is_empty());
+    assert!(driver.pushes.replay.is_invalidated());
+    assert_eq!(driver.pushes.inflight.len(), 1);
     assert_eq!(store.remote().envelope().list(10).unwrap().len(), 1);
 
-    let dispatched = driver.pushes().dispatch_ready().await.unwrap();
+    let dispatched = driver.dispatch().await.unwrap();
     assert_eq!(dispatched.push_attempted, 0);
-    assert_eq!(driver.inflight_remote_push.len(), 1);
+    assert_eq!(driver.pushes.inflight.len(), 1);
     assert_eq!(sent_mutation_frames(&trace), 0);
 
     suffix_send.send(rebase_push_result("suffix")).unwrap();
-    let rebase = driver.pushes().settle().unwrap();
+    let rebase = driver.settle().unwrap();
     assert_eq!(rebase.push_rebases, 1);
     assert!(rebase.settlements.is_empty(), "rebase is not terminal");
-    assert!(driver.replay_lane.is_waiting_for_remote_write());
-    assert!(!driver.replay_lane.is_invalidated());
-    assert!(driver.inflight_remote_push.is_empty());
+    assert!(driver.pushes.replay.is_waiting_for_remote_write());
+    assert!(!driver.pushes.replay.is_invalidated());
+    assert!(driver.pushes.inflight.is_empty());
     assert_eq!(store.remote().envelope().list(10).unwrap().len(), 1);
 }
 
@@ -3506,16 +3426,11 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
     let front = PushEnvelope::decode(&front_json).unwrap();
     let logical_fingerprint = front.logical_fingerprint.clone();
     let suffix = PushEnvelope::decode(&replay_envelope_json("suffix", 2)).unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
+    let mut driver = test_driver(Arc::clone(&store), transport);
     let (front_send, front_result) = oneshot::channel();
     let (suffix_send, suffix_result) = oneshot::channel();
-    driver.inflight_remote_push.extend([
-        InflightRemotePush {
+    driver.pushes.inflight.extend([
+        InflightPush {
             request_id: 0,
             envelope: Box::new(front),
             direct: false,
@@ -3523,7 +3438,7 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
             sent_at: 0,
             consumed_seq: 0,
         },
-        InflightRemotePush {
+        InflightPush {
             request_id: 0,
             envelope: Box::new(suffix),
             direct: false,
@@ -3534,11 +3449,11 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
     ]);
 
     front_send.send(mutation_reuse_result("rejected")).unwrap();
-    let rotated = driver.pushes().settle().unwrap();
+    let rotated = driver.settle().unwrap();
     assert_eq!(rotated, RemoteTick::default());
-    assert!(!driver.replay_lane.is_waiting_for_remote_write());
-    assert!(driver.replay_lane.is_discarding());
-    assert_eq!(driver.inflight_remote_push.len(), 1);
+    assert!(!driver.pushes.replay.is_waiting_for_remote_write());
+    assert!(driver.pushes.replay.is_discarding());
+    assert_eq!(driver.pushes.inflight.len(), 1);
 
     let durable = store.remote().envelope().list(10).unwrap();
     assert_eq!(durable.len(), 2);
@@ -3549,18 +3464,18 @@ async fn rejected_replay_reuse_rotates_only_the_attempt_and_redispatches_after_t
     assert_eq!(rotated_front.logical_fingerprint, logical_fingerprint);
 
     suffix_send.send(rebase_push_result("suffix")).unwrap();
-    driver.pushes().settle().unwrap();
-    assert!(driver.inflight_remote_push.is_empty());
-    assert!(!driver.replay_lane.is_discarding());
+    driver.settle().unwrap();
+    assert!(driver.pushes.inflight.is_empty());
+    assert!(!driver.pushes.replay.is_discarding());
     assert_eq!(store.remote().envelope().list(10).unwrap().len(), 2);
 
-    driver.connected = true;
-    let dispatched = driver.pushes().dispatch_ready().await.unwrap();
+    driver.session.connected = true;
+    let dispatched = driver.dispatch().await.unwrap();
     assert_eq!(dispatched.push_attempted, 2);
-    assert_eq!(driver.inflight_remote_push.len(), 2);
+    assert_eq!(driver.pushes.inflight.len(), 2);
     assert_eq!(sent_mutation_frames(&trace), 2);
 
-    let envelope = &driver.inflight_remote_push[0].envelope;
+    let envelope = &driver.pushes.inflight[0].envelope;
     assert_eq!(envelope.mutation_id, "edit");
     assert_eq!(envelope.replay_id, rotated_front.replay_id);
 }
@@ -3577,14 +3492,9 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
         .write("edit", 1, &envelope_json, 1)
         .unwrap();
     let envelope = PushEnvelope::decode(&envelope_json).unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
+    let mut driver = test_driver(Arc::clone(&store), transport);
     let (send, result) = oneshot::channel();
-    driver.inflight_remote_push.push_back(InflightRemotePush {
+    driver.pushes.inflight.push_back(InflightPush {
         request_id: 0,
         envelope: Box::new(envelope),
         direct: false,
@@ -3595,7 +3505,7 @@ fn applied_replay_reuse_fails_closed_without_rotating_the_attempt() {
 
     send.send(mutation_reuse_result("applied")).unwrap();
     assert!(matches!(
-        driver.pushes().settle(),
+        driver.settle(),
         Err(RemoteError::Protocol(message)) if message.contains("Mutation ID was reused")
     ));
     let durable = store.remote().envelope().list(1).unwrap();
@@ -3882,15 +3792,10 @@ async fn a_dispatched_push_carries_the_queued_merge_read_witness_to_the_hosted_w
         )
         .unwrap();
 
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
-    driver.pushes().dispatch_ready().await.unwrap();
-    let prepared = &driver.inflight_remote_push[0].envelope;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
+    driver.dispatch().await.unwrap();
+    let prepared = &driver.pushes.inflight[0].envelope;
     let storage::BaseVersion::Point { id, merge, .. } = &prepared.read_set[0] else {
         panic!("the queued witness is a point read");
     };
@@ -3999,15 +3904,10 @@ async fn a_dispatched_push_re_witnesses_merge_fields_from_the_local_manifest() {
         })
         .unwrap();
 
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
-    driver.pushes().dispatch_ready().await.unwrap();
-    let prepared = &driver.inflight_remote_push[0].envelope;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
+    driver.dispatch().await.unwrap();
+    let prepared = &driver.pushes.inflight[0].envelope;
     let storage::BaseVersion::Point { merge, .. } = &prepared.read_set[0] else {
         panic!("the queued witness is a point read");
     };
@@ -4137,18 +4037,13 @@ async fn an_envelope_from_an_earlier_release_is_sent_under_the_current_runtime()
             .envelope()
             .write("queued", 1, &queued.to_string(), 1)
             .unwrap();
-        let mut driver = RemoteDriver::open_with_store(
-            RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-            NativeStore::new(Arc::clone(&store)),
-            transport,
-            SystemRemoteClock::default(),
-        );
-        driver.connected = true;
+        let mut driver = test_driver(Arc::clone(&store), transport);
+        driver.session.connected = true;
 
-        driver.pushes().dispatch_ready().await.unwrap();
+        driver.dispatch().await.unwrap();
 
         assert_eq!(sent_mutation_frames(&trace), 1);
-        assert!(!driver.inflight_remote_push.is_empty());
+        assert!(!driver.pushes.inflight.is_empty());
     }
 }
 
@@ -4167,15 +4062,14 @@ async fn an_envelope_with_an_unknown_contract_is_preserved_and_not_sent() {
         .envelope()
         .write("queued", 1, &queued.to_string(), 1)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
 
-    let error = driver.pushes().dispatch_ready().await.unwrap_err();
+    let error = driver
+        .pushes
+        .dispatch(&mut driver.session)
+        .await
+        .unwrap_err();
 
     assert!(matches!(
         error,
@@ -4270,16 +4164,11 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
         .write("edit", 1, &envelope.to_string(), 1)
         .unwrap();
 
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
+    let mut driver = test_driver(Arc::clone(&store), transport);
 
     let staged = PushEnvelope::decode(&store.remote().envelope().list(1).unwrap()[0]).unwrap();
     let (edit_send, edit_result) = oneshot::channel();
-    driver.inflight_remote_push.push_back(InflightRemotePush {
+    driver.pushes.inflight.push_back(InflightPush {
         request_id: 0,
         envelope: Box::new(staged),
         direct: false,
@@ -4288,13 +4177,13 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
         consumed_seq: 0,
     });
     edit_send.send(rebase_push_result("edit")).unwrap();
-    let rebase = driver.pushes().settle().unwrap();
+    let rebase = driver.settle().unwrap();
     assert_eq!(rebase.push_rebases, 1);
-    assert!(driver.inflight_remote_push.is_empty());
-    assert!(driver.replay_lane.is_waiting_for_remote_write());
+    assert!(driver.pushes.inflight.is_empty());
+    assert!(driver.pushes.replay.is_waiting_for_remote_write());
     assert_eq!(store.remote().envelope().list(10).unwrap().len(), 1);
 
-    driver.subscriptions().stage_write(PendingRemoteWrite {
+    driver.subscriptions.writes.stage(PendingRemoteWrite {
         pull_changes: 0,
         result: Some(FunctionResult::Value(Value::Null)),
         subscription: "documents:read:{}".to_owned(),
@@ -4304,9 +4193,9 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
         )),
     });
     driver
-        .subscriptions()
-        .start_next_write(WriteAdmission::Next);
-    assert!(driver.replay_lane.is_waiting_for_remote_write());
+        .subscriptions
+        .start_next_write(&driver.session, &driver.pushes, WriteAdmission::Next);
+    assert!(driver.pushes.replay.is_waiting_for_remote_write());
     driver
         .drive_remote_write(WriteAdmission::Next)
         .await
@@ -4321,13 +4210,13 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
         Some("cursor-1".to_owned()),
         "the authoritative pull advances the accepted append cursor"
     );
-    assert!(!driver.replay_lane.is_waiting_for_remote_write());
-    driver.connected = true;
+    assert!(!driver.pushes.replay.is_waiting_for_remote_write());
+    driver.session.connected = true;
 
-    driver.pushes().dispatch_ready().await.unwrap();
+    driver.dispatch().await.unwrap();
 
-    assert_eq!(driver.inflight_remote_push.len(), 1);
-    let prepared = &driver.inflight_remote_push[0].envelope;
+    assert_eq!(driver.pushes.inflight.len(), 1);
+    let prepared = &driver.pushes.inflight[0].envelope;
     assert_eq!(prepared.mutation_id, "edit");
     assert_eq!(prepared.commit_seq, 1);
     assert_eq!(prepared.merge.len(), 1);
@@ -4365,19 +4254,11 @@ async fn merge_rebase_retry_redispatches_the_same_mutation_and_settles_without_a
             ),
         ));
 
-    driver
-        .session()
-        .receive_once_with_timeout(Duration::ZERO)
-        .await
-        .unwrap();
-    driver
-        .session()
-        .receive_once_with_timeout(Duration::ZERO)
-        .await
-        .unwrap();
+    driver.receive_once(Duration::ZERO).await.unwrap();
+    driver.receive_once(Duration::ZERO).await.unwrap();
 
     assert!(
-        driver.inflight_remote_push.is_empty(),
+        driver.pushes.inflight.is_empty(),
         "the applied settlement drains the retained envelope from the inflight window"
     );
     assert!(
@@ -4495,15 +4376,10 @@ async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_he
         ))
         .unwrap();
 
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
-    driver.pushes().dispatch_ready().await.unwrap();
-    let prepared = &driver.inflight_remote_push[0].envelope;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
+    driver.dispatch().await.unwrap();
+    let prepared = &driver.pushes.inflight[0].envelope;
     let row_id = prepared.merge[0].row_id.clone();
     let effect_id = prepared.merge[0].effect_id.clone();
     let request_id = trace
@@ -4531,16 +4407,8 @@ async fn applied_merge_replay_drains_after_pull_already_observed_the_accepted_he
             ),
         ));
 
-    driver
-        .session()
-        .receive_once_with_timeout(Duration::ZERO)
-        .await
-        .unwrap();
-    driver
-        .session()
-        .receive_once_with_timeout(Duration::ZERO)
-        .await
-        .unwrap();
+    driver.receive_once(Duration::ZERO).await.unwrap();
+    driver.receive_once(Duration::ZERO).await.unwrap();
 
     assert!(store.remote().envelope().list(10).unwrap().is_empty());
     assert_eq!(
@@ -4687,13 +4555,8 @@ async fn a_stale_checkpoint_restarts_from_the_live_checkpoint() {
         .page()
         .write(&documents_page_write("srv1"))
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(store),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(store, transport);
+    driver.session.connected = true;
     let descriptor = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({}),
@@ -4701,14 +4564,18 @@ async fn a_stale_checkpoint_restarts_from_the_live_checkpoint() {
         cursor: None,
     };
     let key = super::remote_subscription_key(&descriptor).unwrap();
-    let subscriber_id = driver.base.subscribe(
+    let subscriber_id = driver.session.base.subscribe(
         RemoteFunction::parse(&descriptor.pull_fn)
             .unwrap()
             .into_udf_path(),
-        crate::pull::args(&driver.config.runtime, &descriptor.pull_args).unwrap(),
+        crate::pull::args(&driver.session.config.runtime, &descriptor.pull_args).unwrap(),
     );
-    driver.scope.subscriptions.push(descriptor.clone());
-    driver.pull_subscriptions.push(PullSubscription {
+    driver
+        .subscriptions
+        .scope
+        .subscriptions
+        .push(descriptor.clone());
+    driver.subscriptions.active.push(PullSubscription {
         last_result: None,
         last_failed_result: None,
         key: key.clone(),
@@ -4717,17 +4584,18 @@ async fn a_stale_checkpoint_restarts_from_the_live_checkpoint() {
     });
 
     let tick = driver
-        .subscriptions()
-        .enqueue_pull_result(FunctionResult::Value(result_a), &key)
+        .enqueue_result(FunctionResult::Value(result_a), &key)
         .await
         .unwrap();
     assert_eq!(tick.pull_diagnostics, 0);
     assert!(
-        driver.pull_subscriptions[0].last_failed_result.is_none(),
+        driver.subscriptions.active[0].last_failed_result.is_none(),
         "a stale retained prefix is a restart signal, not a quarantined manifest"
     );
     let staged = driver
-        .remote_write_pending
+        .subscriptions
+        .writes
+        .pending
         .get(&key)
         .expect("the refreshed C manifest should be staged");
     assert_eq!(
@@ -4781,13 +4649,8 @@ async fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() 
     let store = documents_merge_store("remote-unsatisfiable-manifest.db");
     let page = documents_page_write("srv1");
     store.remote().page().write(&page).unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
 
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
@@ -4796,14 +4659,14 @@ async fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() 
         cursor: None,
     };
     let key = super::remote_subscription_key(&subscription).unwrap();
-    let subscriber_id = driver.base.subscribe(
+    let subscriber_id = driver.session.base.subscribe(
         crate::protocol::pull_function().unwrap().into_udf_path(),
-        crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
+        crate::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
     );
-    driver.scope = RemoteScope {
+    driver.subscriptions.scope = RemoteScope {
         subscriptions: vec![subscription],
     };
-    driver.pull_subscriptions.push(PullSubscription {
+    driver.subscriptions.active.push(PullSubscription {
         last_result: None,
         last_failed_result: None,
         key: key.clone(),
@@ -4814,8 +4677,7 @@ async fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() 
     let result = FunctionResult::Value(manifest);
 
     let first = driver
-        .subscriptions()
-        .enqueue_pull_result(result.clone(), &key)
+        .enqueue_result(result.clone(), &key)
         .await
         .expect("a permanent apply failure must not surface as a driver error");
     assert_eq!(
@@ -4823,11 +4685,11 @@ async fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() 
         "the first unsatisfiable manifest is reported exactly once",
     );
     assert!(
-        driver.remote_write_pending.is_empty(),
+        driver.subscriptions.writes.pending.is_empty(),
         "a failed manifest stages no projection and retains prior accepted state",
     );
     assert_eq!(
-        driver.pull_subscriptions[0].last_failed_result.as_ref(),
+        driver.subscriptions.active[0].last_failed_result.as_ref(),
         Some(&result),
         "the unsatisfiable manifest is quarantined against re-delivery",
     );
@@ -4842,8 +4704,7 @@ async fn an_unsatisfiable_live_manifest_is_reported_once_and_not_re_attempted() 
     let attempted = pull_queries_issued(&trace);
 
     let second = driver
-        .subscriptions()
-        .enqueue_pull_result(result.clone(), &key)
+        .enqueue_result(result.clone(), &key)
         .await
         .expect("re-delivery of the same manifest must stay a no-op");
     assert_eq!(
@@ -4884,13 +4745,8 @@ async fn a_throwing_subscription_is_held_until_it_returns_a_value() {
         trace: Arc::clone(&trace),
     };
     let store = converged_documents_store("remote-throwing-subscription");
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
 
     let subscription = RemoteSubscription {
         pull_fn: "documents:body".to_owned(),
@@ -4899,14 +4755,14 @@ async fn a_throwing_subscription_is_held_until_it_returns_a_value() {
         cursor: None,
     };
     let key = super::remote_subscription_key(&subscription).unwrap();
-    let subscriber_id = driver.base.subscribe(
+    let subscriber_id = driver.session.base.subscribe(
         crate::protocol::pull_function().unwrap().into_udf_path(),
-        crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
+        crate::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
     );
-    driver.scope = RemoteScope {
+    driver.subscriptions.scope = RemoteScope {
         subscriptions: vec![subscription],
     };
-    driver.pull_subscriptions.push(PullSubscription {
+    driver.subscriptions.active.push(PullSubscription {
         last_result: None,
         last_failed_result: None,
         key: key.clone(),
@@ -4920,8 +4776,7 @@ async fn a_throwing_subscription_is_held_until_it_returns_a_value() {
     };
 
     let first = driver
-        .subscriptions()
-        .enqueue_pull_result(thrown("a"), &key)
+        .enqueue_result(thrown("a"), &key)
         .await
         .expect("a throwing query is a diagnostic, not a driver failure");
     assert_eq!(first.pull_diagnostics, 1);
@@ -4931,11 +4786,7 @@ async fn a_throwing_subscription_is_held_until_it_returns_a_value() {
         .is_some_and(|error| error.contains("Document not found")));
     assert_eq!(driver.pending_read().unwrap().refused, 1);
 
-    let rerun = driver
-        .subscriptions()
-        .enqueue_pull_result(thrown("b"), &key)
-        .await
-        .unwrap();
+    let rerun = driver.enqueue_result(thrown("b"), &key).await.unwrap();
     assert_eq!(
         rerun,
         crate::RemoteTick::default(),
@@ -4944,8 +4795,7 @@ async fn a_throwing_subscription_is_held_until_it_returns_a_value() {
     assert_eq!(driver.pending_read().unwrap().refused, 1);
 
     let released = driver
-        .subscriptions()
-        .enqueue_pull_result(
+        .enqueue_result(
             FunctionResult::Value(documents_converged_result("srv1", "cursor-1")),
             &key,
         )
@@ -5056,13 +4906,8 @@ async fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
     let descriptor = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({}),
@@ -5070,12 +4915,16 @@ async fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
         cursor: None,
     };
     let key = super::remote_subscription_key(&descriptor).unwrap();
-    let subscriber_id = driver.base.subscribe(
+    let subscriber_id = driver.session.base.subscribe(
         crate::protocol::pull_function().unwrap().into_udf_path(),
-        crate::pull::args(&driver.config.runtime, &descriptor.pull_args).unwrap(),
+        crate::pull::args(&driver.session.config.runtime, &descriptor.pull_args).unwrap(),
     );
-    driver.scope.subscriptions.push(descriptor.clone());
-    driver.pull_subscriptions.push(PullSubscription {
+    driver
+        .subscriptions
+        .scope
+        .subscriptions
+        .push(descriptor.clone());
+    driver.subscriptions.active.push(PullSubscription {
         last_result: None,
         last_failed_result: None,
         key: key.clone(),
@@ -5084,8 +4933,7 @@ async fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
     });
 
     let tick = driver
-        .subscriptions()
-        .enqueue_pull_result(
+        .enqueue_result(
             FunctionResult::Value(documents_converged_result("srv1", "cursor-1")),
             &key,
         )
@@ -5099,7 +4947,9 @@ async fn a_converged_field_costs_no_round_trip_on_a_fresh_driver() {
         "a field the durable manifest already accepted costs no hosted round trip",
     );
     let staged = driver
-        .remote_write_pending
+        .subscriptions
+        .writes
+        .pending
         .get(&key)
         .expect("the converged page still stages its membership");
     let RemoteWrite::Page(page) = &staged.write else {
@@ -5157,13 +5007,8 @@ fn prefetch_driver(
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(documents_merge_store(name)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(documents_merge_store(name), transport);
+    driver.session.connected = true;
     (driver, trace)
 }
 
@@ -5224,8 +5069,10 @@ async fn eight_concurrent_history_requests_stay_capped() {
     );
 
     let Err(error) = driver
-        .subscriptions()
-        .prepare_pull_result(
+        .subscriptions
+        .prepare_result(
+            &mut driver.session,
+            &mut driver.pushes,
             FunctionResult::Value(documents_many_merge_result(40)),
             "documents:read:{}",
             &prefetch_descriptor(),
@@ -5240,10 +5087,10 @@ async fn eight_concurrent_history_requests_stay_capped() {
     );
 
     assert!(
-        !driver.prefetch_window_trace.is_empty(),
+        !driver.subscriptions.history.window_trace.is_empty(),
         "the window ran at least one refill round",
     );
-    for (window, queued) in &driver.prefetch_window_trace {
+    for (window, queued) in &driver.subscriptions.history.window_trace {
         assert!(
             *window <= super::MAX_CONCURRENT_HISTORY_REQUESTS,
             "the window never exceeds its cap: {window} outstanding",
@@ -5256,7 +5103,9 @@ async fn eight_concurrent_history_requests_stay_capped() {
     }
     assert_eq!(
         driver
-            .prefetch_window_trace
+            .subscriptions
+            .history
+            .window_trace
             .iter()
             .map(|(window, _)| *window)
             .max(),
@@ -5274,7 +5123,7 @@ async fn eight_concurrent_history_requests_stay_capped() {
         "the 22 harvested requests and the 7 the abort retired balance the window to zero",
     );
     assert!(
-        driver.prefetch_inflight.is_empty(),
+        driver.subscriptions.history.inflight.is_empty(),
         "the abort retired the whole window",
     );
 }
@@ -5298,8 +5147,10 @@ async fn a_prefetch_error_unsubscribes_every_outstanding_request() {
     );
 
     let Err(error) = driver
-        .subscriptions()
-        .prepare_pull_result(
+        .subscriptions
+        .prepare_result(
+            &mut driver.session,
+            &mut driver.pushes,
             FunctionResult::Value(documents_many_merge_result(8)),
             "documents:read:{}",
             &prefetch_descriptor(),
@@ -5320,7 +5171,7 @@ async fn a_prefetch_error_unsubscribes_every_outstanding_request() {
         "five outstanding requests were retired alongside the three that landed",
     );
     assert!(
-        driver.prefetch_inflight.is_empty(),
+        driver.subscriptions.history.inflight.is_empty(),
         "no subscriber id outlives the aborted window",
     );
 }
@@ -5343,8 +5194,10 @@ async fn a_stale_causal_field_restarts_from_the_live_membership() {
     let (mut driver, _trace) = prefetch_driver("remote-stale-causal-restart.db", query_results);
 
     let (page, prepared, result) = driver
-        .subscriptions()
-        .prepare_pull_result(
+        .subscriptions
+        .prepare_result(
+            &mut driver.session,
+            &mut driver.pushes,
             FunctionResult::Value(documents_many_merge_result(4)),
             "documents:read:{}",
             &prefetch_descriptor(),
@@ -5389,14 +5242,9 @@ async fn a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_ne
     let transport = TraceTransport {
         trace: Arc::clone(&trace),
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(store),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
-    let pushed = driver.pushes().doc_push().await.unwrap();
+    let mut driver = test_driver(store, transport);
+    driver.session.connected = true;
+    let pushed = driver.doc_push().await.unwrap();
     assert_eq!(pushed.tick.push_attempted, 1, "the replay is inflight");
     assert_eq!(
         pushed.tick.push_accepted, 0,
@@ -5404,8 +5252,10 @@ async fn a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_ne
     );
 
     driver
-        .subscriptions()
-        .prepare_pull_result(
+        .subscriptions
+        .prepare_result(
+            &mut driver.session,
+            &mut driver.pushes,
             FunctionResult::Value(documents_many_merge_result(2)),
             "documents:read:{}",
             &prefetch_descriptor(),
@@ -5434,13 +5284,8 @@ async fn a_settlement_taken_while_the_prefetch_window_waits_is_carried_to_the_ne
 fn result_driver(name: &str) -> TraceDriver {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(test_store(name)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.scope = RemoteScope {
+    let mut driver = test_driver(test_store(name), transport);
+    driver.subscriptions.scope = RemoteScope {
         subscriptions: vec![RemoteSubscription {
             pull_fn: "stats:list".to_owned(),
             pull_args: serde_json::json!({ "owner": "a" }),
@@ -5463,11 +5308,17 @@ fn live_result_value(skeleton: &serde_json::Value, rows: &serde_json::Value) -> 
 }
 
 fn assemble_result_pull(driver: &mut TraceDriver, value: Value) -> storage::RemotePageWrite {
-    let key = super::remote_subscription_key(&driver.scope.subscriptions[0]).unwrap();
+    let key = super::remote_subscription_key(&driver.subscriptions.scope.subscriptions[0]).unwrap();
     let page = crate::pull::decode(value.clone()).unwrap();
     let prepared = driver
-        .subscriptions()
-        .prepare_write(&page, Vec::new(), FunctionResult::Value(value), &key)
+        .subscriptions
+        .prepare_write(
+            &driver.session,
+            page.clone(),
+            Vec::new(),
+            FunctionResult::Value(value),
+            &key,
+        )
         .unwrap();
     let RemoteWrite::Page(pull) = prepared.write else {
         panic!("a live pull prepares a page write");
@@ -5489,15 +5340,9 @@ async fn a_live_pull_result_writes_a_retained_entry_inside_the_page_transaction(
         .result
         .clone()
         .expect("the page carries a result entry");
-    driver.store.embedded.remote().page().write(&pull).unwrap();
+    driver.db().remote().page().write(&pull).unwrap();
 
-    let stored = driver
-        .store
-        .embedded
-        .result()
-        .read(&entry.key)
-        .unwrap()
-        .unwrap();
+    let stored = driver.db().result().read(&entry.key).unwrap().unwrap();
     // The page transaction owns the entry's edges, so the stored blob carries the page
     // membership beside the addresses the driver assembled.
     assert_eq!(
@@ -5538,27 +5383,15 @@ async fn re_delivering_the_same_skeleton_hash_is_a_zero_write_skip() {
     );
     let pull = assemble_result_pull(&mut driver, value.clone());
     let entry = *pull.result.clone().unwrap();
-    driver.store.embedded.remote().page().write(&pull).unwrap();
+    driver.db().remote().page().write(&pull).unwrap();
 
     let mut replay = pull.clone();
     let mut later = entry.clone();
     later.clock = 999.0;
     replay.result = Some(Box::new(later));
-    driver
-        .store
-        .embedded
-        .remote()
-        .page()
-        .write(&replay)
-        .unwrap();
+    driver.db().remote().page().write(&replay).unwrap();
 
-    let stored = driver
-        .store
-        .embedded
-        .result()
-        .read(&entry.key)
-        .unwrap()
-        .unwrap();
+    let stored = driver.db().result().read(&entry.key).unwrap().unwrap();
     assert_eq!(
         stored.skeleton_hash, entry.skeleton_hash,
         "a matching skeleton hash skips the write, leaving the original clock intact",
@@ -5577,7 +5410,7 @@ async fn a_paths_only_change_still_writes_because_the_hash_covers_paths() {
         ),
     );
     let first_entry = *first.result.clone().unwrap();
-    driver.store.embedded.remote().page().write(&first).unwrap();
+    driver.db().remote().page().write(&first).unwrap();
 
     let second = assemble_result_pull(
         &mut driver,
@@ -5599,17 +5432,10 @@ async fn a_paths_only_change_still_writes_because_the_hash_covers_paths() {
         first_entry.skeleton_hash, second_entry.skeleton_hash,
         "a paths-only change moves the skeleton hash",
     );
-    driver
-        .store
-        .embedded
-        .remote()
-        .page()
-        .write(&second)
-        .unwrap();
+    driver.db().remote().page().write(&second).unwrap();
 
     let stored = driver
-        .store
-        .embedded
+        .db()
         .result()
         .read(&first_entry.key)
         .unwrap()
@@ -5640,12 +5466,12 @@ async fn a_plain_only_pull_writes_no_results_row() {
         "a plain-only pull assembles no entry"
     );
 
-    let key = driver.scope.subscriptions[0]
+    let key = driver.subscriptions.scope.subscriptions[0]
         .result_cache_key
         .clone()
         .unwrap();
-    driver.store.embedded.remote().page().write(&pull).unwrap();
-    assert_eq!(driver.store.embedded.result().read(&key).unwrap(), None);
+    driver.db().remote().page().write(&pull).unwrap();
+    assert_eq!(driver.db().result().read(&key).unwrap(), None);
 }
 
 #[tokio::test]
@@ -5661,9 +5487,9 @@ async fn a_page_rollback_strands_no_results_row() {
     let entry = *pull.result.clone().unwrap();
 
     storage::testkit::fail_next_commit();
-    assert!(driver.store.embedded.remote().page().write(&pull).is_err());
+    assert!(driver.db().remote().page().write(&pull).is_err());
     assert_eq!(
-        driver.store.embedded.result().read(&entry.key).unwrap(),
+        driver.db().result().read(&entry.key).unwrap(),
         None,
         "the rolled-back page leaves no retained entry",
     );
@@ -5694,13 +5520,8 @@ async fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
     let store = documents_merge_store("remote-point-get-observe.db");
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({ "id": "srv1" }),
@@ -5708,14 +5529,14 @@ async fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
         cursor: None,
     };
     let key = super::remote_subscription_key(&subscription).unwrap();
-    let subscriber_id = driver.base.subscribe(
+    let subscriber_id = driver.session.base.subscribe(
         crate::protocol::pull_function().unwrap().into_udf_path(),
-        crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
+        crate::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
     );
-    driver.scope = RemoteScope {
+    driver.subscriptions.scope = RemoteScope {
         subscriptions: vec![subscription],
     };
-    driver.pull_subscriptions.push(PullSubscription {
+    driver.subscriptions.active.push(PullSubscription {
         last_result: None,
         last_failed_result: None,
         key: key.clone(),
@@ -5731,22 +5552,17 @@ async fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
         "resultRows": [{ "path": "", "table": "documents", "rowId": "srv1" }],
     })).unwrap();
     let initial_pull = assemble_result_pull(&mut driver, initial_result.clone());
-    driver
-        .store
-        .embedded
-        .remote()
-        .page()
-        .write(&initial_pull)
-        .unwrap();
+    driver.db().remote().page().write(&initial_pull).unwrap();
     let local_id = driver
-        .store
+        .db()
         .id()
         .local()
         .read("documents", "srv1")
         .unwrap()
         .expect("the first pull materializes the disclosed row");
     if let Some(active) = driver
-        .pull_subscriptions
+        .subscriptions
+        .active
         .iter_mut()
         .find(|active| active.key == key)
     {
@@ -5765,11 +5581,10 @@ async fn a_result_channel_only_repull_retains_the_disclosed_point_row() {
         pull2.members.is_empty(),
         "the re-pull discloses the row only through the result channel",
     );
-    driver.store.embedded.remote().page().write(&pull2).unwrap();
+    driver.db().remote().page().write(&pull2).unwrap();
 
     let page = driver
-        .store
-        .embedded
+        .db()
         .doc()
         .page()
         .read(&storage::ReadSpec {
@@ -5790,13 +5605,8 @@ async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_ac
     let store = documents_merge_store("remote-emptied-store-reaccept.db");
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({ "id": "srv1" }),
@@ -5804,11 +5614,11 @@ async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_ac
         cursor: None,
     };
     let key = super::remote_subscription_key(&subscription).unwrap();
-    let subscriber_id = driver.base.subscribe(
+    let subscriber_id = driver.session.base.subscribe(
         crate::protocol::pull_function().unwrap().into_udf_path(),
-        crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
+        crate::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
     );
-    driver.scope = RemoteScope {
+    driver.subscriptions.scope = RemoteScope {
         subscriptions: vec![subscription],
     };
 
@@ -5822,7 +5632,7 @@ async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_ac
     // The device applied this page, then its store was emptied underneath the live driver — a
     // devtools reset, browser storage clearing, OPFS eviction. Convex delivers only transitions,
     // so the driver is never woken to notice its acceptance now describes data nothing holds.
-    driver.pull_subscriptions.push(PullSubscription {
+    driver.subscriptions.active.push(PullSubscription {
         last_result: Some(FunctionResult::Value(disclosed)),
         last_failed_result: None,
         key,
@@ -5844,9 +5654,9 @@ async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_ac
         "an emptied store must re-accept a delivered change its memory still calls accepted",
     );
 
-    driver.store.embedded.remote().page().write(&pull).unwrap();
+    driver.db().remote().page().write(&pull).unwrap();
     let local_id = driver
-        .store
+        .db()
         .id()
         .local()
         .read("documents", "srv1")
@@ -5854,8 +5664,7 @@ async fn an_emptied_store_reaccepts_a_delivered_change_its_memory_still_calls_ac
         .expect("the re-accepted change restores the server id mapping");
     assert!(
         driver
-            .store
-            .embedded
+            .db()
             .doc()
             .read("documents", &local_id)
             .unwrap()
@@ -5875,13 +5684,8 @@ fn undisclosed_member_driver(name: &str) -> (TraceDriver, String) {
     let store = documents_merge_store(name);
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(store),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(store, transport);
+    driver.session.connected = true;
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({ "id": "srv1" }),
@@ -5889,14 +5693,14 @@ fn undisclosed_member_driver(name: &str) -> (TraceDriver, String) {
         cursor: None,
     };
     let key = super::remote_subscription_key(&subscription).unwrap();
-    let subscriber_id = driver.base.subscribe(
+    let subscriber_id = driver.session.base.subscribe(
         crate::protocol::pull_function().unwrap().into_udf_path(),
-        crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
+        crate::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
     );
-    driver.scope = RemoteScope {
+    driver.subscriptions.scope = RemoteScope {
         subscriptions: vec![subscription],
     };
-    driver.pull_subscriptions.push(PullSubscription {
+    driver.subscriptions.active.push(PullSubscription {
         last_result: None,
         last_failed_result: None,
         key: key.clone(),
@@ -5929,13 +5733,7 @@ fn desync_error() -> storage::StorageError {
 async fn a_page_that_cannot_resolve_its_own_disclosure_fails_at_the_write_site() {
     let (mut driver, _key) = undisclosed_member_driver("remote-page-commit-invariant.db");
     let pull = assemble_result_pull(&mut driver, undisclosed_member_page());
-    let error = driver
-        .store
-        .embedded
-        .remote()
-        .page()
-        .write(&pull)
-        .unwrap_err();
+    let error = driver.db().remote().page().write(&pull).unwrap_err();
     assert!(
         matches!(error, storage::StorageError::Desync { .. }),
         "an unresolvable disclosure is its own failure, not a generic storage fault: {error}",
@@ -5948,7 +5746,7 @@ async fn a_page_that_cannot_resolve_its_own_disclosure_fails_at_the_write_site()
     );
     assert!(
         driver
-            .store
+            .db()
             .id()
             .local()
             .read("documents", "srv1")
@@ -5964,16 +5762,22 @@ async fn a_repeat_page_commit_violation_becomes_the_embedded_desync_failure_stat
     let value = undisclosed_member_page();
     let page = crate::pull::decode(value.clone()).unwrap();
     let pending = driver
-        .subscriptions()
-        .prepare_write(&page, Vec::new(), FunctionResult::Value(value), &key)
+        .subscriptions
+        .prepare_write(
+            &driver.session,
+            page.clone(),
+            Vec::new(),
+            FunctionResult::Value(value),
+            &key,
+        )
         .unwrap();
-    driver.remote_write_active = Some(active_write(
+    driver.subscriptions.writes.active = Some(active_write(
         Box::pin(async { Ok(empty_pull_result()) }),
         pending,
     ));
     let first = driver
-        .subscriptions()
-        .complete_write(Err(desync_error()))
+        .subscriptions
+        .complete_write(&mut driver.session, &mut driver.pushes, Err(desync_error()))
         .await
         .unwrap();
     assert_eq!(
@@ -5981,25 +5785,26 @@ async fn a_repeat_page_commit_violation_becomes_the_embedded_desync_failure_stat
         "a first violation recovers instead of reporting a failure state",
     );
     assert!(
-        driver.remote_write_pending.contains_key(&key),
+        driver.subscriptions.writes.pending.contains_key(&key),
         "recovery reprocesses the delivered result against the store",
     );
     assert!(
         driver
-            .pull_subscriptions
+            .subscriptions
+            .active
             .iter()
             .all(|active| active.last_result.is_none()),
         "recovery drops the in-memory acceptance the reprocess must not consult",
     );
 
-    let pending = driver.remote_write_pending.remove(&key).unwrap();
-    driver.remote_write_active = Some(active_write(
+    let pending = driver.subscriptions.writes.pending.remove(&key).unwrap();
+    driver.subscriptions.writes.active = Some(active_write(
         Box::pin(async { Ok(empty_pull_result()) }),
         pending,
     ));
     let repeat = driver
-        .subscriptions()
-        .complete_write(Err(desync_error()))
+        .subscriptions
+        .complete_write(&mut driver.session, &mut driver.pushes, Err(desync_error()))
         .await
         .unwrap();
     assert_eq!(repeat.pull_diagnostics, 1);
@@ -6016,20 +5821,30 @@ async fn a_membership_exit_is_not_reported_as_a_push() {
     let value = undisclosed_member_page();
     let page = crate::pull::decode(value.clone()).unwrap();
     let pending = driver
-        .subscriptions()
-        .prepare_write(&page, Vec::new(), FunctionResult::Value(value), &key)
+        .subscriptions
+        .prepare_write(
+            &driver.session,
+            page.clone(),
+            Vec::new(),
+            FunctionResult::Value(value),
+            &key,
+        )
         .unwrap();
-    driver.remote_write_active = Some(active_write(
+    driver.subscriptions.writes.active = Some(active_write(
         Box::pin(async { Ok(empty_pull_result()) }),
         pending,
     ));
 
     let tick = driver
-        .subscriptions()
-        .complete_write(Ok(storage::RemotePageWriteResult {
-            projection_deleted: 3,
-            ..empty_pull_result()
-        }))
+        .subscriptions
+        .complete_write(
+            &mut driver.session,
+            &mut driver.pushes,
+            Ok(storage::RemotePageWriteResult {
+                projection_deleted: 3,
+                ..empty_pull_result()
+            }),
+        )
         .await
         .unwrap();
 
@@ -6046,31 +5861,39 @@ async fn merge_rows_a_page_applied_are_not_reported_as_received_messages() {
     let (mut driver, key) = undisclosed_member_driver("remote-merge-is-not-ingress.db");
     let value = undisclosed_member_page();
     let page = crate::pull::decode(value.clone()).unwrap();
-    let merge = vec![PreparedMerge {
-        change: Some(storage::RemoteMergeChange {
-            table: "documents".to_owned(),
-            document_id: "srv1".to_owned(),
-            field: "body".to_owned(),
-            kind: storage::MergeFieldKind::Text,
-            epoch: 0,
-            checkpoint: None,
-            effects: Vec::new(),
-            accepted_cursor: Some("cursor-1".to_owned()),
-            lazy: false,
-        }),
-    }];
+    let merge = vec![Some(storage::RemoteMergeChange {
+        table: "documents".to_owned(),
+        document_id: "srv1".to_owned(),
+        field: "body".to_owned(),
+        kind: storage::MergeFieldKind::Text,
+        epoch: 0,
+        checkpoint: None,
+        effects: Vec::new(),
+        accepted_cursor: Some("cursor-1".to_owned()),
+        lazy: false,
+    })];
     let pending = driver
-        .subscriptions()
-        .prepare_write(&page, merge, FunctionResult::Value(value), &key)
+        .subscriptions
+        .prepare_write(
+            &driver.session,
+            page.clone(),
+            merge,
+            FunctionResult::Value(value),
+            &key,
+        )
         .unwrap();
-    driver.remote_write_active = Some(active_write(
+    driver.subscriptions.writes.active = Some(active_write(
         Box::pin(async { Ok(empty_pull_result()) }),
         pending,
     ));
 
     let tick = driver
-        .subscriptions()
-        .complete_write(Ok(empty_pull_result()))
+        .subscriptions
+        .complete_write(
+            &mut driver.session,
+            &mut driver.pushes,
+            Ok(empty_pull_result()),
+        )
         .await
         .unwrap();
 
@@ -6086,13 +5909,8 @@ async fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skel
     let store = documents_merge_store("remote-point-get-first-pull.db");
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
 
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
@@ -6100,7 +5918,7 @@ async fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skel
         result_cache_key: Some("documents:read:srv1".to_owned()),
         cursor: None,
     };
-    driver.scope = RemoteScope {
+    driver.subscriptions.scope = RemoteScope {
         subscriptions: vec![subscription],
     };
 
@@ -6126,10 +5944,10 @@ async fn a_first_point_get_page_materializes_a_non_local_member_with_a_root_skel
         1,
         "first pull discloses the member row"
     );
-    driver.store.embedded.remote().page().write(&pull).unwrap();
+    driver.db().remote().page().write(&pull).unwrap();
     assert!(
         driver
-            .store
+            .db()
             .id()
             .local()
             .read("documents", "srv1")
@@ -6145,13 +5963,8 @@ async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_
     let store = documents_merge_store("remote-member-filtered-projection.db");
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
     let transport = TraceTransport { trace };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
 
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
@@ -6160,14 +5973,14 @@ async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_
         cursor: None,
     };
     let key = super::remote_subscription_key(&subscription).unwrap();
-    let subscriber_id = driver.base.subscribe(
+    let subscriber_id = driver.session.base.subscribe(
         crate::protocol::pull_function().unwrap().into_udf_path(),
-        crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
+        crate::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
     );
-    driver.scope = RemoteScope {
+    driver.subscriptions.scope = RemoteScope {
         subscriptions: vec![subscription],
     };
-    driver.pull_subscriptions.push(PullSubscription {
+    driver.subscriptions.active.push(PullSubscription {
         last_result: Some(FunctionResult::Value(point_get_page("srv1", false))),
         last_failed_result: None,
         key,
@@ -6220,22 +6033,11 @@ async fn a_member_reapplies_its_missing_projection_even_when_the_change_repeats_
         )
         .unwrap();
     assert_eq!(
-        driver
-            .store
-            .embedded
-            .doc()
-            .read("documents", &local_id)
-            .unwrap(),
+        driver.db().doc().read("documents", &local_id).unwrap(),
         None
     );
     assert_eq!(
-        driver
-            .store
-            .embedded
-            .id()
-            .local()
-            .read("documents", "srv1")
-            .unwrap(),
+        driver.db().id().local().read("documents", "srv1").unwrap(),
         Some(local_id),
         "an optimistic local deletion keeps the server id mapping until settlement",
     );
@@ -6262,21 +6064,19 @@ impl crate::RemoteClock for FailingClock {
     }
 }
 
-fn pull_lane_driver<C: crate::RemoteClock>(
+fn pull_lane_driver(
     name: &str,
-    clock: C,
-) -> (
-    RemoteDriver<TraceTransport, NativeStore, C, crate::upload::HttpRemoteUploader>,
-    String,
-) {
+    clock: impl crate::RemoteClock + Send + 'static,
+) -> (RemoteDriver, String) {
     let trace = Arc::new(Mutex::new(TransportTrace::default()));
-    let mut driver = RemoteDriver::open_with_store(
+    let mut driver = RemoteDriver::open(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
         NativeStore::new(documents_merge_store(name)),
         TraceTransport { trace },
         clock,
+        crate::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
     );
-    driver.connected = true;
+    driver.session.connected = true;
     let subscription = RemoteSubscription {
         pull_fn: "documents:read".to_owned(),
         pull_args: serde_json::json!({ "id": "srv1" }),
@@ -6284,14 +6084,14 @@ fn pull_lane_driver<C: crate::RemoteClock>(
         cursor: None,
     };
     let key = super::remote_subscription_key(&subscription).unwrap();
-    let subscriber_id = driver.base.subscribe(
+    let subscriber_id = driver.session.base.subscribe(
         crate::protocol::pull_function().unwrap().into_udf_path(),
-        crate::pull::args(&driver.config.runtime, &subscription.pull_args).unwrap(),
+        crate::pull::args(&driver.session.config.runtime, &subscription.pull_args).unwrap(),
     );
-    driver.scope = RemoteScope {
+    driver.subscriptions.scope = RemoteScope {
         subscriptions: vec![subscription],
     };
-    driver.pull_subscriptions.push(PullSubscription {
+    driver.subscriptions.active.push(PullSubscription {
         last_result: None,
         last_failed_result: None,
         key: key.clone(),
@@ -6320,8 +6120,7 @@ async fn a_permanent_storage_pull_failure_reports_the_stores_own_code() {
     );
 
     let tick = driver
-        .subscriptions()
-        .enqueue_pull_result(FunctionResult::Value(empty_pull_page()), &key)
+        .enqueue_result(FunctionResult::Value(empty_pull_page()), &key)
         .await
         .unwrap();
 
@@ -6334,11 +6133,10 @@ async fn a_permanent_storage_pull_failure_reports_the_stores_own_code() {
 #[tokio::test]
 async fn a_permanent_pull_function_failure_settles_under_the_replication_residual() {
     let (mut driver, key) =
-        pull_lane_driver("remote-pull-residual-code.db", SystemRemoteClock::default());
+        pull_lane_driver("remote-pull-residual-code.db", SystemClock::default());
 
     let tick = driver
-        .subscriptions()
-        .enqueue_pull_result(FunctionResult::ErrorMessage("boom".to_owned()), &key)
+        .enqueue_result(FunctionResult::ErrorMessage("boom".to_owned()), &key)
         .await
         .unwrap();
 
@@ -6362,20 +6160,21 @@ async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
         .envelope()
         .write("front", 0, &replay_envelope_json("front", 0), 1)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
+    let mut driver = RemoteDriver::open(
         RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
         NativeStore::new(Arc::clone(&store)),
         TraceTransport { trace },
-        SystemRemoteClock::default(),
+        SystemClock::default(),
+        crate::upload::HttpRemoteUploader::new(Duration::from_secs(30)),
     );
-    driver.connected = true;
+    driver.session.connected = true;
     let mut senders = Vec::new();
     for index in 0..super::REPLAY_INFLIGHT_LIMIT {
         let id = format!("hosted-{index}");
         let seq = i64::try_from(index).unwrap() + 1;
         let (send, result) = oneshot::channel();
         senders.push(send);
-        driver.inflight_remote_push.push_back(InflightRemotePush {
+        driver.pushes.inflight.push_back(InflightPush {
             request_id: 0,
             envelope: Box::new(PushEnvelope::decode(&replay_envelope_json(&id, seq)).unwrap()),
             direct: false,
@@ -6385,11 +6184,11 @@ async fn a_full_hosted_window_holds_before_the_durable_queue_is_consulted() {
         });
     }
 
-    let tick = driver.pushes().dispatch_ready().await.unwrap();
+    let tick = driver.dispatch().await.unwrap();
 
     assert_eq!(tick.push_attempted, 0);
     assert!(
-        !driver.replay_lane.is_discarding(),
+        !driver.pushes.replay.is_discarding(),
         "a full window holds its place instead of reading a prefix it has no room for",
     );
 }
@@ -6414,29 +6213,24 @@ async fn a_page_write_queued_behind_an_inflight_push_starts_even_when_the_turn_y
         .envelope()
         .write("first", 1, &replay_envelope_json("first", 1), 1)
         .unwrap();
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
-        transport,
-        SystemRemoteClock::default(),
-    );
-    driver.connected = true;
+    let mut driver = test_driver(Arc::clone(&store), transport);
+    driver.session.connected = true;
     assert_eq!(
         driver
-            .pushes()
-            .dispatch_ready()
+            .pushes
+            .dispatch(&mut driver.session)
             .await
             .unwrap()
             .push_attempted,
         1
     );
-    driver.subscriptions().stage_write(PendingRemoteWrite {
+    driver.subscriptions.writes.stage(PendingRemoteWrite {
         pull_changes: 0,
         result: Some(FunctionResult::Value(Value::Null)),
         subscription: "queued".to_owned(),
         write: empty_remote_write("queued"),
     });
-    assert!(driver.remote_write_active.is_none());
+    assert!(driver.subscriptions.writes.active.is_none());
 
     // The budget runs out on the first check after the settlement has been consumed and the next
     // push dispatched, which is where a turn used to stop before planning page writes.
@@ -6454,8 +6248,8 @@ async fn a_page_write_queued_behind_an_inflight_push_starts_even_when_the_turn_y
         tick.pull_snapshots, 1,
         "the queued page write did not run in the same turn"
     );
-    assert!(driver.remote_write_active.is_none());
-    assert!(driver.remote_write_pending.is_empty());
+    assert!(driver.subscriptions.writes.active.is_none());
+    assert!(driver.subscriptions.writes.pending.is_empty());
 }
 
 /// A hosted fold is history, not a better spelling of history already held: a replica holding
@@ -6512,13 +6306,11 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
         latest_cursor: Some("cursor-9".to_owned()),
         recent: None,
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
+    let driver = test_driver(
+        Arc::clone(&store),
         TraceTransport {
             trace: Arc::new(Mutex::new(TransportTrace::default())),
         },
-        SystemRemoteClock::default(),
     );
 
     store
@@ -6526,7 +6318,7 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
         .manifest()
         .write(&manifest(1, Some("cursor-5")))
         .unwrap();
-    let MergePlan::Fetch(held) = driver.history().plan(&hosted).unwrap() else {
+    let MergePlan::Fetch(held) = plan(&driver, &hosted).unwrap() else {
         panic!("a field behind the latest cursor fetches its tail");
     };
     assert!(
@@ -6536,7 +6328,7 @@ fn a_hosted_checkpoint_is_installed_only_for_a_field_this_replica_has_never_held
     assert_eq!(held.cursor.as_deref(), Some("cursor-5"));
 
     store.merge().manifest().write(&manifest(2, None)).unwrap();
-    let MergePlan::Fetch(fresh) = driver.history().plan(&hosted).unwrap() else {
+    let MergePlan::Fetch(fresh) = plan(&driver, &hosted).unwrap() else {
         panic!("a field never held fetches");
     };
     assert_eq!(
@@ -6584,19 +6376,17 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
         latest_cursor: None,
         recent: None,
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
+    let driver = test_driver(
+        Arc::clone(&store),
         TraceTransport {
             trace: Arc::new(Mutex::new(TransportTrace::default())),
         },
-        SystemRemoteClock::default(),
     );
 
-    let MergePlan::Inline(unheld) = driver.history().plan(&hosted).unwrap() else {
+    let MergePlan::Inline(unheld) = plan(&driver, &hosted).unwrap() else {
         panic!("a field never held takes the lazy manifest inline");
     };
-    let change = unheld.change.expect("the lazy manifest is written");
+    let change = unheld;
     assert_eq!(change.epoch, 4);
     assert!(change.checkpoint.is_none());
     assert!(change.effects.is_empty());
@@ -6620,10 +6410,7 @@ fn a_lazy_manifest_installs_an_unheld_field_and_leaves_a_held_one_alone() {
         })
         .unwrap();
     assert!(
-        matches!(
-            driver.history().plan(&hosted).unwrap(),
-            MergePlan::Converged
-        ),
+        matches!(plan(&driver, &hosted).unwrap(), MergePlan::Converged),
         "a held field, even behind the hosted epoch, is left to the disclosing subscription"
     );
 }
@@ -6689,23 +6476,21 @@ fn a_field_held_lazily_takes_the_disclosing_subscriptions_history() {
             effects: vec![effect("cursor-8", 8), effect("cursor-9", 9)],
         }),
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
+    let driver = test_driver(
+        Arc::clone(&store),
         TraceTransport {
             trace: Arc::new(Mutex::new(TransportTrace::default())),
         },
-        SystemRemoteClock::default(),
     );
 
-    let MergePlan::Inline(inline) = driver.history().plan(&hosted(None)).unwrap() else {
+    let MergePlan::Inline(inline) = plan(&driver, &hosted(None)).unwrap() else {
         panic!("a window starting at the first effect is the whole history");
     };
-    let change = inline.change.expect("the inline page carries a change");
+    let change = inline;
     assert_eq!(change.effects.len(), 2);
     assert_eq!(change.accepted_cursor.as_deref(), Some("cursor-9"));
 
-    let MergePlan::Fetch(fetch) = driver.history().plan(&hosted(Some("cursor-7"))).unwrap() else {
+    let MergePlan::Fetch(fetch) = plan(&driver, &hosted(Some("cursor-7"))).unwrap() else {
         panic!("a trimmed window leaves history to fetch");
     };
     assert!(fetch.cursor.is_none() && fetch.checkpoint.is_none());
@@ -6808,13 +6593,11 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
             effects: vec![effect("cursor-8", 8), effect("cursor-9", 9)],
         }),
     };
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
+    let driver = test_driver(
+        Arc::clone(&store),
         TraceTransport {
             trace: Arc::new(Mutex::new(TransportTrace::default())),
         },
-        SystemRemoteClock::default(),
     );
 
     store
@@ -6822,10 +6605,10 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
         .manifest()
         .write(&manifest(1, "cursor-8"))
         .unwrap();
-    let MergePlan::Inline(inline) = driver.history().plan(&hosted).unwrap() else {
+    let MergePlan::Inline(inline) = plan(&driver, &hosted).unwrap() else {
         panic!("a replica one effect behind reads that effect off the result");
     };
-    let change = inline.change.expect("the inline page carries a change");
+    let change = inline;
     assert_eq!(
         change
             .effects
@@ -6842,7 +6625,7 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
         .write(&manifest(2, "cursor-5"))
         .unwrap();
     assert!(
-        matches!(driver.history().plan(&hosted).unwrap(), MergePlan::Fetch(_)),
+        matches!(plan(&driver, &hosted).unwrap(), MergePlan::Fetch(_)),
         "a replica behind the window still fetches its history"
     );
 }
@@ -6853,13 +6636,11 @@ fn a_replica_within_the_recent_window_prepares_its_page_without_a_fetch() {
 #[tokio::test]
 async fn projections_carry_the_server_timestamp_that_produced_them() {
     let store = test_store("remote-projection-clocks.db");
-    let mut driver = RemoteDriver::open_with_store(
-        RemoteConfig::new("https://example.convex.cloud".parse().unwrap()),
-        NativeStore::new(Arc::clone(&store)),
+    let mut driver = test_driver(
+        Arc::clone(&store),
         TraceTransport {
             trace: Arc::new(Mutex::new(TransportTrace::default())),
         },
-        SystemRemoteClock::default(),
     );
     let queued = PushEnvelope::decode(&replay_envelope_json("edit", 1)).unwrap();
     let response = storage::PushResponse {
@@ -6878,13 +6659,18 @@ async fn projections_carry_the_server_timestamp_that_produced_them() {
             plain_hash: "plain:settled".to_owned(),
         }],
     };
-    let settled = driver
-        .pushes()
-        .authoritative_projections(&queued, &queued, &response, 1, Some(2.5))
-        .unwrap();
+    let settled = super::verdict::authoritative_projections(
+        &driver.db(),
+        &queued,
+        &queued,
+        &response,
+        1,
+        Some(2.5),
+    )
+    .unwrap();
     assert_eq!(settled[0].logical_clock, Some(2.5));
 
-    driver.results_ts = Some(1.5);
+    driver.session.results_ts = Some(1.5);
     let page = pull::decode(
         Value::try_from(serde_json::json!({
             "members": [{ "table": "issues", "rowId": "j575pnjjhzf95ze91djp5v26b188xreb" }],
@@ -6896,9 +6682,10 @@ async fn projections_carry_the_server_timestamp_that_produced_them() {
     )
     .unwrap();
     let pending = driver
-        .subscriptions()
+        .subscriptions
         .prepare_write(
-            &page,
+            &driver.session,
+            page.clone(),
             Vec::new(),
             FunctionResult::Value(Value::Null),
             "issues:read:{}",

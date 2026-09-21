@@ -48,7 +48,7 @@ impl ReplicaId {
             text("kind", "progress"),
             text("replicaId", &self.0),
             entry("consumedSeq", Value::Int64(consumed_seq)),
-            entry("runtime", encode_runtime(runtime)),
+            entry("runtime", codec::runtime(runtime)),
         ]);
         Ok(BTreeMap::from([entry("request", Value::Object(request))]))
     }
@@ -95,7 +95,7 @@ impl PushEnvelopeWire for PushEnvelope {
             text("mutationId", &self.mutation_id),
             text("replayId", &self.replay_id),
             text("logicalFingerprint", &self.logical_fingerprint),
-            entry("runtime", encode_runtime(&self.runtime)),
+            entry("runtime", codec::runtime(&self.runtime)),
             text("resultHash", &self.result_hash),
             entry("mutationTime", Value::Float64(self.mutation_time_hlc)),
             text("randomSeed", &self.rng_seed),
@@ -266,14 +266,6 @@ fn encode_revision_checkpoint(checkpoint: &RevisionCheckpoint) -> Value {
                     .collect(),
             ),
         ),
-    ]))
-}
-
-fn encode_runtime(runtime: &RuntimeWireIdentity) -> Value {
-    Value::Object(BTreeMap::from([
-        text("schemaHash", &runtime.schema_hash),
-        text("moduleGraphHash", &runtime.module_graph_hash),
-        text("contractId", &runtime.contract_id),
     ]))
 }
 
@@ -972,23 +964,16 @@ fn decode_push_failure(
 }
 
 fn decode_settled_revision(value: &Value) -> RemoteResult<storage::SettledRevision> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "embedded:push revision settlement must be an object".to_owned(),
-        ));
-    };
-    let field = |name: &'static str| {
-        fields.get(name).ok_or_else(|| {
-            RemoteError::Protocol(format!("embedded:push revision settlement missing {name}"))
-        })
-    };
-    if fields
-        .keys()
-        .any(|key| !["revId", "rowId", "table"].contains(&key.as_str()))
-    {
-        return Err(RemoteError::Protocol(
-            "embedded:push revision settlement contains unknown fields".to_owned(),
-        ));
+    let field = settled_fields(value, "embedded:push revision settlement")?;
+    if let Value::Object(fields) = value {
+        if fields
+            .keys()
+            .any(|key| !["revId", "rowId", "table"].contains(&key.as_str()))
+        {
+            return Err(RemoteError::Protocol(
+                "embedded:push revision settlement contains unknown fields".to_owned(),
+            ));
+        }
     }
     Ok(storage::SettledRevision {
         table: codec::expect_string(field("table")?, "table")?,
@@ -998,16 +983,7 @@ fn decode_settled_revision(value: &Value) -> RemoteResult<storage::SettledRevisi
 }
 
 fn decode_settled_merge(value: &Value) -> RemoteResult<storage::SettledMerge> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "embedded:push merge settlement must be an object".to_owned(),
-        ));
-    };
-    let field = |name: &'static str| {
-        fields.get(name).ok_or_else(|| {
-            RemoteError::Protocol(format!("embedded:push merge settlement missing {name}"))
-        })
-    };
+    let field = settled_fields(value, "embedded:push merge settlement")?;
     let kind = codec::expect_string(field("kind")?, "kind")?;
     Ok(storage::SettledMerge {
         effect_id: codec::expect_string(field("effectId")?, "effectId")?,
@@ -1037,16 +1013,7 @@ fn decode_push_array<T>(
 }
 
 fn decode_authoritative_change(value: &Value) -> RemoteResult<AuthoritativeChange> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "authoritative change must be an object".to_owned(),
-        ));
-    };
-    let field = |name: &'static str| {
-        fields
-            .get(name)
-            .ok_or_else(|| RemoteError::Protocol(format!("authoritative change missing {name}")))
-    };
+    let field = settled_fields(value, "authoritative change")?;
     let table = codec::expect_string(field("table")?, "table")?;
     let row_id = codec::expect_string(field("rowId")?, "rowId")?;
     let plain_hash = codec::expect_string(field("plainHash")?, "plainHash")?;
@@ -1068,75 +1035,43 @@ fn decode_authoritative_change(value: &Value) -> RemoteResult<AuthoritativeChang
     }
 }
 
-fn decode_settled_insert(value: &Value) -> RemoteResult<SettledInsert> {
+/// The named fields of a settled entry, each required.
+fn settled_fields<'a>(
+    value: &'a Value,
+    what: &'static str,
+) -> RemoteResult<impl Fn(&'static str) -> RemoteResult<&'a Value>> {
     let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "settled insert must be an object".to_owned(),
-        ));
+        return Err(RemoteError::Protocol(format!("{what} must be an object")));
     };
+    Ok(move |name: &'static str| {
+        fields
+            .get(name)
+            .ok_or_else(|| RemoteError::Protocol(format!("{what} missing {name}")))
+    })
+}
+
+fn decode_settled_insert(value: &Value) -> RemoteResult<SettledInsert> {
+    let field = settled_fields(value, "settled insert")?;
     Ok(SettledInsert {
-        ordinal: codec::expect_index(
-            fields.get("ordinal").ok_or_else(|| {
-                RemoteError::Protocol("settled insert missing ordinal".to_owned())
-            })?,
-            "ordinal",
-        )?,
-        table: codec::expect_string(
-            fields
-                .get("table")
-                .ok_or_else(|| RemoteError::Protocol("settled insert missing table".to_owned()))?,
-            "table",
-        )?,
-        id: codec::expect_string(
-            fields
-                .get("id")
-                .ok_or_else(|| RemoteError::Protocol("settled insert missing id".to_owned()))?,
-            "id",
-        )?,
+        ordinal: codec::expect_index(field("ordinal")?, "ordinal")?,
+        table: codec::expect_string(field("table")?, "table")?,
+        id: codec::expect_string(field("id")?, "id")?,
     })
 }
 
 fn decode_settled_schedule(value: &Value) -> RemoteResult<SettledSchedule> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "settled schedule must be an object".to_owned(),
-        ));
-    };
+    let field = settled_fields(value, "settled schedule")?;
     Ok(SettledSchedule {
-        ordinal: codec::expect_index(
-            fields.get("ordinal").ok_or_else(|| {
-                RemoteError::Protocol("settled schedule missing ordinal".to_owned())
-            })?,
-            "ordinal",
-        )?,
-        id: codec::expect_string(
-            fields
-                .get("id")
-                .ok_or_else(|| RemoteError::Protocol("settled schedule missing id".to_owned()))?,
-            "id",
-        )?,
+        ordinal: codec::expect_index(field("ordinal")?, "ordinal")?,
+        id: codec::expect_string(field("id")?, "id")?,
     })
 }
 
 fn decode_settled_upload(value: &Value) -> RemoteResult<SettledUpload> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "settled upload must be an object".to_owned(),
-        ));
-    };
+    let field = settled_fields(value, "settled upload")?;
     Ok(SettledUpload {
-        ordinal: codec::expect_index(
-            fields.get("ordinal").ok_or_else(|| {
-                RemoteError::Protocol("settled upload missing ordinal".to_owned())
-            })?,
-            "ordinal",
-        )?,
-        url: codec::expect_string(
-            fields
-                .get("url")
-                .ok_or_else(|| RemoteError::Protocol("settled upload missing url".to_owned()))?,
-            "url",
-        )?,
+        ordinal: codec::expect_index(field("ordinal")?, "ordinal")?,
+        url: codec::expect_string(field("url")?, "url")?,
     })
 }
 

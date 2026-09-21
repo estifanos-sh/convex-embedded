@@ -235,10 +235,10 @@ impl RemoteHost {
         };
         let client = RemoteClient::open_with_store(
             config,
-            Box::new(MobileRemoteStore {
+            MobileRemoteStore {
                 jobs,
                 job_count: Arc::new(AtomicUsize::new(0)),
-            }),
+            },
         )
         .map_err(remote_error)?;
         let observer = events.clone();
@@ -382,8 +382,14 @@ fn reroot_value(revision: storage::RetainedRevision) -> serde_json::Value {
 }
 
 fn settlement_value(settlement: remote::RemoteMutationSettlement) -> serde_json::Value {
-    let hosted_ms = settlement.hosted_ms();
-    let (mutation_id, function_name, outcome, cause, retained_revisions) = settlement.into_parts();
+    let remote::RemoteMutationSettlement {
+        mutation_id,
+        function: function_name,
+        outcome,
+        cause,
+        retained_revisions,
+        hosted_ms,
+    } = settlement;
     let mut fields = serde_json::Map::from_iter([
         ("hostedMs".to_owned(), serde_json::Value::from(hosted_ms)),
         (
@@ -410,7 +416,10 @@ fn settlement_value(settlement: remote::RemoteMutationSettlement) -> serde_json:
         );
     }
     if let Some(cause) = cause {
-        let (cause_code, message) = cause.into_parts();
+        let remote::RemoteMutationCause {
+            code: cause_code,
+            message,
+        } = cause;
         let mut wire = serde_json::Map::from_iter([(
             "message".to_owned(),
             serde_json::Value::String(message),
@@ -531,16 +540,18 @@ mod tests {
             })
             .expect("test replay envelope should be queued");
 
+        let remote: Box<dyn RemoteStore + Send> = Box::new(remote);
         remote
-            .remote()
-            .replay()
-            .write("edit", 7, "attempt-1", "attempt-2", 2)
+            .write(|store| {
+                Ok(store
+                    .remote()
+                    .replay()
+                    .write("edit", 7, "attempt-1", "attempt-2", 2)?)
+            })
             .expect("mobile remote store should forward replay rotation");
 
         let envelope = remote
-            .remote()
-            .envelope()
-            .list(1)
+            .read(|store| Ok(store.remote().envelope().list(1)?))
             .expect("rotated replay envelope should be readable");
         assert_eq!(envelope.len(), 1);
         assert_eq!(
@@ -596,10 +607,14 @@ mod tests {
             })
             .expect("test field repository should initialize");
 
+        let remote: Box<dyn RemoteStore + Send> = Box::new(remote);
         let manifest = remote
-            .merge()
-            .manifest()
-            .read(&storage::FieldAt::new("issues", "row-1", "body"))
+            .read(|store| {
+                Ok(store
+                    .merge()
+                    .manifest()
+                    .read(&storage::FieldAt::new("issues", "row-1", "body"))?)
+            })
             .expect("mobile remote store should read merge manifests")
             .expect("the seeded field has a manifest");
 

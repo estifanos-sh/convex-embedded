@@ -12,7 +12,8 @@ use crate::batch::{
 use crate::id::JsIdMapping;
 use crate::lane::Job;
 use crate::merge::{JsMergeEffect, JsMergeManifest, JsMergeMaterialization};
-use crate::remote::{JsRemoteTick, NativeRemoteStore};
+use crate::remote::JsRemoteTick;
+use crate::remote::LaneStore;
 use crate::schedule::JsScheduledJob;
 use crate::schema::{JsColumn, JsIndex, JsLocalField, JsMergeField, JsSchema, JsTable};
 
@@ -90,7 +91,7 @@ unlinked_napi!(
 
 #[tokio::test]
 async fn native_remote_store_counts_only_successful_write_jobs() {
-    use remote::{RemoteStore as _, StoreJob};
+    use remote::{RemoteStore, StoreJob};
 
     let path = storage::testkit::tmp_path("node_remote_store_write_count.db");
     let thread_path = path.clone();
@@ -102,12 +103,7 @@ async fn native_remote_store_counts_only_successful_write_jobs() {
             job(&store);
         }
     });
-    let remote = NativeRemoteStore {
-        jobs,
-        job_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        write_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        wait_ms: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
-    };
+    let remote: Box<dyn RemoteStore + Send> = Box::new(LaneStore::new(jobs));
 
     let job = |write: bool, ok: bool| StoreJob {
         write,
@@ -132,7 +128,7 @@ async fn native_remote_store_counts_only_successful_write_jobs() {
 
 #[test]
 fn native_remote_store_reads_a_merge_manifest_from_storage() {
-    use remote::{RemoteStore as _, StoreJob};
+    use remote::{RemoteStore, StoreJob};
 
     let path = storage::testkit::tmp_path("node_remote_merge_manifest.db");
     let thread_path = path.clone();
@@ -144,12 +140,7 @@ fn native_remote_store_reads_a_merge_manifest_from_storage() {
             job(&store);
         }
     });
-    let remote = NativeRemoteStore {
-        jobs,
-        job_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        write_count: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-        wait_ms: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0)),
-    };
+    let remote: Box<dyn RemoteStore + Send> = Box::new(LaneStore::new(jobs));
     remote
         .run(StoreJob {
             write: true,
@@ -178,9 +169,12 @@ fn native_remote_store_reads_a_merge_manifest_from_storage() {
         .expect("test field repository should initialize");
 
     let manifest = remote
-        .merge()
-        .manifest()
-        .read(&storage::FieldAt::new("issues", "row-1", "body"))
+        .read(|store| {
+            Ok(store
+                .merge()
+                .manifest()
+                .read(&storage::FieldAt::new("issues", "row-1", "body"))?)
+        })
         .expect("native remote store should read merge manifests")
         .expect("the seeded field has a manifest");
 

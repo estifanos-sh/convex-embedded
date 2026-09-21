@@ -1,4 +1,6 @@
-use std::{collections::BTreeMap, future::Future, pin::Pin, time::Duration};
+#[cfg(not(target_arch = "wasm32"))]
+use std::time::Duration;
+use std::{collections::BTreeMap, future::Future, pin::Pin};
 
 use convex::Value;
 use storage::{PendingUpload, RuntimeWireIdentity};
@@ -25,29 +27,6 @@ pub struct RemoteUploadReceipt {
 
 pub trait RemoteUploader {
     fn upload(&mut self, request: RemoteUploadRequest) -> RemoteUploadFuture<'_>;
-}
-
-#[cfg(target_arch = "wasm32")]
-pub struct UnavailableRemoteUploader;
-
-#[cfg(target_arch = "wasm32")]
-impl UnavailableRemoteUploader {
-    #[must_use]
-    pub const fn new(_operation_timeout: Duration) -> Self {
-        Self
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl RemoteUploader for UnavailableRemoteUploader {
-    fn upload(&mut self, _request: RemoteUploadRequest) -> RemoteUploadFuture<'_> {
-        Box::pin(async {
-            Err(RemoteError::InvalidConfig(
-                "remote uploads require a native HTTP uploader or browser host fetch bridge"
-                    .to_owned(),
-            ))
-        })
-    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -101,7 +80,19 @@ impl RemoteUploader for HttpRemoteUploader {
                     "upload POST failed with status {status}: {body}"
                 )));
             }
-            decode_upload_receipt_text(&body)
+            let value: serde_json::Value = serde_json::from_str(&body).map_err(|error| {
+                RemoteError::Protocol(format!("upload response was not JSON: {error}"))
+            })?;
+            let storage_id = value
+                .as_object()
+                .and_then(|object| object.get("storageId"))
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    RemoteError::Protocol("upload response missing storageId".to_owned())
+                })?;
+            Ok(RemoteUploadReceipt {
+                storage_id: storage_id.to_owned(),
+            })
         })
     }
 }
@@ -133,23 +124,7 @@ pub(crate) fn args(
             Value::String(content_type.clone()),
         );
     }
-    args.insert(
-        "runtime".to_owned(),
-        Value::Object(BTreeMap::from([
-            (
-                "schemaHash".to_owned(),
-                Value::String(runtime.schema_hash.clone()),
-            ),
-            (
-                "moduleGraphHash".to_owned(),
-                Value::String(runtime.module_graph_hash.clone()),
-            ),
-            (
-                "contractId".to_owned(),
-                Value::String(runtime.contract_id.clone()),
-            ),
-        ])),
-    );
+    args.insert("runtime".to_owned(), codec::runtime(runtime));
     Ok(args)
 }
 
@@ -170,25 +145,6 @@ pub(crate) fn decode_upload_url(value: Value) -> RemoteResult<String> {
         ));
     };
     Ok(upload_url)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn decode_upload_receipt_text(body: &str) -> RemoteResult<RemoteUploadReceipt> {
-    let value = serde_json::from_str(body)
-        .map_err(|error| RemoteError::Protocol(format!("upload response was not JSON: {error}")))?;
-    decode_upload_receipt(&value)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn decode_upload_receipt(value: &serde_json::Value) -> RemoteResult<RemoteUploadReceipt> {
-    let storage_id = value
-        .as_object()
-        .and_then(|object| object.get("storageId"))
-        .and_then(serde_json::Value::as_str)
-        .ok_or_else(|| RemoteError::Protocol("upload response missing storageId".to_owned()))?;
-    Ok(RemoteUploadReceipt {
-        storage_id: storage_id.to_owned(),
-    })
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]

@@ -7,22 +7,13 @@ use storage::{MergeFieldKind, RowChange, RowChangeOp, RuntimeWireIdentity};
 
 use crate::{codec, ConvexArgs, RemoteError, RemoteResult};
 
-/// One authoritative app-row change returned by the retained pull query.
+/// One authoritative app-row change returned by the retained pull query. Merge bytes travel in
+/// the response's separate `merge` collection so they can carry a checkpoint plus an ordered
+/// payload tail.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PullChange {
-    pub body: PullChangeBody,
+    pub row: RowChange,
     pub plain_hash: String,
-    /// The doc's current server revision token (the `revisions` head `revId`), stamped on each
-    /// pulled `put` (§5 pull egress). The driver seeds the projection's `current_root_id` from it so
-    /// an imported row carries a rev base a conflict loser can adopt. Absent on a `del`/`merge`.
-    pub rev: Option<String>,
-}
-
-/// The app-row payload of a [`PullChange`]. merge bytes travel in the response's separate `merge`
-/// collection so they can carry a checkpoint plus an ordered payload tail.
-#[derive(Debug, Clone, PartialEq)]
-pub enum PullChangeBody {
-    Row(RowChange),
 }
 
 /// One carried merge op in the pull response (§1 `{ op:"merge", table, id, field, kind, update }`). `update`
@@ -79,22 +70,10 @@ pub struct CheckpointPage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CheckpointResult {
-    Page(CheckpointPage),
-    Stale,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CausalPage {
     pub effects: Vec<PullEffect>,
     pub continue_cursor: Option<String>,
     pub is_done: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CausalResult {
-    Page(CausalPage),
-    Stale,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,7 +144,7 @@ pub fn args(
         Value::Object(BTreeMap::from([
             ("kind".to_owned(), Value::String("live".to_owned())),
             ("component".to_owned(), Value::String(String::new())),
-            ("runtime".to_owned(), encode_runtime(runtime)),
+            ("runtime".to_owned(), codec::runtime(runtime)),
             ("stack".to_owned(), Value::Array(Vec::new())),
             ("topLevel".to_owned(), Value::Boolean(true)),
         ])),
@@ -268,7 +247,7 @@ fn request(
         ("kind".to_owned(), Value::String(kind.to_owned())),
         ("functionName".to_owned(), Value::String(pull_fn.to_owned())),
         ("args".to_owned(), codec::json_to_convex(pull_args.clone())?),
-        ("runtime".to_owned(), encode_runtime(runtime)),
+        ("runtime".to_owned(), codec::runtime(runtime)),
     ]);
     request.extend(
         fields
@@ -283,23 +262,6 @@ fn request(
 
 fn optional_string(value: Option<&str>) -> Value {
     value.map_or(Value::Null, |value| Value::String(value.to_owned()))
-}
-
-fn encode_runtime(runtime: &RuntimeWireIdentity) -> Value {
-    Value::Object(BTreeMap::from([
-        (
-            "schemaHash".to_owned(),
-            Value::String(runtime.schema_hash.clone()),
-        ),
-        (
-            "moduleGraphHash".to_owned(),
-            Value::String(runtime.module_graph_hash.clone()),
-        ),
-        (
-            "contractId".to_owned(),
-            Value::String(runtime.contract_id.clone()),
-        ),
-    ]))
 }
 
 /// Decode an authoritative pull result. Wire shape:
@@ -341,10 +303,7 @@ pub fn decode(value: Value) -> RemoteResult<PullPage> {
     let merge = merge
         .iter()
         .map(decode_merge)
-        .collect::<RemoteResult<Vec<_>>>()?
-        .into_iter()
-        .flatten()
-        .collect();
+        .collect::<RemoteResult<Vec<_>>>()?;
     let result = decode_result(&fields)?;
     Ok(PullPage {
         members,
@@ -462,13 +421,12 @@ fn decode_change(value: &Value) -> RemoteResult<PullChange> {
         _ => None,
     };
     Ok(PullChange {
-        body: PullChangeBody::Row(RowChange { op, table, id, row }),
+        row: RowChange { op, table, id, row },
         plain_hash,
-        rev: None,
     })
 }
 
-fn decode_merge(value: &Value) -> RemoteResult<Vec<PullMerge>> {
+fn decode_merge(value: &Value) -> RemoteResult<PullMerge> {
     let Value::Object(fields) = value else {
         return Err(RemoteError::Protocol(
             "embedded:pull merge entry must be an object".to_owned(),
@@ -519,7 +477,7 @@ fn decode_merge(value: &Value) -> RemoteResult<Vec<PullMerge>> {
             "embedded:pull merge lazy manifest carries history".to_owned(),
         ));
     }
-    Ok(vec![PullMerge {
+    Ok(PullMerge {
         table,
         id,
         field,
@@ -529,7 +487,7 @@ fn decode_merge(value: &Value) -> RemoteResult<Vec<PullMerge>> {
         checkpoint,
         latest_cursor,
         recent,
-    }])
+    })
 }
 
 fn decode_recent(
@@ -648,34 +606,69 @@ fn decode_checkpoint(value: Option<&Value>) -> RemoteResult<PullCheckpoint> {
     })
 }
 
-pub fn decode_checkpoint_page(value: Value) -> RemoteResult<CheckpointResult> {
+/// The fields a history page carries past its own; `None` when the deployment reports the
+/// history stale under it.
+fn history_fields(
+    value: Value,
+    what: &str,
+    own: &[&str],
+) -> RemoteResult<Option<BTreeMap<String, Value>>> {
     let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "checkpoint result must be an object".to_owned(),
-        ));
+        return Err(RemoteError::Protocol(format!(
+            "{what} result must be an object"
+        )));
     };
     if matches!(fields.get("kind"), Some(Value::String(kind)) if kind == "stale") {
         if fields.len() == 1 {
-            return Ok(CheckpointResult::Stale);
+            return Ok(None);
         }
-        return Err(RemoteError::Protocol(
-            "stale checkpoint result contains unknown fields".to_owned(),
-        ));
+        return Err(RemoteError::Protocol(format!(
+            "stale {what} result contains unknown fields"
+        )));
     }
     if fields.keys().any(|key| {
-        ![
-            "checkpoint",
-            "chunks",
-            "effects",
-            "continueCursor",
-            "isDone",
-        ]
-        .contains(&key.as_str())
+        !own.contains(&key.as_str())
+            && !["effects", "continueCursor", "isDone"].contains(&key.as_str())
     }) {
-        return Err(RemoteError::Protocol(
-            "checkpoint result contains unknown fields".to_owned(),
-        ));
+        return Err(RemoteError::Protocol(format!(
+            "{what} result contains unknown fields"
+        )));
     }
+    Ok(Some(fields))
+}
+
+/// The tail every history page ends with: its effects, continuation, and completion.
+fn history_tail(
+    fields: &BTreeMap<String, Value>,
+    what: &str,
+) -> RemoteResult<(Vec<PullEffect>, Option<String>, bool)> {
+    let Some(Value::Array(values)) = fields.get("effects") else {
+        return Err(RemoteError::Protocol(format!(
+            "{what} effects must be an array"
+        )));
+    };
+    let effects = values
+        .iter()
+        .map(|value| decode_effect(value, &format!("{what} effect")))
+        .collect::<RemoteResult<Vec<_>>>()?;
+    let continue_cursor = match fields.get("continueCursor") {
+        Some(Value::String(value)) => Some(value.clone()),
+        Some(Value::Null) => None,
+        _ => {
+            return Err(RemoteError::Protocol(format!("{what} cursor is invalid")));
+        }
+    };
+    let is_done = match fields.get("isDone") {
+        Some(Value::Boolean(value)) => *value,
+        _ => return Err(RemoteError::Protocol(format!("{what} isDone is invalid"))),
+    };
+    Ok((effects, continue_cursor, is_done))
+}
+
+pub fn decode_checkpoint_page(value: Value) -> RemoteResult<Option<CheckpointPage>> {
+    let Some(fields) = history_fields(value, "checkpoint", &["checkpoint", "chunks"])? else {
+        return Ok(None);
+    };
     let checkpoint = decode_checkpoint(fields.get("checkpoint"))?;
     let Some(Value::Array(values)) = fields.get("chunks") else {
         return Err(RemoteError::Protocol(
@@ -711,33 +704,8 @@ pub fn decode_checkpoint_page(value: Value) -> RemoteResult<CheckpointResult> {
                 .and_then(|value| codec::expect_string(value, "hash"))?,
         });
     }
-    let Some(Value::Array(values)) = fields.get("effects") else {
-        return Err(RemoteError::Protocol(
-            "checkpoint effects must be an array".to_owned(),
-        ));
-    };
-    let effects = values
-        .iter()
-        .map(|value| decode_effect(value, "checkpoint effect"))
-        .collect::<RemoteResult<Vec<_>>>()?;
-    let continue_cursor = match fields.get("continueCursor") {
-        Some(Value::String(value)) => Some(value.clone()),
-        Some(Value::Null) => None,
-        _ => {
-            return Err(RemoteError::Protocol(
-                "checkpoint cursor is invalid".to_owned(),
-            ));
-        }
-    };
-    let is_done = match fields.get("isDone") {
-        Some(Value::Boolean(value)) => *value,
-        _ => {
-            return Err(RemoteError::Protocol(
-                "checkpoint isDone is invalid".to_owned(),
-            ));
-        }
-    };
-    Ok(CheckpointResult::Page(CheckpointPage {
+    let (effects, continue_cursor, is_done) = history_tail(&fields, "checkpoint")?;
+    Ok(Some(CheckpointPage {
         checkpoint,
         chunks,
         effects,
@@ -746,47 +714,12 @@ pub fn decode_checkpoint_page(value: Value) -> RemoteResult<CheckpointResult> {
     }))
 }
 
-pub fn decode_causal_page(value: Value) -> RemoteResult<CausalResult> {
-    let Value::Object(fields) = value else {
-        return Err(RemoteError::Protocol(
-            "causal result must be an object".to_owned(),
-        ));
+pub fn decode_causal_page(value: Value) -> RemoteResult<Option<CausalPage>> {
+    let Some(fields) = history_fields(value, "causal", &[])? else {
+        return Ok(None);
     };
-    if matches!(fields.get("kind"), Some(Value::String(kind)) if kind == "stale") {
-        if fields.len() == 1 {
-            return Ok(CausalResult::Stale);
-        }
-        return Err(RemoteError::Protocol(
-            "stale causal result contains unknown fields".to_owned(),
-        ));
-    }
-    if fields
-        .keys()
-        .any(|key| !["effects", "continueCursor", "isDone"].contains(&key.as_str()))
-    {
-        return Err(RemoteError::Protocol(
-            "causal result contains unknown fields".to_owned(),
-        ));
-    }
-    let Some(Value::Array(values)) = fields.get("effects") else {
-        return Err(RemoteError::Protocol(
-            "causal effects must be an array".to_owned(),
-        ));
-    };
-    let effects = values
-        .iter()
-        .map(|value| decode_effect(value, "causal effect"))
-        .collect::<RemoteResult<Vec<_>>>()?;
-    let continue_cursor = match fields.get("continueCursor") {
-        Some(Value::String(value)) => Some(value.clone()),
-        Some(Value::Null) => None,
-        _ => return Err(RemoteError::Protocol("causal cursor is invalid".to_owned())),
-    };
-    let is_done = match fields.get("isDone") {
-        Some(Value::Boolean(value)) => *value,
-        _ => return Err(RemoteError::Protocol("causal isDone is invalid".to_owned())),
-    };
-    Ok(CausalResult::Page(CausalPage {
+    let (effects, continue_cursor, is_done) = history_tail(&fields, "causal")?;
+    Ok(Some(CausalPage {
         effects,
         continue_cursor,
         is_done,
@@ -921,11 +854,9 @@ mod tests {
             }]
         );
         assert_eq!(page.changes.len(), 2);
-        let PullChangeBody::Row(first) = &page.changes[0].body;
-        assert_eq!(first.op, RowChangeOp::Write);
-        let PullChangeBody::Row(second) = &page.changes[1].body;
-        assert_eq!(second.op, RowChangeOp::Delete);
-        assert!(second.row.is_none());
+        assert_eq!(page.changes[0].row.op, RowChangeOp::Write);
+        assert_eq!(page.changes[1].row.op, RowChangeOp::Delete);
+        assert!(page.changes[1].row.row.is_none());
     }
 
     #[test]
@@ -1056,9 +987,9 @@ mod tests {
             "isDone": false,
         }))
         .unwrap();
-        let CheckpointResult::Page(page) = decode_checkpoint_page(value).unwrap() else {
-            panic!("expected a checkpoint page");
-        };
+        let page = decode_checkpoint_page(value)
+            .unwrap()
+            .expect("expected a checkpoint page");
         assert_eq!(page.checkpoint.id, "ready-1");
         assert_eq!(page.chunks[0].ordinal, 0);
         assert_eq!(page.chunks[0].bytes, vec![1, 2]);
@@ -1070,10 +1001,7 @@ mod tests {
     #[test]
     fn decode_reads_a_stale_checkpoint_outcome() {
         let value = Value::try_from(serde_json::json!({ "kind": "stale" })).unwrap();
-        assert_eq!(
-            decode_checkpoint_page(value).unwrap(),
-            CheckpointResult::Stale
-        );
+        assert_eq!(decode_checkpoint_page(value).unwrap(), None);
     }
 
     #[test]
