@@ -91,13 +91,12 @@ export class Commit {
         replayPrior.logicalFingerprint === request.logicalFingerprint &&
         (replayPrior.fingerprint === request.fingerprint || outcome === "applied");
       if (!same) this.#reused(outcome);
-      this.#duplicate(replayPrior.settlement, request);
+      this.#duplicate(replayPrior.settlement);
     }
     if (logicalPrior) {
       if (logicalPrior.logicalFingerprint !== request.logicalFingerprint)
         this.#reused(logicalPrior.settlement.outcome);
-      if (logicalPrior.settlement.outcome === "applied")
-        this.#duplicate(logicalPrior.settlement, request);
+      if (logicalPrior.settlement.outcome === "applied") this.#duplicate(logicalPrior.settlement);
     }
 
     if (request.kind === "apply") {
@@ -221,34 +220,11 @@ export class Commit {
   }
 
   /**
-   * A replay of an applied mutation answers with the settlement it already has, re-addressed to
-   * the rows the replay names, but only when the replay carries the same effects it settled.
+   * A replay of an applied mutation answers with the settlement it already has. Its merge rows
+   * are the stored hosted rows: the retry ran the handler again and bound its effects to rows
+   * this refusal rolls back, so the push re-addresses the effects by id to what the replay carried.
    */
-  #duplicate(prior: Settlement, request: Request): never {
-    let settlement = prior;
-    if (request.kind === "apply" && prior.outcome === "applied") {
-      const acknowledgements = prior.merge;
-      const same = acknowledgements.every((acknowledgement, index) => {
-        const effect = request.merge[index];
-        return (
-          effect !== undefined &&
-          acknowledgement.table === effect.table &&
-          acknowledgement.field === effect.field &&
-          acknowledgement.kind === effect.kind &&
-          acknowledgement.effectId === effect.effectId &&
-          acknowledgement.hash === effect.hash
-        );
-      });
-      if (acknowledgements.length === request.merge.length && same) {
-        settlement = {
-          ...prior,
-          merge: acknowledgements.map((acknowledgement, index) => ({
-            ...acknowledgement,
-            rowId: request.merge[index]?.rowId ?? acknowledgement.rowId,
-          })),
-        };
-      }
-    }
+  #duplicate(settlement: Settlement): never {
     throw new ConvexError({
       code: "EMBEDDED_DUPLICATE",
       message: "Mutation was already applied.",

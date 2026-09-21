@@ -2381,6 +2381,72 @@ describe("merge verification engine", () => {
     });
   });
 
+  test("a duplicate answers with the settlement as stored, not the retry's rolled-back row", async () => {
+    // A retried insert runs the handler again and binds its seed effect to a fresh hosted row
+    // that the duplicate refusal rolls back; the stored settlement names the row that exists.
+    const stored = {
+      mutationId: "mutation:1",
+      outcome: "applied",
+      result: null,
+      inserts: [{ ordinal: 0, table: "documents", id: "documents:hosted-1" }],
+      schedules: [],
+      uploads: [],
+      revisions: [],
+      merge: [
+        {
+          effectId: "effect:seed",
+          table: "documents",
+          rowId: "documents:hosted-1",
+          field: "body",
+          kind: "doc",
+          hash: "hash:seed",
+        },
+      ],
+      authoritative: [],
+    };
+    const store = database({
+      mutations: [
+        {
+          _id: "mutation:row",
+          replicaId: "00000000000000000000000000000001",
+          commitSeq: 1n,
+          mutationId: "mutation:1",
+          replayId: "replay:1",
+          fingerprint: "fingerprint:1",
+          logicalFingerprint: "logical:1",
+          settlement: stored,
+        },
+      ],
+    });
+    const seed = {
+      ...(await commitEffect({
+        effectId: "effect:seed",
+        field: "body",
+        kind: "doc",
+        actorId: SEED_ACTOR,
+        intent: { op: "initialize", value: {} },
+      })),
+      rowId: "documents:hosted-2",
+      hash: "hash:seed",
+    };
+    const request = {
+      ...commitRequest([seed]),
+      settlement: {
+        ...stored,
+        inserts: [{ ordinal: 0, table: "documents", id: "documents:hosted-2" }],
+      },
+    };
+    const refused = await fn.invoke(commit, commitContext(store), { request }).then(
+      () => undefined,
+      (error: unknown) => (error instanceof ConvexError ? error.data : undefined),
+    );
+    expect(refused).toEqual({
+      code: "EMBEDDED_DUPLICATE",
+      message: "Mutation was already applied.",
+      settlement: stored,
+    });
+  });
+
   test("accepts a genesis witness whose hosted tail this client authored itself", async () => {
     const ctx = commitContext();
     const commitOne = async (
