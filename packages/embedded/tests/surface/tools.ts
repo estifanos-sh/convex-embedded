@@ -142,7 +142,6 @@ const BINDING_SOURCE = readdirSync(join(packageRoot, "../../crates/node/src"))
 const NATIVE_ADAPTER_SOURCE = readFileSync(join(packageRoot, "src/storage/native.ts"), "utf8");
 const EXPO_ADAPTER_SOURCE = readFileSync(join(packageRoot, "src/expo/store.ts"), "utf8");
 const BROWSER_PROXY_SOURCE = readFileSync(join(packageRoot, "src/browser/proxy.ts"), "utf8");
-const RUNNER_PORT_SOURCE = readFileSync(join(packageRoot, "src/runtime/runner.ts"), "utf8");
 const MERGE_FIELD_METHODS = RUNNER_METHODS.filter((path) => path.startsWith("merge.field."));
 
 const DOCUMENTED_TABS = [
@@ -405,14 +404,7 @@ describe("the browser worker seam", () => {
         ([, path]) => path,
       ),
     );
-    const named = new Set(
-      [...RUNNER_PORT_SOURCE.matchAll(/^ {2}"?([a-z][A-Za-z0-9.]*)"?: "\1",$/gm)].map(
-        ([, path]) => path,
-      ),
-    );
     expect(crossing.filter((path) => !carried.has(path))).toEqual([]);
-    expect(crossing.filter((path) => !named.has(path))).toEqual([]);
-    expect([...named].filter((path) => !crossing.includes(path))).toEqual([]);
     expect(LOCAL_RUNNER_METHODS.filter((path) => carried.has(path))).toEqual([]);
   });
 });

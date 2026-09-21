@@ -217,16 +217,7 @@ function browserSurface(): unknown {
     declarations: typescriptDeclarations([
       {
         file: "packages/embedded/src/browser/coordinator/protocol.ts",
-        names: [
-          "ControlOp",
-          "PeerOp",
-          "RejectCode",
-          "ControlMessage",
-          "PeerMessage",
-          "controlMessage",
-          "peerMessage",
-          "foreignOp",
-        ],
+        names: ["Term", "Message", "Frame"],
       },
       { file: "packages/embedded/src/browser/protocol.ts", names: ["RuntimeIdentity"] },
       {

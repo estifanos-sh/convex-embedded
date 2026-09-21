@@ -4,6 +4,7 @@ import { convexToJson } from "convex/values";
 import type { ConnectionFrame } from "../../runtime/connection";
 import { Trace, type Span } from "../../runtime/trace";
 import { Recovery } from "../recovery";
+import { assertSameRuntimeIdentity } from "../identity";
 import {
   serializeError,
   type RemoteInit,
@@ -16,20 +17,19 @@ import {
 import { checkObject } from "../../runtime/codec";
 import type { RunnerPath, StopOnUpdate, WatchUpdateInfo } from "../../runtime/runner";
 import type { Worker } from "../runtime";
-import { Followers } from "./followers";
-import type { PeerMessage } from "./protocol";
-import { BrowserCoordinationContractId, PeerOp, requestAck } from "./protocol";
-import { localRunnerKey } from "./state";
+import type { Peer } from "./peer";
+import type { Message, Term } from "./protocol";
 
+/** One page's runner as the leader serves it: the local page's, or a follower's over its peer. */
 export interface RunnerState {
   activeMutations: number;
   id: string;
   /** Whether the page behind this runner asked for spans. */
   observed: boolean;
+  peer?: Peer;
   post: (response: WorkerResponse) => void;
   remoteConfigured: boolean;
   watches: Map<number, string>;
-  workerId: string;
 }
 
 interface RunningMutation {
@@ -37,15 +37,9 @@ interface RunningMutation {
   reject(error: unknown): void;
 }
 
-export interface LeaderTerm {
-  epoch: string;
-  fence: string;
-}
-
 export interface LeaderAddress {
   identity: RuntimeIdentity;
   storagePath: string;
-  workerId: string;
 }
 
 interface SharedWatch {
@@ -67,23 +61,21 @@ interface WatchSubscriber {
   pendingTimer?: ReturnType<typeof setTimeout>;
   pendingUpdate?: Extract<WorkerResponse, { op: "watch.patch" } | { op: "watch.value" }>;
   pendingValue?: unknown;
-  post(message: WorkerResponse): void;
   remoteConfigured: boolean;
   watchId: number;
 }
 
+type Attach = Extract<Message, { op: "attach" }>;
+
 /**
  * The worker that owns the store for its scope: it answers every runner's requests on the
  * runtime, shares one watch per query across them, and keeps the followers of its term attached.
+ * `onDead` is told once when the store instance is abandoned.
  */
 export class Leader {
-  readonly epoch: string;
-  readonly fence: string;
   readonly identity: RuntimeIdentity;
   readonly storagePath: string;
-  readonly workerId: string;
   readonly runners = new Map<string, RunnerState>();
-  readonly followers = new Followers(this);
   private readonly mutations = new Map<string, RunningMutation>();
   private readonly watches = new Map<string, SharedWatch>();
   private readonly eventStop: () => void;
@@ -93,17 +85,12 @@ export class Leader {
 
   constructor(
     readonly runtime: Worker,
-    term: LeaderTerm,
+    readonly term: Term,
     address: LeaderAddress,
+    onDead: (error: Error) => void,
   ) {
-    if (!/^(0|[1-9][0-9]*)$/.test(term.fence)) {
-      throw new Error("Leader requires a canonical durable leader fence.");
-    }
-    this.epoch = term.epoch;
-    this.fence = term.fence;
     this.identity = address.identity;
     this.storagePath = address.storagePath;
-    this.workerId = address.workerId;
     this.eventStop = runtime.trace.subscribe((span) => {
       if (Trace.commit(span)?.source === "local") {
         runtime.recovery?.changed(runtime.store.wal.checkpointDue());
@@ -122,12 +109,62 @@ export class Leader {
       },
       span: (span) => this.span(span),
     };
-    runtime.term = { incarnation: term.epoch, leader: term.fence };
+    runtime.term = { incarnation: term.leaderId, leader: term.fence };
+    runtime.recovery = new Recovery(runtime, (error) => {
+      runtime.abandon();
+      this.deadError = error;
+      for (const mutation of this.mutations.values()) mutation.reject(error);
+      this.mutations.clear();
+      onDead(error);
+    });
   }
 
   attach(runner: RunnerState): void {
     this.runners.set(runner.id, runner);
     this.snapshot(runner);
+  }
+
+  /** Admits a follower's runner over `peer`, or throws the refusal to send it. */
+  admit(message: Attach, peer: Peer): RunnerState {
+    assertSameRuntimeIdentity(message.identity, this.identity);
+    if (message.storagePath !== this.storagePath) {
+      throw new Error(
+        "ConvexEmbeddedClient cannot attach to a runtime with a different storage path.",
+      );
+    }
+    const remote = message.remote;
+    if (remote !== undefined && !this.runtime.remote.adopt(remote)) {
+      throw new Error(
+        "ConvexEmbeddedClient cannot attach to an existing browser runtime with a different remote configuration.",
+      );
+    }
+    const post = (response: WorkerResponse) =>
+      peer.send({ op: "response", response, term: this.term });
+    const existing = this.runners.get(message.workerId);
+    const runner: RunnerState = existing ?? {
+      activeMutations: 0,
+      id: message.workerId,
+      observed: false,
+      peer,
+      post,
+      remoteConfigured: remote !== undefined,
+      watches: new Map(),
+    };
+    if (existing) {
+      existing.peer?.close();
+      existing.peer = peer;
+      existing.post = post;
+      this.configure(existing, remote !== undefined);
+    }
+    this.runners.set(runner.id, runner);
+    peer.send({
+      localConfigured: this.runtime.runner.local.configured,
+      op: "attached",
+      term: this.term,
+    });
+    this.snapshot(runner);
+    if (remote !== undefined) this.ensureRemote(remote, post);
+    return runner;
   }
 
   async handle(runner: RunnerState, request: WorkerRequest): Promise<void> {
@@ -166,45 +203,6 @@ export class Leader {
     }
   }
 
-  async handlePeerRequest(
-    message: Extract<PeerMessage, { op: typeof PeerOp.Request }>,
-  ): Promise<void> {
-    if (message.leaderEpoch !== this.epoch || message.leaderFence !== this.fence) return;
-    const key = localRunnerKey(message.fromWorkerId, message.request.runnerId);
-    const runner = this.runners.get(key);
-    const follower = this.followers.get(message.fromWorkerId);
-    if (!runner) {
-      follower?.channel.postMessage({
-        leaderEpoch: this.epoch,
-        leaderFence: this.fence,
-        op: PeerOp.Response,
-        coordinationId: BrowserCoordinationContractId,
-        response: {
-          error: serializeError(
-            new Error("ConvexEmbeddedClient is not connected to this browser runtime leader."),
-          ),
-          id: message.request.id,
-          op: "result",
-        },
-      } satisfies PeerMessage);
-      return;
-    }
-    follower?.channel.postMessage(requestAck(this.epoch, this.fence, message.request.id));
-    await this.handle(runner, message.request);
-  }
-
-  enableRecovery(onDeadInstance: (error: Error) => void): Recovery {
-    const recovery = new Recovery(this.runtime, (error) => {
-      this.runtime.abandon();
-      this.deadError = error;
-      for (const mutation of this.mutations.values()) mutation.reject(error);
-      this.mutations.clear();
-      onDeadInstance(error);
-    });
-    this.runtime.recovery = recovery;
-    return recovery;
-  }
-
   /** The remote snapshot for a runner that configured replication. */
   snapshot(runner: RunnerState): void {
     const frame = this.runtime.remote.frame;
@@ -237,7 +235,7 @@ export class Leader {
   disconnect(runner: RunnerState): void {
     for (const watchId of Array.from(runner.watches.keys())) this.stopRunnerWatch(runner, watchId);
     this.runners.delete(runner.id);
-    this.followers.get(runner.workerId)?.runners.delete(runner.id);
+    runner.peer?.close();
     this.stopRemoteIfIdle();
   }
 
@@ -254,7 +252,8 @@ export class Leader {
     this.eventStop();
     for (const watch of this.watches.values()) watch.stop();
     this.watches.clear();
-    this.followers.close();
+    for (const runner of this.runners.values()) runner.peer?.close();
+    this.runners.clear();
     await this.runtime.close();
   }
 
@@ -349,16 +348,14 @@ export class Leader {
       watch.stop = this.startSharedWatch(watch);
       this.watches.set(key, watch);
     }
-    const subscriberKey = `${runner.id}:${request.watchId}`;
     const hadRemoteSubscriber = hasRemoteSubscriber(watch.subscribers);
     const subscriber: WatchSubscriber = {
       runner,
       hasDeliveredValue: false,
-      post: (response) => runner.post(response),
       remoteConfigured: runner.remoteConfigured,
       watchId: request.watchId,
     };
-    watch.subscribers.set(subscriberKey, subscriber);
+    watch.subscribers.set(`${runner.id}:${request.watchId}`, subscriber);
     if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) this.writeRemoteScope();
     runner.watches.set(request.watchId, key);
     runner.post({ id: request.id, op: "result" });
@@ -377,8 +374,7 @@ export class Leader {
     const watch = this.watches.get(key);
     if (!watch) return;
     const hadRemoteSubscriber = hasRemoteSubscriber(watch.subscribers);
-    const subscriber = watch.subscribers.get(subscriberKey);
-    clearPendingWatchUpdate(subscriber);
+    clearPendingWatchUpdate(watch.subscribers.get(subscriberKey));
     watch.subscribers.delete(subscriberKey);
     if (hasRemoteSubscriber(watch.subscribers) !== hadRemoteSubscriber) this.writeRemoteScope();
     if (watch.subscribers.size) return;
@@ -403,7 +399,7 @@ export class Leader {
         watch.hasValue = false;
         watch.value = undefined;
         for (const subscriber of watch.subscribers.values()) {
-          subscriber.post({
+          subscriber.runner.post({
             error: serialized,
             op: "watch.error",
             watchId: subscriber.watchId,
@@ -523,16 +519,8 @@ function enqueueWatchUpdate(
   subscriber.pendingValue = value;
   subscriber.pendingUpdate =
     patch === undefined
-      ? {
-          op: "watch.value",
-          value,
-          watchId: subscriber.watchId,
-        }
-      : {
-          op: "watch.patch",
-          patch,
-          watchId: subscriber.watchId,
-        };
+      ? { op: "watch.value", value, watchId: subscriber.watchId }
+      : { op: "watch.patch", patch, watchId: subscriber.watchId };
   if (subscriber.pendingTimer !== undefined) return;
   subscriber.pendingTimer = setTimeout(() => {
     if (subscriber.runner.activeMutations > 0) {
@@ -545,7 +533,7 @@ function enqueueWatchUpdate(
     subscriber.pendingUpdate = undefined;
     subscriber.pendingValue = undefined;
     if (update) {
-      subscriber.post(update);
+      subscriber.runner.post(update);
       subscriber.deliveredValue = deliveredValue;
       subscriber.hasDeliveredValue = true;
     }

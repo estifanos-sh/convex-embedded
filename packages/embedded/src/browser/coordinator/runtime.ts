@@ -1,171 +1,115 @@
-import { randomId } from "../../lib/random";
-
+import { REPLAY_SAFE } from "../../runtime/runner";
 import { BundleIdentity, runtimeScope } from "../identity";
 import {
   serializeError,
   type InitRequest,
+  type RuntimeIdentity,
   type WorkerRequest,
   type WorkerResponse,
 } from "../protocol";
-import {
-  assertRuntimeCapabilities,
-  requiredLockManager,
-  type CoordinatorEnv,
-  workerGlobal,
-  type WorkerGlobalLike,
-} from "./env";
-import { RequestOutbox } from "./outbox";
-import { Leader, type RunnerState } from "./leader";
-import type { FollowerHandle } from "./followers";
-import { Mailbox } from "./mailbox";
-import {
-  controlChannelName,
-  compareFence,
-  ControlOp,
-  BrowserCoordinationContractId,
-  controlMessage,
-  fence as canonicalFence,
-  foreignOp,
-  peerMessage,
-  workerRequest,
-  PeerOp,
-  RejectCode,
-  workerChannelName,
-  workerLockName,
-  type ControlMessage,
-  type PeerMessage,
-} from "./protocol";
-import { failed } from "../../runtime/connection";
 import type { Worker } from "../runtime";
-import { DEFAULT_COORDINATOR_TIMEOUTS, localRunnerKey, type CoordinatorTimeouts } from "./state";
+import { Leader, type RunnerState } from "./leader";
+import { Peer } from "./peer";
+import {
+  compareFence,
+  controlChannelName,
+  fence as canonicalFence,
+  sameTerm,
+  workerName,
+  type BroadcastChannelLike,
+  type LockManagerLike,
+  type Message,
+  type Term,
+  type Timer,
+} from "./protocol";
 
-type Timer = ReturnType<CoordinatorEnv["setTimer"]>;
-type CoordinatorEnvOverrides = Partial<Omit<CoordinatorEnv, "timeouts">> & {
-  timeouts?: Partial<CoordinatorTimeouts>;
-};
+const HELLO_INTERVAL_MS = 100;
+const ATTACH_TIMEOUT_MS = 1_000;
 
-type RuntimeOwnership =
-  | { ownership: "seeking" }
-  | {
-      epoch: string;
-      fence: string;
-      leaderId: string;
-      mailbox: Mailbox<PeerMessage>;
-      ownership: "attaching";
-      timer: Timer;
-    }
-  | {
-      epoch: string;
-      fence: string;
-      leaderId: string;
-      mailbox: Mailbox<PeerMessage>;
-      ownership: "follower";
-    }
-  | { ownership: "promoting" }
-  | { epoch: string; fence: string; leader: Leader; ownership: "leader" }
-  | { ownership: "closed" };
-
-/** The ownership as a follower of exactly this leader term, or `undefined`. */
-function following(
-  ownership: RuntimeOwnership,
-  leaderEpoch: string,
-  leaderFence: string,
-): Extract<RuntimeOwnership, { ownership: "follower" }> | undefined {
-  return ownership.ownership === "follower" &&
-    ownership.epoch === leaderEpoch &&
-    ownership.fence === leaderFence
-    ? ownership
-    : undefined;
+export interface WorkerGlobalLike {
+  close?: () => void;
+  onmessage?: ((event: { data: WorkerRequest }) => void) | null;
+  postMessage?: (message: WorkerResponse) => void;
 }
 
-interface RuntimeAddress {
-  runnerId: string;
-  controlName: string;
-  identity: NonNullable<InitRequest["identity"]>;
-  scope: string;
-  storagePath: string;
-  workerChannelName: string;
-  workerId: string;
+export interface Channels {
+  open(name: string): BroadcastChannelLike;
 }
 
-type Lifecycle =
-  | { initReady: PromiseWithResolvers<void>; lifecycle: "starting" }
-  | { lifecycle: "active" }
-  | { closePromise: Promise<void>; lifecycle: "closing" }
-  | { lifecycle: "closed" };
+export type OpenRuntime = (
+  request: InitRequest,
+  post: (response: WorkerResponse) => void,
+) => Promise<Worker>;
 
-interface LeaderDiscovery {
-  attachRejections?: number;
-  attachBackoff?: Timer;
-  leaderBeacon?: Timer;
-  recoveryTimer?: Timer;
+type State =
+  | { kind: "seeking" }
+  | { kind: "attaching"; leader: Peer; term: Term; timer: Timer }
+  | { kind: "follower"; leader: Peer; term: Term }
+  | { kind: "promoting" }
+  | { kind: "leader"; leader: Leader }
+  | { kind: "closed" };
+
+interface Inflight {
+  accepted: boolean;
+  request: WorkerRequest;
+  sent: boolean;
 }
 
-const MAX_ATTACH_BACKOFF_EXPONENT = 16;
-interface RuntimeResources {
-  control?: Mailbox<ControlMessage>;
-  localRunner: RunnerState;
-  leaderFence?: string;
-  leaderEpoch?: string;
-  ownership: RuntimeOwnership;
-  storageLease?: { release: PromiseWithResolvers<void>; released: PromiseWithResolvers<void> };
-  workerLease: PromiseWithResolvers<void>;
-  workerMailbox?: Mailbox<PeerMessage>;
-}
+type WatchOpen = Extract<WorkerRequest, { op: "watch.open" }>;
 
-interface CoordinatorState {
-  address: RuntimeAddress;
-  discovery: LeaderDiscovery;
-  outbox: RequestOutbox;
-  lifecycle: Lifecycle;
-  resources: RuntimeResources;
-}
-
-type RuntimeRequest = Exclude<WorkerRequest, { op: "close" | "init" | "owner" }>;
+declare const self: WorkerGlobalLike | undefined;
+declare const navigator: { locks?: LockManagerLike } | undefined;
 
 /**
  * One worker's coordination: it seeks the leader of its storage scope, follows it or is promoted
- * to it, and carries every page request to whichever runtime owns the store.
+ * to it, and carries every page request to whichever runtime owns the store. The page's runner
+ * id names the worker across the scope, since one worker serves one runner.
  */
-export class CoordinatorRuntime {
-  private closeRequestId?: number;
-  private readonly env: CoordinatorEnv;
-  private readonly state: CoordinatorState;
-  private storagePromotion?: Promise<void>;
+export class Coordinator {
+  state: State = { kind: "seeking" };
+  private readonly identity: RuntimeIdentity;
+  private readonly scope: string;
+  private readonly workerId: string;
+  private readonly runner: RunnerState;
+  private readonly inflight = new Map<number, Inflight>();
+  private readonly desired = new Map<number, WatchOpen>();
+  private readonly ready = Promise.withResolvers<void>();
+  private readonly lease = Promise.withResolvers<void>();
+  private highest: Term | undefined;
+  private answered = false;
+  private beacon: Timer | undefined;
+  private control: Peer | undefined;
+  private inbox: Peer | undefined;
+  private promotion: Promise<void> | undefined;
+  private closing: Promise<void> | undefined;
+  private closeRequestId: number | undefined;
 
   /** The worker's entry: the page's `init` frame opens the coordinator, every later one reaches it. */
-  static open(global: WorkerGlobalLike = workerGlobal()): void {
-    let runtime: CoordinatorRuntime | undefined;
-    const post = (response: WorkerResponse) => global.postMessage?.(response);
-    global.onmessage = (event) => {
-      const request = workerRequest(event.data);
-      if (request === undefined) return;
+  static open(bundle: BundleIdentity): void {
+    const global: WorkerGlobalLike = typeof self === "undefined" ? {} : self;
+    let runtime: Coordinator | undefined;
+    const answer = (id: number, error: Error) =>
+      global.postMessage?.({ error: serializeError(error), id, op: "result" });
+    global.onmessage = ({ data: request }) => {
       if (request.op === "init") {
-        if (runtime) {
-          post({
-            error: serializeError(new Error("Convex embedded worker is already initialized.")),
-            id: request.id,
-            op: "result",
-          });
-          return;
-        }
+        if (runtime)
+          return answer(request.id, new Error("Convex embedded worker is already initialized."));
         try {
-          runtime = new CoordinatorRuntime(request);
+          assertRuntimeCapabilities();
+          runtime = new Coordinator(request, bundle, global, requiredLockManager(), {
+            open: (name) => new BroadcastChannel(name),
+          });
           void runtime.start();
         } catch (error) {
-          post({ error: serializeError(error), id: request.id, op: "result" });
+          answer(request.id, error instanceof Error ? error : new Error(String(error)));
         }
         return;
       }
       if (!runtime) {
-        post({
-          error: serializeError(
-            new Error(`Convex embedded worker has not been initialized for ${request.op}.`),
-          ),
-          id: request.id,
-          op: "result",
-        });
-        return;
+        return answer(
+          request.id,
+          new Error(`Convex embedded worker has not been initialized for ${request.op}.`),
+        );
       }
       runtime.handle(request);
     };
@@ -173,77 +117,37 @@ export class CoordinatorRuntime {
 
   constructor(
     private readonly init: InitRequest,
-    envOverrides: CoordinatorEnvOverrides = {},
+    bundle: BundleIdentity,
+    private readonly global: WorkerGlobalLike,
+    private readonly locks: LockManagerLike,
+    private readonly channels: Channels,
+    private readonly runtime: OpenRuntime = openBundledRuntime,
   ) {
-    const env = mergeEnv(envOverrides);
-    this.env = env;
-    if (!init.identity) {
-      throw new Error("ConvexEmbeddedClient did not send runtime identity.");
-    }
-    BundleIdentity.current.admit(init.identity);
-
-    const workerId = env.randomId("worker");
-    const scope = runtimeScope(init.identity);
-    const address: RuntimeAddress = {
-      runnerId: init.runnerId,
-      controlName: controlChannelName(init.identity.storageId),
-      identity: init.identity,
-      scope,
-      storagePath: init.storagePath,
-      workerChannelName: workerChannelName(scope, workerId),
-      workerId,
-    };
-    const outbox = new RequestOutbox(env, (response) => this.postLocal(response));
-    const localRunner: RunnerState = {
+    if (!init.identity) throw new Error("ConvexEmbeddedClient did not send runtime identity.");
+    bundle.admit(init.identity);
+    this.identity = init.identity;
+    this.scope = runtimeScope(init.identity);
+    this.workerId = init.runnerId;
+    this.runner = {
       activeMutations: 0,
-      id: localRunnerKey(workerId, init.runnerId),
+      id: this.workerId,
       observed: false,
-      post: (response) => this.postRuntimeResponse(response),
+      post: (response) => this.answer(response),
       remoteConfigured: init.remote !== undefined,
       watches: new Map(),
-      workerId,
     };
-    const initReady = Promise.withResolvers<void>();
-    const workerLease = Promise.withResolvers<void>();
-    initReady.promise.catch(() => undefined);
-    workerLease.promise.catch(() => undefined);
-
-    this.state = {
-      address,
-      discovery: {},
-      outbox,
-      lifecycle: {
-        initReady,
-        lifecycle: "starting",
-      },
-      resources: {
-        localRunner,
-        ownership: { ownership: "seeking" },
-        workerLease,
-      },
-    };
+    this.ready.promise.catch(() => undefined);
   }
 
+  /** Resolves once the page's init is answered, either way. */
   async start(): Promise<void> {
     try {
-      await this.env.assertCapabilities();
-      this.state.resources.control = this.openMailbox<ControlMessage>(
-        this.state.address.controlName,
-        this.onControlMessage,
-      );
-      this.state.resources.workerMailbox = this.openMailbox<PeerMessage>(
-        this.state.address.workerChannelName,
-        this.onPeerMessage,
-      );
-      await this.holdWorkerLock();
-      if (this.init.storageOwner !== false) {
-        void this.acceptStorageOwnership().catch(() => undefined);
-      }
-      this.ensureConnected();
-      const lifecycle = this.state.lifecycle;
-      if (lifecycle.lifecycle === "starting") {
-        await lifecycle.initReady.promise;
-      }
+      this.control = this.listen(controlChannelName(this.identity.storageId));
+      this.inbox = this.listen(workerName(this.scope, this.workerId));
+      await this.hold(this.workerId, () => this.lease.promise);
+      if (this.init.storageOwner !== false) void this.promote().catch((error) => this.fail(error));
+      this.seek();
+      await this.ready.promise;
     } catch (error) {
       this.fail(error);
     }
@@ -252,724 +156,457 @@ export class CoordinatorRuntime {
   handle(request: WorkerRequest): void {
     switch (request.op) {
       case "close":
-        return this.handleClose(request);
+        if (this.closing) return this.post({ id: request.id, op: "result" });
+        this.closeRequestId = request.id;
+        void this.shutdown();
+        return;
       case "owner":
-        return this.handleStorageOwnerWrite(request);
-      case "init":
-        return this.postLocal({
-          error: serializeError(new Error("Convex embedded worker is already initialized.")),
-          id: request.id,
-          op: "result",
-        });
-      default:
-        return this.handleRuntimeRequest(request);
-    }
-  }
-
-  async close(): Promise<void> {
-    await this.shutdown();
-  }
-
-  postLocal(response: WorkerResponse): void {
-    this.env.postLocal(response);
-  }
-
-  handleRuntimeRequest(request: RuntimeRequest): void {
-    if (this.closing) {
-      this.postLocal({
-        error: serializeError(new Error("ConvexEmbeddedClient has already been closed.")),
-        id: request.id,
-        op: "result",
-      });
-      return;
-    }
-    try {
-      const ownership = this.state.resources.ownership;
-      if (ownership.ownership === "leader") {
-        void ownership.leader.handle(this.state.resources.localRunner, request);
-        return;
-      }
-      this.state.outbox.record(request);
-      this.sendOrConnect(request);
-    } catch (error) {
-      this.postLocal({ error: serializeError(error), id: request.id, op: "result" });
-    }
-  }
-
-  handleClose(request: Extract<WorkerRequest, { op: "close" }>): void {
-    if (this.closing) {
-      this.postLocal({ id: request.id, op: "result" });
-      return;
-    }
-    this.closeRequestId = request.id;
-    void this.shutdown();
-  }
-
-  handleStorageOwnerWrite(request: Extract<WorkerRequest, { op: "owner" }>): void {
-    void this.acceptStorageOwnership().then(
-      () => this.postLocal({ id: request.id, op: "result" }),
-      (error) => {
-        this.postLocal({ error: serializeError(error), id: request.id, op: "result" });
-        this.fail(error);
-      },
-    );
-  }
-
-  handleSeekLeader(message: Extract<ControlMessage, { op: typeof ControlOp.SeekLeader }>): void {
-    if (message.workerId === this.state.address.workerId) return;
-    const ownership = this.state.resources.ownership;
-    if (ownership.ownership !== "leader") return;
-    this.state.resources.control?.send({
-      identity: ownership.leader.identity,
-      leaderEpoch: ownership.epoch,
-      leaderFence: ownership.fence,
-      leaderId: this.state.address.workerId,
-      op: ControlOp.BroadcastLeader,
-      coordinationId: BrowserCoordinationContractId,
-      scope: this.state.address.scope,
-    });
-  }
-
-  handleBroadcastLeader(
-    message: Extract<ControlMessage, { op: typeof ControlOp.BroadcastLeader }>,
-  ): void {
-    if (message.leaderId === this.state.address.workerId) return;
-    const fence = this.adoptLeaderFence(message.leaderFence, message.leaderEpoch);
-    if (fence === "stale") return;
-    if (fence === "conflict") {
-      this.fail(new Error("Conflicting browser leader sessions advertised the same durable term."));
-      return;
-    }
-    const ownership = this.state.resources.ownership;
-    if (ownership.ownership === "leader" || ownership.ownership === "promoting") {
-      this.fail(new Error("A newer browser leader term superseded this runtime."));
-      return;
-    }
-    if (
-      ownership.ownership === "follower" &&
-      ownership.epoch === message.leaderEpoch &&
-      ownership.fence === message.leaderFence
-    ) {
-      return;
-    }
-    if (
-      ownership.ownership === "attaching" &&
-      ownership.epoch === message.leaderEpoch &&
-      ownership.fence === message.leaderFence
-    ) {
-      return;
-    }
-    this.attachToLeader(message.leaderId, message.leaderEpoch, message.leaderFence, message.scope);
-  }
-
-  handleAttach(message: Extract<PeerMessage, { op: typeof PeerOp.Attach }>): void {
-    const ownership = this.state.resources.ownership;
-    if (message.workerId === this.state.address.workerId || ownership.ownership !== "leader")
-      return;
-    if (!this.acceptPeerFence(message.leaderFence, message.leaderEpoch)) return;
-    if (message.leaderEpoch !== ownership.epoch || message.leaderFence !== ownership.fence) return;
-    ownership.leader.followers.attach(
-      message,
-      (name) => this.env.channels.open(name),
-      (follower) =>
-        this.monitorFollower(
-          this.state.resources.ownership.ownership === "leader"
-            ? this.state.resources.ownership.leader
-            : undefined,
-          follower,
-        ),
-    );
-  }
-
-  handlePeerRequest(message: Extract<PeerMessage, { op: typeof PeerOp.Request }>): void {
-    const ownership = this.state.resources.ownership;
-    if (message.fromWorkerId === this.state.address.workerId || ownership.ownership !== "leader") {
-      return;
-    }
-    if (!this.acceptPeerFence(message.leaderFence, message.leaderEpoch)) return;
-    if (message.leaderEpoch !== ownership.epoch || message.leaderFence !== ownership.fence) return;
-    void ownership.leader.handlePeerRequest(message);
-  }
-
-  handleRequestAck(message: Extract<PeerMessage, { op: typeof PeerOp.RequestAck }>): void {
-    if (!this.currentFollower(message.leaderFence, message.leaderEpoch)) return;
-    this.state.outbox.confirm(message.requestId);
-  }
-
-  handleAttached(message: Extract<PeerMessage, { op: typeof PeerOp.Attached }>): void {
-    const ownership = this.state.resources.ownership;
-    if (!this.acceptPeerFence(message.leaderFence, message.leaderEpoch)) return;
-    if (
-      ownership.ownership !== "attaching" ||
-      ownership.epoch !== message.leaderEpoch ||
-      ownership.fence !== message.leaderFence
-    ) {
-      return;
-    }
-    this.env.clearTimer(ownership.timer);
-    this.state.discovery.attachRejections = undefined;
-    this.clearAttachBackoff();
-    this.stopLeaderBeacon();
-    this.clearRecoveryTimer();
-    this.state.resources.ownership = {
-      epoch: message.leaderEpoch,
-      fence: message.leaderFence,
-      leaderId: message.leaderId,
-      mailbox: ownership.mailbox,
-      ownership: "follower",
-    };
-    this.replayLedger();
-    this.postInitSuccess(message.localConfigured);
-  }
-
-  handleRejected(message: Extract<PeerMessage, { op: typeof PeerOp.Rejected }>): void {
-    const attach = this.state.resources.ownership;
-    if (!this.acceptPeerFence(message.leaderFence, message.leaderEpoch)) return;
-    if (
-      attach.ownership !== "attaching" ||
-      attach.epoch !== message.leaderEpoch ||
-      attach.fence !== message.leaderFence
-    ) {
-      return;
-    }
-    this.env.clearTimer(attach.timer);
-    attach.mailbox.close();
-    this.state.resources.ownership = { ownership: "seeking" };
-    const error = new Error(message.error.message);
-    error.name = message.error.name ?? "Error";
-    if (message.code === RejectCode.DeploymentMismatch) {
-      this.postLocal({ frame: failed(error), op: "connection" });
-    }
-    if (
-      message.code === RejectCode.IdentityMismatch ||
-      message.code === RejectCode.DeploymentMismatch ||
-      message.code === RejectCode.StoragePathMismatch ||
-      message.code === RejectCode.RemoteMismatch
-    ) {
-      this.fail(error);
-      return;
-    }
-    const rejections = (this.state.discovery.attachRejections ?? 0) + 1;
-    this.state.discovery.attachRejections = rejections;
-    const backoff = Math.min(
-      this.env.timeouts.helloIntervalMs * 2 ** Math.min(rejections, MAX_ATTACH_BACKOFF_EXPONENT),
-      this.env.timeouts.leaderRecoveryTimeoutMs,
-    );
-    this.clearAttachBackoff();
-    this.state.discovery.attachBackoff = this.env.setTimer(() => {
-      this.state.discovery.attachBackoff = undefined;
-      this.ensureConnected();
-    }, backoff);
-  }
-
-  private clearAttachBackoff(): void {
-    const timer = this.state.discovery.attachBackoff;
-    if (timer === undefined) return;
-    this.env.clearTimer(timer);
-    this.state.discovery.attachBackoff = undefined;
-  }
-
-  handlePeerResponse(message: Extract<PeerMessage, { op: typeof PeerOp.Response }>): void {
-    if (!this.currentFollower(message.leaderFence, message.leaderEpoch)) return;
-    this.postRuntimeResponse(message.response);
-  }
-
-  private sendOrConnect(request: WorkerRequest): void {
-    const ownership = this.state.resources.ownership;
-    if (ownership.ownership !== "leader" && ownership.ownership !== "follower") {
-      this.ensureConnected();
-      return;
-    }
-    this.sendThroughTransport(request);
-  }
-
-  private sendThroughTransport(request: WorkerRequest): void {
-    const ownership = this.state.resources.ownership;
-    if (ownership.ownership !== "leader" && ownership.ownership !== "follower") return;
-    this.state.outbox.markSent(request.id);
-    if (ownership.ownership === "leader") {
-      void ownership.leader.handle(this.state.resources.localRunner, request);
-      return;
-    }
-    ownership.mailbox.send({
-      fromWorkerId: this.state.address.workerId,
-      leaderEpoch: ownership.epoch,
-      leaderFence: ownership.fence,
-      op: PeerOp.Request,
-      coordinationId: BrowserCoordinationContractId,
-      request,
-    });
-    const { epoch, fence } = ownership;
-    this.state.outbox.armAckTimer(request.id, this.env.timeouts.forwardAckTimeoutMs, () => {
-      const current = this.state.resources.ownership;
-      if (following(current, epoch, fence) === undefined) return;
-      this.invalidateFollowerTransport();
-    });
-  }
-
-  private replayLedger(): void {
-    for (const request of this.state.outbox.ownershipRequests()) {
-      this.sendThroughTransport(request);
-    }
-  }
-
-  private ensureConnected(): void {
-    if (this.closing || this.state.resources.ownership.ownership !== "seeking") return;
-    this.startLeaderBeacon();
-  }
-
-  private attachToLeader(
-    leaderId: string,
-    leaderEpoch: string,
-    leaderFence: string,
-    leaderScope: string,
-  ): void {
-    this.stopLeaderBeacon();
-    this.clearPendingAttach();
-    this.clearFollowerTransport();
-    const name = workerChannelName(leaderScope, leaderId);
-    const mailbox = new Mailbox<PeerMessage>(name, this.env.channels.open(name));
-    const timer = this.env.setTimer(() => {
-      const current = this.state.resources.ownership;
-      if (
-        current.ownership !== "attaching" ||
-        current.epoch !== leaderEpoch ||
-        current.fence !== leaderFence
-      ) {
-        return;
-      }
-      mailbox.close();
-      this.state.resources.ownership = { ownership: "seeking" };
-      this.ensureConnected();
-    }, this.env.timeouts.attachTimeoutMs);
-    this.state.resources.ownership = {
-      epoch: leaderEpoch,
-      fence: leaderFence,
-      leaderId,
-      mailbox,
-      ownership: "attaching",
-      timer,
-    };
-    mailbox.send({
-      runnerId: this.state.address.runnerId,
-      identity: this.state.address.identity,
-      leaderEpoch,
-      leaderFence,
-      op: PeerOp.Attach,
-      coordinationId: BrowserCoordinationContractId,
-      remote: this.init.remote,
-      scope: this.state.address.scope,
-      storagePath: this.state.address.storagePath,
-      workerId: this.state.address.workerId,
-    });
-  }
-
-  private invalidateFollowerTransport(): void {
-    this.clearFollowerTransport();
-    this.state.outbox.clearAllAckTimers();
-    if (this.state.discovery.recoveryTimer === undefined) {
-      this.state.discovery.recoveryTimer = this.env.setTimer(() => {
-        this.state.discovery.recoveryTimer = undefined;
-        this.ensureConnected();
-      }, this.env.timeouts.leaderRecoveryTimeoutMs);
-    }
-    this.ensureConnected();
-  }
-
-  private clearFollowerTransport(): void {
-    const ownership = this.state.resources.ownership;
-    if (ownership.ownership === "follower") {
-      ownership.mailbox.close();
-      this.state.resources.ownership = { ownership: "seeking" };
-    }
-  }
-
-  private async openLeaderRuntime(): Promise<Leader> {
-    this.stopLeaderBeacon();
-    this.clearPendingAttach();
-    this.clearAttachBackoff();
-    this.clearFollowerTransport();
-    this.state.outbox.clearAllAckTimers();
-    this.state.resources.ownership = { ownership: "promoting" };
-    const runtime = await this.env.openRuntime(this.init, (response) => this.postLocal(response));
-    let leader: Leader | undefined;
-    try {
-      const leaderFence = await this.writeLeaderFence(runtime);
-      const leaderEpoch = this.env.randomId("leader");
-      const adopted = this.adoptLeaderFence(leaderFence, leaderEpoch);
-      if (adopted === "stale" || adopted === "conflict") {
-        throw new Error("The browser store allocated a non-monotonic leader fence.");
-      }
-      leader = new Leader(runtime, { epoch: leaderEpoch, fence: leaderFence }, this.state.address);
-      if (this.closing) return leader;
-      this.state.resources.ownership = {
-        epoch: leader.epoch,
-        fence: leader.fence,
-        leader,
-        ownership: "leader",
-      };
-      this.state.resources.control?.send({
-        identity: leader.identity,
-        leaderEpoch: leader.epoch,
-        leaderFence: leader.fence,
-        leaderId: this.state.address.workerId,
-        op: ControlOp.BroadcastLeader,
-        coordinationId: BrowserCoordinationContractId,
-        scope: this.state.address.scope,
-      });
-      leader.attach(this.state.resources.localRunner);
-      leader.enableRecovery((error) => this.releaseDeadInstance(error));
-      this.state.discovery.attachRejections = undefined;
-      this.clearRecoveryTimer();
-      this.postInitSuccess(runtime.runner.local.configured);
-      if (this.init.remote !== undefined) {
-        runtime.remote.ready = runtime.remote.ensure(this.init.remote, (response) =>
-          this.postLocal(response),
+        void this.promote().then(
+          () => this.post({ id: request.id, op: "result" }),
+          (error) => {
+            this.post({ error: serializeError(error), id: request.id, op: "result" });
+            this.fail(error);
+          },
         );
+        return;
+      case "init":
+        return this.refuse(request.id, "Convex embedded worker is already initialized.");
+    }
+    if (this.closing)
+      return this.refuse(request.id, "ConvexEmbeddedClient has already been closed.");
+    if (this.state.kind === "leader") {
+      void this.state.leader.handle(this.runner, request);
+      return;
+    }
+    if (request.op === "watch.open") this.desired.set(request.watchId, request);
+    if (request.op === "watch.close") {
+      this.desired.delete(request.watchId);
+      for (const [id, entry] of this.inflight) {
+        if (entry.request.op !== "watch.open" || entry.request.watchId !== request.watchId)
+          continue;
+        this.inflight.delete(id);
+        this.post({ id, op: "result" });
       }
-      this.replayLedger();
-      return leader;
+    }
+    this.inflight.set(request.id, { accepted: false, request, sent: false });
+    if (this.state.kind === "follower") this.forward(request);
+  }
+
+  close(): Promise<void> {
+    return this.shutdown();
+  }
+
+  private post(response: WorkerResponse): void {
+    this.global.postMessage?.(response);
+  }
+
+  private refuse(id: number, message: string): void {
+    this.post({ error: serializeError(new Error(message)), id, op: "result" });
+  }
+
+  /** A response for the local runner, from this leader or the followed one. */
+  private answer(response: WorkerResponse): void {
+    if (response.op === "accepted") {
+      const entry = this.inflight.get(response.id);
+      if (entry) entry.accepted = true;
+    }
+    if (response.op === "result") {
+      this.inflight.delete(response.id);
+    }
+    this.post(response);
+  }
+
+  private forward(request: WorkerRequest): void {
+    if (this.state.kind !== "follower") return;
+    const entry = this.inflight.get(request.id);
+    if (entry) entry.sent = true;
+    this.state.leader.send({
+      op: "request",
+      request,
+      term: this.state.term,
+      workerId: this.workerId,
+    });
+  }
+
+  /** What a new leader must see: every wanted watch, and every request whose replay is safe. */
+  private replay(): void {
+    const requests: WorkerRequest[] = [...this.desired.values()];
+    for (const [id, entry] of this.inflight) {
+      const { request } = entry;
+      if (request.op === "watch.open" && this.desired.has(request.watchId)) continue;
+      if (entry.sent && !replaySafe(request)) {
+        this.inflight.delete(id);
+        this.post({ error: serializeError(indeterminate(request)), id, op: "result" });
+        continue;
+      }
+      requests.push(request);
+    }
+    for (const request of requests) {
+      if (this.state.kind === "leader") void this.state.leader.handle(this.runner, request);
+      else this.forward(request);
+    }
+  }
+
+  private rejectAll(error: unknown): void {
+    for (const [id, entry] of this.inflight) {
+      const mutation = entry.request.op === "call" && entry.request.path === "mutation";
+      const settle = entry.accepted && mutation ? indeterminateMutation() : error;
+      this.post({ error: serializeError(settle), id, op: "result" });
+    }
+    this.inflight.clear();
+    for (const request of this.desired.values()) {
+      this.post({ error: serializeError(error), op: "watch.error", watchId: request.watchId });
+    }
+    this.desired.clear();
+  }
+
+  private readonly message = (message: Message): void => {
+    if (this.closing) return;
+    switch (message.op) {
+      case "seek":
+        if (message.workerId !== this.workerId && this.state.kind === "leader") {
+          this.control?.send({ op: "lead", term: this.state.leader.term });
+        }
+        return;
+      case "lead":
+        return this.lead(message.term);
+      case "attach":
+        return this.attach(message);
+      case "request": {
+        if (message.workerId === this.workerId || !this.accept(message.term)) return;
+        if (this.state.kind !== "leader" || !sameTerm(message.term, this.state.leader.term)) return;
+        const { leader } = this.state;
+        const runner = leader.runners.get(message.workerId);
+        if (runner) void leader.handle(runner, message.request);
+        return;
+      }
+      case "attached":
+        if (!this.accept(message.term) || this.state.kind !== "attaching") return;
+        if (!sameTerm(message.term, this.state.term)) return;
+        clearTimeout(this.state.timer);
+        this.state = { kind: "follower", leader: this.state.leader, term: message.term };
+        this.replay();
+        this.started(message.localConfigured);
+        return;
+      case "rejected": {
+        if (!this.accept(message.term) || this.state.kind !== "attaching") return;
+        if (!sameTerm(message.term, this.state.term)) return;
+        const error = new Error(message.error.message);
+        error.name = message.error.name ?? "Error";
+        return this.fail(error);
+      }
+      case "response":
+        if (!this.accept(message.term) || this.state.kind !== "follower") return;
+        if (sameTerm(message.term, this.state.term)) this.answer(message.response);
+        return;
+    }
+  };
+
+  private readonly foreign = (): void => {
+    this.fail(
+      new Error(
+        "Another tab is running an incompatible Convex Embedded runtime. Reload all tabs for this site.",
+      ),
+    );
+  };
+
+  private lead(term: Term): void {
+    if (term.leaderId === this.workerId || this.state.kind === "closed") return;
+    if (!this.accept(term)) return;
+    if (this.state.kind === "leader" || this.state.kind === "promoting") {
+      return this.fail(new Error("A newer browser leader term superseded this runtime."));
+    }
+    if (this.state.kind !== "seeking" && sameTerm(this.state.term, term)) return;
+    this.stopSeeking();
+    this.leave();
+    const leader = this.peer(workerName(this.scope, term.leaderId));
+    const timer = setTimeout(() => {
+      if (this.state.kind !== "attaching" || !sameTerm(this.state.term, term)) return;
+      this.leave();
+      this.seek();
+    }, ATTACH_TIMEOUT_MS);
+    this.state = { kind: "attaching", leader, term, timer };
+    this.watch(term.leaderId, () => {
+      if (this.state.kind !== "attaching" && this.state.kind !== "follower") return;
+      if (!sameTerm(this.state.term, term)) return;
+      this.leave();
+      this.seek();
+    });
+    leader.send({
+      identity: this.identity,
+      op: "attach",
+      remote: this.init.remote,
+      storagePath: this.init.storagePath,
+      term,
+      workerId: this.workerId,
+    });
+  }
+
+  private attach(message: Extract<Message, { op: "attach" }>): void {
+    if (message.workerId === this.workerId || !this.accept(message.term)) return;
+    if (this.state.kind !== "leader" || !sameTerm(message.term, this.state.leader.term)) return;
+    const { leader } = this.state;
+    const peer = this.peer(workerName(this.scope, message.workerId));
+    try {
+      leader.admit(message, peer);
     } catch (error) {
-      if (leader) {
-        await leader.close().catch(() => undefined);
-      } else {
-        await runtime.close().catch(() => undefined);
-      }
-      if (
-        this.state.resources.ownership.ownership === "leader" &&
-        this.state.resources.ownership.leader === leader
-      ) {
-        this.state.resources.ownership = { ownership: "seeking" };
-      }
-      throw error;
+      peer.send({ error: serializeError(error), op: "rejected", term: leader.term });
+      peer.close();
+      return;
     }
+    this.watch(message.workerId, () => {
+      if (this.state.kind !== "leader" || this.state.leader !== leader) return;
+      const runner = leader.runners.get(message.workerId);
+      if (runner?.peer === peer) leader.disconnect(runner);
+    });
   }
 
-  private async writeLeaderFence(runtime: Worker): Promise<string> {
-    const fence = canonicalFence(await runtime.store.leader.fence.write());
-    if (fence === undefined) {
-      throw new Error("Browser storage returned a non-canonical durable leader fence.");
-    }
-    return fence;
-  }
-
-  private adoptLeaderFence(
-    leaderFence: string,
-    leaderEpoch: string,
-  ): "first" | "higher" | "same" | "stale" | "conflict" {
-    const known = this.state.resources.leaderFence;
-    if (known === undefined) {
-      this.state.resources.leaderFence = leaderFence;
-      this.state.resources.leaderEpoch = leaderEpoch;
-      return "first";
-    }
-    const comparison = compareFence(leaderFence, known);
-    if (comparison < 0) return "stale";
-    if (comparison > 0) {
-      this.state.resources.leaderFence = leaderFence;
-      this.state.resources.leaderEpoch = leaderEpoch;
-      return "higher";
-    }
-    return this.state.resources.leaderEpoch === leaderEpoch ? "same" : "conflict";
-  }
-
-  private acceptPeerFence(leaderFence: string, leaderEpoch: string): boolean {
-    const result = this.adoptLeaderFence(leaderFence, leaderEpoch);
-    if (result === "conflict") {
+  /** Whether a frame under `term` is current: a stale term is dropped, a conflicting one fails. */
+  private accept(term: Term): boolean {
+    const adopted = this.adopt(term);
+    if (adopted === "conflict") {
       this.fail(new Error("Conflicting browser leader sessions used the same durable term."));
       return false;
     }
-    if (result === "higher") {
+    if (adopted === "higher" && (this.state.kind === "leader" || this.state.kind === "promoting")) {
       this.fail(new Error("A newer browser leader term superseded this runtime."));
       return false;
     }
-    return result !== "stale";
+    return adopted !== "stale";
   }
 
-  private currentFollower(leaderFence: string, leaderEpoch: string): boolean {
-    return (
-      this.acceptPeerFence(leaderFence, leaderEpoch) &&
-      following(this.state.resources.ownership, leaderEpoch, leaderFence) !== undefined
-    );
+  private adopt(term: Term): "first" | "higher" | "same" | "stale" | "conflict" {
+    const known = this.highest;
+    if (known === undefined) {
+      this.highest = term;
+      return "first";
+    }
+    const comparison = compareFence(term.fence, known.fence);
+    if (comparison < 0) return "stale";
+    if (comparison > 0) {
+      this.highest = term;
+      return "higher";
+    }
+    return known.leaderId === term.leaderId ? "same" : "conflict";
   }
 
-  private async holdWorkerLock(): Promise<void> {
-    const acquired = Promise.withResolvers<void>();
-    this.state.resources.workerLease = Promise.withResolvers<void>();
-    void this.env.locks
-      .request(workerLockName(this.state.address.scope, this.state.address.workerId), async () => {
-        acquired.resolve();
-        await this.state.resources.workerLease.promise;
-      })
-      .catch((error) => {
-        acquired.reject(error);
-        this.fail(error);
-      });
-    await acquired.promise;
+  private seek(): void {
+    if (this.closing || this.state.kind !== "seeking" || this.beacon !== undefined) return;
+    const send = () => this.control?.send({ op: "seek", workerId: this.workerId });
+    send();
+    this.beacon = setInterval(send, HELLO_INTERVAL_MS);
   }
 
-  private acceptStorageOwnership(): Promise<void> {
-    if (this.storagePromotion) return this.storagePromotion;
+  /** Back to seeking from an attach or a followed term. */
+  private leave(): void {
+    if (this.state.kind === "attaching") clearTimeout(this.state.timer);
+    if (this.state.kind === "attaching" || this.state.kind === "follower") {
+      this.state.leader.close();
+      this.state = { kind: "seeking" };
+    }
+  }
+
+  private stopSeeking(): void {
+    if (this.beacon === undefined) return;
+    clearInterval(this.beacon);
+    this.beacon = undefined;
+  }
+
+  private promote(): Promise<void> {
+    if (this.promotion) return this.promotion;
     if (this.closing) {
       return Promise.reject(new Error("ConvexEmbeddedClient has already been closed."));
     }
-    const opened = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const released = Promise.withResolvers<void>();
-    const storageLease = { release, released };
-    released.promise.catch(() => undefined);
-    this.state.resources.storageLease = storageLease;
-    this.storagePromotion = opened.promise;
-    let leader: Leader | undefined;
-    void (async () => {
-      try {
-        leader = await this.openLeaderRuntime();
-        opened.resolve();
-        await release.promise;
-      } catch (error) {
-        opened.reject(error);
-        throw error;
-      } finally {
-        if (
-          this.state.resources.ownership.ownership === "leader" &&
-          this.state.resources.ownership.leader === leader
-        ) {
-          this.state.resources.ownership = { ownership: "seeking" };
-        }
-        await leader?.close().catch(() => undefined);
-        if (this.state.resources.storageLease === storageLease) {
-          this.state.resources.storageLease = undefined;
-        }
-        this.storagePromotion = undefined;
-        released.resolve();
-      }
-    })().catch((error) => this.fail(error));
-    return opened.promise;
+    this.promotion = this.becomeLeader();
+    return this.promotion;
   }
 
-  private releaseDeadInstance(error: unknown): void {
-    const terminal = error instanceof Error ? error : new Error(String(error));
-    this.postLocal({ error: serializeError(terminal), op: "terminal" });
+  private async becomeLeader(): Promise<void> {
+    this.stopSeeking();
+    this.leave();
+    this.state = { kind: "promoting" };
+    const runtime = await this.runtime(this.init, (response) => this.post(response));
+    let leader: Leader | undefined;
+    try {
+      const fence = canonicalFence(await runtime.store.leader.fence.write());
+      if (fence === undefined) {
+        throw new Error("Browser storage returned a non-canonical durable leader fence.");
+      }
+      const term: Term = { fence, leaderId: this.workerId };
+      const adopted = this.adopt(term);
+      if (adopted === "stale" || adopted === "conflict") {
+        throw new Error("The browser store allocated a non-monotonic leader fence.");
+      }
+      leader = new Leader(
+        runtime,
+        term,
+        { identity: this.identity, storagePath: this.init.storagePath },
+        (error) => this.dead(error),
+      );
+      if (this.closing) {
+        await leader.close();
+        return;
+      }
+      this.state = { kind: "leader", leader };
+      this.control?.send({ op: "lead", term });
+      leader.attach(this.runner);
+      this.started(runtime.runner.local.configured);
+      if (this.init.remote !== undefined) {
+        runtime.remote.ready = runtime.remote.ensure(this.init.remote, (response) =>
+          this.post(response),
+        );
+      }
+      this.replay();
+    } catch (error) {
+      await (leader?.close() ?? runtime.close()).catch(() => undefined);
+      if (
+        this.state.kind === "promoting" ||
+        (this.state.kind === "leader" && this.state.leader === leader)
+      ) {
+        this.state = { kind: "seeking" };
+      }
+      throw error;
+    } finally {
+      if (this.state.kind !== "leader") this.promotion = undefined;
+    }
+  }
+
+  private dead(error: Error): void {
+    this.post({ error: serializeError(error), op: "terminal" });
     void this.shutdown();
   }
 
-  private monitorFollower(leader: Leader | undefined, follower: FollowerHandle): void {
-    if (!leader) return;
-    void this.env.locks
-      .request(workerLockName(this.state.address.scope, follower.workerId), async () => {
-        const ownership = this.state.resources.ownership;
-        if (ownership.ownership !== "leader" || ownership.leader !== leader) return;
-        leader.followers.remove(follower.workerId);
-      })
-      .catch(() => undefined);
-  }
-
-  private startLeaderBeacon(): void {
-    const { discovery } = this.state;
-    if (
-      discovery.leaderBeacon !== undefined ||
-      this.state.resources.ownership.ownership !== "seeking"
-    ) {
-      return;
-    }
-    const send = () => {
-      if (this.closing || this.state.resources.ownership.ownership !== "seeking") {
-        this.state.discovery.leaderBeacon = undefined;
-        return;
-      }
-      this.state.resources.control?.send({
-        runnerId: this.state.address.runnerId,
-        identity: this.state.address.identity,
-        op: ControlOp.SeekLeader,
-        coordinationId: BrowserCoordinationContractId,
-        scope: this.state.address.scope,
-        storagePath: this.state.address.storagePath,
-        workerId: this.state.address.workerId,
-      });
-      this.state.discovery.leaderBeacon = this.env.setTimer(
-        send,
-        this.env.timeouts.helloIntervalMs,
-      );
-    };
-    send();
-  }
-
-  private stopLeaderBeacon(): void {
-    const beacon = this.state.discovery.leaderBeacon;
-    if (beacon === undefined) return;
-    this.env.clearTimer(beacon);
-    this.state.discovery.leaderBeacon = undefined;
-  }
-
-  private clearPendingAttach(): void {
-    const attach = this.state.resources.ownership;
-    if (attach.ownership !== "attaching") return;
-    this.env.clearTimer(attach.timer);
-    attach.mailbox.close();
-    this.state.resources.ownership = { ownership: "seeking" };
-  }
-
-  private clearRecoveryTimer(): void {
-    const timer = this.state.discovery.recoveryTimer;
-    if (timer === undefined) return;
-    this.env.clearTimer(timer);
-    this.state.discovery.recoveryTimer = undefined;
-  }
-
-  private postRuntimeResponse(response: WorkerResponse): void {
-    this.state.outbox.complete(response);
-    if (response.op === "result") {
-    }
-    this.postLocal(response);
-  }
-
-  private postInitSuccess(localConfigured: boolean | undefined): void {
-    const lifecycle = this.state.lifecycle;
-    if (lifecycle.lifecycle !== "starting") return;
-    lifecycle.initReady.resolve();
-    this.state.lifecycle = { lifecycle: "active" };
-    this.postLocal({ id: this.init.id, op: "result", result: localConfigured });
-  }
-
-  private postInitError(error: unknown): void {
-    const lifecycle = this.state.lifecycle;
-    if (lifecycle.lifecycle !== "starting") return;
-    this.postLocal({
-      error: serializeError(error),
-      id: this.init.id,
-      op: "result",
-    });
-    lifecycle.initReady.reject(error);
+  private started(localConfigured: boolean): void {
+    if (this.answered) return;
+    this.answered = true;
+    this.ready.resolve();
+    this.post({ id: this.init.id, op: "result", result: localConfigured });
   }
 
   private fail(error: unknown): void {
-    this.postInitError(error);
-    this.state.outbox.rejectAll(error);
+    if (!this.answered) {
+      this.answered = true;
+      this.post({ error: serializeError(error), id: this.init.id, op: "result" });
+      this.ready.reject(error);
+    }
+    this.rejectAll(error);
     void this.shutdown();
   }
 
-  private async shutdown(): Promise<void> {
-    const lifecycle = this.state.lifecycle;
-    if (lifecycle.lifecycle === "closed") return;
-    if (lifecycle.lifecycle === "closing") return lifecycle.closePromise;
-    const closePromise = this.doShutdown();
-    this.state.lifecycle = { closePromise, lifecycle: "closing" };
-    return closePromise;
+  private shutdown(): Promise<void> {
+    this.closing ??= this.teardown();
+    return this.closing;
   }
 
-  private async doShutdown(): Promise<void> {
-    this.stopLeaderBeacon();
-    this.clearRecoveryTimer();
-    this.clearPendingAttach();
-    this.clearAttachBackoff();
-    const ownership = this.state.resources.ownership;
-    const leader = ownership.ownership === "leader" ? ownership.leader : undefined;
-    this.clearFollowerTransport();
-    this.clearPendingAttach();
-    this.state.resources.ownership = { ownership: "closed" };
-    const storageLease = this.state.resources.storageLease;
-    storageLease?.release.resolve();
-    if (storageLease) await storageLease.released.promise;
-    else await leader?.close().catch(() => undefined);
-    this.state.outbox.rejectAll(new Error("ConvexEmbeddedClient has been closed."));
-    this.state.resources.control?.close();
-    this.state.resources.workerMailbox?.close();
-    this.state.resources.workerLease.resolve();
-    this.state.lifecycle = { lifecycle: "closed" };
-    if (this.closeRequestId !== undefined) {
-      this.postLocal({ id: this.closeRequestId, op: "result" });
-    }
-    this.env.closeSelf();
+  private async teardown(): Promise<void> {
+    this.stopSeeking();
+    this.leave();
+    await this.promotion?.catch(() => undefined);
+    const leader = this.state.kind === "leader" ? this.state.leader : undefined;
+    this.state = { kind: "closed" };
+    await leader?.close().catch(() => undefined);
+    this.rejectAll(new Error("ConvexEmbeddedClient has been closed."));
+    this.control?.close();
+    this.inbox?.close();
+    this.lease.resolve();
+    if (this.closeRequestId !== undefined) this.post({ id: this.closeRequestId, op: "result" });
+    this.global.close?.();
   }
 
-  private openMailbox<T>(name: string, handler: (frame: unknown) => void): Mailbox<T> {
-    const mailbox = new Mailbox<T>(name, this.env.channels.open(name));
-    mailbox.on(handler);
-    return mailbox;
+  private peer(name: string): Peer {
+    return new Peer(this.channels.open(name));
   }
 
-  private get closing(): boolean {
-    return (
-      this.state.lifecycle.lifecycle === "closing" || this.state.lifecycle.lifecycle === "closed"
-    );
+  private listen(name: string): Peer {
+    return new Peer(this.channels.open(name), { foreign: this.foreign, message: this.message });
   }
 
-  private readonly onControlMessage = (frame: unknown): void => {
-    if (this.closing) return;
-    const message = controlMessage(frame);
-    if (message === undefined) {
-      if (foreignOp(frame) !== undefined) {
-        this.fail(
-          new Error(
-            "Another tab is running an incompatible Convex Embedded runtime. Reload all tabs for this site.",
-          ),
-        );
-      }
-      return;
-    }
-    switch (message.op) {
-      case ControlOp.SeekLeader:
-        return this.handleSeekLeader(message);
-      case ControlOp.BroadcastLeader:
-        return this.handleBroadcastLeader(message);
-    }
-  };
+  /** Runs `held` once the named worker's lock is free: at once for a stranger, at its death for a peer. */
+  private hold(workerId: string, held: () => unknown): Promise<void> {
+    const acquired = Promise.withResolvers<void>();
+    void this.locks
+      .request(workerName(this.scope, workerId), async () => {
+        acquired.resolve();
+        await held();
+      })
+      .catch((error: unknown) => acquired.reject(error));
+    return acquired.promise;
+  }
 
-  private readonly onPeerMessage = (frame: unknown): void => {
-    if (this.closing) return;
-    const message = peerMessage(frame);
-    if (message === undefined) {
-      if (foreignOp(frame) !== undefined) {
-        this.fail(
-          new Error(
-            "Another tab is running an incompatible Convex Embedded runtime. Reload all tabs for this site.",
-          ),
-        );
-      }
-      return;
-    }
-    switch (message.op) {
-      case PeerOp.Attach:
-        return this.handleAttach(message);
-      case PeerOp.Attached:
-        return this.handleAttached(message);
-      case PeerOp.Rejected:
-        return this.handleRejected(message);
-      case PeerOp.Request:
-        return this.handlePeerRequest(message);
-      case PeerOp.RequestAck:
-        return this.handleRequestAck(message);
-      case PeerOp.Response:
-        return this.handlePeerResponse(message);
-    }
-  };
+  /** Watches the named worker's lock, so its death reaches `gone`. */
+  private watch(workerId: string, gone: () => void): void {
+    void this.hold(workerId, gone).catch(() => undefined);
+  }
 }
 
-function mergeEnv(overrides: CoordinatorEnvOverrides): CoordinatorEnv {
-  return {
-    assertCapabilities: overrides.assertCapabilities ?? assertRuntimeCapabilities,
-    channels: overrides.channels ?? {
-      open: (name) => {
-        if (typeof BroadcastChannel !== "function") {
-          throw new Error(
-            "ConvexEmbeddedClient browser runtime requires BroadcastChannel support.",
-          );
-        }
-        return new BroadcastChannel(name);
-      },
-    },
-    clearTimer: overrides.clearTimer ?? ((timer) => clearTimeout(timer)),
-    closeSelf: overrides.closeSelf ?? (() => workerGlobal().close?.()),
-    locks: overrides.locks ?? requiredLockManager(),
-    openRuntime:
-      overrides.openRuntime ??
-      (async (request, post) => {
-        const { Worker } = await import("../runtime");
-        return Worker.init(request, post);
-      }),
-    postLocal: overrides.postLocal ?? ((response) => workerGlobal().postMessage?.(response)),
-    randomId: overrides.randomId ?? randomId,
-    setTimer: overrides.setTimer ?? ((callback, ms) => setTimeout(callback, ms)),
-    timeouts: { ...DEFAULT_COORDINATOR_TIMEOUTS, ...overrides.timeouts },
-  };
+async function openBundledRuntime(
+  request: InitRequest,
+  post: (response: WorkerResponse) => void,
+): Promise<Worker> {
+  const { Worker } = await import("../runtime");
+  return Worker.init(request, post);
+}
+
+function requiredLockManager(): LockManagerLike {
+  const locks = typeof navigator === "undefined" ? undefined : navigator.locks;
+  if (!locks || typeof locks.request !== "function") {
+    throw new Error("ConvexEmbeddedClient browser runtime requires Web Locks support.");
+  }
+  return locks;
+}
+
+function assertRuntimeCapabilities(): void {
+  const global = typeof self === "undefined" ? undefined : self;
+  const scope = globalValue("DedicatedWorkerGlobalScope");
+  if (
+    typeof scope !== "function" ||
+    !(global instanceof scope) ||
+    typeof globalValue("Worker") !== "function"
+  ) {
+    throw new Error("ConvexEmbeddedClient browser runtime requires Dedicated Worker support.");
+  }
+  if (typeof globalValue("BroadcastChannel") !== "function") {
+    throw new Error("ConvexEmbeddedClient browser runtime requires BroadcastChannel support.");
+  }
+  if (
+    globalValue("crossOriginIsolated") !== true ||
+    typeof globalValue("SharedArrayBuffer") !== "function"
+  ) {
+    throw new Error(
+      "ConvexEmbeddedClient browser storage requires cross-origin isolation and SharedArrayBuffer support.",
+    );
+  }
+}
+
+function globalValue(name: string): unknown {
+  const value: unknown = Reflect.get(globalThis, name);
+  return value;
+}
+
+function indeterminateMutation(): Error {
+  const error = new Error(
+    "The mutation was accepted but its result was lost during a runtime ownership change.",
+  );
+  error.name = "ConvexEmbeddedMutationIndeterminateError";
+  return error;
+}
+
+function indeterminate(request: WorkerRequest): Error {
+  const operation =
+    request.op === "call" && request.path === "route"
+      ? `hosted ${String(request.args[2])}`
+      : "browser operation";
+  const error = new Error(
+    `The ${operation} may have completed before browser runtime ownership changed; Embedded will not execute it again.`,
+  );
+  error.name = "ConvexEmbeddedOperationIndeterminateError";
+  return error;
+}
+
+// `route` answers only for a query without side effects; a subscription or hint frame is
+// idempotent, while an auth answer belongs to the leader that asked.
+function replaySafe(request: WorkerRequest): boolean {
+  if (request.op !== "call") return request.op !== "auth";
+  if (request.path === "route") return request.args[2] === "query";
+  return REPLAY_SAFE.has(request.path);
 }

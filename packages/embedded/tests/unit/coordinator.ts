@@ -10,34 +10,30 @@ import {
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
 import { getTimerTime } from "../../src/lib/time";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
-import type { RuntimeIdentity, WorkerFrame, WorkerResponse } from "../../src/browser/protocol";
-import { CoordinatorRuntime } from "../../src/browser/coordinator/runtime";
-import type { CoordinatorEnv } from "../../src/browser/coordinator/env";
+import type { InitRequest, RuntimeIdentity, WorkerFrame, WorkerResponse } from "../../src/browser/protocol";
+import { Coordinator, type OpenRuntime } from "../../src/browser/coordinator/runtime";
 import { Leader } from "../../src/browser/coordinator/leader";
+import { Peer } from "../../src/browser/coordinator/peer";
 import type { Worker } from "../../src/browser/runtime";
 import { createRecordingIngress } from "../testkit/ingress";
 import { at, fields, first as one, forged, pluck } from "../testkit/value";
 import {
   controlChannelName,
-  ControlOp,
   BrowserCoordinationContractId,
-  controlMessage,
-  foreignOp,
-  peerMessage,
-  workerRequest,
-  PeerOp,
-  RejectCode,
   type BroadcastChannelLike,
+  type Frame,
   type LockManagerLike,
-  type PeerMessage,
-  workerChannelName,
+  workerName,
 } from "../../src/browser/coordinator/protocol";
 
-function testLeader(runtime: Worker, epoch = "leader", workerId = "owner"): Leader {
+const bundle = new BundleIdentity("modules", "schema");
+
+function testLeader(runtime: Worker, leaderId = "owner"): Leader {
   return new Leader(
     runtime,
-    { epoch, fence: "1" },
-    { identity: identity(), storagePath: "documents.db", workerId },
+    { fence: "1", leaderId },
+    { identity: identity(), storagePath: "documents.db" },
+    () => undefined,
   );
 }
 
@@ -49,128 +45,67 @@ function testClient(responses: WorkerResponse[]) {
     post: (response: WorkerResponse) => responses.push(response),
     remoteConfigured: true,
     watches: new Map(),
-    workerId: "worker",
+  };
+}
+
+function initRequest(runnerId: string, overrides: Partial<InitRequest> = {}): InitRequest {
+  return {
+    runnerId,
+    id: 1,
+    identity: identity(),
+    op: "init",
+    storagePath: "documents.db",
+    storageOwner: true,
+    ...overrides,
   };
 }
 
 function ownerCoordinatorRuntime(
   responses: WorkerResponse[],
-  openRuntime: CoordinatorEnv["openRuntime"],
+  openRuntime: OpenRuntime,
   closeSelf: () => void = () => undefined,
 ) {
-  return new CoordinatorRuntime(
-    {
-      runnerId: "owner",
-      id: 1,
-      identity: identity(),
-      op: "init",
-      storagePath: "documents.db",
-      storageOwner: true,
-    },
-    {
-      assertCapabilities: () => undefined,
-      channels: { open: () => recordingChannel([]) },
-      closeSelf,
-      locks: { request: async (_name, callback) => await callback() },
-      openRuntime,
-      postLocal: (response) => responses.push(response),
-      randomId: (prefix) => `${prefix}-owner`,
-    },
+  return new Coordinator(
+    initRequest("owner"),
+    bundle,
+    { close: closeSelf, postMessage: (response) => responses.push(response) },
+    { request: async (_name, callback) => await callback() },
+    { open: () => recordingChannel([]) },
+    openRuntime,
   );
 }
 
 describe("browser deployment coordination", () => {
-  test("accepts only runner-addressed coordination frames", () => {
-    const control = {
-      coordinationId: BrowserCoordinationContractId,
-      clientId: "old-runner",
-      identity: identity(),
-      op: ControlOp.SeekLeader,
-      scope: "scope",
-      storagePath: "documents.db",
-      workerId: "worker",
-    };
-    const peer = {
-      coordinationId: BrowserCoordinationContractId,
-      clientId: "old-runner",
-      identity: identity(),
-      leaderEpoch: "leader",
-      leaderFence: "1",
-      op: PeerOp.Attach,
-      scope: "scope",
-      storagePath: "documents.db",
-      workerId: "worker",
-    };
+  test("fails closed when another build coordinates on the same scope", async () => {
+    const channels = new ChannelBus();
+    const responses: WorkerResponse[] = [];
+    const runtime = coordinator("second", responses, {
+      channels,
+      locks: new LockQueue(),
+      openRuntime: async () => pendingRemoteRuntime(),
+    });
+    const started = runtime.start();
+    const foreign = channels.open(controlChannelName("documents"));
 
-    expect(controlMessage(control)).toBeUndefined();
-    expect(peerMessage(peer)).toBeUndefined();
-    expect(workerRequest({ clientId: "old-runner", id: 1, op: "close" })).toBeUndefined();
-    expect(workerRequest({ runnerId: "runner", id: 1, op: "close" })).toBeDefined();
-    expect(
-      peerMessage({
-        coordinationId: BrowserCoordinationContractId,
-        runnerId: "runner",
-        identity: identity(),
-        leaderEpoch: "leader",
-        leaderFence: "1",
-        op: PeerOp.Attach,
-        remote: {
-          authFetchToken: false,
-          clientId: "legacy-client",
-          contractId: "contract",
-          moduleGraphHash: "modules",
-          schemaHash: "schema",
-          url: "https://example.convex.cloud",
-        },
-        scope: "scope",
-        storagePath: "documents.db",
-        workerId: "worker",
-      }),
-    ).toBeUndefined();
-  });
+    foreign.postMessage({ coordinationId: "sha256:old", op: "seek", workerId: "old" });
+    await started;
 
-  test("fails closed for any private coordination operation without this contract", () => {
-    for (const op of [...Object.values(ControlOp), ...Object.values(PeerOp)]) {
-      expect(foreignOp({ op })).toBe(op);
-      expect(foreignOp({ coordinationId: "sha256:old", op })).toBe(op);
-      expect(foreignOp({ coordinationId: 1, op })).toBe(op);
-    }
-    expect(foreignOp({ op: 999 })).toBe(999);
-    expect(foreignOp({ type: "unrelated" })).toBeUndefined();
-    expect(
-      foreignOp({
-        coordinationId: BrowserCoordinationContractId,
-        op: PeerOp.Attach,
-      }),
-    ).toBeUndefined();
+    expect(result(responses, 1)?.error?.message).toContain("incompatible Convex Embedded runtime");
+    foreign.close();
   });
 
   test("opens storage only after the page grants ownership", async () => {
-    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     let opens = 0;
-    const runtime = new CoordinatorRuntime(
-      {
-        runnerId: "follower",
-        id: 1,
-        identity: identity(),
-        op: "init",
-        storagePath: "documents.db",
-        storageOwner: false,
-      },
-      {
-        assertCapabilities: () => undefined,
-        channels: { open: () => recordingChannel([]) },
-        closeSelf: () => undefined,
-        locks: {
-          request: async (_name, callback) => await callback(),
-        },
-        openRuntime: async () => {
-          opens += 1;
-          return pendingRemoteRuntime();
-        },
-        postLocal: (response) => responses.push(response),
-        randomId: (prefix) => `${prefix}-follower`,
+    const runtime = new Coordinator(
+      initRequest("follower", { storageOwner: false }),
+      bundle,
+      { postMessage: (response) => responses.push(response) },
+      { request: async (_name, callback) => await callback() },
+      { open: () => recordingChannel([]) },
+      async () => {
+        opens += 1;
+        return pendingRemoteRuntime();
       },
     );
 
@@ -188,7 +123,6 @@ describe("browser deployment coordination", () => {
   });
 
   test("routes native field pending reads through the local coordinator", async () => {
-    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     const mergeFieldHasPending = vi.fn(async () => false);
     const opened: unknown[] = [];
@@ -227,7 +161,6 @@ describe("browser deployment coordination", () => {
   });
 
   test("cleans an opened runtime when durable fence allocation fails", async () => {
-    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     const closed: string[] = [];
     const runtime = ownerCoordinatorRuntime(responses, async () =>
@@ -258,7 +191,6 @@ describe("browser deployment coordination", () => {
   test("unowned runtime teardown cancels wakes armed by remote close", async () => {
     vi.useFakeTimers();
     try {
-      BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
       const responses: WorkerResponse[] = [];
       const ingress = createRecordingIngress();
       const closed: string[] = [];
@@ -322,7 +254,6 @@ describe("browser deployment coordination", () => {
   });
 
   test("acknowledges close only after the storage runtime has closed", async () => {
-    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     const closed: string[] = [];
     const closeReady = deferred<void>();
@@ -446,41 +377,23 @@ describe("browser deployment coordination", () => {
   });
 
   test("acknowledges local readiness while remote startup remains pending", async () => {
-    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const responses: WorkerResponse[] = [];
     let acceptInit: (() => void) | undefined;
     const initAccepted = new Promise<void>((resolve) => {
       acceptInit = resolve;
     });
-    const runtime = new CoordinatorRuntime(
+    const runtime = new Coordinator(
+      initRequest("runner", { remote: remoteInit("https://pending.convex.cloud") }),
+      bundle,
       {
-        runnerId: "runner",
-        id: 1,
-        identity: identity(),
-        op: "init",
-        remote: {
-          authFetchToken: false,
-          moduleGraphHash: "modules",
-          contractId: CURRENT_WIRE_CONTRACT_ID,
-          schemaHash: "schema",
-          url: "https://pending.convex.cloud",
-        },
-        storagePath: "documents.db",
-      },
-      {
-        assertCapabilities: () => undefined,
-        channels: { open: () => recordingChannel([]) },
-        closeSelf: () => undefined,
-        locks: {
-          request: async (_name, callback) => await callback(),
-        },
-        openRuntime: async () => pendingRemoteRuntime(),
-        postLocal: (response) => {
+        postMessage: (response) => {
           responses.push(response);
           if (response.op === "result" && response.id === 1) acceptInit?.();
         },
-        randomId: (prefix) => `${prefix}-fixed`,
       },
+      { request: async (_name, callback) => await callback() },
+      { open: () => recordingChannel([]) },
+      async () => pendingRemoteRuntime(),
     );
 
     const started = runtime.start();
@@ -527,97 +440,87 @@ describe("browser deployment coordination", () => {
     expect(() => assertSameRuntimeIdentity(identity(), withSetup)).toThrow(/setup action/);
   });
 
-  test("rejects a different deployment without disturbing the existing owner's runners", () => {
-    const oldIdentity = identity({ moduleGraphHash: "old" });
-    const newIdentity = identity({ moduleGraphHash: "new" });
-    const ownerMessages: WorkerResponse[] = [];
-    const followerMessages: unknown[] = [];
-    const leader = new Leader(
-      remoteRuntime(),
-      { epoch: "leader-old", fence: "0" },
-      {
-        identity: oldIdentity,
-        storagePath: "convex-embedded-documents.db",
-        workerId: "worker-old",
-      },
-    );
-    leader.attach({
-      activeMutations: 0,
-      id: "owner",
-      observed: false,
-      post: (message: WorkerResponse) => ownerMessages.push(message),
-      remoteConfigured: false,
-      watches: new Map(),
-      workerId: "worker-old",
+  test("rejects a different deployment without disturbing the existing owner's runners", async () => {
+    const channels = new ChannelBus();
+    const locks = new LockQueue();
+    const ownerResponses: WorkerResponse[] = [];
+    const followerResponses: WorkerResponse[] = [];
+    const owner = coordinator("first-old", ownerResponses, {
+      channels,
+      locks,
+      openRuntime: async () => remoteRuntime(),
     });
-    const channel = recordingChannel(followerMessages);
-    let openedChannel: string | undefined;
-
-    leader.followers.attach(
-      {
-        runnerId: "runner-new",
-        identity: newIdentity,
-        leaderEpoch: "leader-old",
-        leaderFence: "0",
-        op: PeerOp.Attach,
-        coordinationId: BrowserCoordinationContractId,
-        scope: runtimeScope(newIdentity),
-        storagePath: leader.storagePath,
-        workerId: "worker-new",
-      },
-      (name) => {
-        openedChannel = name;
-        return channel;
-      },
-      () => undefined,
+    const follower = new Coordinator(
+      initRequest("second-new", {
+        identity: identity({ moduleGraphHash: "new" }),
+        storageOwner: false,
+      }),
+      new BundleIdentity("new", "schema"),
+      { postMessage: (response) => followerResponses.push(response) },
+      locks,
+      { open: (name) => channels.open(name) },
+      async () => remoteRuntime(),
     );
 
-    expect(followerMessages).toEqual([
-      expect.objectContaining({
-        code: RejectCode.DeploymentMismatch,
-        error: expect.objectContaining({
-          message: expect.stringContaining("Close or reload all tabs"),
-          name: "ConvexEmbeddedDeploymentMismatchError",
-        }),
-        op: PeerOp.Rejected,
-      }),
-    ]);
-    expect(openedChannel).toBe(workerChannelName(runtimeScope(newIdentity), "worker-new"));
-    expect(ownerMessages).toEqual([]);
+    await owner.start();
+    await follower.start();
+
+    expect(result(followerResponses, 1)?.error).toMatchObject({
+      message: expect.stringContaining("Close or reload all tabs"),
+      name: "ConvexEmbeddedDeploymentMismatchError",
+    });
+    expect(ownerResponses).toEqual([{ id: 1, op: "result", result: false }]);
+    await owner.close();
+  });
+
+  test("refuses a follower whose remote configuration differs from the owner's", async () => {
+    const channels = new ChannelBus();
+    const locks = new LockQueue();
+    const ownerResponses: WorkerResponse[] = [];
+    const followerResponses: WorkerResponse[] = [];
+    const owner = coordinator("first-remote", ownerResponses, {
+      channels,
+      locks,
+      openRuntime: async () => remoteRuntime(),
+      remote: true,
+    });
+    const follower = coordinator("second-remote", followerResponses, {
+      channels,
+      locks,
+      openRuntime: async () => remoteRuntime(),
+      remote: "https://other.convex.cloud",
+    });
+
+    await owner.start();
+    await follower.start();
+
+    expect(result(followerResponses, 1)?.error?.message).toContain(
+      "different remote configuration",
+    );
+    await owner.close();
   });
 
   test("sends the current remote snapshot after a follower is attached", () => {
-    const messages: unknown[] = [];
+    const messages: Frame[] = [];
     const runtime = remoteRuntime();
     const leader = testLeader(runtime, "leader-incarnation");
     runtime.remote.eventGeneration = 3;
     runtime.remote.eventSequence = 3;
     runtime.remote.emit("connected", { generation: 3 });
 
-    leader.followers.attach(
+    leader.admit(
       {
-        runnerId: "runner",
         identity: identity(),
-        leaderEpoch: "leader-incarnation",
-        leaderFence: "1",
-        op: PeerOp.Attach,
-        coordinationId: BrowserCoordinationContractId,
-        remote: {
-          authFetchToken: false,
-          moduleGraphHash: "modules",
-          contractId: CURRENT_WIRE_CONTRACT_ID,
-          schemaHash: "schema",
-          url: "https://fixture.convex.cloud",
-        },
-        scope: "scope",
+        op: "attach",
+        remote: remoteInit(),
         storagePath: "documents.db",
+        term: leader.term,
         workerId: "follower",
       },
-      () => recordingChannel(messages),
-      () => undefined,
+      new Peer(recordingChannel(messages)),
     );
 
-    expect(pluck(messages, "op")).toEqual([PeerOp.Attached, PeerOp.Response]);
+    expect(pluck(messages, "op")).toEqual(["attached", "response"]);
     expect(at(messages, 1, "response")).toEqual({
       frame: {
         fence: { generation: 3, incarnation: "leader-incarnation", leader: "1", sequence: 4 },
@@ -640,7 +543,6 @@ describe("browser deployment coordination", () => {
       post: (response: WorkerResponse) => responses.push(response),
       remoteConfigured,
       watches: new Map(),
-      workerId: id,
     });
     const listener = runner("listener", listenerResponses);
     leader.attach(listener);
@@ -687,7 +589,6 @@ describe("browser deployment coordination", () => {
   });
 
   test("promotes one follower and replays an unresolved request after leader death", async () => {
-    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const channels = new ChannelBus();
     const locks = new LockQueue();
     const opened: string[] = [];
@@ -766,7 +667,6 @@ describe("browser deployment coordination", () => {
   });
 
   test("releases a terminal leader lease and promotes a follower with its pending request", async () => {
-    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const channels = new ChannelBus();
     const locks = new LockQueue();
     const opened: string[] = [];
@@ -830,15 +730,11 @@ describe("browser deployment coordination", () => {
   });
 
   test("accepts sequence one from the new leader incarnation after an owner handoff", async () => {
-    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const channels = new ChannelBus();
     const locks = new LockQueue();
     const handoffOrder: string[] = [];
     channels.onSend = (message) => {
-      if (
-        at(message, "op") === ControlOp.BroadcastLeader &&
-        at(message, "leaderId") === "worker-second-incarnation"
-      ) {
+      if (message.op === "lead" && message.term.leaderId === "second-incarnation") {
         handoffOrder.push("barrier");
       }
     };
@@ -848,7 +744,7 @@ describe("browser deployment coordination", () => {
     const secondRuntime = remoteRuntime(handoffOrder);
     fields(at(secondRuntime.store, "leader", "fence")).write = async () => {
       handoffOrder.push("fence");
-      return "10";
+      return String((nextLeaderFence += 100));
     };
     const first = coordinator("first-incarnation", firstResponses, {
       channels,
@@ -887,37 +783,33 @@ describe("browser deployment coordination", () => {
     await waitUntil(() => fenced(secondResponses).some(offlineAtOne));
     const nextFence = one(fenced(secondResponses).filter(offlineAtOne)).fence;
 
-    expect(oldFence.incarnation).toBe("leader-first-incarnation");
-    expect(nextFence.incarnation).toBe("leader-second-incarnation");
+    expect(oldFence.incarnation).toBe("first-incarnation");
+    expect(nextFence.incarnation).toBe("second-incarnation");
     expect(Number(nextFence.leader)).toBeGreaterThan(Number(oldFence.leader));
 
     // A delayed peer frame from the retired leader cannot reattach this worker or settle a
     // request after the replacement owner has allocated its higher durable term.
-    const stalePeer = channels.open(
-      workerChannelName(runtimeScope(identity()), "worker-second-incarnation"),
-    );
-    stalePeer.postMessage({
-      leaderEpoch: "leader-first-incarnation",
-      leaderFence: oldFence.leader,
-      leaderId: "first-incarnation",
-      op: PeerOp.Attached,
+    const stale = channels.open(workerName(runtimeScope(identity()), "second-incarnation"));
+    const term = { fence: oldFence.leader, leaderId: "first-incarnation" };
+    stale.postMessage({
       coordinationId: BrowserCoordinationContractId,
-    } satisfies PeerMessage);
-    stalePeer.postMessage({
-      leaderEpoch: "leader-first-incarnation",
-      leaderFence: oldFence.leader,
-      op: PeerOp.Response,
+      localConfigured: false,
+      op: "attached",
+      term,
+    });
+    stale.postMessage({
       coordinationId: BrowserCoordinationContractId,
+      op: "response",
       response: { id: 777, op: "result", result: "late-first-result" },
-    } satisfies PeerMessage);
+      term,
+    });
     await Promise.resolve();
     expect(result(secondResponses, 777)).toBeUndefined();
-    stalePeer.close();
+    stale.close();
     await second.close();
   });
 
   test("does not repeat a hosted action after leader death loses its result", async () => {
-    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const channels = new ChannelBus();
     const locks = new LockQueue();
     const opened: string[] = [];
@@ -1002,16 +894,7 @@ describe("browser deployment coordination", () => {
       store: { close: async () => undefined },
     });
     const leader = testLeader(runtime);
-    const runner = {
-      local: { configured: false },
-      activeMutations: 0,
-      id: "runner",
-      observed: false,
-      post: (response: WorkerResponse) => responses.push(response),
-      remoteConfigured: false,
-      watches: new Map(),
-      workerId: "worker",
-    };
+    const runner = { ...testClient(responses), remoteConfigured: false };
 
     await leader.handle(runner, {
       args: [
@@ -1083,6 +966,16 @@ describe("browser deployment coordination", () => {
   });
 });
 
+function remoteInit(url = "https://fixture.convex.cloud") {
+  return {
+    authFetchToken: false,
+    moduleGraphHash: "modules",
+    contractId: CURRENT_WIRE_CONTRACT_ID,
+    schemaHash: "schema",
+    url,
+  };
+}
+
 function coordinator(
   workerId: string,
   responses: WorkerResponse[],
@@ -1091,44 +984,21 @@ function coordinator(
     closeSelf?: () => void;
     locks: LockQueue;
     openRuntime: () => Promise<Worker>;
-    remote?: boolean;
+    remote?: boolean | string;
   },
 ) {
-  return new CoordinatorRuntime(
-    {
-      runnerId: workerId,
-      id: 1,
-      identity: identity(),
-      op: "init",
+  return new Coordinator(
+    initRequest(workerId, {
       remote: options.remote
-        ? {
-            authFetchToken: false,
-            moduleGraphHash: "modules",
-            contractId: CURRENT_WIRE_CONTRACT_ID,
-            schemaHash: "schema",
-            url: "https://fixture.convex.cloud",
-          }
+        ? remoteInit(typeof options.remote === "string" ? options.remote : undefined)
         : undefined,
-      storagePath: "documents.db",
       storageOwner: workerId.startsWith("first"),
-    },
-    {
-      assertCapabilities: () => undefined,
-      channels: { open: (name) => options.channels.open(name) },
-      clearTimer: clearTimeout,
-      closeSelf: options.closeSelf ?? (() => undefined),
-      locks: options.locks,
-      openRuntime: options.openRuntime,
-      postLocal: (response) => responses.push(response),
-      randomId: (prefix) => `${prefix}-${workerId}`,
-      setTimer: setTimeout,
-      timeouts: {
-        attachTimeoutMs: 100,
-        forwardAckTimeoutMs: 100,
-        helloIntervalMs: 1,
-        leaderRecoveryTimeoutMs: 100,
-      },
-    },
+    }),
+    bundle,
+    { close: options.closeSelf, postMessage: (response) => responses.push(response) },
+    options.locks,
+    { open: (name) => options.channels.open(name) },
+    options.openRuntime,
   );
 }
 
@@ -1183,7 +1053,7 @@ function deferred<T>() {
 }
 
 class ChannelBus {
-  onSend?: (message: unknown) => void;
+  onSend?: (message: Frame) => void;
   private readonly channels = new Map<string, Set<ChannelEndpoint>>();
 
   open(name: string): BroadcastChannelLike {
@@ -1198,7 +1068,7 @@ class ChannelBus {
     this.channels.get(endpoint.name)?.delete(endpoint);
   }
 
-  send(sender: ChannelEndpoint, message: unknown): void {
+  send(sender: ChannelEndpoint, message: Frame): void {
     this.onSend?.(message);
     for (const endpoint of this.channels.get(sender.name) ?? []) {
       if (endpoint !== sender) endpoint.receive(message);
@@ -1207,14 +1077,14 @@ class ChannelBus {
 }
 
 class ChannelEndpoint implements BroadcastChannelLike {
-  private readonly listeners = new Set<(event: { data: unknown }) => void>();
+  private readonly listeners = new Set<(event: { data: Frame }) => void>();
 
   constructor(
     readonly name: string,
     private readonly bus: ChannelBus,
   ) {}
 
-  addEventListener(_type: "message", callback: (event: { data: unknown }) => void): void {
+  addEventListener(_type: "message", callback: (event: { data: Frame }) => void): void {
     this.listeners.add(callback);
   }
 
@@ -1223,15 +1093,15 @@ class ChannelEndpoint implements BroadcastChannelLike {
     this.listeners.clear();
   }
 
-  postMessage(message: unknown): void {
+  postMessage(message: Frame): void {
     this.bus.send(this, message);
   }
 
-  receive(message: unknown): void {
+  receive(message: Frame): void {
     for (const listener of this.listeners) listener({ data: message });
   }
 
-  removeEventListener(_type: "message", callback: (event: { data: unknown }) => void): void {
+  removeEventListener(_type: "message", callback: (event: { data: Frame }) => void): void {
     this.listeners.delete(callback);
   }
 }
@@ -1338,7 +1208,7 @@ function identity(overrides: Partial<RuntimeIdentity> = {}): RuntimeIdentity {
   };
 }
 
-function recordingChannel(messages: unknown[]): BroadcastChannelLike {
+function recordingChannel(messages: Frame[]): BroadcastChannelLike {
   return {
     addEventListener: () => undefined,
     close: () => undefined,

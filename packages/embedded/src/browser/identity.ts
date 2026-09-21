@@ -1,5 +1,4 @@
 import type { RuntimeIdentity } from "./protocol";
-import { browserStorageId } from "./storage";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../storage/contract";
 import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import { record, text } from "../lib/record";
@@ -8,12 +7,10 @@ declare const __EMBEDDED_PACKAGE_VERSION__: string | undefined;
 const PACKAGE_VERSION =
   typeof __EMBEDDED_PACKAGE_VERSION__ === "string" ? __EMBEDDED_PACKAGE_VERSION__ : "0.0.0";
 
-let stamped: BundleIdentity | undefined;
-
 /**
  * What the bundler stamped into this build. The Vite or unplugin adapter hands it to the entry,
- * which stamps it before any client opens; every runtime identity this bundle presents derives
- * from it.
+ * which hands it to the client and the worker; every runtime identity this bundle presents
+ * derives from it.
  */
 export class BundleIdentity {
   constructor(
@@ -30,30 +27,13 @@ export class BundleIdentity {
       : new BundleIdentity(moduleGraphHash, schemaHash);
   }
 
-  static stamp(input: unknown): void {
-    const identity = BundleIdentity.decode(input);
-    if (identity === undefined) {
-      throw new Error("ConvexEmbeddedClient received a malformed bundle identity.");
-    }
-    stamped = identity;
-  }
-
-  static get current(): BundleIdentity {
-    if (stamped === undefined) {
-      throw new Error(
-        "ConvexEmbeddedClient requires the @estifanos-sh/convex-embedded Vite or unplugin adapter to provide runtime identity.",
-      );
-    }
-    return stamped;
-  }
-
   /** Admits a runtime identity another realm presents, or refuses it by the fields that differ. */
   admit(identity: RuntimeIdentity): void {
     assertSameRuntimeIdentity(identity, this.runtime(identity.storageId), bundleIdentityFields);
   }
 
   /** The identity a runtime of this bundle presents for one storage id. */
-  runtime(storageId = browserStorageId()): RuntimeIdentity {
+  runtime(storageId: string): RuntimeIdentity {
     return {
       moduleGraphHash: this.moduleGraphHash,
       packageVersion: PACKAGE_VERSION,

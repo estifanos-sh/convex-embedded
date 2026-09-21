@@ -58,8 +58,8 @@ describe("generated contracts", () => {
     expectSurfaceDrift(
       "browser",
       "packages/embedded/src/browser/coordinator/protocol.ts",
-      "SeekLeader: 1",
-      "SeekLeader: 101",
+      '| { op: "seek"; workerId: string }',
+      '| { op: "seek"; workerId: string; scope: string }',
     );
     expectSurfaceDrift(
       "mobile",
@@ -130,8 +130,8 @@ describe("generated contracts", () => {
 
     expectNoHashedInput(
       "packages/embedded/src/browser/coordinator/runtime.ts",
-      "export class CoordinatorRuntime",
-      "export class CoordinatorRuntimeProbe",
+      "export class Coordinator {",
+      "export class CoordinatorProbe {",
     );
     expectSurfaceDrift(
       "mobile",

@@ -1,4 +1,4 @@
-import { commitSpan, createFrameRunner, HOSTED, prebuiltClient } from "../testkit/runtime";
+import { createFrameRunner, HOSTED, prebuiltClient } from "../testkit/runtime";
 import { failed, type ConnectionFrame } from "../../src/runtime/connection";
 import type { Span } from "../../src/runtime/trace";
 import { describe, expect, test, vi } from "vitest";
@@ -7,20 +7,18 @@ import { makeFunctionReference } from "convex/server";
 import { EMBEDDED_ERROR_CODES, embeddedError } from "../../src/lib/error";
 import { EmbeddedClient, type EmbeddedRuntimeStart } from "../../src/runtime/client";
 import { CURRENT_STORAGE_BINDING_CONTRACT_ID } from "../../src/storage/contract";
-import { ConvexEmbeddedClient, setBrowserLocalModules } from "../../src/browser/client";
-import { BrowserLifecycleRunner, type BrowserGlobal } from "../../src/browser/lifecycle";
+import { BrowserClient } from "../../src/browser/client";
 import { Ownership, type OwnershipState } from "../../src/browser/ownership";
-import type { WorkerRunner } from "../../src/browser/proxy";
-import type { FieldBackend } from "../../src/merge/binding";
-import type { MergeFieldAddress } from "../../src/runtime/field";
-import type { RuntimeIdentity } from "../../src/browser/protocol";
+import { WorkerRunner, type BrowserGlobal } from "../../src/browser/proxy";
+import type { RuntimeIdentity, WorkerRequest, WorkerResponse } from "../../src/browser/protocol";
 import { CURRENT_WIRE_CONTRACT_ID } from "../../src/contract/wire";
 import type { Runner } from "../../src/runtime/runner";
 import { BundleIdentity } from "../../src/browser/identity";
 import { defineLocal, stampLocal } from "../../src/local/internal";
 import { locks as pageLocks } from "../testkit/browser/locks";
 import { at, forged, text } from "../testkit/value";
-import { runner as fakeRunner, worker, type Sketch } from "../testkit/fake";
+import { runner as fakeRunner } from "../testkit/fake";
+import { answered, FakeWorker } from "../testkit/worker";
 import { defineEmbeddedSchema } from "../../src/schema/define";
 import { v } from "convex/values";
 
@@ -44,31 +42,6 @@ test("mutation replica identity requires cryptographic entropy", () => {
   }
 });
 
-function lifecycleWorker(): Sketch<WorkerRunner> {
-  return {
-    close: async () => undefined,
-    terminate: () => undefined,
-    upload: async () => ({ storageId: "upload" }),
-    identity: { read: async () => undefined, write: async () => undefined },
-    invalidate: () => undefined,
-    watch: () => () => undefined,
-    remote: {
-      identity: { read: async () => undefined },
-      network: { write: async () => undefined },
-      scope: { write: async () => undefined },
-    },
-    rerun: () => undefined,
-    route: async () => ({ execution: "local", placement: "local" }),
-    action: async () => undefined,
-    mutation: async () => undefined,
-    query: async () => undefined,
-    local: { configured: false },
-    storage: { owner: { write: async () => undefined } },
-    connection: { subscribe: () => () => undefined },
-    trace: { subscribe: () => () => undefined },
-  };
-}
-
 function identity(storageId: string): RuntimeIdentity {
   return {
     moduleGraphHash: "modules",
@@ -80,115 +53,70 @@ function identity(storageId: string): RuntimeIdentity {
   };
 }
 
+const bundle = new BundleIdentity("modules", "schema");
+
+const grantedLocks = pageLocks({
+  request: async <T>(
+    _name: string,
+    _options: { ifAvailable: true } | { signal: AbortSignal },
+    callback: (lock: object | null) => T | Promise<T>,
+  ): Promise<T> => await callback({}),
+});
+
+/** A page runner over fake worker generations, each answering as `answer` says. */
+function pageRunner(
+  answer: (request: WorkerRequest) => WorkerResponse | undefined = answered,
+  options: { global?: BrowserGlobal; hosted?: boolean } = {},
+): { runtime: WorkerRunner; workers: FakeWorker[] } {
+  const workers: FakeWorker[] = [];
+  const runtime = new WorkerRunner(
+    () => {
+      const worker = new FakeWorker(answer);
+      workers.push(worker);
+      return worker;
+    },
+    {
+      identity: identity("page-lifecycle"),
+      remote: options.hosted ? { url: "https://fixture.convex.cloud" } : undefined,
+      storagePath: "documents.db",
+    },
+    undefined,
+    grantedLocks,
+    options.global ?? {},
+  );
+  return { runtime, workers };
+}
+
+async function settled(): Promise<void> {
+  for (let index = 0; index < 8; index += 1) await Promise.resolve();
+}
+
 describe("browser page lifecycle", () => {
-  test("forwards field opens to the active page worker generation", async () => {
-    const open = vi.fn();
-    const runner = worker({
-      ...lifecycleWorker(),
-      field: {
-        open: async <S>(
-          address: MergeFieldAddress,
-          apply: (update: ArrayBuffer) => Promise<void>,
-        ) => {
-          open(address, apply);
-          return forged<FieldBackend<S>>({ epoch: () => 7n });
-        },
-      },
-    });
-    const runtime = new BrowserLifecycleRunner({ open: () => runner });
-    const address = {
-      table: "notes",
-      rowId: "note-1",
-      field: "body",
-      kind: "doc",
-    } as const;
-    const apply = vi.fn(async () => undefined);
-
-    await runtime.field.open(address, apply);
-
-    expect(open).toHaveBeenCalledWith(address, apply);
-    await runtime.close();
-  });
-
   test("ignores field settlement signals without an active worker", async () => {
-    const settled = vi.fn();
-    const runner = worker({
-      ...lifecycleWorker(),
-      field: { open: vi.fn(), settled },
-    });
-    const runtime = new BrowserLifecycleRunner({ open: () => runner });
-
+    const { runtime } = pageRunner();
     runtime.suspend();
     expect(() => runtime.field.settled(false)).not.toThrow();
     await runtime.close();
     expect(() => runtime.field.settled(true)).not.toThrow();
-    expect(settled).not.toHaveBeenCalled();
   });
 
   test("binds freeze and page handoff events", async () => {
     const { global, listeners } = browserGlobal();
-    let opens = 0;
-    let suspends = 0;
-    const runtime = new BrowserLifecycleRunner(
-      {
-        open: () => {
-          opens += 1;
-          return worker({
-            ...lifecycleWorker(),
-            terminate: () => {
-              suspends += 1;
-            },
-          });
-        },
-      },
-      false,
-      global,
-    );
+    const { runtime, workers } = pageRunner(answered, { global });
 
     listeners.get("freeze")?.();
     listeners.get("pageshow")?.();
     listeners.get("pagehide")?.();
     listeners.get("resume")?.();
-    await Promise.resolve();
+    await settled();
 
-    expect(suspends).toBe(2);
-    expect(opens).toBe(3);
+    expect(workers.map((worker) => worker.terminated)).toEqual([true, true, false]);
     await runtime.close();
     expect(listeners.size).toBe(0);
   });
 
   test("replaces the worker generation and reattaches watches without publishing teardown errors", async () => {
-    const callbacks: Array<(value: unknown) => void> = [];
-    const watchErrors: Array<(error: unknown) => void> = [];
-    const closed: string[] = [];
-    const opened: WorkerRunner[] = [];
-    const makeRunner = (name: string): WorkerRunner => {
-      const runner = worker({
-        ...lifecycleWorker(),
-        close: async () => {
-          closed.push(`${name}:close`);
-        },
-        terminate: () => {
-          closed.push(`${name}:terminate`);
-        },
-        watch: (
-          _ref: unknown,
-          _args: unknown,
-          callback: (value: unknown) => void,
-          onError: (error: unknown) => void,
-        ) => {
-          callbacks.push(callback);
-          watchErrors.push(onError);
-          return () => undefined;
-        },
-      });
-      opened.push(runner);
-      return runner;
-    };
-    let generation = 0;
-    const runtime = new BrowserLifecycleRunner({
-      open: () => makeRunner(`worker-${generation++}`),
-    });
+    const { runtime, workers } = pageRunner();
     const values: unknown[] = [];
     const errors: unknown[] = [];
     const stop = runtime.watch(
@@ -197,48 +125,41 @@ describe("browser page lifecycle", () => {
       (value) => values.push(value),
       (error) => errors.push(error),
     );
+    await settled();
+    const first = at(workers[0]?.of("watch.open"), 0, "watchId");
 
-    callbacks[0]?.("first");
+    workers[0]?.emit("message", { data: { op: "watch.value", value: "first", watchId: first } });
     runtime.suspend();
-    watchErrors[0]?.(new Error("worker teardown"));
+    workers[0]?.emit("message", {
+      data: { error: { message: "worker teardown" }, op: "watch.error", watchId: first },
+    });
     await runtime.resume();
-    callbacks[1]?.("second");
+    await settled();
+    const second = at(workers[1]?.of("watch.open"), 0, "watchId");
+    workers[1]?.emit("message", { data: { op: "watch.value", value: "second", watchId: second } });
 
-    expect(opened).toHaveLength(2);
-    expect(closed).toEqual(["worker-0:terminate"]);
+    expect(workers).toHaveLength(2);
+    expect(workers.map((worker) => worker.terminated)).toEqual([true, false]);
     expect(values).toEqual(["first", "second"]);
     expect(errors).toEqual([]);
 
     stop();
     await runtime.close();
-    expect(closed).toEqual(["worker-0:terminate", "worker-1:close"]);
+    expect(workers[1]?.of("close")).toHaveLength(1);
+    expect(workers[1]?.terminated).toBe(false);
   });
 
   test("forwards a failed local frame without replacing the worker behind open handles", async () => {
-    let publish: ((frame: ConnectionFrame) => void) | undefined;
-    let opened = 0;
-    const runner = worker({
-      ...lifecycleWorker(),
-      connection: {
-        subscribe: (listener: (frame: ConnectionFrame) => void) => {
-          publish = listener;
-          return () => undefined;
-        },
-      },
-    });
-    const runtime = new BrowserLifecycleRunner({
-      open: () => {
-        opened++;
-        return runner;
-      },
-    });
+    const { runtime, workers } = pageRunner();
     const frames: ConnectionFrame[] = [];
     runtime.connection.subscribe((frame) => frames.push(frame));
 
-    publish?.(failed("embedded store instance wedged on pull lane"));
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    workers[0]?.emit("message", {
+      data: { frame: failed("embedded store instance wedged on pull lane"), op: "connection" },
+    });
+    await settled();
 
-    expect(opened).toBe(1);
+    expect(workers).toHaveLength(1);
     expect(frames.at(-1)).toEqual({
       local: {
         error: { code: "EMBEDDED_RUNTIME", message: "embedded store instance wedged on pull lane" },
@@ -248,83 +169,27 @@ describe("browser page lifecycle", () => {
     await runtime.close();
   });
 
-  test("relays the worker's spans only while the page trace has a listener", () => {
-    const stops: string[] = [];
-    let publish: ((span: Span) => void) | undefined;
-    const runner = worker({
-      ...lifecycleWorker(),
-      trace: {
-        subscribe: (listener: (span: Span) => void) => {
-          publish = listener;
-          return () => {
-            stops.push("worker");
-            publish = undefined;
-          };
-        },
-      },
-    });
-    const runtime = new BrowserLifecycleRunner({ open: () => runner });
-    expect(publish).toBeUndefined();
-
-    const spans: Span[] = [];
-    const stop = runtime.trace.subscribe((span) => spans.push(span));
-    const span = commitSpan("local", ["documents"]);
-    publish?.(span);
-    stop();
-
-    expect(spans).toEqual([span]);
-    expect(stops).toEqual(["worker"]);
-    expect(publish).toBeUndefined();
-  });
-
   test("keeps a temporary memory store alive while the page is hidden", async () => {
-    let publish: ((frame: ConnectionFrame) => void) | undefined;
-    let terminated = 0;
-    const runner = worker({
-      ...lifecycleWorker(),
-      connection: {
-        subscribe: (listener: (frame: ConnectionFrame) => void) => {
-          publish = listener;
-          return () => undefined;
-        },
-      },
-      terminate: () => {
-        terminated += 1;
-      },
-    });
-    const runtime = new BrowserLifecycleRunner({ open: () => runner });
-    const network = vi.spyOn(runner.remote.network, "write");
+    const { runtime, workers } = pageRunner();
+    await settled();
 
-    publish?.({ local: { persistence: "temporary", status: "ready" } });
+    workers[0]?.emit("message", {
+      data: { frame: { local: { persistence: "temporary", status: "ready" } }, op: "connection" },
+    });
     await runtime.remote.network.write(false);
-    network.mockRejectedValueOnce(new Error("network state replay failed"));
     runtime.suspend();
 
-    expect(terminated).toBe(0);
+    expect(workers[0]?.terminated).toBe(false);
     await expect(runtime.query("documents:read")).rejects.toThrow("browser runtime is suspended");
     await runtime.resume();
     await expect(runtime.query("documents:read")).resolves.toBeUndefined();
-    expect(network).toHaveBeenCalledTimes(2);
-    expect(terminated).toBe(0);
+    expect(workers[0]?.of("network").map((request) => request.online)).toEqual([false, false]);
+    expect(workers).toHaveLength(1);
     await runtime.close();
   });
 
   test("refuses a suspended and a closed facade under registered error codes", async () => {
-    const runner = worker({
-      local: { configured: false },
-      close: async () => undefined,
-      terminate: () => undefined,
-      watch: () => () => undefined,
-      remote: {
-        identity: { read: async () => undefined },
-        network: { write: async () => undefined },
-        scope: { write: async () => undefined },
-      },
-      query: async () => undefined,
-      connection: { subscribe: () => () => undefined },
-      trace: { subscribe: () => () => undefined },
-    });
-    const runtime = new BrowserLifecycleRunner({ open: () => runner });
+    const { runtime } = pageRunner();
 
     runtime.suspend();
     const suspended: unknown = await runtime
@@ -467,7 +332,6 @@ describe("browser storage ownership", () => {
 
 describe("browser runtime startup", () => {
   test("constructing a client or refusing a mismatched setup touches no origin storage", async () => {
-    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const local = defineLocal(defineEmbeddedSchema({}));
     const stale = local.internalAction({
       args: {},
@@ -489,7 +353,7 @@ describe("browser runtime startup", () => {
         },
       },
     });
-    const client = new ConvexEmbeddedClient();
+    const client = new BrowserClient({}, bundle, undefined);
     try {
       expect(touches).toEqual([]);
       await expect(client.open(stale)).rejects.toThrow("loaded browser module graph");
@@ -502,7 +366,6 @@ describe("browser runtime startup", () => {
   });
 
   test("rejects a setup from another graph before creating a worker", async () => {
-    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const local = defineLocal(defineEmbeddedSchema({}));
     const stale = local.internalAction({
       args: {},
@@ -520,7 +383,7 @@ describe("browser runtime startup", () => {
         }
       },
     });
-    const client = new ConvexEmbeddedClient();
+    const client = new BrowserClient({}, bundle, undefined);
     try {
       await expect(client.open(stale)).rejects.toThrow("loaded browser module graph");
       expect(workers).toBe(0);
@@ -532,7 +395,6 @@ describe("browser runtime startup", () => {
   });
 
   test("rejects an unknown same-graph setup reference before creating a worker", async () => {
-    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const local = defineLocal(defineEmbeddedSchema({}));
     const missing = local.internalAction({
       args: {},
@@ -540,7 +402,6 @@ describe("browser runtime startup", () => {
       handler: () => null,
     });
     stampLocal("local/missing", { missing }, "modules");
-    setBrowserLocalModules({ "local/registered": async () => ({}) });
     let workers = 0;
     const workerDescriptor = Object.getOwnPropertyDescriptor(globalThis, "Worker");
     Object.defineProperty(globalThis, "Worker", {
@@ -551,20 +412,18 @@ describe("browser runtime startup", () => {
         }
       },
     });
-    const client = new ConvexEmbeddedClient();
+    const client = new BrowserClient({}, bundle, { "local/registered": async () => ({}) });
     try {
       await expect(client.open(missing)).rejects.toThrow("not registered");
       expect(workers).toBe(0);
     } finally {
       await client.close();
-      setBrowserLocalModules(undefined);
       if (workerDescriptor) Object.defineProperty(globalThis, "Worker", workerDescriptor);
       else Reflect.deleteProperty(globalThis, "Worker");
     }
   });
 
   test("preserves a worker startup failure when page ownership is still pending", async () => {
-    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const workers: WorkerStub[] = [];
     class WorkerStub {
       private readonly listeners = new Map<string, Set<(event: unknown) => void>>();
@@ -603,7 +462,7 @@ describe("browser runtime startup", () => {
       configurable: true,
       value: { locks, storage: { persist: async () => true } },
     });
-    const client = new ConvexEmbeddedClient();
+    const client = new BrowserClient({}, bundle, undefined);
     try {
       const opening = client.open();
       await Promise.resolve();
@@ -620,7 +479,6 @@ describe("browser runtime startup", () => {
   });
 
   test("starts a new worker after initialization fails", async () => {
-    BundleIdentity.stamp({ moduleGraphHash: "modules", schemaHash: "schema" });
     const workers: WorkerStub[] = [];
     class WorkerStub {
       private readonly listeners = new Set<(event: unknown) => void>();
@@ -660,7 +518,7 @@ describe("browser runtime startup", () => {
       value: { locks, storage: { persist: async () => true } },
     });
     try {
-      const first = new ConvexEmbeddedClient();
+      const first = new BrowserClient({}, bundle, undefined);
       const firstOpen = first.open();
       await Promise.resolve();
       await Promise.resolve();
@@ -670,7 +528,7 @@ describe("browser runtime startup", () => {
       });
       await expect(firstOpen).rejects.toThrow("init failed");
 
-      const second = new ConvexEmbeddedClient();
+      const second = new BrowserClient({}, bundle, undefined);
       const secondOpen = second.open();
       await Promise.resolve();
       expect(workers).toHaveLength(2);
@@ -690,28 +548,16 @@ describe("browser runtime startup", () => {
 });
 
 describe("browser network lifecycle", () => {
-  /** A hosted lifecycle runner over a fake page, recording the hints it writes to its worker. */
+  /** A hosted page runner over a fake page, recording the hints it writes to its worker. */
   function hosted(navigator: { onLine?: boolean }) {
     const { global, listeners } = browserGlobal(navigator);
     const writes: boolean[] = [];
-    const runtime = new BrowserLifecycleRunner(
-      {
-        open: () =>
-          worker({
-            ...lifecycleWorker(),
-            remote: {
-              identity: { read: async () => undefined },
-              network: {
-                write: async (online: boolean) => {
-                  writes.push(online);
-                },
-              },
-              scope: { write: async () => undefined },
-            },
-          }),
+    const { runtime } = pageRunner(
+      (request) => {
+        if (request.op === "network") writes.push(request.online);
+        return answered(request);
       },
-      true,
-      global,
+      { global, hosted: true },
     );
     return { listeners, runtime, writes };
   }
@@ -719,10 +565,11 @@ describe("browser network lifecycle", () => {
   test("reports delayed offline and online transitions in arrival order", async () => {
     const { listeners, runtime, writes } = hosted({ onLine: false });
 
-    await Promise.resolve();
+    await settled();
     expect(writes).toEqual([false]);
     listeners.get("online")?.();
     listeners.get("offline")?.();
+    await settled();
     expect(writes).toEqual([false, true, false]);
 
     await runtime.close();

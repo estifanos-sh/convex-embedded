@@ -4,14 +4,15 @@ import type {
   RunnerPath,
   RunMutationOptions,
   RunOptions,
+  StopOnUpdate,
 } from "../runtime/runner";
 import { functionName } from "../runtime/service";
 import { failed, type ConnectionFrame } from "../runtime/connection";
 import type { ConvexEmbeddedRemoteOptions, EmbeddedAuthState } from "../runtime/client";
 import type { FunctionReference } from "../runtime/functions";
+import { EmbeddedClosedError, EmbeddedError } from "../lib/error";
 import { Signal } from "../lib/signal";
 import { randomId } from "../lib/random";
-import { CURRENT_WIRE_CONTRACT_ID } from "../contract/wire";
 import type {
   FieldRef,
   MergeField,
@@ -21,29 +22,46 @@ import type {
 } from "../storage/types";
 import { NativeField } from "../runtime/field";
 import { Trace } from "../runtime/trace";
+import { Ownership, type PageLockManager } from "./ownership";
 import {
   deserializeError,
   serializeError,
   type EmbeddedWorker,
-  type EmbeddedWorkerSource,
   type RuntimeIdentity,
   type SerializedError,
   type WatchPatch,
   type WorkerRequest,
+  type WorkerResponse,
 } from "./protocol";
-import { workerResponse } from "./coordinator/protocol";
 import { record } from "../lib/record";
 
 export interface WorkerRunnerInit {
-  acceptedResultTimeoutMs?: number;
-  closeTimeoutMs?: number;
-  identity?: RuntimeIdentity;
+  identity: RuntimeIdentity;
   initTimeoutMs?: number;
   remote?: ConvexEmbeddedRemoteOptions;
   requestTimeoutMs?: number;
-  storagePath: string;
-  storageOwner?: boolean | Promise<boolean>;
   setup?: { graphHash: string; reference: string };
+  storagePath: string;
+}
+
+type BrowserEvent = "freeze" | "offline" | "online" | "pagehide" | "pageshow" | "resume";
+
+export interface BrowserGlobal {
+  addEventListener?: (type: BrowserEvent, callback: () => void) => void;
+  navigator?: { onLine?: boolean };
+  removeEventListener?: (type: BrowserEvent, callback: () => void) => void;
+}
+
+/** One worker generation: the dedicated worker, the page's lock claim, and the init it answered. */
+interface Link {
+  /** What ended the generation, once it is disposed. */
+  ended?: Error;
+  owner: boolean;
+  readonly ownership: Ownership;
+  ready: Promise<void>;
+  readonly runnerId: string;
+  readonly stop: () => void;
+  readonly worker: EmbeddedWorker;
 }
 
 interface PendingRequest {
@@ -57,10 +75,13 @@ interface PendingRequest {
   timeoutPolicy: "fatal" | "reject" | undefined;
 }
 
-interface WatchCallbacks {
+interface Watch {
+  args: Record<string, unknown>;
   callback(value: unknown): void;
   lastValue: unknown;
+  name: string;
   onError(error: unknown): void;
+  options: RunOptions;
   started: boolean;
   stopped: boolean;
 }
@@ -73,8 +94,10 @@ type Frame = WorkerRequest extends infer R
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const DEFAULT_INIT_TIMEOUT_MS = 15_000;
-const DEFAULT_ACCEPTED_RESULT_TIMEOUT_MS = 300_000;
-const DEFAULT_CLOSE_TIMEOUT_MS = 1_000;
+const ACCEPTED_RESULT_TIMEOUT_MS = 300_000;
+const CLOSE_TIMEOUT_MS = 1_000;
+const OFFLINE_HINT_PROBE_MS = 5_000;
+const OFFLINE_HINT_RELEASE_MS = 60_000;
 
 const mutation = (request: WorkerRequest): boolean =>
   request.op === "call" && request.path === "mutation";
@@ -87,93 +110,103 @@ export class IndeterminateMutationError extends Error {
 }
 
 /**
- * The port over a worker: every method crosses as `invoke(path, args)` under its own path. The
- * worker's auth requests are answered from `auth`, and `closed` carries the error that ended it.
+ * The page's runner over its worker generations: every method crosses as `invoke(path, args)`
+ * under its own path. A generation is opened as storage owner or follower on the page's lock and
+ * told when the lock arrives; it is terminated on page freeze and handoff and replaced on resume,
+ * with the retained watches reattached. The worker's auth requests are answered from `auth`, and
+ * the device's network hint is forwarded, damped, to the worker's remote.
  */
 export class WorkerRunner implements Runner {
+  state: "active" | "suspended" | "closed" = "active";
   readonly local = { configured: false };
-  readonly closed = new Signal<Error | undefined>(undefined);
-  private readonly runnerId = randomId("runner");
-  private owner = false;
+  private link: Link | undefined;
+  /** What ended the current generation, when it was not a suspension. */
+  private error: Error | undefined;
   private nextId = 1;
   private nextWatchId = 1;
-  private readonly acceptedResultTimeoutMs: number;
-  private readonly closeTimeoutMs: number;
-  private readonly pending = new Map<number, PendingRequest>();
-  private readonly ready: Promise<unknown>;
+  private observed = false;
+  private networkOnline: boolean | undefined;
+  private temporaryStorage = false;
   private readonly initTimeoutMs: number;
   private readonly requestTimeoutMs: number;
+  private readonly pending = new Map<number, PendingRequest>();
   private readonly settlements = new Signal(false);
-  private readonly watches = new Map<number, WatchCallbacks>();
-  private readonly worker: EmbeddedWorker;
+  private readonly watches = new Map<number, Watch>();
+  private readonly listeners = new Map<BrowserEvent, () => void>();
+  /**
+   * An offline hint is damped: browsers report `offline` while a connection still works, so the
+   * hint holds until the device reports online, a probe sees it online, or a release timer ends.
+   */
+  private damped:
+    | { probe: ReturnType<typeof setInterval>; release: ReturnType<typeof setTimeout> }
+    | undefined;
 
   constructor(
-    source: EmbeddedWorkerSource,
-    init?: WorkerRunnerInit,
+    private readonly source: () => EmbeddedWorker,
+    private readonly init: WorkerRunnerInit,
     private readonly auth?: EmbeddedAuthState,
+    private readonly locks?: PageLockManager,
+    private readonly global: BrowserGlobal = globalThis,
   ) {
-    this.worker = typeof source === "function" ? source() : source;
-    debugHook()?.({
-      detail: { runnerId: this.runnerId },
-      phase: "main:worker:init",
-      source: "worker",
-    });
-    this.acceptedResultTimeoutMs =
-      init?.acceptedResultTimeoutMs ?? DEFAULT_ACCEPTED_RESULT_TIMEOUT_MS;
-    this.closeTimeoutMs = init?.closeTimeoutMs ?? DEFAULT_CLOSE_TIMEOUT_MS;
-    this.requestTimeoutMs = init?.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
-    this.initTimeoutMs = init?.initTimeoutMs ?? init?.requestTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
-    this.worker.addEventListener("message", this.onMessage);
-    this.worker.addEventListener("error", this.onWorkerError);
-    this.worker.addEventListener("messageerror", this.onWorkerError);
-    this.worker.start?.();
-    this.ready = init
-      ? Promise.resolve(init.storageOwner ?? false).then(async (storageOwner) => {
-          this.owner = storageOwner;
-          const localConfigured = await this.request(
-            {
-              identity: init.identity,
-              op: "init",
-              remote: init.remote
-                ? {
-                    authFetchToken: auth !== undefined,
-                    convexClientHeader: init.remote.convexClientHeader,
-                    moduleGraphHash: init.identity?.moduleGraphHash ?? "local",
-                    operationTimeoutMs: init.remote.operationTimeoutMs,
-                    contractId: init.identity?.contractId ?? CURRENT_WIRE_CONTRACT_ID,
-                    receiveTimeoutMs: init.remote.receiveTimeoutMs,
-                    schemaHash: init.identity?.schemaHash ?? "local",
-                    url: init.remote.url,
-                  }
-                : undefined,
-              setup: init.setup,
-              storagePath: init.storagePath,
-              storageOwner,
-            },
-            { timeoutMs: this.initTimeoutMs },
-          );
-          this.local.configured = localConfigured === true;
-        })
-      : Promise.resolve();
-    this.ready.catch(() => undefined);
+    this.requestTimeoutMs = init.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
+    this.initTimeoutMs = init.initTimeoutMs ?? init.requestTimeoutMs ?? DEFAULT_INIT_TIMEOUT_MS;
+    this.link = this.open();
+    const suspend = () => this.suspend();
+    const resume = () => void this.resume();
+    this.listeners.set("freeze", suspend);
+    this.listeners.set("pagehide", suspend);
+    this.listeners.set("pageshow", resume);
+    this.listeners.set("resume", resume);
+    if (init.remote !== undefined) {
+      const release = () => {
+        if (!this.damped) return;
+        this.undamp();
+        this.hint(true);
+      };
+      this.listeners.set("online", () => {
+        this.undamp();
+        this.hint(true);
+      });
+      this.listeners.set("offline", () => {
+        if (this.damped) return;
+        this.damped = {
+          probe: setInterval(() => {
+            if (global.navigator?.onLine !== false) release();
+          }, OFFLINE_HINT_PROBE_MS),
+          release: setTimeout(release, OFFLINE_HINT_RELEASE_MS),
+        };
+        this.hint(false);
+      });
+      if (global.navigator?.onLine === false) {
+        queueMicrotask(() => this.listeners.get("offline")?.());
+      }
+    }
+    for (const [type, listener] of this.listeners) global.addEventListener?.(type, listener);
   }
 
-  initialized(): Promise<unknown> {
-    return this.ready;
+  /** The current generation's init, for whoever must know it answered. */
+  initialized(): Promise<void> {
+    try {
+      return this.current().ready;
+    } catch (error) {
+      return Promise.reject(error);
+    }
   }
 
   /**
-   * One port call, answered by the leader's runner. The worker's result is what the path
-   * declares: the frame around it was decoded, the value inside is the port's own. A mutation
-   * that timed out is not rejected but fatal: the worker may have run it.
+   * One port call, answered by the leader's runner. The frame around the result crossed the
+   * worker boundary typed by this build; the value inside is the port's own. A mutation that
+   * timed out is not rejected but fatal: the worker may have run it.
    */
   async invoke<P extends RunnerPath>(
     path: P,
     args: RunnerCall<P>["args"],
     onAccepted?: (this: void, mutationId: string) => void,
   ): Promise<RunnerCall<P>["result"]> {
-    await this.ready;
+    const link = this.current();
+    await link.ready;
     const result = await this.request(
+      link,
       { args, op: "call", path },
       {
         onAccepted,
@@ -193,11 +226,11 @@ export class WorkerRunner implements Runner {
     identity: { read: () => this.invoke("remote.identity.read", []) },
     network: {
       write: async (online: boolean): Promise<void> => {
-        await this.ready;
-        await this.request(
-          { online, op: "network" },
-          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-        );
+        this.networkOnline = online;
+        const link = this.link;
+        if (!link || this.state !== "active") return;
+        await link.ready;
+        await this.send(link, { online, op: "network" });
       },
     },
     scope: { write: () => this.invoke("remote.scope.write", []) },
@@ -229,21 +262,8 @@ export class WorkerRunner implements Runner {
             if (frame.replication?.status === "error") listener(frame.replication.error.message);
           }),
       ),
-    settled: (rejected: boolean) => this.settlements.write(rejected),
-  };
-
-  /** Tells the worker once that this page now owns storage. */
-  readonly storage = {
-    owner: {
-      write: async (): Promise<void> => {
-        await this.ready;
-        if (this.owner) return;
-        this.owner = true;
-        await this.request(
-          { op: "owner" },
-          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-        );
-      },
+    settled: (rejected: boolean) => {
+      if (this.state === "active" && this.link) this.settlements.write(rejected);
     },
   };
 
@@ -259,14 +279,14 @@ export class WorkerRunner implements Runner {
     return this.invoke("query", [functionName(ref), args, { auth: options.auth }]);
   }
 
-  mutation(
+  async mutation(
     ref: FunctionReference,
     args: Record<string, unknown> = {},
     options: RunMutationOptions = {},
   ): Promise<unknown> {
     const name = functionName(ref);
     const generated = options.mutationId === undefined;
-    return this.invoke(
+    return await this.invoke(
       "mutation",
       [
         name,
@@ -274,7 +294,7 @@ export class WorkerRunner implements Runner {
         {
           auth: options.auth,
           mutationIsFresh: generated,
-          mutationId: options.mutationId ?? `${this.runnerId}:${this.nextId}`,
+          mutationId: options.mutationId ?? `${this.current().runnerId}:${this.nextId}`,
           pushCall: { fn: name, rngSeed: randomId("rng") },
         },
       ],
@@ -303,23 +323,17 @@ export class WorkerRunner implements Runner {
     clear: () => this.invoke("devtools.clear", []),
   };
 
-  /** Spans the worker forwards, published here while anyone listens. */
-  readonly trace = new Trace("page", { observe: (observed) => this.observe(observed) });
+  /** One trace across worker generations; the worker forwards its spans while anyone listens. */
+  readonly trace = new Trace("page", {
+    observe: (observed) => {
+      this.observed = observed;
+      if (this.link) this.observe(this.link);
+    },
+  });
 
   readonly changes = this.trace.commits;
 
   readonly connection = new Signal<ConnectionFrame>({});
-
-  private observe(spans: boolean): void {
-    void this.ready
-      .then(() =>
-        this.request(
-          { op: "observe", spans },
-          { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-        ),
-      )
-      .catch(() => undefined);
-  }
 
   invalidate(): void {}
 
@@ -331,76 +345,231 @@ export class WorkerRunner implements Runner {
     callback: (value: unknown) => void,
     onError: (error: unknown) => void = () => undefined,
     options: RunOptions = {},
-  ): () => void {
+  ): StopOnUpdate {
     this.ensureOpen();
     const watchId = this.nextWatchId++;
-    const watch: WatchCallbacks = {
+    const watch: Watch = {
+      args,
       callback,
       lastValue: undefined,
+      name: functionName(ref),
       onError,
+      options,
       started: false,
       stopped: false,
     };
     this.watches.set(watchId, watch);
-    const close = () =>
-      this.request(
-        { op: "watch.close", watchId },
-        { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" },
-      );
-    void this.ready
-      .then(async () => {
-        if (watch.stopped || this.closed.get()) return;
-        watch.started = true;
-        await this.request(
-          { args, auth: options.auth, name: functionName(ref), op: "watch.open", watchId },
-          {},
-        );
-        if (watch.stopped && !this.closed.get()) await close().catch(() => undefined);
-      })
-      .catch((error) => {
-        this.watches.delete(watchId);
-        onError(error);
-      });
+    if (this.link && this.state === "active") this.startWatch(this.link, watchId, watch);
     return () => {
-      const current = this.watches.get(watchId);
-      if (!current) return;
-      current.stopped = true;
+      if (watch.stopped) return;
+      watch.stopped = true;
       this.watches.delete(watchId);
-      if (this.closed.get() || !current.started) return;
-      void this.ready.then(close).catch(() => undefined);
+      if (this.link && watch.started) this.closeWatch(this.link, watchId);
     };
   }
 
-  async close(): Promise<void> {
-    if (this.closed.get()) return;
-    let graceful = false;
-    try {
-      await this.request({ op: "close" }, { allowClosed: true, timeoutMs: this.closeTimeoutMs });
-      graceful = true;
-    } catch {
-    } finally {
-      this.dispose(new Error("ConvexEmbeddedClient has already been closed."), {
-        terminate: !graceful,
-      });
+  suspend(): void {
+    if (this.state !== "active") return;
+    this.state = "suspended";
+    for (const [watchId, watch] of this.watches) {
+      if (this.link && watch.started) this.closeWatch(this.link, watchId);
+      watch.started = false;
+    }
+    if (this.temporaryStorage) return;
+    this.terminate(new Error("ConvexEmbeddedClient worker was suspended."));
+  }
+
+  async resume(): Promise<void> {
+    if (this.state !== "suspended") return;
+    this.state = "active";
+    this.error = undefined;
+    const link = this.temporaryStorage && this.link ? this.link : this.open();
+    this.link = link;
+    for (const [watchId, watch] of this.watches) this.startWatch(link, watchId, watch);
+    if (this.networkOnline !== undefined) {
+      await this.remote.network.write(this.networkOnline).catch(() => undefined);
     }
   }
 
-  terminate(): void {
-    this.dispose(new Error("ConvexEmbeddedClient worker was terminated during page teardown."));
+  async close(): Promise<void> {
+    if (this.state === "closed") return;
+    this.state = "closed";
+    for (const [type, listener] of this.listeners)
+      this.global.removeEventListener?.(type, listener);
+    this.undamp();
+    for (const watch of this.watches.values()) watch.stopped = true;
+    this.watches.clear();
+    const link = this.link;
+    if (!link) return;
+    let graceful = false;
+    try {
+      await this.request(link, { op: "close" }, { timeoutMs: CLOSE_TIMEOUT_MS });
+      graceful = true;
+    } catch {
+    } finally {
+      this.link = undefined;
+      this.dispose(link, new EmbeddedClosedError(), { terminate: !graceful });
+    }
+  }
+
+  [Symbol.asyncDispose](): Promise<void> {
+    return this.close();
+  }
+
+  /** Ends the current generation at once, without a closing handshake. */
+  terminate(
+    error = new Error("ConvexEmbeddedClient worker was terminated during page teardown."),
+  ): void {
+    const link = this.link;
+    this.link = undefined;
+    if (link) this.dispose(link, error, { terminate: true });
+  }
+
+  private open(): Link {
+    const worker = this.source();
+    const ownership = new Ownership(this.init.identity, this.locks);
+    const runnerId = randomId("runner");
+    debugHook()?.({ detail: { runnerId }, phase: "main:worker:init", source: "worker" });
+    const onMessage = (event: { data: WorkerResponse }) => {
+      if (this.link === link) this.receive(link, event.data);
+    };
+    const onError = (event: unknown) => {
+      if (this.link !== link) return;
+      const error = workerEventError(event);
+      this.connection.write(failed(error));
+      this.fail(link, error);
+    };
+    worker.addEventListener("message", onMessage);
+    worker.addEventListener("error", onError);
+    worker.addEventListener("messageerror", onError);
+    const stopOwnership = ownership.state.subscribe((state) => {
+      if (state === "held")
+        void this.own(link).catch((error: unknown) => this.fail(link, asError(error)));
+      if (state === "released" && ownership.error !== undefined) {
+        this.fail(link, asError(ownership.error));
+      }
+    });
+    const link: Link = {
+      owner: false,
+      ownership,
+      ready: Promise.resolve(),
+      runnerId,
+      stop: () => {
+        stopOwnership();
+        worker.removeEventListener("message", onMessage);
+        worker.removeEventListener("error", onError);
+        worker.removeEventListener("messageerror", onError);
+      },
+      worker,
+    };
+    worker.start?.();
+    const { init, auth } = this;
+    link.ready = ownership.initial.then(async (storageOwner) => {
+      link.owner = storageOwner;
+      const localConfigured = await this.request(
+        link,
+        {
+          identity: init.identity,
+          op: "init",
+          remote: init.remote
+            ? {
+                authFetchToken: auth !== undefined,
+                convexClientHeader: init.remote.convexClientHeader,
+                moduleGraphHash: init.identity.moduleGraphHash,
+                operationTimeoutMs: init.remote.operationTimeoutMs,
+                contractId: init.identity.contractId,
+                receiveTimeoutMs: init.remote.receiveTimeoutMs,
+                schemaHash: init.identity.schemaHash,
+                url: init.remote.url,
+              }
+            : undefined,
+          setup: init.setup,
+          storagePath: init.storagePath,
+          storageOwner,
+        },
+        { timeoutMs: this.initTimeoutMs },
+      );
+      this.local.configured = localConfigured === true;
+      if (this.observed) this.observe(link);
+    });
+    link.ready.catch((error: unknown) => this.fail(link, asError(error)));
+    return link;
+  }
+
+  /** Tells the worker once that this page now owns storage. */
+  private async own(link: Link): Promise<void> {
+    await link.ready;
+    if (link.owner) return;
+    link.owner = true;
+    await this.send(link, { op: "owner" });
+  }
+
+  private observe(link: Link): void {
+    void link.ready
+      .then(() => this.send(link, { op: "observe", spans: this.observed }))
+      .catch(() => undefined);
+  }
+
+  private hint(online: boolean): void {
+    void this.remote.network.write(online).catch(() => undefined);
+  }
+
+  private undamp(): void {
+    if (!this.damped) return;
+    clearInterval(this.damped.probe);
+    clearTimeout(this.damped.release);
+    this.damped = undefined;
+  }
+
+  private startWatch(link: Link, watchId: number, watch: Watch): void {
+    watch.lastValue = undefined;
+    watch.started = false;
+    void link.ready
+      .then(async () => {
+        if (watch.stopped || this.link !== link) return;
+        watch.started = true;
+        await this.request(
+          link,
+          {
+            args: watch.args,
+            auth: watch.options.auth,
+            name: watch.name,
+            op: "watch.open",
+            watchId,
+          },
+          {},
+        );
+        if (watch.stopped && this.link === link) this.closeWatch(link, watchId);
+      })
+      .catch((error: unknown) => {
+        if (this.link !== link) return;
+        this.watches.delete(watchId);
+        watch.onError(error);
+      });
+  }
+
+  private closeWatch(link: Link, watchId: number): void {
+    void link.ready
+      .then(() => this.send(link, { op: "watch.close", watchId }))
+      .catch(() => undefined);
+  }
+
+  private send(link: Link, frame: Frame): Promise<unknown> {
+    return this.request(link, frame, { timeoutMs: this.requestTimeoutMs, timeoutPolicy: "reject" });
   }
 
   private request(
+    link: Link,
     frame: Frame,
     options: {
-      allowClosed?: boolean;
       onAccepted?(this: void, mutationId: string): void;
       timeoutMs?: number;
       timeoutPolicy?: "fatal" | "reject";
-    } = {},
+    },
   ): Promise<unknown> {
-    if (!options.allowClosed) this.ensureOpen();
+    if (link.ended) return Promise.reject(link.ended);
     return new Promise((resolve, reject) => {
-      const request: WorkerRequest = { ...frame, id: this.nextId++, runnerId: this.runnerId };
+      const request: WorkerRequest = { ...frame, id: this.nextId++, runnerId: link.runnerId };
       const pending: PendingRequest = {
         accepted: false,
         onAccepted: options.onAccepted,
@@ -412,9 +581,9 @@ export class WorkerRunner implements Runner {
         timeoutPolicy: options.timeoutPolicy,
       };
       this.pending.set(request.id, pending);
-      pending.timer = this.requestTimeout(request.id);
+      pending.timer = this.requestTimeout(link, request.id);
       try {
-        this.worker.postMessage(request);
+        link.worker.postMessage(request);
       } catch (error) {
         if (pending.timer !== undefined) clearTimeout(pending.timer);
         this.pending.delete(request.id);
@@ -423,7 +592,7 @@ export class WorkerRunner implements Runner {
     });
   }
 
-  private requestTimeout(id: number): ReturnType<typeof setTimeout> | undefined {
+  private requestTimeout(link: Link, id: number): ReturnType<typeof setTimeout> | undefined {
     const pending = this.pending.get(id);
     if (!pending || pending.timeoutMs === undefined) return undefined;
     return setTimeout(() => {
@@ -438,38 +607,58 @@ export class WorkerRunner implements Runner {
       const timeout = new Error(
         `ConvexEmbeddedClient worker request "${name}" timed out after ${current.timeoutMs}ms${request.op === "init" ? " without progress" : ""}.`,
       );
-      if (current.timeoutPolicy === "reject") {
+      if (current.timeoutPolicy === "reject" || this.link !== link) {
         this.pending.delete(id);
         current.reject(timeout);
         return;
       }
-      this.dispose(new Error(`${timeout.message} Worker was terminated.`));
+      this.fail(link, new Error(`${timeout.message} Worker was terminated.`));
     }, pending.timeoutMs);
   }
 
-  private writeInitProgress(): void {
+  private writeInitProgress(link: Link): void {
     for (const [id, pending] of this.pending) {
       if (pending.request.op !== "init" || pending.timeoutMs === undefined) continue;
       if (pending.timer !== undefined) clearTimeout(pending.timer);
-      pending.timer = this.requestTimeout(id);
+      pending.timer = this.requestTimeout(link, id);
     }
+  }
+
+  private current(): Link {
+    this.ensureOpen();
+    if (this.error) throw this.error;
+    if (!this.link || this.state !== "active") {
+      throw new EmbeddedError(
+        "EMBEDDED_RUNTIME",
+        "ConvexEmbeddedClient browser runtime is suspended.",
+      );
+    }
+    return this.link;
   }
 
   private ensureOpen(): void {
-    const closed = this.closed.get();
-    if (closed) throw closed;
+    if (this.state === "closed") throw new EmbeddedClosedError();
   }
 
-  private dispose(error: Error, options: { terminate?: boolean } = {}): void {
-    if (this.closed.get()) return;
-    this.worker.removeEventListener("message", this.onMessage);
-    this.worker.removeEventListener("error", this.onWorkerError);
-    this.worker.removeEventListener("messageerror", this.onWorkerError);
-    if (options.terminate ?? true) {
-      this.worker.close?.();
-      this.worker.terminate?.();
+  /** The generation died: it is terminated, and every watch hears why. */
+  private fail(link: Link, error: Error): void {
+    if (this.link !== link) return;
+    this.error = error;
+    this.terminate(error);
+    for (const watch of this.watches.values()) {
+      if (!watch.stopped) callWatchError(watch, error);
     }
-    this.closed.write(error);
+    this.watches.clear();
+  }
+
+  private dispose(link: Link, error: Error, options: { terminate: boolean }): void {
+    link.ended = error;
+    link.stop();
+    link.ownership.close(error);
+    if (options.terminate) {
+      link.worker.close?.();
+      link.worker.terminate?.();
+    }
     for (const pending of this.pending.values()) {
       if (pending.timer !== undefined) clearTimeout(pending.timer);
       pending.reject(
@@ -477,22 +666,9 @@ export class WorkerRunner implements Runner {
       );
     }
     this.pending.clear();
-    for (const watch of this.watches.values()) {
-      if (!watch.stopped) callWatchError(watch, error);
-    }
-    this.watches.clear();
   }
 
-  private readonly onMessage = (event: { data: unknown }): void => {
-    const message = workerResponse(event.data);
-    if (message === undefined) {
-      const hook = debugHook();
-      if (hook) {
-        hook({ detail: event.data, phase: "worker:protocol:unknown-message", source: "worker" });
-        console.warn("ConvexEmbeddedClient ignored unknown worker message.", message);
-      }
-      return;
-    }
+  private receive(link: Link, message: WorkerResponse): void {
     switch (message.op) {
       case "result":
         return this.settle(message.id, message.error, message.result);
@@ -509,18 +685,23 @@ export class WorkerRunner implements Runner {
       }
       case "span":
         return this.trace.publish(message.span);
-      case "connection":
+      case "connection": {
+        const local = message.frame.local;
         // A local `starting` frame is the worker's open progress: the init watchdog re-arms on it.
-        if (message.frame.local?.status === "starting") this.writeInitProgress();
+        if (local?.status === "starting") this.writeInitProgress(link);
+        if (local?.status === "ready" && local.persistence === "temporary") {
+          this.temporaryStorage = true;
+        }
         return this.connection.write(message.frame);
+      }
       case "settled":
         return this.settlements.write(message.rejected);
       case "auth":
-        return this.answerAuth(message.authRequestId, message.forceRefreshToken);
+        return this.answerAuth(link, message.authRequestId, message.forceRefreshToken);
       case "terminal":
-        return this.dispose(deserializeError(message.error));
+        return this.fail(link, deserializeError(message.error));
     }
-  };
+  }
 
   private settle(id: number, error: SerializedError | undefined, result: unknown): void {
     const pending = this.pending.get(id);
@@ -537,9 +718,7 @@ export class WorkerRunner implements Runner {
     if (pending.timer !== undefined) clearTimeout(pending.timer);
     pending.accepted = true;
     pending.onAccepted?.(mutationId);
-    pending.timer = setTimeout(() => {
-      this.rejectAcceptedMutation(id);
-    }, this.acceptedResultTimeoutMs);
+    pending.timer = setTimeout(() => this.rejectAcceptedMutation(id), ACCEPTED_RESULT_TIMEOUT_MS);
   }
 
   private deliver(watchId: number, value: unknown): void {
@@ -561,12 +740,12 @@ export class WorkerRunner implements Runner {
     }
   }
 
-  private answerAuth(authRequestId: number, forceRefreshToken: boolean): void {
+  private answerAuth(link: Link, authRequestId: number, forceRefreshToken: boolean): void {
     const answer = (frame: Frame) =>
-      this.worker.postMessage({
+      link.worker.postMessage({
         ...frame,
         id: this.nextId++,
-        runnerId: this.runnerId,
+        runnerId: link.runnerId,
       } satisfies WorkerRequest);
     void Promise.resolve()
       .then(async () => (await this.auth?.fetchToken?.({ forceRefreshToken })) ?? null)
@@ -576,12 +755,6 @@ export class WorkerRunner implements Runner {
       );
   }
 
-  private readonly onWorkerError = (event: unknown): void => {
-    const error = workerEventError(event);
-    if (!this.closed.get()) this.connection.write(failed(error));
-    this.dispose(error);
-  };
-
   private rejectAcceptedMutation(id: number): void {
     const pending = this.pending.get(id);
     if (!pending || !mutation(pending.request) || !pending.accepted) return;
@@ -589,7 +762,7 @@ export class WorkerRunner implements Runner {
     if (pending.timer !== undefined) clearTimeout(pending.timer);
     pending.reject(
       new IndeterminateMutationError(
-        `Mutation was accepted but did not return a final result within ${this.acceptedResultTimeoutMs}ms.`,
+        `Mutation was accepted but did not return a final result within ${ACCEPTED_RESULT_TIMEOUT_MS}ms.`,
       ),
     );
   }
@@ -619,6 +792,10 @@ class WorkerMergeField implements MergeField {
   }
 }
 
+function asError(error: unknown): Error {
+  return error instanceof Error ? error : new Error(String(error));
+}
+
 function workerEventError(event: unknown): Error {
   const value = record(event) ?? {};
   if (value.error instanceof Error) return value.error;
@@ -641,7 +818,7 @@ function workerEventLocation(value: Record<string, unknown>): string {
   return column === undefined ? `${value.filename}:${line}` : `${value.filename}:${line}:${column}`;
 }
 
-function callWatchError(watch: WatchCallbacks, error: Error): void {
+function callWatchError(watch: Watch, error: Error): void {
   try {
     watch.onError(error);
   } catch {}

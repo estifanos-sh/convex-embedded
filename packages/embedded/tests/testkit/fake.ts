@@ -1,6 +1,5 @@
 import type { PthreadRegistry } from "../../src/browser/artifact";
 import type { Opfs } from "../../src/browser/opfs";
-import type { WorkerRunner } from "../../src/browser/proxy";
 import type { Recovery } from "../../src/browser/recovery";
 import type { WasmStore } from "../../src/browser/store";
 import type { Store } from "../../src/storage/store";
@@ -12,8 +11,6 @@ import type { RemoteSurface, RuntimeStorageReader } from "../../src/storage/type
 /** The members of T a fake draws; the rest stay undefined and fail loudly when reached. */
 export type Sketch<T> = { [K in keyof T]?: Drawn<T[K]> };
 type Drawn<V> = V extends (...args: never[]) => unknown ? V : V extends object ? Sketch<V> : V;
-
-export const worker = (sketch: Sketch<WorkerRunner>): WorkerRunner => sketch as WorkerRunner;
 
 /** Every runner sketch traces and reports changes; a sketch names only what its test draws. */
 const drawn = (sketch: Sketch<Runner>): Sketch<Runner> => ({

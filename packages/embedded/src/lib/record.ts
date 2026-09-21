@@ -29,11 +29,3 @@ export function shaped<T extends object>(fields: { [K in keyof T]-?: T[K] | null
     ? (Object.fromEntries(present) as T)
     : undefined;
 }
-
-/** An absent value as `null` for `shaped`, a present one decoded. */
-export function optional<T>(
-  value: unknown,
-  decode: (value: unknown) => T | undefined,
-): T | null | undefined {
-  return value === undefined ? null : decode(value);
-}

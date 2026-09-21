@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 
 import { expect, test } from "vitest";
 
-import { REPLAY_SAFE, runnerPath } from "../../src/runtime/runner";
+import { REPLAY_SAFE } from "../../src/runtime/runner";
 
 const contract = JSON.parse(
   readFileSync(
@@ -30,11 +30,7 @@ test("browser acquisition requires one stateless Execute(plan) worker request", 
       },
     },
   });
-  expect(runnerPath("merge.field.author")).toBe("merge.field.author");
   expect(REPLAY_SAFE.has("merge.field.author")).toBe(false);
-  for (const step of ["open", "validate", "close"]) {
-    expect(runnerPath(`merge.field.author.${step}`)).toBeUndefined();
-  }
 });
 
 test("authoring plan carries every native verb and only stable relative positions", () => {

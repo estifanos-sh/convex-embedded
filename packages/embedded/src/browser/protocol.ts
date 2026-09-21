@@ -20,18 +20,17 @@ export interface WorkerFrame extends ConnectionFrame {
 import type { RunnerPath } from "../runtime/runner";
 import type { Span } from "../runtime/trace";
 
+/** The page's port to its worker; the frames cross typed by this build, which the worker admits. */
 export type EmbeddedWorker = {
-  addEventListener(type: "message", callback: (event: { data: unknown }) => void): void;
+  addEventListener(type: "message", callback: (event: { data: WorkerResponse }) => void): void;
   addEventListener(type: "error" | "messageerror", callback: (event: unknown) => void): void;
   close?(): void;
-  postMessage(message: unknown, transfer?: object[]): void;
-  removeEventListener(type: "message", callback: (event: { data: unknown }) => void): void;
+  postMessage(message: WorkerRequest): void;
+  removeEventListener(type: "message", callback: (event: { data: WorkerResponse }) => void): void;
   removeEventListener(type: "error" | "messageerror", callback: (event: unknown) => void): void;
   start?(): void;
   terminate?(): void;
 };
-
-export type EmbeddedWorkerSource = EmbeddedWorker | (() => EmbeddedWorker);
 
 export interface RuntimeIdentity {
   moduleGraphHash: string;

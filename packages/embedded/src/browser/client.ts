@@ -1,12 +1,11 @@
-import { EmbeddedAuthState, EmbeddedClient, stamp, type LocalSetupAction } from "../runtime/client";
+import { EmbeddedAuthState, EmbeddedClient, stamp } from "../runtime/client";
 import { validateLocalSetup } from "../local/internal";
-import { BundleIdentity } from "./identity";
+import type { BundleIdentity } from "./identity";
 import { Opfs } from "./opfs";
-import { BrowserLifecycleRunner } from "./lifecycle";
-import type { RuntimeIdentity } from "./protocol";
+import type { EmbeddedWorker, RuntimeIdentity } from "./protocol";
 import type { LocalModuleMap } from "../runtime/runner";
-import { browserStoragePath } from "./storage";
-import { dedicatedWorker, Workers } from "./workers";
+import { WorkerRunner } from "./proxy";
+import { browserStorageId, browserStoragePath } from "./storage";
 
 export type {
   EmbeddedConnectionError,
@@ -38,75 +37,64 @@ export interface ConvexEmbeddedClientOptions {
   readonly __convexEmbeddedClientOptionsBrand?: never;
 }
 
-let browserLocalModules: LocalModuleMap | undefined;
-
-/** @internal */
-export function setBrowserLocalModules(modules: LocalModuleMap | undefined): void {
-  browserLocalModules = modules;
-}
+declare const Worker:
+  | undefined
+  | (new (url: URL, options: { name?: string; type: "module" }) => EmbeddedWorker);
 
 /**
- * A browser client backed by the dedicated-worker OPFS runtime.
- *
- * @extends EmbeddedClient
- * @remarks The page realm coordinates lifecycle and exposes the client API while the worker owns
- * durable storage and merge execution.
- * @public
+ * The browser client over the dedicated-worker OPFS runtime: the page realm coordinates lifecycle
+ * and exposes the client API while the worker owns durable storage and merge execution. The
+ * entry binds the bundle the adapter compiled in.
  */
-export class ConvexEmbeddedClient extends EmbeddedClient {
-  /**
-   * Creates a browser client without opening its worker or OPFS store.
-   *
-   * @param options Browser storage and optional hosted replication settings.
-   */
-  constructor(options: ConvexEmbeddedClientOptions = {}) {
+export class BrowserClient extends EmbeddedClient {
+  constructor(
+    options: ConvexEmbeddedClientOptions,
+    bundle: BundleIdentity,
+    localModules: LocalModuleMap | undefined,
+  ) {
     const authState = new EmbeddedAuthState();
-    let browserSetup: { graphHash: string; reference: string } | undefined;
-    const configure = (setup: LocalSetupAction | undefined): void => {
-      if (setup === undefined) return;
-      const { reference, graphHash } = stamp(setup);
-      if (graphHash !== BundleIdentity.current.moduleGraphHash) {
-        throw new Error(
-          "Candidate setup does not match the loaded browser module graph. Import it from this application build.",
-        );
-      }
-      browserSetup = { graphHash, reference };
-    };
+    const remote =
+      options.url === undefined
+        ? undefined
+        : { url: options.url, convexClientHeader: options.convexClientHeader };
     super({
       authState,
-      hosted:
-        options.url === undefined
-          ? undefined
-          : { url: options.url, convexClientHeader: options.convexClientHeader },
+      hosted: remote,
       start: async (setup) => {
-        configure(setup);
-        if (browserSetup !== undefined) {
-          await validateLocalSetup(browserSetup, browserLocalModules, "browser");
+        let browserSetup: { graphHash: string; reference: string } | undefined;
+        if (setup !== undefined) {
+          const { reference, graphHash } = stamp(setup);
+          if (graphHash !== bundle.moduleGraphHash) {
+            throw new Error(
+              "Candidate setup does not match the loaded browser module graph. Import it from this application build.",
+            );
+          }
+          browserSetup = { graphHash, reference };
+          await validateLocalSetup(browserSetup, localModules, "browser");
         }
-        dedicatedWorker();
+        if (typeof Worker === "undefined") {
+          throw new Error(
+            "ConvexEmbeddedClient browser runtime requires Dedicated Worker support. This browser cannot run @estifanos-sh/convex-embedded/browser.",
+          );
+        }
+        const worker = Worker;
         new Opfs().persist();
-        const storagePath = browserStoragePath();
         const identity: RuntimeIdentity = {
-          ...BundleIdentity.current.runtime(),
+          ...bundle.runtime(browserStorageId()),
           ...(browserSetup === undefined
             ? {}
-            : {
-                setupGraphHash: browserSetup.graphHash,
-                setupReference: browserSetup.reference,
-              }),
+            : { setupGraphHash: browserSetup.graphHash, setupReference: browserSetup.reference }),
         };
-        const remote =
-          options.url === undefined
-            ? undefined
-            : { url: options.url, convexClientHeader: options.convexClientHeader };
-        const runtime = new BrowserLifecycleRunner(
-          new Workers(
-            { identity, remote, setup: browserSetup, storagePath },
-            remote === undefined ? undefined : authState,
-          ),
-          remote !== undefined,
+        const runner = new WorkerRunner(
+          () =>
+            new worker(new URL("./browser-embedded.mjs", import.meta.url), {
+              name: "convex-embedded",
+              type: "module",
+            }),
+          { identity, remote, setup: browserSetup, storagePath: browserStoragePath() },
+          remote === undefined ? undefined : authState,
         );
-        return { close: () => runtime.close(), runner: runtime };
+        return { close: () => runner.close(), runner };
       },
       resetLocalStore: async () => {
         await new Opfs().delete(browserStoragePath());

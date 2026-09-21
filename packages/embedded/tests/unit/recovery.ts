@@ -47,15 +47,12 @@ function recoveryWorker(runner: Partial<Worker["runner"]>): Worker {
   });
 }
 
-function recoveryLeader(runtime: Worker): Leader {
+function recoveryLeader(runtime: Worker, onDead: (error: Error) => void = () => undefined): Leader {
   return new Leader(
     runtime,
-    { epoch: "leader", fence: "1" },
-    {
-      identity: forged({ storageId: "documents" }),
-      storagePath: "documents.db",
-      workerId: "worker",
-    },
+    { fence: "1", leaderId: "worker" },
+    { identity: forged({ storageId: "documents" }), storagePath: "documents.db" },
+    onDead,
   );
 }
 
@@ -778,14 +775,14 @@ describe("dead-instance fast-fail", () => {
       changes: { subscribe: () => () => undefined },
     });
     const leader = recoveryLeader(runtime);
-    leader.enableRecovery(() => undefined).crashed();
+    runtime.recovery?.crashed();
     return { leader, ran, runtime };
   }
 
   test("publishes a failed local frame before asking the page to dispose", async () => {
     const order: string[] = [];
     const runtime = recoveryWorker({});
-    const leader = recoveryLeader(runtime);
+    const leader = recoveryLeader(runtime, () => order.push("page-dispose"));
     leader.attach({
       activeMutations: 0,
       id: "client",
@@ -797,11 +794,9 @@ describe("dead-instance fast-fail", () => {
       },
       remoteConfigured: true,
       watches: new Map(),
-      workerId: "worker",
     });
-    const recovery = leader.enableRecovery(() => order.push("page-dispose"));
 
-    recovery.crashed();
+    runtime.recovery?.crashed();
     await drainMicrotasks();
 
     expect(order.at(-1)).toBe("page-dispose");
@@ -827,7 +822,6 @@ describe("dead-instance fast-fail", () => {
         post: (response: WorkerResponse) => responses.push(response),
         remoteConfigured: true,
         watches: new Map(),
-        workerId: "worker",
       };
       await leader.handle(client, {
         args: [...args],

@@ -198,38 +198,6 @@ type Call<
 /** The arguments a path carries and the value it answers, as the port declares them. */
 export type RunnerCall<P extends RunnerPath> = Call<Runner, P>;
 
-/** The port's method table: every path in its one spelling, as a transport decodes it. */
-const PATHS: { [P in RunnerPath]: P } = {
-  action: "action",
-  "devtools.clear": "devtools.clear",
-  "devtools.counts": "devtools.counts",
-  "devtools.patch": "devtools.patch",
-  "devtools.remove": "devtools.remove",
-  "devtools.rows": "devtools.rows",
-  "devtools.snapshot": "devtools.snapshot",
-  "doc.read": "doc.read",
-  "identity.read": "identity.read",
-  "identity.write": "identity.write",
-  "merge.change.cursor": "merge.change.cursor",
-  "merge.change.list": "merge.change.list",
-  "merge.field.author": "merge.field.author",
-  "merge.field.has": "merge.field.has",
-  "merge.field.read": "merge.field.read",
-  "merge.field.visibility": "merge.field.visibility",
-  "merge.manifest.read": "merge.manifest.read",
-  mutation: "mutation",
-  query: "query",
-  "remote.identity.read": "remote.identity.read",
-  "remote.scope.write": "remote.scope.write",
-  route: "route",
-  upload: "upload",
-};
-
-/** The value as a path of the port, or `undefined`. */
-export function runnerPath(value: unknown): RunnerPath | undefined {
-  return Object.values(PATHS).find((path) => path === value);
-}
-
 /**
  * The paths a new owner may run again after the old one may already have run them. A mutation
  * carries its own id and replays through the ledger; `route` replays only for a query, which its

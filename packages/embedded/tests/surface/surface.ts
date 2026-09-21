@@ -53,7 +53,8 @@ const ENTRYPOINTS = {
   browser: {
     class: "stable app API",
     signatures: [
-      "declare class ConvexEmbeddedClient extends EmbeddedClient {",
+      "declare class ConvexEmbeddedClient extends BrowserClient {",
+      "declare class BrowserClient extends EmbeddedClient {",
       "declare class UploadFetch {",
     ],
   },
