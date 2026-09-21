@@ -50,7 +50,7 @@ import { seedEntropy, withEntropy } from "../../src/lib/entropy";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { read as readTime } from "../testkit/time";
 import { e } from "../../src/schema/values";
-import { base as textBase } from "../../src/lib/text";
+import { hashValue as textBase } from "../../src/lib/hash";
 import { TextField } from "../../src/text";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { embedded } from "../testkit/schema";

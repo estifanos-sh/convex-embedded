@@ -30,7 +30,6 @@ export type {
   EmbeddedReplicationConnectionState,
 } from "./runtime/connection";
 export type { EmbeddedSchema } from "./schema/define";
-export type { OpenTelemetry } from "./runtime/otel";
 export type {
   EmbeddedSpan,
   EmbeddedSpanAttributes,

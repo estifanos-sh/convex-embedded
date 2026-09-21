@@ -11,7 +11,7 @@ import { Ids, owner } from "./doc";
 import { mapped, tables, type Schema } from "./database";
 import type { FunctionPlacement, FunctionReference, RegisteredFunction } from "./functions";
 import { functionName } from "./service";
-import { jsonPointerSlot } from "./subscription";
+import { Pointer } from "../lib/pointer";
 import { fieldsJson, validatorJson } from "../schema/meta";
 import { validateJson } from "./validate";
 
@@ -369,10 +369,10 @@ export class Runnable {
     for (const ref of hosted) {
       const localId = await mapped(store, ref.table, ref.id);
       if (localId !== undefined) {
-        jsonPointerSlot(resolved, ref.path)?.write(localId);
-        jsonPointerSlot(validated, ref.path)?.write(localId);
+        Pointer.write(resolved, ref.path, localId);
+        Pointer.write(validated, ref.path, localId);
       } else if (options.query) {
-        jsonPointerSlot(validated, ref.path)?.write(`${ref.table}|${"0".repeat(32)}`);
+        Pointer.write(validated, ref.path, `${ref.table}|${"0".repeat(32)}`);
       } else {
         throw new EmbeddedUnsupportedError(
           `mutation argument at ${ref.path} references a hosted ${ref.table} id that is not disclosed locally`,

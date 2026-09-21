@@ -4,7 +4,6 @@ import { embeddedManifest, embeddedSchema, localModules, modules } from "virtual
 import { embeddedIdentity } from "virtual:convex-embedded/identity";
 
 import { EmbeddedClient } from "../runtime/client";
-import type { OpenTelemetry } from "../runtime/otel";
 import { ExpoCrypto } from "./crypto";
 import { ExpoRuntime, type NativeModule } from "./runtime";
 
@@ -23,12 +22,6 @@ export interface ConvexEmbeddedClientOptions {
   path?: string;
   /** Hosted Convex deployment URL. Omit it to keep all work on this device. */
   url?: string;
-  /** Maximum time to wait for an individual hosted receive operation, in milliseconds. */
-  receiveTimeoutMs?: number;
-  /** Maximum time to wait for an individual hosted mutation operation, in milliseconds. */
-  operationTimeoutMs?: number;
-  /** The application's `@opentelemetry/api` module; every diagnostic span is mirrored into it. */
-  otel?: OpenTelemetry;
 }
 
 /**
@@ -60,15 +53,9 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
       hosted:
         options.url === undefined
           ? undefined
-          : {
-              url: options.url,
-              convexClientHeader: options.convexClientHeader,
-              operationTimeoutMs: options.operationTimeoutMs,
-              receiveTimeoutMs: options.receiveTimeoutMs,
-            },
+          : { url: options.url, convexClientHeader: options.convexClientHeader },
       localModules,
       moduleGraphHash: embeddedIdentity.moduleGraphHash,
-      otel: options.otel,
       store: {
         manifest: embeddedManifest,
         modules,

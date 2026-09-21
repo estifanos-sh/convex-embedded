@@ -20,26 +20,6 @@ import { answered, FakeWorker } from "../testkit/worker";
 import { defineEmbeddedSchema } from "../../src/schema/define";
 import { v } from "convex/values";
 
-test("mutation replica identity requires cryptographic entropy", () => {
-  for (const crypto of [
-    undefined,
-    {},
-    { getRandomValues: (bytes: Uint8Array) => bytes },
-    {
-      getRandomValues: () => {
-        throw new Error("entropy unavailable");
-      },
-    },
-  ]) {
-    vi.stubGlobal("crypto", crypto);
-    try {
-      expect(() => prebuiltClient(new FrameRunner())).toThrow();
-    } finally {
-      vi.unstubAllGlobals();
-    }
-  }
-});
-
 const bundle = new BundleIdentity("modules", "schema");
 
 const grantedLocks = pageLocks({

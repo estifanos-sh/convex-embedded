@@ -50,7 +50,6 @@ const CONNECTION_SURFACE = [
   "EmbeddedSpan",
   "EmbeddedSpanEvent",
   "EmbeddedSpanAttributes",
-  "OpenTelemetry",
   "EmbeddedErrorCode",
   "EmbeddedError",
 ] as const;

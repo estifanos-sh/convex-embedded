@@ -1,4 +1,5 @@
 import { Value } from "./value";
+import { Pointer } from "../lib/pointer";
 import { record } from "../lib/record";
 
 import type { RemoteSubscription, RuntimeStorageWriter } from "../storage/types";
@@ -12,17 +13,16 @@ export async function hostedPullArgs(
 ): Promise<Pick<RemoteSubscription, "args" | "cursor"> | undefined> {
   const encoded = Value.json(args);
   for (const pointer of idPaths) {
-    const slot = jsonPointerSlot(encoded, pointer);
-    if (!slot || typeof slot.value !== "string") {
+    const localId = Pointer.read(encoded, pointer);
+    if (typeof localId !== "string") {
       throw new Error(`Validator-derived query ID path is missing: ${pointer}`);
     }
-    const localId = slot.value;
     const table = owner(localId);
     if (!table) continue;
     const mapping = await store.id.read(table, localId);
-    if (mapping?.mapping === "mapped") slot.write(mapping.convexId);
+    if (mapping?.mapping === "mapped") Pointer.write(encoded, pointer, mapping.convexId);
     else if (mapping?.mapping === "deleted" && mapping.convexId !== undefined) {
-      slot.write(mapping.convexId);
+      Pointer.write(encoded, pointer, mapping.convexId);
     } else return undefined;
   }
   const cursors = paginationCursors(args);
@@ -50,9 +50,7 @@ export async function hostedPullArgs(
           : entry;
       }),
   );
-  const slot = jsonPointerSlot(encoded, cursor.path);
-  if (!slot) throw new Error("Pagination cursor path is missing from encoded query arguments.");
-  slot.write(null);
+  Pointer.write(encoded, cursor.path, null);
   return {
     args: encoded,
     cursor: {
@@ -84,32 +82,4 @@ function paginationCursors(value: unknown, path = ""): Array<{ path: string; val
       paginationCursors(entry, `${path}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`),
     ),
   ];
-}
-
-export function jsonPointerSlot(
-  value: unknown,
-  pointer: string,
-): { value: unknown; write(value: unknown): void } | undefined {
-  const parts = pointer
-    .split("/")
-    .slice(1)
-    .map((part) => part.replaceAll("~1", "/").replaceAll("~0", "~"));
-  const last = parts.pop();
-  if (last === undefined) return undefined;
-  let parent = value;
-  for (const part of parts) {
-    if (Array.isArray(parent)) parent = parent[Number(part)];
-    else {
-      const fields = record(parent);
-      if (fields === undefined) return undefined;
-      parent = fields[part];
-    }
-  }
-  if (Array.isArray(parent)) {
-    const index = Number(last);
-    return { value: parent[index], write: (value) => (parent[index] = value) };
-  }
-  const fields = record(parent);
-  if (fields === undefined) return undefined;
-  return { value: fields[last], write: (value) => (fields[last] = value) };
 }

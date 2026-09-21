@@ -1,6 +1,5 @@
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import { EmbeddedClient, type ConvexModules } from "../runtime/client";
-import type { OpenTelemetry } from "../runtime/otel";
 import type { EmbeddedSchema } from "../schema/define";
 import { Artifact } from "../storage/artifact";
 import { NativeStore } from "../storage/native";
@@ -37,9 +36,6 @@ export interface ConvexEmbeddedClientOptions {
 
   /** Explicit native storage artifact, primarily for a platform adapter or test harness. */
   native?: unknown;
-
-  /** The application's `@opentelemetry/api` module; every diagnostic span is mirrored into it. */
-  otel?: OpenTelemetry;
 }
 
 /**
@@ -79,7 +75,6 @@ export class ConvexEmbeddedClient extends EmbeddedClient {
           : Object.fromEntries(
               Object.entries(options.local).map(([path, load]) => [`local/${path}`, load]),
             ),
-      otel: options.otel,
       store: {
         modules: options.modules,
         schema: options.schema.runtime,

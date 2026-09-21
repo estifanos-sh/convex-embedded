@@ -1,7 +1,8 @@
 import { describe, expect, test } from "vitest";
 
 import { StaleTextBaseError, assertTextBase, staleText } from "../../src/schema/field";
-import { base, diff } from "../../src/lib/text";
+import { diff } from "../../src/lib/text";
+import { hashValue as base } from "../../src/lib/hash";
 import { TextField, type TextFieldOptions } from "../../src/text";
 
 type Splice = { index: number; delete: number; insert: string };

@@ -26,7 +26,7 @@ import type { ReadTracker } from "../../src/runtime/query";
 import { LocalRunner, type Runner } from "../../src/runtime/runner";
 import { branded, hostedId, hostedIdNamed, localIdForKey } from "../testkit/id";
 import { at, pluck, text } from "../testkit/value";
-import { resultCacheKey } from "../../src/lib/hash";
+import { hashValue as resultCacheKey } from "../../src/lib/hash";
 import { nativeModule, openNativeStore } from "../testkit/native";
 import { temporaryPath } from "../testkit/runtime";
 import { embedded } from "../testkit/schema";

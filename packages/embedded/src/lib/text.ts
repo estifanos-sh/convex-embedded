@@ -1,5 +1,3 @@
-import { hashValue } from "./hash";
-
 export function diff(
   before: string,
   after: string,
@@ -27,8 +25,4 @@ export function diff(
     delete: removed.length,
     insert: afterChars.slice(prefix, afterChars.length - suffix).join(""),
   };
-}
-
-export async function base(value: string): Promise<string> {
-  return hashValue(value);
 }

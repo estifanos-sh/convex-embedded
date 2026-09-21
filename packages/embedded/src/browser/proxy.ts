@@ -518,9 +518,7 @@ export class WorkerRunner implements EmbeddedRunner {
                 authFetchToken: auth !== undefined,
                 convexClientHeader: init.remote.convexClientHeader,
                 moduleGraphHash: identity.moduleGraphHash,
-                operationTimeoutMs: init.remote.operationTimeoutMs,
                 contractId: identity.contractId,
-                receiveTimeoutMs: init.remote.receiveTimeoutMs,
                 schemaHash: identity.schemaHash,
                 url: init.remote.url,
               }

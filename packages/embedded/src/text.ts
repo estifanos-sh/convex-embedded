@@ -1,6 +1,7 @@
 import { staleText } from "./schema/field";
 import { wait } from "./lib/time";
-import { base, diff } from "./lib/text";
+import { diff } from "./lib/text";
+import { hashValue } from "./lib/hash";
 
 /**
  * Callbacks and batching limits for a controlled text field.
@@ -210,7 +211,9 @@ export class TextField<R> {
       this.settleClean();
       return;
     }
-    const task: Promise<R> = base(before).then((fingerprint) => this.write(splice, fingerprint));
+    const task: Promise<R> = hashValue(before).then((fingerprint) =>
+      this.write(splice, fingerprint),
+    );
     this.inFlight = task;
     void task
       .then(

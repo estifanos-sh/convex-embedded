@@ -1,7 +1,7 @@
 import { Value } from "./value";
 import { record } from "../lib/record";
 import { Signal } from "../lib/signal";
-import { canonicalJson, resultCacheKey } from "../lib/hash";
+import { canonicalJson, hashValue } from "../lib/hash";
 import { errorMessage } from "../lib/error";
 import { EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
 import type { RemoteScope, RemoteSubscription, ResultEntry, StoredDoc } from "../storage/types";
@@ -323,7 +323,7 @@ export class Watch {
       return {
         fn,
         ...subscription,
-        resultCacheKey: await resultCacheKey({
+        resultCacheKey: await hashValue({
           functionPath: fn,
           argsKey: canonicalJson(subscription.args),
           identity,

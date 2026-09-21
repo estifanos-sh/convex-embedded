@@ -48,24 +48,6 @@ function deletePath(value: Record<string, unknown>, path: string[]): void {
   if (child !== undefined) deletePath(child, tail);
 }
 
-interface ResultKey {
-  functionPath: string;
-  argsKey: string;
-  identity: string;
-  schemaHash: string;
-  moduleGraphHash: string;
-}
-
-export async function resultCacheKey(key: ResultKey): Promise<string> {
-  return hashValue({
-    functionPath: key.functionPath,
-    argsKey: key.argsKey,
-    identity: key.identity,
-    schemaHash: key.schemaHash,
-    moduleGraphHash: key.moduleGraphHash,
-  });
-}
-
 export function canonicalJson(value: unknown): string {
   // Callers hand over arguments and rows already validated as Convex values; convexToJson throws
   // on anything else, so the claim is checked at runtime.

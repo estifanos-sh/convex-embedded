@@ -49,7 +49,7 @@ import {
   EmbeddedOfflineError,
   reportListenerError,
 } from "../lib/error";
-import { mutationReplicaId, randomId } from "../lib/random";
+import { randomId } from "../lib/random";
 import { Signal } from "../lib/signal";
 import { Replication } from "./replicate";
 import { CURRENT_WIRE_CONTRACT_ID, EMBEDDED_UNAUTHENTICATED_IDENTITY_KEY } from "../contract/wire";
@@ -59,7 +59,6 @@ import {
   type EmbeddedConnectionError,
   type EmbeddedConnectionState,
 } from "./connection";
-import { OtelMirror, type OpenTelemetry } from "./otel";
 import { Trace, type Attributes, type Live, type Span, type SpanEvent } from "./trace";
 import type { FieldValue } from "../merge/binding";
 import type {
@@ -159,8 +158,6 @@ export interface ConvexEmbeddedRemoteOptions {
   /** Value sent in the Convex-Client request header. */
   convexClientHeader?: string;
   url: string;
-  receiveTimeoutMs?: number;
-  operationTimeoutMs?: number;
 }
 
 /**
@@ -189,11 +186,11 @@ export interface EmbeddedClientOptions {
   localModules?: ConvexLocalModules;
   /** The module graph a setup action must be stamped with, when the platform pins one. */
   moduleGraphHash?: string;
-  /** The application's `@opentelemetry/api` module; every span is mirrored into its tracer. */
-  otel?: OpenTelemetry;
   runner?: EmbeddedRunner;
   store?: EmbeddedStore;
 }
+
+const HOSTED_TIMEOUT_MS = 30_000;
 
 interface ClientState {
   close: () => Promise<void>;
@@ -216,7 +213,7 @@ export class EmbeddedClient {
   // `close` lets them commit before the store goes.
   private readonly inflight = new Set<Promise<void>>();
   private opened = false;
-  private runnerId = mutationReplicaId();
+  private readonly runnerId = randomId("client");
   private closePromise: Promise<void> | undefined;
   private nextMutationId = 1;
   private readonly localRoutes = new Map<string, LocalRoute>();
@@ -330,10 +327,6 @@ export class EmbeddedClient {
     this.options = options;
     this.authState = options.authState ?? new EmbeddedAuthState();
     this.hosted = options.hosted;
-    if (options.otel) {
-      const mirror = new OtelMirror(options.otel);
-      this.tracer.subscribe((span) => mirror.span(span));
-    }
   }
 
   /**
@@ -891,8 +884,6 @@ export class EmbeddedClient {
                   convexClientHeader: hosted.convexClientHeader,
                   moduleGraphHash,
                   notify: (tick) => loop?.tick(tick),
-                  operationTimeoutMs: hosted.operationTimeoutMs,
-                  receiveTimeoutMs: hosted.receiveTimeoutMs,
                   schemaHash: schema.hash ?? "local",
                   url: hosted.url,
                 });
@@ -1002,7 +993,7 @@ export class EmbeddedClient {
     const key = `${kind}:${name}`;
     const cached = this.localRoutes.get(key);
     if (cached) return cached;
-    const deadline = getTimerTime() + (this.hosted?.operationTimeoutMs ?? 30_000);
+    const deadline = getTimerTime() + HOSTED_TIMEOUT_MS;
     while (true) {
       let wake: (() => void) | undefined;
       const changed = new Promise<void>((resolve) => {
@@ -1050,7 +1041,7 @@ export class EmbeddedClient {
                 `Hosted ${write} did not return a definitive result: ${message}`,
               ),
         );
-      }, this.hosted?.operationTimeoutMs ?? 30_000);
+      }, HOSTED_TIMEOUT_MS);
     });
     try {
       return await Promise.race([run(client), timeout]);
